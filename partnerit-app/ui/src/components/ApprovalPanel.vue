@@ -11,6 +11,7 @@ import { api, asApiError, type HoldView } from '../api'
 import { closeSide } from '../panels'
 import { withKeys } from '../keyboard'
 import { services, timeLeft } from '../services'
+import { coreTag, itemKey } from '../cores'
 import { errorText, formatTime, noteText, originParts, outcomeText } from '../text'
 import HoldPicture from './HoldPicture.vue'
 import EmptyState from './ui/EmptyState.vue'
@@ -36,7 +37,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
 // hold never takes the keyboard out of a terminal the user is typing in; it is announced instead. With no hold left,
 // the keyboard goes to the panel's heading rather than being lost.
 watch(
-  () => [services.panelOpen, services.holds.map((h) => h.view.id).join(',')] as const,
+  () => [services.panelOpen, services.holds.map((h) => itemKey(h.view.core, h.view.id)).join(',')] as const,
   async ([open], before) => {
     if (!open) return
     const opened = !before?.[0]
@@ -59,6 +60,8 @@ watch(
 )
 
 const isWeb = (h: HoldView) => h.origin.kind === 'web'
+/** An id for the hold's elements: hold ids are each core's own. */
+const domId = (h: HoldView) => `hold-${(h.core ?? '').replace(/[^A-Za-z0-9_-]/g, '_')}-${h.id}`
 
 /** The element a held web action is about: the label the gate measured, for the picture's text alternative. */
 function elementLabel(h: HoldView): string {
@@ -99,11 +102,12 @@ async function decide(id: string, decision: 'approve' | 'cancel', core?: string)
     <EmptyState v-if="!services.holds.length" icon="shieldCheck" testid="approvals-none">{{ t('approvals.none') }}</EmptyState>
     <article
       v-for="h in services.holds"
-      :key="h.view.id"
+      :key="itemKey(h.view.core, h.view.id)"
       class="entry hold"
       data-testid="hold"
       :data-id="h.view.id"
-      :aria-labelledby="`hold-${h.view.id}-what`"
+      :data-core="h.view.core"
+      :aria-labelledby="`${domId(h.view)}-what`"
     >
       <div class="entry-line">
         <StatusBadge tone="warning" icon="shield">{{ t('approvals.held') }}</StatusBadge>
@@ -113,7 +117,7 @@ async function decide(id: string, decision: 'approve' | 'cancel', core?: string)
           class="hold-time-badge"
         ><span data-testid="hold-time">{{ t('approvals.timeLeft', { time: formatTime(timeLeft(h, now)) }) }}</span></StatusBadge>
       </div>
-      <p class="hold-label" :id="`hold-${h.view.id}-what`">{{ t('approvals.what') }}</p>
+      <p class="hold-label" :id="`${domId(h.view)}-what`">{{ t('approvals.what') }}</p>
       <pre class="command" data-testid="hold-command" tabindex="0">{{ h.view.command }}</pre>
       <p class="hold-label">{{ t('approvals.where') }}</p>
       <p class="hold-where">
@@ -121,6 +125,10 @@ async function decide(id: string, decision: 'approve' | 'cancel', core?: string)
         <span class="hold-origin" data-testid="hold-origin">
           <span>{{ originParts(t, h.view.origin).label }}</span>{{ ' ' }}<code v-if="originParts(t, h.view.origin).detail">{{ originParts(t, h.view.origin).detail }}</code>
         </span>
+      </p>
+      <!-- The core that holds the command, when holds name their core (cores.ts `coreTag`): the decision goes there. -->
+      <p v-if="coreTag(t, h.view.core)" class="hold-where" data-testid="hold-core" :data-core="h.view.core">
+        <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, h.view.core) }) }}</span>
       </p>
       <template v-if="isWeb(h.view)">
         <p class="hold-label">{{ t('approvals.element') }}</p>

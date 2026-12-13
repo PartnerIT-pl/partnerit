@@ -8,9 +8,11 @@
 // Several cores (src-tauri/src/links.rs): the questions and the held commands are kept per core, since every linked core
 // may ask, and shown together, each with its `core`, so the answer goes to the core that asked. The other lists
 // (sessions, agents, synchronisation, incidents) are the active core's: they are read again when another core becomes
-// active.
+// active. Every row of those lists carries its `core`, and every lookup that matches a tab to an agent or a session
+// names the tab's core: terminal ids and session names are each core's own, so a tab of one core never matches another
+// core's agent or session after the active core changed.
 import { reactive, watch } from 'vue'
-import { cores } from './cores'
+import { cores, itemKey } from './cores'
 import { app, isStandalone } from './state'
 import { api, listenCore, listenShown, shownCore, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
@@ -37,8 +39,8 @@ export const services = reactive({
   /** The open questions of web sessions, oldest first: WebPromptDialog.vue shows the first (the agent's requests the
    * user chose to answer in the page wait in the page's tab instead, see `askInPage`). */
   webPrompts: [] as WebQuestion[],
-  /** The `ask_user` questions the user is answering in the page itself (with control taken): their ids. */
-  askInPage: [] as number[],
+  /** The `ask_user` questions the user is answering in the page itself (with control taken): their keys (`itemKey`). */
+  askInPage: [] as string[],
   /** Whether an installed browser is found; null until the page asked (`web_status`). */
   webStatus: null as WebStatus | null,
   holds: [] as Held[],
@@ -61,10 +63,17 @@ export const services = reactive({
   inboxRead: false,
 })
 
-function setSessions(rows: SessionRow[]): void {
+function setSessions(core: string | null, rows: SessionRow[]): void {
   services.sessionsReceived = performance.now()
-  services.sessions = rows
+  services.sessions = rows.map((row) => ({ ...row, core: core ?? undefined }))
 }
+
+function setAgents(core: string | null, views: AgentView[]): void {
+  services.agents = views.map((view) => ({ ...view, core: core ?? undefined }))
+}
+
+/** Whether a row of the active core's lists belongs to `core` (a tab's core; none: the active core). */
+const ofCore = (row: { core?: string }, core: string | null | undefined): boolean => (row.core ?? null) === (core === undefined ? shownCore() : core)
 
 /** The remote sessions, without the SSH tunnels of VNC sessions (a tunnel is part of its session, not one of its own). */
 const HIDDEN_KINDS: readonly string[] = ['tunnel']
@@ -81,21 +90,21 @@ export const isDesktopKind = (kind: SessionRow['kind']): kind is DesktopKind => 
  * The session row with this name and kind, if it still exists. The kind matters: an SSH and an RDP session may share a
  * name (`ai-<host>`), and each kind has its own commands.
  */
-export function sessionOf(name: string, kind: SessionRow['kind'] = 'ssh'): SessionRow | undefined {
-  return services.sessions.find((s) => s.name === name && s.kind === kind)
+export function sessionOf(name: string, kind: SessionRow['kind'] = 'ssh', core?: string | null): SessionRow | undefined {
+  return services.sessions.find((s) => s.name === name && s.kind === kind && ofCore(s, core))
 }
 
 /** The user has control of the RDP, VNC or web session: the agents are paused and the desktop view takes the user's input. */
 export const userHasControl = (row: SessionRow | undefined): boolean => Boolean(row && isDesktopKind(row.kind) && row.paused)
 
-/** The launch shown in the tab of `terminal`, if it is an agent's. */
-export function agentOf(terminal: string | null): AgentView | undefined {
-  return terminal ? services.agents.find((a) => a.terminal === terminal) : undefined
+/** The launch shown in the tab of `terminal` on `core` (none: the active core), if it is an agent's. */
+export function agentOf(terminal: string | null, core?: string | null): AgentView | undefined {
+  return terminal ? services.agents.find((a) => a.terminal === terminal && ofCore(a, core)) : undefined
 }
 
-/** How the agent of the tab of `terminal` ended by itself, while that tab is still open. */
-export function endedOf(terminal: string | null): EndedAgent | undefined {
-  return terminal ? services.ended.find((e) => e.terminal === terminal) : undefined
+/** How the agent of the tab of `terminal` on `core` ended by itself, while that tab is still open. */
+export function endedOf(terminal: string | null, core?: string | null): EndedAgent | undefined {
+  return terminal ? services.ended.find((e) => e.terminal === terminal && ofCore(e, core)) : undefined
 }
 
 /** A clean end: the program exited by itself with code 0 (the user typed `/exit`). Everything else is not. */
@@ -103,9 +112,9 @@ export function endedCleanly(e: AgentEnded): boolean {
   return e.reason === 'exited' && e.exit_code === 0 && e.signal == null
 }
 
-/** The tab of `terminal` is gone: nothing about its agent's end is kept. */
-export function forgetEnded(terminal: string): void {
-  const i = services.ended.findIndex((e) => e.terminal === terminal)
+/** The tab of `terminal` on `core` is gone: nothing about its agent's end is kept. */
+export function forgetEnded(terminal: string, core?: string | null): void {
+  const i = services.ended.findIndex((e) => e.terminal === terminal && ofCore(e, core))
   if (i >= 0) services.ended.splice(i, 1)
 }
 
@@ -181,15 +190,14 @@ export async function initServices(): Promise<void> {
   await listenCore<VncPromptsView>('vnc-prompts', (view, core) => setVnc(core, view.questions))
   await listenCore<WebPromptsView>('web-prompts', (view, core) => setWeb(core, view.questions))
   await listenCore<HoldView[]>('approvals', (views, core) => setHolds(core, views))
-  await listenShown<AgentView[]>('agents', (views) => {
-    services.agents = views
-  })
+  await listenShown<AgentView[]>('agents', (views) => setAgents(shownCore(), views))
   // Sent before the `agents` event that no longer lists the launch, so its last directory can still be read here.
   await listenShown<AgentEnded>('agent_ended', (ended) => {
-    forgetEnded(ended.terminal)
-    services.ended.push({ ...ended, directory: agentOf(ended.terminal)?.current_directory ?? null })
+    const core = shownCore()
+    forgetEnded(ended.terminal, core)
+    services.ended.push({ ...ended, core: core ?? undefined, directory: agentOf(ended.terminal, core)?.current_directory ?? null })
   })
-  await listenShown<SessionRow[]>('sessions', (rows) => setSessions(rows))
+  await listenShown<SessionRow[]>('sessions', (rows) => setSessions(shownCore(), rows))
   await listenShown<SyncView>('sync', (view) => {
     services.sync = view
   })
@@ -201,7 +209,11 @@ export async function initServices(): Promise<void> {
   watch(
     () => app.state?.active_core,
     (core, before) => {
-      if (core !== before) void reloadServices()
+      if (core === before) return
+      // The lists are the active core's: the other core's rows leave at once, its own come with the reading.
+      setAgents(core ?? null, [])
+      setSessions(core ?? null, [])
+      void reloadServices()
     },
   )
   const up = new Set<string>()
@@ -216,6 +228,8 @@ export async function initServices(): Promise<void> {
         else up.delete(row.id)
       }
     },
+    // The cores linked before the page subscribed ask as well: their questions are read at once.
+    { immediate: true },
   )
 }
 
@@ -244,8 +258,12 @@ export async function reloadQueues(core: string): Promise<void> {
 async function readServices(): Promise<void> {
   const core = shownCore()
   if (core) await readQueues(core)
-  services.agents = await api.agentsList()
-  setSessions(await api.sessionsList())
+  const agents = await api.agentsList(core)
+  const sessions = await api.sessionsList(core)
+  // Another core became active meanwhile: its own reading brings its lists.
+  if (core !== shownCore()) return
+  setAgents(core, agents)
+  setSessions(core, sessions)
   await readInbox()
 }
 
@@ -282,17 +300,17 @@ export function resetInbox(): void {
 
 /** The `ask_user` questions that have left the queue (answered, timed out, the login ended) are no longer in the page. */
 function forgetAnswered(): void {
-  services.askInPage = services.askInPage.filter((id) => services.webPrompts.some((q) => q.id === id))
+  services.askInPage = services.askInPage.filter((key) => services.webPrompts.some((q) => itemKey(q.core, q.id) === key))
 }
 
-/** The agent's request to the user on web session `name` that the user answers in the page, if one is open. */
-export function askedInPage(name: string): WebQuestion | undefined {
-  return services.webPrompts.find((q) => q.kind === 'ask_user' && q.session === name && services.askInPage.includes(q.id))
+/** The agent's request to the user on web session `name` of `core` that the user answers in the page, if one is open. */
+export function askedInPage(name: string, core: string | null): WebQuestion | undefined {
+  return services.webPrompts.find((q) => q.kind === 'ask_user' && q.session === name && (q.core ?? null) === core && services.askInPage.includes(itemKey(q.core, q.id)))
 }
 
-/** The user gave control of web session `name` back: the agent's request the user did in the page is answered "done". */
-export async function finishAskedInPage(name: string): Promise<void> {
-  const question = askedInPage(name)
+/** The user gave control of web session `name` of `core` back: the agent's request the user did in the page is answered "done". */
+export async function finishAskedInPage(name: string, core: string | null): Promise<void> {
+  const question = askedInPage(name, core)
   if (question) await api.webPromptAnswer(question.id, 'done', undefined, undefined, question.core)
 }
 

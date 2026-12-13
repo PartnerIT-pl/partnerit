@@ -93,6 +93,14 @@
 //                         core found, the WSS step empty, filled, sent empty, refused (wrong code), pairing (no answer
 //                         yet), the SSH step, and the SSH step with both forwardings on
 //   cores=one|many|remote|none  the list of cores (fixtures.ts `coresView`; default one: the local core)
+//   askcore=wss           the questions and holds of dialog=… and holds=… are the WSS core's, not the active core's
+//   coretabs=1            with cores=many: three more tabs on the other core (a terminal, a Claude Code agent and the RDP
+//                         desktop ai-win-app01),
+//                         which keep their core whichever core is active
+//   active=wss            with cores=many: the WSS core is the active one (its own lists; the local core's tabs stay)
+//   sso=signing|signing-through|signed|failed  the single sign-on of the active core (`delegation`); failed takes
+//                         ssocode=<code> (default sso_no_signed_in_core)
+//   linkdown=wss          with cores=many: the link to the WSS core broke and is being linked again
 //   link=<code>           the link to the core in use failed with this code (`cores.link.<code>`)
 //   dialog=cores          the settings opened at the list of cores (as the core indicator of the status bar opens them)
 //   dialog=core-add|core-remove|core-remove-force|core-repair  over the list of cores: adding a core, the question
@@ -112,13 +120,15 @@
 //   cores=ssh             the SSH core is in use and forwards the SSH agent (the settings' row warns)
 //   quality=1|slow        the link's measurements (`link_quality`): a good link, or a slow one, shown at the foot of a
 //                         desktop view
-import { emit } from '@tauri-apps/api/event'
+import { emit } from './emit'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
 import type { AgentEnded, AgentView, AppState, AuditFilter, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
 import { services } from '../services'
+import { setShownCore, shownCore } from '../api'
+import { itemKey } from '../cores'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
 import { openAgentTab, openDesktopTab, openSessionTab, workspace, activate } from '../workspace'
@@ -212,6 +222,29 @@ const workMode: WorkModeState = {
 const accountName = F.ACCOUNT_NAMES[q.get('account') ?? ''] ?? null
 /** The list of cores, changed by the cores' commands as the window would change it. */
 let coresList = F.coresView(screen === 'core-setup' ? 'none' : q.get('cores'))
+if (q.get('active') === 'wss' && coresList.cores.some((c) => c.id === F.coreWss.id)) {
+  coresList = { ...coresList, active: F.coreWss.id, cores: coresList.cores.map((c) => ({ ...c, active: c.id === F.coreWss.id })) }
+}
+if (q.get('linkdown') === 'wss')
+  coresList.cores = coresList.cores.map((c) =>
+    c.id === F.coreWss.id ? { ...c, link: { state: 'failed', code: 'core_link_lost', detail: 'the link to the core ended', reconnect: { attempt: 2, retry_in_s: 6 } } } : c,
+  )
+/** The core whose questions and holds the preview shows (`askcore=wss`), else the active core. */
+const askCore = q.get('askcore') === 'wss' ? F.coreWss.id : null
+/** Whether a command about the questions goes to the core that asks (its `coreId`, else the active core). */
+const asksHere = (args: Record<string, unknown>) => ((args.coreId as string | undefined) ?? coresList.active) === (askCore ?? coresList.active)
+/** The single sign-on of the active core (`sso=`). */
+const ssoParam = q.get('sso')
+const delegation: AppState['delegation'] =
+  ssoParam === 'signing'
+    ? { state: 'signing_in', through: null, code: null }
+    : ssoParam === 'signing-through'
+      ? { state: 'signing_in', through: 'local', code: null }
+      : ssoParam === 'signed'
+        ? { state: 'signed_in', through: 'local', code: null }
+        : ssoParam === 'failed'
+          ? { state: 'failed', through: 'local', code: q.get('ssocode') ?? 'sso_no_signed_in_core' }
+          : null
 if (q.get('login') === 'through') {
   const others = coresList.cores.filter((c) => !c.active)
   coresList.cores = coresList.cores.map((c) =>
@@ -250,6 +283,7 @@ const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppStat
   F.appState(name, {
     ...(coreLink(name) ? { core: coreLink(name)! } : {}),
     active_core: coresList.active,
+    delegation,
     work_mode: workMode,
     ...(accountName && name === 'workspace' ? { account: { id: F.ACCOUNT, name: accountName, roles: ['admin', 'operator'] } } : {}),
     ...(standalone ? { account: null } : {}),
@@ -356,6 +390,7 @@ mockIPC(
       case 'core_activate':
         coresList = { ...coresList, active: String(args.id), cores: coresList.cores.map((c) => ({ ...c, active: c.id === args.id })) }
         emitCores()
+        void emit('app-state', state('workspace', { status: q.get('status') }))
         return coresList
       case 'core_unregister': {
         if (q.get('unpair') === 'fail' && !args.force) throw { code: 'core_not_unpaired', data: { reason: 'link_lost', detail: { detail: 'the link ended during the handshake: connection refused' } } }
@@ -408,7 +443,7 @@ mockIPC(
       case 'terminal_list':
         return []
       case 'prompts_pending':
-        return prompts
+        return asksHere(args) ? prompts : { questions: [], notices: [] }
       case 'prompt_answer':
         // Only which question and which choice: never the value.
         calls.push({ cmd, args: { id: args.id, choice: args.choice } })
@@ -419,11 +454,11 @@ mockIPC(
         } else {
           prompts = { questions: [], notices: prompts.notices }
         }
-        void emit('ssh-prompts', prompts)
+        void emit('ssh-prompts', prompts, askCore ?? undefined)
         return null
       case 'prompt_notice_dismiss':
         prompts = { questions: prompts.questions, notices: [] }
-        void emit('ssh-prompts', prompts)
+        void emit('ssh-prompts', prompts, askCore ?? undefined)
         return null
       case 'ssh_link_prompts_open':
         return linkPrompts
@@ -434,28 +469,28 @@ mockIPC(
         linkPrompts = linkPrompts.filter((x) => x.id !== args.id)
         return null
       case 'rdp_prompts_pending':
-        return { questions: rdpPrompts }
+        return { questions: asksHere(args) ? rdpPrompts : [] }
       case 'rdp_prompt_answer':
         // Only which question and which choice: never the value.
         calls.push({ cmd, args: { id: args.id, choice: args.choice } })
         rdpPrompts = rdpPrompts.filter((x) => x.id !== args.id)
-        void emit('rdp-prompts', { questions: rdpPrompts })
+        void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)
         return null
       case 'vnc_prompts_pending':
-        return { questions: vncPrompts }
+        return { questions: asksHere(args) ? vncPrompts : [] }
       case 'vnc_prompt_answer':
         // Only which question and which choice: never the value.
         calls.push({ cmd, args: { id: args.id, choice: args.choice } })
         vncPrompts = vncPrompts.filter((x) => x.id !== args.id)
-        void emit('vnc-prompts', { questions: vncPrompts })
+        void emit('vnc-prompts', { questions: vncPrompts }, askCore ?? undefined)
         return null
       case 'web_prompts_pending':
-        return { questions: webPrompts }
+        return { questions: asksHere(args) ? webPrompts : [] }
       case 'web_prompt_answer':
         // Only which question and which choice: never the value.
         calls.push({ cmd, args: { id: args.id, choice: args.choice } })
         webPrompts = webPrompts.filter((x) => x.id !== args.id)
-        void emit('web-prompts', { questions: webPrompts })
+        void emit('web-prompts', { questions: webPrompts }, askCore ?? undefined)
         return null
       case 'web_status':
         return browserMissing
@@ -572,10 +607,10 @@ mockIPC(
         return D.input(args.events as RdpInput[])
       }
       case 'approvals_pending':
-        return holds
+        return asksHere(args) ? holds : []
       case 'approval_decide':
         holds = holds.filter((h) => h.id !== args.id)
-        void emit('approvals', holds)
+        void emit('approvals', holds, askCore ?? undefined)
         return null
       case 'agents_list':
         return agents
@@ -696,6 +731,16 @@ async function workspaceScenario(): Promise<void> {
   openAgentTab('copilot', '~/projects/demo-infra')
   openSessionTab('ssh-2')
   if (q.get('tabs') === 'many') for (let i = 0; i < 8; i++) openTab()
+  if (q.get('coretabs') === '1') {
+    // Tabs opened while the other core was active: they keep it.
+    const other = coresList.active === F.coreWss.id ? 'local' : F.coreWss.id
+    const shown = shownCore()
+    setShownCore(other)
+    openTab()
+    openAgentTab('claude', '~/projects/jump-tools')
+    openDesktopTab('ai-win-app01', 'rdp', other)
+    setShownCore(shown)
+  }
   if (q.get('tabs') === 'mixed') {
     // Every kind of tab, with long titles, in the order a working day opens them.
     openDesktopTab('ai-win-app01', 'rdp')
@@ -750,7 +795,7 @@ async function workspaceScenario(): Promise<void> {
     document.querySelector<HTMLButtonElement>('[data-testid=prompt-submit]')?.click()
   }
   if (shownDesktop.state && (shownDesktop.kind === 'web' || ['agent', 'user', 'closed'].includes(shownDesktop.state))) {
-    if (shownDesktop.kind === 'web' && shownDesktop.state === 'asked') services.askInPage = [F.webQuestions.ask.id]
+    if (shownDesktop.kind === 'web' && shownDesktop.state === 'asked') services.askInPage = [itemKey(coresList.active, F.webQuestions.ask.id)]
     openDesktopTab(shownDesktop.name, shownDesktop.kind)
     // The desktop is drawn: four JPEG tiles and two raw rectangles, each acknowledged; a web page is one whole frame,
     // drawn again once the page follows the panel's size.
@@ -831,7 +876,7 @@ async function workspaceScenario(): Promise<void> {
   if (toast === 'sync') void emit('sync', F.sync('offline'))
   if (toast === 'notice') {
     prompts = F.notices
-    void emit('ssh-prompts', prompts)
+    void emit('ssh-prompts', prompts, askCore ?? undefined)
   }
 }
 
@@ -937,12 +982,12 @@ async function scenario(): Promise<void> {
     ready: true,
     hold: (n = 1) => {
       holds = [{ ...F.hold, id: `hold-demo-${calls.length}` }, ...(n > 1 ? [{ ...F.hold2, id: `hold-demo-${calls.length}-b` }] : [])]
-      void emit('approvals', holds)
+      void emit('approvals', holds, askCore ?? undefined)
     },
     ask: (kind: string, again = 0) => {
       askAgain = again
       prompts = F.prompts(kind)
-      void emit('ssh-prompts', prompts)
+      void emit('ssh-prompts', prompts, askCore ?? undefined)
     },
     /** ssh asks while the window links the SSH core (a key of F.linkQuestions); each call is a new question. */
     askLink: (kind: string) => {
@@ -960,21 +1005,21 @@ async function scenario(): Promise<void> {
     /** An RDP connection asks (`unknown`, `changed`, `password`). */
     askRdp: (kind: string) => {
       rdpPrompts = [{ ...F.rdpQuestions[kind], id: F.rdpQuestions[kind].id + calls.length * 100 }]
-      void emit('rdp-prompts', { questions: rdpPrompts })
+      void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)
     },
     /** A VNC connection asks for its password (`password`, `via`, `apple`). */
     askVnc: (kind: string) => {
       vncPrompts = [{ ...F.vncQuestions[kind], id: F.vncQuestions[kind].id + calls.length * 100 }]
-      void emit('vnc-prompts', { questions: vncPrompts })
+      void emit('vnc-prompts', { questions: vncPrompts }, askCore ?? undefined)
     },
     withdrawVnc: () => {
       vncPrompts = []
-      void emit('vnc-prompts', { questions: vncPrompts })
+      void emit('vnc-prompts', { questions: vncPrompts }, askCore ?? undefined)
     },
     /** The connection attempt ended: its question leaves the queue. */
     withdrawRdp: () => {
       rdpPrompts = []
-      void emit('rdp-prompts', { questions: rdpPrompts })
+      void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)
     },
     /** What the desktop view sent, as counts by kind. */
     desktopInput: D.inputSeen,
@@ -982,7 +1027,7 @@ async function scenario(): Promise<void> {
     /** The application withdraws the pending question (ssh ended). */
     withdraw: () => {
       prompts = { questions: [], notices: [] }
-      void emit('ssh-prompts', prompts)
+      void emit('ssh-prompts', prompts, askCore ?? undefined)
     },
     /** The synchronisation reports a state (in the standalone mode the page must show nothing of it). */
     sync: (name: SyncView['state']) => void emit('sync', F.sync(name)),

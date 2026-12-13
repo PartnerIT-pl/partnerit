@@ -10,16 +10,21 @@
 //     colour, since the link adapts the pictures to it by itself.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { coreLinkDown } from '../cores'
 import { link, linkDown } from '../link'
+import { app } from '../state'
 import Icon from './ui/Icon.vue'
 
-const props = defineProps<{ variant: 'mark' | 'foot' }>()
+/** `core`: the core of the terminal or view (its id on the list of cores); the measurements are the active core's. */
+const props = defineProps<{ variant: 'mark' | 'foot'; core?: string | null }>()
+const active = computed(() => props.core === undefined || props.core === (app.state?.active_core ?? null))
+const down = computed(() => (active.value ? linkDown() : coreLinkDown(props.core)))
 const { t, locale } = useI18n()
 
 const number = (value: number, digits: number) => new Intl.NumberFormat(locale.value, { maximumFractionDigits: digits }).format(value)
 const quality = computed(() => {
   const q = link.quality
-  if (!q || props.variant !== 'foot') return null
+  if (!q || props.variant !== 'foot' || !active.value) return null
   const kbit = q.kbit_per_second
   const rate = kbit >= 1000 ? t('coreLink.quality.mbit', { n: number(kbit / 1000, 1) }) : t('coreLink.quality.kbit', { n: number(kbit, 0) })
   return {
@@ -31,10 +36,10 @@ const quality = computed(() => {
 </script>
 
 <template>
-  <span v-if="variant === 'mark' && linkDown()" class="link-down link-down-mark" data-tone="warning" data-testid="link-down-mark">
+  <span v-if="variant === 'mark' && down" class="link-down link-down-mark" data-tone="warning" data-testid="link-down-mark">
     <Icon name="refresh" />{{ t('coreLink.lastPicture') }}
   </span>
-  <span v-else-if="quality && !linkDown()" class="link-quality" data-testid="link-quality">
+  <span v-else-if="quality && !down" class="link-quality" data-testid="link-quality">
     <span>{{ t('coreLink.quality.label') }}</span>
     <span v-if="quality.rtt" data-testid="link-quality-rtt">{{ quality.rtt }}</span>
     <span data-testid="link-quality-fps">{{ quality.fps }}</span>

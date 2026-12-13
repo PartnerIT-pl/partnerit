@@ -32,6 +32,8 @@ import { closeSide, showView } from '../panels'
 import { askedInPage, finishAskedInPage, isDesktopKind, readWebStatus, services, type DesktopKind } from '../services'
 import { errorText, formatTime } from '../text'
 import { openDesktopTab, openSessionTab, workspace } from '../workspace'
+import { coreTag, itemKey } from '../cores'
+import { app } from '../state'
 import EmptyState from './ui/EmptyState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -42,7 +44,9 @@ const { t, te } = useI18n()
 const now = ref(performance.now())
 const problem = ref<string | null>(null)
 /** The session whose Disconnect waits for confirmation. */
-const confirming = ref<{ name: string; kind: SessionRow['kind']; tunnelled: boolean } | null>(null)
+// The active core's name over its lists, when things name their core.
+const listCore = computed(() => coreTag(t, app.state?.active_core))
+const confirming = ref<{ name: string; kind: SessionRow['kind']; tunnelled: boolean; core: string | null } | null>(null)
 /** The RDP or VNC session that is being handed to an agent, and the agent chosen. */
 const handing = ref<SessionRow | null>(null)
 const handTo = ref<string>('')
@@ -175,7 +179,7 @@ async function act(fn: () => Promise<unknown>): Promise<boolean> {
 }
 
 function watchSession(s: SessionRow): void {
-  if (isDesktopKind(s.kind)) openDesktopTab(s.name, s.kind)
+  if (isDesktopKind(s.kind)) openDesktopTab(s.name, s.kind, s.core ?? null)
   else openSessionTab(s.name)
 }
 
@@ -185,23 +189,23 @@ function showAudit(filter: { session?: string; conversation?: string }): void {
   showView('audit', filter)
 }
 
-const pause = (s: SessionRow) => act(() => (isDesktopKind(s.kind) ? DESKTOP[s.kind].pause(s.name) : api.sessionPause(s.name)))
+const pause = (s: SessionRow) => act(() => (isDesktopKind(s.kind) ? DESKTOP[s.kind].pause(s.name, s.core) : api.sessionPause(s.name, s.core)))
 const resume = (s: SessionRow) =>
   act(async () => {
-    if (!isDesktopKind(s.kind)) return api.sessionResume(s.name)
-    await DESKTOP[s.kind].resume(s.name)
+    if (!isDesktopKind(s.kind)) return api.sessionResume(s.name, s.core)
+    await DESKTOP[s.kind].resume(s.name, s.core)
     // Giving control of a web session back answers the agent's request the user did in the page.
-    if (s.kind === 'web') await finishAskedInPage(s.name)
+    if (s.kind === 'web') await finishAskedInPage(s.name, s.core ?? null)
   })
 
 function askDisconnect(s: SessionRow): void {
-  confirming.value = { name: s.name, kind: s.kind, tunnelled: Boolean(s.vnc?.tunnelled) }
+  confirming.value = { name: s.name, kind: s.kind, tunnelled: Boolean(s.vnc?.tunnelled), core: s.core ?? null }
 }
 
 async function disconnect(): Promise<void> {
   const c = confirming.value
   confirming.value = null
-  if (c) await act(() => (isDesktopKind(c.kind) ? DESKTOP[c.kind].disconnect(c.name) : api.sessionDisconnect(c.name)))
+  if (c) await act(() => (isDesktopKind(c.kind) ? DESKTOP[c.kind].disconnect(c.name, c.core) : api.sessionDisconnect(c.name, c.core)))
 }
 
 /** What ending the session ends, by kind. */
@@ -232,7 +236,7 @@ async function handOver(): Promise<void> {
   handing.value = null
   if (!s || !agent || !isDesktopKind(s.kind)) return
   const kind = s.kind
-  const ok = await act(() => DESKTOP[kind].takeover(s.name, agent.conversation))
+  const ok = await act(() => DESKTOP[kind].takeover(s.name, agent.conversation, s.core))
   if (ok) announce(t('rdp.takeover.done', { name: s.name, agent: agentName(agent.cli, agent.terminal) }))
 }
 </script>
@@ -259,13 +263,17 @@ async function handOver(): Promise<void> {
         <button type="button" class="btn btn-sm" data-testid="web-status-check" :disabled="checking" @click="checkBrowser()"><Icon name="refresh" />{{ t('web.status.check') }}</button>
       </div>
     </section>
+    <!-- The sessions and agents are the active core's: one line names it, when things name their core (cores.ts
+         `coreTag`), instead of the same name on every row. -->
+    <p v-if="listCore" class="panel-core" data-testid="sessions-core" :data-core="app.state?.active_core"><Icon name="server" /><span>{{ t('cores.tag.line', { core: listCore }) }}</span></p>
     <EmptyState v-if="!rows.length" icon="sessions" testid="sessions-none">{{ t('sessions.none') }}</EmptyState>
     <article
       v-for="s in rows"
-      :key="`${s.kind}:${s.name}`"
+      :key="itemKey(s.core, `${s.kind}:${s.name}`)"
       class="entry session"
       :class="{ paused: s.paused }"
       data-testid="session-row"
+      :data-core="s.core"
       :data-name="s.name"
       :data-kind="s.kind"
       :aria-labelledby="`${rowId(s)}-host ${rowId(s)}-kind`"
@@ -300,8 +308,8 @@ async function handOver(): Promise<void> {
         <p v-if="s.web.dialog" class="message" data-tone="warning" data-testid="session-dialog" :data-kind="s.web.dialog.kind">
           <Icon name="message" /><span>{{ s.web.dialog.message ? t('web.row.dialog', { message: s.web.dialog.message }) : t('web.row.dialogEmpty') }}</span>
         </p>
-        <p v-if="askedInPage(s.name)" class="message" data-tone="info" data-testid="session-asked">
-          <Icon name="message" /><span>{{ t('web.row.asked', { message: askedInPage(s.name)?.message ?? '' }) }}</span>
+        <p v-if="askedInPage(s.name, s.core ?? null)" class="message" data-tone="info" data-testid="session-asked">
+          <Icon name="message" /><span>{{ t('web.row.asked', { message: askedInPage(s.name, s.core ?? null)?.message ?? '' }) }}</span>
         </p>
       </template>
       <!-- How a VNC session is protected: said in words, with an icon, and the stronger warning first. -->
@@ -381,7 +389,7 @@ async function handOver(): Promise<void> {
         <button type="button" class="btn btn-sm" data-testid="session-audit" @click="showAudit({ session: s.name })"><Icon name="list" />{{ t('sessions.audit') }}</button>
         <button v-if="!s.paused" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="keyboard" />{{ t('rdp.control.take') }}</button>
         <button v-else type="button" class="btn btn-sm btn-primary" data-testid="session-resume" @click="resume(s)">
-          <Icon name="play" />{{ s.kind === 'web' && askedInPage(s.name) ? t('web.ask.done') : t('rdp.control.giveBack') }}
+          <Icon name="play" />{{ s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? t('web.ask.done') : t('rdp.control.giveBack') }}
         </button>
         <button v-if="canHand(s)" type="button" class="btn btn-sm" data-testid="session-takeover" aria-haspopup="dialog" @click="startHanding(s)"><Icon name="agent" />{{ t('rdp.takeover.entry') }}</button>
         <button type="button" class="btn btn-sm btn-danger" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
@@ -397,7 +405,7 @@ async function handOver(): Promise<void> {
 
     <h3 class="panel-section-title">{{ t('sessions.agents') }}</h3>
     <p v-if="!services.agents.length" class="muted" data-testid="sessions-agents-none">{{ t('sessions.agentsNone') }}</p>
-    <article v-for="a in services.agents" :key="a.terminal" class="entry agent-row" data-testid="sessions-agent" :data-terminal="a.terminal" :data-ended="a.ended">
+    <article v-for="a in services.agents" :key="itemKey(a.core, a.terminal)" class="entry agent-row" data-testid="sessions-agent" :data-core="a.core" :data-terminal="a.terminal" :data-ended="a.ended">
       <div class="entry-line">
         <Icon name="agent" />
         <strong>{{ t(`agent.cli.${a.cli}`) }}</strong>
@@ -461,7 +469,7 @@ async function handOver(): Promise<void> {
         <p id="takeover-text">{{ t('rdp.takeover.text') }}</p>
         <fieldset class="choice-list">
           <legend>{{ t('rdp.takeover.legend') }}</legend>
-          <label v-for="(a, i) in candidates" :key="a.terminal" class="choice" data-testid="takeover-agent" :data-conversation="a.conversation">
+          <label v-for="(a, i) in candidates" :key="itemKey(a.core, a.terminal)" class="choice" data-testid="takeover-agent" :data-conversation="a.conversation">
             <input v-model="handTo" type="radio" name="takeover-agent" :value="a.conversation" :autofocus="i === 0" />
             <span class="choice-text">
               <span>{{ agentName(a.cli, a.terminal) }}</span>

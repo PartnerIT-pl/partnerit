@@ -393,6 +393,19 @@
   text-decoration: line-through;
 }
 
+/* The tab's core, while tabs name their core (cores.ts `coreTag`): a quieter second part of the name, which gives way
+   to the title when the tab is narrow (it is in the tooltip as well). */
+.tab-core {
+  flex: 0 1000 auto;
+  min-inline-size: 0;
+  max-inline-size: 10em;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* A state of the tab's content (an agent that is not guarded): icon and words in the selected tab, the icon alone
    (with the words kept for assistive technology and the tooltip) in the others. */
 .tab-flag {

@@ -102,8 +102,8 @@ const BUTTONS: Record<number, Button> = { 0: 'left', 1: 'middle', 2: 'right', 3:
 export class DesktopSession {
   readonly name: string
   readonly protocol: DesktopProtocol
-  /** The core of the session (its id on the list of cores): the active core when the tab was made. */
-  readonly core: string | null = shownCore()
+  /** The core of the session (its id on the list of cores): the active core when the tab was made, unless named. */
+  readonly core: string | null
   readonly state: DesktopState = reactive({ status: 'starting', width: 0, height: 0, pointer: null, reason: null, code: null, error: null, problem: null })
   readonly stats: DesktopStats = { rects: 0, jpeg: 0, palette: 0, copy: 0, refs: 0, bytes: 0, failed: 0, skipped: 0, keysAsked: 0, sent: 0 }
   canvas: HTMLCanvasElement | null = null
@@ -130,9 +130,10 @@ export class DesktopSession {
   private buttons = new Set<Button>()
   private readonly detach: (() => void)[] = []
 
-  constructor(name: string, protocol: DesktopProtocol = 'rdp') {
+  constructor(name: string, protocol: DesktopProtocol = 'rdp', core: string | null = shownCore()) {
     this.name = name
     this.protocol = protocol
+    this.core = core
     markRaw(this)
   }
 

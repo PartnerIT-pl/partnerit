@@ -25,7 +25,8 @@ import { askedInPage, services, userHasControl } from '../services'
 import { errorText } from '../text'
 import { keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
-import { closeTab, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
+import { closeTab, elsewhere, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
+import CoreElsewhere from './CoreElsewhere.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -33,6 +34,8 @@ import LoadingState from './ui/LoadingState.vue'
 const props = defineProps<{ tab: DesktopTab; active: boolean }>()
 const { t, te } = useI18n()
 const desktop = props.tab.desktop
+/** The core of the session: every command of this view names it. */
+const core = desktop.core
 const state = desktop.state
 const canvas = ref<HTMLCanvasElement | null>(null)
 const stage = ref<HTMLElement | null>(null)
@@ -43,10 +46,13 @@ const prompt = ref<HTMLInputElement | null>(null)
 
 const row = computed(() => sessionOfTab(props.tab))
 const page = computed(() => row.value?.web ?? null)
-const ended = computed(() => state.status === 'ended' || (state.status === 'running' && !row.value))
-const control = computed<'user' | 'agent' | 'none'>(() => (ended.value || state.status !== 'running' ? 'none' : userHasControl(row.value) ? 'user' : 'agent'))
+// A view of a core that is not the active one: the picture goes on, but its session's row (control, end) is that core's,
+// so the bar says where the core is and nothing about control is offered (CoreElsewhere.vue).
+const away = computed(() => elsewhere(desktop.core))
+const ended = computed(() => state.status === 'ended' || (state.status === 'running' && !row.value && !away.value))
+const control = computed<'user' | 'agent' | 'none'>(() => (ended.value || away.value || state.status !== 'running' ? 'none' : userHasControl(row.value) ? 'user' : 'agent'))
 const byAgent = computed(() => row.value?.paused?.by === 'agent')
-const asked = computed(() => askedInPage(props.tab.name))
+const asked = computed(() => askedInPage(props.tab.name, core))
 // The tabs and the full address of the current one come from `web_tabs`, read again whenever the session's row changes
 // (the window sends the rows after every change, also after the user's own navigation); until the first answer, and if
 // it fails, the row's tabs (origin and path only) stand in.
@@ -56,7 +62,7 @@ watch(
   async () => {
     if (!row.value) return
     try {
-      tabsRead.value = await api.webTabs(props.tab.name)
+      tabsRead.value = await api.webTabs(props.tab.name, core)
     } catch {
       tabsRead.value = null
     }
@@ -122,7 +128,7 @@ async function go(): Promise<void> {
   const v = typed.value.trim()
   if (control.value !== 'user' || !v) return
   editing.value = false
-  if (await act(() => api.webUserNavigate(props.tab.name, withScheme(v)))) desktop.focus()
+  if (await act(() => api.webUserNavigate(props.tab.name, withScheme(v), core))) desktop.focus()
 }
 
 function resetAddress(): void {
@@ -131,14 +137,14 @@ function resetAddress(): void {
   desktop.focus()
 }
 
-const back = () => control.value === 'user' && void act(() => api.webUserBack(props.tab.name))
+const back = () => control.value === 'user' && void act(() => api.webUserBack(props.tab.name, core))
 
 // ---- the page's tabs
 
 const tabTitle = (x: { title: string; url: string }) => x.title || x.url || t('web.tabs.untitled')
-const selectTab = (tab: string) => control.value === 'user' && void act(() => api.webUserTabSelect(props.tab.name, tab))
-const closePageTab = (tab: string) => control.value === 'user' && void act(() => api.webUserTabClose(props.tab.name, tab))
-const newPageTab = () => control.value === 'user' && void act(() => api.webUserTabNew(props.tab.name, null))
+const selectTab = (tab: string) => control.value === 'user' && void act(() => api.webUserTabSelect(props.tab.name, tab, core))
+const closePageTab = (tab: string) => control.value === 'user' && void act(() => api.webUserTabClose(props.tab.name, tab, core))
+const newPageTab = () => control.value === 'user' && void act(() => api.webUserTabNew(props.tab.name, null, core))
 
 // ---- the page's script dialog
 
@@ -157,7 +163,7 @@ async function answerDialog(accept: boolean): Promise<void> {
   if (!d || control.value !== 'user') return
   const text = d.kind === 'prompt' && accept ? (prompt.value?.value ?? '') : undefined
   if (prompt.value) prompt.value.value = ''
-  if (await act(() => api.webDialogAnswer(props.tab.name, accept, text))) desktop.focus()
+  if (await act(() => api.webDialogAnswer(props.tab.name, accept, text, core))) desktop.focus()
 }
 
 // ---- the agent's request done in the page
@@ -180,7 +186,7 @@ function checkSelect(): void {
     if (control.value !== 'user') return
     let s: WebSelect | null = null
     try {
-      s = await api.webSelectOptions(props.tab.name)
+      s = await api.webSelectOptions(props.tab.name, core)
     } catch {
       return
     }
@@ -236,7 +242,7 @@ async function choose(i: number): Promise<void> {
   const o = s?.options[i]
   if (!s || !o || o.disabled) return
   closeList()
-  await act(() => api.webSelectChoose(props.tab.name, s.reference, o.index))
+  await act(() => api.webSelectChoose(props.tab.name, s.reference, o.index, core))
 }
 
 function move(from: number, step: number): number {
@@ -318,7 +324,7 @@ function followPanel(): void {
     if (width === viewport.width && height === viewport.height) return
     viewport.width = width
     viewport.height = height
-    void api.webViewResize(props.tab.name, width, height).catch(() => {})
+    void api.webViewResize(props.tab.name, width, height, core).catch(() => {})
   }, 180)
 }
 
@@ -404,6 +410,7 @@ const giveBack = () => giveBackControl(props.tab)
           <Icon name="x" />{{ t('rdp.view.close') }}
         </button>
       </template>
+      <CoreElsewhere v-else-if="away" :core="desktop.core" embedded />
       <template v-else-if="control === 'user'">
         <Icon name="keyboard" />
         <span class="term-bar-text" data-testid="desktop-control-user">
@@ -439,7 +446,7 @@ const giveBack = () => giveBackControl(props.tab)
     </div>
 
     <!-- The address line: Back and the address. -->
-    <form v-if="!ended" class="web-nav" data-testid="web-nav" @submit.prevent="go()">
+    <form v-if="!ended && !away" class="web-nav" data-testid="web-nav" @submit.prevent="go()">
       <button
         type="button"
         class="btn btn-sm btn-icon btn-quiet"
@@ -568,7 +575,7 @@ const giveBack = () => giveBackControl(props.tab)
           </div>
         </div>
       </div>
-      <LinkState v-if="!ended" variant="mark" />
+      <LinkState v-if="!ended" variant="mark" :core="desktop.core" />
       <div v-if="state.status === 'starting'" class="desktop-overlay">
         <LoadingState :label="t('web.view.opening', { name: tab.name })" :text="t('web.view.opening', { name: tab.name })" />
       </div>
@@ -591,7 +598,7 @@ const giveBack = () => giveBackControl(props.tab)
       }}</span>
       <span v-if="control === 'user'">{{ t('web.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
       <span v-else-if="control === 'agent'">{{ t('rdp.view.hintAgent', { take: keysOf('desktopControl') }) }}</span>
-      <LinkState v-if="!ended" variant="foot" />
+      <LinkState v-if="!ended" variant="foot" :core="desktop.core" />
     </p>
   </section>
 </template>

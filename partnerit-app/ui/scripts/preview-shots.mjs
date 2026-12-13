@@ -620,6 +620,23 @@ const VIEWS = [
   ['core-remove-force', 'dialog=core-remove-force&cores=many&unpair=fail'],
   ['core-repair', 'screen=login&dialog=core-repair&cores=remote&link=untrusted_certificate'],
   ['core-indicator', 'tab=1&cores=remote'],
+  // Several cores linked at once (prefix mc-): the tabs name their core, a tab of a core that is not in use, the menu
+  // of cores in the status bar, the questions and holds of a core that is not in use, the sessions panel and the
+  // knowledge view of the core in use, the list of cores with each core's link, start and login, the single sign-on.
+  ['mc-tabs', 'tab=5&cores=many&coretabs=1'],
+  ['mc-tab-away-desktop', 'tab=last&cores=many&coretabs=1'],
+  ['mc-tab-away-agent', 'tab=6&cores=many&coretabs=1&active=wss'],
+  ['mc-tab-link-down', 'tab=last&cores=many&coretabs=1&linkdown=wss'],
+  ['mc-menu', 'tab=1&cores=many&linkdown=wss'],
+  ['mc-question', 'tab=1&cores=many&dialog=password&askcore=wss'],
+  ['mc-hold', 'tab=1&cores=many&panel=approvals&holds=1&askcore=wss'],
+  ['mc-sessions', 'tab=1&cores=many&panel=sessions'],
+  ['mc-kb', 'tab=1&cores=many&view=kb'],
+  ['mc-cores-list', 'dialog=cores&cores=many&linkdown=wss'],
+  ['mc-cores-list-sso', 'screen=login&dialog=cores&cores=many&active=wss&sso=failed&ssocode=window_key_revoked'],
+  ['mc-login-sso-signing', 'screen=login&cores=many&active=wss&sso=signing-through'],
+  ['mc-login-sso-failed', 'screen=login&cores=many&active=wss&sso=failed&ssocode=rate_limited'],
+  ['mc-add-ssh', 'dialog=core-add&cores=many&setup=ssh-warn'],
   ['core-failed-lost', 'screen=core-failed'],
   ['core-failed-cert', 'screen=core-failed&cores=remote&link=untrusted_certificate'],
   ['core-failed-mode', 'screen=core-failed&link=core_other_mode'],
@@ -686,9 +703,9 @@ const VARIANTS = [
   ['pl-narrow', { width: 800, height: 600 }, '&lang=pl'],
 ]
 // The very wide window is shown for the views whose layout depends on the width.
-const WIDE = new Set(['terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
+const WIDE = new Set(['mc-tabs', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
+const CRAMPED = new Set(['sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -744,6 +761,12 @@ if (!args.includes('--no-shots')) {
       if (view === 'kb-clone-tip') {
         await evaluate(`document.querySelector('[data-testid=kb-host][data-clones][aria-current=true]')?.focus()`)
         await sleep(400)
+      }
+      // The menu of cores opened from the status bar, with the keyboard, as Enter on its button opens it.
+      if (view === 'mc-menu') {
+        // A click without a pointer (detail 0) is how Enter on the button arrives: the keyboard goes into the menu.
+        await evaluate(`(() => { const b = document.querySelector('[data-testid=core-indicator]'); b?.focus(); b?.click() })()`)
+        await sleep(300)
       }
       if (view === 'agent-warnings-open') {
         await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings-toggle]')?.click()`)
@@ -1644,13 +1667,34 @@ async function keyChecks(mode, extra) {
     await sleep(300)
     ok((await count('core_register_wss')) === 1 && (await evaluate(`document.querySelector('[data-testid=core-code]')?.value ?? ''`)) === '', 'sending pairs once and empties the code field', `${await count('core_register_wss')} call(s)`)
 
-    // The list in the settings, opened from the status bar's core indicator, then the question before removing.
+    // The menu of cores in the status bar: Enter opens it on the core in use, the arrows move, choosing another core
+    // makes it the active one; its last item opens the list in the settings. Then the question before removing.
     await open(`tab=1&cores=many${extra}`)
     await evaluate(`document.querySelector('[data-testid=core-indicator]').focus()`)
     await key('Enter')
+    await sleep(300)
+    const checkedCore = () => evaluate(`document.activeElement?.getAttribute('aria-checked') + ':' + (document.activeElement?.dataset.core ?? '')`)
+    ok((await checkedCore()) === 'true:local', 'Enter opens the menu of cores on the core in use', await checkedCore())
+    await key('ArrowDown')
+    ok((await checkedCore()) === 'false:wss:operator@jump.example.test:7443', 'ArrowDown moves to the next core', await checkedCore())
+    await key('Escape')
+    await sleep(200)
+    ok((await active()) === 'core-indicator' && (await calls('core_activate')) === '[]', 'Escape closes the menu, keeps the core and gives the keyboard back to its button', `${await active()} ${await calls('core_activate')}`)
+    await key('Enter')
+    await sleep(300)
+    await key('ArrowDown')
+    await key('Enter')
+    await sleep(400)
+    ok((await calls('core_activate')) === JSON.stringify([{ id: 'wss:operator@jump.example.test:7443' }]), 'Enter on another core makes it the active one', await calls('core_activate'))
+    ok((await active()) === 'core-indicator' && (await evaluate(`document.querySelector('[data-testid=core-indicator]').dataset.core`)) === 'wss:operator@jump.example.test:7443', 'the button names the new core and has the keyboard', await active())
+    await key('Enter')
+    await sleep(300)
+    await key('End')
+    ok((await active()) === 'core-menu-manage', 'End reaches "Manage cores…"', await active())
+    await key('Enter')
     await waitFor(`document.querySelector('[data-testid=cores-setting]')`)
     await sleep(300)
-    ok((await active()) === 'cores-legend', 'the core indicator opens the settings with the keyboard on the cores', await active())
+    ok((await active()) === 'cores-legend', '"Manage cores…" opens the settings with the keyboard on the cores', await active())
     await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-remove-entry]').focus()`)
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=core-remove]')`)
@@ -1679,14 +1723,14 @@ async function keyChecks(mode, extra) {
     ok(await shown('core-question-waiting'), 'and says that another question waits', 'not said')
     await key('Escape')
     await sleep(300)
-    ok((await calls('core_question_answer')) === JSON.stringify([{ id: 'q-pairing-1', choice: 'decline' }]), 'Escape declines it, once', await calls('core_question_answer'))
+    ok((await calls('core_question_answer')) === JSON.stringify([{ id: 'q-pairing-1', choice: 'decline', coreId: 'local' }]), 'Escape declines it, once', await calls('core_question_answer'))
     await waitFor(`document.querySelector('[data-testid=core-question][data-id=q-pairing-2]')`)
     await sleep(200)
     ok((await active()) === 'core-question-decline', 'the next question follows, again with the keyboard on Decline', await active())
     await key('Tab')
     await key('Enter')
     await sleep(300)
-    ok((await calls('core_question_answer')).endsWith(JSON.stringify({ id: 'q-pairing-2', choice: 'confirm' }) + ']') && !(await shown('core-question')), 'Tab and Enter confirm it, and the dialog closes', await calls('core_question_answer'))
+    ok((await calls('core_question_answer')).endsWith(JSON.stringify({ id: 'q-pairing-2', choice: 'confirm', coreId: 'local' }) + ']') && !(await shown('core-question')), 'Tab and Enter confirm it, and the dialog closes', await calls('core_question_answer'))
 
     await open(`screen=core-failed${extra}`)
     await waitFor(`document.querySelector('[data-testid=core-link-failed]')`)
@@ -1723,7 +1767,7 @@ async function keyChecks(mode, extra) {
     await evaluate(`document.querySelector('[data-testid=core-refused-dismiss]').focus()`)
     await key('Enter')
     await sleep(400)
-    ok((await calls('core_refused_steps_clear')) === JSON.stringify([{}]) && !(await shown('core-refused-steps')), 'Got it empties the core list and the band goes', await calls('core_refused_steps_clear'))
+    ok((await calls('core_refused_steps_clear')) === JSON.stringify([{ coreId: 'local' }]) && !(await shown('core-refused-steps')), 'Got it empties the core list and the band goes', await calls('core_refused_steps_clear'))
     ok(String(await active()).includes('xterm-helper-textarea'), 'and the keyboard goes back to the terminal', await active())
 
     await open(`screen=core-failed&link=core_link_taken_over${extra}`)

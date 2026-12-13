@@ -18,7 +18,7 @@
 //   hosterr=prefix|offline   naming is refused (the prefix is taken) or the attach finds the server offline
 //   report=plain|secrets  with host=known: the first candidate attached and its report shown (with secrets: the
 //                         imported description held secrets, and some fields differ)
-import { emit } from '@tauri-apps/api/event'
+import { emit } from './emit'
 import { nextTick } from 'vue'
 import type { HostRow, SystemRow, SystemSwitches } from '../kb-api'
 import { kb, selectTarget, type KbTab } from '../kb'

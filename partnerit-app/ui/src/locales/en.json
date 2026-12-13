@@ -1540,11 +1540,11 @@
     "indicator": {
       "label": "Core",
       "local": "local",
-      "tip": "The PartnerIT core in use. Opens the list of cores"
+      "tip": "The PartnerIT core in use. Choose another core"
     },
     "list": {
       "legend": "PartnerIT cores",
-      "hint": "The window works with one core at a time: the core in use runs your terminals, sessions and agents.",
+      "hint": "The window holds links to several cores at once. The core in use is the one whose sessions, agents and systems the window shows; every tab stays on the core it was opened on.",
       "unread": "The list of cores could not be read.",
       "inUse": "in use",
       "use": "Use",
@@ -1552,7 +1552,7 @@
       "remove": "Remove…",
       "repair": "Pair again…",
       "add": "Add a core…",
-      "switchHint": "When you use another core, the work on the current one goes on there without this window.",
+      "switchHint": "Using another core keeps the links to the others: their tabs stay open and their work goes on.",
       "switched": "The window now uses “{name}”.",
       "removed": "“{name}” was removed, and the window's key was revoked there.",
       "removedKept": "“{name}” was removed from the list.",
@@ -1562,7 +1562,9 @@
         "x11": "Forwards X11 to the jumphost.",
         "both": "Forwards the SSH agent and X11 to the jumphost."
       },
-      "forwardsFixed": "To change this, remove the core and add it again."
+      "forwardsFixed": "To change this, remove the core and add it again.",
+      "atStart": "Linked at every start of the window",
+      "whenUsed": "Linked when you use it"
     },
     "register": {
       "choose": {
@@ -1644,7 +1646,9 @@
         "title": "Pair again with “{name}”",
         "intro": "The core no longer accepts this window, or its certificate has changed. On the jumphost, create a new pairing code and type it below.",
         "submit": "Pair again"
-      }
+      },
+      "atStart": "Link this core at every start",
+      "atStartHint": "The window then links it now and at every start, so its sessions and questions reach you while you use another core. Otherwise it is linked when you first use it."
     },
     "remove": {
       "title": "Remove the core “{name}”?",
@@ -1717,6 +1721,40 @@
       "signedInPlain": "Signed in",
       "signedOut": "Not signed in",
       "needsLogin": "Needs a new login"
+    },
+    "tag": {
+      "local": "This computer",
+      "label": "Core",
+      "line": "Core: {core}"
+    },
+    "elsewhere": {
+      "text": "This tab is on “{core}”, which is not the core in use. Its work goes on there; use that core to see its state and controls here.",
+      "use": "Use “{core}”"
+    },
+    "menu": {
+      "group": "Core in use",
+      "manage": "Manage cores…",
+      "failed": "Could not switch to “{name}”"
+    },
+    "sso": {
+      "signingIn": "Signing in through another core…",
+      "signingInThrough": "Signing in through “{core}”…",
+      "signedIn": "Signed in through another core",
+      "signedInThrough": "Signed in through “{core}”",
+      "failed": "Single sign-on through another core did not work.",
+      "code": {
+        "sso_no_signed_in_core": "No other linked core is signed in with this server and account. Log in to continue.",
+        "unknown_window_key": "The server does not know this window's key, so no other core can sign in for it. Log in to continue.",
+        "window_key_revoked": "This window's key was revoked on the server, so no other core can sign in for it. Log in to continue.",
+        "invalid_window_key": "The server did not accept this window's key. Log in to continue.",
+        "invalid_target": "The server did not accept this core for single sign-on. Log in to continue.",
+        "stale_ticket": "The other core's login could not be passed on in time. Log in to continue.",
+        "rate_limited": "The server refused for now: too many sign-ins in a short time. Wait a moment, or log in to continue.",
+        "sso_other_owner": "The other core is signed in as another person, so it cannot sign this core in. Log in to continue.",
+        "sso_cancelled": "Single sign-on stopped: the link to the core changed, or the login window opened.",
+        "delegation_refused": "The server refused to pass the login on to this core. Log in to continue.",
+        "other": "The server refused it ({code}). Log in to continue."
+      }
     }
   },
   "coreLink": {

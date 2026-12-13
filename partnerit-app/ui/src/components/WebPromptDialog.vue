@@ -30,13 +30,14 @@ import { linkAsking } from '../ssh-link'
 import { errorText } from '../text'
 import { openDesktopTab } from '../workspace'
 import Icon, { type IconName } from './ui/Icon.vue'
+import { coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
 // A question of ssh for the core's link, then an SSH, RDP or VNC question goes first. An agent's request the user is
 // doing in the page waits in the page's tab.
-const queue = computed(() => services.webPrompts.filter((q) => !services.askInPage.includes(q.id)))
+const queue = computed(() => services.webPrompts.filter((q) => !services.askInPage.includes(itemKey(q.core, q.id))))
 const current = computed(() =>
   linkAsking() || services.prompts.questions.length || services.rdpPrompts.length || services.vncPrompts.length ? null : (queue.value[0] ?? null),
 )
@@ -44,8 +45,10 @@ const waiting = computed(() => Math.max(0, queue.value.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const account = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
-const sending = ref<number | null>(null)
-const busy = computed(() => current.value !== null && sending.value === current.value.id)
+const sending = ref<string | null>(null)
+/** The shown question's key: question ids are each core's own. */
+const currentKey = computed(() => (current.value ? itemKey(current.value.core, current.value.id) : null))
+const busy = computed(() => currentKey.value !== null && sending.value === currentKey.value)
 
 const changed = computed(() => current.value?.kind === 'certificate' && Boolean(current.value.known_fingerprint))
 const otp = computed(() => current.value?.secret_kind === 'one-time-code')
@@ -75,14 +78,14 @@ const fieldName = (q: WebQuestion) => q.field_name || q.field_role || t('web.pro
 const plainBasic = (q: WebQuestion) => q.scheme?.toLowerCase() === 'basic' && (q.url ?? q.origin).startsWith('http:')
 
 watch(
-  () => current.value?.id,
+  () => currentKey.value,
   () => (problem.value = null),
 )
 
-/** Answers question `id`; nothing happens when another question is shown by now. */
-async function send(id: number, choice: WebChoice): Promise<void> {
+/** Answers the question of `key` (its core and id); nothing happens when another question is shown by now. */
+async function send(key: string, choice: WebChoice): Promise<void> {
   const q = current.value
-  if (!q || q.id !== id || sending.value === id) return
+  if (!q || itemKey(q.core, q.id) !== key || sending.value === key) return
   let value: string | undefined
   let who: string | undefined
   if (choice === 'text') {
@@ -90,32 +93,33 @@ async function send(id: number, choice: WebChoice): Promise<void> {
     if (q.kind === 'auth') who = account.value?.value ?? ''
   }
   if (field.value) field.value.value = ''
-  sending.value = id
+  sending.value = key
   problem.value = null
   try {
     await api.webPromptAnswer(q.id, choice, value, who, q.core)
   } catch (e) {
-    if (current.value?.id === id) problem.value = errorText(t, te, asApiError(e))
+    if (currentKey.value === key) problem.value = errorText(t, te, asApiError(e))
   } finally {
     value = undefined
-    if (sending.value === id) sending.value = null
+    if (sending.value === key) sending.value = null
   }
 }
 
 /** The agent's request is done in the page: control is taken, the page's tab opens, the request waits there. */
 async function doInPage(q: WebQuestion): Promise<void> {
-  if (sending.value === q.id) return
-  sending.value = q.id
+  const key = itemKey(q.core, q.id)
+  if (sending.value === key) return
+  sending.value = key
   problem.value = null
   try {
-    await api.webSessionPause(q.session)
-    services.askInPage = [...services.askInPage, q.id]
-    const tab = openDesktopTab(q.session, 'web')
+    await api.webSessionPause(q.session, q.core)
+    services.askInPage = [...services.askInPage, key]
+    const tab = openDesktopTab(q.session, 'web', q.core ?? null)
     requestAnimationFrame(() => tab.desktop.focus())
   } catch (e) {
     problem.value = errorText(t, te, asApiError(e))
   } finally {
-    if (sending.value === q.id) sending.value = null
+    if (sending.value === key) sending.value = null
   }
 }
 </script>
@@ -123,11 +127,11 @@ async function doInPage(q: WebQuestion): Promise<void> {
 <template>
   <ModalDialog
     v-if="current"
-    :key="current.id"
+    :key="currentKey!"
     labelledby="web-prompt-title"
     :describedby="changed ? 'web-prompt-changed' : 'web-prompt-text'"
-    @cancel="send(current.id, 'cancel')"
-    @dismissed="send(current.id, 'cancel')"
+    @cancel="send(currentKey!, 'cancel')"
+    @dismissed="send(currentKey!, 'cancel')"
   >
     <div class="modal-body prompt" data-testid="web-prompt" :data-kind="current.kind" :data-variant="variant">
       <div class="modal-head" :data-tone="changed ? 'danger' : undefined">
@@ -185,6 +189,10 @@ async function doInPage(q: WebQuestion): Promise<void> {
         </template>
         <p v-else-if="current.kind === 'origin'" class="field-hint">{{ t('web.prompt.origin.help') }}</p>
         <dl class="facts">
+          <template v-if="coreTag(t, current.core)">
+            <dt>{{ t('cores.tag.label') }}</dt>
+            <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
+          </template>
           <template v-if="current.kind !== 'origin'">
             <dt>{{ t('web.prompt.label.site') }}</dt>
             <dd data-testid="web-prompt-site">{{ current.origin }}</dd>
@@ -220,24 +228,24 @@ async function doInPage(q: WebQuestion): Promise<void> {
 
       <!-- A new site and an unknown certificate: two plain buttons, and the refusal has the keyboard. -->
       <div v-if="current.kind === 'origin'" class="actions">
-        <button type="button" class="btn" data-testid="web-prompt-refuse" autofocus :disabled="busy" @click="send(current.id, 'refuse')">{{ t('web.prompt.origin.refuse') }}</button>
-        <button type="button" class="btn" data-testid="web-prompt-allow" :disabled="busy" @click="send(current.id, 'allow')">{{ t('web.prompt.origin.allow') }}</button>
+        <button type="button" class="btn" data-testid="web-prompt-refuse" autofocus :disabled="busy" @click="send(currentKey!, 'refuse')">{{ t('web.prompt.origin.refuse') }}</button>
+        <button type="button" class="btn" data-testid="web-prompt-allow" :disabled="busy" @click="send(currentKey!, 'allow')">{{ t('web.prompt.origin.allow') }}</button>
       </div>
       <div v-else-if="current.kind === 'certificate' && !changed" class="actions">
-        <button type="button" class="btn" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(current.id, 'reject')">{{ t('rdp.prompt.reject') }}</button>
-        <button type="button" class="btn" data-testid="web-prompt-accept" :disabled="busy" @click="send(current.id, 'accept')">{{ t('rdp.prompt.accept') }}</button>
+        <button type="button" class="btn" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
+        <button type="button" class="btn" data-testid="web-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</button>
       </div>
       <div v-else-if="current.kind === 'certificate'" class="actions">
-        <button type="button" class="btn btn-danger" data-testid="web-prompt-accept" :disabled="busy" @click="send(current.id, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
-        <button type="button" class="btn btn-primary" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(current.id, 'reject')">{{ t('rdp.prompt.reject') }}</button>
+        <button type="button" class="btn btn-danger" data-testid="web-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
+        <button type="button" class="btn btn-primary" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
       </div>
       <div v-else-if="current.kind === 'ask_user'" class="actions">
-        <button type="button" class="btn" data-testid="web-prompt-decline" :disabled="busy" @click="send(current.id, 'declined')">{{ t('web.ask.decline') }}</button>
+        <button type="button" class="btn" data-testid="web-prompt-decline" :disabled="busy" @click="send(currentKey!, 'declined')">{{ t('web.ask.decline') }}</button>
         <button type="button" class="btn btn-primary" data-testid="web-prompt-in-page" autofocus :disabled="busy" @click="doInPage(current)">
           <Icon name="keyboard" />{{ t('web.ask.inPageButton') }}
         </button>
       </div>
-      <form v-else class="prompt-form" @submit.prevent="send(current.id, 'text')">
+      <form v-else class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
         <div v-if="current.kind === 'auth'" class="field">
           <label for="web-prompt-account" data-testid="web-prompt-account-label">{{ t('web.prompt.auth.account') }}</label>
           <input
@@ -279,7 +287,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
           <p id="web-prompt-never-stored" class="field-hint">{{ otp ? t('web.prompt.secret.neverStoredCode') : t('web.prompt.secret.neverStored') }}</p>
         </div>
         <div class="actions">
-          <button type="button" class="btn" data-testid="web-prompt-cancel" :disabled="busy" @click="send(current.id, 'cancel')">{{ t('prompt.cancel') }}</button>
+          <button type="button" class="btn" data-testid="web-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="web-prompt-submit" :disabled="busy">{{ current.kind === 'auth' ? t('web.prompt.auth.submit') : t('web.prompt.secret.submit') }}</button>
         </div>
       </form>

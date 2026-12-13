@@ -21,6 +21,7 @@ import { services } from '../services'
 import { linkAsking } from '../ssh-link'
 import { errorText } from '../text'
 import Icon from './ui/Icon.vue'
+import { coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
@@ -33,8 +34,10 @@ const waiting = computed(() => Math.max(0, services.vncPrompts.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
 /** The question whose answer is on its way (per question, as in PasswordDialog.vue). */
-const sending = ref<number | null>(null)
-const busy = computed(() => current.value !== null && sending.value === current.value.id)
+const sending = ref<string | null>(null)
+/** The shown question's key: question ids are each core's own. */
+const currentKey = computed(() => (current.value ? itemKey(current.value.core, current.value.id) : null))
+const busy = computed(() => currentKey.value !== null && sending.value === currentKey.value)
 
 const apple = computed(() => current.value?.kind === 'apple_account')
 const fieldLabel = computed(() => {
@@ -45,26 +48,26 @@ const fieldLabel = computed(() => {
 })
 
 watch(
-  () => current.value?.id,
+  () => currentKey.value,
   () => (problem.value = null),
 )
 
-/** Answers question `id`; nothing happens when another question is shown by now. */
-async function send(id: number, choice: VncChoice): Promise<void> {
+/** Answers the question of `key` (its core and id); nothing happens when another question is shown by now. */
+async function send(key: string, choice: VncChoice): Promise<void> {
   const q = current.value
-  if (!q || q.id !== id || sending.value === id) return
+  if (!q || itemKey(q.core, q.id) !== key || sending.value === key) return
   let value: string | undefined
   if (choice === 'text') value = field.value?.value ?? ''
   if (field.value) field.value.value = ''
-  sending.value = id
+  sending.value = key
   problem.value = null
   try {
     await api.vncPromptAnswer(q.id, choice, value, q.core)
   } catch (e) {
-    if (current.value?.id === id) problem.value = errorText(t, te, asApiError(e))
+    if (currentKey.value === key) problem.value = errorText(t, te, asApiError(e))
   } finally {
     value = undefined
-    if (sending.value === id) sending.value = null
+    if (sending.value === key) sending.value = null
   }
 }
 </script>
@@ -72,11 +75,11 @@ async function send(id: number, choice: VncChoice): Promise<void> {
 <template>
   <ModalDialog
     v-if="current"
-    :key="current.id"
+    :key="currentKey!"
     labelledby="vnc-prompt-title"
     describedby="vnc-prompt-text"
-    @cancel="send(current.id, 'cancel')"
-    @dismissed="send(current.id, 'cancel')"
+    @cancel="send(currentKey!, 'cancel')"
+    @dismissed="send(currentKey!, 'cancel')"
   >
     <div class="modal-body prompt" data-testid="vnc-prompt" :data-kind="current.kind" :data-via="current.via ? 'tunnel' : 'direct'">
       <div class="modal-head">
@@ -98,6 +101,10 @@ async function send(id: number, choice: VncChoice): Promise<void> {
           <Icon name="alert" /><span>{{ t('vnc.prompt.direct') }}</span>
         </p>
         <dl class="facts">
+          <template v-if="coreTag(t, current.core)">
+            <dt>{{ t('cores.tag.label') }}</dt>
+            <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
+          </template>
           <dt>{{ t('vnc.prompt.label.server') }}</dt>
           <dd data-testid="vnc-prompt-target">{{ current.target }}</dd>
           <template v-if="current.via">
@@ -114,7 +121,7 @@ async function send(id: number, choice: VncChoice): Promise<void> {
           <dd data-testid="vnc-prompt-purpose">{{ current.purpose }}</dd>
         </dl>
       </ScrollArea>
-      <form class="prompt-form" @submit.prevent="send(current.id, 'text')">
+      <form class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
         <div class="field">
           <label for="vnc-prompt-field" data-testid="vnc-prompt-label">{{ fieldLabel }}</label>
           <input
@@ -138,7 +145,7 @@ async function send(id: number, choice: VncChoice): Promise<void> {
           <p id="vnc-prompt-never-stored" class="field-hint">{{ t('vnc.prompt.neverStored') }}</p>
         </div>
         <div class="actions">
-          <button type="button" class="btn" data-testid="vnc-prompt-cancel" :disabled="busy" @click="send(current.id, 'cancel')">{{ t('prompt.cancel') }}</button>
+          <button type="button" class="btn" data-testid="vnc-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="vnc-prompt-submit" :disabled="busy">{{ t('vnc.prompt.submit') }}</button>
         </div>
       </form>

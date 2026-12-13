@@ -4,8 +4,9 @@
 // under each of them (the same host, one target). The registry lists everything it knows; the
 // knowledge base adds what is described (facts, notes, a document). While the view is open it follows the `kb_changed`
 // event, which carries no text: the page asks again for what it shows.
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
+import { app } from './state'
 import {
   KB_CHANGED_EVENT,
   kbApi,
@@ -276,4 +277,16 @@ export async function initKb(): Promise<void> {
   await listenShown(KB_CHANGED_EVENT, () => {
     if (kb.open) void reloadKb()
   })
+  // The view shows the active core's systems and knowledge base: another active core empties it, and an open view
+  // reads that core's at once.
+  watch(
+    () => app.state?.active_core,
+    (core, before) => {
+      if (before === undefined || core === before) return
+      const open = kb.open
+      resetKb()
+      kb.open = open
+      if (open) void reloadKb()
+    },
+  )
 }

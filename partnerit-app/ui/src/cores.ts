@@ -7,7 +7,7 @@
 // person, or by Rust after its address.
 import { listen } from '@tauri-apps/api/event'
 import { reactive, watch } from 'vue'
-import { coresApi, listenCore, type ApiError, type CoreLinkState, type CoreLogin, type CoreQuestion, type CoreRow, type CoresView } from './api'
+import { coresApi, listenCore, type ApiError, type CoreLinkState, type CoreLogin, type CoreQuestion, type CoreRow, type CoresView, type Delegation } from './api'
 import { app, isStandalone } from './state'
 
 type T = (key: string, named?: Record<string, unknown>) => string
@@ -63,7 +63,52 @@ export function coreLabel(t: T, row: CoreRow | null | undefined): string {
   return row.name || row.id
 }
 
-/** Where the core is, as one literal: `account@host:port` for WSS, the destination for SSH; none for the local core. */
+// ---- which core a thing belongs to (tabs, session lists, questions, holds)
+//
+// Every core numbers its own terminals, questions, holds and agents, so the page keys and matches them by core and id
+// (`itemKey`). On screen a thing names its core only when that tells the person something: while the window holds
+// links to more than one core, or when the thing belongs to a core that is not the active one. With a single core in
+// use the status bar already names it, and a name repeated on every tab and question would be noise. The local core
+// is named "This computer" in these places, so a line labelled "Core" does not read "Core: Core".
+
+/** The key of an item a core numbers itself (a question, a hold, a terminal, an agent): its core and its id. */
+export const itemKey = (core: string | null | undefined, id: string | number): string => `${core ?? ''}\u0000${id}`
+
+/** The row of the core `id` on the list of cores. */
+export const coreRow = (id: string | null | undefined): CoreRow | undefined => (id ? cores.view?.cores.find((c) => c.id === id) : undefined)
+
+/** Whether the window holds a live link to the core of this row: linked, or being linked again after a break. */
+export const holdsLink = (row: CoreRow): boolean => row.link?.state === 'linked' || (row.link?.state === 'failed' && Boolean(row.link.reconnect))
+
+/** How many cores the window holds a live link to now. */
+export const linkedCount = (): number => cores.view?.cores.filter(holdsLink).length ?? 0
+
+/** A core's short name where a line or a tag already says "Core": "This computer" for the local core. */
+export function coreShortName(t: T, row: CoreRow | null | undefined): string {
+  if (!row) return t('cores.unknown')
+  if (row.transport === 'local') return t('cores.tag.local')
+  return row.name || row.id
+}
+
+/** Whether a thing of the core `core` names its core on screen (see the head of this part). */
+export function coreTagShown(core: string | null | undefined): boolean {
+  if (!core) return false
+  return linkedCount() > 1 || core !== (app.state?.active_core ?? cores.view?.active ?? null)
+}
+
+/** The core a thing belongs to, by its short name, when it is to be named; null otherwise. */
+export function coreTag(t: T, core: string | null | undefined): string | null {
+  if (!coreTagShown(core)) return null
+  return coreRow(core) ? coreShortName(t, coreRow(core)) : (core ?? null)
+}
+
+/** Whether the window's link to `core` is down and being linked again: what its tabs show is the last picture. */
+export function coreLinkDown(core: string | null | undefined): boolean {
+  const row = coreRow(core)
+  return row?.link?.state === 'failed' && Boolean(row.link.reconnect)
+}
+
+/** Where the core is, as one literal:`account@host:port` for WSS, the destination for SSH; none for the local core. */
 export function coreAddress(row: CoreRow): string | null {
   if (row.transport === 'wss') return `${row.account ?? ''}@${row.host ?? ''}${row.port ? `:${row.port}` : ''}`
   if (row.transport === 'ssh') return row.destination ?? null
@@ -153,6 +198,34 @@ export function loginText(t: T, login: CoreLogin): string {
 /** The tone of a login: signed in is a success, a login that ended needs attention, none yet is neutral. */
 export const loginTone = (login: CoreLogin): 'success' | 'neutral' | 'warning' =>
   login.state === 'signed_in' ? 'success' : login.state === 'needs_login' ? 'warning' : 'neutral'
+
+// ---- the single sign-on of the active core (`app.state.delegation`, server mode)
+
+/** The single sign-on of the active core while it is worth saying: signing in, or failed; null otherwise. */
+export function delegationShown(): Delegation | null {
+  const d = app.state?.delegation
+  if (!d || isStandalone()) return null
+  return d
+}
+
+/** The core a single sign-on goes through, by its short name; null before the first core is asked. */
+function delegationThrough(t: T, d: Delegation): string | null {
+  return d.through ? coreShortName(t, coreRow(d.through) ?? null) || d.through : null
+}
+
+/** The single sign-on in words: "Signing in through “Jumphost”…", "Signed in through “Jumphost”", or why it failed. */
+export function delegationText(t: T, te: Te, d: Delegation): string {
+  const through = delegationThrough(t, d)
+  if (d.state === 'signing_in') return through ? t('cores.sso.signingInThrough', { core: through }) : t('cores.sso.signingIn')
+  if (d.state === 'signed_in') return through ? t('cores.sso.signedInThrough', { core: through }) : t('cores.sso.signedIn')
+  const code = d.code ?? 'other'
+  const reason = te(`cores.sso.code.${code}`) ? t(`cores.sso.code.${code}`) : t('cores.sso.code.other', { code })
+  return `${t('cores.sso.failed')} ${reason}`
+}
+
+/** The tone of a single sign-on: under way is neutral, done a success, failed needs attention. */
+export const delegationTone = (d: Delegation): 'success' | 'neutral' | 'warning' =>
+  d.state === 'signed_in' ? 'success' : d.state === 'failed' ? 'warning' : 'neutral'
 
 // ---- the pairing code: 16 characters of Crockford's base32, shown in four groups (`ABCD-EFGH-JKMN-PQRS`)
 

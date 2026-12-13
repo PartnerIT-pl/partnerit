@@ -1540,11 +1540,11 @@
     "indicator": {
       "label": "Rdzeń",
       "local": "lokalny",
-      "tip": "Używany rdzeń PartnerIT. Otwiera listę rdzeni"
+      "tip": "Używany rdzeń PartnerIT. Wybierz inny rdzeń"
     },
     "list": {
       "legend": "Rdzenie PartnerIT",
-      "hint": "Okno pracuje z jednym rdzeniem naraz: używany rdzeń uruchamia Twoje terminale, sesje i agentów.",
+      "hint": "Okno może być połączone z kilkoma rdzeniami naraz. Używany rdzeń to ten, którego sesje, agentów i systemy okno pokazuje; każda karta zostaje przy rdzeniu, na którym ją otwarto.",
       "unread": "Nie udało się odczytać listy rdzeni.",
       "inUse": "w użyciu",
       "use": "Użyj",
@@ -1552,7 +1552,7 @@
       "remove": "Usuń…",
       "repair": "Sparuj ponownie…",
       "add": "Dodaj rdzeń…",
-      "switchHint": "Gdy użyjesz innego rdzenia, praca na obecnym toczy się tam dalej, już bez tego okna.",
+      "switchHint": "Gdy użyjesz innego rdzenia, połączenia z pozostałymi zostają: ich karty są dalej otwarte, a praca toczy się dalej.",
       "switched": "Okno używa teraz rdzenia „{name}”.",
       "removed": "Usunięto „{name}”, a klucz okna został tam unieważniony.",
       "removedKept": "Usunięto „{name}” z listy.",
@@ -1562,7 +1562,9 @@
         "x11": "Przekazuje X11 na jumphosta.",
         "both": "Przekazuje agenta SSH i X11 na jumphosta."
       },
-      "forwardsFixed": "Aby to zmienić, usuń rdzeń i dodaj go ponownie."
+      "forwardsFixed": "Aby to zmienić, usuń rdzeń i dodaj go ponownie.",
+      "atStart": "Łączony przy każdym uruchomieniu okna",
+      "whenUsed": "Łączony, gdy go używasz"
     },
     "register": {
       "choose": {
@@ -1644,7 +1646,9 @@
         "title": "Ponowne parowanie z „{name}”",
         "intro": "Rdzeń nie przyjmuje już tego okna albo zmienił certyfikat. Utwórz na jumphoście nowy kod parowania i wpisz go poniżej.",
         "submit": "Sparuj ponownie"
-      }
+      },
+      "atStart": "Łącz z tym rdzeniem przy każdym uruchomieniu",
+      "atStartHint": "Okno połączy się z nim od razu i przy każdym uruchomieniu, więc jego sesje i pytania dotrą do Ciebie także wtedy, gdy używasz innego rdzenia. W przeciwnym razie połączy się z nim, gdy pierwszy raz go użyjesz."
     },
     "remove": {
       "title": "Usunąć rdzeń „{name}”?",
@@ -1717,6 +1721,40 @@
       "signedInPlain": "Zalogowano",
       "signedOut": "Nie zalogowano",
       "needsLogin": "Wymaga ponownego logowania"
+    },
+    "tag": {
+      "local": "Ten komputer",
+      "label": "Rdzeń",
+      "line": "Rdzeń: {core}"
+    },
+    "elsewhere": {
+      "text": "Ta karta należy do rdzenia „{core}”, którego teraz nie używasz. Praca toczy się tam dalej; użyj tego rdzenia, aby zobaczyć tu jej stan i sterowanie.",
+      "use": "Użyj „{core}”"
+    },
+    "menu": {
+      "group": "Używany rdzeń",
+      "manage": "Zarządzaj rdzeniami…",
+      "failed": "Nie udało się przełączyć na „{name}”"
+    },
+    "sso": {
+      "signingIn": "Logowanie przez inny rdzeń…",
+      "signingInThrough": "Logowanie przez „{core}”…",
+      "signedIn": "Zalogowano przez inny rdzeń",
+      "signedInThrough": "Zalogowano przez „{core}”",
+      "failed": "Nie udało się zalogować przez inny rdzeń.",
+      "code": {
+        "sso_no_signed_in_core": "Żaden inny połączony rdzeń nie jest zalogowany na tym serwerze i tym kontem. Zaloguj się, aby kontynuować.",
+        "unknown_window_key": "Serwer nie zna klucza tego okna, więc żaden inny rdzeń nie może go zalogować. Zaloguj się, aby kontynuować.",
+        "window_key_revoked": "Klucz tego okna został unieważniony na serwerze, więc żaden inny rdzeń nie może go zalogować. Zaloguj się, aby kontynuować.",
+        "invalid_window_key": "Serwer nie przyjął klucza tego okna. Zaloguj się, aby kontynuować.",
+        "invalid_target": "Serwer nie przyjął tego rdzenia do logowania jednokrotnego. Zaloguj się, aby kontynuować.",
+        "stale_ticket": "Nie udało się na czas przekazać logowania z drugiego rdzenia. Zaloguj się, aby kontynuować.",
+        "rate_limited": "Serwer na razie odmawia: zbyt wiele logowań w krótkim czasie. Odczekaj chwilę albo zaloguj się, aby kontynuować.",
+        "sso_other_owner": "Drugi rdzeń jest zalogowany jako inna osoba, więc nie może zalogować tego rdzenia. Zaloguj się, aby kontynuować.",
+        "sso_cancelled": "Logowanie jednokrotne przerwano: zmieniło się połączenie z rdzeniem albo otwarto okno logowania.",
+        "delegation_refused": "Serwer odmówił przekazania logowania temu rdzeniowi. Zaloguj się, aby kontynuować.",
+        "other": "Serwer odmówił ({code}). Zaloguj się, aby kontynuować."
+      }
     }
   },
   "coreLink": {

@@ -38,7 +38,7 @@ const props = withDefaults(
     activate?: boolean
     /** Start on this step, with these values typed (pairing a known WSS core again). */
     start?: Step
-    preset?: { name?: string; host?: string; port?: number; account?: string; behindProxy?: boolean }
+    preset?: { name?: string; host?: string; port?: number; account?: string; behindProxy?: boolean; connectAtStart?: boolean }
     /** The id of the step's heading, which names the dialog. */
     titleId?: string
   }>(),
@@ -68,8 +68,9 @@ const wss = reactive({
   port: String(props.preset?.port ?? 7443),
   account: props.preset?.account ?? '',
   behindProxy: props.preset?.behindProxy ?? false,
+  connectAtStart: props.preset?.connectAtStart ?? false,
 })
-const ssh = reactive({ name: '', destination: '', options: '', x11: false, agent: false })
+const ssh = reactive({ name: '', destination: '', options: '', x11: false, agent: false, connectAtStart: false })
 const errors = reactive<Partial<Record<FieldName, string>>>({})
 /** The fields the person has typed in: a field is checked on leaving only after that. */
 const edited = new Set<FieldName>()
@@ -260,6 +261,7 @@ async function pair(): Promise<void> {
         account: wss.account.trim(),
         behindProxy: wss.behindProxy,
         activate: props.activate,
+        connectAtStart: wss.connectAtStart,
       },
       code,
     )
@@ -286,6 +288,7 @@ async function addSsh(): Promise<void> {
       forwardX11: ssh.x11,
       forwardAgent: ssh.agent,
       activate: props.activate,
+      connectAtStart: ssh.connectAtStart,
     })
     emit('done', view)
   } catch (e) {
@@ -450,6 +453,13 @@ const title = computed(() =>
           />
         </template>
       </FormField>
+      <div class="setting-choice">
+        <label class="choice">
+          <input v-model="wss.connectAtStart" type="checkbox" aria-describedby="core-at-start-hint" data-testid="core-connect-at-start" />
+          <span>{{ t('cores.register.atStart') }}</span>
+        </label>
+        <p id="core-at-start-hint" class="field-hint">{{ t('cores.register.atStartHint') }}</p>
+      </div>
       <details ref="more" class="core-more" :open="wss.port !== '7443' || wss.behindProxy || undefined">
         <summary>{{ t('cores.register.wss.more') }}</summary>
         <div class="core-more-body">
@@ -542,6 +552,13 @@ const title = computed(() =>
           />
         </template>
       </FormField>
+      <div class="setting-choice">
+        <label class="choice">
+          <input v-model="ssh.connectAtStart" type="checkbox" aria-describedby="core-ssh-at-start-hint" data-testid="core-connect-at-start" />
+          <span>{{ t('cores.register.atStart') }}</span>
+        </label>
+        <p id="core-ssh-at-start-hint" class="field-hint">{{ t('cores.register.atStartHint') }}</p>
+      </div>
       <fieldset class="setting-set">
         <legend>{{ t('cores.register.ssh.forwarding') }}</legend>
         <div class="setting-choice">

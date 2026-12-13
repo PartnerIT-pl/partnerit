@@ -82,6 +82,20 @@ export interface AppState {
   core: CoreLinkState
   /** The id of the active core on the list of cores (`cores_list`); null while there is none. */
   active_core: string | null
+  /** The single sign-on of the active core by delegation from another core of the list (server mode); null or absent
+   * while the window has not tried it on this core. */
+  delegation?: Delegation | null
+}
+
+/**
+ * The single sign-on of the active core (src-tauri/src/app_state.rs `Delegation`): `signing_in` through the core
+ * `through` (null before the first core is asked), `signed_in` through it, or `failed` with the code of why
+ * (`sso_no_signed_in_core`, or the refusal of the last core tried).
+ */
+export interface Delegation {
+  state: 'signing_in' | 'signed_in' | 'failed'
+  through: string | null
+  code: string | null
 }
 
 /**
@@ -392,6 +406,8 @@ export interface AgentCliState {
 
 /** One agent launch (src-tauri/src/agents.rs). Never a credential or text of the agent's conversation. */
 export interface AgentView {
+  /** The core of the launch (set by the page, services.ts): terminal ids are each core's own. */
+  core?: string
   /** The terminal of the launch (its tab). */
   terminal: string
   /** The conversation of the launch: the identifier its audit records carry. */
@@ -432,6 +448,8 @@ export interface AgentView {
  * it; never when the user closed the tab or the login ended.
  */
 export interface AgentEnded {
+  /** The core of the launch (set by the page, services.ts). */
+  core?: string
   /** The terminal of the launch (its tab). */
   terminal: string
   conversation: string
@@ -523,6 +541,8 @@ export interface WebPage {
  * session may share a name, and a VNC session and its SSH tunnel always do.
  */
 export interface SessionRow {
+  /** The core of the session (set by the page, services.ts): session names are each core's own. */
+  core?: string
   /** `ssh`: the `session_*` commands act on it; `rdp`: the `rdp_session_*` and `rdp_view_*` commands; `vnc`: the
    * `vnc_session_*` and `vnc_view_*` commands; `tunnel`: the SSH tunnel of the VNC session of the same name, no
    * commands (it ends with its session); `web`: the `web_session_*` and `web_view_*` commands. */
@@ -922,21 +942,21 @@ export const api = {
   approvalsPending: (core?: string | null) => invoke<HoldView[]>('approvals_pending', on(core)),
   approvalDecide: (id: string, decision: 'approve' | 'cancel', core?: string) => invoke<void>('approval_decide', { id, decision, ...on(core) }),
   agentStart: (request: AgentStartRequest) => invoke<AgentView>('agent_start', { request }),
-  agentsList: () => invoke<AgentView[]>('agents_list'),
-  sessionsList: () => invoke<SessionRow[]>('sessions_list'),
-  sessionPause: (name: string) => invoke<void>('session_pause', { name }),
-  sessionResume: (name: string) => invoke<void>('session_resume', { name }),
-  sessionDisconnect: (name: string) => invoke<void>('session_disconnect', { name }),
-  sessionView: (name: string) => invoke<SessionViewOpened>('session_view', { name }),
+  agentsList: (core?: string | null) => invoke<AgentView[]>('agents_list', on(core)),
+  sessionsList: (core?: string | null) => invoke<SessionRow[]>('sessions_list', on(core)),
+  sessionPause: (name: string, core?: string | null) => invoke<void>('session_pause', { name, ...on(core) }),
+  sessionResume: (name: string, core?: string | null) => invoke<void>('session_resume', { name, ...on(core) }),
+  sessionDisconnect: (name: string, core?: string | null) => invoke<void>('session_disconnect', { name, ...on(core) }),
+  sessionView: (name: string, core?: string | null) => invoke<SessionViewOpened>('session_view', { name, ...on(core) }),
   rdpPromptsPending: (core?: string | null) => invoke<RdpPromptsView>('rdp_prompts_pending', on(core)),
   /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
   rdpPromptAnswer: (id: number, choice: RdpChoice, value?: string, core?: string) => invoke<void>('rdp_prompt_answer', { id, choice, value, ...on(core) }),
   /** The user takes control of an RDP session: the agents' input is refused until the user gives it back. */
-  rdpSessionPause: (name: string) => invoke<void>('rdp_session_pause', { name }),
-  rdpSessionResume: (name: string) => invoke<void>('rdp_session_resume', { name }),
+  rdpSessionPause: (name: string, core?: string | null) => invoke<void>('rdp_session_pause', { name, ...on(core) }),
+  rdpSessionResume: (name: string, core?: string | null) => invoke<void>('rdp_session_resume', { name, ...on(core) }),
   /** Gives the session's lease to one of the window's agents; returns the previous holder's short id. */
-  rdpSessionTakeover: (name: string, conversation: string) => invoke<string | null>('rdp_session_takeover', { name, conversation }),
-  rdpSessionDisconnect: (name: string) => invoke<void>('rdp_session_disconnect', { name }),
+  rdpSessionTakeover: (name: string, conversation: string, core?: string | null) => invoke<string | null>('rdp_session_takeover', { name, conversation, ...on(core) }),
+  rdpSessionDisconnect: (name: string, core?: string | null) => invoke<void>('rdp_session_disconnect', { name, ...on(core) }),
   rdpViewOpen: (name: string, onFrame: Channel<RdpViewMessage>, core?: string | null) => invoke<RdpViewOpened>('rdp_view_open', { name, onFrame, ...on(core) }),
   rdpViewAck: (view: number, count: number, core?: string | null) => invoke<void>('rdp_view_ack', { view, count, ...on(core) }),
   rdpViewClose: (view: number, core?: string | null) => invoke<void>('rdp_view_close', { view, ...on(core) }),
@@ -947,12 +967,12 @@ export const api = {
   /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
   vncPromptAnswer: (id: number, choice: VncChoice, value?: string, core?: string) => invoke<void>('vnc_prompt_answer', { id, choice, value, ...on(core) }),
   /** The user takes control of a VNC session: the agents' input is refused until the user gives it back. */
-  vncSessionPause: (name: string) => invoke<void>('vnc_session_pause', { name }),
-  vncSessionResume: (name: string) => invoke<void>('vnc_session_resume', { name }),
+  vncSessionPause: (name: string, core?: string | null) => invoke<void>('vnc_session_pause', { name, ...on(core) }),
+  vncSessionResume: (name: string, core?: string | null) => invoke<void>('vnc_session_resume', { name, ...on(core) }),
   /** Gives the session's lease to one of the window's agents; returns the previous holder's short id. */
-  vncSessionTakeover: (name: string, conversation: string) => invoke<string | null>('vnc_session_takeover', { name, conversation }),
+  vncSessionTakeover: (name: string, conversation: string, core?: string | null) => invoke<string | null>('vnc_session_takeover', { name, conversation, ...on(core) }),
   /** Ends the session and its SSH tunnel. */
-  vncSessionDisconnect: (name: string) => invoke<void>('vnc_session_disconnect', { name }),
+  vncSessionDisconnect: (name: string, core?: string | null) => invoke<void>('vnc_session_disconnect', { name, ...on(core) }),
   // The VNC view (src-tauri/src/vnc_view.rs): the same frames and input as RDP, the commands named `vnc_view_*`.
   vncViewOpen: (name: string, onFrame: Channel<RdpViewMessage>, core?: string | null) => invoke<RdpViewOpened>('vnc_view_open', { name, onFrame, ...on(core) }),
   vncViewAck: (view: number, count: number, core?: string | null) => invoke<void>('vnc_view_ack', { view, count, ...on(core) }),
@@ -964,31 +984,31 @@ export const api = {
   /** `value` (and `account` for HTTP authentication) only with `choice: 'text'`; they go to Rust and nowhere else. */
   webPromptAnswer: (id: number, choice: WebChoice, value?: string, account?: string, core?: string) =>
     invoke<void>('web_prompt_answer', { id, choice, value, account, ...on(core) }),
-  webSessionPause: (name: string) => invoke<void>('web_session_pause', { name }),
-  webSessionResume: (name: string) => invoke<void>('web_session_resume', { name }),
-  webSessionTakeover: (name: string, conversation: string) => invoke<string | null>('web_session_takeover', { name, conversation }),
+  webSessionPause: (name: string, core?: string | null) => invoke<void>('web_session_pause', { name, ...on(core) }),
+  webSessionResume: (name: string, core?: string | null) => invoke<void>('web_session_resume', { name, ...on(core) }),
+  webSessionTakeover: (name: string, conversation: string, core?: string | null) => invoke<string | null>('web_session_takeover', { name, conversation, ...on(core) }),
   /** Ends the session: the browser closes and its profile (cookies, the login) is removed. */
-  webSessionDisconnect: (name: string) => invoke<void>('web_session_disconnect', { name }),
+  webSessionDisconnect: (name: string, core?: string | null) => invoke<void>('web_session_disconnect', { name, ...on(core) }),
   webViewOpen: (name: string, onFrame: Channel<RdpViewMessage>, core?: string | null) => invoke<RdpViewOpened>('web_view_open', { name, onFrame, ...on(core) }),
   webViewAck: (view: number, count: number, core?: string | null) => invoke<void>('web_view_ack', { view, count, ...on(core) }),
   webViewClose: (view: number, core?: string | null) => invoke<void>('web_view_close', { view, ...on(core) }),
   webViewInput: (name: string, events: RdpInput[], core?: string | null) => invoke<number>('web_view_input', { name, events, ...on(core) }),
   /** The page's viewport in CSS pixels (the panel's size). */
-  webViewResize: (name: string, width: number, height: number) => invoke<void>('web_view_resize', { name, width, height }),
-  webSelectOptions: (name: string) => invoke<WebSelect | null>('web_select_options', { name }),
-  webSelectChoose: (name: string, reference: string, index: number) => invoke<void>('web_select_choose', { name, reference, index }),
+  webViewResize: (name: string, width: number, height: number, core?: string | null) => invoke<void>('web_view_resize', { name, width, height, ...on(core) }),
+  webSelectOptions: (name: string, core?: string | null) => invoke<WebSelect | null>('web_select_options', { name, ...on(core) }),
+  webSelectChoose: (name: string, reference: string, index: number, core?: string | null) => invoke<void>('web_select_choose', { name, reference, index, ...on(core) }),
   /** `text` only for `prompt`; it is not recorded. */
-  webDialogAnswer: (name: string, accept: boolean, text?: string) => invoke<void>('web_dialog_answer', { name, accept, text }),
+  webDialogAnswer: (name: string, accept: boolean, text?: string, core?: string | null) => invoke<void>('web_dialog_answer', { name, accept, text, ...on(core) }),
   webStatus: () => invoke<WebStatus>('web_status'),
   /** The PNG picture of the element a held web call is about. */
   approvalPicture: (id: string, core?: string) => invoke<ArrayBuffer>('approval_picture', { id, ...on(core) }),
   // The user's own navigation while in control (work package job-z9y; refused with `not_in_control` otherwise).
-  webTabs: (name: string) => invoke<WebTabs>('web_tabs', { name }),
-  webUserNavigate: (name: string, url: string) => invoke<void>('web_user_navigate', { name, url }),
-  webUserBack: (name: string) => invoke<void>('web_user_back', { name }),
-  webUserTabSelect: (name: string, tab: string) => invoke<void>('web_user_tab_select', { name, tab }),
-  webUserTabClose: (name: string, tab: string) => invoke<void>('web_user_tab_close', { name, tab }),
-  webUserTabNew: (name: string, url: string | null) => invoke<void>('web_user_tab_new', { name, url }),
+  webTabs: (name: string, core?: string | null) => invoke<WebTabs>('web_tabs', { name, ...on(core) }),
+  webUserNavigate: (name: string, url: string, core?: string | null) => invoke<void>('web_user_navigate', { name, url, ...on(core) }),
+  webUserBack: (name: string, core?: string | null) => invoke<void>('web_user_back', { name, ...on(core) }),
+  webUserTabSelect: (name: string, tab: string, core?: string | null) => invoke<void>('web_user_tab_select', { name, tab, ...on(core) }),
+  webUserTabClose: (name: string, tab: string, core?: string | null) => invoke<void>('web_user_tab_close', { name, tab, ...on(core) }),
+  webUserTabNew: (name: string, url: string | null, core?: string | null) => invoke<void>('web_user_tab_new', { name, url, ...on(core) }),
   auditPage: (filter: AuditFilter, before: number | null, limit: number, after: number | null) =>
     invoke<AuditPage>('audit_page', { filter, before, limit, after }),
   auditFacets: () => invoke<AuditFacets>('audit_facets'),

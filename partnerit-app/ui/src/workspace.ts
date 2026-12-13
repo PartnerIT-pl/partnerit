@@ -1,9 +1,12 @@
-// The open terminals and desktop views of the window and which one is shown.
+// The open terminals and desktop views of the window and which one is shown. Every tab keeps the core it was opened on
+// (`tabCore`), whichever core is active later: what it does goes to that core, and it matches only that core's agent
+// or session.
 import { markRaw, reactive } from 'vue'
-import { api, asApiError, type AgentCli, type OpenRequest } from './api'
+import { api, asApiError, shownCore, type AgentCli, type OpenRequest } from './api'
 import { DesktopSession } from './desktop-session'
 import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type DesktopKind } from './services'
 import { TerminalSession } from './terminal-session'
+import { app } from './state'
 
 export interface Tab {
   key: number
@@ -42,6 +45,16 @@ export type AnyTab = Tab | DesktopTab
 
 export const isDesktop = (tab: AnyTab): tab is DesktopTab => 'desktop' in tab
 
+/** The core a tab belongs to (its id on the list of cores). */
+export const tabCore = (tab: AnyTab): string | null => (isDesktop(tab) ? tab.desktop.core : tab.session.core)
+
+/**
+ * Whether a tab belongs to a core that is not the active one: its terminal or picture goes on, but the lists that tell
+ * its agent's guard, its session's control and its end are the active core's, so the tab says where its core is
+ * instead (CoreElsewhere.vue). Reactive through the application's state.
+ */
+export const elsewhere = (core: string | null): boolean => core !== (app.state?.active_core ?? null)
+
 // Tabs are `markRaw`, so the reactive array keeps their identity and types; only the list and the choice are tracked.
 export const workspace = reactive({
   tabs: [] as Tab[],
@@ -61,15 +74,15 @@ export function stripTabs(): AnyTab[] {
  * has control (the session is paused for the agents); closing the tab leaves the session as it is. One view per
  * session: an open one is shown again.
  */
-export function openDesktopTab(name: string, kind: DesktopKind = 'rdp'): DesktopTab {
-  const existing = workspace.desktops.find((d) => d.name === name && d.kind === kind)
+export function openDesktopTab(name: string, kind: DesktopKind = 'rdp', core: string | null = shownCore()): DesktopTab {
+  const existing = workspace.desktops.find((d) => d.name === name && d.kind === kind && d.desktop.core === core)
   if (existing) {
     workspace.activeKey = existing.key
     return existing
   }
   const key = nextKey++
-  const desktop = new DesktopSession(name, kind)
-  desktop.inputAllowed = () => userHasControl(sessionOf(name, kind))
+  const desktop = new DesktopSession(name, kind, core)
+  desktop.inputAllowed = () => userHasControl(sessionOf(name, kind, core))
   const tab: DesktopTab = markRaw({ key, number: key, desktop, kind, name })
   workspace.desktops.push(tab)
   workspace.activeKey = key
@@ -82,13 +95,13 @@ export function activeDesktop(): DesktopTab | undefined {
 }
 
 /** The session of a desktop tab, while it exists. */
-export const sessionOfTab = (tab: DesktopTab) => sessionOf(tab.name, tab.kind)
+export const sessionOfTab = (tab: DesktopTab) => sessionOf(tab.name, tab.kind, tab.desktop.core)
 
 /** The user takes control of the session: the agents are paused until the user gives it back. */
 export async function takeControl(tab: DesktopTab): Promise<void> {
   tab.desktop.state.problem = null
   try {
-    await CONTROL[tab.kind].pause(tab.name)
+    await CONTROL[tab.kind].pause(tab.name, tab.desktop.core)
   } catch (e) {
     tab.desktop.state.problem = asApiError(e)
   }
@@ -103,8 +116,8 @@ export async function giveBackControl(tab: DesktopTab): Promise<void> {
   tab.desktop.state.problem = null
   tab.desktop.releaseAll()
   try {
-    await CONTROL[tab.kind].resume(tab.name)
-    if (tab.kind === 'web') await finishAskedInPage(tab.name)
+    await CONTROL[tab.kind].resume(tab.name, tab.desktop.core)
+    if (tab.kind === 'web') await finishAskedInPage(tab.name, tab.desktop.core)
   } catch (e) {
     tab.desktop.state.problem = asApiError(e)
   }
@@ -157,20 +170,21 @@ export function openAgentTab(
  * open one is shown again.
  */
 export function openSessionTab(name: string): Tab {
-  const existing = workspace.tabs.find((t) => t.view === name)
+  const core = shownCore()
+  const existing = workspace.tabs.find((t) => t.view === name && t.session.core === core)
   if (existing) {
     workspace.activeKey = existing.key
     return existing
   }
   const key = nextKey++
   const opener = async () => {
-    const v = await api.sessionView(name)
+    const v = await api.sessionView(name, core)
     return { id: v.terminal, size: { cols: v.cols, rows: v.rows } }
   }
   const session = new TerminalSession(opener)
   const tab: Tab = markRaw({ key, number: key, session, view: name })
   // Typed text is sent only while the session is paused by the user.
-  session.inputAllowed = () => Boolean(sessionOf(name)?.paused)
+  session.inputAllowed = () => Boolean(sessionOf(name, 'ssh', core)?.paused)
   session.term.options.disableStdin = true
   workspace.tabs.push(tab)
   workspace.activeKey = key
@@ -184,7 +198,7 @@ export async function closeTab(key: number): Promise<void> {
   const closing = strip[at]
   if (isDesktop(closing)) workspace.desktops.splice(workspace.desktops.indexOf(closing), 1)
   else workspace.tabs.splice(workspace.tabs.indexOf(closing), 1)
-  if (!isDesktop(closing) && closing.session.id) forgetEnded(closing.session.id)
+  if (!isDesktop(closing) && closing.session.id) forgetEnded(closing.session.id, closing.session.core)
   if (workspace.activeKey === key) {
     // The tab that took its place in the strip, else the one before it.
     const rest = stripTabs()
@@ -197,9 +211,9 @@ export function activate(key: number): void {
   workspace.activeKey = key
 }
 
-/** The tab whose terminal is `terminal`, if it is open. */
-export function tabOfTerminal(terminal: string): Tab | undefined {
-  return workspace.tabs.find((t) => t.session.id === terminal)
+/** The tab whose terminal is `terminal` on `core`, if it is open. */
+export function tabOfTerminal(terminal: string, core: string | null): Tab | undefined {
+  return workspace.tabs.find((t) => t.session.id === terminal && t.session.core === core)
 }
 
 /** The tab that is shown, if any. */

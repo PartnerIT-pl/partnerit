@@ -4,6 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { api, asApiError } from '../api'
 import { cliAdvice } from '../agent-clis'
 import { agentOf, endedOf, sessionOf } from '../services'
+import { elsewhere } from '../workspace'
+import CoreElsewhere from './CoreElsewhere.vue'
 import { agentEndText, closeText, errorText } from '../text'
 import { withKeys } from '../keyboard'
 import { closeTab, type Tab } from '../workspace'
@@ -18,7 +20,10 @@ const host = ref<HTMLElement | null>(null)
 const session = props.tab.session
 
 // The launch of an agent tab; read again when the session's state changes (its terminal id is set before it runs).
-const agent = computed(() => (props.tab.agent && session.state.status !== 'starting' ? agentOf(session.id) : undefined))
+const agent = computed(() => (props.tab.agent && session.state.status !== 'starting' ? agentOf(session.id, session.core) : undefined))
+// An agent's tab or a session's view on a core that is not the active one: its guard or its session's control is
+// told by that core's lists, so the bar says where the tab's core is instead. A plain terminal needs no bar.
+const away = computed(() => Boolean(props.tab.agent || props.tab.view) && elsewhere(session.core))
 const missing = computed(() => {
   const a = agent.value
   if (!a) return ''
@@ -42,12 +47,12 @@ const directoryTip = computed(() => {
 // The agent's program ended by itself and not cleanly (a clean end closes the tab, TerminalWorkspace.vue): the bar
 // says how, in the place of the guard state, and the last screen stays until the user closes the tab. It is said
 // once through the page's live region (TerminalWorkspace.vue), so the bar itself is not a live region.
-const ended = computed(() => (props.tab.agent && session.state.status !== 'starting' ? endedOf(session.id) : undefined))
+const ended = computed(() => (props.tab.agent && session.state.status !== 'starting' ? endedOf(session.id, session.core) : undefined))
 const endedText = computed(() => (ended.value ? agentEndText(t, t(`agent.cli.${ended.value.cli}`), ended.value) : ''))
 
 // The view of an SSH session (the sessions panel's "Watch"): read-only while agents may use the session, writable only
 // while the user has paused it. The keys are refused in Rust as well (`terminal_input`).
-const viewed = computed(() => (props.tab.view ? sessionOf(props.tab.view) : undefined))
+const viewed = computed(() => (props.tab.view ? sessionOf(props.tab.view, 'ssh', session.core) : undefined))
 const paused = computed(() => Boolean(viewed.value?.paused))
 const problem = ref<string | null>(null)
 // An agent launch the core refused for its CLI: what to do on the core's computer, under the refusal.
@@ -76,9 +81,9 @@ async function act(fn: () => Promise<void>): Promise<void> {
   }
 }
 
-const handBack = () => act(() => api.sessionResume(props.tab.view!))
+const handBack = () => act(() => api.sessionResume(props.tab.view!, session.core))
 // The same action as the sessions panel's "Pause agents", offered where the user is looking.
-const pause = () => act(() => api.sessionPause(props.tab.view!))
+const pause = () => act(() => api.sessionPause(props.tab.view!, session.core))
 
 onMounted(() => {
   if (host.value) void session.start(host.value)
@@ -114,6 +119,7 @@ watch(
         <Icon name="x" />{{ t('agent.ended.close') }}
       </button>
     </div>
+    <CoreElsewhere v-else-if="away" :core="session.core" />
     <p
       v-else-if="agent"
       class="term-bar"
@@ -167,7 +173,7 @@ watch(
       </ul>
     </section>
     <div
-      v-if="tab.view"
+      v-if="tab.view && !away"
       class="term-bar"
       :data-tone="paused ? 'warning' : 'neutral'"
       data-testid="view-bar"
@@ -194,7 +200,7 @@ watch(
     </div>
     <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="view-problem"><Icon name="alert" />{{ problem }}</p>
     <div ref="host" class="term-host" :class="{ fixed: tab.view }" data-testid="term-host"></div>
-    <LinkState v-if="session.state.status !== 'ended'" variant="mark" />
+    <LinkState v-if="session.state.status !== 'ended'" variant="mark" :core="session.core" />
     <div v-if="session.state.status === 'starting'" class="term-status">
       <LoadingState :label="tab.agent ? t('agent.starting') : t('terminal.starting')" :text="tab.agent ? t('agent.starting') : t('terminal.starting')" />
     </div>
@@ -208,7 +214,7 @@ watch(
       </span>
     </p>
     <!-- An agent's tab says how it ended in the bar above; while its launch is still listed, its end is being settled. -->
-    <p v-else-if="session.state.close && !ended && !agent" class="term-status" data-tone="neutral" role="status">
+    <p v-else-if="session.state.close && !ended && (!agent || away)" class="term-status" data-tone="neutral" role="status">
       <Icon name="power" /><span data-testid="close-reason">{{ closeText(t, session.state.close) }}</span>
     </p>
   </section>

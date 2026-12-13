@@ -26,7 +26,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { HostRow, ReachRow, SystemRow, Target } from '../kb-api'
-import { cores, coreLabel } from '../cores'
+import { cores, coreLabel, coreTag } from '../cores'
 import { app } from '../state'
 import { closeKb, hostEntry, hostEntryIn, hostRow, kb, KB_TABS, reloadKb, sameTarget, selectTarget, systemEntry, systemRow, type KbTab } from '../kb'
 import { cloneGroups, listNames, listParts } from '../clones'
@@ -281,6 +281,10 @@ watch(() => kb.unassigned, pruneWaiting)
       </div>
     </header>
     <p class="muted view-intro">{{ t('kb.intro') }}</p>
+    <!-- The view shows the active core's systems: it names that core when things name their core (cores.ts). -->
+    <p v-if="coreTag(t, app.state?.active_core)" class="panel-core" data-testid="kb-core" :data-core="app.state?.active_core">
+      <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, app.state?.active_core) }) }}</span>
+    </p>
     <p v-if="kb.problem" class="message" data-tone="danger" role="alert" data-testid="kb-problem">
       <Icon name="alert" /><span>{{ kbErrorText(t, te, kb.problem) }}</span>
     </p>

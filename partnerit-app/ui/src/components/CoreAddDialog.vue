@@ -11,7 +11,7 @@ import ModalDialog from './ui/ModalDialog.vue'
 
 defineProps<{
   activate?: boolean
-  preset?: { name?: string; host?: string; port?: number; account?: string; behindProxy?: boolean }
+  preset?: { name?: string; host?: string; port?: number; account?: string; behindProxy?: boolean; connectAtStart?: boolean }
 }>()
 const emit = defineEmits<{ close: []; done: [view: CoresView] }>()
 const body = ref<HTMLElement | null>(null)

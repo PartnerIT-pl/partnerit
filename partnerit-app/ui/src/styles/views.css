@@ -64,6 +64,21 @@
   padding: 0;
 }
 
+/* The single sign-on under way: the same quiet line as the core the login goes through, with a ring. */
+.login-sso {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.login-sso > .loading {
+  flex: none;
+  padding: 0;
+}
+
 .login-waiting-text {
   display: flex;
   flex-direction: column;
@@ -83,6 +98,23 @@
 }
 
 .login-core > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+}
+
+/* The core a side panel's or a view's lists belong to (the sessions panel, the knowledge view), while things name their
+   core: one quiet line, so the rows need not repeat it. */
+.panel-core {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.panel-core > .icon {
   flex: none;
   margin-block-start: 0.15em;
 }
@@ -757,8 +789,8 @@
 }
 
 /* The core's name in the status bar gives way before the other items do: the end of the bar may shrink, only the
-   indicator shrinks in it, and its name is cut with an ellipsis (the whole name is in the settings it opens). */
-.statusbar-end:has(> .core-indicator) {
+   core's menu button shrinks in it, and its name is cut with an ellipsis (the whole name is in its menu). */
+.statusbar-end:has(> .core-switch) {
   flex: 0 1 auto;
   min-inline-size: 0;
 }
@@ -767,9 +799,15 @@
   flex: none;
 }
 
-.statusbar-end > .core-indicator {
+.statusbar-end > .core-switch {
+  display: flex;
   flex: 0 1 auto;
   min-inline-size: 3em;
+}
+
+.core-switch > .core-indicator {
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .core-indicator > * {
@@ -780,6 +818,84 @@
   flex: 0 1 auto;
   min-inline-size: 1.5em;
   max-inline-size: 16em;
+}
+
+/* The menu of cores opens over the status bar, its end edge on the button's (ui-components/menu), and flips where
+   there is no room; without anchor positioning StatusBar.vue places it. */
+@supports (position-area: block-end) {
+  :root:not(.no-enhance) .core-switch {
+    anchor-name: --core-indicator;
+  }
+
+  :root:not(.no-enhance) .menu.core-menu[popover] {
+    position-anchor: --core-indicator;
+    position-area: block-start span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    margin-block: 0 var(--space-1);
+  }
+}
+
+.core-menu {
+  max-inline-size: min(26rem, calc(100% - 2 * var(--space-2)));
+}
+
+.core-menu-item {
+  align-items: flex-start;
+  padding-block: var(--space-2);
+}
+
+.core-menu-mark {
+  margin-block-start: 0.15em;
+}
+
+.core-menu-item[aria-checked='false'] .core-menu-mark {
+  visibility: hidden;
+}
+
+.core-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-inline-size: 0;
+}
+
+.core-menu-name {
+  overflow-wrap: anywhere;
+}
+
+.core-menu-item[aria-checked='true'] .core-menu-name {
+  font-weight: var(--weight-strong);
+}
+
+.core-menu-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.core-menu-item[data-tone='warning'] .core-menu-state,
+.core-menu-item[data-tone='danger'] .core-menu-state {
+  color: var(--text);
+}
+
+.core-menu-item[data-tone='warning'] .core-menu-state .icon {
+  color: var(--warning);
+}
+
+.core-menu-item[data-tone='danger'] .core-menu-state .icon {
+  color: var(--danger);
+}
+
+.core-menu-item[data-tone='success'] .core-menu-state .icon {
+  color: var(--success);
+}
+
+.menu-rule {
+  margin: var(--space-1) 0;
+  border: 0;
+  border-block-start: var(--border-width) solid var(--border);
 }
 
 @media (forced-colors: active) {
@@ -873,7 +989,7 @@
   margin: 0;
   margin-inline-end: 0.25em;
   font-size: inherit;
-  font-weight: 600;
+  font-weight: var(--weight-strong);
 }
 
 .tools-failed-retry-error,

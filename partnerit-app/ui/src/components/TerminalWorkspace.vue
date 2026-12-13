@@ -12,7 +12,9 @@
 // The keyboard model is in keyboard.ts.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { activate, closeTab, isDesktop, openTab, stripTabs, tabOfTerminal, workspace, type AnyTab, type Tab } from '../workspace'
+import { activate, closeTab, isDesktop, openTab, stripTabs, tabCore, tabOfTerminal, workspace, type AnyTab, type Tab } from '../workspace'
+import { coreLinkDown, coreTag, itemKey } from '../cores'
+import { app } from '../state'
 import { audit } from '../audit'
 import { agentOf, endedCleanly, endedOf, forgetEnded, remoteSessions, services, sessionOf, syncShown, userHasControl } from '../services'
 import { inbox } from '../inbox'
@@ -71,18 +73,25 @@ const iconOf = (tab: AnyTab): IconName => (isDesktop(tab) ? (tab.kind === 'web' 
 // The launch and the end of an agent's tab. The terminal's id is not reactive: it is set while the tab starts, so
 // both are asked only once the tab's state (which is reactive) says it has started.
 const started = (tab: AnyTab): tab is Tab => !isDesktop(tab) && Boolean(tab.agent) && tab.session.state.status !== 'starting'
-const guardOf = (tab: AnyTab) => (started(tab) ? agentOf(tab.session.id)?.guard : undefined)
-const endOf = (tab: AnyTab) => (started(tab) ? endedOf(tab.session.id) : undefined)
+const guardOf = (tab: AnyTab) => (started(tab) ? agentOf(tab.session.id, tab.session.core)?.guard : undefined)
+const endOf = (tab: AnyTab) => (started(tab) ? endedOf(tab.session.id, tab.session.core) : undefined)
 /** An interactive Copilot CLI launch before the user's first prompt (job-ir5): its guard is not known yet. */
 const waitingOf = (tab: AnyTab) => {
-  const a = started(tab) ? agentOf(tab.session.id) : undefined
+  const a = started(tab) ? agentOf(tab.session.id, tab.session.core) : undefined
   return Boolean(a && a.guard === 'checking' && a.waiting_for_prompt)
 }
 /** How many warnings the launch's preparation reported (job-3o6); the bar above the terminal lists them. */
-const warningsOf = (tab: AnyTab) => (started(tab) ? (agentOf(tab.session.id)?.launch_warnings.length ?? 0) : 0)
+const warningsOf = (tab: AnyTab) => (started(tab) ? (agentOf(tab.session.id, tab.session.core)?.launch_warnings.length ?? 0) : 0)
 const endedTab = (tab: AnyTab) => (isDesktop(tab) ? tab.desktop.state.status === 'ended' : tab.session.state.status === 'ended')
 /** A desktop tab whose session the user controls: the agents are paused there, which the strip keeps in sight. */
-const controlled = (tab: AnyTab) => isDesktop(tab) && tab.desktop.state.status === 'running' && userHasControl(sessionOf(tab.name, tab.kind))
+const controlled = (tab: AnyTab) => isDesktop(tab) && tab.desktop.state.status === 'running' && userHasControl(sessionOf(tab.name, tab.kind, tab.desktop.core))
+/** The link to the tab's own core is down and being linked again: the tab shows its last picture. */
+const tabLinkDown = (tab: AnyTab) => {
+  const core = tabCore(tab)
+  return core === (app.state?.active_core ?? null) ? linkDown() : coreLinkDown(core)
+}
+/** The tab's core by its short name, when tabs name their core (cores.ts `coreTag`). */
+const tagOf = (tab: AnyTab) => coreTag(t, tabCore(tab))
 /** The tab's tooltip: an agent's tab also says where the agent works now, or how it ended. An inactive tab shows its
  *  mark as an icon alone, so the tooltip also carries the mark's words, each state on a line of its own: not guarded,
  *  waiting for the first message, the number of launch warnings (a tab shows one mark, the tooltip all of them). */
@@ -90,14 +99,16 @@ function tip(tab: AnyTab): string {
   const n = warningsOf(tab)
   const marks =
     (guardOf(tab) === 'not_guarded' ? `\n${t('agent.guard.notGuarded')}` : '') +
-    (linkDown() && !endedTab(tab) ? `\n${t('coreLink.tabTip')}` : '') +
+    (tabLinkDown(tab) && !endedTab(tab) ? `\n${t('coreLink.tabTip')}` : '') +
     (waitingOf(tab) ? `\n${t('agent.guard.waitingBadge')}` : '') +
     (n ? `\n${t('agent.warnings.show', { n })}` : '')
+  const tag = tagOf(tab)
+  const core = tag ? `\n${t('cores.tag.line', { core: tag })}` : ''
   const end = endOf(tab)
-  if (end) return agentEndText(t, title(tab), end) + marks
-  if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}`
-  const a = started(tab) ? agentOf(tab.session.id) : undefined
-  return (a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)) + marks
+  if (end) return agentEndText(t, title(tab), end) + core + marks
+  if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}${core}`
+  const a = started(tab) ? agentOf(tab.session.id, tab.session.core) : undefined
+  return (a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)) + core + marks
 }
 const tabOf = (el: HTMLElement) => stripTabs().find((x) => String(x.key) === el.dataset.key)
 
@@ -261,16 +272,18 @@ watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.leng
 watch(() => strip.value.map((tab) => controlled(tab)).join(), settleSoon)
 
 const holds = computed(() => services.holds.length)
+/** The key of a hold's notification: hold ids are each core's own. */
+const holdKey = (h: { id: string; core?: string }) => `hold-${itemKey(h.core, h.id)}`
 
 // ---- notifications for what happens while the user looks elsewhere
 
 watch(
-  () => services.holds.map((h) => h.view.id),
-  (ids, before) => {
+  () => services.holds.map((h) => holdKey(h.view)),
+  (keys, before) => {
     const old = new Set(before ?? [])
-    for (const id of before ?? []) if (!ids.includes(id)) withdraw(`hold-${id}`)
+    for (const key of before ?? []) if (!keys.includes(key)) withdraw(key)
     for (const h of services.holds) {
-      if (old.has(h.view.id)) continue
+      if (old.has(holdKey(h.view))) continue
       const title = t('toast.hold.title')
       const text = h.view.command.length > 160 ? `${h.view.command.slice(0, 160)}…` : h.view.command
       // A new hold is announced assertively. The toast offers "Review", never "Approve": the decision is made in the
@@ -278,7 +291,7 @@ watch(
       if (side() === 'approvals') announce(title, 'assertive')
       else
         notify(
-          { key: `hold-${h.view.id}`, tone: 'danger', icon: 'shield', title, text, code: true, testid: 'toast-hold', action: { label: t('toast.hold.review'), run: () => openSide('approvals'), testid: 'toast-hold-review' } },
+          { key: holdKey(h.view), tone: 'danger', icon: 'shield', title, text, code: true, testid: 'toast-hold', action: { label: t('toast.hold.review'), run: () => openSide('approvals'), testid: 'toast-hold-review' } },
           'assertive',
         )
     }
@@ -295,7 +308,7 @@ watch(
 // end, whose record stays in the audit log; one that stays, with "Show the tab", for the other, until the tab is
 // looked at or closed). Nothing here takes the keyboard from where it is.
 const lookedAt = (tab: Tab) => tab.key === workspace.activeKey && !audit.open && !inbox.open
-const endToast = (terminal: string) => `agent-ended-${terminal}`
+const endToast = (terminal: string, core?: string | null) => `agent-ended-${itemKey(core, terminal)}`
 const settled = new Set<string>()
 
 /** Closes the tab of an agent that ended cleanly; the keyboard goes where it goes when the user closes a tab. */
@@ -325,14 +338,15 @@ function showTab(tab: Tab): void {
 }
 
 watch(
-  () => services.ended.map((e) => e.conversation),
+  () => services.ended.map((e) => itemKey(e.core, e.conversation)),
   () => {
     for (const e of [...services.ended]) {
-      if (settled.has(e.conversation)) continue
-      settled.add(e.conversation)
-      const tab = tabOfTerminal(e.terminal)
+      const done = itemKey(e.core, e.conversation)
+      if (settled.has(done)) continue
+      settled.add(done)
+      const tab = tabOfTerminal(e.terminal, e.core ?? null)
       if (!tab) {
-        forgetEnded(e.terminal)
+        forgetEnded(e.terminal, e.core ?? null)
         continue
       }
       const cli = t(`agent.cli.${e.cli}`)
@@ -341,13 +355,13 @@ watch(
       if (endedCleanly(e)) {
         const closed = e.directory ? t('agent.ended.tabClosedIn', { directory: e.directory }) : t('agent.ended.tabClosed')
         if (seen) announce(`${how} ${t('agent.ended.tabClosed')}`)
-        else notify({ key: endToast(e.terminal), tone: 'info', icon: 'agent', title: t('agent.ended.toastClean', { cli }), text: closed, timeout: 12000, testid: 'toast-agent-ended' })
+        else notify({ key: endToast(e.terminal, e.core), tone: 'info', icon: 'agent', title: t('agent.ended.toastClean', { cli }), text: closed, timeout: 12000, testid: 'toast-agent-ended' })
         void closeEnded(tab)
       } else if (seen) {
         announce(`${how} ${t('agent.ended.kept')}`)
       } else {
         notify({
-          key: endToast(e.terminal),
+          key: endToast(e.terminal, e.core),
           tone: 'warning',
           icon: 'alert',
           title: t('agent.ended.toastFailed', { cli }),
@@ -366,11 +380,11 @@ watch(
   () => [workspace.activeKey, workspace.tabs.length, audit.open, inbox.open],
   () => {
     for (const e of services.ended) {
-      const tab = tabOfTerminal(e.terminal)
-      if (tab && lookedAt(tab)) withdraw(endToast(e.terminal))
+      const tab = tabOfTerminal(e.terminal, e.core ?? null)
+      if (tab && lookedAt(tab)) withdraw(endToast(e.terminal, e.core))
     }
     for (const toast of [...toasts]) {
-      if (toast.testid === 'toast-agent-failed' && toast.key && !services.ended.some((e) => endToast(e.terminal) === toast.key)) withdraw(toast.key)
+      if (toast.testid === 'toast-agent-failed' && toast.key && !services.ended.some((e) => endToast(e.terminal, e.core) === toast.key)) withdraw(toast.key)
     }
   },
 )
@@ -395,7 +409,7 @@ watch(
 watch(
   () => services.panelOpen,
   (open) => {
-    if (open) for (const h of services.holds) withdraw(`hold-${h.view.id}`)
+    if (open) for (const h of services.holds) withdraw(holdKey(h.view))
   },
 )
 
@@ -442,8 +456,9 @@ watch(
           class="tab"
           :data-selected="tab.key === workspace.activeKey"
           :data-ended="endedTab(tab)"
-          :data-link-down="linkDown() || undefined"
-          :data-flagged="guardOf(tab) === 'not_guarded' || linkDown() || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
+          :data-link-down="tabLinkDown(tab) || undefined"
+          :data-core="tabCore(tab) ?? undefined"
+          :data-flagged="guardOf(tab) === 'not_guarded' || tabLinkDown(tab) || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
           :data-testid="`tab-${tab.key}`"
           :title="tip(tab)"
           @auxclick="onTabAux($event, tab)"
@@ -460,6 +475,8 @@ watch(
           >
             <Icon :name="iconOf(tab)" />
             <span class="tab-title" data-testid="tab-title">{{ title(tab) }}</span>
+            <!-- The tab's core, when tabs name their core (cores.ts `coreTag`): a quiet second part of the name. -->
+            <span v-if="tagOf(tab)" class="tab-core" data-testid="tab-core"><span class="visually-hidden">, {{ t('cores.tag.line', { core: tagOf(tab) }) }}</span><span aria-hidden="true">{{ tagOf(tab) }}</span></span>
             <span
               v-if="guardOf(tab) === 'not_guarded'"
               class="badge tab-flag"
@@ -468,7 +485,7 @@ watch(
             ><Icon name="shieldOff" /><span class="tab-flag-label">{{ t('agent.guard.notGuardedShort') }}</span></span>
             <!-- The link to the core is down: what the tab shows is the last picture (CoreLinkBand.vue says more). -->
             <span
-              v-else-if="linkDown() && !endedTab(tab)"
+              v-else-if="tabLinkDown(tab) && !endedTab(tab)"
               class="badge tab-flag"
               data-tone="warning"
               :data-testid="`tab-link-down-${tab.key}`"

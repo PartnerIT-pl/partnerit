@@ -23,6 +23,7 @@ import { services } from '../services'
 import { linkAsking } from '../ssh-link'
 import { errorText } from '../text'
 import Icon, { type IconName } from './ui/Icon.vue'
+import { coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
@@ -33,33 +34,35 @@ const waiting = computed(() => Math.max(0, services.rdpPrompts.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
 /** The question whose answer is on its way (per question, as in PasswordDialog.vue). */
-const sending = ref<number | null>(null)
-const busy = computed(() => current.value !== null && sending.value === current.value.id)
+const sending = ref<string | null>(null)
+/** The shown question's key: question ids are each core's own. */
+const currentKey = computed(() => (current.value ? itemKey(current.value.core, current.value.id) : null))
+const busy = computed(() => currentKey.value !== null && sending.value === currentKey.value)
 
 const ICON: Record<RdpQuestion['kind'], IconName> = { certificate_unknown: 'fingerprint', certificate_changed: 'alert', password: 'lock' }
 const account = (q: RdpQuestion) => (q.domain ? `${q.domain}\\${q.account ?? ''}` : (q.account ?? ''))
 
 watch(
-  () => current.value?.id,
+  () => currentKey.value,
   () => (problem.value = null),
 )
 
-/** Answers question `id`; nothing happens when another question is shown by now. */
-async function send(id: number, choice: RdpChoice): Promise<void> {
+/** Answers the question of `key` (its core and id); nothing happens when another question is shown by now. */
+async function send(key: string, choice: RdpChoice): Promise<void> {
   const q = current.value
-  if (!q || q.id !== id || sending.value === id) return
+  if (!q || itemKey(q.core, q.id) !== key || sending.value === key) return
   let value: string | undefined
   if (choice === 'text') value = field.value?.value ?? ''
   if (field.value) field.value.value = ''
-  sending.value = id
+  sending.value = key
   problem.value = null
   try {
     await api.rdpPromptAnswer(q.id, choice, value, q.core)
   } catch (e) {
-    if (current.value?.id === id) problem.value = errorText(t, te, asApiError(e))
+    if (currentKey.value === key) problem.value = errorText(t, te, asApiError(e))
   } finally {
     value = undefined
-    if (sending.value === id) sending.value = null
+    if (sending.value === key) sending.value = null
   }
 }
 </script>
@@ -67,11 +70,11 @@ async function send(id: number, choice: RdpChoice): Promise<void> {
 <template>
   <ModalDialog
     v-if="current"
-    :key="current.id"
+    :key="currentKey!"
     labelledby="rdp-prompt-title"
     :describedby="current.kind === 'certificate_changed' ? 'rdp-prompt-changed' : 'rdp-prompt-text'"
-    @cancel="send(current.id, 'cancel')"
-    @dismissed="send(current.id, 'cancel')"
+    @cancel="send(currentKey!, 'cancel')"
+    @dismissed="send(currentKey!, 'cancel')"
   >
     <div class="modal-body prompt" data-testid="rdp-prompt" :data-kind="current.kind">
       <div class="modal-head" :data-tone="current.kind === 'certificate_changed' ? 'danger' : undefined">
@@ -108,6 +111,10 @@ async function send(id: number, choice: RdpChoice): Promise<void> {
           <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('rdp.prompt.unknownHelp') }}</span></p>
         </template>
         <dl class="facts">
+          <template v-if="coreTag(t, current.core)">
+            <dt>{{ t('cores.tag.label') }}</dt>
+            <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
+          </template>
           <dt>{{ t('rdp.prompt.label.server') }}</dt>
           <dd data-testid="rdp-prompt-target">{{ current.target }}</dd>
           <template v-if="current.server_name">
@@ -130,14 +137,14 @@ async function send(id: number, choice: RdpChoice): Promise<void> {
       </ScrollArea>
       <!-- A certificate: exactly two buttons, and Reject has the keyboard. -->
       <div v-if="current.kind === 'certificate_unknown'" class="actions">
-        <button type="button" class="btn" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(current.id, 'reject')">{{ t('rdp.prompt.reject') }}</button>
-        <button type="button" class="btn" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(current.id, 'accept')">{{ t('rdp.prompt.accept') }}</button>
+        <button type="button" class="btn" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
+        <button type="button" class="btn" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</button>
       </div>
       <div v-else-if="current.kind === 'certificate_changed'" class="actions">
-        <button type="button" class="btn btn-danger" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(current.id, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
-        <button type="button" class="btn btn-primary" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(current.id, 'reject')">{{ t('rdp.prompt.reject') }}</button>
+        <button type="button" class="btn btn-danger" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
+        <button type="button" class="btn btn-primary" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
       </div>
-      <form v-else class="prompt-form" @submit.prevent="send(current.id, 'text')">
+      <form v-else class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
         <div class="field">
           <label for="rdp-prompt-field" data-testid="rdp-prompt-label">{{ t('rdp.prompt.field', { account: account(current) }) }}</label>
           <input
@@ -158,7 +165,7 @@ async function send(id: number, choice: RdpChoice): Promise<void> {
           <p id="rdp-prompt-never-stored" class="field-hint">{{ t('rdp.prompt.neverStored') }}</p>
         </div>
         <div class="actions">
-          <button type="button" class="btn" data-testid="rdp-prompt-cancel" :disabled="busy" @click="send(current.id, 'cancel')">{{ t('prompt.cancel') }}</button>
+          <button type="button" class="btn" data-testid="rdp-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="rdp-prompt-submit" :disabled="busy">{{ t('rdp.prompt.submit') }}</button>
         </div>
       </form>

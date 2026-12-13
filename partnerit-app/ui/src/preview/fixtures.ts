@@ -537,7 +537,14 @@ export const toolsFailures: Record<string, { code: 'audit_locked' | 'audit_unwri
 
 // ---- the list of PartnerIT cores (cores.rs): the local core, a core on a jumphost over WSS, one over SSH. Names,
 // hosts and accounts are visibly fake; nothing here is a key or a code.
-export const coreLocal: CoreRow = { id: 'local', transport: 'local', name: null, active: true, local: { installed: true, running: true }, connect_at_start: true }
+/** A link that is up, as the window's state words it (fake instance, host and account). */
+export const LINKED = (instance: string, host: string, account: string): NonNullable<CoreRow['link']> => ({
+  state: 'linked', instance, host, account, outlives_logout: true, paired: true, key_changes: 0,
+})
+export const coreLocal: CoreRow = {
+  id: 'local', transport: 'local', name: null, active: true, local: { installed: true, running: true }, connect_at_start: true,
+  link: LINKED('core-demo-0001', 'workstation', 'fake-user'),
+}
 export const coreWss: CoreRow = {
   id: 'wss:operator@jump.example.test:7443',
   transport: 'wss',
@@ -547,7 +554,8 @@ export const coreWss: CoreRow = {
   port: 7443,
   account: 'operator',
   core: { instance: 'core-demo-0002', host: 'jump', account: 'operator' },
-  connect_at_start: false,
+  connect_at_start: true,
+  link: LINKED('core-demo-0002', 'jump', 'operator'),
 }
 export const coreSsh: CoreRow = {
   id: 'ssh:deploy@build-01.example.test',
@@ -611,8 +619,8 @@ export function agentClis(kind: string | null): AgentCliState[] {
   return [claude, copilot]
 }
 
-/** `cores=one` (default): the local core only; `many`: three cores; `remote`: no local core, the WSS core in use;
- *  `none`: no core at all. */
+/** `cores=one` (default): the local core only; `many`: three cores, the local and the WSS core linked; `remote`: no
+ *  local core, the WSS core in use; `none`: no core at all. */
 export function coresView(kind: string | null): CoresView {
   const rows =
     kind === 'many'
@@ -620,7 +628,7 @@ export function coresView(kind: string | null): CoresView {
       : kind === 'remote'
         ? [{ ...coreWss, active: true }, coreSsh]
         : kind === 'ssh'
-          ? [{ ...coreLocal, active: false }, coreWss, { ...coreSsh, active: true, forward_agent: true }]
+          ? [{ ...coreLocal, active: false }, coreWss, { ...coreSsh, active: true, forward_agent: true, link: LINKED('core-demo-0003', 'build-01', 'deploy') }]
           : kind === 'none'
             ? []
             : [coreLocal]

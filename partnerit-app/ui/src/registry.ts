@@ -8,12 +8,12 @@
 //
 // In the standalone work mode there is no server: the lookup is `not_known_now`, no question is sent, and the dialog
 // offers only the local choices.
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
 import { kb, reloadKb, selectTarget } from './kb'
 import { kbApi, OBSERVED_EVENT, type AttachReport, type DuplicateRow, type HostRow, type Lookup, type LookupView, type Placement, type SystemRow, type Target } from './kb-api'
 import { showView } from './panels'
-import { isStandalone } from './state'
+import { app, isStandalone } from './state'
 
 /** What identifies a host to the user: its machine name, the address it was reached at, and its identifier. */
 export interface HostIdent {
@@ -191,4 +191,11 @@ export async function initRegistry(): Promise<void> {
     if (!registry.recent.includes(view.host_id)) registry.recent.push(view.host_id)
     if (kb.open) void reloadKb()
   })
+  // The hosts that wait for a system were recorded by the active core: another active core has its own.
+  watch(
+    () => app.state?.active_core,
+    (core, before) => {
+      if (before !== undefined && core !== before) resetRegistry()
+    },
+  )
 }

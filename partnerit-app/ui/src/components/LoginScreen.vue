@@ -9,11 +9,14 @@
 // While the login window is open the form says so, and offers Cancel and "Show the login window" (it may be hidden
 // behind this one); the field cannot change meanwhile. How the last login ended, or why the person is here (a logout,
 // a revocation, a core that needs a new login), is said above or under the form in words, never as a code.
+//
+// Single sign-on: while the window signs the core in through another linked core, the screen says so (a status, the
+// form stays usable: a login started here stops it); when it failed, why, as a warning above the form.
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError } from '../api'
 import { ui } from '../panels'
-import { activeCore, coreLabel, cores } from '../cores'
+import { activeCore, coreLabel, cores, delegationShown, delegationText } from '../cores'
 import { app } from '../state'
 import { errorText } from '../text'
 import FormField from './ui/FormField.vue'
@@ -40,6 +43,12 @@ watch(
 const core = computed(() => activeCore())
 const coreName = computed(() => coreLabel(t, core.value))
 const showCore = computed(() => Boolean(core.value && (core.value.transport !== 'local' || (cores.view?.cores.length ?? 0) > 1)))
+
+// The single sign-on of this core through another one, while it runs or when it failed (signed in, the screen goes).
+const sso = computed(() => {
+  const d = delegationShown()
+  return d && d.state !== 'signed_in' ? d : null
+})
 
 // A notice this page does not know yet is left out rather than shown as its key.
 const noticeText = computed(() => {
@@ -127,6 +136,13 @@ function showView() {
       <p class="muted">{{ t('login.intro') }}</p>
       <p v-if="showCore" class="login-core" data-testid="login-core" :data-core="core!.id">
         <Icon name="server" /><span>{{ t('login.throughCore', { core: coreName }) }}</span>
+      </p>
+      <div v-if="sso?.state === 'signing_in'" class="login-sso" role="status" data-testid="login-sso" data-state="signing_in">
+        <LoadingState :label="delegationText(t, te, sso)" />
+        <span>{{ delegationText(t, te, sso) }}</span>
+      </div>
+      <p v-else-if="sso" class="message" data-tone="warning" data-testid="login-sso" :data-state="sso.state" :data-code="sso.code ?? undefined">
+        <Icon name="alert" /><span>{{ delegationText(t, te, sso) }}</span>
       </p>
       <p v-if="noticeText" class="message" data-tone="info" data-testid="login-notice" :data-code="state.notice">
         <Icon name="info" />{{ noticeText }}

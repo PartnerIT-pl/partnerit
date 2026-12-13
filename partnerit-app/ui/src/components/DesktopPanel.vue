@@ -19,7 +19,8 @@ import { userHasControl } from '../services'
 import { errorText } from '../text'
 import { keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
-import { closeTab, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
+import { closeTab, elsewhere, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
+import CoreElsewhere from './CoreElsewhere.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -33,8 +34,11 @@ const stage = ref<HTMLElement | null>(null)
 const keysBar = ref<HTMLElement | null>(null)
 
 const row = computed(() => sessionOfTab(props.tab))
-const ended = computed(() => state.status === 'ended' || (state.status === 'running' && !row.value))
-const control = computed<'user' | 'agent' | 'none'>(() => (ended.value || state.status !== 'running' ? 'none' : userHasControl(row.value) ? 'user' : 'agent'))
+// A view of a core that is not the active one: the picture goes on, but its session's row (control, end) is that core's,
+// so the bar says where the core is and nothing about control is offered (CoreElsewhere.vue).
+const away = computed(() => elsewhere(desktop.core))
+const ended = computed(() => state.status === 'ended' || (state.status === 'running' && !row.value && !away.value))
+const control = computed<'user' | 'agent' | 'none'>(() => (ended.value || away.value || state.status !== 'running' ? 'none' : userHasControl(row.value) ? 'user' : 'agent'))
 const byAgent = computed(() => row.value?.paused?.by === 'agent')
 
 /** The keys of the bar: what the local system would catch, sent as one combination (the names of `tmux_rdp_key` and
@@ -140,6 +144,7 @@ function sendCombo(name: string): void {
           <Icon name="x" />{{ t('rdp.view.close') }}
         </button>
       </template>
+      <CoreElsewhere v-else-if="away" :core="desktop.core" embedded />
       <template v-else-if="control === 'user'">
         <Icon name="keyboard" />
         <span class="term-bar-text" data-testid="desktop-control-user">
@@ -201,7 +206,7 @@ function sendCombo(name: string): void {
           <svg viewBox="0 0 16 22" focusable="false"><path d="M1 1v17l4.5-4.2 3 6.7 3-1.4-3-6.6H15z" /></svg>
         </span>
       </div>
-      <LinkState v-if="!ended" variant="mark" />
+      <LinkState v-if="!ended" variant="mark" :core="desktop.core" />
       <div v-if="state.status === 'starting'" class="desktop-overlay">
         <LoadingState :label="t('rdp.view.opening', { name: tab.name })" :text="t('rdp.view.opening', { name: tab.name })" />
       </div>
@@ -225,7 +230,7 @@ function sendCombo(name: string): void {
       }}</span>
       <span v-if="control === 'user'">{{ t('rdp.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
       <span v-else-if="control === 'agent'">{{ t('rdp.view.hintAgent', { take: keysOf('desktopControl') }) }}</span>
-      <LinkState v-if="!ended" variant="foot" />
+      <LinkState v-if="!ended" variant="foot" :core="desktop.core" />
     </p>
   </section>
 </template>

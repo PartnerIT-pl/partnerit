@@ -11,7 +11,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreQuestion } from '../api'
-import { activeCore, coreErrorText, coreLabel, cores } from '../cores'
+import { coreErrorText, coreLabel, coreRow, cores, itemKey } from '../cores'
 import { linkAsking } from '../ssh-link'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -34,38 +34,39 @@ const transportWords = computed(() => {
   const k = String(payload.value.transport ?? '')
   return te(`cores.question.via.${k}`) ? t(`cores.question.via.${k}`) : k
 })
-const coreName = computed(() => coreLabel(t, activeCore()))
+// The core that asks, which need not be the active one.
+const coreName = computed(() => coreLabel(t, coreRow(current.value?.core) ?? null))
 
 async function answer(q: CoreQuestion, choice: 'confirm' | 'decline'): Promise<void> {
-  if (sending.value === q.id) return
-  sending.value = q.id
+  if (sending.value === itemKey(q.core, q.id)) return
+  sending.value = itemKey(q.core, q.id)
   problem.value = null
   try {
     await coresApi.questionAnswer(q.id, choice, q.core)
-    forget(q.id)
+    forget(q)
   } catch (e) {
     const err = asApiError(e)
     // Already answered or withdrawn: nothing is left to decide.
-    if (err.code === 'question_not_found') forget(q.id)
+    if (err.code === 'question_not_found') forget(q)
     else {
       problem.value = coreErrorText(t, te, err)
       await nextTick()
       declineButton.value?.focus()
     }
   } finally {
-    if (sending.value === q.id) sending.value = null
+    if (sending.value === itemKey(q.core, q.id)) sending.value = null
   }
 }
 
-function forget(id: string): void {
-  cores.questions = cores.questions.filter((q) => q.id !== id)
+function forget(answered: CoreQuestion): void {
+  cores.questions = cores.questions.filter((q) => !(q.id === answered.id && q.core === answered.core))
 }
 </script>
 
 <template>
   <ModalDialog
     v-if="current"
-    :key="current.id"
+    :key="itemKey(current.core, current.id)"
     labelledby="core-question-title"
     describedby="core-question-text"
     @cancel="answer(current, 'decline')"
@@ -93,10 +94,10 @@ function forget(id: string): void {
       </ScrollArea>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="core-question-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">
-        <button ref="declineButton" type="button" class="btn" autofocus :disabled="sending === current.id" data-testid="core-question-decline" @click="answer(current, 'decline')">
+        <button ref="declineButton" type="button" class="btn" autofocus :disabled="sending === itemKey(current.core, current.id)" data-testid="core-question-decline" @click="answer(current, 'decline')">
           {{ t('cores.question.pairing.decline') }}
         </button>
-        <button type="button" class="btn btn-primary" :disabled="sending === current.id" data-testid="core-question-confirm" @click="answer(current, 'confirm')">
+        <button type="button" class="btn btn-primary" :disabled="sending === itemKey(current.core, current.id)" data-testid="core-question-confirm" @click="answer(current, 'confirm')">
           {{ t('cores.question.pairing.confirm') }}
         </button>
       </div>

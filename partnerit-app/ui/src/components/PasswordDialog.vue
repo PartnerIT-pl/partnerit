@@ -30,6 +30,7 @@ import { sessionOf, services } from '../services'
 import { linkAsking } from '../ssh-link'
 import { errorText } from '../text'
 import Icon, { type IconName } from './ui/Icon.vue'
+import { coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
@@ -44,10 +45,12 @@ const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
 /** The question whose answer is on its way. It is per question: the next question, which `ssh` may ask before the
  *  answer to this one is confirmed, opens with its field ready and focused. */
-const sending = ref<number | null>(null)
-const busy = computed(() => current.value !== null && sending.value === current.value.id)
+const sending = ref<string | null>(null)
+/** The shown question's key: question ids are each core's own. */
+const currentKey = computed(() => (current.value ? itemKey(current.value.core, current.value.id) : null))
+const busy = computed(() => currentKey.value !== null && sending.value === currentKey.value)
 const again = ref(false)
-let answered: { id: number; session: string; kind: string; at: number } | null = null
+let answered: { key: string; core: string | null; session: string; kind: string; at: number } | null = null
 
 const KIND_ICON: Record<string, IconName> = {
   host_key_unknown: 'fingerprint',
@@ -65,7 +68,7 @@ const asksCode = (q: Question) => q.kind === 'keyboard_interactive' && /(code|to
 const kindOf = (q: Question) => (asksCode(q) ? 'code' : te(`prompt.kind.${q.kind}`) ? q.kind : 'other')
 const title = (q: Question) => t(`prompt.kind.${kindOf(q)}`)
 const icon = (q: Question): IconName => KIND_ICON[kindOf(q)] ?? 'question'
-const where = computed(() => (current.value ? sessionOf(current.value.session) : undefined))
+const where = computed(() => (current.value ? sessionOf(current.value.session, 'ssh', current.value.core ?? null) : undefined))
 const account = computed(() => (where.value ? `${where.value.account}@${where.value.host}` : ''))
 const fieldLabel = (q: Question) => {
   if (asksCode(q)) return t('prompt.field.code')
@@ -77,12 +80,12 @@ const asks = (q: Question) => t(`prompt.asks.${q.kind === 'keyboard_interactive'
 const autocomplete = (q: Question) => (q.kind === 'keyboard_interactive' ? 'one-time-code' : 'off')
 
 watch(
-  () => current.value?.id,
+  () => currentKey.value,
   () => {
     problem.value = null
     const q = current.value
     again.value = Boolean(
-      q && !q.yes_no && answered && answered.id !== q.id && answered.session === q.session && answered.kind === q.kind && performance.now() - answered.at < AGAIN_MS,
+      q && !q.yes_no && answered && answered.key !== itemKey(q.core, q.id) && answered.core === (q.core ?? null) && answered.session === q.session && answered.kind === q.kind && performance.now() - answered.at < AGAIN_MS,
     )
   },
 )
@@ -91,26 +94,26 @@ function clearField(): void {
   if (field.value) field.value.value = ''
 }
 
-/** Answers question `id`; nothing happens when another question is shown by now. */
-async function send(id: number, choice: PromptChoice): Promise<void> {
+/** Answers the question of `key` (its core and id); nothing happens when another question is shown by now. */
+async function send(key: string, choice: PromptChoice): Promise<void> {
   const q = current.value
-  if (!q || q.id !== id || sending.value === id) return
+  if (!q || itemKey(q.core, q.id) !== key || sending.value === key) return
   let value: string | undefined
   if (choice === 'text') {
     value = field.value?.value ?? ''
   }
   clearField()
-  sending.value = id
+  sending.value = key
   problem.value = null
-  answered = choice === 'text' ? { id: q.id, session: q.session, kind: q.kind, at: performance.now() } : null
+  answered = choice === 'text' ? { key, core: q.core ?? null, session: q.session, kind: q.kind, at: performance.now() } : null
   try {
     await api.promptAnswer(q.id, choice, value, q.core)
   } catch (e) {
     // The error belongs to the question that was answered; a newer question starts clean.
-    if (current.value?.id === id) problem.value = errorText(t, te, asApiError(e))
+    if (currentKey.value === key) problem.value = errorText(t, te, asApiError(e))
   } finally {
     value = undefined
-    if (sending.value === id) sending.value = null
+    if (sending.value === key) sending.value = null
   }
 }
 </script>
@@ -118,11 +121,11 @@ async function send(id: number, choice: PromptChoice): Promise<void> {
 <template>
   <ModalDialog
     v-if="current"
-    :key="current.id"
+    :key="currentKey!"
     labelledby="prompt-title"
     describedby="prompt-text"
-    @cancel="send(current.id, 'cancel')"
-    @dismissed="send(current.id, 'cancel')"
+    @cancel="send(currentKey!, 'cancel')"
+    @dismissed="send(currentKey!, 'cancel')"
   >
     <div class="modal-body prompt" data-testid="prompt-dialog" :data-kind="current.kind">
       <div class="modal-head">
@@ -133,6 +136,10 @@ async function send(id: number, choice: PromptChoice): Promise<void> {
       <!-- What the question is about scrolls when the window is small; the field and the buttons stay in view. -->
       <ScrollArea :label="t('prompt.details')">
       <dl class="facts">
+        <template v-if="coreTag(t, current.core)">
+          <dt>{{ t('cores.tag.label') }}</dt>
+          <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
+        </template>
         <dt>{{ t('prompt.label.session') }}</dt>
         <dd data-testid="prompt-session">{{ current.session }}</dd>
         <template v-if="where">
@@ -155,14 +162,14 @@ async function send(id: number, choice: PromptChoice): Promise<void> {
       </ScrollArea>
       <!-- Yes or no: exactly two buttons. The refusing one has the keyboard; neither looks like the primary action. -->
       <div v-if="current.yes_no" class="actions">
-        <button type="button" class="btn" data-testid="prompt-refuse" autofocus :disabled="busy" @click="send(current.id, 'no')">
+        <button type="button" class="btn" data-testid="prompt-refuse" autofocus :disabled="busy" @click="send(currentKey!, 'no')">
           {{ current.host_key ? t('prompt.refuse') : t('prompt.deny') }}
         </button>
-        <button type="button" class="btn" data-testid="prompt-accept" :disabled="busy" @click="send(current.id, 'yes')">
+        <button type="button" class="btn" data-testid="prompt-accept" :disabled="busy" @click="send(currentKey!, 'yes')">
           {{ current.host_key ? t('prompt.accept') : t('prompt.allow') }}
         </button>
       </div>
-      <form v-else class="prompt-form" @submit.prevent="send(current.id, 'text')">
+      <form v-else class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
         <div class="field">
           <label for="prompt-field" data-testid="prompt-label">{{ fieldLabel(current) }}</label>
           <input
@@ -183,7 +190,7 @@ async function send(id: number, choice: PromptChoice): Promise<void> {
           <p id="prompt-never-stored" class="field-hint">{{ t('prompt.neverStored') }}</p>
         </div>
         <div class="actions">
-          <button type="button" class="btn" data-testid="prompt-cancel" :disabled="busy" @click="send(current.id, 'cancel')">{{ t('prompt.cancel') }}</button>
+          <button type="button" class="btn" data-testid="prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="prompt-submit" :disabled="busy">{{ t('prompt.submit') }}</button>
         </div>
       </form>

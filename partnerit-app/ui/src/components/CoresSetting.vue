@@ -6,9 +6,11 @@
 // start and cannot be removed), "Pair again…" for a WSS core whose certificate or key is no longer accepted. "Add a
 // core…" opens the registration. Removing asks first (CoreRemoveConfirm.vue).
 //
-// A row also says the core's login when the window knows it (signed in as whom, through which core after a single
-// sign-on, not signed in, in need of a new login), and the row of the core in use lists its agent CLIs: installed or
-// not, logged in or not, and what to do on the core's computer when a launch would be refused.
+// Every row says the state of the window's link to its core (the window holds links to several cores at once), whether
+// the window links it at every start or only when it is used, and the core's login when the window knows it (signed in
+// as whom, through which core after a single sign-on, not signed in, in need of a new login). The row of the core in
+// use also says its single sign-on while it runs or when it failed, and lists its agent CLIs: installed or not, logged
+// in or not, and what to do on the core's computer when a launch would be refused.
 //
 // While a question of this setting is open the settings stay open under it but are not painted (`under`), as for the
 // change of the work mode.
@@ -16,7 +18,8 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow } from '../api'
 import { agentClis, cliAdvice, cliStateText, cliTone, readAgentClis } from '../agent-clis'
-import { coreAddress, coreErrorText, coreLabel, coreLogin, cores, linkReason, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
+import { coreAddress, coreErrorText, coreLabel, coreLogin, cores, delegationShown, delegationText, delegationTone, linkReason, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
+import type { CoreLinkState } from '../api'
 import { ui } from '../panels'
 import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
@@ -43,7 +46,7 @@ const problem = ref<string | null>(null)
 /** What the last action did, in words (a live status inside the dialog: an announcement would wait for it to close). */
 const done = ref('')
 const removing = ref<CoreRow | null>(null)
-const adding = ref<null | { preset?: { name?: string; host?: string; port?: number; account?: string; behindProxy?: boolean } }>(null)
+const adding = ref<null | { preset?: { name?: string; host?: string; port?: number; account?: string; behindProxy?: boolean; connectAtStart?: boolean } }>(null)
 const heading = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
 const addButton = ref<HTMLButtonElement | null>(null)
@@ -72,8 +75,21 @@ onMounted(async () => {
 })
 
 const rowId = (row: CoreRow) => `core-row-${row.id.replace(/[^A-Za-z0-9_-]/g, '_')}`
-const linkFailed = computed(() => (link.value?.state === 'failed' ? link.value : null))
-const repairable = (row: CoreRow) => row.active && row.transport === 'wss' && linkFailed.value !== null && REPAIR.includes(linkFailed.value.code)
+/** The state of the window's link to the row's core: the active core's from the application's state, which says it first. */
+const rowLink = (row: CoreRow): CoreLinkState => (row.active && link.value ? link.value : (row.link ?? { state: 'none' }))
+const failedOf = (row: CoreRow) => {
+  const s = rowLink(row)
+  return s.state === 'failed' ? s : null
+}
+const repairable = (row: CoreRow) => row.transport === 'wss' && REPAIR.includes(failedOf(row)?.code ?? '')
+/** The single sign-on of the core in use, on its row: while it runs, when it failed, or when the login line does not
+ *  already say through which core it signed in. */
+const ssoOf = (row: CoreRow) => {
+  const d = row.active ? delegationShown() : null
+  if (!d) return null
+  return d.state === 'signed_in' && coreLogin(row)?.through ? null : d
+}
+const SSO_ICON: Record<string, IconName> = { signing_in: 'refresh', signed_in: 'check', failed: 'alert' }
 
 async function use(row: CoreRow): Promise<void> {
   if (activating.value) return
@@ -91,7 +107,7 @@ async function use(row: CoreRow): Promise<void> {
 }
 
 function openAdd(row?: CoreRow): void {
-  adding.value = row ? { preset: { name: row.name ?? undefined, host: row.host, port: row.port, account: row.account } } : {}
+  adding.value = row ? { preset: { name: row.name ?? undefined, host: row.host, port: row.port, account: row.account, connectAtStart: row.connect_at_start } } : {}
   emit('under', true)
 }
 
@@ -158,11 +174,14 @@ async function cancelAdd(): Promise<void> {
             <span>{{ transportText(t, row) }}</span>
             <template v-if="coreAddress(row)"><span aria-hidden="true"> · </span><span class="core-literal" data-testid="core-row-address">{{ coreAddress(row) }}</span></template>
           </p>
-          <p v-if="row.active && link" class="core-row-link" :data-tone="linkTone(link)" data-testid="core-row-link" :data-state="link.state">
-            <Icon :name="LINK_ICON[linkTone(link)]" />
+          <p class="core-row-meta" data-testid="core-row-start" :data-connect-at-start="row.connect_at_start">
+            {{ row.connect_at_start ? t('cores.list.atStart') : t('cores.list.whenUsed') }}
+          </p>
+          <p class="core-row-link" :data-tone="rowLink(row).state === 'none' ? 'neutral' : linkTone(rowLink(row))" data-testid="core-row-link" :data-state="rowLink(row).state">
+            <Icon :name="rowLink(row).state === 'none' ? 'dot' : LINK_ICON[linkTone(rowLink(row))]" />
             <span>
-              <span class="core-row-link-state">{{ linkShort(t, link) }}</span>
-              <template v-if="linkFailed">: {{ linkReason(t, te, linkFailed.code) }}</template>
+              <span class="core-row-link-state">{{ linkShort(t, rowLink(row)) }}</span>
+              <template v-if="failedOf(row) && !failedOf(row)!.reconnect">: {{ linkReason(t, te, failedOf(row)!.code) }}</template>
             </span>
           </p>
           <!-- A core over SSH that forwards the SSH agent or X11 says so, as a warning: both reach this computer from the
@@ -174,6 +193,10 @@ async function cancelAdd(): Promise<void> {
           <p v-if="coreLogin(row)" class="core-row-link" :data-tone="loginTone(coreLogin(row)!)" data-testid="core-row-login" :data-state="coreLogin(row)!.state">
             <Icon :name="LOGIN_ICON[coreLogin(row)!.state]" />
             <span>{{ loginText(t, coreLogin(row)!) }}</span>
+          </p>
+          <p v-if="ssoOf(row)" class="core-row-link" :data-tone="delegationTone(ssoOf(row)!)" data-testid="core-row-sso" :data-state="ssoOf(row)!.state" :data-code="ssoOf(row)!.code ?? undefined">
+            <Icon :name="SSO_ICON[ssoOf(row)!.state]" />
+            <span>{{ delegationText(t, te, ssoOf(row)!) }}</span>
           </p>
           <div v-if="row.active && clisShown" class="core-clis" data-testid="core-clis">
             <h4 :id="`${rowId(row)}-clis`" class="core-clis-title">{{ t('agent.cliList.title') }}</h4>
