@@ -572,7 +572,7 @@ impl WebSession {
     /// IPv6 literal without brackets.
     pub fn allowed_hosts(&self) -> Vec<String> {
         let st = self.inner.st();
-        let mut v: Vec<String> = st.origins.iter().filter(|(_, ok)| **ok).filter_map(|(o, _)| host_port(o)).map(|(h, _)| h.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()).collect();
+        let mut v: Vec<String> = st.origins.iter().filter(|(_, ok)| **ok).filter_map(|(o, _)| crate::origin::origin_host(o)).collect();
         v.sort();
         v.dedup();
         v

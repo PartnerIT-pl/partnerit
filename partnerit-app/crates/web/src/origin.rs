@@ -52,6 +52,16 @@ pub fn host_port(origin: &str) -> Option<(String, u16)> {
     }
 }
 
+/// The host of an `http` or `https` origin, lower case, an IPv6 literal without its brackets.
+pub fn origin_host(origin: &str) -> Option<String> {
+    let rest = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://"))?;
+    let host = match rest.strip_prefix('[') {
+        Some(v6) => v6.split_once(']')?.0,
+        None => rest.rsplit_once(':').map(|(h, _)| h).unwrap_or(rest),
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
 /// A URL without its query, fragment and user information: what a record may keep.
 pub fn origin_and_path(url: &str) -> String {
     let cut = url.split(['?', '#']).next().unwrap_or_default();
@@ -67,6 +77,16 @@ pub fn origin_and_path(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_of_origins() {
+        assert_eq!(origin_host("http://172.18.0.5:8701").as_deref(), Some("172.18.0.5"));
+        assert_eq!(origin_host("https://Panel.Example.test").as_deref(), Some("panel.example.test"));
+        assert_eq!(origin_host("https://[fd00::1]:8443").as_deref(), Some("fd00::1"));
+        assert_eq!(origin_host("http://[::1]").as_deref(), Some("::1"));
+        assert_eq!(origin_host("ftp://a.test"), None);
+        assert_eq!(origin_host("http://"), None);
+    }
 
     #[test]
     fn origins() {

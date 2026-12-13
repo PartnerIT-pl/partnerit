@@ -169,7 +169,9 @@ impl Bridge {
     }
 
     fn own_call(&self, method: &str, params: Value, session: Option<&str>) {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // Within the window's range: [WINDOW_IDS, i32::MAX] (gate.rs).
+        let n = self.next_id.fetch_add(1, Ordering::Relaxed) - WINDOW_IDS;
+        let id = WINDOW_IDS + n % (i32::MAX as u64 - WINDOW_IDS + 1);
         let mut m = json!({"id": id, "method": method, "params": params});
         if let Some(s) = session {
             m["sessionId"] = json!(s);

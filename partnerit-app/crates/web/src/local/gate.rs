@@ -103,8 +103,9 @@ pub const EVENTS: &[&str] = &[
 ];
 
 /// Ids at and above this are the window's own calls to the browser; the core's calls must stay below it, and the
-/// answers to the window's calls are never forwarded.
-pub const WINDOW_IDS: u64 = 1 << 52;
+/// answers to the window's calls are never forwarded. Chromium takes only ids that fit a 32-bit integer (it answers a
+/// larger one "Message must have integer 'id' property"), so the window's range is [`WINDOW_IDS`, `i32::MAX`].
+pub const WINDOW_IDS: u64 = 1 << 30;
 
 /// Why a command was refused, for the error answer the core gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
