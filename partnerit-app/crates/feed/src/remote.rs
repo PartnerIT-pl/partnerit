@@ -381,7 +381,9 @@ pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &s
         .flat_map(|h| h.reachable_from.iter())
         .map(|r| Reach { instance: r.instance.clone(), host: r.host.clone(), account: r.account.clone(), last_connected: r.last_connected_at.clone() })
         .collect();
-    registry.merge_reach(&host.id, &reach)?;
+    // The server's list is the whole truth about the other cores: one it no longer names is dropped. Without a matched
+    // host on the server there is no list to follow, and nothing is dropped.
+    registry.sync_reach(&host.id, &reach, !matched.is_empty())?;
     let mut unreadable_values = 0;
     let facts = d
         .facts

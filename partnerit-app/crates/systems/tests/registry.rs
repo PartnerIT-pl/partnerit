@@ -667,6 +667,31 @@ fn reach_of_other_cores_is_merged_by_the_newest_time_without_changes() {
 }
 
 #[test]
+fn a_core_the_server_no_longer_lists_is_dropped_but_this_core_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let h = host_of(r.observe(&ev("a.example", 22, Some("a"), &["ka"])).unwrap());
+    let entry = |i: &str, at: &str| partnerit_systems::Reach { instance: i.into(), host: "ws2".into(), account: "account-fake".into(), last_connected: at.into() };
+    let instances = |r: &Registry| -> Vec<String> {
+        let mut v: Vec<String> = r.host(&h.id).unwrap().reachable_from.into_iter().map(|x| x.instance).collect();
+        v.sort();
+        v
+    };
+    let both = [entry("core-cccc", "2026-12-01T10:00:00.000Z"), entry("core-dddd", "2026-12-01T10:00:00.000Z")];
+    assert_eq!(r.sync_reach(&h.id, &both, true).unwrap(), 2);
+    // This core has not recorded a connection in this run, so it cannot tell its own entry: nothing is dropped.
+    assert_eq!(r.sync_reach(&h.id, &[entry("core-cccc", "2026-12-01T10:00:00.000Z")], true).unwrap(), 0);
+    assert_eq!(instances(&r), ["core-cccc", "core-dddd"]);
+    r.record_reach(&h.id, &core("core-aaaa", "ws1")).unwrap();
+    let before = r.last_change();
+    assert_eq!(r.sync_reach(&h.id, &[entry("core-cccc", "2026-12-01T10:00:00.000Z")], true).unwrap(), 1, "core-dddd is gone from the server's list");
+    assert_eq!(instances(&r), ["core-aaaa", "core-cccc"], "this core's own entry stays even though the server has not heard of it");
+    assert_eq!(r.sync_reach(&h.id, &[], false).unwrap(), 0, "a merge alone drops nothing");
+    assert_eq!(instances(&r), ["core-aaaa", "core-cccc"]);
+    assert_eq!(r.last_change(), before, "dropping what the server no longer lists is not uploaded");
+}
+
+#[test]
 fn a_core_label_that_looks_like_a_secret_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let r = open(dir.path());

@@ -29,8 +29,8 @@
 //! A host also names the cores it is reached from ([`Host::reachable_from`], one [`Reach`] per core instance): the core
 //! whose terminals or tools connected to it, with the time of the last connection. A core writes its own entry
 //! ([`Registry::record_reach`], at most one change per core per [`REACH_REFRESH`]); the entries of the other cores of
-//! the organisation come from the server's shared registry ([`Registry::merge_reach`]). A core in the standalone mode
-//! knows only itself.
+//! the organisation come from the server's shared registry ([`Registry::sync_reach`]: a core the server no longer lists
+//! for the host is dropped). A core in the standalone mode knows only itself.
 //!
 //! Issues of a host without a system go to the general database with the label `host:<short id>` (the first 8 hex
 //! digits of the host UUID, see [`Host::short_id`]); they are never moved, so issue identifiers do not change.
@@ -70,6 +70,8 @@ type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
 pub struct Registry {
     inner: Mutex<Inner>,
     clock: Clock,
+    /// The core instances that recorded a connection through this registry in this run ([`Registry::record_reach`]).
+    own_instances: Mutex<std::collections::BTreeSet<String>>,
 }
 
 struct Inner {
@@ -268,7 +270,7 @@ impl Registry {
     /// As [`Registry::open`] with an injected clock (tests).
     pub fn open_with_clock(dir: &Path, clock: Arc<dyn Fn() -> OffsetDateTime + Send + Sync>) -> Result<Registry> {
         let (store, state) = Store::open(dir)?;
-        Ok(Registry { inner: Mutex::new(Inner { store, state }), clock })
+        Ok(Registry { inner: Mutex::new(Inner { store, state }), clock, own_instances: Mutex::new(Default::default()) })
     }
 
     /// Runs `f` on a copy of the state; when it succeeds and changed something, the copy is written and replaces the
@@ -503,6 +505,7 @@ impl Registry {
     /// whether something was written.
     pub fn record_reach(&self, host: &str, core: &CoreRef) -> Result<bool> {
         let core = CoreRef { instance: check_instance(&core.instance)?, host: validate_core_label("core host", &core.host)?, account: validate_core_label("core account", &core.account)? };
+        self.own_instances.lock().unwrap_or_else(PoisonError::into_inner).insert(core.instance.clone());
         self.mutate(|st, now| {
             let i = host_index(st, host)?;
             let at = parse_time(now);
@@ -538,6 +541,18 @@ impl Registry {
     /// newest connection wins. Entries that fail the checks are skipped. Nothing is added to the change list: these
     /// connections were already uploaded by the cores that made them. Returns how many entries were added or advanced.
     pub fn merge_reach(&self, host: &str, entries: &[Reach]) -> Result<usize> {
+        self.sync_reach(host, entries, false)
+    }
+
+    /// [`Registry::merge_reach`], and with `prune` the entries of other cores that the server's list (`entries`, the
+    /// whole list the server holds for this machine) no longer has are dropped: a core that stopped reaching the host,
+    /// or left the organisation, does not stay in `reachable_from` for ever. The entry of this core is never dropped
+    /// (the server may not have its change yet): it is the one [`Registry::record_reach`] wrote in this run. Returns how
+    /// many entries were added, advanced or dropped.
+    pub fn sync_reach(&self, host: &str, entries: &[Reach], prune: bool) -> Result<usize> {
+        // Which entry is this core's is known once it has recorded one in this run; before that nothing is dropped.
+        let own = self.own_instances.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let prune = prune && !own.is_empty();
         self.mutate(|st, _| {
             let i = host_index(st, host)?;
             let mut changed = 0;
@@ -558,6 +573,13 @@ impl Registry {
                         changed += 1;
                     }
                 }
+            }
+            if prune {
+                let listed = |instance: &str| entries.iter().any(|e| e.instance == instance);
+                let list = &mut st.hosts[i].reachable_from;
+                let before = list.len();
+                list.retain(|r| listed(&r.instance) || own.contains(&r.instance));
+                changed += before - list.len();
             }
             Ok(changed)
         })

@@ -697,7 +697,11 @@ impl partnerit_display_tools::DisplayBackend for ToolBackend {
             labels.insert("display".to_string(), session.name.clone());
             let spec = partnerit_core_client::RunSpec { argv: shell_argv(command), cwd: home, env, labels, size: Some((120, 30)), name: None };
             let failed = |e: ApiError| partnerit_display_tools::Refusal::new("display_run_failed", format!("The program's terminal could not be opened ({})", e.code));
-            let t = crate::terminals::open_spec(&self.manager, &self.gate, spec).await.map_err(failed)?;
+            let (t, ended) = crate::terminals::open_spec_reporting_exit(&self.manager, &self.gate, spec, true).await.map_err(failed)?;
+            if ended.is_some() {
+                // It ended before the window attached to its terminal, which is gone: say so, with the exit code.
+                return Ok(partnerit_display_tools::Program { terminal: t.address, exit_code: ended });
+            }
             self.layer.note_program(&session.name, &t.address, command);
             // A program that did not start ends at once: say so, with its exit code.
             let core = self.manager.core_now().map_err(failed)?;
@@ -1331,16 +1335,15 @@ r.mainloop()
                 assert_eq!(f.kind, "blocked_secret", "{}", f.message);
                 let v = tools.run(&c, "sleep 0.3; exit 3", None).await.expect("a command that ends at once");
                 assert_eq!(v["exit_code"], 3, "{v}");
+                // One that ends before the window attaches to its terminal answers with its exit code too (not an error).
+                let v = tools.run(&c, "exit 4", None).await.expect("a command that ends before the terminal attaches");
+                assert_eq!(v["exit_code"], 4, "{v}");
 
                 // Closing ends the session, its programs and their terminals.
                 let v = tools.close(&c).await.expect("close");
                 assert_eq!(v["state"], "CLOSED", "{v}");
                 assert!(layer.list().is_empty() && session.vnc().end_reason().is_some());
-                let until = Instant::now() + Duration::from_secs(5);
-                while manager.live_terminals().await != 0 && Instant::now() < until {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                assert_eq!(manager.live_terminals().await, 0, "the programs terminals ended with the display");
+                assert_eq!(manager.live_terminals().await, 0, "the programs terminals ended before the call returned");
                 let f = tools.screenshot(&c, None, true).await.expect_err("the session is closed");
                 assert_eq!(f.kind, "no_session");
                 assert!(f.message.contains("closed by the agent"), "{}", f.message);

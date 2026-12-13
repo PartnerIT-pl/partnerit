@@ -63,6 +63,9 @@ impl Default for DisplaySettings {
     }
 }
 
+/// The longest a second caller of the session's end waits for the first to finish ending the programs' terminals.
+const CLEANUP_WAIT: Duration = Duration::from_secs(10);
+
 /// One conversation's display session as the tools keep it.
 struct ToolSession {
     ctx: Arc<DesktopCtx>,
@@ -75,6 +78,16 @@ struct ToolSession {
     programs: Mutex<Vec<String>>,
     /// The reason the tools give before they end the session themselves (`tmux_display_close`).
     end_note: Mutex<Option<String>>,
+    /// Whether the end (the record, the programs' terminals) is being done or is done by `cleanup`, and when it is
+    /// done: a second caller waits for it, so a call that ends the session returns after its programs are gone.
+    cleanup: tokio::sync::watch::Sender<Cleanup>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cleanup {
+    Idle,
+    Running,
+    Done,
 }
 
 impl ToolSession {
@@ -254,6 +267,7 @@ impl DisplayManager {
             last_screenshot: Mutex::new(None),
             programs: Mutex::new(Vec::new()),
             end_note: Mutex::new(None),
+            cleanup: tokio::sync::watch::channel(Cleanup::Idle).0,
         });
         map.insert(who.clone(), s.clone());
         drop(map);
@@ -326,11 +340,21 @@ impl DisplayManager {
         let removed = {
             let mut map = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             match map.get(&s.owner) {
-                Some(x) if Arc::ptr_eq(x, s) => map.remove(&s.owner).is_some(),
+                Some(x) if Arc::ptr_eq(x, s) => {
+                    // Marked under the lock, so a caller that finds the session gone also finds its end running.
+                    s.cleanup.send_replace(Cleanup::Running);
+                    map.remove(&s.owner).is_some()
+                }
                 _ => false,
             }
         };
         if !removed {
+            // Another caller (the watcher of the display's end, or the tool) is ending this session: wait until its
+            // programs' terminals are gone, so that a call that ends the session does not return before.
+            let mut state = s.cleanup.subscribe();
+            if *state.borrow() == Cleanup::Running {
+                let _ = tokio::time::timeout(CLEANUP_WAIT, state.wait_for(|c| *c == Cleanup::Done)).await;
+            }
             return;
         }
         self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.owner.clone(), reason.to_string());
@@ -341,6 +365,7 @@ impl DisplayManager {
             let _ = self.backend.end_program(&t).await;
         }
         self.book.leases().forget(&s.ctx.id);
+        s.cleanup.send_replace(Cleanup::Done);
     }
 
     /// Waits until the watchers of the sessions that ended have written their records (the end of the login).

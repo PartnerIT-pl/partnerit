@@ -332,7 +332,8 @@ Every host names the cores it is reached from: the core whose terminals or tools
 last connection. A core records itself when one of its sessions reaches a host (an SSH, RDP, VNC or web session of
 any agent or of the window), at most once in ten minutes per host. Through the server the registry gives every core of the
 organisation the cores of the others: attaching a host to a system downloads the cores of the matching host records, and the core repeats that download every ten minutes while a person is logged in (see below). A
-core in the standalone mode knows only itself. `kb_system` (per host, and per host of a system), `kb_search` and the
+core in the standalone mode knows only itself. A core the server no longer lists for a host is dropped from the host's list at the next
+download (this core's own entry stays). `kb_system` (per host, and per host of a system), `kb_search` and the
 digest of `tmux_ssh_connect` return `reachable_from` (the core's name, computer, account and last connection, and
 `this_core` for the core the tool runs on), and the agents' instructions say: connect from this core when it is
 listed; when only other cores are, tell the person which core to use instead of trying a connection this core never made.

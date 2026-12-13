@@ -341,6 +341,14 @@ pub async fn open_for_person(manager: &Manager, gate: &Gate, request: OpenReques
 /// Runs `spec` (its size already clamped) as a new terminal of the core, attaches it and keeps it for the page; the
 /// terminal of an agent launch is made here too. Returns the core's record of the terminal (address, pid).
 pub async fn open_spec(manager: &Manager, gate: &Gate, spec: RunSpec) -> Result<partnerit_core_client::Terminal, ApiError> {
+    open_spec_reporting_exit(manager, gate, spec, false).await.map(|(t, _)| t)
+}
+
+/// [`open_spec`] that can tell a program that ended before the window attached to its terminal (a command that does
+/// not exist ends at once, and a finished terminal cannot be attached): with `report_exit` the terminal is removed and
+/// the call answers with the terminal's facts and the exit code (`-1` when the core gave none) instead of the attach's
+/// error. Without it that error is returned. A live terminal comes back with `None`.
+pub async fn open_spec_reporting_exit(manager: &Manager, gate: &Gate, spec: RunSpec, report_exit: bool) -> Result<(partnerit_core_client::Terminal, Option<i32>), ApiError> {
     let core = manager.ready().await?;
     let (cols, rows) = spec.size.unwrap_or((80, 24));
     let t = core.client.run(spec).await?;
@@ -363,11 +371,15 @@ pub async fn open_spec(manager: &Manager, gate: &Gate, spec: RunSpec) -> Result<
                 discard(&core, &t.address).await;
                 return Err(ApiError::new("login_required"));
             }
-            Ok(t)
+            Ok((t, None))
         }
         Err(e) => {
+            let ended = if report_exit { core.client.get(&t.address).await.ok().filter(|now| !now.is_live()) } else { None };
             discard(&core, &t.address).await;
-            Err(e.into())
+            match ended {
+                Some(now) => Ok((t, Some(now.exit_code.unwrap_or(-1)))),
+                None => Err(e.into()),
+            }
         }
     }
 }
