@@ -75,8 +75,13 @@
 #   display      over the SSH link: a display session, a GTK program in it (tests/jumphost/gtk-button.py), the window's view
 #                streams frames to the client, a click through `tmux_display_click` lands in the program.
 #   web          over the SSH link: a web session on the test page in the jumphost's browser, its snapshot, and the client's
-#                only connection is the link. The browser on the operator's computer (local-browser mode) cannot be driven
-#                by the headless window client: not covered.
+#                only connection is the link.
+#   web-local    (9.19b) over the SSH link, a web session with `placement: local`: its browser runs on the client (the
+#                headless window client's `--web-local`, in a client container with Chromium, partnerit-jh-client-web),
+#                the jumphost runs none; the snapshot has the test page's heading; a capture of the client's network
+#                interface for the whole case holds no packet that is not of the SSH link to the jumphost; the audit
+#                records the session as local; with the window gone, a call is refused at once with
+#                `web_window_detached`. Not covered: the person's headed browser and its files (the window's own code).
 #   agent        a real `claude -p` on the jumphost: SKIPPED (no Claude Code login can be put in the container).
 #   sso          single sign-on over the real SSH link: the window's own core (in the client container) is signed in
 #                interactively against a test server built from the working tree; the window client opens a second
@@ -1095,6 +1100,72 @@ case_web() {
   stop_core operator
 }
 
+# web-local: the browser of a web session on the client, every connection through the core. A second client container
+# with Chromium (the client's image and the browser) on the front network only, its interface captured for the whole
+# case by a tcpdump container in its network namespace.
+C_CLIENT_WEB=partnerit-jh-client-web
+C_CAPTURE=partnerit-jh-capture
+# web_window <key> [options…]: the window client in the Chromium client, linked over the system `ssh`.
+web_window() {
+  local key=$1; shift
+  docker exec -u window -w /home/window -e HOME=/home/window "$C_CLIENT_WEB" "$CLIENT_BIN/partnerit-test-window" \
+    --key "$key" ssh --destination "operator@$IP_CORE_FRONT" \
+    --option IdentityFile=/home/window/jh-key --option IdentitiesOnly=yes --option BatchMode=yes \
+    --option StrictHostKeyChecking=accept-new --option UserKnownHostsFile=/home/window/known_hosts "$@"
+}
+case_web_local() {
+  local out w on_client on_core foreign packets mac
+  use_core td || return 1
+  echo "# web-local: the client image with Chromium"
+  printf 'FROM partnerit-jh-client:test\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium fonts-dejavu-core && rm -rf /var/lib/apt/lists/*\n' \
+    | build -t partnerit-jh-client-web:test - || { fail "web-local: the client image with Chromium could not be built"; return 1; }
+  docker rm -fv "$C_CLIENT_WEB" "$C_CAPTURE" >/dev/null 2>&1
+  docker run -d --name "$C_CLIENT_WEB" --network "$NET_FRONT" --hostname partnerit-jh-client-web --shm-size 256m partnerit-jh-client-web:test >/dev/null || return 1
+  docker cp "$WINDOW_PROGRAM" "$C_CLIENT_WEB:$CLIENT_BIN/partnerit-test-window" >/dev/null || return 1
+  docker cp "$WORK/operator-key" "$C_CLIENT_WEB:/home/window/jh-key" >/dev/null || return 1
+  docker exec "$C_CLIENT_WEB" sh -c "chmod 755 $CLIENT_BIN/partnerit-test-window && chown window:window /home/window/jh-key && chmod 600 /home/window/jh-key" || return 1
+  jh_exec loginctl enable-linger operator >/dev/null 2>&1
+  mkdir -p "$WORK/capture" && chmod 777 "$WORK/capture"
+  docker run -d --name "$C_CAPTURE" --network "container:$C_CLIENT_WEB" --cap-add NET_ADMIN --cap-add NET_RAW -v "$WORK/capture:/cap" \
+    partnerit-spike-tcpdump:local tcpdump -i eth0 -n -U -w /cap/client.pcap >/dev/null || return 1
+  sleep 2
+  stop_core operator
+  web_window wl1.key --web-local /home/window/web-local "${CLIENT_PERSON[@]}" \
+    --call test_tool_call "{\"tool\":\"tmux_web_open\",\"args\":{\"url\":\"http://$IP_WEB:8701/table\",\"purpose\":\"read the test pages\",\"placement\":\"local\"}}" \
+    --call test_tool_call '{"tool":"tmux_web_snapshot"}' --hold 6 >"$WORK/web-local.json" 2>&1 &
+  w=$!
+  on_client=0
+  for _ in $(seq 60); do
+    on_client=$(docker exec "$C_CLIENT_WEB" sh -c 'pgrep -c chromium || true')
+    [ "${on_client:-0}" -gt 0 ] && break
+    sleep 1
+  done
+  on_core=$(jh_exec sh -c 'pgrep -u operator -c chromium || true')
+  wait "$w"
+  out=$(cat "$WORK/web-local.json")
+  check "web-local: the session opens with its browser on the client" is false "$out" steps.0.result.result.is_error || show "$out"
+  check "web-local: the session's placement is local" bash -c '[[ "$1" == *placement*local* ]]' _ "$(jget "$out" steps.0.result.result.text)" || show "$out"
+  check "web-local: Chromium runs on the client ($on_client processes)" bash -c '[ "${1:-0}" -gt 0 ]' _ "$on_client"
+  check "web-local: no browser of the operator runs on the jumphost ($on_core)" eq 0 "${on_core:-0}"
+  check "web-local: the snapshot has the page's heading" has "Virtual machines" "$out" steps.1.result.result.text \
+    || { show "$(jget "$out" steps.1.result.result.text | grep -E '^- ' | head -5)"; show "$(operator_audit | grep -E 'web_relay|web_host' | tail -3)"; }
+  check "web-local: the audit records the local session" bash -c '[[ "$1" == *\"placement\":\"local\"* ]]' _ "$(operator_audit | grep web_opened)"
+  # The window is gone: the session waits, and a call through another window, which hosts no browser, is refused at once.
+  out=$(web_window wl2.key --call test_tool_call '{"tool":"tmux_web_snapshot"}')
+  check "web-local: with its window gone, a call is refused with web_window_detached" bash -c '[[ "$1" == *web_window_detached* ]]' _ "$out" || show "$out"
+  docker stop -t 5 "$C_CAPTURE" >/dev/null 2>&1
+  # The frames the client sent or that were sent to it: the network's own link-local multicast from other machines
+  # (the workstation's bridge announces itself with MLD, router solicitations and mDNS) is not the client's traffic.
+  mac=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET_FRONT\").MacAddress}}" "$C_CLIENT_WEB")
+  docker run --rm -v "$WORK/capture:/cap" partnerit-spike-tcpdump:local tcpdump -n -r /cap/client.pcap "(ip or ip6) and ether host $mac" >"$WORK/capture/client.txt" 2>/dev/null
+  packets=$(wc -l <"$WORK/capture/client.txt")
+  foreign=$(awk -v link="$IP_CORE_FRONT.22" '{ src=$3; dst=$5; sub(/:$/, "", dst); if (src != link && dst != link) print }' "$WORK/capture/client.txt" | head -5)
+  check "web-local: the capture of the client holds the link's packets ($packets)" bash -c '[ "$1" -gt 0 ]' _ "$packets"
+  check "web-local: every packet to or from the client ($mac) is of the SSH link to the jumphost" eq "" "$foreign" || printf '#   %s\n' "$foreign"
+  docker rm -fv "$C_CAPTURE" "$C_CLIENT_WEB" >/dev/null 2>&1
+  stop_core operator
+}
+
 # agent: a real `claude -p` on the jumphost reads `uptime` of a target through the core. It cannot run here: the
 # container has no Claude Code and no credential for it, and no credential may be copied in (the project rule: the
 # owner's secrets stay out of test data). The case is skipped, with this reason. The stand-in agent of the no-window
@@ -1266,10 +1337,10 @@ sso_checks() {
 }
 
 bed_up || { echo "FAIL: the test bed did not come up"; docker ps -a --filter 'name=^partnerit-jh-' --format '#   {{.Names}} {{.Status}}'; exit 1; }
-if want client || want wss || want wss-accounts || want ssh || want x11 || want ssh-password || want sso || want no-window || want core-killed || want negative || want display || want web; then
+if want client || want wss || want wss-accounts || want ssh || want x11 || want ssh-password || want sso || want no-window || want core-killed || want negative || want display || want web || want web-local; then
   { build_programs && install_programs; } || { echo "FAIL: the programs could not be installed"; exit 1; }
 fi
-if want no-window || want core-killed || want display || want web; then
+if want no-window || want core-killed || want display || want web || want web-local; then
   build_td_core || { echo "FAIL: the core with the test-driver feature could not be built"; exit 1; }
 fi
 
@@ -1286,6 +1357,7 @@ run_case core-killed case_core_killed
 run_case negative case_negative
 run_case display case_display
 run_case web case_web
+run_case web-local case_web_local
 if want agent; then case_agent; else echo "# case agent skipped (PARTNERIT_E2E_ONLY)"; fi
 
 echo "# done: $PASSES passed, $FAILS failed"

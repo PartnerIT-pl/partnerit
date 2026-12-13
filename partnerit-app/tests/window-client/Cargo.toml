@@ -23,5 +23,8 @@ partnerit-link = { path = "../../crates/link", features = ["wss"] }
 partnerit-ssh = { path = "../../crates/ssh" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "fs"] }
 serde_json = { version = "1", features = ["raw_value"] }
+# `--web-local <dir>`: the browsers of the core's local web sessions run in this client (the local-browser mode), as in
+# the person's window, headless and without the sandbox in the container.
+partnerit-web = { path = "../../crates/web", features = ["window"] }
 # The window adds its key to the authorization request of a single sign-on test (`--sso-begin`).
 url = "2"

@@ -10,6 +10,8 @@
 //! graph of the window or of the core. The window key file holds a secret half in clear text, which is acceptable only
 //! for a test key made in a test container.
 
+use partnerit_web::local::host::WindowHost;
+use partnerit_web::local::LocalOptions;
 use partnerit_link::process::{self, Remote, Ssh, X11Mode};
 use partnerit_link::wss::{self, Target};
 use partnerit_link::{
@@ -69,6 +71,7 @@ Steps, in the order given, once the link is open:
   --view <json> --frames <n> [--save <dir>]
                                Open a desktop view, count <n> binary messages (at most 20 s), save each to <dir>.
   --hold <seconds>             Keep the link open.
+  --web-local <dir>            Run the browsers of the core's local web sessions here (headless, no sandbox).
 Single sign-on (the link is the signed-in source core; the target is named with --target-ssh):
   --sso-begin <file>           `auth.begin` on the link's core; the authorization URL with the window's key added as
                                `window_key` is written to <file> (the person's browser steps run outside this
@@ -191,6 +194,8 @@ struct Script {
     rules: Vec<Rule>,
     /// The target of `--sso-delegate`.
     target: Option<Ssh>,
+    /// `--web-local <dir>`: host the browsers of the core's local web sessions (question `web_browser`).
+    web_local: Option<PathBuf>,
 }
 
 fn parse(args: Vec<String>) -> Result<Script, String> {
@@ -204,6 +209,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
     let (mut askpass_helper, mut askpass_answers) = (None, Vec::new());
     let (mut steps, mut rules) = (Vec::new(), Vec::new());
     let (mut target_destination, mut target_options) = (None, Vec::new());
+    let mut web_local = None;
     let value = |it: &mut std::iter::Peekable<std::vec::IntoIter<String>>, flag: &str| it.next().ok_or(format!("{flag} needs a value"));
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -286,6 +292,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
                 };
                 rules.push(Rule { kind: kind.into(), choice, variable });
             }
+            "--web-local" => web_local = Some(PathBuf::from(value(&mut it, &a)?)),
             "--help" | "-h" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -313,7 +320,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
     // The welcome does not name the core's platform. A local core runs on this computer, so it has this platform's
     // interpreter; any other link says it with --shell.
     let shell = shell.unwrap_or(if cfg!(windows) && matches!(link, Link::Local { .. }) { Shell::Cmd } else { Shell::Sh });
-    Ok(Script { key, id, link, steps, shell, rules, target })
+    Ok(Script { key, id, link, steps, shell, rules, target, web_local })
 }
 
 /// A program named without a directory is looked up on PATH, as a window finds its core.
@@ -354,10 +361,11 @@ fn raw(v: &Value) -> Box<RawValue> {
 }
 
 /// The scripted answers: every question is recorded, and one whose kind has a rule is answered at once.
-fn answer_questions(window: WindowEnd, mut questions: Questions, rules: Vec<Rule>, seen: Arc<Mutex<Vec<Value>>>) {
+fn answer_questions(window: WindowEnd, mut questions: Questions, rules: Vec<Rule>, seen: Arc<Mutex<Vec<Value>>>, web: Option<Arc<WindowHost>>) {
     tokio::spawn(async move {
         while let Some(event) = questions.recv().await {
             let record = match event {
+                QuestionEvent::Asked(q) if web.as_ref().is_some_and(|w| w.on_question(&window, &q)) => json!({"id": q.id, "kind": q.kind, "answered": "by the web host"}),
                 QuestionEvent::Asked(q) => match rules.iter().find(|r| r.kind == q.kind) {
                     Some(rule) => {
                         let value = rule.variable.as_deref().and_then(|v| std::env::var(v).ok()).map(Secret::new);
@@ -620,9 +628,9 @@ async fn call_value(window: &WindowEnd, command: &str, args: Value) -> Result<Va
 /// delegation. Nothing but states is reported; the one-time code stays in this function.
 async fn sso_delegate(source: &WindowEnd, key: &WindowKeyPair, script: &Script) -> Result<Value, Value> {
     let ssh = script.target.clone().ok_or_else(|| json!({"code": "no_target"}))?;
-    let second = Script { key: script.key.clone(), id: script.id.clone(), link: Link::Ssh { ssh, pairing: true, askpass: None }, steps: Vec::new(), shell: script.shell, rules: Vec::new(), target: None };
+    let second = Script { key: script.key.clone(), id: script.id.clone(), link: Link::Ssh { ssh, pairing: true, askpass: None }, steps: Vec::new(), shell: script.shell, rules: Vec::new(), target: None, web_local: None };
     let (_, target, target_questions) = open(&second, key).await.map_err(|e| json!({"code": "target_link_failed", "error": e}))?;
-    answer_questions(target.clone(), target_questions, Vec::new(), Arc::new(Mutex::new(Vec::new())));
+    answer_questions(target.clone(), target_questions, Vec::new(), Arc::new(Mutex::new(Vec::new())), None);
     let result = async {
         let source_device = call_value(source, "auth.status", json!({})).await?["device_id"].as_str().unwrap_or_default().to_string();
         let challenge = call_value(&target, "auth.challenge", json!({})).await?;
@@ -669,7 +677,16 @@ async fn run(mut script: Script) -> (bool, Value) {
         Err(e) => return (false, json!({"ok": false, "key": key.public().to_text(), "error": e, "askpass": asked()})),
     };
     let seen = Arc::new(Mutex::new(Vec::new()));
-    answer_questions(window.clone(), questions, rules, seen.clone());
+    let web = script.web_local.as_ref().map(|root| {
+        let mut o = LocalOptions::new(root);
+        o.headless = true;
+        o.extra_switches = vec!["--no-sandbox".into()];
+        WindowHost::new(o)
+    });
+    if let Some(w) = &web {
+        w.link_up(window.clone());
+    }
+    answer_questions(window.clone(), questions, rules, seen.clone(), web.clone());
     let mut ok = true;
     let mut steps = Vec::new();
     for step in &script.steps {
@@ -701,6 +718,9 @@ async fn run(mut script: Script) -> (bool, Value) {
         }
     }
     window.close();
+    if let Some(w) = &web {
+        w.close_all();
+    }
     let questions = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
     (ok, json!({"ok": ok, "key": key.public().to_text(), "link": link, "steps": steps, "questions": questions, "askpass": asked()}))
 }
