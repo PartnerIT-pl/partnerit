@@ -14,6 +14,9 @@
 // page; its actions are those of a desktop, with "Show page" opening the page in a tab (WebPanel.vue). When no
 // Chromium-family browser is installed, the panel says so at its top and names what to install (`web_status`, read
 // whenever the panel opens): the agents cannot open web pages until one is.
+// A web row whose browser runs on this computer (the opt-in local-browser mode, `web.placement` local) says so on a line
+// of its own, in words with an icon; while the link to its core is down and being linked again, a warning under it says
+// that the agents' calls on the page are refused until the link is back (`web_window_detached`).
 // A VNC row says how the session is protected, in words and with an icon, never by colour alone: through an SSH tunnel
 // (encrypted up to the SSH host), or a warning for a direct connection (VNC encrypts nothing) and a stronger one for a
 // server without a password. Its SSH tunnel is shown inside the row, as part of the session (ui-components/card: one
@@ -39,7 +42,8 @@ import { displayLabel, displayOwner, programNames, showDisplay } from '../displa
 import type { DisplayView } from '../api'
 import { errorText, formatTime } from '../text'
 import { displayTab, openDesktopTab, openSessionTab, workspace } from '../workspace'
-import { coreTag, itemKey } from '../cores'
+import { coreLinkDown, coreTag, itemKey } from '../cores'
+import { linkDown } from '../link'
 import { app } from '../state'
 import EmptyState from './ui/EmptyState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -125,6 +129,10 @@ const rows = computed(() =>
   services.sessions.filter((s) => s.kind !== 'tunnel' || !services.sessions.some((x) => x.kind === 'vnc' && x.name === s.name)),
 )
 
+/** A web session whose browser runs on this computer. */
+const localBrowser = (s: SessionRow) => s.kind === 'web' && s.web?.placement === 'local'
+/** The link to the row's core is down and being linked again: a local browser's page is out of the agents' reach. */
+const rowLinkDown = (s: SessionRow) => ((s.core ?? null) === (app.state?.active_core ?? null) ? linkDown() : coreLinkDown(s.core))
 const KIND_ICON: Record<SessionRow['kind'], IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe', tunnel: 'tunnel' }
 
 /** What the VNC server asked for, in words; an unknown value is shown as the server named it. */
@@ -318,6 +326,12 @@ async function handOver(): Promise<void> {
         <p class="session-page" data-testid="session-page">
           <span class="session-page-title" data-testid="session-page-title">{{ s.web.title || t('web.tabs.untitled') }}</span>
           <span class="mono muted session-page-url" data-testid="session-page-url">{{ s.web.url }}</span>
+        </p>
+        <p v-if="localBrowser(s)" class="session-note session-placement" data-testid="session-placement" data-placement="local">
+          <Icon name="monitor" /><span>{{ t('web.local.row') }}</span>
+        </p>
+        <p v-if="localBrowser(s) && s.state !== 'ENDED' && rowLinkDown(s)" class="message" data-tone="warning" data-testid="session-detached">
+          <Icon name="alert" /><span>{{ t('web.local.detached') }}</span>
         </p>
         <p class="meta">
           <span v-if="s.web.purpose" data-testid="session-purpose">{{ t('web.row.purpose', { purpose: s.web.purpose }) }}</span>

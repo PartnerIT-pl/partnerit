@@ -406,6 +406,15 @@
   text-overflow: ellipsis;
 }
 
+/* A web tab whose browser runs on this computer: a short word after the name, in the quiet style of the core's name,
+   kept whole (the tooltip says it in full). */
+.tab-local {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
 /* A state of the tab's content (an agent that is not guarded): icon and words in the selected tab, the icon alone
    (with the words kept for assistive technology and the tooltip) in the others. */
 .tab-flag {

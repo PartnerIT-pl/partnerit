@@ -95,6 +95,8 @@ const tabLinkDown = (tab: AnyTab) => {
   const core = tabCore(tab)
   return core === (app.state?.active_core ?? null) ? linkDown() : coreLinkDown(core)
 }
+/** A web tab whose browser runs on this computer (the opt-in local-browser mode): the tab says so in a word. */
+const localBrowser = (tab: AnyTab) => isDesktop(tab) && tab.kind === 'web' && sessionOf(tab.name, 'web', tab.desktop.core)?.web?.placement === 'local'
 /** The tab's core by its short name, when tabs name their core (cores.ts `coreTag`). */
 const tagOf = (tab: AnyTab) => coreTag(t, tabCore(tab))
 /** The tab's tooltip: an agent's tab also says where the agent works now, or how it ended. An inactive tab shows its
@@ -107,13 +109,14 @@ function tip(tab: AnyTab): string {
     (tabLinkDown(tab) && !endedTab(tab) ? `\n${t('coreLink.tabTip')}` : '') +
     (waitingOf(tab) ? `\n${t('agent.guard.waitingBadge')}` : '') +
     (n ? `\n${t('agent.warnings.show', { n })}` : '')
+  const local = localBrowser(tab) ? `\n${t('web.local.tip')}` : ''
   const tag = tagOf(tab)
   const core = tag ? `\n${t('cores.tag.line', { core: tag })}` : ''
   const end = endOf(tab)
   if (end) return agentEndText(t, title(tab), end) + core + marks
-  if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}${core}`
+  if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}${core}${local}`
   const a = started(tab) ? agentOf(tab.session.id, tab.session.core) : undefined
-  return (a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)) + core + marks
+  return (a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)) + core + local + marks
 }
 const tabOf = (el: HTMLElement) => stripTabs().find((x) => String(x.key) === el.dataset.key)
 
@@ -481,6 +484,8 @@ watch(
             <Icon :name="iconOf(tab)" />
             <span class="tab-title" data-testid="tab-title">{{ title(tab) }}</span>
             <!-- The tab's core, when tabs name their core (cores.ts `coreTag`): a quiet second part of the name. -->
+            <!-- A web tab whose browser runs on this computer: a word, never colour alone. -->
+            <span v-if="localBrowser(tab)" class="tab-local" :data-testid="`tab-local-${tab.key}`"><span class="visually-hidden">, {{ t('web.local.tabLabel') }}</span><span aria-hidden="true">{{ t('web.local.tab') }}</span></span>
             <span v-if="tagOf(tab)" class="tab-core" data-testid="tab-core"><span class="visually-hidden">, {{ t('cores.tag.line', { core: tagOf(tab) }) }}</span><span aria-hidden="true">{{ tagOf(tab) }}</span></span>
             <span
               v-if="guardOf(tab) === 'not_guarded'"

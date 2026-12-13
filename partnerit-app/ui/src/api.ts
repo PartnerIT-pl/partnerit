@@ -170,6 +170,8 @@ export interface RefusedStep {
   conversation: string | null
   at_ms: number
   summary: string
+  /** `relay_refused`: the relay rule's reason (`not_public`, `not_resolved`, `refused_by_user`, ...), when the core says it. */
+  reason?: string
 }
 
 /**
@@ -196,6 +198,12 @@ export interface CoreRow {
   local?: { installed: boolean; running: boolean }
   /** The window links the core at its start, not only when it is made active (the local core always). */
   connect_at_start: boolean
+  /**
+   * The opt-in local-browser mode of the core (`core_set_web_local`): its web sessions run their browser on this computer,
+   * every connection going through the core, unless an agent asks for `placement: "core"`. False by default; the local
+   * core's browser runs on this computer anyway.
+   */
+  web_local: boolean
   /** The state of the window's link to this core; absent while the window holds no link to it. */
   link?: CoreLinkState
   /**
@@ -310,6 +318,11 @@ export const coresApi = {
    * list. Error: `core_not_found` (the local core has no entry on the list).
    */
   setConnectAtStart: (id: string, connectAtStart: boolean) => invoke<CoresView>('core_set_connect_at_start', { id, connectAtStart }),
+  /**
+   * Turns the opt-in local-browser mode of a registered core on or off (`CoreRow.web_local`): the core's new web sessions
+   * run their browser on this computer. Sessions open now keep where they run. Answers the list. Error: `core_not_found`.
+   */
+  setWebLocal: (id: string, webLocal: boolean) => invoke<CoresView>('core_set_web_local', { id, webLocal }),
   /**
    * "End all and stop": the core ends every terminal, agent and display session (with the audit records ending each
    * writes) and then stops. Goes to the core `core` (the active one without it); the core refuses (`not_current_window`)
@@ -622,6 +635,12 @@ export interface WebPage {
   purpose: string
   tabs: WebTab[]
   dialog: WebDialog | null
+  /**
+   * Where the session's browser runs: `core` on the core's computer (the default; the person sees it through the view),
+   * `local` on this computer with every connection going through the core (the opt-in; agents' calls are refused with
+   * `web_window_detached` while this window is not linked). The same field is in the `web_opened` event.
+   */
+  placement: 'core' | 'local'
 }
 
 /**
@@ -730,13 +749,18 @@ export type VncChoice = 'text' | 'cancel'
 export interface WebQuestion {
   core?: string
   id: number
-  kind: 'origin' | 'certificate' | 'secret' | 'auth' | 'ask_user' | 'file_chooser' | 'download'
+  kind: 'origin' | 'certificate' | 'secret' | 'auth' | 'ask_user' | 'file_chooser' | 'download' | 'host'
   /** The web session's name (`ai-web-...`). */
   session: string
   /** What the agent opened the session for. */
   purpose: string
-  /** The site the question is about (`https://host:port`); for `ask_user` the current page's. */
+  /** The site the question is about (`https://host:port`); for `ask_user` the current page's; for `host` the approved
+   *  page that asked for the other host. */
   origin: string
+  /** `host` (a local session's browser asks the core for a host outside the approved sites; `allow` or `refuse`): the
+   *  host and port it wants to reach. */
+  host?: string
+  port?: number
   /** `origin`, `certificate`, `auth`: origin and path, never a query. */
   url?: string
   /** `origin`: `api` (an agent's tool), `redirect`, or the browser's reason (`anchorClick`, `scriptInitiated`, ...). */

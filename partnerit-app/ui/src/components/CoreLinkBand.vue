@@ -18,12 +18,13 @@
 // Neither band takes the keyboard: the terminals keep it.
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { asApiError, coresApi } from '../api'
+import { asApiError, coresApi, type RefusedStep } from '../api'
 import { activeCore, coreErrorText, coreLabel, coreTag } from '../cores'
 import { dismissRefused, dismissX11, link, reconnecting, useNextTry } from '../link'
 import { announce, notify, withdraw } from '../notify'
 import { ui } from '../panels'
 import { app } from '../state'
+import { relayReasonText } from '../text'
 import { focusActiveTerminal } from '../workspace'
 import SshLinkNotice from './SshLinkNotice.vue'
 import Icon from './ui/Icon.vue'
@@ -98,8 +99,16 @@ function dismiss(): void {
   requestAnimationFrame(() => focusActiveTerminal())
 }
 const steps = computed(() => link.refused)
-const KNOWN_KINDS = ['approval', 'ssh_password', 'su_password', 'host_key', 'rdp_password', 'rdp_certificate', 'vnc_password', 'web_origin', 'web_certificate', 'web_secret', 'web_auth', 'web_ask_user']
+const KNOWN_KINDS = [
+  'approval', 'ssh_password', 'su_password', 'host_key', 'rdp_password', 'rdp_certificate', 'vnc_password',
+  'web_origin', 'web_certificate', 'web_secret', 'web_auth', 'web_ask_user', 'web_host',
+  // The opt-in local-browser mode: a call on a session whose browser runs on this computer, its files, its connections.
+  'web_window_detached', 'web_files_local', 'relay_refused',
+]
 const kindText = (kind: string) => t(KNOWN_KINDS.includes(kind) ? `coreLink.away.kind.${kind}` : 'coreLink.away.kind.other')
+/** Why a step of the local-browser mode was refused, in the person's words (the summary under it is the core's English). */
+const whyText = (s: RefusedStep) =>
+  te(`coreLink.away.why.${s.kind}`) ? t(`coreLink.away.why.${s.kind}`, { reason: relayReasonText(t, te, s.reason) }) : null
 const stepTime = (ms: number) =>
   new Intl.DateTimeFormat(locale.value, { dateStyle: Date.now() - ms > 20 * 3600_000 ? 'short' : undefined, timeStyle: 'short' }).format(ms)
 watch(
@@ -177,6 +186,7 @@ function x11Seen(core: string): void {
               <strong>{{ kindText(s.kind) }}</strong>
               <span v-if="s.session" class="muted">{{ t('coreLink.away.session', { session: s.session }) }}</span>
             </span>
+            <span v-if="whyText(s)" class="link-step-why" data-testid="core-refused-why">{{ whyText(s) }}</span>
             <code class="link-step-summary">{{ s.summary }}</code>
           </li>
         </ul>

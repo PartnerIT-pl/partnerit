@@ -7,6 +7,10 @@
 //     it). The site is the largest text; the sentence above it says who leads there (the agent's tool, a link, a
 //     redirect, a script, a frame inside the page). Refuse has the keyboard; neither button is the primary one, as for
 //     an unknown certificate.
+//   - host: a session whose browser runs on this computer (the opt-in local-browser mode) wants a connection to a host
+//     outside the sites allowed in it; the core holds the connection until the answer (once per host and session). It
+//     has the keyboard model of a new site: the host and port are the largest text, the sentence above names the allowed
+//     page that asked, Refuse has the keyboard, neither button is primary, and Escape refuses.
 //   - certificate: an untrusted certificate, or one that changed for a site trusted before. As RDP's: the fingerprints
 //     first; a changed certificate is said plainly, Reject is the primary button and trusting the new one is marked as
 //     the dangerous choice.
@@ -74,7 +78,7 @@ const variant = computed(() => {
   if (q.kind === 'file_chooser') return q.multiple ? 'files' : 'file'
   return q.kind
 })
-const ICON: Record<string, IconName> = { origin: 'globe', certificate: 'fingerprint', certificateChanged: 'alert', password: 'lock', code: 'hash', auth: 'user', ask_user: 'message', file: 'upload', files: 'upload', download: 'download' }
+const ICON: Record<string, IconName> = { origin: 'globe', host: 'server', certificate: 'fingerprint', certificateChanged: 'alert', password: 'lock', code: 'hash', auth: 'user', ask_user: 'message', file: 'upload', files: 'upload', download: 'download' }
 
 /** Who leads to the new site, in words. */
 function causeText(q: WebQuestion): string {
@@ -84,6 +88,13 @@ function causeText(q: WebQuestion): string {
   if (q.redirect || q.cause === 'redirect') return t('web.prompt.origin.redirect', where)
   if (q.cause && /anchorClick|formSubmission/.test(q.cause)) return t('web.prompt.origin.link', where)
   return t('web.prompt.origin.script', where)
+}
+
+/** The host a page of a local browser wants, with its port (an IPv6 literal in brackets). */
+const hostPort = (q: WebQuestion) => {
+  const host = q.host ?? ''
+  const shown = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+  return q.port ? `${shown}:${q.port}` : shown
 }
 
 /** The field's name as the page gives it, else its role, else a word for it. */
@@ -126,6 +137,7 @@ function dismiss(): void {
   if (!q || !key) return
   if (q.kind === 'file_chooser') void refuseFiles(key)
   else if (q.kind === 'download') void keepDownload(key, false)
+  else if (q.kind === 'host') void send(key, 'refuse')
   else void send(key, 'cancel')
 }
 
@@ -317,6 +329,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
         <Icon name="alert" /><span>{{ t('web.prompt.certificate.changed', { origin: current.origin }) }}</span>
       </p>
       <p v-else-if="current.kind === 'origin'" id="web-prompt-text" class="field-hint" data-testid="web-prompt-cause" :data-cause="current.cause ?? ''">{{ causeText(current) }}</p>
+      <p v-else-if="current.kind === 'host'" id="web-prompt-text" class="field-hint" data-testid="web-prompt-asked-by" :data-origin="current.origin">{{ t('web.prompt.host.text', { origin: current.origin }) }}</p>
       <p v-else-if="current.kind === 'certificate'" id="web-prompt-text" class="field-hint">{{ t('web.prompt.certificate.text', { origin: current.origin }) }}</p>
       <p v-else-if="current.kind === 'secret'" id="web-prompt-text" class="field-hint">
         {{ t(otp ? 'web.prompt.secret.textCode' : 'web.prompt.secret.text', { field: fieldName(current), origin: current.origin }) }}
@@ -332,6 +345,8 @@ async function doInPage(q: WebQuestion): Promise<void> {
 
       <!-- The site of a new-origin question: the largest text of the dialog, since the decision is about it. -->
       <p v-if="current.kind === 'origin'" class="web-prompt-origin" data-testid="web-prompt-origin">{{ current.origin }}</p>
+      <!-- The host of a local browser's connection: the largest text, since the decision is about it. -->
+      <p v-if="current.kind === 'host'" class="web-prompt-origin" data-testid="web-prompt-host" :data-host="current.host" :data-port="current.port">{{ hostPort(current) }}</p>
       <!-- The file of a download: the largest text, since the decision is about it. -->
       <template v-if="current.kind === 'download'">
         <p class="web-prompt-origin" data-testid="web-prompt-download-name">{{ current.suggested_name || t('web.prompt.download.unnamed') }}</p>
@@ -412,13 +427,14 @@ async function doInPage(q: WebQuestion): Promise<void> {
           <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('web.prompt.certificate.help') }}</span></p>
         </template>
         <p v-else-if="current.kind === 'origin'" class="field-hint">{{ t('web.prompt.origin.help') }}</p>
+        <p v-else-if="current.kind === 'host'" class="field-hint">{{ t('web.prompt.host.help') }}</p>
         <dl class="facts">
           <template v-if="coreTag(t, current.core)">
             <dt>{{ t('cores.tag.label') }}</dt>
             <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
           </template>
           <template v-if="current.kind !== 'origin'">
-            <dt>{{ t('web.prompt.label.site') }}</dt>
+            <dt>{{ current.kind === 'host' ? t('web.prompt.label.askedBy') : t('web.prompt.label.site') }}</dt>
             <dd data-testid="web-prompt-site">{{ current.origin }}</dd>
           </template>
           <template v-if="current.url && current.kind !== 'certificate'">
@@ -454,6 +470,10 @@ async function doInPage(q: WebQuestion): Promise<void> {
       <div v-if="current.kind === 'origin'" class="actions">
         <button type="button" class="btn" data-testid="web-prompt-refuse" autofocus :disabled="busy" @click="send(currentKey!, 'refuse')">{{ t('web.prompt.origin.refuse') }}</button>
         <button type="button" class="btn" data-testid="web-prompt-allow" :disabled="busy" @click="send(currentKey!, 'allow')">{{ t('web.prompt.origin.allow') }}</button>
+      </div>
+      <div v-else-if="current.kind === 'host'" class="actions">
+        <button type="button" class="btn" data-testid="web-prompt-refuse" autofocus :disabled="busy" @click="send(currentKey!, 'refuse')">{{ t('web.prompt.origin.refuse') }}</button>
+        <button type="button" class="btn" data-testid="web-prompt-allow" :disabled="busy" @click="send(currentKey!, 'allow')">{{ t('web.prompt.host.allow') }}</button>
       </div>
       <div v-else-if="current.kind === 'certificate' && !changed" class="actions">
         <button type="button" class="btn" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>

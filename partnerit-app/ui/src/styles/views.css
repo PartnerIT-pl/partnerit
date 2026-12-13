@@ -741,6 +741,19 @@
   inline-size: 1.8em;
 }
 
+/* A switch with what it means under it (the local-browser mode): the hint lines up with the switch's label. */
+.core-row-option {
+  display: flex;
+  flex-direction: column;
+}
+
+.core-row-option-hint {
+  margin: 0;
+  padding-inline-start: calc(1.8em + var(--space-2));
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
 /* What "end all and stop" ends: a plain list in the question's text. */
 .core-stop-list {
   display: flex;
@@ -1173,6 +1186,11 @@
 .link-step-summary {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Why a step of the local-browser mode was refused, in the person's words, before the core's own summary. */
+.link-step-why {
+  font-size: var(--text-sm);
 }
 
 /* What is shown is the last picture: a small mark that never changes the terminal's size. */
@@ -2873,7 +2891,9 @@
   color: var(--warning);
 }
 
-/* A tunnelled VNC session: protected, so a quiet line with the lock in the text colour, not a warning. */
+/* A tunnelled VNC session: protected, so a quiet line with the lock in the text colour, not a warning. The same for a
+   web session whose browser runs on this computer: a fact about the session, not a warning. */
+.session-placement > .icon,
 .session-protection > .icon {
   color: var(--text-muted);
 }

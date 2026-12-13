@@ -6,6 +6,13 @@ import { decimal } from './datetime'
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
 
+/** Why the core did not open a connection of a session's browser on this computer (the relay rule's `reason`), in words;
+ *  a reason without a text of its own (`no_session`, `invalid_target`, ...) reads as "not an allowed site". */
+export function relayReasonText(t: T, te: Te, reason: unknown): string {
+  const key = `web.relay.reason.${typeof reason === 'string' ? reason : ''}`
+  return t(te(key) ? key : 'web.relay.reason.other')
+}
+
 /** `errors.<code>` with the error's data as named values; an unknown code falls back to a generic text. */
 export function errorText(t: T, te: Te, e: ApiError): string {
   const key = `errors.${e.code}`
@@ -20,6 +27,8 @@ export function errorText(t: T, te: Te, e: ApiError): string {
   if (e.code === 'session_failed' && typeof data.kind === 'string' && te(`errors.session_failed_kind.${data.kind}`)) {
     return t(`errors.session_failed_kind.${data.kind}`, { ...data })
   }
+  // A connection of a session's browser on this computer the core did not open: the relay rule's reason, in words.
+  if (e.code === 'relay_refused') return t(key, { reason: relayReasonText(t, te, data.reason) })
   // A size limit is a count of bytes: said in the window's units (`file_too_large`, `clipboard_too_large`).
   const named = typeof data.limit === 'number' ? { ...data, limit: formatSize(data.limit) } : data
   return te(key) ? t(key, { detail: '', reason: '', platform: '', limit: '', rule: '', ...named }) : t('errors.unknown', { detail: e.code })

@@ -755,6 +755,14 @@ const VIEWS = [
   ['core-stop-refused', 'dialog=core-stop&cores=rdp&stop=refused'],
   ['core-stopped-row', 'dialog=core-stop&cores=rdp&stop=done'],
   ['core-failed-stopped', 'screen=core-failed&cores=remote&link=core_link_stopped'],
+  // The opt-in local-browser mode (9.19c): the switch of a core, the mark of a web tab and of its row, the row while the
+  // link is down, the question about another host, the steps refused meanwhile.
+  ['weblocal-cores-list', 'dialog=cores&cores=many&weblocal=wss'],
+  ['weblocal-tab', 'desktop=web-agent&webplace=local'],
+  ['weblocal-sessions', 'panel=sessions&scroll=web&webplace=local'],
+  ['weblocal-detached', 'panel=sessions&scroll=web&webplace=local&link=reconnecting'],
+  ['weblocal-host', 'dialog=web-host&webplace=local'],
+  ['weblocal-refused', 'tab=1&refused=local'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],
@@ -774,7 +782,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable'])
+const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -819,7 +827,7 @@ if (!args.includes('--no-shots')) {
         await evaluate(`document.querySelector('[data-testid=login-button]')?.click()`)
         await sleep(300)
       }
-      if (view === 'core-refused-open') {
+      if (view === 'core-refused-open' || view === 'weblocal-refused') {
         await evaluate(`document.querySelector('[data-testid=core-refused-list]')?.setAttribute('open', '')`)
         await sleep(200)
       }
@@ -2148,6 +2156,65 @@ async function keyChecks(mode, extra) {
     await key('Enter')
     await sleep(300)
     ok((await calls('core_link_retry')) === JSON.stringify([{}]), 'and Enter on it ends the pause', await calls('core_link_retry'))
+  })
+
+  // The opt-in local-browser mode (9.19c): a registered core's switch takes Space and keeps the choice (the local core
+  // has none); a web tab and its row say in words that the browser runs on this computer, and the row warns while the
+  // link is down; the question about another host names the host and the page that asked, Refuse has the keyboard,
+  // Escape refuses and Tab and Enter allow; the steps refused meanwhile say why in words.
+  await group(mode, 'the local-browser mode', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    const WSS = 'wss:operator@jump.example.test:7443'
+    await open(`dialog=cores&cores=many${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-web-local]')`)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=core-row][data-transport=local] [data-testid=core-web-local]'))`)), 'the local core has no local-browser switch', 'it has one')
+    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-at-start]').focus()`)
+    await key('Tab')
+    ok((await active()) === 'core-web-local', 'Tab goes from linking at every start to the local-browser switch', await active())
+    const described = await evaluate(`(document.activeElement.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent.trim() ?? '').join(' | ')`)
+    ok(described.includes('every connection goes through the core') || described.includes('każde połączenie przechodzi przez rdzeń'), 'the switch is described by what it means', described)
+    await key('Space')
+    await sleep(300)
+    ok((await calls('core_set_web_local')) === JSON.stringify([{ id: WSS, webLocal: true }]), 'Space turns the local-browser mode on for that core', await calls('core_set_web_local'))
+    ok((await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-row-web-local]').dataset.webLocal`)) === 'true' && (await evaluate(`document.querySelector('[data-testid=cores-done]').textContent.length > 0`)), 'the row keeps it and the status says so', 'not kept')
+
+    await open(`desktop=web-agent&webplace=local${extra}`)
+    await waitFor(`document.querySelector('[data-testid^=tab-local-]')`)
+    const tabWords = await evaluate(`document.querySelector('[data-testid^=tab-local-]').closest('[role=tab]').textContent.replace(/\\s+/g, ' ')`)
+    ok(/browser on this computer|przeglądarka na tym komputerze/.test(tabWords), 'the web tab says in words that its browser runs on this computer', tabWords)
+    await open(`panel=sessions&webplace=local${extra}`)
+    await waitFor(`document.querySelector('[data-testid=session-row][data-kind=web] [data-testid=session-placement]')`)
+    ok(!(await shown('session-detached')), 'the row of a local browser has no warning while the link is up', 'it warns')
+    await open(`panel=sessions&webplace=local&link=reconnecting${extra}`)
+    await waitFor(`document.querySelector('[data-testid=session-row][data-kind=web] [data-testid=session-detached]')`)
+    ok(true, 'while the link is down the row says the agents cannot use the page', '')
+    await open(`panel=sessions&link=reconnecting${extra}`)
+    await waitFor(`document.querySelector('[data-testid=session-row][data-kind=web]')`)
+    ok(!(await shown('session-placement')) && !(await shown('session-detached')), 'a browser on the core has neither the mark nor the warning', 'marked')
+
+    await open(`dialog=web-host&webplace=local${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-prompt][data-kind=host]')`)
+    await sleep(200)
+    ok((await active()) === 'web-prompt-refuse', 'the question about another host opens with Refuse focused', await active())
+    const host = await evaluate(`document.querySelector('[data-testid=web-prompt-host]').textContent.trim() + ' / ' + document.querySelector('[data-testid=web-prompt-asked-by]').textContent.trim()`)
+    ok(host.includes('cdn.assets-demo.example.net:443') && host.includes('https://admin.example.test'), 'it names the host and the page that asked', host)
+    await key('Escape')
+    await sleep(300)
+    ok((await calls('web_prompt_answer')) === JSON.stringify([{ id: 62, choice: 'refuse' }]) && !(await shown('web-prompt')), 'Escape refuses the host', await calls('web_prompt_answer'))
+    await open(`dialog=web-host&webplace=local${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-prompt][data-kind=host]')`)
+    await sleep(200)
+    await key('Tab')
+    await key('Enter')
+    await sleep(300)
+    ok((await calls('web_prompt_answer')) === JSON.stringify([{ id: 62, choice: 'allow' }]), 'Tab and Enter allow the host', await calls('web_prompt_answer'))
+
+    await open(`tab=1&refused=local${extra}`)
+    await waitFor(`document.querySelectorAll('[data-testid=core-refused-step]').length === 4`)
+    const whys = await evaluate(`JSON.stringify([...document.querySelectorAll('[data-testid=core-refused-step]')].map((s) => s.dataset.kind + ':' + (s.querySelector('[data-testid=core-refused-why]') ? 'why' : '-')))`)
+    ok(whys === JSON.stringify(['web_window_detached:why', 'web_files_local:why', 'relay_refused:why', 'web_host:-']), 'the refused steps of the local-browser mode say why in words', whys)
+    const reason = await evaluate(`document.querySelector('[data-testid=core-refused-step][data-kind=relay_refused] [data-testid=core-refused-why]').textContent`)
+    ok(/private or local address|adres prywatny lub lokalny/.test(reason), 'a refused connection names its reason in words', reason)
   })
 
   // Following the Omarchy theme (desktop-theme.ts): the switch in the settings, reached and turned with the keyboard.

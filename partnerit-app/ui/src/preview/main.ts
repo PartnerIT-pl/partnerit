@@ -131,6 +131,12 @@
 //                         terminals and views are marked, the band counts down
 //   link=core_link_taken_over  with screen=core-failed: another window took the core over
 //   refused=1             the core refused three steps while no window was attached (`core-refused-steps`)
+//   refused=local         the steps refused in the opt-in local-browser mode: a call while no window was attached, a
+//                         file of the session, a connection of its browser (not public), a host question
+//   webplace=local        the web session's browser runs on this computer (its row and its tab say so; with
+//                         link=reconnecting the row says the agents' calls are refused until the link is back)
+//   weblocal=wss          the WSS core's web pages open in a browser on this computer (its switch is on)
+//   dialog=web-host       a session whose browser runs on this computer asks for a host outside its allowed sites
 //   dialog=link-hostkey|link-password|link-passphrase|link-code|link-confirm|link-other  a question of ssh while the
 //                         window links the SSH core (`ssh-link-prompt`), on any screen
 //   linknotice=1          ssh says a security key waits for a touch (`ssh-link-notice`): shown on the starting screen,
@@ -243,6 +249,7 @@ const shownDesktop = desktopParam?.startsWith('vnc-')
 const WEB_USER = ['user', 'tabs', 'select', 'dialog', 'asked']
 const userControl = shownDesktop.state === 'user' || (shownDesktop.kind === 'web' && WEB_USER.includes(shownDesktop.state ?? ''))
 let sessions: SessionRow[] = empty ? [] : [...structuredClone(F.sessions), structuredClone(F.webRow)]
+if (q.get('webplace') === 'local') for (const s of sessions) if (s.kind === 'web' && s.web) s.web.placement = 'local'
 if (shownDesktop.kind === 'web') {
   const web = sessions.find((s) => s.kind === 'web')!.web!
   if (shownDesktop.state === 'tabs') web.tabs = [...web.tabs, ...structuredClone(F.webMoreTabs)]
@@ -308,6 +315,7 @@ if (x11Param)
       ? { ...c, forward_x11: true, x11_trusted: x11Param.endsWith('trusted'), link: c.link?.state === 'linked' ? { ...c.link, x11: x11State } : c.link }
       : c,
   )
+if (q.get('weblocal') === 'wss') coresList.cores = coresList.cores.map((c) => (c.id === F.coreWss.id ? { ...c, web_local: true } : c))
 if (q.get('linkdown') === 'wss')
   coresList.cores = coresList.cores.map((c) =>
     c.id === F.coreWss.id ? { ...c, link: { state: 'failed', code: 'core_link_lost', detail: 'the link to the core ended', reconnect: { attempt: 2, retry_in_s: 6 } } } : c,
@@ -529,6 +537,13 @@ mockIPC(
         const row = coresList.cores.find((c) => c.id === args.id)
         if (!row) throw { code: 'core_not_found', data: {} }
         coresList = { ...coresList, cores: coresList.cores.map((c) => (c.id === row.id ? { ...c, connect_at_start: Boolean(args.connectAtStart) } : c)) }
+        emitCores()
+        return coresList
+      }
+      case 'core_set_web_local': {
+        const row = coresList.cores.find((c) => c.id === args.id)
+        if (!row) throw { code: 'core_not_found', data: {} }
+        coresList = { ...coresList, cores: coresList.cores.map((c) => (c.id === row.id ? { ...c, web_local: Boolean(args.webLocal) } : c)) }
         emitCores()
         return coresList
       }
@@ -1087,6 +1102,7 @@ async function workspaceScenario(): Promise<void> {
   await new Promise((r) => setTimeout(r, 200))
   // The link to the core: the steps refused while no window was attached, the link's measurements.
   if (q.get('refused') === '1') await emit('core-refused-steps', { operator_window: 'none', steps: F.refusedSteps() })
+  if (q.get('refused') === 'local') await emit('core-refused-steps', { operator_window: 'none', steps: F.refusedStepsLocal() })
   const quality = q.get('quality')
   if (quality)
     await emit(

@@ -13,6 +13,11 @@
 // (`core_set_connect_at_start`); it takes effect at the window's next start, which the hint under the list says. The
 // local core is linked at every start by the window itself: its row says so, without a switch.
 //
+// A registered core's row also has the switch of the opt-in local-browser mode (`core_set_web_local`, same pattern):
+// the core's web pages open in a browser on this computer, every connection going through the core. Under it, in plain
+// words, what it means and its price: smoother for the person, but agents can use such a page only while this window is
+// linked to the core. The local core has no such switch: its browser runs on this computer anyway.
+//
 // An SSH core's row says what its link forwards to the jumphost (X11, untrusted or trusted, and the SSH agent; a
 // warning for what gives the jumphost something of this computer) and, while the link is up and forwards X11, whether
 // a display came. A changed forwarding applies at the core's next link: when the window holds a link to it now, the row
@@ -71,6 +76,8 @@ const removing = ref<CoreRow | null>(null)
 const stopping = ref<CoreRow | null>(null)
 /** The core whose "link at every start" is being kept, by id; the core whose stopped link is being linked again. */
 const savingStart = ref<string | null>(null)
+/** The core whose local-browser switch is being kept, by id. */
+const savingWebLocal = ref<string | null>(null)
 const retrying = ref<string | null>(null)
 const forwarding = ref<CoreRow | null>(null)
 /** The cores whose forwarding changed while the window held a link to them, by id, with the link they had then: that
@@ -222,6 +229,28 @@ async function setAtStart(row: CoreRow, e: Event): Promise<void> {
   }
 }
 
+/** Keeps whether the core's web pages open in a browser on this computer; the switch goes back when the window refuses. */
+async function setWebLocal(row: CoreRow, e: Event): Promise<void> {
+  const box = e.target as HTMLInputElement
+  const want = box.checked
+  if (savingWebLocal.value) {
+    box.checked = !want
+    return
+  }
+  problem.value = null
+  done.value = ''
+  savingWebLocal.value = row.id
+  try {
+    cores.view = await coresApi.setWebLocal(row.id, want)
+    done.value = t(want ? 'cores.list.webLocal.onSaved' : 'cores.list.webLocal.offSaved', { name: coreLabel(t, row) })
+  } catch (err) {
+    box.checked = !want
+    problem.value = coreErrorText(t, te, asApiError(err))
+  } finally {
+    savingWebLocal.value = null
+  }
+}
+
 /** Links a core that stopped again (`core_link_retry`): where linking starts the core, it is started. */
 async function retryStopped(row: CoreRow): Promise<void> {
   if (retrying.value) return
@@ -347,6 +376,25 @@ async function cancelAdd(): Promise<void> {
             />
             <span>{{ t('cores.list.atStartSwitch') }}</span>
           </label>
+          <!-- The opt-in local-browser mode: what it means and its price, under the switch that turns it on. -->
+          <div v-if="row.transport !== 'local'" class="core-row-option" data-testid="core-row-web-local" :data-web-local="row.web_local">
+            <label class="choice core-row-start">
+              <input
+                type="checkbox"
+                switch
+                role="switch"
+                :checked="row.web_local"
+                :aria-describedby="`${rowId(row)}-name ${rowId(row)}-web-local-what`"
+                :aria-disabled="savingWebLocal === row.id || undefined"
+                data-testid="core-web-local"
+                @change="setWebLocal(row, $event)"
+              />
+              <span>{{ t('cores.list.webLocal.switch') }}</span>
+            </label>
+            <p :id="`${rowId(row)}-web-local-what`" class="core-row-option-hint">
+              {{ t('cores.list.webLocal.what') }} {{ t('cores.list.webLocal.tradeoff') }}
+            </p>
+          </div>
           <p class="core-row-link" :data-tone="rowLink(row).state === 'none' ? 'neutral' : linkTone(rowLink(row))" data-testid="core-row-link" :data-state="rowLink(row).state">
             <Icon :name="rowLink(row).state === 'none' ? 'dot' : LINK_ICON[linkTone(rowLink(row))]" />
             <span>

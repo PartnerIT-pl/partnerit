@@ -408,6 +408,7 @@ export const webRow: SessionRow = {
     purpose: 'Check which accounts still have the operator role',
     tabs: [{ tab: 'tab-demo-1', url: 'https://admin.example.test/users', title: 'Users · Demo admin console', current: true }],
     dialog: null,
+    placement: 'core',
   },
 }
 
@@ -473,6 +474,11 @@ export const webQuestions: Record<string, WebQuestion> = {
   // The page's file chooser (one file, several files) and a download the page started.
   file: { id: 59, kind: 'file_chooser', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', multiple: false },
   files: { id: 60, kind: 'file_chooser', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', multiple: true },
+  // A session whose browser runs on this computer: its approved page asks for a host outside the allowed sites.
+  host: {
+    id: 62, kind: 'host', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test',
+    host: 'cdn.assets-demo.example.net', port: 443,
+  },
   download: {
     id: 61, kind: 'download', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test',
     url: 'https://admin.example.test/reports/export', suggested_name: 'users-and-roles-2026-12-13.csv',
@@ -568,7 +574,7 @@ export const LINKED = (instance: string, host: string, account: string): NonNull
   state: 'linked', instance, host, account, outlives_logout: true, paired: true, key_changes: 0,
 })
 export const coreLocal: CoreRow = {
-  id: 'local', transport: 'local', name: null, active: true, local: { installed: true, running: true }, connect_at_start: true,
+  id: 'local', transport: 'local', name: null, active: true, local: { installed: true, running: true }, connect_at_start: true, web_local: false,
   link: LINKED('core-demo-0001', 'workstation', 'fake-user'),
 }
 export const coreWss: CoreRow = {
@@ -581,6 +587,7 @@ export const coreWss: CoreRow = {
   account: 'operator',
   core: { instance: 'core-demo-0002', host: 'jump', account: 'operator' },
   connect_at_start: true,
+  web_local: false,
   link: LINKED('core-demo-0002', 'jump', 'operator'),
 }
 /** A Windows computer linked over WSS (its core runs in the account's console session); fake host and account. */
@@ -594,6 +601,7 @@ export const coreWssWin: CoreRow = {
   account: 'User',
   core: { instance: 'core-demo-0005', host: 'WIN11', account: 'User' },
   connect_at_start: true,
+  web_local: false,
   link: LINKED('core-demo-0005', 'WIN11', 'User'),
 }
 /** The questions of the window's RDP connection that opens that computer's Windows session (windows_session.rs). */
@@ -617,6 +625,7 @@ export const coreSsh: CoreRow = {
   forward_x11: false,
   forward_agent: false,
   connect_at_start: false,
+  web_local: false,
 }
 
 /** A core on a Windows computer over RDP (`rdp:{account}@{host}:{port}`), linked; fake host and account. */
@@ -630,6 +639,7 @@ export const coreRdp: CoreRow = {
   account: 'tester',
   core: { instance: 'core-demo-0004', host: 'WIN11', account: 'tester' },
   connect_at_start: false,
+  web_local: false,
   link: LINKED('core-demo-0004', 'WIN11', 'tester'),
 }
 
@@ -725,5 +735,17 @@ export function refusedSteps(): { kind: string; session: string | null; conversa
     { kind: 'ssh_password', session: 'ai-db01', conversation: 'conv-demo-1', at_ms: at - 52 * 60_000, summary: 'Password for operator@db01.example.test: operator@db01.example.test\'s password:' },
     { kind: 'approval', session: 'ai-web01', conversation: 'conv-demo-1', at_ms: at - 40 * 60_000, summary: 'systemctl restart nginx: restarts 1 service on web01.example.test' },
     { kind: 'rdp_certificate', session: 'ai-win-app01', conversation: null, at_ms: at - 12 * 60_000, summary: 'Connect to win-app01.example.test (certificate_unknown)' },
+  ]
+}
+
+/** The steps refused in the opt-in local-browser mode (`refused=local`): a call while no window was attached, a file of
+ *  the session, a connection of its browser, a host question nobody could answer; fake hosts only. */
+export function refusedStepsLocal(): { kind: string; session: string | null; conversation: string | null; at_ms: number; summary: string; reason?: string }[] {
+  const at = Date.now()
+  return [
+    { kind: 'web_window_detached', session: WEB_NAME, conversation: 'conv-demo-1', at_ms: at - 31 * 60_000, summary: 'tmux_web_click e14 on https://admin.example.test/users' },
+    { kind: 'web_files_local', session: WEB_NAME, conversation: 'conv-demo-1', at_ms: at - 27 * 60_000, summary: 'files.get users-and-roles-2026-12-13.csv' },
+    { kind: 'relay_refused', session: WEB_NAME, conversation: null, at_ms: at - 20 * 60_000, summary: 'Connection to intranet.example.test:443', reason: 'not_public' },
+    { kind: 'web_host', session: WEB_NAME, conversation: null, at_ms: at - 18 * 60_000, summary: 'Host cdn.assets-demo.example.net:443 asked by https://admin.example.test' },
   ]
 }

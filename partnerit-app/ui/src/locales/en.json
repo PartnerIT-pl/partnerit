@@ -154,7 +154,10 @@
     "invalid_program": "The programs of this display session have no name the window can remember.",
     "window_failed": "The separate window could not be opened ({detail}).",
     "not_a_display_window": "This window shows no display session.",
-    "not_current_window": "Another PartnerIT window is linked to this core now, so only that window can stop it."
+    "not_current_window": "Another PartnerIT window is linked to this core now, so only that window can stop it.",
+    "web_window_detached": "The window is not linked to the core, and this session’s browser runs on this computer. Try again when the link is back.",
+    "web_files_local": "The files of this session stay on this computer: its browser runs here, not on the core.",
+    "relay_refused": "The core did not open the connection: {reason}."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -664,7 +667,10 @@
       "vnc_input_blocked": "VNC input blocked",
       "vnc_paused": "VNC: agents paused by the user",
       "vnc_resumed": "VNC: handed back to the agents",
-      "vnc_lease_refused": "Refused: VNC session held by another agent"
+      "vnc_lease_refused": "Refused: VNC session held by another agent",
+      "web_relay_refused": "Local browser: connection refused",
+      "web_host_allowed": "Local browser: host allowed",
+      "web_host_refused": "Local browser: host refused"
     },
     "route": {
       "tool_result": "result of a tool",
@@ -1478,7 +1484,8 @@
         "ask_user": "The agent asks you",
         "file": "The page asks for a file",
         "files": "The page asks for files",
-        "download": "The page wants to download a file"
+        "download": "The page wants to download a file",
+        "host": "A page wants to reach another host"
       },
       "origin": {
         "agent": "The agent wants to open this site:",
@@ -1526,7 +1533,8 @@
         "error": "Error",
         "field": "Field",
         "realm": "Realm",
-        "scheme": "Method"
+        "scheme": "Method",
+        "askedBy": "Asked by"
       },
       "file": {
         "text": "{origin} opened its file chooser. Choose a file of this computer: it is sent over the link to the session's browser on the core.",
@@ -1554,6 +1562,11 @@
         "help": "A kept file waits on the core. The page's tab lists it, and from there you save it to this computer.",
         "refuse": "Don't keep",
         "keep": "Keep on the core"
+      },
+      "host": {
+        "text": "The page of {origin} wants to connect to this host through the core:",
+        "help": "The page runs in a browser on this computer, and the core opens its connections. An allowed host stays allowed until the session ends; a refused one stays blocked for this session.",
+        "allow": "Allow the host"
       }
     },
     "status": {
@@ -1578,6 +1591,21 @@
       "last_tab": "The only tab of the page cannot be closed. To end the session, disconnect it in the sessions panel.",
       "origin_refused": "That site was refused for this session.",
       "no_history": "There is no earlier page in this tab."
+    },
+    "local": {
+      "tab": "local",
+      "tabLabel": "browser on this computer",
+      "tip": "The browser runs on this computer; every connection goes through the core.",
+      "row": "Browser on this computer",
+      "detached": "The window is not linked to the core, so agents cannot use this page: its browser runs on this computer. Their calls are refused until the link is back."
+    },
+    "relay": {
+      "reason": {
+        "not_public": "the host has a private or local address, which only an allowed site may use",
+        "not_resolved": "the host's name could not be resolved on the core's computer",
+        "refused_by_user": "you refused this host earlier in the session",
+        "other": "the host is not one of the sites allowed in the session"
+      }
     }
   },
   "tools": {
@@ -1705,7 +1733,14 @@
       "atStartSwitch": "Link at every start of the window",
       "atStartHint": "Linking at every start applies from the next start of the window; the links open now stay as they are.",
       "atStartSaved": "“{name}” will be linked at every start of the window, from the next start.",
-      "whenUsedSaved": "From the next start of the window, “{name}” will be linked when you use it."
+      "whenUsedSaved": "From the next start of the window, “{name}” will be linked when you use it.",
+      "webLocal": {
+        "switch": "Open web pages on this computer",
+        "what": "Web pages of this core's network open in a browser on this computer; every connection goes through the core.",
+        "tradeoff": "Pages respond smoothly, but agents can use them only while this window is linked to the core.",
+        "onSaved": "Web pages of “{name}” will open in a browser on this computer. Sessions open now keep their browser where it is.",
+        "offSaved": "Web pages of “{name}” will open in the browser on the core's computer. Sessions open now keep their browser where it is."
+      }
     },
     "register": {
       "choose": {
@@ -2041,7 +2076,16 @@
         "web_secret": "Password on a web page",
         "web_auth": "Web sign-in",
         "web_ask_user": "Agent's request on a web page",
-        "other": "Question for a person"
+        "other": "Question for a person",
+        "web_window_detached": "Agent’s step on a page in a browser on this computer",
+        "web_files_local": "File of a page in a browser on this computer",
+        "relay_refused": "Connection of a page to another host",
+        "web_host": "Page asking for another host"
+      },
+      "why": {
+        "web_window_detached": "This session’s browser runs on this computer, so no agent could use it while the window was away. Now that the window is back, the session goes on.",
+        "web_files_local": "The files of a session whose browser runs on this computer stay on this computer; the core does not pass them on.",
+        "relay_refused": "The core did not open the connection: {reason}."
       }
     },
     "quality": {

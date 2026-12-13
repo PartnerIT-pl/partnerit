@@ -154,7 +154,10 @@
     "invalid_program": "Programy tej sesji graficznej nie mają nazwy, którą okno mogłoby zapamiętać.",
     "window_failed": "Nie udało się otworzyć osobnego okna ({detail}).",
     "not_a_display_window": "To okno nie wyświetla żadnej sesji graficznej.",
-    "not_current_window": "Z tym rdzeniem jest teraz połączone inne okno PartnerIT, więc tylko ono może go zatrzymać."
+    "not_current_window": "Z tym rdzeniem jest teraz połączone inne okno PartnerIT, więc tylko ono może go zatrzymać.",
+    "web_window_detached": "Okno nie jest połączone z rdzeniem, a przeglądarka tej sesji działa na tym komputerze. Spróbuj ponownie, gdy połączenie wróci.",
+    "web_files_local": "Pliki tej sesji zostają na tym komputerze: jej przeglądarka działa tutaj, nie na rdzeniu.",
+    "relay_refused": "Rdzeń nie otworzył połączenia: {reason}."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -664,7 +667,10 @@
       "vnc_input_blocked": "Zablokowane wejście VNC",
       "vnc_paused": "VNC: agenci wstrzymani przez użytkownika",
       "vnc_resumed": "VNC: oddane agentom",
-      "vnc_lease_refused": "Odmowa: sesję VNC ma inny agent"
+      "vnc_lease_refused": "Odmowa: sesję VNC ma inny agent",
+      "web_relay_refused": "Przeglądarka lokalna: połączenie odrzucone",
+      "web_host_allowed": "Przeglądarka lokalna: host dozwolony",
+      "web_host_refused": "Przeglądarka lokalna: host odrzucony"
     },
     "route": {
       "tool_result": "wynik narzędzia",
@@ -1478,7 +1484,8 @@
         "ask_user": "Agent prosi Cię o pomoc",
         "file": "Strona prosi o plik",
         "files": "Strona prosi o pliki",
-        "download": "Strona chce pobrać plik"
+        "download": "Strona chce pobrać plik",
+        "host": "Strona chce połączyć się z innym hostem"
       },
       "origin": {
         "agent": "Agent chce otworzyć tę witrynę:",
@@ -1526,7 +1533,8 @@
         "error": "Błąd",
         "field": "Pole",
         "realm": "Obszar",
-        "scheme": "Metoda"
+        "scheme": "Metoda",
+        "askedBy": "Pyta strona"
       },
       "file": {
         "text": "{origin} otwiera okno wyboru pliku. Wybierz plik z tego komputera: trafi przez połączenie do przeglądarki sesji na rdzeniu.",
@@ -1554,6 +1562,11 @@
         "help": "Zachowany plik czeka na rdzeniu. Znajdziesz go w karcie strony i stamtąd zapiszesz na tym komputerze.",
         "refuse": "Nie zachowuj",
         "keep": "Zachowaj na rdzeniu"
+      },
+      "host": {
+        "text": "Strona {origin} chce połączyć się przez rdzeń z tym hostem:",
+        "help": "Strona działa w przeglądarce na tym komputerze, a jej połączenia otwiera rdzeń. Dozwolony host pozostaje dozwolony do końca sesji; odrzucony pozostaje zablokowany w tej sesji.",
+        "allow": "Zezwól na host"
       }
     },
     "status": {
@@ -1578,6 +1591,21 @@
       "last_tab": "Jedynej karty strony nie da się zamknąć. Żeby zakończyć sesję, rozłącz ją w panelu sesji.",
       "origin_refused": "Ta witryna została odrzucona w tej sesji.",
       "no_history": "W tej karcie nie ma wcześniejszej strony."
+    },
+    "local": {
+      "tab": "lokalnie",
+      "tabLabel": "przeglądarka na tym komputerze",
+      "tip": "Przeglądarka działa na tym komputerze; każde połączenie przechodzi przez rdzeń.",
+      "row": "Przeglądarka na tym komputerze",
+      "detached": "Okno nie jest połączone z rdzeniem, więc agenci nie mogą korzystać z tej strony: jej przeglądarka działa na tym komputerze. Ich polecenia są odrzucane, dopóki połączenie nie wróci."
+    },
+    "relay": {
+      "reason": {
+        "not_public": "host ma adres prywatny lub lokalny, a z takiego może korzystać tylko dozwolona witryna",
+        "not_resolved": "nazwy hosta nie udało się rozwiązać na komputerze rdzenia",
+        "refused_by_user": "odrzuciłeś ten host wcześniej w tej sesji",
+        "other": "host nie należy do witryn dozwolonych w tej sesji"
+      }
     }
   },
   "tools": {
@@ -1705,7 +1733,14 @@
       "atStartSwitch": "Łącz przy każdym uruchomieniu okna",
       "atStartHint": "Łączenie przy każdym uruchomieniu działa od następnego uruchomienia okna; otwarte teraz połączenia zostają bez zmian.",
       "atStartSaved": "Z „{name}” okno połączy się przy każdym uruchomieniu, począwszy od następnego.",
-      "whenUsedSaved": "Od następnego uruchomienia okna z „{name}” okno połączy się dopiero wtedy, gdy go użyjesz."
+      "whenUsedSaved": "Od następnego uruchomienia okna z „{name}” okno połączy się dopiero wtedy, gdy go użyjesz.",
+      "webLocal": {
+        "switch": "Otwieraj strony WWW na tym komputerze",
+        "what": "Strony WWW z sieci tego rdzenia otwierają się w przeglądarce na tym komputerze; każde połączenie przechodzi przez rdzeń.",
+        "tradeoff": "Strony działają płynniej, ale agenci mogą z nich korzystać tylko wtedy, gdy to okno jest połączone z rdzeniem.",
+        "onSaved": "Strony WWW rdzenia „{name}” będą się otwierać w przeglądarce na tym komputerze. Otwarte teraz sesje zostają tam, gdzie działają.",
+        "offSaved": "Strony WWW rdzenia „{name}” będą się otwierać w przeglądarce na komputerze rdzenia. Otwarte teraz sesje zostają tam, gdzie działają."
+      }
     },
     "register": {
       "choose": {
@@ -2041,7 +2076,16 @@
         "web_secret": "Hasło na stronie",
         "web_auth": "Logowanie na stronie",
         "web_ask_user": "Prośba agenta na stronie",
-        "other": "Pytanie do człowieka"
+        "other": "Pytanie do człowieka",
+        "web_window_detached": "Krok agenta na stronie w przeglądarce na tym komputerze",
+        "web_files_local": "Plik strony z przeglądarki na tym komputerze",
+        "relay_refused": "Połączenie strony z innym hostem",
+        "web_host": "Strona prosząca o inny host"
+      },
+      "why": {
+        "web_window_detached": "Przeglądarka tej sesji działa na tym komputerze, więc żaden agent nie mógł z niej korzystać, gdy okna nie było. Okno wróciło, więc sesja trwa dalej.",
+        "web_files_local": "Pliki sesji, której przeglądarka działa na tym komputerze, zostają na tym komputerze; rdzeń ich nie przekazuje.",
+        "relay_refused": "Rdzeń nie otworzył połączenia: {reason}."
       }
     },
     "quality": {
