@@ -15,7 +15,7 @@ import { reactive, watch } from 'vue'
 import { cores, itemKey } from './cores'
 import { readTools } from './tools'
 import { app, isStandalone } from './state'
-import { api, listenCore, listenShown, shownCore, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
+import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
 export interface Held {
   view: HoldView
@@ -52,6 +52,12 @@ export const services = reactive({
   ended: [] as EndedAgent[],
   /** The remote sessions of this login (the sessions panel). */
   sessions: [] as SessionRow[],
+  /** The display sessions of the active core (the desktops the core keeps for programs with a graphical interface). */
+  displays: [] as DisplayView[],
+  /** The list of display sessions has been read: a display tab whose session is not on it has ended. */
+  displaysRead: false,
+  /** Where display sessions are shown now, a tab or a separate window (`display-place`). */
+  displayPlaces: [] as DisplayShown[],
   /** `performance.now()` when `sessions` arrived: the lease countdowns run from here. */
   sessionsReceived: 0,
   sessionsOpen: false,
@@ -69,6 +75,15 @@ function setSessions(core: string | null, rows: SessionRow[]): void {
   services.sessions = rows.map((row) => ({ ...row, core: core ?? undefined }))
 }
 
+/** The last known state of each display session, by itemKey(core, name): a tab of an ended session keeps its name. */
+const lastDisplays = new Map<string, DisplayView>()
+
+function setDisplays(core: string | null, views: DisplayView[]): void {
+  services.displays = views.map((view) => ({ ...view, core: core ?? undefined }))
+  for (const view of services.displays) lastDisplays.set(itemKey(core, view.name), view)
+  services.displaysRead = true
+}
+
 function setAgents(core: string | null, views: AgentView[]): void {
   services.agents = views.map((view) => ({ ...view, core: core ?? undefined }))
 }
@@ -81,17 +96,36 @@ const HIDDEN_KINDS: readonly string[] = ['tunnel']
 export const remoteSessions = (): SessionRow[] => services.sessions.filter((s) => !HIDDEN_KINDS.includes(s.kind))
 
 /**
- * The kinds of session whose picture the window shows: the user takes control of them, the agents are paused. A web
- * session's page is a picture on the same transport as a remote desktop (src-tauri/src/web_view.rs).
+ * The kinds of session whose picture the window shows. Of RDP, VNC and web sessions the user takes control, and the
+ * agents are paused; a web session's page is a picture on the same transport as a remote desktop
+ * (src-tauri/src/web_view.rs). A display session (`display`, a desktop the core keeps for programs with a graphical
+ * interface) is not a session row: it is on its own list (`displays`), and the person's input always reaches it.
  */
-export type DesktopKind = 'rdp' | 'vnc' | 'web'
-export const isDesktopKind = (kind: SessionRow['kind']): kind is DesktopKind => kind === 'rdp' || kind === 'vnc' || kind === 'web'
+export type DesktopKind = 'rdp' | 'vnc' | 'web' | 'display'
+/** The kinds whose control the user takes and gives back (each has its pause and resume commands). */
+export type ControlKind = Exclude<DesktopKind, 'display'>
+export const isDesktopKind = (kind: SessionRow['kind']): kind is ControlKind => kind === 'rdp' || kind === 'vnc' || kind === 'web'
+
+/** The display session `name` of `core` (none: the active core), while it exists. */
+export function displayOf(name: string, core?: string | null): DisplayView | undefined {
+  return services.displays.find((d) => d.name === name && ofCore(d, core))
+}
+
+/** The display session as it is now or, once it is gone, as it was last seen (for its name only). */
+export function displaySeen(name: string, core?: string | null): DisplayView | undefined {
+  return displayOf(name, core) ?? lastDisplays.get(itemKey(core ?? null, name))
+}
+
+/** Where the display session `name` of `core` is shown now, if it is. */
+export function displayPlaceOf(name: string, core: string | null): DisplayShown | undefined {
+  return services.displayPlaces.find((p) => p.name === name && p.core === core)
+}
 
 /**
  * The session row with this name and kind, if it still exists. The kind matters: an SSH and an RDP session may share a
  * name (`ai-<host>`), and each kind has its own commands.
  */
-export function sessionOf(name: string, kind: SessionRow['kind'] = 'ssh', core?: string | null): SessionRow | undefined {
+export function sessionOf(name: string, kind: SessionRow['kind'] | 'display' = 'ssh', core?: string | null): SessionRow | undefined {
   return services.sessions.find((s) => s.name === name && s.kind === kind && ofCore(s, core))
 }
 
@@ -210,6 +244,7 @@ export async function initServices(): Promise<void> {
   // Sent before the `agents` event that no longer lists the launch, so its last directory can still be read here.
   await listenShown<AgentEnded>('agent_ended', (ended) => noteEnded(ended, shownCore()))
   await listenShown<SessionRow[]>('sessions', (rows) => setSessions(shownCore(), rows))
+  await listenShown<DisplayView[]>('display_sessions', (views) => setDisplays(shownCore(), views))
   await listenShown<SyncView>('sync', (view) => {
     services.sync = view
   })
@@ -225,6 +260,8 @@ export async function initServices(): Promise<void> {
       // The lists are the active core's: the other core's rows leave at once, its own come with the reading.
       setAgents(core ?? null, [])
       setSessions(core ?? null, [])
+      services.displays = []
+      services.displaysRead = false
       void reloadServices()
     },
   )
@@ -272,12 +309,15 @@ async function readServices(): Promise<void> {
   if (core) await readQueues(core)
   const agents = await api.agentsList(core)
   const sessions = await api.sessionsList(core)
+  // A core that cannot list display sessions now: the event brings the list.
+  const displays = await api.displaySessions(core).catch(() => null)
   // `agent_ended` is sent once and not replayed: an agent that ended while the link was down is found here.
   const ended = (await api.agentsEnded(core)) ?? []
   // Another core became active meanwhile: its own reading brings its lists.
   if (core !== shownCore()) return
   setAgents(core, agents)
   setSessions(core, sessions)
+  if (displays) setDisplays(core, displays)
   for (const e of ended) noteEnded(e, core)
   await readInbox()
   // `tools-status` is a state, not a change: the one that came during a gap is read again.

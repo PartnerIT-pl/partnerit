@@ -12,7 +12,7 @@ const displayWindow = '__TAURI_INTERNALS__' in window && getCurrentWindow().labe
 
 setupI18n().then(async (i18n) => {
   if (displayWindow) {
-    createApp(DisplayWindow).use(i18n).mount('#app')
+    createApp(DisplayWindow).use(i18n).directive('tip', vTip).mount('#app')
     return
   }
   createApp(App).use(i18n).directive('tip', vTip).mount('#app')

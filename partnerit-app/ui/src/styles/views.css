@@ -1538,6 +1538,48 @@
   display: none;
 }
 
+/* ---- a display session (DisplayStage.vue): in a tab, a desktop panel; in a separate window, the programs alone under
+   one bar, drawn from the top left at their own size, with no padding, frame or footer around them. */
+
+.display-stage-wrap {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.display-window {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+  background: var(--surface-2);
+}
+
+.display-window > .term-status {
+  margin: var(--space-3);
+}
+
+.display-stage[data-place='window'] {
+  place-items: start;
+  padding: 0;
+  background: var(--term-bg);
+}
+
+.display-state {
+  font-weight: var(--weight-strong);
+}
+
+/* The bar keeps one height whether or not it has a button (an ended session in a window has none). */
+.display-bar {
+  min-block-size: calc(var(--target-size) + 2 * var(--space-1));
+}
+
+/* In a window the picture touches the window's edges: the keyboard's ring is drawn inside it, or the window would cut
+   it off at the top and the left. */
+.display-stage[data-place='window'] .desktop-canvas:focus-visible {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
 /* ---- a web session's page (WebPanel.vue): a remote desktop's panel with a browser's few controls above the page.
    The controls are the window's own, quiet: one line for Back and the address, one for the page's tabs, a bar for a
    script dialog of the page. The page is the content. */

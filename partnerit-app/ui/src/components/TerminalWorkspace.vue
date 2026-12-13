@@ -16,7 +16,7 @@ import { activate, closeTab, isDesktop, openTab, stripTabs, tabCore, tabOfTermin
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { app } from '../state'
 import { audit } from '../audit'
-import { agentOf, endedCleanly, endedOf, forgetEnded, remoteSessions, services, sessionOf, syncShown, userHasControl } from '../services'
+import { agentOf, displaySeen, endedCleanly, endedOf, forgetEnded, remoteSessions, services, sessionOf, syncShown, userHasControl } from '../services'
 import { inbox } from '../inbox'
 import { agentEndText } from '../text'
 import { notify, announce, toasts, withdraw } from '../notify'
@@ -27,6 +27,8 @@ import AccountBar from './AccountBar.vue'
 import AgentStart from './AgentStart.vue'
 import ApprovalPanel from './ApprovalPanel.vue'
 import DesktopPanel from './DesktopPanel.vue'
+import DisplayPanel from './DisplayPanel.vue'
+import { displayLabel } from '../display'
 import WebPanel from './WebPanel.vue'
 import AuditView from './AuditView.vue'
 import IncidentsView from './IncidentsView.vue'
@@ -63,13 +65,16 @@ onBeforeUnmount(() => uninstall?.())
 const strip = computed(() => stripTabs())
 const title = (tab: AnyTab) =>
   isDesktop(tab)
-    ? t(tab.kind === 'web' ? 'web.view.title' : 'rdp.view.title', { name: tab.name })
+    ? tab.kind === 'display'
+      ? displayLabel(t, displaySeen(tab.name, tab.desktop.core))
+      : t(tab.kind === 'web' ? 'web.view.title' : 'rdp.view.title', { name: tab.name })
     : tab.view
       ? t('sessions.view.title', { name: tab.view })
       : tab.agent
         ? t(`agent.cli.${tab.agent}`)
         : t('terminal.tabTitle', { n: tab.number })
-const iconOf = (tab: AnyTab): IconName => (isDesktop(tab) ? (tab.kind === 'web' ? 'globe' : 'monitor') : tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal')
+const iconOf = (tab: AnyTab): IconName =>
+  isDesktop(tab) ? (tab.kind === 'web' ? 'globe' : tab.kind === 'display' ? 'appWindow' : 'monitor') : tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal'
 // The launch and the end of an agent's tab. The terminal's id is not reactive: it is set while the tab starts, so
 // both are asked only once the tab's state (which is reactive) says it has started.
 const started = (tab: AnyTab): tab is Tab => !isDesktop(tab) && Boolean(tab.agent) && tab.session.state.status !== 'starting'
@@ -640,6 +645,7 @@ watch(
         <TerminalPanel v-for="tab in workspace.tabs" :key="tab.key" :tab="tab" :active="tab.key === workspace.activeKey" />
         <template v-for="tab in workspace.desktops" :key="tab.key">
           <WebPanel v-if="tab.kind === 'web'" :tab="tab" :active="tab.key === workspace.activeKey" />
+          <DisplayPanel v-else-if="tab.kind === 'display'" :key="`${tab.key}:${tab.renewed ?? 0}`" :tab="tab" :active="tab.key === workspace.activeKey" />
           <DesktopPanel v-else :tab="tab" :active="tab.key === workspace.activeKey" />
         </template>
         <EmptyState v-if="strip.length === 0" icon="terminal" class="deck-empty">

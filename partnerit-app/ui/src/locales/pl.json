@@ -142,7 +142,12 @@
     "transfer_exists": "Przesyłanie o tej nazwie już trwa.",
     "cancelled": "Przesyłanie przerwano.",
     "clipboard_secret": "Tekst wygląda na sekret ({rule}), więc nie trafił do sesji.",
-    "clipboard_too_large": "Tekst jest dłuższy, niż przyjmuje schowek sesji ({limit})."
+    "clipboard_too_large": "Tekst jest dłuższy, niż przyjmuje schowek sesji ({limit}).",
+    "display_session_disconnected": "Sesja Windows tego ekranu jest rozłączona lub zablokowana. Obraz i sterowanie wrócą, gdy zostanie połączona i odblokowana.",
+    "display_not_shown": "Ta sesja graficzna nie jest wyświetlana ani w karcie, ani w oknie.",
+    "invalid_program": "Programy tej sesji graficznej nie mają nazwy, którą okno mogłoby zapamiętać.",
+    "window_failed": "Nie udało się otworzyć osobnego okna ({detail}).",
+    "not_a_display_window": "To okno nie wyświetla żadnej sesji graficznej."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -1964,6 +1969,44 @@
       "label": "Zapisz jako (pełna ścieżka)",
       "invalid": "To nie jest pełna ścieżka.",
       "ok": "Zapisz"
+    }
+  },
+  "display": {
+    "kind": "Sesja graficzna",
+    "label": {
+      "person": "Twoje programy",
+      "agent": "Programy: {agent}",
+      "agentTab": "Programy: {agent}, karta {tab}",
+      "other": "Programy agenta"
+    },
+    "onCore": "Rdzeń: {core}",
+    "state": {
+      "starting": "Otwieranie…",
+      "disconnected": "Rozłączona",
+      "ended": "Zakończona",
+      "error": "Nie udało się wyświetlić"
+    },
+    "toWindow": "Otwórz w oknie",
+    "toTab": "Przenieś do karty",
+    "disconnected": "Sesja Windows tego ekranu jest rozłączona lub zablokowana. Obraz i sterowanie wrócą, gdy zostanie połączona i odblokowana.",
+    "canvas": "{label}: programy z interfejsem graficznym",
+    "opening": "Otwieranie: {label}…",
+    "ended": "Sesja graficzna się zakończyła.",
+    "endedWindow": "Sesja graficzna się zakończyła. To okno możesz zamknąć.",
+    "hint": "To, co piszesz, trafia do tych programów. {leave} przenosi klawiaturę dalej.",
+    "windowTitle": "{label} – {core} – PartnerIT",
+    "row": {
+      "display": "Ekran {display}",
+      "programs": "Uruchomione przez agentów: {n}",
+      "since": "od {time}",
+      "state": {
+        "active": "Działa",
+        "disconnected": "Rozłączona lub zablokowana"
+      },
+      "inTab": "Widoczna w karcie",
+      "inWindow": "Widoczna w osobnym oknie",
+      "notShown": "Niewidoczna",
+      "show": "Pokaż"
     }
   }
 }

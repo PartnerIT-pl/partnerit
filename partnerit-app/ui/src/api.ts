@@ -1144,6 +1144,8 @@ export const api = {
   toolsRetry: () => invoke<ToolsStatus>('tools_retry'),
   // The display sessions of the core: the view (src-tauri/src/views.rs), the size of the desktop (the core's
   // `display_resize`) and the place the session is shown in, a tab or a separate window (src-tauri/src/display_windows.rs).
+  /** The display sessions of the core (read once; the event `display_sessions` carries the whole list after a change). */
+  displaySessions: (core?: string | null) => invoke<DisplayView[]>('display_sessions', on(core)),
   displayViewOpen: (name: string, onFrame: Channel<RdpViewMessage>, core?: string | null) => invoke<RdpViewOpened>('display_view_open', { name, onFrame, ...on(core) }),
   displayViewAck: (view: number, count: number, core?: string | null) => invoke<void>('display_view_ack', { view, count, ...on(core) }),
   displayViewClose: (view: number, core?: string | null) => invoke<void>('display_view_close', { view, ...on(core) }),
@@ -1164,6 +1166,26 @@ export const api = {
   displayWindowFit: (name: string, width: number, height: number, core?: string | null) => invoke<void>('display_window_fit', { name, width, height, ...on(core) }),
   /** The session a separate window shows (asked by the window's own page). */
   displayWindowInfo: () => invoke<DisplayShown>('display_window_info'),
+}
+
+/** A display session of a core: a desktop the core owns for the programs with a graphical interface of a conversation
+ * (its agent's) or of the person (their terminals). */
+export interface DisplayView {
+  /** Set by the page: session names are each core's own. */
+  core?: string
+  name: string
+  owner: 'person' | 'conversation'
+  /** The conversation's id, for a conversation's display session. */
+  conversation: string | null
+  /** The display as programs name it (`:5`). */
+  display: string
+  width: number
+  height: number
+  /** `disconnected` while the source's desktop is gone (a disconnected or locked Windows session). */
+  state: 'active' | 'disconnected'
+  started_ms: number
+  /** The core's terminals of the programs started in it. */
+  programs: string[]
 }
 
 /** Where a display session is shown. */

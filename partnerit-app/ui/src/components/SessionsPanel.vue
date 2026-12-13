@@ -22,6 +22,11 @@
 // in the private runtime directory on Unix (job-rrg.3), a long path that says nothing at a glance: the row calls it a
 // private socket and keeps the path, selectable for copying, in a closed disclosure and in the tooltip
 // (content-first-noise-reduction); on Windows it is `127.0.0.1:<port>`, short enough to be shown as it is.
+// A display session (a desktop the core keeps for programs with a graphical interface: the person's, or an agent's
+// conversation's) has a row after the sessions: whose programs it shows, its display and size, how many programs the
+// agents started in it, its state (a disconnected or locked Windows session is said in words), and where it is shown
+// now (a tab, a separate window, or nowhere). "Show" opens it where the person chose for its programs before, a tab
+// the first time; moving it is done in the view itself.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { timeOfDay } from '../datetime'
@@ -29,9 +34,11 @@ import { api, asApiError, type AgentView, type SessionRow, type TunnelEnds } fro
 import { withKeys } from '../keyboard'
 import { announce } from '../notify'
 import { closeSide, showView } from '../panels'
-import { askedInPage, finishAskedInPage, isDesktopKind, readWebStatus, services, type DesktopKind } from '../services'
+import { askedInPage, displayPlaceOf, finishAskedInPage, isDesktopKind, readWebStatus, services, type ControlKind } from '../services'
+import { displayLabel, showDisplay } from '../display'
+import type { DisplayView } from '../api'
 import { errorText, formatTime } from '../text'
-import { openDesktopTab, openSessionTab, workspace } from '../workspace'
+import { displayTab, openDesktopTab, openSessionTab, workspace } from '../workspace'
 import { coreTag, itemKey } from '../cores'
 import { app } from '../state'
 import EmptyState from './ui/EmptyState.vue'
@@ -81,7 +88,7 @@ const DESKTOP = {
   rdp: { pause: api.rdpSessionPause, resume: api.rdpSessionResume, takeover: api.rdpSessionTakeover, disconnect: api.rdpSessionDisconnect },
   vnc: { pause: api.vncSessionPause, resume: api.vncSessionResume, takeover: api.vncSessionTakeover, disconnect: api.vncSessionDisconnect },
   web: { pause: api.webSessionPause, resume: api.webSessionResume, takeover: api.webSessionTakeover, disconnect: api.webSessionDisconnect },
-} satisfies Record<DesktopKind, unknown>
+} satisfies Record<ControlKind, unknown>
 
 /** Whether the panel must say that no browser is installed (the web sessions cannot start). */
 const noBrowser = computed(() => services.webStatus?.browser.available === false)
@@ -189,6 +196,17 @@ function showAudit(filter: { session?: string; conversation?: string }): void {
   showView('audit', filter)
 }
 
+/** Where a display session is shown now, in words, with its icon. */
+function placeOf(v: DisplayView): { icon: IconName; text: string; place: string } {
+  // The window remembers the tab place until the session moves; a tab closed since then no longer shows it.
+  const p = displayPlaceOf(v.name, v.core ?? null)?.place
+  if (p === 'tab' && displayTab(v.name, v.core ?? null)) return { icon: 'inTab', text: t('display.row.inTab'), place: 'tab' }
+  if (p === 'window') return { icon: 'appWindow', text: t('display.row.inWindow'), place: 'window' }
+  return { icon: 'dot', text: t('display.row.notShown'), place: 'none' }
+}
+
+const showDisplayRow = (v: DisplayView) => act(() => showDisplay(t, v))
+
 const pause = (s: SessionRow) => act(() => (isDesktopKind(s.kind) ? DESKTOP[s.kind].pause(s.name, s.core) : api.sessionPause(s.name, s.core)))
 const resume = (s: SessionRow) =>
   act(async () => {
@@ -266,7 +284,7 @@ async function handOver(): Promise<void> {
     <!-- The sessions and agents are the active core's: one line names it, when things name their core (cores.ts
          `coreTag`), instead of the same name on every row. -->
     <p v-if="listCore" class="panel-core" data-testid="sessions-core" :data-core="app.state?.active_core"><Icon name="server" /><span>{{ t('cores.tag.line', { core: listCore }) }}</span></p>
-    <EmptyState v-if="!rows.length" icon="sessions" testid="sessions-none">{{ t('sessions.none') }}</EmptyState>
+    <EmptyState v-if="!rows.length && !services.displays.length" icon="sessions" testid="sessions-none">{{ t('sessions.none') }}</EmptyState>
     <article
       v-for="s in rows"
       :key="itemKey(s.core, `${s.kind}:${s.name}`)"
@@ -400,6 +418,45 @@ async function handOver(): Promise<void> {
         <button v-if="!s.paused" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="pause" />{{ t('sessions.pause') }}</button>
         <button v-else type="button" class="btn btn-sm btn-primary" data-testid="session-resume" @click="resume(s)"><Icon name="play" />{{ t('sessions.handBack') }}</button>
         <button type="button" class="btn btn-sm btn-danger" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
+      </div>
+    </article>
+
+    <!-- The display sessions of the core: the desktops of programs with a graphical interface. -->
+    <article
+      v-for="v in services.displays"
+      :key="itemKey(v.core, `display:${v.name}`)"
+      class="entry session"
+      data-testid="display-row"
+      :data-core="v.core"
+      :data-name="v.name"
+      :data-state="v.state"
+      :aria-labelledby="`display-row-${v.name}-label display-row-${v.name}-kind`"
+    >
+      <div class="entry-line">
+        <Icon name="appWindow" class="session-kind" />
+        <h3 :id="`display-row-${v.name}-label`" class="session-host" data-testid="display-row-label">{{ displayLabel(t, v) }}</h3>
+        <span :id="`display-row-${v.name}-kind`" class="visually-hidden">{{ t('display.kind') }}</span>
+        <span class="muted mono" data-testid="session-name">{{ v.name }}</span>
+      </div>
+      <p class="meta">
+        <span>{{ t('display.kind') }}</span>
+        <span data-testid="display-row-size">{{ t('rdp.row.desktop', { width: v.width, height: v.height }) }}</span>
+        <span>{{ t('display.row.display', { display: v.display }) }}</span>
+        <span v-if="v.programs.length" data-testid="display-row-programs">{{ t('display.row.programs', { n: v.programs.length }) }}</span>
+        <span>{{ t('display.row.since', { time: clock(v.started_ms) }) }}</span>
+      </p>
+      <div class="entry-line">
+        <StatusBadge :tone="v.state === 'active' ? 'success' : 'warning'" :icon="v.state === 'active' ? 'check' : 'alert'" data-testid="display-row-state" :data-state="v.state">{{
+          t(`display.row.state.${v.state}`)
+        }}</StatusBadge>
+      </div>
+      <p v-if="v.state === 'disconnected'" class="message" data-tone="warning" data-testid="display-row-disconnected"><Icon name="alert" /><span>{{ t('display.disconnected') }}</span></p>
+      <p class="session-note" data-testid="display-row-place" :data-place="placeOf(v).place"><Icon :name="placeOf(v).icon" /><span>{{ placeOf(v).text }}</span></p>
+      <div class="actions">
+        <button type="button" class="btn btn-sm" data-testid="display-show" @click="showDisplayRow(v)"><Icon name="appWindow" />{{ t('display.row.show') }}</button>
+        <button v-if="v.owner === 'conversation' && v.conversation" type="button" class="btn btn-sm" data-testid="display-audit" @click="showAudit({ conversation: v.conversation })">
+          <Icon name="list" />{{ t('sessions.audit') }}
+        </button>
       </div>
     </article>
 

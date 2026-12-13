@@ -1,0 +1,196 @@
+<script setup lang="ts">
+// The view of a display session (a desktop the core keeps for programs with a graphical interface), the same in a tab
+// of the main window (DisplayPanel.vue) and in a separate window of its own (DisplayWindow.vue). The programs are the
+// content; around them only one quiet bar: whose programs these are and on which core, the state when it is not the
+// ordinary one, and the one action that moves the session to the other place ("Open in a window" in a tab, "Move to a
+// tab" in a window).
+//
+// The states, each said in words and with an icon in the bar, never by colour alone:
+//   - starting: the view is being opened;
+//   - running: the programs are shown, and the person's input always reaches them (the core applies the input of its
+//     own view; there is no taking of control as on an RDP or VNC session), so the canvas is an application region;
+//   - disconnected: the Windows session of the display is disconnected or locked (the session's state, or the view
+//     refused with `display_session_disconnected`); a line under the bar says when the picture comes back, and the
+//     view opens again by itself once the session is active (`reopen`);
+//   - ended: the display session is gone (its conversation ended, "end all"); the picture greys out; a tab offers to
+//     close, a separate window says it can be closed (its own close button does it).
+//
+// In a separate window there is no desktop around the programs: no padding and no footer, the desktop drawn at its own
+// size from the top left (scaled down only when the window is smaller), and the window follows the desktop's size
+// (the parent fits it). The keyboard: every key goes to the programs, except the window's own shortcuts; Ctrl+F6
+// leaves the canvas for the bar (DisplayWindow.vue in a window, the workspace's regions in a tab).
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { ApiError, DisplayView } from '../api'
+import type { DesktopSession } from '../desktop-session'
+import { keysOf, withKeys } from '../keyboard'
+import { errorText } from '../text'
+import Icon from './ui/Icon.vue'
+import LinkState from './LinkState.vue'
+import LoadingState from './ui/LoadingState.vue'
+
+const props = defineProps<{
+  desktop: DesktopSession
+  place: 'tab' | 'window'
+  active: boolean
+  /** Whose programs: "Your programs", "Programs of Claude Code, tab 3". */
+  label: string
+  /** The core's short name when it is to be named, else null. */
+  coreName: string | null
+  /** The session on the core's list; undefined when it is not on it (ended) or the list is not known. */
+  view: DisplayView | undefined
+  /** The list of display sessions is known: a session missing from it has ended. */
+  known: boolean
+  /** Unique within the page, for element ids. */
+  idBase: string
+  /** Moving failed: shown under the bar. */
+  problem: ApiError | null
+}>()
+const emit = defineEmits<{ move: []; close: []; reopen: [] }>()
+const { t, te } = useI18n()
+const state = props.desktop.state
+const canvas = ref<HTMLCanvasElement | null>(null)
+const stage = ref<HTMLElement | null>(null)
+const bar = ref<HTMLElement | null>(null)
+
+const refusedDisconnected = computed(() => state.status === 'error' && state.error?.code === 'display_session_disconnected')
+const phase = computed<'starting' | 'running' | 'disconnected' | 'ended' | 'error'>(() => {
+  if (state.status === 'ended' || (state.status === 'running' && props.known && !props.view)) return 'ended'
+  if (refusedDisconnected.value || props.view?.state === 'disconnected') return 'disconnected'
+  if (state.status === 'error') return 'error'
+  return state.status === 'starting' ? 'starting' : 'running'
+})
+
+// The Windows session is back: a view that was refused while it was away is opened again.
+watch(
+  () => props.view?.state,
+  (now) => {
+    if (now === 'active' && refusedDisconnected.value) emit('reopen')
+  },
+)
+
+const STATE_ICON = { starting: 'monitor', running: 'appWindow', disconnected: 'alert', ended: 'power', error: 'alert' } as const
+
+// ---- scaled to fit, never up
+
+const fit = ref({ width: 0, height: 0, scale: 1 })
+let observer: ResizeObserver | null = null
+function measure(): void {
+  const s = stage.value
+  if (!s || !state.width || !state.height) return
+  const cs = getComputedStyle(s)
+  const w = s.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+  const h = s.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)
+  if (w < 2 || h < 2) return
+  const scale = Math.min(1, w / state.width, h / state.height)
+  fit.value = { width: Math.floor(state.width * scale), height: Math.floor(state.height * scale), scale }
+}
+watch(() => [state.width, state.height], measure)
+const percent = computed(() => Math.round(fit.value.scale * 100))
+
+onMounted(() => {
+  if (stage.value && typeof ResizeObserver === 'function') {
+    observer = new ResizeObserver(measure)
+    observer.observe(stage.value)
+  }
+  if (canvas.value) void props.desktop.start(canvas.value)
+  props.desktop.setVisible(props.active)
+  if (props.active) shown()
+})
+onBeforeUnmount(() => observer?.disconnect())
+
+function shown(): void {
+  requestAnimationFrame(() => {
+    measure()
+    if (!document.activeElement?.closest('[role=tablist], dialog, [data-testid=approvals-panel]')) props.desktop.focus()
+  })
+}
+watch(
+  () => props.active,
+  (active) => {
+    props.desktop.setVisible(active)
+    if (active) shown()
+  },
+)
+
+/** The height of what is drawn around the desktop (the bar and a state line): the separate window adds it. */
+function chrome(): number {
+  const s = stage.value
+  return s ? Math.max(0, document.documentElement.clientHeight - s.clientHeight) : 0
+}
+/** The bar's action: the keyboard comes here with Ctrl+F6 in a separate window. */
+function focusBar(): void {
+  bar.value?.querySelector<HTMLButtonElement>('button')?.focus()
+}
+defineExpose({ chrome, focusBar })
+</script>
+
+<template>
+  <div class="display-stage-wrap" :data-place="place" :data-state="phase" data-testid="display-view">
+    <div ref="bar" class="term-bar display-bar" :data-tone="phase === 'disconnected' ? 'warning' : 'neutral'" data-testid="display-bar" :data-state="phase">
+      <Icon :name="STATE_ICON[phase]" />
+      <span class="term-bar-text">
+        <strong data-testid="display-label">{{ label }}</strong>
+        <span v-if="coreName" class="muted" data-testid="display-core"> · {{ t('display.onCore', { core: coreName }) }}</span>
+        <span v-if="phase !== 'running'" class="display-state" data-testid="display-state"> · {{ t(`display.state.${phase}`) }}</span>
+      </span>
+      <span class="term-bar-end">
+        <button
+          v-if="phase === 'ended' && place === 'tab'"
+          v-tip="withKeys(t('terminal.close'), 'closeTab')"
+          type="button"
+          class="btn btn-sm"
+          data-testid="display-close"
+          @click="emit('close')"
+        ><Icon name="x" />{{ t('rdp.view.close') }}</button>
+        <button
+          v-else-if="phase !== 'ended'"
+          type="button"
+          class="btn btn-sm"
+          :data-testid="place === 'tab' ? 'display-to-window' : 'display-to-tab'"
+          @click="emit('move')"
+        ><Icon :name="place === 'tab' ? 'appWindow' : 'inTab'" />{{ place === 'tab' ? t('display.toWindow') : t('display.toTab') }}</button>
+      </span>
+    </div>
+    <p v-if="phase === 'disconnected'" class="term-status display-note" data-tone="warning" role="status" data-testid="display-disconnected">
+      <Icon name="alert" /><span>{{ t('display.disconnected') }}</span>
+    </p>
+    <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="display-problem"><Icon name="alert" /><span>{{ errorText(t, te, problem) }}</span></p>
+    <div ref="stage" class="desktop-stage display-stage" :data-place="place" data-testid="display-stage">
+      <div v-show="phase !== 'disconnected' && phase !== 'error'" class="desktop-frame" :data-ended="phase === 'ended'" :style="fit.width ? { inlineSize: `${fit.width}px`, blockSize: `${fit.height}px` } : undefined">
+        <canvas
+          ref="canvas"
+          class="desktop-canvas"
+          tabindex="0"
+          :role="phase === 'running' ? 'application' : 'img'"
+          :aria-label="t('display.canvas', { label })"
+          :aria-describedby="place === 'tab' ? `${idBase}-foot` : undefined"
+          aria-keyshortcuts="Control+F6"
+          data-testid="display-canvas"
+        ></canvas>
+      </div>
+      <LinkState v-if="phase !== 'ended'" variant="mark" :core="desktop.core" />
+      <div v-if="phase === 'starting'" class="desktop-overlay">
+        <LoadingState :label="t('display.opening', { label })" :text="t('display.opening', { label })" />
+      </div>
+    </div>
+    <p v-if="phase === 'error' && state.error" class="term-status" data-tone="danger" role="alert">
+      <Icon name="alert" /><span data-testid="display-error">{{ errorText(t, te, state.error) }}</span>
+    </p>
+    <p v-else-if="phase === 'ended'" class="term-status desktop-end" data-tone="neutral" role="status">
+      <Icon name="power" /><span class="desktop-end-text">
+        <span data-testid="display-end">{{ place === 'tab' ? t('display.ended') : t('display.endedWindow') }}</span>
+        <span v-if="state.reason" class="muted">{{ t('rdp.view.reason', { reason: state.reason }) }}</span>
+      </span>
+    </p>
+    <p v-if="place === 'tab'" :id="`${idBase}-foot`" class="desktop-foot" data-testid="display-foot">
+      <span v-if="state.width" data-testid="display-size">{{
+        fit.scale < 1
+          ? t('rdp.view.sizeScaled', { width: state.width, height: state.height, percent })
+          : t('rdp.view.size', { width: state.width, height: state.height })
+      }}</span>
+      <span v-if="phase === 'running'">{{ t('display.hint', { leave: keysOf('nextRegion') }) }}</span>
+      <LinkState v-if="phase !== 'ended'" variant="foot" :core="desktop.core" />
+    </p>
+  </div>
+</template>

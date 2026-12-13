@@ -1,7 +1,7 @@
 // PREVIEW-ONLY: fake data for the development preview (preview.html). Hosts are under example.test, names and hashes
 // are visibly fake, and nothing here is a credential. scripts/check-no-preview.mjs fails the build if the marker
 // `PREVIEW-ONLY` or these values reach dist/.
-import type {
+import type { DisplayView,
   AgentCliState,
   AgentEnded,
   AgentView,
@@ -481,6 +481,14 @@ export const webQuestions: Record<string, WebQuestion> = {
 
 /** Paths of this computer the person names in the file chooser (preview `files=…`); `large` is refused as too large. */
 export const chosenPaths = ['/home/demo/Documents/tenant-import-2026-12.csv', '/home/demo/Documents/certificates/admin-example-test-chain.pem', '/home/demo/Videos/screen-recording-large.mp4']
+
+/** The display sessions of the core (preview `display=…`): the Claude Code conversation's, and the person's own. */
+export const DISPLAY_AGENT = 'display-conv-demo-0001'
+export const DISPLAY_PERSON = 'display-person'
+export const displays: DisplayView[] = [
+  { name: DISPLAY_AGENT, owner: 'conversation', conversation: 'conv-demo-0001', display: ':7', width: 1024, height: 640, state: 'active', started_ms: now - 12 * 60_000, programs: ['term-display-1', 'term-display-2'] },
+  { name: DISPLAY_PERSON, owner: 'person', conversation: null, display: ':5', width: 1280, height: 800, state: 'active', started_ms: now - 50 * 60_000, programs: [] },
+]
 
 /** The downloads the web session keeps on the core (preview `desktop=web-downloads`). */
 export const webDownloads = [

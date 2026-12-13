@@ -555,6 +555,15 @@ const VIEWS = [
   ['files-download-question', 'dialog=web-download'],
   ['files-downloads', 'desktop=web-downloads'],
   ['files-save', 'desktop=web-downloads&save=1'],
+  // Display sessions (9.17b): in a tab (running, refused while the Windows session is disconnected, ended), the rows of
+  // the sessions panel, and the page of a separate window.
+  ['display-tab', 'display=tab'],
+  ['display-tab-disconnected', 'display=disconnected'],
+  ['display-tab-ended', 'display=ended'],
+  ['display-rows', 'panel=sessions&display=tab&scroll=display'],
+  ['display-window', 'display=window'],
+  ['display-window-disconnected', 'display=window-disconnected'],
+  ['display-window-ended', 'display=window-ended'],
   ['agent-start', 'dialog=agent'],
   ['shortcuts', 'dialog=shortcuts'],
   ['disconnect', 'dialog=disconnect'],
@@ -720,7 +729,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed'])
+const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1476,6 +1485,50 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=web-download][data-id=dl-1]')?.dataset.state === 'done'`, 3000)
     const got = JSON.parse(await calls('files_get'))
     ok(got.length === 1 && got[0].dest === '/home/demo/Downloads/users-and-roles-2026-12-13.csv' && got[0].id === 'dl-1', 'a folder alone saves the file under its own name there', JSON.stringify(got))
+  })
+
+  // Display sessions (9.17b): a display tab takes every key from the start (the person's input always reaches it) and
+  // Ctrl+F6 leaves it; "Open in a window" moves it and its tab closes; the sessions panel's Show opens it in a tab. In a
+  // separate window Ctrl+F6 moves between the canvas and "Move to a tab", Escape goes back to the canvas.
+  await group(mode, 'the display sessions', async (ok) => {
+    const n = (cmd) => count(cmd)
+    await open(`display=tab${extra}`)
+    await waitFor(`document.activeElement?.dataset.testid === 'display-canvas'`, 3000)
+    ok((await evaluate(`document.activeElement.getAttribute('role')`)) === 'application', 'the display tab has the keyboard, as an application region', await active())
+    const before = await n('display_view_input')
+    await key('A')
+    await key('Tab')
+    await sleep(200)
+    ok((await n('display_view_input')) > before && (await active()) === 'display-canvas', 'keys go to the programs at once, Tab too', `${before} -> ${await n('display_view_input')}, ${await active()}`)
+    await key('F6', CTRL)
+    await sleep(150)
+    ok((await active()) !== 'display-canvas', 'Ctrl+F6 leaves the display', await active())
+    await evaluate(`document.querySelector('[data-testid=display-to-window]').focus()`)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=display-view]')`, 3000)
+    const moved = JSON.parse(await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'display_move').map((c) => c.args))`))
+    ok(moved.length === 1 && moved[0].to === 'window' && moved[0].width === 1024, 'Open in a window moves it with its size, and the tab closes', JSON.stringify(moved))
+
+    await open(`panel=sessions${extra}`)
+    await waitFor(`document.querySelector('[data-testid=display-row] [data-testid=display-show]')`)
+    await evaluate(`document.querySelector('[data-testid=display-row] [data-testid=display-show]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=display-view]')`, 3000)
+    ok((await n('display_open')) === 1 && (await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.textContent.includes('Claude Code')`)), 'Show opens the display session in a selected tab named by its programs', await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.textContent`))
+    ok((await evaluate(`document.querySelector('[data-testid=display-row]')?.querySelector('[data-testid=display-row-place]')?.dataset.place`)) === 'tab', 'and its row says it is shown in a tab', 'not said')
+
+    await open(`display=window${extra}`)
+    await waitFor(`document.querySelector('[data-testid=display-canvas]')`)
+    await evaluate(`document.querySelector('[data-testid=display-canvas]').focus()`)
+    await key('F6', CTRL)
+    ok((await active()) === 'display-to-tab', 'in a separate window Ctrl+F6 goes to Move to a tab', await active())
+    await key('Escape')
+    ok((await active()) === 'display-canvas', 'Escape goes back to the programs', await active())
+    await key('F6', CTRL)
+    await key('Enter')
+    await sleep(200)
+    const back = JSON.parse(await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'display_move').map((c) => c.args))`))
+    ok(back.length === 1 && back[0].to === 'tab', 'Enter moves it to a tab', JSON.stringify(back))
   })
 
   // VNC (work package 3.3): the password question. Its masked field is the only field and has the keyboard; the rule

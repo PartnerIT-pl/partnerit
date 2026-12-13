@@ -25,6 +25,7 @@
 //   scroll=end            on screen=mode-choice: scrolled to the end (what is under the tiles in a short window)
 //   scroll=agents         with panel=sessions: the panel scrolled to its list of agents
 //   scroll=rdp            with panel=sessions: the panel scrolled to its first RDP row
+//   scroll=display        with panel=sessions: the panel scrolled to its first display session
 //   dialog=takeover|disconnect-rdp  with the sessions panel: handing the first RDP session to an agent, or its
 //                         Disconnect confirmation
 //   tab=1..4              the tab shown (1 shell, 2 Claude Code, 3 Copilot not guarded, 4 view of session ssh-2)
@@ -74,6 +75,13 @@
 //                         control), with a prompt dialog (the agents drive), with the agent's request done in the page
 //   dialog=web-origin|web-origin-agent|web-certificate|web-certificate-changed|web-password|web-code|web-auth|web-ask
 //                         a question of a web session
+//   dialog=web-file|web-files|web-download  the page's file chooser (one file, several) and a download the page started
+//   files=chosen|sending|failed  with dialog=web-file(s): files named, the first being sent, or one refused as too large
+//   desktop=web-downloads the page with four kept downloads: not saved, being saved, saved, refused (already there);
+//                         save=1 opens the save dialog of the first
+//   display=tab|disconnected|ended  the display session of the Claude Code conversation in a tab: running, refused while
+//                         its Windows session is disconnected, or just ended (panel=sessions lists both display sessions)
+//   display=window|window-disconnected|window-ended  the page of a separate window of that display session
 //   browser=missing       no Chromium-family browser is installed (the sessions panel says so)
 //   scroll=web            with panel=sessions: the panel scrolled to the web row
 //   dialog=disconnect-web with the sessions panel: the Disconnect confirmation of the web session
@@ -136,6 +144,8 @@ import { setupI18n } from '../i18n'
 import { openAgentTab, openDesktopTab, openSessionTab, workspace, activate } from '../workspace'
 import { openSide, showView, ui } from '../panels'
 import { downloadKey, files as fileStore, transferKey } from '../files'
+import DisplayWindow from '../components/DisplayWindow.vue'
+import { DISPLAY_PLACE_EVENT, type DisplayView } from '../api'
 import { openTab } from '../workspace'
 import { vTip } from '../tooltip'
 import '../style.css'
@@ -162,6 +172,13 @@ let holds: HoldView[] =
         ? [F.holdWeb]
       : q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
 const desktopParam = q.get('desktop')
+/** display=…: a display session in a tab (tab, disconnected, ended) or in a separate window (window-…). */
+const displayParam = q.get('display')
+const displayWindow = displayParam?.startsWith('window') ?? false
+const displayState = displayWindow ? (displayParam!.slice(7) || 'running') : (displayParam ?? '')
+let displays: DisplayView[] = empty
+  ? []
+  : F.displays.map((v) => (v.name === F.DISPLAY_AGENT && displayState === 'disconnected' ? { ...v, state: 'disconnected' as const } : v))
 /** The desktop shown with desktop=…: the RDP session ai-win-app01, or with vnc-… the tunnelled VNC session. */
 const shownDesktop = desktopParam?.startsWith('vnc-')
   ? { kind: 'vnc' as const, name: 'ai-build-01-vnc-5901', state: desktopParam.slice(4) }
@@ -345,7 +362,7 @@ mockIPC(
     // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
     if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer')
       // A pairing code is a credential: the call is noted without its arguments.
-      calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd === 'core_register_wss' ? {} : args })
+      calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd.startsWith('display_view_') || cmd === 'core_register_wss' ? {} : args })
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return kbAnswer.value
@@ -502,6 +519,39 @@ mockIPC(
         webPrompts = webPrompts.filter((x) => x.id !== args.id)
         void emit('web-prompts', { questions: webPrompts }, askCore ?? undefined)
         return null
+      case 'display_sessions':
+        return displays
+      case 'display_places':
+        return []
+      case 'display_choice':
+        return null
+      case 'display_window_fit':
+        return null
+      case 'display_window_info':
+        return { core: shownCore() ?? 'local', name: F.DISPLAY_AGENT, program: q.get('lang') === 'pl' ? 'Programy: Claude Code' : 'Programs of Claude Code', place: 'window', window: 'display-1' }
+      case 'display_open':
+      case 'display_move': {
+        const place = (args.place ?? args.to ?? 'tab') as string
+        const shown = { core: String(args.coreId ?? shownCore() ?? 'local'), name: String(args.name), program: String(args.program ?? 'Programs of Claude Code'), place, window: place === 'window' ? 'display-1' : null }
+        void emit(DISPLAY_PLACE_EVENT, shown)
+        return shown
+      }
+      case 'display_view_open': {
+        const v = displays.find((x) => x.name === args.name)
+        if (!v) throw { code: 'session_failed', data: { kind: 'no_session', detail: `There is no display session '${String(args.name)}'.` } }
+        if (v.state === 'disconnected') throw { code: 'display_session_disconnected', data: {} }
+        const channel = args.onFrame as { onmessage: (m: unknown) => void }
+        const view = D.openView(v.name, { width: v.width, height: v.height }, 'build-01', (m) => channel.onmessage(m), 'x11')
+        return { view, width: v.width, height: v.height, control: 'user' }
+      }
+      case 'display_view_ack':
+        D.ack(Number(args.view), Number(args.count))
+        return null
+      case 'display_view_close':
+        D.closeView(Number(args.view))
+        return null
+      case 'display_view_input':
+        return D.input(args.events as RdpInput[])
       case 'web_files_answer':
       case 'web_download_answer':
         webPrompts = webPrompts.filter((x) => x.id !== args.id)
@@ -901,6 +951,20 @@ async function workspaceScenario(): Promise<void> {
       await until(() => document.querySelector(q.get('files') === 'failed' ? '[data-testid=web-file-failed]' : '[data-testid=web-file-progress]'))
     }
   }
+  // A display session in a tab: opened by the window's place event, as `display_open` does; ended=just ended.
+  if (displayParam && !displayWindow) {
+    await emit(DISPLAY_PLACE_EVENT, { core: shownCore() ?? 'local', name: F.DISPLAY_AGENT, program: 'Programs of Claude Code', place: 'tab', window: null })
+    await until(() => workspace.desktops.some((d) => d.kind === 'display'))
+    const tab = workspace.desktops.find((d) => d.kind === 'display')!
+    if (displayState !== 'disconnected') await until(() => (tab.desktop.stats.rects ?? 0) >= 6)
+    else await until(() => tab.desktop.state.status === 'error')
+    if (displayState === 'ended') {
+      D.endSession(F.DISPLAY_AGENT, 'the display session ended with its conversation', 'ended')
+      displays = displays.filter((v) => v.name !== F.DISPLAY_AGENT)
+      void emit('display_sessions', displays)
+      await until(() => document.querySelector('[data-testid=display-view][data-state=ended]'))
+    }
+  }
   if (dialog === 'agent') ui.agentStartOpen = true
   if (dialog === 'shortcuts') ui.shortcutsOpen = true
   if (dialog === 'disconnect') {
@@ -923,6 +987,17 @@ async function workspaceScenario(): Promise<void> {
     void emit('incidents', counts())
   }
   await endAgent(q.get('agentend') ?? '')
+  if (panel === 'sessions' && q.get('scroll') === 'display') {
+    await until(() => document.querySelector('[data-testid=display-row]'))
+    const row = document.querySelector<HTMLElement>('[data-testid=display-row]')!
+    for (let p = row.parentElement; p; p = p.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight) {
+        const head = p.querySelector<HTMLElement>('.panel-head')?.getBoundingClientRect().height ?? 0
+        p.scrollTop += row.getBoundingClientRect().top - p.getBoundingClientRect().top - head - 8
+        break
+      }
+    }
+  }
   if (panel === 'sessions' && q.get('scroll') === 'agents') {
     await until(() => document.querySelector('[data-testid=sessions-agent]'))
     // Only the panel's own scroller moves (scrollIntoView would also move the clipped page around it).
@@ -1123,7 +1198,21 @@ async function scenario(): Promise<void> {
   }
 }
 
-setupI18n().then((i18n) => {
+setupI18n().then(async (i18n) => {
+  if (displayWindow) {
+    // The page of a separate window of a display session, as main.ts mounts it for a window labelled `display-<n>`.
+    createApp(DisplayWindow).use(i18n).directive('tip', vTip).mount('#app')
+    await until(() => document.querySelector(displayState === 'disconnected' ? '[data-testid=display-view][data-state=disconnected]' : '.desktop-canvas'))
+    if (displayState !== 'disconnected') await new Promise((r) => setTimeout(r, 400))
+    if (displayState === 'ended') {
+      D.endSession(F.DISPLAY_AGENT, 'the display session ended with its conversation', 'ended')
+      displays = displays.filter((v) => v.name !== F.DISPLAY_AGENT)
+      void emit('display_sessions', displays)
+      await until(() => document.querySelector('[data-testid=display-view][data-state=ended]'))
+    }
+    ;(window as unknown as { __preview: unknown }).__preview = { calls, ready: true, desktopInput: {} }
+    return
+  }
   createApp(App).use(i18n).directive('tip', vTip).mount('#app')
   void scenario()
 })

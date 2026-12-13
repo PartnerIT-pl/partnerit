@@ -110,7 +110,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | `tmux_vnc_*` | VNC compiled into the application, directly or through an SSH tunnel | in progress: tested against TigerVNC, never against a macOS or Windows VNC server |
 | `tmux_web_*` | a browser in the window for a system's web panels, driven by the agents with the same guards | in progress: tested against local test pages only |
 | Files and clipboard over the link | a file of your computer goes to a web session of the core for its file chooser, a kept web download comes to your computer, and the clipboard text of RDP, VNC and display sessions goes both ways; text going to a session passes secret detection, and a file or a clipboard text is recorded by its name and size or its length, never its content | in progress: the link's `files.put` and `files.get` (in pieces with the link's credit, 256 MiB at most, an interrupted transfer leaves no partial file), the core's side, the window's commands (`files_put`, `files_get`, `files_cancel` and the event `file-transfer`) and the clipboard commands are built and tested without a browser; the window's dialogs for the file chooser, the download question and saving a kept download show the progress and the refusal texts, and take full paths typed or dropped on the window (not the system's file dialog); the clipboard has no buttons in the desktop views yet, and the transfer was not run through a real web session and a link between two computers |
-| Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation); the window does not show them yet and the Windows source is not built |
+| Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation); the window lists them in the sessions panel and shows one in a tab or a separate window (checked in the page's preview, not yet against a real core); the Windows source is not built |
 | `tmux_display_*` | an agent starts a program with a window in its conversation's display session, sees it in screenshots with a grid and operates it, with the same lease, guards, approval gate and audit as the RDP and VNC tools | in progress: works on Linux against `Xvnc` in the core's tests; not yet run by an agent CLI, and the window does not list the programs' terminals yet |
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works for SSH, RDP, VNC and web sessions |
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell |
@@ -733,14 +733,20 @@ its next link, also the window's reconnect after a break; "Try again" links it a
 work; their place in the interface is still to come. Tested with a test X server (Xvfb with `-auth` and `-noreset`) in
 `tests/e2e-jumphost.sh`, case `x11`. A Windows workstation needs its own X server (VcXsrv or X410); not verified.
 
-Where a display session is shown is the window's logic, not yet its interface: the window can show a session in a tab or
-in a separate window of its own (a second kind of window that mounts one desktop view, `display-<n>`), move it between the
-two, and remember the choice per program (by the program's file name, `display-places.json` in the window's settings
-directory); the core's `display_resize {name, width, height}` sets a display's size (RandR through `xrandr` on Linux, from
-`x11-xserver-utils`), so a window can have the size of its program. Status: in progress. The commands and the event work
-(tested with a mock window runtime and a real `Xvnc`), but the interface that offers them (the tab, the buttons to move,
-the program's own size drawn without a desktop around it) is not built, and nothing yet measures the program's windows
-to size the display by itself.
+Where a display session is shown: the sessions panel lists the core's display sessions after its other sessions (whose
+programs they are, the display and its size, how many programs agents started in it, whether it runs or its Windows
+session is disconnected or locked, and where it is shown now), and **Show** opens one in a tab, or in a separate window
+when you chose that for its programs before. The tab is named by the programs ("Programs of Claude Code, tab 2", "Your
+programs"); what you type goes to the programs at once, and Ctrl+F6 moves the keyboard on. **Open in a window** moves the
+session to a separate window of its own (a second kind of window that mounts one desktop view, `display-<n>`): the
+programs at their own size under one bar that names them and the core, with no desktop around them, and **Move to a tab**
+brings it back. The choice is remembered per program (by the program's file name, `display-places.json` in the window's
+settings directory). The core's `display_resize {name, width, height}` sets a display's size (RandR through `xrandr` on
+Linux, from `x11-xserver-utils`), so a window can have the size of its program. Status: in progress. The tab, the window
+and the rows were checked in the page's preview with a simulated core, not yet with a real `Xvnc` in the running window;
+the separate window's system title names the program but not the core, the core gives no program names (the rows name
+the agent instead), nothing yet measures the program's windows to size the display by itself, and a disconnected Windows
+session cannot be reconnected from the window.
 
 An agent sees and operates its conversation's display session only through the `tmux_display_*` tools:
 `tmux_display_open`, `tmux_display_run`, `tmux_display_screenshot`, `tmux_display_click`, `tmux_display_type`,

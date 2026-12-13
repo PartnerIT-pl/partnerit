@@ -4,7 +4,7 @@
 import { markRaw, reactive } from 'vue'
 import { api, asApiError, shownCore, type AgentCli, type OpenRequest } from './api'
 import { DesktopSession } from './desktop-session'
-import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type DesktopKind } from './services'
+import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type ControlKind, type DesktopKind } from './services'
 import { TerminalSession } from './terminal-session'
 import { app } from './state'
 
@@ -19,8 +19,9 @@ export interface Tab {
 }
 
 /**
- * A tab that shows an RDP or VNC session's desktop (the sessions panel's "View desktop"), or a web session's page ("Show
- * page", WebPanel.vue). It is kept in its own list
+ * A tab that shows an RDP or VNC session's desktop (the sessions panel's "View desktop"), a web session's page ("Show
+ * page", WebPanel.vue), or a display session (DisplayPanel.vue: opened by the place event of `display_open` and
+ * `display_move`, display.ts). It is kept in its own list
  * beside the terminal tabs, so everything that works with terminals keeps its type; the two lists share the key counter
  * and the selection, and the tab strip shows them together in the order they were opened (by key).
  */
@@ -32,10 +33,13 @@ export interface DesktopTab {
   kind: DesktopKind
   /** The session's name. */
   name: string
+  /** How many times the tab got a new view (`renewDesktop`): its panel is mounted again for each. */
+  renewed?: number
 }
 
-/** The commands that take and give back the control of a desktop session, per kind. */
-const CONTROL = {
+/** The commands that take and give back the control of a desktop session, per kind. A display session has none: the
+ * person's input always reaches it. */
+const CONTROL: Record<ControlKind, { pause: (name: string, core?: string | null) => Promise<void>; resume: (name: string, core?: string | null) => Promise<void> }> = {
   rdp: { pause: api.rdpSessionPause, resume: api.rdpSessionResume },
   vnc: { pause: api.vncSessionPause, resume: api.vncSessionResume },
   web: { pause: api.webSessionPause, resume: api.webSessionResume },
@@ -82,11 +86,32 @@ export function openDesktopTab(name: string, kind: DesktopKind = 'rdp', core: st
   }
   const key = nextKey++
   const desktop = new DesktopSession(name, kind, core)
-  desktop.inputAllowed = () => userHasControl(sessionOf(name, kind, core))
+  // A display session takes the person's input at any time (the core applies the input of its own view).
+  desktop.inputAllowed = kind === 'display' ? () => true : () => userHasControl(sessionOf(name, kind, core))
   const tab: DesktopTab = markRaw({ key, number: key, desktop, kind, name })
   workspace.desktops.push(tab)
   workspace.activeKey = key
   return tab
+}
+
+/** The tab of display session `name` of `core`, if it is open. */
+export function displayTab(name: string, core: string | null): DesktopTab | undefined {
+  return workspace.desktops.find((d) => d.kind === 'display' && d.name === name && d.desktop.core === core)
+}
+
+/**
+ * A display tab gets a new view of its session in the same place of the strip (the view could not be opened while
+ * the Windows session was disconnected, and is opened again once it is back).
+ */
+export function renewDesktop(tab: DesktopTab): DesktopTab {
+  const at = workspace.desktops.indexOf(tab)
+  if (at < 0) return tab
+  const desktop = new DesktopSession(tab.name, tab.kind, tab.desktop.core)
+  desktop.inputAllowed = tab.desktop.inputAllowed
+  const renewed: DesktopTab = markRaw({ ...tab, desktop, renewed: (tab.renewed ?? 0) + 1 })
+  workspace.desktops.splice(at, 1, renewed)
+  void tab.desktop.dispose()
+  return renewed
 }
 
 /** The desktop tab that is shown, if any. */
@@ -94,11 +119,12 @@ export function activeDesktop(): DesktopTab | undefined {
   return workspace.desktops.find((t) => t.key === workspace.activeKey)
 }
 
-/** The session of a desktop tab, while it exists. */
-export const sessionOfTab = (tab: DesktopTab) => sessionOf(tab.name, tab.kind, tab.desktop.core)
+/** The session row of a desktop tab, while it exists (a display session has none: see `displayOf`). */
+export const sessionOfTab = (tab: DesktopTab) => (tab.kind === 'display' ? undefined : sessionOf(tab.name, tab.kind, tab.desktop.core))
 
 /** The user takes control of the session: the agents are paused until the user gives it back. */
 export async function takeControl(tab: DesktopTab): Promise<void> {
+  if (tab.kind === 'display') return
   tab.desktop.state.problem = null
   try {
     await CONTROL[tab.kind].pause(tab.name, tab.desktop.core)
@@ -113,6 +139,7 @@ export async function takeControl(tab: DesktopTab): Promise<void> {
  * "done": the agent's call returns (web_prompts.rs: the page hands control back first, then answers).
  */
 export async function giveBackControl(tab: DesktopTab): Promise<void> {
+  if (tab.kind === 'display') return
   tab.desktop.state.problem = null
   tab.desktop.releaseAll()
   try {

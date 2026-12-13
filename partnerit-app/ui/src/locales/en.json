@@ -142,7 +142,12 @@
     "transfer_exists": "A transfer of this name is already running.",
     "cancelled": "The transfer was stopped.",
     "clipboard_secret": "The text looks like a secret ({rule}), so it was not sent to the session.",
-    "clipboard_too_large": "The text is longer than the session's clipboard takes ({limit})."
+    "clipboard_too_large": "The text is longer than the session's clipboard takes ({limit}).",
+    "display_session_disconnected": "The Windows session of this display is disconnected or locked. The picture and your input come back when it is connected and unlocked.",
+    "display_not_shown": "This display session is not shown in a tab or a window.",
+    "invalid_program": "The programs of this display session have no name the window can remember.",
+    "window_failed": "The separate window could not be opened ({detail}).",
+    "not_a_display_window": "This window shows no display session."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -1964,6 +1969,44 @@
       "label": "Save as (full path)",
       "invalid": "This is not a full path.",
       "ok": "Save"
+    }
+  },
+  "display": {
+    "kind": "Display session",
+    "label": {
+      "person": "Your programs",
+      "agent": "Programs of {agent}",
+      "agentTab": "Programs of {agent}, tab {tab}",
+      "other": "Programs of an agent"
+    },
+    "onCore": "Core: {core}",
+    "state": {
+      "starting": "Opening…",
+      "disconnected": "Disconnected",
+      "ended": "Ended",
+      "error": "Could not be shown"
+    },
+    "toWindow": "Open in a window",
+    "toTab": "Move to a tab",
+    "disconnected": "The Windows session of this display is disconnected or locked. The picture and your input come back when it is connected and unlocked.",
+    "canvas": "{label}: programs with a graphical interface",
+    "opening": "Opening {label}…",
+    "ended": "The display session has ended.",
+    "endedWindow": "The display session has ended. You can close this window.",
+    "hint": "What you type goes to these programs. {leave} moves the keyboard on.",
+    "windowTitle": "{label} – {core} – PartnerIT",
+    "row": {
+      "display": "Display {display}",
+      "programs": "Started by agents: {n}",
+      "since": "since {time}",
+      "state": {
+        "active": "Running",
+        "disconnected": "Disconnected or locked"
+      },
+      "inTab": "Shown in a tab",
+      "inWindow": "Shown in a separate window",
+      "notShown": "Not shown",
+      "show": "Show"
     }
   }
 }
