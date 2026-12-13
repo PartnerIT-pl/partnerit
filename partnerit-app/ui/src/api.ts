@@ -1286,6 +1286,9 @@ export interface WindowsSessionState {
   detail?: string | null
   /** While open: how long it has been open. */
   open_ms?: number
+  /** The Remote Desktop address the session is opened at (every event of a change carries it). */
+  host?: string
+  port?: number
 }
 
 /** The event of every change of a core's connection (`listenCore`). */
@@ -1301,6 +1304,12 @@ export const windowsSessionApi = {
   open: (core: string) => invoke<WindowsSessionState>('windows_session_open', { coreId: core }),
   /** Ends the core's connection: `closed` says whether one was open. */
   close: (core: string) => invoke<{ closed: boolean }>('windows_session_close', { coreId: core }),
+  /**
+   * Cancels an opening that is running (it waits for the person's certificate or password answer, or for the logon):
+   * `cancelled` says whether one was. The `open` call that started it rejects with `rdp_cancelled`, and the event
+   * `windows-session` says `closed` with that reason.
+   */
+  cancel: (core: string) => invoke<{ cancelled: boolean }>('windows_session_cancel', { coreId: core }),
   state: (core: string) => invoke<WindowsSessionState>('windows_session_state', { coreId: core }),
 }
 

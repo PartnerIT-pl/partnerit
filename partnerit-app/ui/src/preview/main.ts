@@ -221,7 +221,8 @@ const WIN_ERRORS: Record<string, { code: string; data: Record<string, unknown> }
 }
 function winPublish(core: string, s: { state: 'opening' | 'open' | 'closed'; reason?: string; detail?: string | null }): void {
   winState = s.state
-  void emit('windows-session', s, core)
+  // As the core's event: the address the session is opened at comes with every change.
+  void emit('windows-session', { ...s, host: 'win11.example.test', port: 3389 }, core)
 }
 function setDisplayState(state: 'active' | 'disconnected', core: string): void {
   displays = displays.map((v) => (v.name === F.DISPLAY_AGENT ? { ...v, state } : v))
@@ -669,7 +670,12 @@ mockIPC(
         const err = winParam.startsWith('error-') ? WIN_ERRORS[winParam.slice(6)] : undefined
         if (err && err.code !== 'windows_session_rdp_unreachable') throw err
         winPublish(core, { state: 'opening' })
-        if (winParam === 'opening') return new Promise(() => {})
+        if (winParam === 'opening') {
+          // Stays opening until `windows_session_cancel`.
+          await new Promise<string>((r) => (winAnswer = r))
+          winPublish(core, { state: 'closed', reason: 'rdp_cancelled', detail: 'the person cancelled the opening' })
+          throw { code: 'rdp_cancelled', data: { detail: 'the person cancelled the opening' } }
+        }
         if (winParam === 'password' || winParam === 'certificate') {
           rdpPrompts = [F.windowsSessionQuestions[winParam === 'password' ? 'password' : 'unknown']]
           void emit('rdp-prompts', { questions: rdpPrompts }, core)
@@ -687,6 +693,19 @@ mockIPC(
         winPublish(core, { state: 'open' })
         if (winParam !== 'waiting') setTimeout(() => setDisplayState('active', core), 200)
         return { state: 'open', open_ms: 0 }
+      }
+      case 'windows_session_cancel': {
+        // Ends the opening that waits (an unanswered question or a slow logon): its open call answers `rdp_cancelled`.
+        calls.push({ cmd, args: {} })
+        const was = winState === 'opening'
+        if (was) {
+          // The unanswered question goes with the opening.
+          rdpPrompts = []
+          void emit('rdp-prompts', { questions: rdpPrompts }, String(args.coreId ?? shownCore() ?? 'local'))
+          winAnswer?.('cancel')
+        }
+        winAnswer = null
+        return { cancelled: was }
       }
       case 'windows_session_close': {
         const core = String(args.coreId ?? shownCore() ?? 'local')

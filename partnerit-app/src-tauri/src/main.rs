@@ -129,6 +129,7 @@ macro_rules! commands {
             cores::core_link_retry,
             windows_session::windows_session_open,
             windows_session::windows_session_close,
+            windows_session::windows_session_cancel,
             windows_session::windows_session_state,
             selftest::selftest_config,
             selftest::selftest_report,

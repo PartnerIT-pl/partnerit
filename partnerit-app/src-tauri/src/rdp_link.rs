@@ -85,8 +85,19 @@ impl RdpTarget {
         Target::new(&self.host, self.port).map_err(|e| refused("rdp_invalid_target", e.0))
     }
 
+    fn label(&self) -> String {
+        format!("{}@{}", self.account, Target::new(&self.host, self.port).map(|t| t.label()).unwrap_or_else(|_| self.host.clone()))
+    }
+
+    /// What the RDP question says the connection is for: the link of a Windows core.
     fn purpose(&self) -> String {
-        format!("PartnerIT link {}@{}", self.account, Target::new(&self.host, self.port).map(|t| t.label()).unwrap_or_else(|_| self.host.clone()))
+        format!("PartnerIT link {}", self.label())
+    }
+
+    /// What the RDP question says the connection is for when it only opens the account's Windows session beside a link
+    /// over WSS (`windows_session.rs`).
+    fn session_purpose(&self) -> String {
+        format!("PartnerIT Windows session {}", self.label())
     }
 
     /// The account as the credentials name it: `DOMAIN\user` is split.
@@ -251,6 +262,8 @@ struct AskPassword {
     prompts: Arc<RdpPrompts>,
     core: String,
     target: RdpTarget,
+    /// What the question says the logon is for ([`RdpTarget::purpose`], [`RdpTarget::session_purpose`]).
+    purpose: String,
 }
 
 impl CredentialSource<CredentialRequest, CredentialAnswer> for AskPassword {
@@ -259,7 +272,7 @@ impl CredentialSource<CredentialRequest, CredentialAnswer> for AskPassword {
         let view = json!({
             "kind": "password",
             "session": self.core,
-            "purpose": self.target.purpose(),
+            "purpose": self.purpose,
             "target": req.target.label(),
             "fingerprint": req.fingerprint.to_string(),
             "known_fingerprint": Value::Null,
@@ -493,7 +506,7 @@ impl Connection {
         target.target()?;
         let dir = private_dir().map_err(|e| refused("rdp_failed", format!("the connection's directory could not be made: {e}")))?;
         let options = ConnectOptions { drive: Some(DriveOptions::new(&dir)), link_channel: true, ..logon_options() };
-        match links.logon(core, target, &options).await {
+        match links.logon(core, target, &options, target.purpose()).await {
             Ok(session) => Ok(Connection { session: Arc::new(session), share: share::Share::new(&dir), dir, connected: Instant::now() }),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -650,11 +663,11 @@ impl RdpLinks {
 
     /// Logs on to the Windows session of `target` with `options`: the certificate and the password are asked in the
     /// page under the core `core`, and the password goes only into the RDP client.
-    async fn logon(&self, core: &str, target: &RdpTarget, options: &ConnectOptions) -> Result<Session, ConnectError> {
+    async fn logon(&self, core: &str, target: &RdpTarget, options: &ConnectOptions, purpose: String) -> Result<Session, ConnectError> {
         let t = Target::new(&target.host, target.port)?;
-        let credentials = AskPassword { prompts: self.prompts.clone(), core: core.to_string(), target: target.clone() };
+        let credentials = AskPassword { prompts: self.prompts.clone(), core: core.to_string(), target: target.clone(), purpose: purpose.clone() };
         let trust = {
-            let (prompts, core, purpose) = (self.prompts.clone(), core.to_string(), target.purpose());
+            let (prompts, core) = (self.prompts.clone(), core.to_string());
             FileTrust::new(KnownHostsFile::new(&self.known_certificates), move |q| Box::pin(prompts.certificate(&core, &purpose, &q)))
         };
         partnerit_rdp::connect(&t, options, &credentials, &trust).await
@@ -664,7 +677,7 @@ impl RdpLinks {
     /// connection without a picture, a drive or the link channel, which only keeps the session connected and unlocked
     /// (`windows_session.rs`). The errors are those of a link's logon; an unreachable port is `rdp_unreachable`.
     pub async fn open_session(&self, core: &str, target: &RdpTarget) -> Result<Session, HandshakeError> {
-        self.logon(core, target, &logon_options()).await.map_err(|e| connect_error(&e))
+        self.logon(core, target, &logon_options(), target.session_purpose()).await.map_err(|e| connect_error(&e))
     }
 
     /// The link to the core `core` (its id on the list of cores) in the Windows session of `target`: one RDP connection
@@ -738,7 +751,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_password_is_asked_under_the_core_and_goes_only_into_the_credentials() {
         let (prompts, sink) = prompts();
-        let ask = AskPassword { prompts: prompts.clone(), core: "rdp:LAB\\tester@192.0.2.10:3389".into(), target: target() };
+        let ask = AskPassword { prompts: prompts.clone(), core: "rdp:LAB\\tester@192.0.2.10:3389".into(), target: target(), purpose: target().purpose() };
         let answer = ask.credentials(request());
         let shown = lock(&sink).last().cloned().expect("an event");
         assert_eq!(shown.0, "rdp-prompts");
@@ -762,7 +775,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_question_whose_attempt_ended_is_taken_away() {
         let (prompts, sink) = prompts();
-        let ask = AskPassword { prompts: prompts.clone(), core: "rdp:c".into(), target: target() };
+        let ask = AskPassword { prompts: prompts.clone(), core: "rdp:c".into(), target: target(), purpose: target().purpose() };
         let answer = ask.credentials(request());
         assert!(prompts.has("rdp:c"));
         drop(answer);
@@ -791,11 +804,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_question_of_a_windows_session_names_the_session_not_a_link() {
+        let (link, session) = (target().purpose(), target().session_purpose());
+        assert!(link.starts_with("PartnerIT link "), "{link}");
+        assert!(session.starts_with("PartnerIT Windows session ") && !session.contains("link"), "{session}");
+        assert!(session.ends_with(link.trim_start_matches("PartnerIT link ")), "the same account and address: {session}");
+    }
+
+    #[test]
     fn the_page_s_answer_to_a_window_question_stays_in_the_window() {
         let (prompts, _sink) = prompts();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
-            let ask = AskPassword { prompts: prompts.clone(), core: "rdp:c".into(), target: target() };
+            let ask = AskPassword { prompts: prompts.clone(), core: "rdp:c".into(), target: target(), purpose: target().purpose() };
             let answer = ask.credentials(request());
             let id = prompts.view("rdp:c")["questions"][0]["id"].as_u64().unwrap();
             assert!(window_command(&prompts, "rdp_prompt_answer", &mut json!({ "id": 7, "choice": "cancel" }), Some("rdp:c")).is_none(), "a core's question id goes to the core");

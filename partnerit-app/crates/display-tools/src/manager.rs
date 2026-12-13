@@ -228,7 +228,7 @@ impl DisplayManager {
     /// A refusal of the backend as the tool's error. The text says nothing was done.
     fn refused(&self, r: Refusal) -> Fail {
         let advice = match r.code {
-            "display_session_disconnected" => "The person's desktop of this display session is not connected or is locked. Nothing was sent. Tell the user; the display comes back when they connect to it again.",
+            "display_session_disconnected" => "The person's desktop of this display session is not connected or is locked. Nothing was sent. Tell the user how to bring it back: unlock the session at the computer; or, when the core is linked over WSS, open the Windows session from the window's Remote Desktop connection; or, when the core is linked over RDP, reconnect that link. The display comes back by itself once the session is unlocked.",
             _ => "Nothing was started. Tell the user; do not look for another route to a graphical program.",
         };
         Fail::new(code::NOT_AVAILABLE, r.code, format!("{}. {advice}", r.detail.trim_end_matches('.')))

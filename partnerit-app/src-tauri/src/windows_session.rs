@@ -29,9 +29,11 @@
 //! - **No automatic logon.** Nothing opens the session without the person's request and password; the window keeps no
 //!   password.
 //!
-//! The page's commands are `windows_session_open {coreId}`, `windows_session_close {coreId}` and
-//! `windows_session_state {coreId}`; each change is the event [`EVENT`] with `{core, payload: {state, reason?,
-//! detail?}}`, `state` one of `opening`, `open` and `closed`.
+//! The page's commands are `windows_session_open {coreId}`, `windows_session_close {coreId}`,
+//! `windows_session_cancel {coreId}` (ends an opening that waits for the person's answer: the open command then
+//! answers `rdp_cancelled`) and `windows_session_state {coreId}`; each change is the event [`EVENT`] with `{core,
+//! payload: {state, host, port, reason?, detail?}}`, `state` one of `opening`, `open` and `closed`, `host` and `port`
+//! the Remote Desktop address the session is opened at.
 
 use crate::core_link::{CoreLink, Endpoint, PageError};
 use crate::links::Links;
@@ -180,8 +182,8 @@ struct Held {
 }
 
 enum Slot {
-    /// The logon runs (the person may be answering its questions).
-    Opening,
+    /// The logon runs (the person may be answering its questions); the notification cancels it.
+    Opening(Arc<Notify>),
     Open(Held),
 }
 
@@ -198,7 +200,10 @@ impl WindowsSessions {
         Arc::new(WindowsSessions { rdp, emit, slots: Mutex::new(BTreeMap::new()) })
     }
 
-    fn publish(&self, core: &str, payload: Value) {
+    /// Emits a change of the core's connection: `payload` with the address the session is opened at.
+    fn publish(&self, core: &str, target: &RdpTarget, mut payload: Value) {
+        payload["host"] = json!(target.host);
+        payload["port"] = json!(target.port);
         (self.emit)(EVENT, json!({ "core": core, "payload": payload }));
     }
 
@@ -215,7 +220,7 @@ impl WindowsSessions {
             let slots = lock(&self.slots);
             match slots.get(core) {
                 Some(Slot::Open(h)) if h.session.end_reason().is_none() => return Ok(Self::state_of(&slots, core)),
-                Some(Slot::Opening) => return Err(PageError::new("windows_session_opening")),
+                Some(Slot::Opening(_)) => return Err(PageError::new("windows_session_opening")),
                 _ => {}
             }
         }
@@ -226,31 +231,37 @@ impl WindowsSessions {
                 data: json!({ "detail": "no display session of this core waits for its Windows session: none is disconnected or locked" }),
             });
         }
+        let cancel = Arc::new(Notify::new());
         {
             let mut slots = lock(&self.slots);
             match slots.get(core) {
                 Some(Slot::Open(h)) if h.session.end_reason().is_none() => return Ok(Self::state_of(&slots, core)),
-                Some(Slot::Opening) => return Err(PageError::new("windows_session_opening")),
+                Some(Slot::Opening(_)) => return Err(PageError::new("windows_session_opening")),
                 _ => {}
             }
-            slots.insert(core.to_string(), Slot::Opening);
+            slots.insert(core.to_string(), Slot::Opening(cancel.clone()));
         }
-        self.publish(core, json!({ "state": "opening" }));
-        match self.rdp.open_session(core, &target).await {
+        self.publish(core, &target, json!({ "state": "opening" }));
+        // Dropping the logon ends it, and with it the question the person has not answered.
+        let opened = tokio::select! {
+            r = self.rdp.open_session(core, &target) => r,
+            _ = cancel.notified() => Err(partnerit_link::HandshakeError::Refused { code: "rdp_cancelled".into(), message: "the person cancelled the opening".into() }),
+        };
+        match opened {
             Ok(session) => {
                 let session = Arc::new(session);
                 let stop = Arc::new(Notify::new());
                 lock(&self.slots).insert(core.to_string(), Slot::Open(Held { session: session.clone(), stop: stop.clone(), since: Instant::now() }));
                 eprintln!("[PartnerIT] the Windows session of the core {core} is open over RDP ({}:{})", target.host, target.port);
-                self.publish(core, json!({ "state": "open" }));
-                tokio::spawn(self.clone().keep(core.to_string(), session, stop, list));
+                self.publish(core, &target, json!({ "state": "open" }));
+                tokio::spawn(self.clone().keep(core.to_string(), target, session, stop, list));
                 Ok(self.state(core))
             }
             Err(e) => {
                 lock(&self.slots).remove(core);
                 let error = logon_error(&target, &e);
                 eprintln!("[PartnerIT] the Windows session of the core {core} did not open: {} ({e})", error.code);
-                self.publish(core, json!({ "state": "closed", "reason": error.code, "detail": error.data["detail"] }));
+                self.publish(core, &target, json!({ "state": "closed", "reason": error.code, "detail": error.data["detail"] }));
                 Err(error)
             }
         }
@@ -259,7 +270,7 @@ impl WindowsSessions {
     fn state_of(slots: &BTreeMap<String, Slot>, core: &str) -> Value {
         match slots.get(core) {
             Some(Slot::Open(h)) => json!({ "state": "open", "open_ms": h.since.elapsed().as_millis() as u64 }),
-            Some(Slot::Opening) => json!({ "state": "opening" }),
+            Some(Slot::Opening(_)) => json!({ "state": "opening" }),
             None => json!({ "state": "closed" }),
         }
     }
@@ -275,8 +286,20 @@ impl WindowsSessions {
         }
     }
 
+    /// Cancels the core's opening that waits for the person's answer (the certificate or the password): whether one was
+    /// running. The open command that started it answers `rdp_cancelled`.
+    pub fn cancel(&self, core: &str) -> bool {
+        match lock(&self.slots).get(core) {
+            Some(Slot::Opening(cancel)) => {
+                cancel.notify_one();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Keeps the connection until it is no longer needed, then disconnects it.
-    async fn keep(self: Arc<Self>, core: String, session: Arc<Session>, stop: Arc<Notify>, list: Lister) {
+    async fn keep(self: Arc<Self>, core: String, target: RdpTarget, session: Arc<Session>, stop: Arc<Notify>, list: Lister) {
         let mut watch = Watch::default();
         let reason = loop {
             tokio::select! {
@@ -308,7 +331,7 @@ impl WindowsSessions {
             }
         }
         eprintln!("[PartnerIT] the Windows session connection of the core {core} ended: {}{}", reason.code(), detail.as_deref().map(|d| format!(" ({d})")).unwrap_or_default());
-        self.publish(&core, json!({ "state": "closed", "reason": reason.code(), "detail": detail }));
+        self.publish(&core, &target, json!({ "state": "closed", "reason": reason.code(), "detail": detail }));
     }
 }
 
@@ -338,6 +361,14 @@ pub async fn windows_session_open(links: tauri::State<'_, Arc<Links>>, sessions:
 pub fn windows_session_close(links: tauri::State<'_, Arc<Links>>, sessions: tauri::State<'_, Arc<WindowsSessions>>, core_id: Option<String>) -> Result<Value, PageError> {
     let core = links.core_or_active(core_id.as_deref()).ok_or_else(|| PageError::new("core_not_linked"))?;
     Ok(json!({ "closed": sessions.close(&core) }))
+}
+
+/// `windows_session_cancel {coreId}`: ends the core's opening that waits for the person's answer; `{cancelled}` says
+/// whether one was running. Its `windows_session_open` answers `rdp_cancelled`.
+#[tauri::command]
+pub fn windows_session_cancel(links: tauri::State<'_, Arc<Links>>, sessions: tauri::State<'_, Arc<WindowsSessions>>, core_id: Option<String>) -> Result<Value, PageError> {
+    let core = links.core_or_active(core_id.as_deref()).ok_or_else(|| PageError::new("core_not_linked"))?;
+    Ok(json!({ "cancelled": sessions.cancel(&core) }))
 }
 
 /// `windows_session_state {coreId}`: `{state}` of the core's connection.
@@ -440,6 +471,43 @@ mod tests {
         }
         assert_eq!(states, ["opening", "closed"], "the page sees the attempt and its end");
         assert!(!sessions.close("wss:User@win11:7443"), "nothing is open to close");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_opening_that_waits_is_cancelled_and_every_event_names_the_address() {
+        let (sessions, mut events, dir) = sessions_for_test();
+        // A server that accepts the connection and never answers: the logon waits like one that waits for a password.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let core = "wss:User@win11:7443";
+        let target = RdpTarget { host: "127.0.0.1".into(), port, account: "User".into() };
+        let opening = {
+            let sessions = sessions.clone();
+            tokio::spawn(async move { sessions.open(core, target, listing(json!([{ "name": "display-person", "state": "disconnected" }]))).await })
+        };
+        for _ in 0..200 {
+            if sessions.state(core)["state"] == "opening" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(sessions.state(core)["state"], "opening");
+        assert!(!sessions.cancel("wss:other@host:7443"), "another core has nothing to cancel");
+        assert!(sessions.cancel(core));
+        let e = tokio::time::timeout(Duration::from_secs(10), opening).await.expect("the cancelled opening ends").unwrap().unwrap_err();
+        assert_eq!(e.code, "rdp_cancelled", "{e:?}");
+        assert_eq!(sessions.state(core)["state"], "closed");
+        assert!(!sessions.cancel(core), "nothing is left to cancel");
+        let mut seen = Vec::new();
+        while let Ok((event, payload)) = events.try_recv() {
+            if event == EVENT {
+                assert_eq!((payload["payload"]["host"].as_str(), payload["payload"]["port"].as_u64()), (Some("127.0.0.1"), Some(u64::from(port))), "{payload}");
+                seen.push((payload["payload"]["state"].as_str().unwrap_or_default().to_string(), payload["payload"]["reason"].as_str().map(str::to_string)));
+            }
+        }
+        assert_eq!(seen, [("opening".to_string(), None), ("closed".to_string(), Some("rdp_cancelled".to_string()))]);
+        drop(silent);
         let _ = std::fs::remove_dir_all(dir);
     }
 
