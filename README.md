@@ -44,11 +44,11 @@ in progress: built and tested against local test containers, never run against a
 real web panel. There is no Windows build of the window to install yet. The PartnerIT core runs on Windows (tested on a
 Windows 11 virtual machine): it starts on demand, listens on a named pipe only the account can open, runs its terminals
 on ConPTY, and its SSH password prompt works over a named pipe too. The agents' connection to the core is built on
-named pipes there as well, but launching an agent on Windows is not implemented yet and is refused with that reason. The window built on Windows starts its local core or attaches to the running one, and
-its SSH sessions work: on the test machine it connected to an SSH server, ran a command and the audit log recorded it.
+named pipes there as well, but launching an agent on Windows is not implemented yet and is refused with that reason. The window built on Windows links its local core or starts it, and the core's SSH
+sessions work: on the test machine the core connected to an SSH server, ran a command and the audit log recorded it.
 A window on another computer can link a core on Windows over RDP, with nothing installed there beyond the core (in
-progress: the window's link code is tested against the Windows 11 virtual machine; the page has no form to register an
-RDP core yet). Packaging the window for Windows is in progress. The macOS image
+progress: the window's link code is tested against the Windows 11 virtual machine; the page's form that registers an
+RDP core is checked in the page's preview only). Packaging the window for Windows is in progress. The macOS image
 has not been tested on a Mac.
 
 ## What it does
@@ -112,7 +112,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 | `tmux_vnc_*` | VNC compiled into the application, directly or through an SSH tunnel | in progress: tested against TigerVNC, never against a macOS or Windows VNC server |
 | `tmux_web_*` | a browser in the window for a system's web panels, driven by the agents with the same guards; by opt-in, the browser runs on your own computer with every connection going through the core | in progress: tested against local test pages only; the local-browser mode has its logic, a per-core switch the window keeps and tells the core, and its end-to-end case; the switch is under each core in Settings → PartnerIT cores, a web tab whose browser is local is marked "local", and the page asks before a page reaches another host; not yet tried in a real window against a real core |
 | Files and clipboard over the link | a file of your computer goes to a web session of the core for its file chooser, a kept web download comes to your computer, and the clipboard text of RDP, VNC and display sessions goes both ways; text going to a session passes secret detection, and a file or a clipboard text is recorded by its name and size or its length, never its content; a clipboard text that holds a secret is refused with an audit record and an incident that names the rule, never the text; a `.part` file that a crashed window left is removed by the next transfer to the same destination | in progress: the link's `files.put` and `files.get` (in pieces with the link's credit, 256 MiB at most, an interrupted transfer leaves no partial file), the core's side, the window's commands (`files_put`, `files_get`, `files_cancel` and the event `file-transfer`) and the clipboard commands are built and tested without a browser; the window's dialogs for the file chooser, the download question and saving a kept download show the progress and the refusal texts, and choose files through the system's file dialogs or by dropping them on the window; the clipboard has no buttons in the desktop views yet, and the transfer was not run through a real web session and a link between two computers |
-| Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation) and on Windows over an RDP link and over a WSS link (the account's desktop captured inside the core: the RDP session, or the console session of a WSS core; checked on the win11 test VM); on Windows Pro the window can open a WSS core's locked or disconnected session over RDP, from the display session's line (the logic checked on the win11 VM, the page in its preview); the window lists them in the sessions panel and shows one in a tab or a separate window (checked in the page's preview, not yet against a real core) |
+| Display sessions | programs with a graphical interface that an agent or the person starts on a core the window reaches over SSH, WSS or RDP appear in a desktop the core owns (TigerVNC `Xvnc` on Linux), read by the core's own VNC client | in progress: the core's side works on Linux (tested with Xvnc on this workstation) and on Windows over an RDP link and over a WSS link (the account's desktop captured inside the core: the RDP session, or the console session of a WSS core; checked on the win11 test VM); on Windows Pro the window can open a WSS core's locked or disconnected session over RDP, from the display session's line (the logic checked on the win11 VM, the page in its preview); the window lists them in the sessions panel and shows one in a tab or a separate window (checked in the page's preview, not yet against a real core); on Windows not yet tried: native `.exe` programs under the PowerShell wrapper, several monitors, elevated programs, a computer without a monitor, Windows Home, and the window's display view against a real Windows core; nothing tells the window before an RDP link takes a signed-in console session |
 | `tmux_display_*` | an agent starts a program with a window in its conversation's display session, sees it in screenshots with a grid and operates it, with the same lease, guards, approval gate and audit as the RDP and VNC tools | in progress: works on Linux against `Xvnc` in the core's tests; not yet run by an agent CLI, and the window does not list the programs' terminals yet |
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works for SSH, RDP, VNC and web sessions |
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell |
@@ -131,7 +131,7 @@ an MCP server, hooks and instructions generated for that launch. Supported today
 "Start agent" (Ctrl+Shift+N) starts the CLI in a new tab, in a working directory you choose, with the application's
 MCP server on a private socket (the SSH, RDP, VNC, web, knowledge and `bd` tools, `approval_wait`, `partnerit_status`)
 and a launch directory with hooks, instructions and deny rules. Each agent tab shows whether the launch is guarded and
-says plainly when it is not. Closing the tab, logging out and closing the window end the launch and its process. When
+says plainly when it is not. Closing the tab and logging out end the launch and its process; closing the window does not, because the agent runs in the core, which keeps running. When
 the CLI ends by itself, the audit log records how; after a clean exit the tab closes, otherwise it stays with the last
 screen. The launch follows the working directory the CLI reports (for example after Copilot CLI's `/cd`).
 
@@ -205,7 +205,7 @@ that sends something refuses with `paused_by_user` and the tab takes your keys),
 kind, outcome, text, time), paging that stays fast on a large log, live updates, the raw JSON of each record and the
 verification of the hash chain. A detected secret is shown by its rule and route, never with text. Every session has a key that
 is unique to it (`ssh-<id>`, `rdp-<id>`, `vnc-<id>`, `web-<id>` with a random part), so the session filter keeps a session's records
-together across its rename and later logins; records written by older versions are matched by the session's name only. The records of every
+together across its rename and later logins. The records of every
 device are on the server's `/audit` pages.
 </details>
 
@@ -444,8 +444,7 @@ computer"). A remote core is used
 only when it works in the window's work mode and with its server; otherwise its link state says why. Removing a core first revokes the window's key on that core over the
 link (`window_key_revoked` in its audit log); a core that cannot be reached is removed only when you force it, and its
 key then stays accepted there until `partnerit-core windows revoke` runs on it. With no core at all the window says so
-instead of starting. Status: in progress; the page shows one core's workspace at a time and does not yet label tabs,
-sessions or questions with their core.
+instead of starting. Status: in progress; see the row "Several cores" under "Features" for what is checked and what is not.
 
 **Logging in.** "Log in" opens the login view: a separate window with the server's own page, where you type the
 password and the TOTP code; the core never sees them. The view keeps nothing after it closes (no cookie, no storage)
@@ -474,6 +473,75 @@ cores; the menu of cores in the status bar says each linked core's single sign-o
 **While you work.** The core renews the ticket in the background, also with no window attached. An expired ticket that
 cannot be renewed refuses new work and ends nothing; an administrator's revocation and "Log out" end everything the
 core runs. Closing the window ends nothing: the core keeps its terminals, sessions and agents.
+</details>
+
+<details>
+<summary><b>A core on a jumphost</b>: installing it, linking it, pairing</summary>
+
+A *core* (`partnerit-core`) is the program that holds the work: the terminals, the agents, the SSH, RDP, VNC and web
+sessions, the guards, the audit log and the knowledge base. A core on a jumphost makes every connection to the managed
+systems from the jumphost, so an operator who reaches only the jumphost can work, and the window holds none of the
+work. One core runs per operator account, under that account, so agents, `ssh` and browsers run as the person they act
+for. The core is not a service: a link starts it on demand and it keeps running after the window and the connection
+end.
+
+**Install** the package on the jumphost (for the repositories see "Installing from the package repositories"; until
+they are published use the `.deb` or `.rpm` of the release):
+
+```bash
+sudo apt install partnerit-core      # Debian, Ubuntu; dnf install partnerit-core on Fedora, RHEL, Rocky, Alma
+partnerit-core --version
+partnerit-core config show           # every effective setting and where it comes from
+```
+
+The package installs `/usr/bin/partnerit-core`, its helpers, `bd`, `/etc/partnerit-core/core.toml` (SSH links on, WSS
+links off) and the front listener's units, disabled: it enables and starts nothing, and the operator accounts need no
+`sudo`. Install `tigervnc-standalone-server` (Debian, Ubuntu) or `tigervnc-server` (Fedora) for display sessions. The
+agent CLIs you want to use are installed and logged in on the jumphost, under each operator's account.
+
+**Starting on demand, and lingering.** Nothing has to be started by hand: the window's link starts the account's core.
+From a shell on the jumphost the same is:
+
+```bash
+partnerit-core start                 # attaches to the account's core or starts it detached; prints its pid and socket
+partnerit-core stop                  # ends every program the core started, tells the windows, exits
+```
+
+Where the system's login manager kills a login's processes at logout (`KillUserProcesses=yes`) the core ends with the
+SSH login that started it unless an administrator enables lingering for the account: `sudo loginctl enable-linger
+<account>`. The window is told whether the core outlives the logout.
+
+**Transports.** A core on Linux is reached over SSH, which is on by default, or over WSS, which is off until an
+administrator switches it on (see "The front listener" under "Architecture"). The window chooses among what a core
+offers: register it in Settings → PartnerIT cores. An SSH core needs only a login to the jumphost and `partnerit-core` on
+the path of the account's non-interactive logins; the window runs `ssh -T <destination> partnerit-core stdio`, which
+attaches to the account's core or starts it. Switch SSH links off for the whole computer with `ssh = false` in
+`/etc/partnerit-core/core.toml`.
+
+**Pairing.** A core accepts only a window whose key it has paired. An SSH core pairs by itself in the first SSH login.
+For WSS, run `partnerit-core pair` as the operator on the jumphost (an administrator: `sudo -u <account>
+partnerit-core pair`) and type the one-time code into the window's registration form:
+
+```bash
+partnerit-core pair                  # a one-time code: 16 characters, 10 minutes, 5 attempts
+partnerit-core windows list          # the paired window keys
+partnerit-core windows revoke <key>  # the key or its first 8 characters; the core closes that window's link within seconds
+```
+
+**The front listener (WSS), disabled by default.** An administrator names the accounts it serves, each of those accounts
+sets `wss = true` in `~/.config/partnerit-core/core.toml`, and the administrator enables the service. Keep port 7443
+behind the VPN.
+
+```bash
+# /etc/partnerit-core/core.toml
+#   [front]
+#   group = "partnerit"
+sudo systemctl enable --now partnerit-core-front.service
+```
+
+Status: the SSH and WSS links, pairing, starting on demand, lingering and the front are tested on a systemd jumphost
+container (`tests/e2e-jumphost.sh`) with the window's headless test client. Not yet tried: a window run against a
+real jumphost, a company certificate for WSS, and the packages from a published repository.
 </details>
 
 <details>
@@ -592,14 +660,46 @@ secret and covers the fields you edited, but text drawn inside a picture or a ca
 The same goes for a PDF page that Claude Code's Read tool returns as a picture, or a screenshot from another tool.
 Hand text to the agent where you can: `tmux_rdp_exec` output and web page snapshots are text and are redacted.
 
+**Remote cores and a jumphost.** A core on another computer, such as a jumphost, changes what the limits mean:
+
+- A remote core is an access boundary, unlike the guards. A link gives the person who holds a paired window key the
+  operator's account on the jumphost and its network position. Every link is encrypted and proves a window key that
+  was paired with that core (an SSH link also passes the jumphost's `sshd`). The front listener and the TLS code behind
+  it are reachable before authentication: keep port 7443 behind the VPN, or leave the front disabled and use SSH.
+- The guards are still not a security boundary. An agent on the jumphost has a shell on the machine that reaches the
+  managed systems. The deny rules hinder `ssh`, browsers and `partnerit-core` in its shell and do not stop a hostile
+  agent. The window key keeps an agent from acting as the window by mistake (answering its own approvals, taking the link,
+  receiving a refresh token). A hostile agent with the account can still run `partnerit-core pair` or read the core's
+  files; every pairing is recorded and shown to the next window.
+- With no window attached nothing that needs the person happens: such steps are refused, not queued.
+- Whoever controls the operator's account on the jumphost, and the jumphost's administrators, can read the core's data and
+  can see passwords pass through the core's memory, as they could if you typed them into `ssh` there. The core marks
+  itself non-dumpable on Linux (`PR_SET_DUMPABLE`), which keeps other programs of the account out, not an administrator.
+- On a Windows jumphost, programs with a graphical interface need the core in the account's interactive session (the
+  one an RDP link opened, or a logon at the computer). While that session exists, whoever reaches the computer's console
+  (for a virtual machine, its hypervisor's console) can see it once it is reconnected there.
+- Single sign-on lets a signed-in core of the user ask the server for a code for another core of the same user. The code
+  is bound to the other core's PKCE challenge and the request is a window command, so an agent on a core cannot sign in
+  another core, and the server records every delegation. A ticket read from a core is not enough to delegate: the server
+  also needs the window's signature, and the window key never leaves the workstation.
+- Trusted X11 forwarding (`ssh -Y`) lets programs on the jumphost read your keyboard and screen; agent launches never get
+  the display. Agent forwarding (`-A`) lets the tools use your keys for as long as the link lasts. Both are off unless you
+  switch them on for a core.
+- In the local-browser mode the pages of the managed network run in a browser on your workstation; only the network
+  connections originate from the core.
+- The model traffic of the agents leaves from the jumphost: it needs a route to the model provider and the agents'
+  own login there.
+
 ## Architecture
 
 ```
 partnerit-app  (Tauri 2: Rust + Vue 3)
-├── window: the interface of the local core: terminals (xterm.js), RDP/VNC/web view, sessions panel, approval panel,
-│   incidents, systems; it runs no service itself and reaches everything over the link
-├── Rust libraries: identity and leases · terminal protocol · command patterns and classification ·
-│   gate · audit · SSH / RDP (IronRDP) / VNC / web · MCP server · knowledge base · Beads · secrets · synchronisation
+├── window: the interface of the cores it links: terminals (xterm.js), RDP/VNC/web view, sessions panel, approval panel,
+│   incidents, systems; it runs no session, agent or service itself and reaches everything over the link. It holds
+│   the window key, the list of cores, the login view's proxy, the RDP client of an RDP link and the browser of a local web session
+├── Rust libraries of the workspace, linked into `partnerit-core`: identity and leases · terminal protocol · command patterns
+│   and classification · gate · audit · SSH / RDP (IronRDP) / VNC / web · MCP server · knowledge base · Beads · secrets ·
+│   synchronisation · agent launches
 └── the window carries no core: the local core is the installed `partnerit-core` package (same version)
 
 partnerit-core package  (/usr/bin/partnerit-core and the programs it starts beside itself, installed as one package)
@@ -671,8 +771,10 @@ account is signed in at the computer, Windows holds the logon with a dialog of i
 connection shows no picture, so the window names that reason when it stops waiting ("Another account is signed in on
 the Windows computer", with Windows' dialog in the technical details), and stops at once when that account refuses to
 let its session go. This is untested against a real second account: the test virtual machine has one account. Status: in progress; the
-page has no form to register an RDP core, and the window does not yet warn before a link takes the session from the
-computer's console.
+page's form that registers an RDP core says, before it is sent, that linking takes over the account's Windows session. The
+notice is static: Windows tells the RDP client nothing when it moves a signed-in console session to the new connection
+(checked on the test virtual machine), so the window cannot warn at that moment. The form is checked in the page's
+preview, not yet in a window run against a Windows core.
 
 WSS links reach a jumphost's cores through one port, the *front listener* (`partnerit-core front`, the system service
 `partnerit-core-front.service`), which the core's Linux package installs disabled; it is the only service of PartnerIT.
@@ -717,8 +819,8 @@ with `cargo test`; the window's WSS client (pinned authority, pairing with a typ
 `crates/link`. Together they are tested end to end on a systemd jumphost container (`tests/e2e-jumphost.sh`, cases `wss`
 and `wss-accounts`): the package's units and polkit rule, the front starting an account's core, pairing, linking with
 the pinned authority, the refusals, and two accounts behind one front. The window's list of cores pairs with a WSS core
-with the typed code, pins its authority and links it (see "Cores" under "How to use it"); its registration view is
-being built.
+with the typed code, pins its authority and links it (see "Cores" under "How to use it"); the registration form for a WSS core is in the window
+(checked in the page's preview, not yet in a window run against a jumphost over WSS).
 
 **The front listener on Windows** (work package 9.8c) is a Windows service, `PartnerITFront`, which reaches every
 edition, Home included. An administrator registers it in an elevated prompt:
@@ -775,7 +877,8 @@ record the rest as an issue and not retry. Every refusal is an audit record (`op
 the core's list of refused steps (kind, session, time and a summary without secrets), which the next window reads with
 the core's command `core_refused_steps`; the window reads it at every link and passes it to the page. The core's command
 `core_end_all` ends every session, display session and agent launch of the core and cancels its held approvals
-(`core_ended_all`); the login and the services stay. The window does not show the list or offer "end all" yet.
+(`core_ended_all`); the login and the services stay. The window shows that list in a band over the workspace once the link is back, and offers "End all and stop…" on a core's row (it
+ends everything and stops the core; plain `core_end_all` has no button).
 
 One window works a core at a time, and a broken link ends nothing. The core keeps a *window session* for the attached
 window and gives it a fresh resume token with every link, kept in memory on both sides. When the link breaks (network,
@@ -936,8 +1039,8 @@ the code with `auth.complete_delegated` (`crates/link/PROTOCOL.md`, section 5.6)
 
 Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
 server mode with its own login and single sign-on by delegation, and the window works as its client with its login
-view, linking several cores at once and keeping a copy of each remote core's refresh token; the window's pairing
-dialog and the views of the window's list of cores are still to come. On
+view, linking several cores at once and keeping a copy of each remote core's refresh token; the window's dialog that confirms a
+pairing and its list of cores are checked in the page's preview, not yet in a window run against a remote core. On
 Windows the core runs on its named pipe and serves the RDP link of its session and WSS links through the Windows front
 listener (see above).
 
@@ -976,8 +1079,8 @@ is at (`picture_level`, 0 the best of 5) and whether it is a coarse one (`coarse
 never; a question of the core (a password, a host key, an approval, a pairing) is shown in the window, and a typed
 answer travels only in the link's answer frame. The window links none of the services: its program carries the link,
 its key and its own settings only. Status: in progress; the window links a broken link again by itself and resumes its
-window session, but has no dialog for a pairing confirmation and no view of its own for a lost link, a takeover or the
-refused steps yet.
+window session, and the page has its own views of a lost link, a takeover, a pairing confirmation and the refused steps;
+they are checked in the page's preview, not yet in a window run against a remote core.
 
 The guards are a port of proven shell drivers and approval hooks. A test on a shared corpus keeps the command patterns
 consistent with the original; where the port is deliberately stricter, the difference is listed with its reason. It
@@ -1041,7 +1144,7 @@ answer.
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |
 | `e2e-sync.sh`, `e2e-feed.sh`, `e2e-registry.sh` | synchronisation with a real server: exactly-once delivery, the producers, two stations sharing a registry |
 | `e2e-auth.sh` | the application's login library against the real server: login, offline use, renewal, rotation, revocation, logout; the core's login (`core-login`: `auth.begin`, the login view's steps, `auth.complete`, the owner binding, the relay to the server only, an expiry that ends no session, the refresh token handed back after a restart and a stale copy refused, no `auth.*` over MCP, the logout); single sign-on (`core-sso`: two cores, one interactive login with the window's key, the second core signed in by delegation with its own device and refresh token, the server refusing a core's ticket without the window's signature and a key never sent at a login, the `device_delegated` record); login, refresh and refusal over HTTPS (a TLS terminator in a container, a throwaway CA given through `SSL_CERT_FILE`; the application has no other way to add a root) |
-| `e2e-jumphost.sh` | a jumphost: a client container with no route to the targets and a jumphost container (systemd, the front listener installed from the core's package files) that has one. `no-route`; `client` (the headless window client on the jumphost attaches to or starts the account's core, pairs by itself and reads a terminal's output); `wss` (pairing with the code `partnerit-core pair` prints, the front starting the account's core through the template unit and polkit, a link with the pinned authority; refused: an unpaired key, a wrong code five times, an account outside the front's group, an unknown account, a core without the WSS switch, the front stopped); `wss-accounts` (two accounts behind one front, each link reaching its own account's core); `ssh` (the headless window client over the system `ssh` by key: pairing by itself in the link's own login, a terminal's output, linking again without pairing, a window that may not pair refused, the core detached and surviving the login, no `stdio` process left, simultaneous first starts making one core, the SSH switch off refusing the link, agent forwarding off in the command, a terminal of the core logging in to the SSH target with a key that lives on the jumphost); `x11` (X11 forwarding over the SSH link: an X program started in the person's terminal of the jumphost is listed on a test X server of the client, with untrusted and with trusted forwarding; nothing forwarded when it is off; an X server without the SECURITY extension brings no display for untrusted forwarding and the window is told; the account's core keeps no `DISPLAY`); `ssh-password` (the same by a fake password through the real askpass helper: the first pairing asks the password once, and the password is in no report, file or journal); `sso` (single sign-on over the real SSH link: the window's own core signed in interactively against a test server built from the working tree, the account's core on the jumphost signed in by delegation through a second link of the headless window client, its audit recording the login with the method `delegated`, the server's `device_delegated` record, and no password, code, refresh token or ticket outside the core's own ticket file in any report, file or journal; over WSS: not covered); `no-window` (a stand-in agent on the jumphost keeps working after the window's link broke: a held `rm -rf`, a password question and `tmux_web_ask_user` are refused at once with `no_operator_window`, the next window lists the refused steps and reads the terminal's history, "end all" ends the sessions and the launch while the services stay); `core-killed` (a SIGKILL of the core leaves no program it started); `web-local` (a web session with `placement: "local"` whose browser runs in a client container with Chromium: the jumphost runs no browser, the snapshot reads the page, a capture of the client's network interface holds only the SSH link, and with the window gone a call is refused with `web_window_detached`); `negative` (an unpaired key refused on the local transport, over `ssh` and through `partnerit-core stdio` run from a shell on the jumphost; `PARTNERIT_CORE_SSH=0` refuses `stdio`; a hello of another version is refused with both versions); `agent` (one paid `claude -p` run with Haiku uses the jumphost core's tools to run `uptime` on the SSH target, and the case asserts on the core's audit records of its tool calls: no Claude Code login may go into a container, so the CLI runs on the workstation with the launch the core prepared, while the core's MCP and hook bridges run unchanged on the jumphost over `ssh`; skipped when `claude` is not installed). The `no-window` and `core-killed` cases use a core built with its `test-driver` feature and a stand-in agent that makes no model call. The programs are built from the working tree and must start in Debian stable |
+| `e2e-jumphost.sh` | a jumphost: a client container with no route to the targets and a jumphost container (systemd, the front listener installed from the core's package files) that has one. `no-route`; `client` (the headless window client on the jumphost attaches to or starts the account's core, pairs by itself and reads a terminal's output); `wss` (pairing with the code `partnerit-core pair` prints, the front starting the account's core through the template unit and polkit, a link with the pinned authority; refused: an unpaired key, a wrong code five times, an account outside the front's group, an unknown account, a core without the WSS switch, the front stopped); `wss-accounts` (two accounts behind one front, each link reaching its own account's core); `ssh` (the headless window client over the system `ssh` by key: pairing by itself in the link's own login, a terminal's output, linking again without pairing, a window that may not pair refused, the core detached and surviving the login, no `stdio` process left, simultaneous first starts making one core, the SSH switch off refusing the link, agent forwarding off in the command, a terminal of the core logging in to the SSH target with a key that lives on the jumphost); `x11` (X11 forwarding over the SSH link: an X program started in the person's terminal of the jumphost is listed on a test X server of the client, with untrusted and with trusted forwarding; nothing forwarded when it is off; an X server without the SECURITY extension brings no display for untrusted forwarding and the window is told; the account's core keeps no `DISPLAY`); `ssh-password` (the same by a fake password through the real askpass helper: the first pairing asks the password once, and the password is in no report, file or journal); `sso` (single sign-on over the real SSH link: the window's own core signed in interactively against a test server built from the working tree, the account's core on the jumphost signed in by delegation through a second link of the headless window client, its audit recording the login with the method `delegated`, the server's `device_delegated` record, and no password, code, refresh token or ticket outside the core's own ticket file in any report, file or journal; over WSS: not covered); `no-window` (a stand-in agent on the jumphost keeps working after the window's link broke: a held `rm -rf`, a password question and `tmux_web_ask_user` are refused at once with `no_operator_window`, the next window lists the refused steps and reads the terminal's history, "end all" ends the sessions and the launch while the services stay); `core-killed` (a SIGKILL of the core leaves no program it started); `display` (a display session over the SSH link: a GTK program in it, the view's frames reach the client and a click through `tmux_display_click` lands in the program); `web` (a web session in the jumphost's browser over the SSH link); `web-local` (a web session with `placement: "local"` whose browser runs in a client container with Chromium: the jumphost runs no browser, the snapshot reads the page, a capture of the client's network interface holds only the SSH link, and with the window gone a call is refused with `web_window_detached`); `negative` (an unpaired key refused on the local transport, over `ssh` and through `partnerit-core stdio` run from a shell on the jumphost; `PARTNERIT_CORE_SSH=0` refuses `stdio`; a hello of another version is refused with both versions); `agent` (one paid `claude -p` run with Haiku uses the jumphost core's tools to run `uptime` on the SSH target, and the case asserts on the core's audit records of its tool calls: no Claude Code login may go into a container, so the CLI runs on the workstation with the launch the core prepared, while the core's MCP and hook bridges run unchanged on the jumphost over `ssh`; skipped when `claude` is not installed). The `no-window` and `core-killed` cases use a core built with its `test-driver` feature and a stand-in agent that makes no model call. The programs are built from the working tree and must start in Debian stable |
 | `e2e-keystore.sh` | the real key store: `KeyringTokenStore` against gnome-keyring in a private D-Bus session with throwaway directories (the owner's keyring is never reached), and the `storage` error without a Secret Service or without a session bus (the application then keeps the token in memory for the run). Linux only; Windows Credential Manager and macOS Keychain are not exercised yet |
 
 Useful variables: `PARTNERIT_E2E_ONLY="<case>"` runs only the named cases; `PARTNERIT_E2E_CLIS=` runs no agent case;
@@ -1392,6 +1495,16 @@ overrides the value in the file. `partnerit-server/.env.example` is for developm
   `~/.local/bin` (when it exists), `/usr/local/bin`, `/usr/bin` and `/bin` and logs the reason. The `path` setting
   (`--path`, `PARTNERIT_CORE_PATH`, `path = "..."` in `core.toml`; the system file's `lock = true` binds it) replaces the
   shell's `PATH`. Log each CLI in once on that computer under the core's account (`claude auth login`, `copilot login`).
+- On a shared jumphost every operator has a core of their own, under their own account: `partnerit-core config show`
+  and `partnerit-core windows list` show that account's core only. Take a core over from a second window by linking it
+  there; the first window says another window has it and does not link again by itself.
+- A core with no window attached keeps its agents working but refuses what needs you (passwords, host keys,
+  approvals) with `no_operator_window`. Reconnect, read the refused steps in the band over the workspace, and answer what
+  they need. To stop everything, use "End all and stop…" on the core's row in Settings → PartnerIT cores.
+- A link that fails over SSH says why (host key, login, `partnerit-core` missing from the path of non-interactive
+  logins, SSH switched off on the core). Test it from a shell: `ssh -T <destination> partnerit-core --version`.
+- Keep the front listener's port 7443 behind the VPN. Check what the front serves with `systemctl status
+  partnerit-core-front.service` and `partnerit-core config show`.
 - Run builds, tests and benchmarks through `scripts/run-limited.sh` (memory cap 4 GiB by default, `-m 6G` for a
   release build of the window): a runaway process is killed alone, with exit code 137, instead of taking the whole
   terminal session down.
