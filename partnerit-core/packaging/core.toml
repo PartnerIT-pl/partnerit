@@ -2,7 +2,7 @@
 #
 # Precedence, strongest first: the command line, the PARTNERIT_CORE_* variables, ~/.config/partnerit-core/core.toml of
 # the account, this file, the default. `lock = true` below makes every setting this file sets binding: no other source
-# changes it. Run `partnerit-core config` to see what each setting is and where it comes from.
+# changes it. Run `partnerit-core config show` to see what each setting is and where it comes from.
 # The package does not overwrite this file when it is upgraded.
 
 # lock = true
