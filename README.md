@@ -513,6 +513,10 @@ you trusted another certificate for that host before: then it is a changed certi
 the RDP or VNC client. A VNC question warns when the
 connection is direct and unencrypted, and names the SSH end for a tunnelled one.
 
+When Windows holds an agent's RDP logon because another account is signed in at the computer, the RDP tools tell the
+agent why (`logon_notice` in the connection's result and in its status) and that answering Windows' dialog in the
+picture can sign that person out, so the agent asks you first. Untested against a real second account.
+
 Each session has a row in the Sessions panel with these actions:
 
 - **View desktop** opens it in a tab, scaled down to fit. While the agents have control, nothing you type is sent.
@@ -662,7 +666,11 @@ types no code) or `partnerit-core start` (after a break). The worker looks for `
 `%LOCALAPPDATA%\Programs\PartnerIT\`, then `%ProgramFiles%\PartnerIT\`, then on `PATH`. When the link ends the window
 disconnects the RDP connection: the Windows session stays, disconnected and not logged off, the core and its agents
 keep running, and the next RDP link resumes the window session. Every RDP connection needs the password again (the
-server requires NLA). Nothing is installed for the whole computer and nothing needs elevation. Status: in progress; the
+server requires NLA). Nothing is installed for the whole computer and nothing needs elevation. When another Windows
+account is signed in at the computer, Windows holds the logon with a dialog of its own and tells the RDP client so; the
+connection shows no picture, so the window names that reason when it stops waiting ("Another account is signed in on
+the Windows computer", with Windows' dialog in the technical details), and stops at once when that account refuses to
+let its session go. This is untested against a real second account: the test virtual machine has one account. Status: in progress; the
 page has no form to register an RDP core, and the window does not yet warn before a link takes the session from the
 computer's console.
 

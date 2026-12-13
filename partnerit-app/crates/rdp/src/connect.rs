@@ -687,8 +687,18 @@ async fn wait_logon(session: &Session, timeout: Duration) -> Result<(), ConnectE
         if let Some(e) = session.shared.ended() {
             return Err(ConnectError::ServerEnded(e.reason));
         }
+        // A logon Windows holds with one of its dialogs (job-4lj.129): the timeout names the dialog instead of guessing
+        // a wrong password, and a refusal by the signed-in account ends the wait at once.
+        let notice = session.logon_notice();
+        if let Some(notice) = notice.filter(|n| n.is_final()) {
+            let after = timeout.saturating_sub(deadline.saturating_duration_since(tokio::time::Instant::now()));
+            return Err(ConnectError::LogonHeld { notice, after });
+        }
         if tokio::time::timeout_at(deadline, rx.changed()).await.is_err() {
-            return Err(ConnectError::AuthenticationFailed { evidence: AuthEvidence::NoLogonWithin(timeout) });
+            return Err(match session.logon_notice() {
+                Some(notice) => ConnectError::LogonHeld { notice, after: timeout },
+                None => ConnectError::AuthenticationFailed { evidence: AuthEvidence::NoLogonWithin(timeout) },
+            });
         }
     }
 }

@@ -604,6 +604,7 @@ impl RdpManager {
                     ConnectError::Cancelled => "The user cancelled the window; do not connect again unless they ask.",
                     ConnectError::AuthenticationFailed { .. } => "Ask the user to check the account name and try again; never ask for the password.",
                     ConnectError::CertificateChanged { .. } => "The server's certificate changed. Tell the user; only they can accept the change.",
+                    ConnectError::LogonHeld { .. } => "Tell the user; connect again only when they say the other account has signed out or may be signed out.",
                     _ => "Tell the user what failed.",
                 };
                 return Err(Fail::new(c, kind, format!("RDP connection to {} failed: {}. {advice}", target.label(), e.message())).with("target", json!(target.label())));
@@ -638,6 +639,11 @@ impl RdpManager {
                 session.drive_status()
             }
         };
+        // Windows holds the logon with one of its dialogs (job-4lj.129): the agent learns why, here and in the status.
+        let held = session.logon_notice();
+        if let Some(n) = held {
+            notes.push(logon_held_note(n));
+        }
         let worker_state = if matches!(drive, DriveStatus::Accepted) && self.settings.worker != WorkerStart::Disabled {
             // The worker right after login (the desktop needs a moment before Win+R works).
             tokio::time::sleep(self.settings.worker_settle).await;
@@ -665,6 +671,9 @@ impl RdpManager {
             "nla": info.nla, "drive": format!("{drive:?}"), "share": worker::SHARE,
             "worker": worker_state.running(), "worker_state": worker_state.describe(),
         });
+        if let Some(n) = held {
+            v["logon_notice"] = json!(n.message());
+        }
         if !notes.is_empty() {
             v["notes"] = json!(notes);
         }
@@ -902,14 +911,20 @@ impl RdpManager {
         let info = s.rdp.info();
         let (w, h) = s.rdp.size();
         let paused = s.paused();
-        Ok(json!({
+        let mut v = json!({
             "session": s.name(), "state": if s.ended() { "ENDED" } else if paused { "PAUSED" } else { "READY" },
             "target": s.target.label(), "account": s.account, "domain": s.domain, "server_name": info.server_name,
             "desktop": format!("{w}x{h}"), "certificate_fingerprint": info.fingerprint.hex(),
             "worker": s.share.alive().await.describe(), "paused": paused, "control": if paused { "user" } else { "agent" },
             "drive": format!("{:?}", s.rdp.drive_status()), "share": worker::SHARE, "ps_log": s.ps_log,
             "lease": self.book.leases().describe(&s.id(), who).to_string(),
-        }))
+        });
+        // An addition to the original's status (job-4lj.129): why Windows still holds the logon, while it does.
+        if let Some(n) = s.rdp.logon_notice() {
+            v["logon_notice"] = json!(n.message());
+            v["notes"] = json!([logon_held_note(n)]);
+        }
+        Ok(v)
     }
 
     /// Port of `cmd_sessions`.
@@ -1743,9 +1758,25 @@ fn clipboard_fail(e: partnerit_rdp::SessionError) -> Fail {
     }
 }
 
+/// The agent's note on a logon Windows holds with one of its dialogs (job-4lj.129). Answering the dialog can sign
+/// another person's account out of the computer, so the agent asks the user first.
+fn logon_held_note(n: partnerit_rdp::LogonNotice) -> String {
+    format!(
+        "NOTE: Windows has not finished the logon: {}. The dialog is in the session's picture: take a screenshot. Answering \
+         it can sign another person's account out of the computer; ask the user before you do.",
+        n.message()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_logon_names_the_other_account() {
+        let note = logon_held_note(partnerit_rdp::LogonNotice::SessionContention);
+        assert!(note.contains("another account is signed in") && note.contains("ask the user"), "{note}");
+    }
 
     #[test]
     fn names_and_accounts() {

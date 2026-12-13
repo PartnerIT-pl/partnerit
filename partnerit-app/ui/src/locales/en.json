@@ -1691,6 +1691,7 @@
       "rdp_certificate_changed": "The Windows computer presented another certificate than the one this window trusts.",
       "rdp_auth_failed": "Windows did not accept the account or its password.",
       "rdp_account_restricted": "Windows does not let this account sign in over RDP now.",
+      "rdp_logon_held": "Another account is signed in on the Windows computer, so Windows did not finish this account's sign-in.",
       "rdp_cancelled": "The sign-in to Windows was cancelled.",
       "rdp_nla_unavailable": "The Windows computer does not offer Network Level Authentication, which the window requires.",
       "rdp_failed": "The RDP connection to the Windows computer failed.",

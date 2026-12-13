@@ -78,6 +78,65 @@ impl AccountProblem {
     }
 }
 
+/// Why Windows holds a logon that has not finished: the server's logon notification of a dialog that Winlogon shows in
+/// this connection's session ([MS-RDPBCGR] 2.2.10.1.1.4.1.1, the `LOGON_MSG_*` types; the spec gives only the dialog's
+/// name). These are states, not failures (job-4lj.129): the logon can still go on when the dialog is answered, or when
+/// the other account lets the session go, which Windows usually does by itself after a while. A connection that shows
+/// no picture cannot see the dialog, so the reason is kept and named when a wait for the logon runs out.
+///
+/// Untested against a real second account: the Windows test machine has one account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogonNotice {
+    /// `LOGON_MSG_BUMP_OPTIONS`: the "Session Contention" dialog. Another account holds the computer's session, and
+    /// Windows asks in this connection's session whether to take it over.
+    SessionContention,
+    /// `LOGON_MSG_SESSION_BUSY_OPTIONS`: the "Session Busy" dialog. Another account is signed in, and Windows asks it to
+    /// let the session go.
+    SessionBusy,
+    /// `LOGON_MSG_DISCONNECT_REFUSED`: the "Disconnection Refused" dialog. The signed-in account refused to let the
+    /// session go.
+    DisconnectRefused,
+    /// `LOGON_MSG_RECONNECT_OPTIONS`: the "Session Reconnection" dialog, shown in this connection's session.
+    Reconnection,
+}
+
+impl LogonNotice {
+    pub fn message(self) -> &'static str {
+        match self {
+            LogonNotice::SessionContention => {
+                "another account is signed in on the Windows computer, and Windows shows its Session Contention dialog in \
+                 this connection's session, asking whether to take that account's session over; the logon goes on only \
+                 when the dialog is answered in the session's picture or the other account signs out"
+            }
+            LogonNotice::SessionBusy => {
+                "another account is signed in on the Windows computer, and Windows shows its Session Busy dialog: it is \
+                 asking that account to let the session go; the logon goes on when it agrees, or when Windows \
+                 disconnects it after it does not answer"
+            }
+            LogonNotice::DisconnectRefused => {
+                "the account signed in on the Windows computer refused to let its session go (Windows shows its \
+                 Disconnection Refused dialog); the logon cannot go on until that account signs out"
+            }
+            LogonNotice::Reconnection => {
+                "Windows shows its Session Reconnection dialog in this connection's session; the logon waits for an \
+                 answer there"
+            }
+        }
+    }
+
+    /// Whether the logon cannot go on without a change at the computer, so a wait for it can stop at once. Only a
+    /// refusal by the signed-in account says so; the other dialogs wait for an answer.
+    pub fn is_final(self) -> bool {
+        matches!(self, LogonNotice::DisconnectRefused)
+    }
+}
+
+impl fmt::Display for LogonNotice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
 /// Why a connection attempt failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectError {
@@ -100,6 +159,9 @@ pub enum ConnectError {
     NlaRequired(String),
     AuthenticationFailed { evidence: AuthEvidence },
     AccountRestricted(AccountProblem),
+    /// No logon came while Windows held it with one of its logon dialogs (the last one it reported). `after` is how
+    /// long the wait ran; a [`LogonNotice::is_final`] notice ends the wait at once.
+    LogonHeld { notice: LogonNotice, after: Duration },
     /// The human cancelled a question (certificate or credentials).
     Cancelled,
     /// A TLS record the client could not decrypt, after CredSSP had succeeded (spike pitfall 15). Retried once
@@ -147,6 +209,7 @@ impl ConnectError {
                 d.as_secs()
             ),
             ConnectError::AccountRestricted(p) => format!("logon refused: {}", p.message()),
+            ConnectError::LogonHeld { notice, after } => format!("no logon after {} s: {}", after.as_secs(), notice.message()),
             ConnectError::Cancelled => "cancelled by the user".into(),
             ConnectError::TlsRecordError => {
                 "the server sent a TLS record the client could not decrypt after authentication, also on the retry".into()
@@ -165,6 +228,7 @@ impl ConnectError {
                 | ConnectError::TimedOut { .. }
                 | ConnectError::TlsRecordError
                 | ConnectError::ServerEnded(_)
+                | ConnectError::LogonHeld { .. }
         )
     }
 }

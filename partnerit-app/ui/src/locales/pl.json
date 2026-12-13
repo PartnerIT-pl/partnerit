@@ -1691,6 +1691,7 @@
       "rdp_certificate_changed": "Komputer z Windows przedstawił inny certyfikat niż ten, któremu ufa to okno.",
       "rdp_auth_failed": "Windows nie przyjął konta albo hasła.",
       "rdp_account_restricted": "Windows nie pozwala teraz temu kontu zalogować się przez RDP.",
+      "rdp_logon_held": "Na komputerze z Windows jest zalogowane inne konto, więc Windows nie dokończył logowania tego konta.",
       "rdp_cancelled": "Logowanie do Windows zostało anulowane.",
       "rdp_nla_unavailable": "Komputer z Windows nie oferuje uwierzytelniania na poziomie sieci (NLA), którego wymaga okno.",
       "rdp_failed": "Połączenie RDP z komputerem z Windows nie powiodło się.",

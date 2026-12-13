@@ -34,7 +34,7 @@ use tokio::task::JoinHandle;
 use crate::clipboard::ClipShared;
 use crate::connect::ConnectInfo;
 use crate::drive::{DriveShared, DriveStatus};
-use crate::error::{AccountProblem, AuthEvidence, ConnectError, EndReason, SessionError};
+use crate::error::{AccountProblem, AuthEvidence, ConnectError, EndReason, LogonNotice, SessionError};
 use crate::input::{text_keystrokes, Combo, InputEvent, Key, MouseButton, Scancode, TextMode};
 use crate::manager::{Event, SessionObserver};
 
@@ -325,6 +325,9 @@ pub(crate) struct Shared {
     /// Evidence of a logon: the server's logon notification, or the drive channel's "user logged on".
     pub logged_on: AtomicBool,
     pub logon_error: Mutex<Option<ConnectError>>,
+    /// The last logon dialog Windows reported for a logon that has not finished; cleared when the logon completes or
+    /// the server says it continues (job-4lj.129).
+    pub logon_notice: Mutex<Option<LogonNotice>>,
     painted: AtomicUsize,
     display_control: AtomicBool,
     input_paused: AtomicBool,
@@ -358,6 +361,7 @@ impl Shared {
             drive,
             logged_on: AtomicBool::new(logged_on),
             logon_error: Mutex::new(None),
+            logon_notice: Mutex::new(None),
             painted: AtomicUsize::new(0),
             display_control: AtomicBool::new(false),
             input_paused: AtomicBool::new(false),
@@ -575,6 +579,14 @@ impl Session {
     /// Evidence of a logon has been seen (with NLA the logon happened during authentication).
     pub fn logged_on(&self) -> bool {
         self.shared.logged_on.load(Ordering::SeqCst)
+    }
+
+    /// Why Windows holds a logon that has not finished, when it said so: the last of its logon dialogs it reported
+    /// (`LOGON_MSG_*`), or `None` once the logon completed or continues. With NLA [`Session::logged_on`] is true from
+    /// the start, so a caller that waits for the logon's later evidence (the drive, the picture) names this reason
+    /// when the wait runs out.
+    pub fn logon_notice(&self) -> Option<LogonNotice> {
+        *self.shared.logon_notice.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn drive_status(&self) -> DriveStatus {
@@ -1048,6 +1060,8 @@ impl Runner {
                 ActiveStageOutput::DeactivateAll => self.reactivate().await?,
                 ActiveStageOutput::SaveSessionInfo { logon_complete: true } => {
                     self.shared.logged_on.store(true, Ordering::SeqCst);
+                    // The logon finished: a dialog that held it is over.
+                    *self.shared.logon_notice.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 }
                 ActiveStageOutput::SessionId(id) => {
                     tracing::info!(target: "partnerit_rdp", session = self.shared.id, "the server's session id: {id}");
@@ -1056,25 +1070,22 @@ impl Runner {
                     // Every notification is logged (no secrets: a type and a code or a session id), so a probe sees
                     // what the server says during a logon, for example when it takes over a session (job-4lj.117).
                     tracing::info!(target: "partnerit_rdp", session = self.shared.id, "logon notification: {:?} {:?}", info.error_type, info.error_data);
-                    let err = match (info.error_type, info.error_data) {
-                        (_, LogonErrorNotificationData::ErrorCode(LogonErrorNotificationDataErrorCode::FailedBadPassword)) => {
-                            Some(ConnectError::AuthenticationFailed { evidence: AuthEvidence::ServerRefused })
+                    match logon_outcome(info.error_type, info.error_data) {
+                        LogonOutcome::Failed(err) => {
+                            tracing::info!(target: "partnerit_rdp", session = self.shared.id, "logon error notification: {}", err.message());
+                            *self.shared.logon_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(err);
+                            self.shared.bump();
                         }
-                        (_, LogonErrorNotificationData::ErrorCode(LogonErrorNotificationDataErrorCode::FailedUpdatePassword)) => {
-                            Some(ConnectError::AccountRestricted(AccountProblem::PasswordMustChange))
+                        LogonOutcome::Held(notice) => {
+                            tracing::info!(target: "partnerit_rdp", session = self.shared.id, "logon held: {}", notice.message());
+                            *self.shared.logon_notice.lock().unwrap_or_else(|p| p.into_inner()) = Some(notice);
+                            self.shared.bump();
                         }
-                        (LogonErrorNotificationType::NoPermission, _) => {
-                            Some(ConnectError::AccountRestricted(AccountProblem::LogonNotGranted))
+                        LogonOutcome::Continues => {
+                            *self.shared.logon_notice.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                            self.shared.bump();
                         }
-                        (LogonErrorNotificationType::AccessDenied, _) => {
-                            Some(ConnectError::AuthenticationFailed { evidence: AuthEvidence::ServerRefused })
-                        }
-                        _ => None,
-                    };
-                    if let Some(err) = err {
-                        tracing::info!(target: "partnerit_rdp", session = self.shared.id, "logon error notification: {}", err.message());
-                        *self.shared.logon_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(err);
-                        self.shared.bump();
+                        LogonOutcome::Other => {}
                     }
                 }
                 ActiveStageOutput::ServerRedirection(_) => {
@@ -1445,9 +1456,79 @@ impl Runner {
     }
 }
 
+/// What one logon notification ([MS-RDPBCGR] 2.2.10.1.1.4.1.1) means for the logon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LogonOutcome {
+    /// The logon failed: the reason is final.
+    Failed(ConnectError),
+    /// Windows shows one of its logon dialogs in the session; the logon may still go on (job-4lj.129).
+    Held(LogonNotice),
+    /// `LOGON_MSG_SESSION_CONTINUE`: the logon goes on, a dialog reported before is over.
+    Continues,
+    /// Logged only: `LOGON_MSG_SESSION_TERMINATE` (the session's end follows and names itself), `FailedOther`,
+    /// `Warning` and NTSTATUS values nothing maps yet.
+    Other,
+}
+
+fn logon_outcome(error_type: LogonErrorNotificationType, error_data: LogonErrorNotificationData) -> LogonOutcome {
+    match (error_type, error_data) {
+        (_, LogonErrorNotificationData::ErrorCode(LogonErrorNotificationDataErrorCode::FailedBadPassword)) => {
+            LogonOutcome::Failed(ConnectError::AuthenticationFailed { evidence: AuthEvidence::ServerRefused })
+        }
+        (_, LogonErrorNotificationData::ErrorCode(LogonErrorNotificationDataErrorCode::FailedUpdatePassword)) => {
+            LogonOutcome::Failed(ConnectError::AccountRestricted(AccountProblem::PasswordMustChange))
+        }
+        (LogonErrorNotificationType::NoPermission, _) => LogonOutcome::Failed(ConnectError::AccountRestricted(AccountProblem::LogonNotGranted)),
+        (LogonErrorNotificationType::AccessDenied, _) => {
+            LogonOutcome::Failed(ConnectError::AuthenticationFailed { evidence: AuthEvidence::ServerRefused })
+        }
+        // Each of these says only that Winlogon shows a dialog in the session. Even a refusal is not reported as a
+        // failure here: the session stays connected and the dialog may be followed by a new attempt at the computer;
+        // a waiter stops at once on it instead (`LogonNotice::is_final`).
+        (LogonErrorNotificationType::BumpOptions, _) => LogonOutcome::Held(LogonNotice::SessionContention),
+        (LogonErrorNotificationType::SessionBusyOptions, _) => LogonOutcome::Held(LogonNotice::SessionBusy),
+        (LogonErrorNotificationType::DisconnectRefused, _) => LogonOutcome::Held(LogonNotice::DisconnectRefused),
+        (LogonErrorNotificationType::ReconnectOptions, _) => LogonOutcome::Held(LogonNotice::Reconnection),
+        (LogonErrorNotificationType::SessionContinue, _) => LogonOutcome::Continues,
+        _ => LogonOutcome::Other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logon_notifications_map_to_outcomes() {
+        use LogonErrorNotificationType as T;
+        // The LOGON_MSG_* types always carry a session id (as ironrdp decodes them).
+        let id = || LogonErrorNotificationData::SessionId(2);
+        assert_eq!(logon_outcome(T::BumpOptions, id()), LogonOutcome::Held(LogonNotice::SessionContention));
+        assert_eq!(logon_outcome(T::SessionBusyOptions, id()), LogonOutcome::Held(LogonNotice::SessionBusy));
+        assert_eq!(logon_outcome(T::DisconnectRefused, id()), LogonOutcome::Held(LogonNotice::DisconnectRefused));
+        assert_eq!(logon_outcome(T::ReconnectOptions, id()), LogonOutcome::Held(LogonNotice::Reconnection));
+        assert_eq!(logon_outcome(T::SessionContinue, id()), LogonOutcome::Continues);
+        assert_eq!(logon_outcome(T::SessionTerminate, id()), LogonOutcome::Other);
+        // The failures keep their mapping.
+        assert_eq!(
+            logon_outcome(T::NoPermission, id()),
+            LogonOutcome::Failed(ConnectError::AccountRestricted(AccountProblem::LogonNotGranted))
+        );
+        let bad = LogonErrorNotificationData::ErrorCode(LogonErrorNotificationDataErrorCode::FailedBadPassword);
+        assert_eq!(
+            logon_outcome(T::NtStatus(0xC000_006D), bad),
+            LogonOutcome::Failed(ConnectError::AuthenticationFailed { evidence: AuthEvidence::ServerRefused })
+        );
+        // Decoded from the wire values, as the server sends them.
+        assert_eq!(logon_outcome(T::from_u32(0xFFFF_FFFB), id()), LogonOutcome::Held(LogonNotice::SessionContention));
+        assert_eq!(logon_outcome(T::from_u32(0xFFFF_FFF8), id()), LogonOutcome::Held(LogonNotice::SessionBusy));
+        // Only a refusal ends a wait at once, and every notice names the other account's session in its reason.
+        assert!(LogonNotice::DisconnectRefused.is_final());
+        assert!(!LogonNotice::SessionBusy.is_final() && !LogonNotice::SessionContention.is_final());
+        let held = ConnectError::LogonHeld { notice: LogonNotice::SessionBusy, after: Duration::from_secs(30) };
+        assert!(held.message().starts_with("no logon after 30 s: another account is signed in"), "{}", held.message());
+        assert!(held.is_retryable());
+    }
 
     fn rect(left: u16, top: u16, right: u16, bottom: u16) -> Rect {
         Rect { left, top, right, bottom }

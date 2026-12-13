@@ -34,9 +34,12 @@
 //!   this connection, so no linked core of the account can report its session's state first. Only the
 //!   page's static notice in the registration form warns of it.
 //!
-//!   A logon by another account, which Windows answers with its own server-drawn "someone is signed in" dialog and
-//!   the `LOGON_MSG_BUMP_OPTIONS` notification, was not tested: the VM has one test account. That connection shows
-//!   no picture, so nobody would see that dialog.
+//!   A logon while another account is signed in at the computer is held by a server-drawn Winlogon dialog, which
+//!   Windows announces with a logon notification (`LOGON_MSG_BUMP_OPTIONS`, `LOGON_MSG_SESSION_BUSY_OPTIONS`, ...;
+//!   `partnerit_rdp::LogonNotice`). This connection shows no picture, so nobody sees the dialog; the wait for the
+//!   session's drive therefore names the dialog when it runs out, as `rdp_logon_held`, and stops at once when the
+//!   signed-in account refused to let its session go (job-4lj.129). Untested against a real second account: the VM
+//!   has one test account.
 //!
 //! The worker's file protocol is a trimmed copy of `partnerit-rdp-tools`' (`crates/rdp-tools/src/worker.rs`, the same
 //! `agent.ps1`): the window does not link `partnerit-rdp-tools`, which brings the core's services with it.
@@ -46,7 +49,7 @@ use partnerit_link::pairing::PAIRING_TIME_LIMIT;
 use partnerit_link::{HandshakeError, Options, PairingCode, Questions, Secret, Welcomed, WindowEnd, WindowHello, WINDOW_TIME_LIMIT};
 use partnerit_rdp::{
     Combo, ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions, DriveStatus, FileTrust,
-    Key, KnownHostsFile, Security, Session, SessionError, Target, TextMode, TrustAnswer, TrustQuestion,
+    Key, KnownHostsFile, LogonNotice, Security, Session, SessionError, Target, TextMode, TrustAnswer, TrustQuestion,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -141,11 +144,17 @@ fn connect_error(e: &ConnectError) -> HandshakeError {
         ConnectError::CertificateChanged { .. } => "rdp_certificate_changed",
         ConnectError::AuthenticationFailed { .. } => "rdp_auth_failed",
         ConnectError::AccountRestricted(_) => "rdp_account_restricted",
+        ConnectError::LogonHeld { .. } => "rdp_logon_held",
         ConnectError::Cancelled => "rdp_cancelled",
         ConnectError::NlaNotOffered { .. } | ConnectError::NlaRequired(_) => "rdp_nla_unavailable",
         ConnectError::Tls(_) | ConnectError::TlsRecordError | ConnectError::ServerEnded(_) | ConnectError::Protocol(_) => "rdp_failed",
     };
     refused(code, e.message())
+}
+
+/// A logon Windows holds with one of its dialogs: the code the page names it by, and the dialog in the detail.
+fn logon_held(n: LogonNotice) -> HandshakeError {
+    refused("rdp_logon_held", format!("the Windows session did not finish its logon: {}", n.message()))
 }
 
 fn session_error(e: SessionError) -> HandshakeError {
@@ -638,8 +647,17 @@ impl Connection {
             if let Some(e) = self.session.end_reason() {
                 return Err(refused("rdp_failed", e.message()));
             }
+            // Windows holds the logon with one of its dialogs, which this connection does not show (job-4lj.129): the
+            // wait names it, and a refusal by the account signed in at the computer ends it at once.
+            let notice = self.session.logon_notice();
+            if let Some(n) = notice.filter(|n| n.is_final()) {
+                return Err(logon_held(n));
+            }
             if Instant::now() >= deadline {
-                return Err(refused("rdp_worker_unavailable", "the session did not take the window's drive in time"));
+                return Err(match notice {
+                    Some(n) => logon_held(n),
+                    None => refused("rdp_worker_unavailable", "the session did not take the window's drive in time"),
+                });
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -989,6 +1007,14 @@ pub(crate) mod tests {
         assert_eq!(connect_error(&ConnectError::Refused).code(), "rdp_unreachable");
         assert_eq!(connect_error(&ConnectError::Cancelled).code(), "rdp_cancelled");
         assert!(crate::core_link::retryable("rdp_unreachable") && !crate::core_link::retryable("rdp_cancelled") && !crate::core_link::retryable("rdp_auth_failed"));
+        // A logon held by another account at the computer is named, and not retried without the person: a new logon
+        // would ask that account again (job-4lj.129).
+        let held = ConnectError::LogonHeld { notice: LogonNotice::SessionContention, after: Duration::from_secs(60) };
+        assert_eq!(connect_error(&held).code(), "rdp_logon_held");
+        let e = logon_held(LogonNotice::SessionBusy);
+        assert_eq!(e.code(), "rdp_logon_held");
+        assert!(e.to_string().contains("another account is signed in"), "{e}");
+        assert!(!crate::core_link::retryable("rdp_logon_held"));
     }
 
     // ---- the check on the win11 VM

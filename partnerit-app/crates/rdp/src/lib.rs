@@ -71,7 +71,7 @@ pub use clipboard::DEFAULT_CLIPBOARD_LIMIT;
 pub use connect::{connect, ConnectInfo, ConnectOptions, Security};
 pub use credentials::{CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials};
 pub use drive::{DriveOptions, DriveStatus, DEFAULT_DRIVE_NAME};
-pub use error::{AccountProblem, AuthEvidence, ConnectError, EndReason, SessionError, Stage};
+pub use error::{AccountProblem, AuthEvidence, ConnectError, EndReason, LogonNotice, SessionError, Stage};
 pub use input::{us_scancode, Combo, InputEvent, Key, Modifier, MouseButton, Scancode, TextMode};
 pub use link::{LINK_CHANNEL, LINK_MESSAGE_MAX};
 pub use manager::{Event, Manager, NoObserver, SessionObserver};
