@@ -72,11 +72,12 @@ function remoteCombo(e: KeyboardEvent): string | null {
 }
 
 /** The protocol of a desktop: the commands of its view. */
-export type DesktopProtocol = 'rdp' | 'vnc' | 'web'
+export type DesktopProtocol = 'rdp' | 'vnc' | 'web' | 'display'
 const VIEW = {
   rdp: { open: api.rdpViewOpen, ack: api.rdpViewAck, close: api.rdpViewClose, input: api.rdpViewInput },
   vnc: { open: api.vncViewOpen, ack: api.vncViewAck, close: api.vncViewClose, input: api.vncViewInput },
   web: { open: api.webViewOpen, ack: api.webViewAck, close: api.webViewClose, input: api.webViewInput },
+  display: { open: api.displayViewOpen, ack: api.displayViewAck, close: api.displayViewClose, input: api.displayViewInput },
 }
 
 /** The longest text of one `text` event of the web view (web_view.rs `MAX_TEXT`). */

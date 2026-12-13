@@ -710,6 +710,15 @@ Without `Xvnc` (Debian and Ubuntu: `tigervnc-standalone-server`, Fedora and RHEL
 programs start without a desktop, and an agent launch says why in its warnings. The X socket of a display
 (`/tmp/.X11-unix/X<n>`) is visible to other accounts of a shared computer; only the cookie keeps them out.
 
+Where a display session is shown is the window's logic, not yet its interface: the window can show a session in a tab or
+in a separate window of its own (a second kind of window that mounts one desktop view, `display-<n>`), move it between the
+two, and remember the choice per program (by the program's file name, `display-places.json` in the window's settings
+directory); the core's `display_resize {name, width, height}` sets a display's size (RandR through `xrandr` on Linux, from
+`x11-xserver-utils`), so a window can have the size of its program. Status: in progress. The commands and the event work
+(tested with a mock window runtime and a real `Xvnc`), but the interface that offers them (the tab, the buttons to move,
+the program's own size drawn without a desktop around it) is not built, and nothing yet measures the program's windows
+to size the display by itself.
+
 An agent sees and operates its conversation's display session only through the `tmux_display_*` tools:
 `tmux_display_open`, `tmux_display_run`, `tmux_display_screenshot`, `tmux_display_click`, `tmux_display_type`,
 `tmux_display_key` and `tmux_display_close`. `tmux_display_run` starts a program from a command line in a terminal of

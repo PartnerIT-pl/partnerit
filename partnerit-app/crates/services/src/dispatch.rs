@@ -81,6 +81,7 @@ pub const COMMANDS: &[&str] = &[
     "display_view_ack",
     "display_view_close",
     "display_view_input",
+    "display_resize",
     "web_prompts_pending",
     "web_prompt_answer",
     "web_session_pause",
@@ -376,6 +377,17 @@ impl Commands {
                 done(display::display_view_input(s, a.name, a.events).await)
             }
 
+            "display_resize" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    width: u16,
+                    height: u16,
+                }
+                let a: A = args(raw)?;
+                done(display::display_resize(s, a.name, a.width, a.height).await.map(|(width, height)| json!({ "width": width, "height": height })))
+            }
+
             // ---- web
             "web_prompts_pending" => ok(web::web_prompts_pending(s)),
             "web_prompt_answer" => {
@@ -647,13 +659,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 102 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 103 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 102);
+        assert_eq!(COMMANDS.len(), 103);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 102);
+        assert_eq!(unique.len(), 103);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

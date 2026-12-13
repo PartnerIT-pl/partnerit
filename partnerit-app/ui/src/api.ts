@@ -1110,6 +1110,45 @@ export const api = {
   toolsStatus: () => invoke<ToolsStatus>('tools_status'),
   /** Starts the tools again; refused with `login_required` without a login, a no-op while they run. */
   toolsRetry: () => invoke<ToolsStatus>('tools_retry'),
+  // The display sessions of the core: the view (src-tauri/src/views.rs), the size of the desktop (the core's
+  // `display_resize`) and the place the session is shown in, a tab or a separate window (src-tauri/src/display_windows.rs).
+  displayViewOpen: (name: string, onFrame: Channel<RdpViewMessage>, core?: string | null) => invoke<RdpViewOpened>('display_view_open', { name, onFrame, ...on(core) }),
+  displayViewAck: (view: number, count: number, core?: string | null) => invoke<void>('display_view_ack', { view, count, ...on(core) }),
+  displayViewClose: (view: number, core?: string | null) => invoke<void>('display_view_close', { view, ...on(core) }),
+  displayViewInput: (name: string, events: RdpInput[], core?: string | null) => invoke<number>('display_view_input', { name, events, ...on(core) }),
+  /** Sets the session's desktop to the size of its program (64 to 8192 each way); the views follow with a `size` message. */
+  displayResize: (name: string, width: number, height: number, core?: string | null) => invoke<{ width: number; height: number }>('display_resize', { name, width, height, ...on(core) }),
+  /** Shows the session in a tab or a window; without `place` the program's remembered choice decides, else a tab. */
+  displayOpen: (name: string, program: string, place?: DisplayPlace, size?: { width: number; height: number }, core?: string | null) =>
+    invoke<DisplayShown>('display_open', { name, program, place, ...size, ...on(core) }),
+  /** Moves a shown session to a tab or a window; the choice is remembered for its program. */
+  displayMove: (name: string, to: DisplayPlace, size?: { width: number; height: number }, core?: string | null) => invoke<DisplayShown>('display_move', { name, to, ...size, ...on(core) }),
+  /** The place remembered for a program, `null` when there is none. */
+  displayChoice: (program: string) => invoke<DisplayPlace | null>('display_choice', { program }),
+  displayChoiceSet: (program: string, place: DisplayPlace) => invoke<void>('display_choice_set', { program, place }),
+  /** The sessions that are shown now (read once; `DISPLAY_PLACE_EVENT` follows). */
+  displayPlaces: () => invoke<DisplayShown[]>('display_places'),
+  /** Gives the session's separate window the size of its desktop (logical pixels). */
+  displayWindowFit: (name: string, width: number, height: number, core?: string | null) => invoke<void>('display_window_fit', { name, width, height, ...on(core) }),
+  /** The session a separate window shows (asked by the window's own page). */
+  displayWindowInfo: () => invoke<DisplayShown>('display_window_info'),
 }
+
+/** Where a display session is shown. */
+export type DisplayPlace = 'tab' | 'window'
+
+/** A display session and where it is shown; `place` is `none` in the event that says its window was closed. */
+export interface DisplayShown {
+  core: string
+  name: string
+  /** The program's name (its file name): the key of the remembered choice. */
+  program: string
+  place: DisplayPlace | 'none'
+  /** The label of the separate window. */
+  window: string | null
+}
+
+/** The event of a change of place, to every window of the application; its payload is a `DisplayShown`. */
+export const DISPLAY_PLACE_EVENT = 'display-place'
 
 export { Channel }

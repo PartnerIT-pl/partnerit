@@ -385,6 +385,10 @@ impl RunningDisplay for Display {
         child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
     }
 
+    fn resize(&self, width: u16, height: u16) -> Result<(), String> {
+        resize_with(Path::new(XRANDR), &self.label(), &self.cookie, width, height)
+    }
+
     fn stop(&self) {
         let child = self.child.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some(mut child) = child {
@@ -398,6 +402,50 @@ impl RunningDisplay for Display {
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The RandR client, found on `PATH` (the package `x11-xserver-utils` on Debian and Ubuntu).
+const XRANDR: &str = "xrandr";
+/// The output of the TigerVNC server's screen.
+const OUTPUT: &str = "VNC-0";
+/// The smallest side of a desktop the core sets (the start's own minimum).
+pub const MIN_SIDE: u16 = 64;
+
+/// Sets the screen size with RandR (`xrandr`, spike 9.16a): a mode of the wanted size is added to the output and
+/// selected, and the server sends the new size to its RFB clients. The core is an X client of its own display. After
+/// the first request for a size its mode exists, so a failed `--newmode` is not a failure; `--addmode` tells.
+fn resize_with(xrandr: &Path, display: &str, cookie: &Path, width: u16, height: u16) -> Result<(), String> {
+    if width < MIN_SIDE || height < MIN_SIDE {
+        return Err(format!("the size {width}x{height} is below the smallest desktop ({MIN_SIDE}x{MIN_SIDE})"));
+    }
+    let (w, h) = (u32::from(width), u32::from(height));
+    let mode = format!("pit-{w}x{h}");
+    let run = |args: &[String]| -> Result<std::process::Output, String> {
+        Command::new(xrandr)
+            .args(args)
+            .env("DISPLAY", display)
+            .env("XAUTHORITY", cookie)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("{}: {e}", xrandr.display()))
+    };
+    let text = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).trim().to_string();
+    // The timings only have to be valid: the server has no real scan-out.
+    let newmode: Vec<String> = ["--newmode", &mode, "25.0"]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([w, w + 8, w + 16, w + 32, h, h + 3, h + 8, h + 15].iter().map(|n| n.to_string()))
+        .collect();
+    run(&newmode)?;
+    let added = run(&["--addmode".into(), OUTPUT.into(), mode.clone()])?;
+    if !added.status.success() {
+        return Err(format!("xrandr --addmode: {}", text(&added)));
+    }
+    let set = run(&["--output".into(), OUTPUT.into(), "--mode".into(), mode])?;
+    if !set.status.success() {
+        return Err(format!("xrandr --output: {}", text(&set)));
+    }
+    Ok(())
 }
 
 impl Drop for Display {

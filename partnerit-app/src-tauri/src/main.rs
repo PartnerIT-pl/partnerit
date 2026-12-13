@@ -10,6 +10,7 @@ mod app_state;
 mod core_link;
 mod cores;
 mod desktop_theme;
+mod display_windows;
 mod error;
 mod files;
 mod forward;
@@ -102,6 +103,13 @@ macro_rules! commands {
             files::files_put,
             files::files_get,
             files::files_cancel,
+            display_windows::display_open,
+            display_windows::display_move,
+            display_windows::display_choice,
+            display_windows::display_choice_set,
+            display_windows::display_places,
+            display_windows::display_window_fit,
+            display_windows::display_window_info,
             links::core_question_answer,
             links::core_questions_open,
             ssh_link::ssh_link_prompt_answer,
@@ -179,6 +187,10 @@ fn main() {
             // The desktop theme (Omarchy): reads the palette and watches for a switch; inert on other desktops.
             desktop_theme::start(app.handle(), config_dir.clone());
 
+            // Where display sessions are shown (a tab or a window of their own): the choice per program is kept in the
+            // window's settings directory.
+            app.manage(display_windows::DisplayPlaces::load(&config_dir));
+
             // The work mode of the window's settings: the environment, else the settings file (a change restarts the
             // window, so it is read once).
             let work = settings::resolve_work_mode(std::env::var(settings::WORK_MODE_ENV_VAR).ok().as_deref(), &settings::load(&config_dir));
@@ -202,8 +214,15 @@ fn main() {
 
     app.run(|handle, event| {
         // Closing the window ends nothing of the core: its sessions and agents go on while no window is attached.
-        if let RunEvent::Exit = event {
-            selftest::on_exit(handle);
+        match event {
+            RunEvent::Exit => selftest::on_exit(handle),
+            // The separate windows of display sessions belong to the main window: they do not keep the application alive.
+            RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
+                if handle.webview_windows().keys().any(|l| l.starts_with(display_windows::LABEL_PREFIX)) {
+                    handle.exit(0);
+                }
+            }
+            _ => {}
         }
     });
 }

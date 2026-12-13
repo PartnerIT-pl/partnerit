@@ -63,6 +63,8 @@ partnerit-pipe = { path = "../crates/pipe" }
 tauri-plugin-single-instance = "=2.5.5"
 
 [dev-dependencies]
+# The mock runtime: the windows of display sessions are tested without a screen (src/display_windows.rs).
+tauri = { version = "2", features = ["test"] }
 tempfile = "=3.27.0"
 # The list of cores is tested against a core in the test's process that accepts WSS (src/cores.rs).
 partnerit-core = { path = "../../partnerit-core" }

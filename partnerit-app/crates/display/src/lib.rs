@@ -99,6 +99,14 @@ pub trait RunningDisplay: Send + Sync {
     /// Whether the display server still runs.
     fn alive(&self) -> bool;
 
+    /// Sets the desktop's size (a display that holds one program is sized to that program). The core's VNC client
+    /// follows the change as a resize of the desktop. Blocking: it may run a helper program; call it outside an async
+    /// runtime's workers. The default is a source that cannot resize.
+    fn resize(&self, width: u16, height: u16) -> Result<(), String> {
+        let _ = (width, height);
+        Err("this display source cannot change the desktop's size".into())
+    }
+
     /// Stops the server and removes the display's directory. Bounded (a few seconds); harmless to call again.
     fn stop(&self);
 }

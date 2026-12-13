@@ -261,6 +261,12 @@ impl DisplaySession {
         }
     }
 
+    /// Sets the desktop's size; the core's VNC client follows it ([`DisplaySession::view`] shows the new size once the
+    /// server has sent it). Blocking: the source may run a helper program.
+    fn resize_blocking(&self, width: u16, height: u16) -> Result<(), String> {
+        self.display.resize(width, height)
+    }
+
     pub fn view(&self) -> DisplayView {
         let (width, height) = self.vnc.size();
         let (owner, conversation) = match &self.owner {
@@ -416,6 +422,17 @@ impl DisplayLayer {
 
     pub fn session(&self, name: &str) -> Option<Arc<DisplaySession>> {
         lock(&self.sessions).get(name).filter(|s| s.live()).cloned()
+    }
+
+    /// Sets the desktop of session `name` to `width` x `height` (see [`display_resize`]).
+    pub async fn resize(&self, name: &str, width: u16, height: u16) -> Result<(), ApiError> {
+        let s = self.session(name).ok_or_else(|| no_session(name))?;
+        s.shown().map_err(|e| e.to_api())?;
+        if !(RESIZE_MIN..=RESIZE_MAX).contains(&width) || !(RESIZE_MIN..=RESIZE_MAX).contains(&height) {
+            return Err(ApiError::with("session_failed", json!({ "kind": "bad_size", "detail": format!("The size must be between {RESIZE_MIN} and {RESIZE_MAX} in both directions.") })));
+        }
+        let failed = |detail: String| ApiError::with("session_failed", json!({ "kind": "resize_failed", "detail": detail }));
+        crate::rt::spawn_blocking(move || s.resize_blocking(width, height)).await.map_err(|e| failed(e.to_string()))?.map_err(failed)
     }
 
     pub fn list(&self) -> Vec<DisplayView> {
@@ -633,6 +650,18 @@ pub async fn display_view_close(services: &Arc<Services>, view: u64) -> Result<(
         r.display.views.close(view);
     }
     Ok(())
+}
+
+/// The smallest and the largest side of a desktop the page may ask for.
+pub const RESIZE_MIN: u16 = 64;
+pub const RESIZE_MAX: u16 = 8192;
+
+/// The page asks for the desktop of a display session to be `width` x `height`: a display that holds one program is
+/// sized to it, so the window that shows the program (a tab or a separate window of the application) has its size.
+/// The new size reaches every open view as its `size` message. Answers the size asked for.
+pub async fn display_resize(services: &Arc<Services>, name: String, width: u16, height: u16) -> Result<(u16, u16), ApiError> {
+    layer(services)?.resize(&name, width, height).await?;
+    Ok((width, height))
 }
 
 /// The person's input to a display session. Returns the number of events skipped (as `vnc_view_input`).
@@ -944,6 +973,36 @@ mod tests {
                 assert_eq!(layer.end().await, 1);
                 assert_eq!(layer.open(&Owner::Person).await.err().map(|e| e.code), Some("display_sessions_ended"));
                 manager.shutdown().await;
+            });
+        }
+
+        #[test]
+        fn a_display_session_is_sized_on_request_and_the_clients_follow() {
+            let Some(source) = ready() else { return };
+            if Command::new("xrandr").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+                println!("SKIP: xrandr is not installed");
+                return;
+            }
+            let root = tempfile::tempdir().unwrap();
+            let link = Arc::new(CurrentLink::default());
+            link.attach(false, None);
+            let layer = DisplayLayer::new(Arc::new(crate::ui::NoUi), link, Some(Arc::new(source)), root.path().join("display"));
+            crate::rt::block_on(async {
+                let session = layer.open(&Owner::Person).await.unwrap();
+                let name = session.name.clone();
+                for (w, h) in [(420u16, 260u16), (320, 200), (420, 260)] {
+                    layer.resize(&name, w, h).await.unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while session.vnc().size() != (w, h) && Instant::now() < deadline {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    assert_eq!(session.vnc().size(), (w, h), "the client did not follow the resize");
+                    assert_eq!((session.view().width, session.view().height), (w, h));
+                }
+                let bad = layer.resize(&name, 10, 10).await.unwrap_err();
+                assert_eq!(bad.data["kind"], "bad_size");
+                assert_eq!(layer.resize("display-nothing", 300, 200).await.unwrap_err().data["kind"], "no_session");
+                assert_eq!(layer.end().await, 1);
             });
         }
 
