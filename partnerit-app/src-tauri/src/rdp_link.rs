@@ -869,6 +869,35 @@ mod tests {
         r
     }
 
+    /// The window's RDP links of a win11 check, in a private directory of their own: the certificate is accepted and the
+    /// password question gets the win11 test password (the owner's test value for that VM).
+    fn win11_links() -> (Arc<RdpLinks>, PathBuf) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+        let dir = private_dir().unwrap();
+        let links = RdpLinks::new(Arc::new(move |e, p| drop(tx.send((e.to_string(), p)))), dir.join(KNOWN_CERTIFICATES));
+        let prompts = links.prompts().clone();
+        tokio::spawn(async move {
+            let mut answered = std::collections::BTreeSet::new();
+            while let Some((event, payload)) = rx.recv().await {
+                assert_eq!(event, "rdp-prompts");
+                for q in payload["payload"]["questions"].as_array().cloned().unwrap_or_default() {
+                    let id = q["id"].as_u64().unwrap();
+                    if !answered.insert(id) {
+                        continue;
+                    }
+                    let kind = q["kind"].as_str().unwrap_or_default().to_string();
+                    let r = match kind.as_str() {
+                        "certificate_unknown" => prompts.answer(id, "accept", None),
+                        "password" => prompts.answer(id, "text", Some(Secret::new("testtest"))),
+                        _ => prompts.answer(id, "cancel", None),
+                    };
+                    println!("[win11] window question {kind} ({}) answered: {:?}", q["fingerprint"], r.map_err(|e| e.code));
+                }
+            }
+        });
+        (links, dir)
+    }
+
     /// The link questions of the SSH login the core makes: the test container's host key and its visibly fake password.
     fn win11_answer_ssh(end: WindowEnd, mut questions: Questions) {
         tokio::spawn(async move {
@@ -899,29 +928,7 @@ mod tests {
         let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
         let sshd = std::env::var("PARTNERIT_RDP_WIN_SSHD").expect("PARTNERIT_RDP_WIN_SSHD");
         let (sshd_host, sshd_port) = sshd.rsplit_once(':').expect("address:port");
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
-        let dir = private_dir().unwrap();
-        let links = RdpLinks::new(Arc::new(move |e, p| drop(tx.send((e.to_string(), p)))), dir.join(KNOWN_CERTIFICATES));
-        let prompts = links.prompts().clone();
-        tokio::spawn(async move {
-            let mut answered = std::collections::BTreeSet::new();
-            while let Some((event, payload)) = rx.recv().await {
-                assert_eq!(event, "rdp-prompts");
-                for q in payload["payload"]["questions"].as_array().cloned().unwrap_or_default() {
-                    let id = q["id"].as_u64().unwrap();
-                    if !answered.insert(id) {
-                        continue;
-                    }
-                    let kind = q["kind"].as_str().unwrap_or_default().to_string();
-                    let r = match kind.as_str() {
-                        "certificate_unknown" => prompts.answer(id, "accept", None),
-                        "password" => prompts.answer(id, "text", Some(Secret::new("testtest"))),
-                        _ => prompts.answer(id, "cancel", None),
-                    };
-                    println!("[win11] window question {kind} ({}) answered: {:?}", q["fingerprint"], r.map_err(|e| e.code));
-                }
-            }
-        });
+        let (links, dir) = win11_links();
         let key = partnerit_link::WindowKeyPair::generate().unwrap();
         let core = format!("rdp:User@{host}:3389");
         let target = RdpTarget { host: host.clone(), port: 3389, account: "User".into() };
@@ -991,6 +998,152 @@ mod tests {
         }
         assert!(text.contains("core_link_closed") && text.contains("core_link_resumed"), "the core's audit shows the gap");
         let _ = win11_tool(&end, "tmux_ssh_disconnect", json!({})).await;
+        end.close();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Windows Forms window at a fixed place whose whole area is one button; a click puts `clicked:` and the text the
+    /// clipboard held on the clipboard, so the check sees the click and the clipboard both ways without reading pixels.
+    const WIN11_FORM: &str = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.Text = 'PartnerIT display check'; \
+        $f.StartPosition = 'Manual'; $f.Left = 100; $f.Top = 100; $f.Width = 400; $f.Height = 300; $f.TopMost = $true; \
+        $b = New-Object System.Windows.Forms.Button; $b.Text = 'Press'; $b.Dock = 'Fill'; \
+        $b.Add_Click({ Set-Clipboard -Value ('clicked:' + (Get-Clipboard -Raw)) }); $f.Controls.Add($b); [void]$f.ShowDialog()";
+    /// A point inside the form's button, in desktop pixels.
+    const WIN11_BUTTON: (u16, u16) = (300, 250);
+
+    fn win11_json(r: &Value) -> Value {
+        serde_json::from_str(r["text"].as_str().unwrap_or_default()).unwrap_or(Value::Null)
+    }
+
+    /// The display session's clipboard as the window reads it, until it is `want` (at most 15 s).
+    async fn win11_clipboard_becomes(end: &WindowEnd, name: &str, want: &str) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(15) {
+            if let Ok(c) = win11_call(end, "display_clipboard_get", json!({ "name": name })).await {
+                if c["text"].as_str() == Some(want) {
+                    println!("[win11] clipboard of {name}: {want:?} after {} ms", t.elapsed().as_millis());
+                    return true;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        false
+    }
+
+    /// The person's text on the display's clipboard, a screenshot, a click on the form's button, and the clipboard
+    /// that the click changed.
+    async fn win11_click_through(end: &WindowEnd, name: &str, text: &str) {
+        let set = win11_call(end, "display_clipboard_set", json!({ "name": name, "text": text })).await;
+        assert!(set.is_ok(), "the window's clipboard text reaches the display: {set:?}");
+        let shot = win11_tool(end, "tmux_display_screenshot", json!({})).await;
+        assert_eq!(shot["is_error"], false, "{shot}");
+        let (x, y) = WIN11_BUTTON;
+        let click = win11_tool(end, "tmux_display_click", json!({ "x": x, "y": y, "label": "Press" })).await;
+        assert_eq!(click["is_error"], false, "{click}");
+        assert!(win11_clipboard_becomes(end, name, &format!("clicked:{text}")).await, "the click reached the program and its clipboard text came back");
+    }
+
+    /// The check of job-4lj.28 on the win11 VM over an RDP link: `tmux_display_run` starts a program on the account's
+    /// desktop, the window lists the display session and its view gets pictures, and the program is clicked through
+    /// the tools (with the clipboard both ways); while the RDP connection is ended the tools answer
+    /// `display_session_disconnected` (calls the core makes by itself during the gap, `test_tool_call` with
+    /// `after_ms`); after a new link the display works again; the core's audit has the records. Needs the core built
+    /// with `test-driver` installed per user on the VM, like the RDP link check above.
+    ///
+    /// PARTNERIT_RDP_WIN_HOST=<VM address> cargo test -p partnerit-app --features ui-selftest win11_rdp_display -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn win11_rdp_display_shows_and_operates_a_program_pauses_while_disconnected_and_resumes() {
+        let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+        let (links, dir) = win11_links();
+        let key = partnerit_link::WindowKeyPair::generate().unwrap();
+        let core = format!("rdp:User@{host}:3389");
+        let target = RdpTarget { host: host.clone(), port: 3389, account: "User".into() };
+        let hello = WindowHello { id: "w-win11-display", key: &key, resume: None, desktop: None };
+        let (welcomed, end, _questions) = links.link(&core, &target, &hello, Options::default(), false).await.unwrap_or_else(|e| panic!("first link: {} {e}", e.code()));
+        println!("[win11] linked: transport={} paired={} instance={}", welcomed.transport, welcomed.paired, welcomed.core.instance);
+
+        // The display session and the program.
+        let open = win11_tool(&end, "tmux_display_open", json!({})).await;
+        assert_eq!(open["is_error"], false, "{open}");
+        let name = win11_json(&open)["session"].as_str().expect("the session's name").to_string();
+        let run = win11_tool(&end, "tmux_display_run", json!({ "command": WIN11_FORM })).await;
+        assert_eq!(run["is_error"], false, "{run}");
+        assert!(win11_json(&run).get("exit_code").is_none(), "the program keeps running: {run}");
+
+        // The window: the list names the session and its program, and its view gets pictures.
+        let list = win11_call(&end, "display_sessions", json!({})).await.expect("display_sessions");
+        println!("[win11] display_sessions: {list}");
+        let listed = list.as_array().and_then(|l| l.iter().find(|s| s["name"] == name.as_str()).cloned()).expect("the display session is listed");
+        assert_eq!(listed["state"], "active");
+        assert!(listed["programs"].as_array().is_some_and(|p| !p.is_empty()), "its program is listed: {listed}");
+        let (opened, mut view) = end.view(&win11_raw(&json!({ "session": name, "kind": "display" }))).await.expect("the window opens the display's view");
+        let first = tokio::time::timeout(Duration::from_secs(15), view.recv()).await.expect("a picture within 15 s");
+        println!("[win11] view opened: {} first item: {}", opened.get(), first.is_some());
+        assert!(first.is_some(), "the view's stream carries the display");
+        view.close();
+
+        // The program's window appears within 2-3 s; it is clicked through the tools.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        win11_click_through(&end, &name, "from-window-123").await;
+
+        // Calls the core makes by itself while the RDP connection is ended.
+        let (x, y) = WIN11_BUTTON;
+        let deferred = [
+            ("gap-shot", "tmux_display_screenshot", json!({}), 8_000),
+            ("gap-click", "tmux_display_click", json!({ "x": x, "y": y, "label": "Press" }), 10_000),
+        ];
+        for (label, tool, args, after) in &deferred {
+            let r = win11_call(&end, "test_tool_call", json!({ "tool": tool, "args": args, "after_ms": after, "label": label })).await.expect("test_tool_call");
+            assert_eq!(r["deferred"], *label, "{r}");
+        }
+        let session = lock(&links.last_session).as_ref().and_then(|w| w.upgrade()).expect("the connection");
+        let ended = session.disconnect().await;
+        drop(session);
+        println!("[win11] the RDP connection ended: {}", ended.message());
+        tokio::time::timeout(Duration::from_secs(30), end.closed()).await.expect("the link ends with the connection");
+        tokio::time::sleep(Duration::from_secs(15)).await;
+
+        let resume = partnerit_link::Resume { session: welcomed.window_session.clone(), token: welcomed.resume_token };
+        let hello = WindowHello { id: "w-win11-display", key: &key, resume: Some(&resume), desktop: None };
+        let (again, end, _questions) = links.link(&core, &target, &hello, Options::default(), true).await.unwrap_or_else(|e| panic!("second link: {} {e}", e.code()));
+        assert_eq!(again.core.instance, welcomed.core.instance, "the same core");
+        for (label, tool, _, _) in &deferred {
+            let r = win11_call(&end, "test_tool_call", json!({ "collect": label })).await.expect("collect");
+            println!("[win11] {tool} during the gap: is_error={} text={}", r["is_error"], r["text"].as_str().unwrap_or_default().replace('\n', " | "));
+            assert_eq!(r["is_error"], true, "{tool} is refused while the session is disconnected: {r}");
+            assert!(r["text"].as_str().unwrap_or_default().contains("display_session_disconnected"), "{tool} answers display_session_disconnected: {r}");
+        }
+
+        // It resumes: the capture is back within moments of the logon.
+        let t = Instant::now();
+        loop {
+            let shot = win11_tool(&end, "tmux_display_screenshot", json!({})).await;
+            if shot["is_error"] == false {
+                println!("[win11] the display works again {} ms after the second link", t.elapsed().as_millis());
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(30), "the display came back after the reconnect: {shot}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let list = win11_call(&end, "display_sessions", json!({})).await.expect("display_sessions");
+        assert!(list.to_string().contains("\"state\":\"active\""), "the list says active again: {list}");
+        win11_click_through(&end, &name, "after-reconnect-456").await;
+
+        // The core's audit.
+        let audit = win11_call(&end, "audit_page", json!({ "limit": 300 })).await.expect("audit_page");
+        let records: Vec<Value> = audit["records"].as_array().or_else(|| audit["items"].as_array()).cloned().unwrap_or_default();
+        for r in records.iter().filter(|r| r.to_string().contains("display")) {
+            println!("[win11] audit: {}", r.to_string().chars().take(300).collect::<String>());
+        }
+        let text = audit.to_string();
+        for want in ["display_program_started", "tmux_display_click", "display_session_disconnected", "clipboard_set", "core_link_resumed"] {
+            assert!(text.contains(want), "the core's audit has {want}");
+        }
+
+        let close = win11_tool(&end, "tmux_display_close", json!({})).await;
+        assert_eq!(close["is_error"], false, "{close}");
         end.close();
         tokio::time::sleep(Duration::from_secs(2)).await;
         let _ = std::fs::remove_dir_all(dir);
