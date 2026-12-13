@@ -995,6 +995,11 @@ pub(crate) mod tests {
                 TestCore { program: Some(program), dir }
             }
 
+            /// The core's services: a test emits an event the way the core's own services do.
+            pub(crate) fn services(&self) -> &Arc<partnerit_services::services::Services> {
+                self.program.as_ref().unwrap().services()
+            }
+
             pub(crate) fn code(&self) -> PairingCode {
                 CodeFile::in_dir(&self.dir.path().join("s")).issue().unwrap()
             }

@@ -57,8 +57,6 @@ export const services = reactive({
   sessions: [] as SessionRow[],
   /** The display sessions of the active core (the desktops the core keeps for programs with a graphical interface). */
   displays: [] as DisplayView[],
-  /** The list of display sessions has been read: a display tab whose session is not on it has ended. */
-  displaysRead: false,
   /** Where display sessions are shown now, a tab or a separate window (`display-place`). */
   displayPlaces: [] as DisplayShown[],
   /** `performance.now()` when `sessions` arrived: the lease countdowns run from here. */
@@ -73,8 +71,8 @@ export const services = reactive({
   inboxRead: false,
 })
 
-/** The agent launches and the remote sessions of each linked core, by core id (the active core's included). */
-const coreLists = reactive({ agents: new Map<string, AgentView[]>(), sessions: new Map<string, SessionRow[]>() })
+/** The agent launches, the remote sessions and the display sessions of each linked core, by core id (the active core's included). */
+const coreLists = reactive({ agents: new Map<string, AgentView[]>(), sessions: new Map<string, SessionRow[]>(), displays: new Map<string, DisplayView[]>() })
 
 /** The agent launches of `core` (none: the active core), each with its `core`; empty while the page has not read them. */
 export function agentsOf(core?: string | null): AgentView[] {
@@ -86,6 +84,18 @@ export function agentsOf(core?: string | null): AgentView[] {
 export function sessionsOf(core?: string | null): SessionRow[] {
   const id = core === undefined ? shownCore() : core
   return (id ? (coreLists.sessions.get(id) ?? []) : []).filter((s) => !HIDDEN_KINDS.includes(s.kind))
+}
+
+/** The display sessions of `core` (none: the active core), each with its `core`; empty while the page has not read them. */
+export function displaysOf(core?: string | null): DisplayView[] {
+  const id = core === undefined ? shownCore() : core
+  return id ? (coreLists.displays.get(id) ?? []) : []
+}
+
+/** The list of `core`'s display sessions has been read: a display tab whose session is not on it has ended. */
+export function displaysKnown(core?: string | null): boolean {
+  const id = core === undefined ? shownCore() : core
+  return Boolean(id && coreLists.displays.has(id))
 }
 
 function setCoreAgents(core: string, views: AgentView[]): void {
@@ -104,10 +114,11 @@ function setSessions(core: string | null, rows: SessionRow[]): void {
 /** The last known state of each display session, by itemKey(core, name): a tab of an ended session keeps its name. */
 const lastDisplays = new Map<string, DisplayView>()
 
-function setDisplays(core: string | null, views: DisplayView[]): void {
-  services.displays = views.map((view) => ({ ...view, core: core ?? undefined }))
-  for (const view of services.displays) lastDisplays.set(itemKey(core, view.name), view)
-  services.displaysRead = true
+function setCoreDisplays(core: string, views: DisplayView[]): void {
+  const list = views.map((view) => ({ ...view, core }))
+  coreLists.displays.set(core, list)
+  for (const view of list) lastDisplays.set(itemKey(core, view.name), view)
+  if (core === shownCore()) services.displays = list.map((view) => ({ ...view }))
 }
 
 function setAgents(core: string | null, views: AgentView[]): void {
@@ -154,7 +165,7 @@ export const isDesktopKind = (kind: SessionRow['kind']): kind is ControlKind => 
 
 /** The display session `name` of `core` (none: the active core), while it exists. */
 export function displayOf(name: string, core?: string | null): DisplayView | undefined {
-  return services.displays.find((d) => d.name === name && ofCore(d, core))
+  return displaysOf(core).find((d) => d.name === name)
 }
 
 /** The display session as it is now or, once it is gone, as it was last seen (for its name only). */
@@ -211,7 +222,7 @@ function noteEnded(ended: AgentEnded, core: string | null): void {
   if (heardEnded.has(key)) return
   heardEnded.add(key)
   forgetEnded(ended.terminal, core)
-  services.ended.push({ ...ended, core: core ?? undefined, directory: agentOf(ended.terminal, core)?.current_directory ?? null })
+  services.ended.push({ ...ended, core: core ?? undefined, directory: agentsFor(core).find((a) => a.terminal === ended.terminal)?.current_directory ?? null })
 }
 
 /** What each core asks, by core id: the questions and the held commands (see the head of this file). */
@@ -261,9 +272,11 @@ function setHolds(core: string, views: HoldView[]): void {
 
 /** A core whose link is not up asks nothing: its questions and held commands leave the page. */
 function forgetCore(core: string): void {
-  if (!asked.prompts.has(core) && !asked.rdp.has(core) && !asked.vnc.has(core) && !asked.web.has(core) && !asked.holds.has(core)) return
   coreLists.agents.delete(core)
   coreLists.sessions.delete(core)
+  coreLists.displays.delete(core)
+  if (core === shownCore()) services.displays = []
+  if (!asked.prompts.has(core) && !asked.rdp.has(core) && !asked.vnc.has(core) && !asked.web.has(core) && !asked.holds.has(core)) return
   setPrompts(core, { questions: [], notices: [] })
   setRdp(core, [])
   setVnc(core, [])
@@ -299,7 +312,7 @@ export async function initServices(): Promise<void> {
     setCoreSessions(core, rows)
     if (core === shownCore()) setSessions(core, rows)
   })
-  await listenShown<DisplayView[]>('display_sessions', (views) => setDisplays(shownCore(), views))
+  await listenCore<DisplayView[]>('display_sessions', (views, core) => setCoreDisplays(core, views))
   await listenShown<SyncView>('sync', (view) => {
     services.sync = view
   })
@@ -315,8 +328,7 @@ export async function initServices(): Promise<void> {
       // The lists are the active core's: the other core's rows leave at once, its own come with the reading.
       setAgents(core ?? null, [])
       setSessions(core ?? null, [])
-      services.displays = []
-      services.displaysRead = false
+      services.displays = displaysOf(core ?? null).map((view) => ({ ...view }))
       void reloadServices()
     },
   )
@@ -349,6 +361,11 @@ async function readQueues(core: string): Promise<void> {
   setHolds(core, await api.approvalsPending(core))
   setCoreAgents(core, await api.agentsList(core))
   setCoreSessions(core, await api.sessionsList(core))
+  // A core that cannot list display sessions now: the event brings the list.
+  const displays = await api.displaySessions(core).catch(() => null)
+  if (displays) setCoreDisplays(core, displays)
+  // `agent_ended` is sent once and not replayed: an agent that ended while the link was down is found here.
+  for (const e of (await api.agentsEnded(core)) ?? []) noteEnded(e, core)
 }
 
 /**
@@ -358,8 +375,6 @@ async function readQueues(core: string): Promise<void> {
 export async function reloadQueues(core: string): Promise<void> {
   try {
     await readQueues(core)
-    // `agent_ended` is sent once and not replayed: an agent of this core that ended meanwhile is found here.
-    for (const e of (await api.agentsEnded(core)) ?? []) noteEnded(e, core)
   } catch {
     // Not logged in, or the services are not up: the events bring the lists.
   }
@@ -371,16 +386,10 @@ async function readServices(): Promise<void> {
   if (core) await readQueues(core)
   const agents = await api.agentsList(core)
   const sessions = await api.sessionsList(core)
-  // A core that cannot list display sessions now: the event brings the list.
-  const displays = await api.displaySessions(core).catch(() => null)
-  // `agent_ended` is sent once and not replayed: an agent that ended while the link was down is found here.
-  const ended = (await api.agentsEnded(core)) ?? []
   // Another core became active meanwhile: its own reading brings its lists.
   if (core !== shownCore()) return
   setAgents(core, agents)
   setSessions(core, sessions)
-  if (displays) setDisplays(core, displays)
-  for (const e of ended) noteEnded(e, core)
   await readInbox()
   // `tools-status` is a state, not a change: the one that came during a gap is read again.
   await readTools()

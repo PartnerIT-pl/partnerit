@@ -174,6 +174,40 @@ pub(crate) mod tests {
         lock(log).iter().filter(|(e, p)| e == event && p["core"] == core).count()
     }
 
+    /// Events of a core that is not the active one reach the page with that core: `agent_ended` and `display_sessions`
+    /// (the page keeps each core's lists and shows the end of an agent's tab of any linked core).
+    #[test]
+    fn the_events_of_a_core_that_is_not_active_reach_the_page_with_its_core() {
+        let a = TestCore::start_with(None, None);
+        let b = TestCore::start_with(None, None);
+        let log: Log = Arc::default();
+        let sink = log.clone();
+        let dialer = dialer_of(vec![("a.test", a.dialer()), ("b.test", b.dialer())]);
+        let shared = Shared::for_test(Arc::new(move |e, p| lock(&sink).push((e.to_string(), p))), WindowKeyPair::generate().unwrap(), dialer);
+        let links = Links::new(shared);
+        let standalone = Wanted { server: None, key_store: false };
+        let (a_id, b_id) = rt::block_on(async {
+            let a_id = pair_and_link(&links, "a.test", &a, &standalone).await;
+            let b_id = pair_and_link(&links, "b.test", &b, &standalone).await;
+            (a_id, b_id)
+        });
+        links.set_active(Some(a_id.clone()));
+        let ended = json!({ "terminal": "t-1", "conversation": "c-1", "reason": "exited", "exit_code": 0, "signal": null });
+        let displays = json!([{ "name": "display-1", "owner": "person" }]);
+        let ui = b.services().ui().clone();
+        partnerit_services::ui::emit(&*ui, "agent_ended", &ended);
+        partnerit_services::ui::emit(&*ui, "display_sessions", &displays);
+        rt::block_on(async {
+            until("B's agent_ended and display_sessions", || events_of(&log, "agent_ended", &b_id) > 0 && events_of(&log, "display_sessions", &b_id) > 0).await;
+            let find = |event: &str| lock(&log).iter().find(|(e, p)| e == event && p["core"] == b_id.as_str()).cloned().unwrap().1;
+            assert_eq!(find("agent_ended"), json!({ "core": b_id, "payload": ended }), "the payload is passed unchanged inside the envelope");
+            assert_eq!(find("display_sessions"), json!({ "core": b_id, "payload": displays }));
+            assert_eq!(events_of(&log, "agent_ended", &a_id) + events_of(&log, "display_sessions", &a_id), 0, "the active core said nothing");
+        });
+        links.end(&a_id);
+        links.end(&b_id);
+    }
+
     /// Two standalone cores linked at once and a third of the server mode, as the window links them: a command goes to
     /// the core it names, every event names its core, one link breaks while the other works on, the core of the other
     /// work mode is refused with the reason, and ending one link leaves the other.

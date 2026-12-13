@@ -112,7 +112,7 @@
 //   cores=one|many|remote|none  the list of cores (fixtures.ts `coresView`; default one: the local core)
 //   askcore=wss           the questions and holds of dialog=… and holds=… are the WSS core's, not the active core's; the
 //                         WSS core has lists of its own (an unguarded Claude Code launch, the RDP desktop ai-win-app01
-//                         under the person's control), which its tabs of coretabs=1 show
+//                         under the person's control, a display session), which its tabs of coretabs=1 show
 //   coretabs=1            with cores=many: three more tabs on the other core (a terminal, a Claude Code agent and the RDP
 //                         desktop ai-win-app01),
 //                         which keep their core whichever core is active
@@ -721,7 +721,7 @@ mockIPC(
         return { closed: was }
       }
       case 'display_sessions':
-        return displays
+        return ownLists(args) ? displays : askCore === args.coreId ? displays.slice(0, 1) : []
       case 'display_places':
         return []
       case 'display_choice':
@@ -905,8 +905,8 @@ mockIPC(
         void emit('approvals', holds, askCore ?? undefined)
         return null
       // A core that is not the active one (a command's `coreId`) has its own lists: none in the preview, except under
-      // `askcore=wss`, where the WSS core has a launch of Claude Code of its own, not guarded, and two sessions: the first
-      // SSH session and the RDP desktop ai-win-app01, which the person controls there (its tab with coretabs=1).
+      // `askcore=wss`, where the WSS core has a launch of Claude Code of its own, not guarded, two sessions (the first
+      // SSH session and the RDP desktop ai-win-app01, which the person controls there: its tab with coretabs=1) and the first display session.
       case 'agents_list':
         return ownLists(args) ? agents : askCore === args.coreId ? agents.slice(0, 1).map((a) => ({ ...a, guard: 'not_guarded' as const })) : []
       case 'sessions_list':

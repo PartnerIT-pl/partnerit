@@ -7,16 +7,16 @@ import { useI18n } from 'vue-i18n'
 import { api, asApiError, type ApiError } from '../api'
 import { coreTag } from '../cores'
 import { displayLabel, sizeOf } from '../display'
-import { displayOf, displaySeen, services } from '../services'
-import { closeTab, elsewhere, renewDesktop, type DesktopTab } from '../workspace'
+import { displayOf, displaySeen, displaysKnown } from '../services'
+import { closeTab, renewDesktop, type DesktopTab } from '../workspace'
 import DisplayStage from './DisplayStage.vue'
 
 const props = defineProps<{ tab: DesktopTab; active: boolean }>()
 const { t } = useI18n()
 const core = props.tab.desktop.core
 const view = computed(() => displayOf(props.tab.name, core))
-// The lists are the active core's: a tab of another core cannot tell from them that its session ended.
-const known = computed(() => services.displaysRead && !elsewhere(core))
+// Each linked core's list is kept: a tab tells from its own core's list that its session ended.
+const known = computed(() => displaysKnown(core))
 const label = computed(() => displayLabel(t, displaySeen(props.tab.name, core)))
 const problem = ref<ApiError | null>(null)
 
