@@ -192,7 +192,7 @@ and `~/.ssh/config` only, which reads the system, the architecture, the package 
 When the quiet login is refused, "Log in and check" logs in with questions; over RDP, "Sign in and check" signs in
 once, and the window keeps that RDP connection (never the password) for the installation and for adding the core, so
 the password is asked once for the whole wizard; a kept connection closes after 15 minutes unused after the check, 5
-after the installation, or when the installation fails or is cancelled. "Add without installing" always adds the core as it is.
+after the installation, when the installation fails or is cancelled, or when you leave the wizard. "Add without installing" always adds the core as it is.
 
 When your account has no administrator's rights, the window asks how to install, with nothing chosen in advance:
 
