@@ -8,9 +8,10 @@
 #     on github.com next to the packages, not on Pages). A copy is kept on gh-pages as the state of the next run.
 #
 # Runs:
-#   - workflow_call from release.yml, for a version pushed as a tag (the manual route);
-#   - workflow_dispatch, started by scripts/release.sh --publish after the whole release is uploaded, or by hand to
-#     (re)build the indexes of a version that is already released.
+#   - workflow_call from release.yml, once every build job of a published release is done (a tag push, or a run that
+#     scripts/release.sh --publish starts);
+#   - workflow_dispatch, started by scripts/release.sh --publish --local after the files of its own machine are uploaded,
+#     or by hand to (re)build the indexes of a version that is already released.
 #
 # Arch Linux (pacman): see the last two steps; the repositories are the releases arch-x86_64 and arch-aarch64.
 #
@@ -52,7 +53,11 @@ jobs:
       PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
       PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
     steps:
+      # No stored credentials: the next step sets its own header globally, and git sends both when it runs inside the
+      # checkout, which GitHub refuses (in v0.2.2 that made an existing gh-pages look missing and the push was refused).
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Check the version and the signing key
         run: |
@@ -74,13 +79,18 @@ jobs:
           token="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$token"
           git config --global "http.https://github.com/.extraheader" "AUTHORIZATION: basic $token"
-          if git ls-remote --exit-code --heads "$repo" gh-pages >/dev/null 2>&1; then
+          # ls-remote --exit-code answers 2 only when the branch is missing; any other failure stops the run, so an error
+          # is never taken for a missing branch (that would start gh-pages anew and lose the earlier versions).
+          rc=0; git ls-remote --exit-code --heads "$repo" gh-pages >/dev/null || rc=$?
+          if [ "$rc" = 0 ]; then
             git clone --quiet --depth 1 --branch gh-pages "$repo" pages
-          else
+          elif [ "$rc" = 2 ]; then
             echo "The branch gh-pages does not exist yet: this run starts it."
             mkdir pages
             git -C pages init --quiet --initial-branch gh-pages
             git -C pages remote add origin "$repo"
+          else
+            echo "::error::could not read the branches of $repo (git ls-remote exit code $rc)"; exit 1
           fi
 
       - name: Fetch the packages of the release

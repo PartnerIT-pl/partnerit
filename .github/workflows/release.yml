@@ -13,9 +13,9 @@
 #
 # Package repositories (DNF on GitHub Pages, APT as the release "apt"; repos.yml): the rpm files of the Linux jobs are signed
 # with the project key (secret PARTNERIT_GPG_PRIVATE_KEY, PARTNERIT_GPG_PASSPHRASE) before they are uploaded, and the job
-# "repositories" adds the version to both indexes once every build job is done. A dispatched run leaves that to
-# scripts/release.sh (input repos=false), which starts repos.yml after the files of its own machine are uploaded too. A tag
-# run does it itself.
+# "repositories" adds the version to both indexes once every build job is done, in the same run, so it does not depend on the
+# maintainer's workstation staying on. A dispatched run does so with the input repos=true (scripts/release.sh --publish);
+# with --local the script passes repos=false and starts repos.yml after the files of its own machine are uploaded too.
 #
 # linux (x86_64) runs on ubuntu-22.04 and linux-arm64 (Raspberry Pi 4/5) on GitHub's native arm64 runner ubuntu-22.04-arm,
 # both free for public repositories; the old Ubuntu keeps the glibc requirement of the packages and of the AppImage low
@@ -68,7 +68,7 @@ on:
         default: false
         type: boolean
       repos:
-        description: "After the build, add the version to the package repositories (scripts/release.sh does this itself)"
+        description: "After the build, add the version to the package repositories (needs publish)"
         required: false
         default: false
         type: boolean

@@ -993,9 +993,9 @@ How it is hosted (everything on GitHub, nothing to run):
 - **APT**: a flat repository whose index is the set of assets of one rolling GitHub release (`apt`) and whose packages are
   the assets of the version releases (`https://github.com/PartnerIT-pl/partnerit/releases/download/`, suite `apt/`). The index
   cannot be on Pages: `apt` resolves a package path against the index's own host and cannot leave it.
-- `scripts/release.sh --publish` signs the rpm files before they are uploaded and then starts the workflow
-  `.github/workflows/repos.yml`, which adds the version to both repositories (a tag pushed by hand does the same through
-  `release.yml`). `scripts/repos.sh` does the work inside a Debian container (`scripts/repos/Dockerfile`), so only Docker
+- The release workflow signs the rpm files before they are uploaded and, once every build is done, runs
+  `.github/workflows/repos.yml` in the same run, which adds the version to both repositories (for `scripts/release.sh
+  --publish` and for a tag pushed by hand alike; with `--publish --local` the script starts it after its own uploads). `scripts/repos.sh` does the work inside a Debian container (`scripts/repos/Dockerfile`), so only Docker
   is needed. Pre-releases (`v0.2.0-rc.1`) are not added.
 - `scripts/e2e-repos.sh` proves it with real `dnf` (Fedora, Rocky) and `apt` (Debian) in containers and a throwaway key:
   install, upgrade to a newer version, refusal of a tampered index, packages fetched from the real v0.1.1 GitHub assets.
@@ -1072,8 +1072,9 @@ v0.1.1 asset. Run it with `scripts/run-limited.sh bash scripts/e2e-arch.sh`.
 Actions workflow `.github/workflows/release.yml`: the window and the core of each system (Linux x86_64 and arm64, the Arch
 packages, Windows) and the server's container image. With `--publish` the maintainer's workstation builds nothing: the script
 checks (clean tree, the commit is on `origin/main`, the version is greater than the last tag), tags, creates the GitHub
-release, starts the workflow for every requested system and the image, waits for it and reports each system, writes the
-notes, and starts `repos.yml`. Without `--publish` it is a development build: the host's system and the image are built on
+release, starts the workflow for every requested system and the image, waits for it and reports each system, and writes the
+notes. The workflow run also adds the version to the package repositories, so a workstation that goes off after the start
+does not leave them behind. Without `--publish` it is a development build: the host's system and the image are built on
 this machine, and the other systems by the workflow (its files are downloaded as run artifacts, nothing is published).
 
 ```bash
@@ -1126,8 +1127,9 @@ macOS installers (not published yet) are not signed. `--publish` refuses to run 
 **Signed packages and repositories**: the workflow signs the `.rpm` files and the Arch packages it builds, on every Linux
 system, with the project's GPG key (the repository secrets `PARTNERIT_GPG_PRIVATE_KEY` and `PARTNERIT_GPG_PASSPHRASE`) before
 they are uploaded, so their checksums in `SHA256SUMS-<system>` are final. With `--publish --local` the script signs the ones it built
-here the same way (the same names in its environment). When the release is complete it starts `.github/workflows/repos.yml`, which
-adds the version to the DNF and APT repositories and waits for it. Without the key in the environment, files built here stay
+here the same way (the same names in its environment). When the release is complete, `.github/workflows/repos.yml` adds the
+version to the DNF and APT repositories: as the job `repositories` of the release run, or, with `--local`, started and
+watched by the script. Without the key in the environment, files built here stay
 unsigned and the result table reports `repositories` as a known blocker (exit code 4); without the secrets the workflow
 publishes unsigned files with a warning and `repos.yml` refuses them. Pre-releases (`v0.2.0-rc.1`) do not enter the repositories.
 `scripts/repos.sh` (`sign-rpms`, `update`, `check-key`) can be run by hand; it needs Docker and nothing else.

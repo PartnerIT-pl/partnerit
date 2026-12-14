@@ -32,7 +32,7 @@
 # Package repositories (job-g6d, job-075): the workflow signs the rpm files it builds with the project key (repository secrets
 # PARTNERIT_GPG_PRIVATE_KEY and PARTNERIT_GPG_PASSPHRASE; scripts/repos.sh); with --publish --local this script signs the ones it
 # built here the same way (the key in its environment) before they are uploaded. Once the release is complete the workflow
-# repos.yml adds the version to the DNF repository (GitHub Pages) and the APT repository (the rolling release "apt"). When
+# repos.yml (the job "repositories" of the release run; with --local, started by this script) adds the version to the DNF repository (GitHub Pages) and the APT repository (the rolling release "apt"). When
 # files were built here without the key, the script reports "repositories" as a known blocker (exit code 4) and leaves the rpm
 # files unsigned: sign them and run the workflow later (see README, "Installing from the package repositories").
 # Pre-releases do not enter the repositories.
@@ -163,6 +163,11 @@ last_tag() { # [below]
 # workflow: a local image build is only for the development mode.
 build_here=0
 { [ "$publish" = 0 ] || [ "$local_flag" = 1 ]; } && build_here=1
+
+# Whether the workflow run adds the version to the repositories itself (its job "repositories", input repos=true): when it
+# builds every file of the release. Then nothing waits for this workstation to stay on until the end.
+repos_in_workflow() { [ "$publish" = 1 ] && [ "$build_here" = 0 ]; }
+
 local_oses=""; remote_oses=""
 if has "$only" app || has "$only" core; then
   for o in ${oses//,/ }; do
@@ -421,7 +426,7 @@ dispatch_remote() { # <systems> <components>
     sha="<HEAD>"
   fi
   before="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  step gh workflow run "$WORKFLOW" --repo "$REPO" --ref "$ref" -f "version=$version" -f "sha=$sha" -f "os=${list:-$oses}" -f "only=$comps" -f "publish=$([ "$publish" = 1 ] && echo true || echo false)" || return 1
+  step gh workflow run "$WORKFLOW" --repo "$REPO" --ref "$ref" -f "version=$version" -f "sha=$sha" -f "os=${list:-$oses}" -f "only=$comps" -f "publish=$([ "$publish" = 1 ] && echo true || echo false)" -f "repos=$(repos_in_workflow && echo true || echo false)" || return 1
   [ "$dry" = 0 ] || { echo "  + gh run watch <the new run> --exit-status; then report each system"; return 0; }
   local i
   for i in $(seq 1 30); do
@@ -558,6 +563,7 @@ sign_local_rpms() {
 # the indexes and publishes them (GitHub Pages and the release "apt"). Runs after every file of the release is uploaded.
 update_repositories() {
   builds_linux_packages || return 0
+  if repos_in_workflow; then echo "== package repositories: updated by the job \"repositories\" of the workflow run"; return 0; fi
   case "$version" in *-*) echo "== package repositories: $version is a pre-release, they are not updated"; return 0 ;; esac
   echo "== package repositories"
   if builds_linux_packages_here && ! have_signing_key; then
