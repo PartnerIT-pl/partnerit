@@ -4,14 +4,17 @@
 # Usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|linux-arm64|windows|macos[,...]] [--publish] [--local] [--dry-run]
 #   <version>   vMAJOR.MINOR.PATCH, optionally with a pre-release part (v0.1.0, v0.2.0-rc.1)
 #   --only      components to build (default: app,core,server)
-#                 app     the window (partnerit-app) as installers. They carry no core: the window needs the partnerit-core
-#                         package of the same version (the linux packages depend on it), so build app together with core
+#                 app     the window (partnerit-app) as installers. The Linux packages carry no core: they recommend the
+#                         partnerit-core package of the same version, so build app together with core
 #                         linux: .deb .rpm .AppImage and, repackaged from the .deb, .pkg.tar.zst for Arch Linux (scripts/arch.sh; x86_64 in
-#                         the same job as the .deb files, aarch64 by the workflow job arch-aarch64)   macos: .dmg   windows: .msi and an NSIS installer
+#                         the same job as the .deb files, aarch64 by the workflow job arch-aarch64)   macos: .dmg
+#                         windows: one NSIS installer (packaging/windows/installer.nsi) with the optional component
+#                         "PartnerIT core on this computer", selected by default (no .msi: see build_app)
 #                 core    the partnerit-core package: the one program, the helpers it starts (askpass, MCP bridge, hook bridge), the
 #                         pinned bd, the default system configuration (WSS off) and the jumphost notes; it enables no service
 #                         linux: .deb, .rpm and Arch .pkg.tar.zst (/usr/bin/partnerit-core, /usr/lib/partnerit-core/...)
-#                         macos: a .tar.gz laid out as a tree to extract below / (usr/local, etc)   windows: a .zip with the program
+#                         macos: a .tar.gz laid out as a tree to extract below / (usr/local, etc)   windows: a .zip with the program,
+#                         the helpers and the pinned bd, for a jumphost (the layout of the installer's core component)
 #                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (--os does not apply) and its compose
 #                         file partnerit-server-compose-<version>.yml
 #   --os        operating systems to build for (default: linux,linux-arm64,windows,macos). linux is Linux x86_64 and
@@ -111,9 +114,11 @@ trap cleanup EXIT
 os_family() { echo "${1%-arm64}"; }
 
 # Why a component cannot be built for an operating system yet (empty when it can).
+# Nothing is blocked now: the window and the core build for every system (the workflow's matrix lists what each runner
+# builds). An entry would look like:  windows:app) echo "the reason" ;;
 blocked_reason() { # <component> <os>
   case "$2:$1" in
-    windows:app) echo "no Windows build of the window yet: the agent-launch helpers (askpass, MCP bridge, hook bridge) and the window's MCP socket server use Unix sockets, peer credentials and /proc, and the Windows packaging of the bd sidecar is not written (the terminal core itself builds on Windows: --only core)" ;;
+    *) ;;
   esac
 }
 
@@ -240,14 +245,39 @@ build_core_binary() { # <triple>
   core_built="$1"
 }
 
+# The helpers the core starts beside itself (askpass, MCP bridge, hook bridge) and the pinned bd of the host's system; the
+# Windows installer and the core's packages and archives carry them. Done once per run (the window and the core both need them).
+extras_built=""
+build_core_extras() { # <triple>
+  [ "$extras_built" != "$1" ] || return 0
+  step_in "$PA" env -u CARGO_TARGET_DIR "${LIMITED[@]}" cargo build --release --locked -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge || return 1
+  step "${LIMITED[@]}" "$PA/sidecars/fetch.sh" || return 1
+  extras_built="$1"
+}
+
+# The Windows core's files in <dir>: partnerit-core.exe and its helpers side by side, bd in sidecars/bin/<triple>/. This is the
+# folder layout the window and the core search (sidecar.rs: next to the window's executable; the beads crate: <exe dir>/sidecars/bin/<triple>/bd.exe),
+# so the installer's core component and the core's .zip put the same tree into a folder.
+stage_windows_core() { # <triple> <dir>
+  local triple="$1" dir="$2" h
+  mkdir -p "$dir/sidecars/bin/$triple" || return 1
+  cp "$PA/sidecars/bin/partnerit-core-$triple.exe" "$dir/partnerit-core.exe" || return 1
+  for h in $CORE_HELPERS; do cp "$PA/target/release/$h.exe" "$dir/" || return 1; done
+  cp "$PA/sidecars/bin/$triple/bd.exe" "$dir/sidecars/bin/$triple/bd.exe" || return 1
+}
+
 tauri_cli() { # sets TAURI; fails when there is no Tauri CLI
   if [ -n "${PARTNERIT_TAURI_CLI:-}" ]; then read -r -a TAURI <<<"$PARTNERIT_TAURI_CLI"; return 0; fi
   if cargo tauri --version >/dev/null 2>&1; then TAURI=(cargo tauri); return 0; fi
   return 1
 }
 
+# Windows has no .msi (owner's decision, 2026-12-14: NSIS is required, MSI only if its optional core feature was workable).
+# Tauri's WiX template installs with the WixUI_InstallDir dialogs, which have no feature selection page, so a core that the
+# user can untick needs a replaced main.wxs with its own dialog sequence, a fragment with the core's components and
+# GUIDs, and a WiX toolchain to check them: none of it can be tried before a Windows run. The installer is NSIS only.
 bundle_targets() { # <os>
-  case "$1" in linux) echo '"deb", "rpm", "appimage"' ;; macos) echo '"dmg"' ;; windows) echo '"msi", "nsis"' ;; esac
+  case "$1" in linux) echo '"deb", "rpm", "appimage"' ;; macos) echo '"dmg"' ;; windows) echo '"nsis"' ;; esac
 }
 
 # The window's installers for the host's system.
@@ -270,6 +300,30 @@ build_app() { # <os>
   # executable of every cargo build). The overlay below leaves it out of the package.
   build_core_binary "$triple" || return 1
   overlay="${WORK:-<tmp>}/tauri-release.json"
+  # Windows (owner's decision, 2026-12-14): one NSIS installer with the optional component "PartnerIT core on this
+  # computer", selected by default, the counterpart of the Linux packages that only recommend the core. The component's
+  # files (the core, the helpers, bd) are staged here and named to makensis by PARTNERIT_CORE_STAGE; the template that
+  # offers the component is packaging/windows/installer.nsi. The product name is the one a person sees (installer file,
+  # Start menu, folder); the executable keeps its name. Windows tools read the paths in the overlay and the staging
+  # folder, so they are written in Windows form (cygpath: Git Bash on the runner).
+  local win_top="" win_cfg="" cfg_arg="$overlay" stage_env=() root_m="$ROOT"
+  if [ "$os" = windows ]; then
+    [ "$triple" = x86_64-pc-windows-msvc ] || { echo "  the Windows installer is built for x86_64-pc-windows-msvc only (this machine: $triple)" >&2; return 1; }
+    build_core_extras "$triple" || return 1
+    local core_stage="${WORK:-<tmp>}/windows-core" stage_w
+    echo "  + stage partnerit-core.exe, the helpers and bd in $core_stage (the installer's core component)"
+    if [ "$dry" = 0 ]; then
+      stage_windows_core "$triple" "$core_stage" || return 1
+      stage_w="$(cygpath -w "$core_stage")"; root_m="$(cygpath -m "$ROOT")"; cfg_arg="$(cygpath -m "$overlay")"
+    else
+      stage_w="$core_stage"
+    fi
+    stage_env=("PARTNERIT_CORE_STAGE=$stage_w")
+    win_top='
+  "productName": "PartnerIT",'
+    win_cfg=",
+    \"windows\": { \"nsis\": { \"template\": \"$root_m/packaging/windows/installer.nsi\", \"languages\": [\"English\", \"Polish\"], \"installMode\": \"currentUser\" } }"
+  fi
   # The desktop entry of the .deb and .rpm (the Arch packages repackage the .deb): name, categories and the window class the
   # compositors match (packaging/desktop/partnerit.desktop.template; Tauri's own default has no categories).
   # The packages recommend the core package (owner's decision, 2026-12-14): the window alone is a full installation,
@@ -287,21 +341,21 @@ build_app() { # <os>
       \"rpm\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core\"] }
     }"
   fi
-  echo "  + write $overlay (bundling on, no sidecars and no resources: the window carries no core, version ${version#v})"
+  echo "  + write $overlay (bundling on, no sidecars and no resources: the window's own files carry no core, version ${version#v}$([ "$os" = windows ] && echo "; the NSIS template with the core component"))"
   if [ "$dry" = 0 ]; then
     cat >"$overlay" <<EOF
 {
-  "version": "${version#v}",
+  "version": "${version#v}",$win_top
   "bundle": {
     "active": true,
     "targets": [$(bundle_targets "$os")],
-    "externalBin": []$linux_cfg
+    "externalBin": []$linux_cfg$win_cfg
   }
 }
 EOF
     rm -rf "$bundle"
   fi
-  step_in "$PA/src-tauri" env -u CARGO_TARGET_DIR NO_STRIP=true APPIMAGE_EXTRACT_AND_RUN=1 "${HEAVY[@]}" "${TAURI[@]}" build --config "$overlay" || return 1
+  step_in "$PA/src-tauri" env -u CARGO_TARGET_DIR NO_STRIP=true APPIMAGE_EXTRACT_AND_RUN=1 ${stage_env[@]+"${stage_env[@]}"} "${HEAVY[@]}" "${TAURI[@]}" build --config "$cfg_arg" || return 1
   [ "$dry" = 0 ] || return 0
   local n=0 f
   for f in "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage "$bundle"/dmg/*.dmg "$bundle"/msi/*.msi "$bundle"/nsis/*.exe; do
@@ -313,17 +367,14 @@ EOF
 }
 
 # The partnerit-core package: .deb and .rpm on Linux, an archive on the other systems. Besides the program it carries the
-# helpers the core starts beside itself (askpass, MCP bridge, hook bridge: Unix-only, so not on Windows) and the pinned bd
-# (fetch.sh has no Windows version yet), the default system configuration and the jumphost notes.
+# helpers the core starts beside itself (askpass, MCP bridge, hook bridge) and the pinned bd; on Linux and macOS also the
+# default system configuration and the jumphost notes.
 build_core() { # <os>
   local os triple="$host_triple"
   os="$(os_family "$1")"
   echo "== core ($1, $triple)"
   build_core_binary "$triple" || return 1
-  if [ "$os" != windows ]; then
-    step_in "$PA" env -u CARGO_TARGET_DIR "${LIMITED[@]}" cargo build --release --locked -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge || return 1
-    step "${LIMITED[@]}" "$PA/sidecars/fetch.sh" || return 1
-  fi
+  build_core_extras "$triple" || return 1
   if [ "$os" = linux ]; then build_core_packages; else build_core_archive "$triple"; fi
 }
 
@@ -348,17 +399,33 @@ build_core_archive() { # <triple>
   case "$triple" in *-windows-*) ext=".exe" ;; esac
   name="partnerit-core-$version-$triple"
   if [ -n "$ext" ]; then
-    echo "  + archive $name.zip (partnerit-core.exe, LICENSE)"
+    echo "  + archive $name.zip (partnerit-core.exe and its helpers, sidecars/bin/$triple/bd.exe, LICENSE: extract into %LOCALAPPDATA%\\Programs\\PartnerIT)"
   else
     echo "  + archive $name.tar.gz (usr/local/bin: partnerit-core and its helpers; usr/local/lib/partnerit-core: bd; etc/partnerit-core/core.toml; LICENSE)"
   fi
   [ "$dry" = 0 ] || return 0
   stage="$WORK/core-$triple/$name"
   if [ -n "$ext" ]; then
-    mkdir -p "$stage" && cp "$PA/sidecars/bin/partnerit-core-$triple$ext" "$stage/partnerit-core$ext" && cp "$ROOT/LICENSE" "$stage/" || return 1
-    # Windows (Git Bash): a .zip, made by PowerShell, which every Windows has; GNU tar there cannot write one.
+    stage_windows_core "$triple" "$stage" && cp "$ROOT/LICENSE" "$stage/" || return 1
+    # Windows (Git Bash): a .zip, made by Python's zipfile (GNU tar there cannot write one, and Windows PowerShell 5.1's
+    # Compress-Archive may write backslashes in the names of entries below a folder; this port writes forward slashes).
+    # The archive holds one folder, <name>/, with the tree the installer's core component puts into the install folder.
+    local py="" cand
+    for cand in python3 python; do
+      if "$cand" -c 'import sys' >/dev/null 2>&1; then py="$cand"; break; fi
+    done
+    [ -n "$py" ] || { echo "  python is required to write the .zip" >&2; return 1; }
     rm -f "$OUT/$name.zip"
-    powershell.exe -NoProfile -NonInteractive -Command "Compress-Archive -Path '$(cygpath -w "$stage")' -DestinationPath '$(cygpath -w "$OUT/$name.zip")'" || return 1
+    "$py" -I - "$(cygpath -m "$stage")" "$(cygpath -m "$OUT/$name.zip")" "$name" <<'PYZIP' || return 1
+import os, sys, zipfile
+src, out, root = sys.argv[1:4]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for d, dirs, files in os.walk(src):
+        dirs.sort()
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            z.write(p, root + "/" + os.path.relpath(p, src).replace(os.sep, "/"))
+PYZIP
   else
     # The tree to extract below / (sudo tar -xzf <file> -C / --strip-components=1): the places the core and the window look in.
     root="$stage/usr/local"

@@ -38,17 +38,17 @@ preview account. In the window choose "Multi-user (server)" and the address `htt
 ## Status
 
 PartnerIT is in pre-release: v0.2.0 is published on GitHub Releases (Linux packages for x86_64 and arm64, the PartnerIT
-core for Windows as a `.zip`, and the server's container image), and it can be built from source. On Linux, SSH work, approvals, secret redaction and the
+core for Windows as a `.zip`, and the server's container image; the window's Windows installer is built by the release workflow and appears with the next release), and it can be built from source. On Linux, SSH work, approvals, secret redaction and the
 audit log work in the window, with the server or without it. Remote desktops (RDP, VNC) and the built-in browser are
 in progress: built and tested against local test containers, never run against a real Windows or macOS server or a
-real web panel. The release's Windows file is the core alone: there is no Windows build of the window to install yet. The PartnerIT core runs on Windows (tested on a
+real web panel. Until v0.2.2 the release's Windows file was the core alone; the window's installer follows (see [Installing on Windows](#installing-on-windows)). The PartnerIT core runs on Windows (tested on a
 Windows 11 virtual machine): it starts on demand, listens on a named pipe only the account can open, runs its terminals
 on ConPTY, and its SSH password prompt works over a named pipe too. The agents' connection to the core is built on
 named pipes there as well, but launching an agent on Windows is not implemented yet and is refused with that reason. The window built on Windows links its local core or starts it, and the core's SSH
 sessions work: on the test machine the core connected to an SSH server, ran a command and the audit log recorded it.
 A window on another computer can link a core on Windows over RDP, with nothing installed there beyond the core (in
 progress: the window's link code is tested against the Windows 11 virtual machine; the page's form that registers an
-RDP core is checked in the page's preview only). Packaging the window for Windows is in progress. macOS builds are not published yet: the window and the core have not
+RDP core is checked in the page's preview only). The window's Windows installer is **in progress**: the release workflow builds it, and installing it on a clean machine has not been tested yet. macOS builds are not published yet: the window and the core have not
 been tested on a Mac.
 
 ## What it does
@@ -417,7 +417,7 @@ and shows the login screen.
 `partnerit-core` program: the window carries no core, so it needs the `partnerit-core` package of its own version; it
 looks next to its own executable, then at the fixed places of an installed core (`/usr/bin/partnerit-core` on Linux,
 `/usr/local/bin/partnerit-core` on macOS, `%LOCALAPPDATA%\Programs\PartnerIT\partnerit-core.exe` and then
-`%ProgramFiles%\PartnerIT\partnerit-core.exe` on Windows), then on `PATH`, and when it finds none it says to install the `partnerit-core` package of the window's version) and puts it on
+`%ProgramFiles%\PartnerIT\partnerit-core.exe` on Windows; the Windows installer puts the core beside the window), then on `PATH`, and when it finds none it says to install the `partnerit-core` package of the window's version) and puts it on
 its list of cores. Remote cores are registered in the window: over WSS with the
 jumphost, the core's account and the one-time code that `partnerit-core pair` prints there (the window pins the core's
 certificate authority from that pairing; after `untrusted_certificate` register the same core again to pair anew), or
@@ -1066,6 +1066,36 @@ v0.1.1 asset. Run it with `scripts/run-limited.sh bash scripts/e2e-arch.sh`.
    its clone, then `git add PKGBUILD .SRCINFO && git commit -m "v0.2.0" && git push` there. Check a build first with
    `makepkg -s` in the directory.
 
+## Installing on Windows
+
+Status: **in progress**. The release workflow builds the installer, but installing it on a clean Windows machine has not been
+tested yet, and releases up to v0.2.2 carry only the core as a `.zip`. Windows on x86_64 only (the pinned `bd` has no
+Windows on ARM build).
+
+The window is one installer, `PartnerIT_<version>_x64-setup.exe` (NSIS, English or Polish by the system language), made for the
+account that runs it (no administrator's rights): the folder is `%LOCALAPPDATA%\Programs\PartnerIT`. It needs WebView2, which
+the installer downloads when Windows lacks it. The installer's components page has one optional component, **PartnerIT core on
+this computer**, ticked by default, the Windows counterpart of the Linux packages that only recommend the core (a window's
+cores can be on other computers, for example a jumphost):
+
+| Folder | Files | Installed |
+|---|---|---|
+| `%LOCALAPPDATA%\Programs\PartnerIT` | `partnerit-app.exe`, `uninstall.exe` | always |
+| the same folder | `partnerit-core.exe`, `partnerit-askpass.exe`, `partnerit-mcp-bridge.exe`, `partnerit-hook-bridge.exe` | with the core component |
+| `...\PartnerIT\sidecars\bin\x86_64-pc-windows-msvc` | `bd.exe` (the pinned `bd`) | with the core component |
+
+Untick the component when the window only connects to cores on other computers: the window still starts, finds no local
+core and opens the core wizard. The window looks for the core beside its own executable first, so the files above need no
+registration. The uninstaller (Settings, Apps, or `uninstall.exe`) removes all the files in the table; it does not remove the core's
+data (its audit log and settings), which are outside the install folder. A silent installation (`/S`) installs the core too; `/D=<folder>` sets
+the folder. The installer has no `.msi`: Tauri's WiX installer has no feature selection page, so an optional core there
+needs its own dialog sequence, which could not be tried before a Windows run.
+
+For a Windows jumphost, or a computer that only needs the core, use `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`
+from the release: it holds one folder with the same tree (`partnerit-core.exe`, the three helpers, `sidecars\bin\x86_64-pc-windows-msvc\bd.exe`,
+`LICENSE`). Extract its contents into `%LOCALAPPDATA%\Programs\PartnerIT`, where a window linking the core over RDP looks for it.
+Launching an agent on a Windows core is not implemented yet.
+
 ## Releases
 
 `scripts/release.sh <version>` makes a release; versions are `vMAJOR.MINOR.PATCH`. Every build of a release runs in the GitHub
@@ -1088,7 +1118,7 @@ scripts/release.sh v0.1.0 --publish --local             # as above, but this mac
 | Option | Meaning |
 |---|---|
 | `--only app,core,server` | what to build; default all three |
-| `--os linux,linux-arm64,windows,macos` | for which systems; default all four. `linux` is x86_64, `linux-arm64` is aarch64 (Raspberry Pi 4/5). v0.2.0 is published for `linux`, `linux-arm64` and `windows` only (`windows` is the core alone); macOS builds are not published yet because they are untested |
+| `--os linux,linux-arm64,windows,macos` | for which systems; default all four. `linux` is x86_64, `linux-arm64` is aarch64 (Raspberry Pi 4/5). v0.2.0 is published for `linux`, `linux-arm64` and `windows` only (`windows` is the core alone up to v0.2.2, then the window's installer and the core); macOS builds are not published yet because they are untested |
 | `--publish` | tag, GitHub release, the build of every requested system and of the image by the workflow (files, `SHA256SUMS-<system>`, the image on GHCR), and the DNF and APT repositories (see [Installing from the package repositories](#installing-from-the-package-repositories)) |
 | `--local` | build the host's system here (the files are signed here and uploaded with the release when combined with `--publish`; `SHA256SUMS` covers them); without `--publish` this is already the default |
 | `--dry-run` | print what would be done |
@@ -1119,9 +1149,7 @@ Status: in progress until the first workflow run and a test of the `.deb` on a r
 32-bit systems do not carry reliably. The Linux x86_64 build runs on `ubuntu-22.04`, the same old Ubuntu as the arm64 one, so the
 `.deb`, `.rpm` and `.AppImage` need glibc 2.35 or newer (a build on Ubuntu 24.04 would need 2.39). The commit must be on
 `origin/main` for the workflow to build it. The Tauri CLI (`cargo install tauri-cli
---version '^2' --locked`) is needed for the window only when you build it here (`--local` or a build without `--publish`). The window is **in progress for Windows**: the script reports it as
-blocked there (launching an agent is not implemented on Windows and the `bd` sidecar is not packaged for Windows), and the Windows
-job of the workflow builds the PartnerIT core alone, as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip` (the program only: the helpers and `bd` follow with the Windows window).
+--version '^2' --locked`) is needed for the window only when you build it here (`--local` or a build without `--publish`). The Windows job of the workflow (Git Bash, MSVC toolchain, `windows-latest`) builds the window as one NSIS installer with the optional core component (see [Installing on Windows](#installing-on-windows); the template is `packaging/windows/installer.nsi`, a copy of the bundler's own with the component added, so the Tauri CLI is pinned to 2.13.0 in the workflow and the template changes together with it) and the core as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip` (the program, its helpers and `bd`). **In progress** until the installer is tested on a clean machine.
 macOS installers (not published yet) are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
 `origin/main` or the version is not greater than the last tag.
 **Signed packages and repositories**: the workflow signs the `.rpm` files and the Arch packages it builds, on every Linux

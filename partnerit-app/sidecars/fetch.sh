@@ -3,8 +3,9 @@
 # verifying the archive and the extracted executable against sidecars/manifest.json. The terminal core is not
 # downloaded: sidecars/build-core.sh builds it from partnerit-core/.
 #
-# Requires: bash, curl, tar, sha256sum (or `shasum -a 256` on macOS) and python3 (reads the JSON manifest).
-# Supports Linux and macOS (x86_64, aarch64). Windows has no script yet.
+# Requires: bash, curl, tar (not on Windows), sha256sum (or `shasum -a 256` on macOS) and python3 (reads the JSON manifest;
+# on Windows also unpacks the .zip; `python` is accepted where there is no `python3`).
+# Supports Linux and macOS (x86_64, aarch64) and Windows x86_64 from Git Bash (the shell of GitHub's Windows runners).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,7 +13,13 @@ manifest="$here/manifest.json"
 
 die() { echo "fetch.sh: $*" >&2; exit 1; }
 
-for tool in curl tar python3; do
+# The Python of this machine: `python3`, or `python` where there is no working `python3` (Git Bash on Windows).
+py=""
+for cand in python3 python; do
+  if "$cand" -c 'import sys' >/dev/null 2>&1; then py="$cand"; break; fi
+done
+[ -n "$py" ] || die "required tool not found: python3"
+for tool in curl; do
   command -v "$tool" >/dev/null || die "required tool not found: $tool"
 done
 if command -v sha256sum >/dev/null; then
@@ -28,11 +35,13 @@ case "$(uname -s)/$(uname -m)" in
   Linux/aarch64|Linux/arm64)   triple=aarch64-unknown-linux-gnu ;;
   Darwin/x86_64)               triple=x86_64-apple-darwin ;;
   Darwin/arm64|Darwin/aarch64) triple=aarch64-apple-darwin ;;
-  *) die "unsupported platform: $(uname -s)/$(uname -m) (Windows is not covered by this script)" ;;
+  MINGW*/x86_64|MSYS*/x86_64|CYGWIN*/x86_64) triple=x86_64-pc-windows-msvc ;;
+  *) die "unsupported platform: $(uname -s)/$(uname -m) (Windows on aarch64 has no pinned bd)" ;;
 esac
+case "$triple" in *-windows-*) ;; *) command -v tar >/dev/null || die "required tool not found: tar" ;; esac
 
 # Prints "name<TAB>url<TAB>archive_sha256<TAB>binary_path<TAB>binary_sha256" for each entry of the platform.
-entries="$(python3 -I - "$manifest" "$triple" <<'PY'
+entries="$("$py" -I - "$manifest" "$triple" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1]))
 for e in m["platforms"].get(sys.argv[2], []):
@@ -57,12 +66,28 @@ while IFS=$'\t' read -r name url archive_sha binary_path binary_sha; do
   [ "$actual" = "$archive_sha" ] || die "$name: archive checksum mismatch: expected $archive_sha, got $actual"
 
   # Archive contents are untrusted: refuse absolute paths and ".." before extracting.
-  case "$url" in *.tar.gz) ;; *) die "$name: unsupported archive type: $url" ;; esac
-  tar -tzf "$archive" > "$dir/list" || die "$name: cannot list the archive"
-  if grep -Eq '^/|(^|/)\.\.(/|$)' "$dir/list"; then
-    die "$name: archive has an absolute or '..' member path"
-  fi
-  tar -xzf "$archive" -C "$dir/x" --no-same-owner || die "$name: extraction failed"
+  case "$url" in
+    *.tar.gz)
+      tar -tzf "$archive" > "$dir/list" || die "$name: cannot list the archive"
+      if grep -Eq '^/|(^|/)\.\.(/|$)' "$dir/list"; then
+        die "$name: archive has an absolute or '..' member path"
+      fi
+      tar -xzf "$archive" -C "$dir/x" --no-same-owner || die "$name: extraction failed"
+      ;;
+    *.zip)
+      # The Windows archive: the same check of the member names, then the extraction, both by Python's zipfile (GNU tar
+      # of Git Bash cannot read a zip).
+      "$py" -I - "$archive" "$dir/x" <<'PYZIP' || die "$name: cannot unpack the archive (or it has an absolute or '..' member path)"
+import re, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+for n in z.namelist():
+    if n.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", n) or ".." in re.split(r"[\\/]", n):
+        sys.exit("unsafe member path: " + n)
+z.extractall(sys.argv[2])
+PYZIP
+      ;;
+    *) die "$name: unsupported archive type: $url" ;;
+  esac
 
   bin="$dir/x/$binary_path"
   { [ -f "$bin" ] && [ ! -L "$bin" ]; } || die "$name: $binary_path not found in the archive"

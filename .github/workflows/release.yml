@@ -31,10 +31,12 @@
 # "build linux", signed there like the rpm files); the job "arch-aarch64" does the same for the arm64 .deb files, because the archlinux image has no arm64 build.
 # The pacman repositories are added by repos.yml (the release assets arch-x86_64 and arch-aarch64).
 #
-# Windows builds the terminal core only (a .zip with partnerit-core.exe): the window is still blocked there (Unix-only
-# agent-launch helpers and MCP socket server, no bd sidecar packaging; scripts/release.sh names the reason). The matrix
-# entry's "components" lists what a system can build; the Build step drops the rest of the requested components, so the
-# job succeeds and uploads the core. sidecars/build-core.sh runs in Git Bash with the MSVC toolchain of the runner.
+# Windows builds the window as one NSIS installer (PartnerIT_<v>_x64-setup.exe) with the optional component "PartnerIT core on
+# this computer" (packaging/windows/installer.nsi, which is the NSIS template of the bundler of the pinned Tauri CLI with that
+# component added), and the core as a .zip with the program, its helpers and bd, for a jumphost. The matrix entry's
+# "components" lists what a system can build; the Build step drops the rest of the requested components. scripts/release.sh,
+# sidecars/build-core.sh and sidecars/fetch.sh run in Git Bash with the MSVC toolchain of the runner. The Tauri CLI is pinned
+# to the version whose bundler the NSIS template was copied from: change both together.
 name: Release
 
 run-name: Release ${{ inputs.version || github.ref_name }}
@@ -135,7 +137,7 @@ jobs:
               linux) entry='{"os":"linux","runner":"ubuntu-22.04","blocked":false,"components":"app,core"}' ;;
               linux-arm64) entry='{"os":"linux-arm64","runner":"ubuntu-22.04-arm","blocked":false,"components":"app,core"}' ;;
               macos) entry='{"os":"macos","runner":"macos-latest","blocked":false,"components":"app,core"}' ;;
-              windows) entry='{"os":"windows","runner":"windows-latest","blocked":false,"components":"core"}' ;;
+              windows) entry='{"os":"windows","runner":"windows-latest","blocked":false,"components":"app,core"}' ;;
               *) echo "::error::unknown system '$os'"; exit 1 ;;
             esac
             matrix="$matrix$sep$entry"; sep=','
@@ -191,7 +193,7 @@ jobs:
 
       - name: Tauri CLI
         if: ${{ !matrix.blocked && contains(matrix.components, 'app') && contains(needs.plan.outputs.only, 'app') }}
-        run: cargo install tauri-cli --version '^2' --locked
+        run: cargo install tauri-cli --version 2.13.0 --locked
 
       # The terminal core's .deb and .rpm are made by cargo-deb and cargo-generate-rpm (Linux only). The cache action
       # keeps ~/.cargo/bin between runs, so they are compiled only when the cache is cold.
@@ -484,8 +486,8 @@ jobs:
           done
           gh release upload "$VERSION" --clobber -- *
 
-  # The DNF and APT indexes need the files of every system, so this waits for all the build jobs. Windows is expected to
-  # fail today, hence always(). A dispatched run does not do this (scripts/release.sh starts repos.yml itself, after its own
+  # The DNF and APT indexes need the files of every system, so this waits for all the build jobs (always(): one system's
+  # failure must not leave the Linux packages out of them). A dispatched run does not do this (scripts/release.sh starts repos.yml itself, after its own
   # machine's files are uploaded as well).
   repositories:
     needs: [plan, build, arch-aarch64]
