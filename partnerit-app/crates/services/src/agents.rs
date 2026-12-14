@@ -88,6 +88,7 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
         CliKind::Claude => ("claude", "Claude Code"),
         CliKind::Copilot => ("copilot", "GitHub Copilot CLI"),
         CliKind::Codex => ("codex", "Codex CLI"),
+        CliKind::OpenCode => ("opencode", "OpenCode"),
     }
 }
 
@@ -165,7 +166,8 @@ pub fn launchable(s: &CliState) -> Result<PathBuf, ApiError> {
     Ok(program)
 }
 
-/// The states of every CLI, read with `env` (off the async runtime: the status commands are processes).
+/// The states of every CLI ([`CliKind::ALL`]), read with `env` (off the async runtime: the status commands are
+/// processes).
 pub async fn cli_states(env: BTreeMap<String, String>) -> Vec<CliState> {
     tokio::task::spawn_blocking(move || CliKind::ALL.into_iter().map(|c| cli_state(c, &env)).collect())
         .await
@@ -327,7 +329,9 @@ pub fn end_of_record(terminal: Option<partnerit_core_client::Terminal>) -> Optio
 /// Copilot CLI runs its session-start hook only with the first prompt (checked with 1.0.124: not at start, not after
 /// the folder-trust question, not for a slash command); so does Codex CLI (0.177.4: `SessionStart` and every other hook
 /// fire only with the first prompt, design agent-clis-codex.md E12). A launch given a first prompt (`-i`, the
-/// self-test) starts with it, so its deadline counts from the start, like every Claude Code launch.
+/// self-test) starts with it, so its deadline counts from the start, like every Claude Code launch. OpenCode's guard plugin sends its
+/// session-start event when its server starts, before any prompt (spike job-oltp.1, case T), so it counts from the
+/// start too.
 pub fn deadline_waits_for_prompt(cli: CliKind, first_prompt: Option<&str>) -> bool {
     matches!(cli, CliKind::Copilot | CliKind::Codex) && first_prompt.is_none_or(str::is_empty)
 }
@@ -665,6 +669,8 @@ impl Agents {
                 match cli {
                     CliKind::Claude | CliKind::Codex => extra_args.push(p),
                     CliKind::Copilot => extra_args.extend(["-i".to_string(), p]),
+                    // OpenCode's TUI takes the first prompt with `--prompt` (design `agent-clis-opencode.md`).
+                    CliKind::OpenCode => extra_args.extend(["--prompt".to_string(), p]),
                 }
             }
             let request = LaunchRequest {
@@ -1081,6 +1087,7 @@ mod tests {
         assert!(deadline_waits_for_prompt(CliKind::Codex, None));
         assert!(deadline_waits_for_prompt(CliKind::Codex, Some("")));
         assert!(!deadline_waits_for_prompt(CliKind::Codex, Some("say hi")));
+        assert!(!deadline_waits_for_prompt(CliKind::OpenCode, None));
 
         let wait = Duration::from_secs(30);
         let none = GuardState::default();
@@ -1196,7 +1203,12 @@ else echo 'Not logged in'; exit 1; fi
         let t = tempfile::tempdir().unwrap();
         let (home, env) = fake_account(t.path());
         crate::rt::block_on(async {
-            let states = cli_states(env.clone()).await;
+            // Every CLI kind is probed; the fake account has Claude Code and Copilot CLI only (OpenCode's state is
+            // package oc-2's).
+            let all = cli_states(env.clone()).await;
+            assert_eq!(all.iter().map(|s| s.cli).collect::<Vec<_>>(), CliKind::ALL);
+            let two = |v: Vec<CliState>| v.into_iter().filter(|s| matches!(s.cli, CliKind::Claude | CliKind::Copilot)).collect::<Vec<_>>();
+            let states = two(all);
             let page: Vec<serde_json::Value> = states.iter().map(|s| serde_json::to_value(AgentCli::of(s)).unwrap()).collect();
             assert_eq!(page[0]["cli"], "claude");
             assert_eq!(page[0]["installed"], true);
@@ -1216,7 +1228,7 @@ else echo 'Not logged in'; exit 1; fi
             std::fs::create_dir_all(home.join(".copilot")).unwrap();
             std::fs::write(home.join(".copilot/config.json"), r#"{"loggedInUsers": [{"host": "https://github.com", "login": "fake-user"}]}"#)
                 .unwrap();
-            for s in cli_states(env.clone()).await {
+            for s in two(cli_states(env.clone()).await) {
                 assert_eq!(launchable(&s).unwrap(), home.join(".local/bin").join(s.cli.as_str()));
                 assert!(!serde_json::to_string(&AgentCli::of(&s)).unwrap().contains("fake-user"));
             }
@@ -1261,6 +1273,8 @@ else echo 'Not logged in'; exit 1; fi
     #[test]
     fn unknown_cli_names_are_refused() {
         assert_eq!(parse_cli("claude").unwrap(), CliKind::Claude);
+        assert_eq!(parse_cli("opencode").unwrap(), CliKind::OpenCode);
+        assert_eq!(cli_names(CliKind::OpenCode), ("opencode", "OpenCode"));
         assert_eq!(parse_cli("Claude").unwrap_err().code, "agent_cli_unknown");
         assert_eq!(parse_cli("codex").unwrap(), CliKind::Codex);
     }

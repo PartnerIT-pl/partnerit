@@ -175,6 +175,8 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                     "tool_input": {"command": ssh}, "tool_use_id": "call_fake_1"});
                 (command, event)
             }
+            // oc-2: OpenCode launch (this loop runs Claude Code and Copilot CLI only).
+            CliKind::OpenCode => unreachable!("not in this test's list"),
         };
         let w = work.clone();
         let (out, code) = tokio::task::spawn_blocking(move || run_hook(&command, &event, &w)).await.unwrap();
@@ -196,6 +198,7 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                 assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny", "{v}");
                 v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
             }
+            CliKind::OpenCode => unreachable!("not in this test's list"),
         };
         assert!(reason.contains("PartnerIT") && reason.contains("MCP tools"), "{cli:?}: the reason points to the application's tools: {reason}");
 

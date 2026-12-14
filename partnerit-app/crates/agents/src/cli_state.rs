@@ -102,6 +102,7 @@ pub fn login_command(cli: CliKind) -> &'static str {
         CliKind::Copilot => "copilot login",
         // The device-code login needs no browser on the core's computer (a jumphost; design agent-clis-codex.md).
         CliKind::Codex => "codex login --device-auth",
+        CliKind::OpenCode => "opencode auth login",
     }
 }
 
@@ -171,6 +172,8 @@ pub fn find_outside_path(cli: CliKind, home: &Path) -> Option<PathBuf> {
     find_program(name, Some(&joined)).or_else(|| match cli {
         CliKind::Claude => claude_native_version(home),
         CliKind::Copilot | CliKind::Codex => None,
+        // oc-2: OpenCode launch (its curl installer's `~/.opencode/bin` and mise's shims).
+        CliKind::OpenCode => None,
     })
 }
 
@@ -194,6 +197,18 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
         CliKind::Claude => claude_login(&program, env, home.as_deref()),
         CliKind::Copilot => copilot_login(env, home.as_deref()),
         CliKind::Codex => codex_login(&program, env, home.as_deref()),
+        // oc-2: OpenCode launch. Until it exists OpenCode is reported as not installed, so that no launch of it is
+        // offered or started.
+        CliKind::OpenCode => {
+            return CliState {
+                cli,
+                program: None,
+                outside_path: None,
+                login: None,
+                method: None,
+                detail: Some("OpenCode launch is not implemented yet".into()),
+            }
+        }
     };
     CliState { cli, program: Some(program), outside_path: None, login: Some(login), method, detail }
 }

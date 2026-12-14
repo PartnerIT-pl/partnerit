@@ -632,6 +632,9 @@ fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
         // Codex reads its servers from the launch's own `config.toml`; this file only records the same server.
         CliKind::Claude | CliKind::Codex => json!({"type": "stdio", "command": bridges.program, "args": args}),
         CliKind::Copilot => json!({"type": "local", "command": bridges.program, "args": args, "tools": ["*"]}),
+        // oc-2: OpenCode launch. OpenCode takes its MCP server in the inline configuration, not from this file; the
+        // launch stops in `prepare` before it is used.
+        CliKind::OpenCode => Value::Null,
     };
     json!({"mcpServers": {MCP_SERVER_NAME: server}})
 }
@@ -1161,6 +1164,10 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             // Kept with the user's configuration too: the user's plugins come in by `--plugin-dir` (above).
             launch.env.insert("COPILOT_PLUGIN_DIR_ONLY".into(), "true".into());
             launch.env.insert("COPILOT_AUTO_UPDATE".into(), "false".into());
+        }
+        // oc-2: OpenCode launch. The error drops `launch`, which removes the launch directory again.
+        CliKind::OpenCode => {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "OpenCode launch is not implemented yet"));
         }
     }
     if let Some(m) = &req.model {

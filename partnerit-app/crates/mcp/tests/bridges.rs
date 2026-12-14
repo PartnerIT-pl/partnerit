@@ -973,6 +973,147 @@ async fn hook_bridge_fails_closed_in_both_formats() {
     assert!(is_claude_deny(&out), "{out}");
 }
 
+/// The payload OpenCode's guard plugin sends for a `shell` call (Claude-shaped, design `agent-clis-opencode.md`).
+fn opencode_pre(cmd: &str) -> Value {
+    json!({"session_id":"ses_fake","hook_event_name":"PreToolUse","tool_name":"shell","tool_input":{"command":cmd,"workdir":"/tmp","description":"FAKE-CONTENT"},
+        "tool_use_id":"call_1","cwd":"/tmp","agent":"build"})
+}
+
+fn opencode_line(out: &str) -> Value {
+    assert_eq!(out.lines().count(), 1, "one line: {out:?}");
+    serde_json::from_str(out).unwrap_or_else(|_| panic!("not JSON: {out:?}"))
+}
+
+fn is_opencode(out: &str, decision: &str) -> bool {
+    let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
+    v["decision"] == json!(decision) && (decision == "allow" || v["reason"].is_string())
+}
+
+/// job-oltp oc-1: `--cli opencode` prints one line of JSON with a `decision` for pre-tool and prompt events, an
+/// explicit `allow` among them (OpenCode's plugin refuses on silence), `replace` with the output for a post-tool
+/// event, and nothing for other events.
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_decisions_through_the_bridge() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (conv, _, key) = app.launch("conv-fake-opencode", CliKind::OpenCode);
+    let s = app.socket();
+
+    let (out, code, _) = hook("opencode", "SessionStart", &s, &key, &json!({"hook_event_name":"SessionStart","cwd":"/tmp"}), 3000).await;
+    assert_eq!((out.as_str(), code), ("", Some(0)), "other events print nothing");
+
+    // Pre-tool: a guarded program is denied, an ordinary command explicitly allowed.
+    let (out, code, _) = hook("opencode", "PreToolUse", &s, &key, &opencode_pre("env ssh -V"), 3000).await;
+    let v = opencode_line(&out);
+    assert!(is_opencode(&out, "deny") && code == Some(0), "{v}");
+    assert!(v["reason"].as_str().unwrap().contains("application's MCP tools"), "{v}");
+    let (out, _, _) = hook("opencode", "PreToolUse", &s, &key, &opencode_pre("ls -la"), 3000).await;
+    assert_eq!(opencode_line(&out), json!({"decision": "allow"}));
+    // A credential file read with OpenCode's `read` (path in `path`).
+    let read = json!({"hook_event_name":"PreToolUse","tool_name":"read","tool_input":{"path":"/home/u/.ssh/id_ed25519"},"tool_use_id":"call_2","cwd":"/tmp"});
+    let (out, _, _) = hook("opencode", "PreToolUse", &s, &key, &read, 3000).await;
+    assert!(is_opencode(&out, "deny") && out.contains("file.credential.ssh-private-key"), "{out}");
+    // The application's own MCP tool, named `<server>_<tool>`, is allowed.
+    let mcp = json!({"hook_event_name":"PreToolUse","tool_name":"partnerit_partnerit_status","tool_input":{},"tool_use_id":"call_3","cwd":"/tmp"});
+    let (out, _, _) = hook("opencode", "PreToolUse", &s, &key, &mcp, 3000).await;
+    assert_eq!(opencode_line(&out), json!({"decision": "allow"}));
+
+    // Prompt: allowed explicitly, blocked with a secret.
+    let (out, _, _) = hook("opencode", "UserPromptSubmit", &s, &key, &json!({"hook_event_name":"UserPromptSubmit","prompt":"FAKE-CONTENT"}), 3000).await;
+    assert_eq!(opencode_line(&out), json!({"decision": "allow"}));
+    let (out, _, _) = hook("opencode", "UserPromptSubmit", &s, &key, &json!({"hook_event_name":"UserPromptSubmit","prompt":format!("use {token}")}), 3000).await;
+    assert!(is_opencode(&out, "block") && out.contains("text.secret.github.token") && !out.contains(&token[4..]), "{out}");
+
+    // Post-tool: a result with a secret is replaced in its own structure; one without prints nothing.
+    let result = json!({"hook_event_name":"PostToolUse","tool_name":"partnerit_partnerit_status","tool_use_id":"call_4","tool_response":{
+        "output":format!("pong {token}"),"content":[{"type":"text","text":format!("pong {token}")}],"metadata":{"truncated":false}}});
+    let (out, _, _) = hook("opencode", "PostToolUse", &s, &key, &result, 3000).await;
+    let v = opencode_line(&out);
+    let r = "pong ghp_[REDACTED:github-token:1]";
+    assert_eq!(v, json!({"decision":"replace","output":{"output":r,"content":[{"type":"text","text":r}],"metadata":{"truncated":false}}}));
+    let shell = json!({"hook_event_name":"PostToolUse","tool_name":"shell","tool_use_id":"call_5","tool_response":{
+        "output":{"exitCode":0,"wallTimeSeconds":0.1,"output":"FAKE-CONTENT\n"},"content":[{"type":"text","text":"FAKE-CONTENT\n"}]}});
+    let (out, _, _) = hook("opencode", "PostToolUse", &s, &key, &shell, 3000).await;
+    assert_eq!(out, "");
+
+    let hooks: Vec<Value> = app
+        .records()
+        .iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conv.as_str()))
+        .filter_map(|r| match &r.event {
+            Event::AgentHook { .. } => Some(r.event.data()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hooks.len(), 9, "{hooks:?}");
+    assert!(hooks.iter().all(|h| h["cli"] == json!("opencode")), "{hooks:?}");
+    assert_eq!((&hooks[1]["tool"], &hooks[1]["programs"], &hooks[1]["decision"]), (&json!("shell"), &json!(["ssh"]), &json!("deny")));
+    assert_eq!((&hooks[2]["basis"], &hooks[2]["decision"]), (&json!("no"), &json!("allow")));
+    assert_eq!(hooks[7]["output_replaced"], json!(true));
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(!raw.contains("FAKE-CONTENT") && !raw.contains(&token[4..]));
+}
+
+/// job-oltp oc-1: with `--cli opencode` the watchdog and every fail-closed path print OpenCode's refusal and block
+/// forms; a post-tool event prints nothing (the plugin then leaves the result unchanged).
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_hook_bridge_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("k");
+    std::fs::write(&key, "ab".repeat(32)).unwrap();
+    let down = dir.path().join("absent.sock");
+    let stalled = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), None).await;
+    let garbage = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), Some("garbage\n")).await;
+    let bound = 800;
+    for (name, sock) in [("down", &down), ("stalled (watchdog)", &stalled), ("garbage", &garbage)] {
+        let (out, code, took) = hook("opencode", "PreToolUse", sock, &key, &opencode_pre("ls"), bound).await;
+        let v = opencode_line(&out);
+        assert!(is_opencode(&out, "deny") && code == Some(0), "{name}: {v}");
+        assert!(v["reason"].as_str().unwrap().contains("fail-closed"), "{name}: {v}");
+        assert!(took < Duration::from_millis(bound) + LOAD_MARGIN, "{name}: took {took:?}");
+        let (out, _, _) = hook("opencode", "UserPromptSubmit", sock, &key, &json!({"prompt":"FAKE-CONTENT"}), bound).await;
+        assert!(is_opencode(&out, "block") && out.contains("fail-closed"), "{name}: {out}");
+        let (out, code, _) = hook("opencode", "PostToolUse", sock, &key, &json!({"tool_name":"shell","tool_response":{"content":[]}}), bound).await;
+        assert_eq!((out.as_str(), code), ("", Some(0)), "{name}");
+    }
+}
+
+/// job-oltp oc-1: an oversized OpenCode post-tool event is withheld in OpenCode's result frame, without any key or
+/// string of the original output.
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_oversized_results_are_withheld_in_its_frame() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (_, _, key) = app.launch("conv-fake-big-opencode", CliKind::OpenCode);
+    let s = app.socket();
+    let big = oversized_text(&token, 160_000);
+    let withheld = |t: &str| t.contains("Output withheld by the PartnerIT application") && !t.contains("FAKE-OVERSIZED") && !t.contains(&token[4..]);
+    let shell = json!({"tool_name":"shell","tool_use_id":"call_big_1","tool_input":{"command":"cat big.txt"},"tool_response":{
+        "output":{"exitCode":0,"wallTimeSeconds":1.5,"fullOutputPath":"/tmp/FAKE-OVERSIZED-path","output":big},
+        "content":[{"type":"text","text":big}],"metadata":{"FAKE-OVERSIZED-key":"x"}}});
+    let (out, code, _) = hook("opencode", "PostToolUse", &s, &key, &shell, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(withheld(&out), "{}", &out[..out.len().min(600)]);
+    let v = opencode_line(&out);
+    assert_eq!(v["decision"], json!("replace"));
+    let o = &v["output"];
+    assert_eq!((&o["output"]["exitCode"], &o["output"]["wallTimeSeconds"]), (&json!(0), &json!(1.5)), "{o}");
+    assert!(withheld(o["output"]["output"].as_str().unwrap_or_default()) && o.get("metadata").is_none(), "{o}");
+    assert!(o["content"].as_array().is_some_and(|a| a.len() == 1 && a[0]["type"] == json!("text")), "{o}");
+    let mcp = json!({"tool_name":"partnerit_tmux_ssh_run","tool_use_id":"call_big_2","tool_response":{"output":big,"content":[{"type":"text","text":big}]}});
+    let (out, _, _) = hook("opencode", "PostToolUse", &s, &key, &mcp, 5000).await;
+    let o = opencode_line(&out)["output"].clone();
+    assert!(withheld(o["output"].as_str().unwrap_or_default()) && withheld(o["content"][0]["text"].as_str().unwrap_or_default()), "{o}");
+    // The incidents: unchecked, and replaced in the structure OpenCode honours for every tool.
+    let reach: Vec<String> = app
+        .records()
+        .iter()
+        .filter(|r| matches!(r.event, Event::SecretDetected { .. }))
+        .map(|r| serde_json::to_value(&r.event).unwrap()["data"]["reached"]["model"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(reach, ["no", "no"]);
+}
+
 /// job-gpf: the launch's current directory follows the `cwd` its CLI reports with any hook event (Copilot CLI's `/cd`),
 /// the change is recorded and announced, and a held command is measured in the directory it would run in: the event's
 /// own `cwd`, or the last known one when a payload has none. job-4ga: the end of a launch says how it ended.

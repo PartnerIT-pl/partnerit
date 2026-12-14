@@ -26,27 +26,31 @@ pub enum CliKind {
     Copilot,
     /// OpenAI Codex CLI (`codex`).
     Codex,
+    /// OpenCode (`opencode`), guarded by a server plugin that calls the hook bridge (design `agent-clis-opencode.md`).
+    OpenCode,
 }
 
 impl CliKind {
-    /// Every kind, in the order the page lists them.
-    pub const ALL: [CliKind; 3] = [CliKind::Claude, CliKind::Copilot, CliKind::Codex];
+    /// Every kind, in the order the page lists them (the CLIs whose state the core reads).
+    pub const ALL: [CliKind; 4] = [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode];
 
-    /// `claude`, `copilot` or `codex`.
+    /// `claude`, `copilot`, `codex` or `opencode`.
     pub fn as_str(self) -> &'static str {
         match self {
             CliKind::Claude => "claude",
             CliKind::Copilot => "copilot",
             CliKind::Codex => "codex",
+            CliKind::OpenCode => "opencode",
         }
     }
 
-    /// Parses `claude`, `copilot` or `codex`.
+    /// Parses `claude`, `copilot`, `codex` or `opencode`.
     pub fn parse(s: &str) -> Option<CliKind> {
         match s {
             "claude" => Some(CliKind::Claude),
             "copilot" => Some(CliKind::Copilot),
             "codex" => Some(CliKind::Codex),
+            "opencode" => Some(CliKind::OpenCode),
             _ => None,
         }
     }

@@ -142,7 +142,8 @@ impl Decision {
 /// A tool use, read from a pre-tool or post-tool payload of either CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ToolUse {
-    /// Tool name as the CLI names it (`Bash`, `bash`, `mcp__partnerit__partnerit_status`, `partnerit-partnerit_status`, ...).
+    /// Tool name as the CLI names it (`Bash`, `bash`, `shell`, `mcp__partnerit__partnerit_status`, `partnerit-partnerit_status`,
+    /// OpenCode's `partnerit_partnerit_status`, ...).
     pub tool: String,
     /// The CLI's identifier of the call.
     pub call_id: Option<String>,
@@ -171,9 +172,15 @@ pub fn tool_use(payload: &Value) -> ToolUse {
         "Bash" | "bash" | "powershell" => field("command"),
         // Copilot sends input to a running asynchronous shell with `write_bash`: the input is a command line too.
         "write_bash" | "write_powershell" => field("input"),
+        // OpenCode's shell tool (`shell`, input `command`, `workdir`); neither Claude Code nor Copilot CLI has a tool of
+        // that name.
+        "shell" => field("command"),
         _ => None,
     };
-    ToolUse { tool, call_id, command, cwd: s("cwd") }
+    // OpenCode's plugin fills `cwd` from the shell's `workdir`; an absolute `workdir` still tells where the command
+    // runs when a payload has no `cwd`.
+    let cwd = s("cwd").or_else(|| (tool == "shell").then(|| field("workdir")).flatten().filter(|w| std::path::Path::new(w).is_absolute()));
+    ToolUse { tool, call_id, command, cwd }
 }
 
 /// On what grounds the pre-tool policy decided.
@@ -501,6 +508,34 @@ mod tests {
         assert!(matches!(d.decision, Decision::Deny { .. }));
         let u = tool_use(&copilot_bash("ls"));
         assert_eq!((u.tool.as_str(), u.call_id.as_deref()), ("bash", Some("c1")));
+    }
+
+    /// OpenCode's plugin sends Claude-shaped payloads; its shell tool is `shell` with `command` and `workdir`.
+    #[test]
+    fn opencode_shell_is_classified_like_bash() {
+        let shell = |cmd: &str| json!({"hook_event_name":"PreToolUse","session_id":"ses_1","tool_name":"shell",
+            "tool_input":{"command":cmd,"workdir":"/srv/w","timeout":1000},"tool_use_id":"call_1","cwd":"/srv/w"});
+        for cmd in ["ssh -V", "env ssh -V", "bash -c 'ssh -V'", "/usr/bin/ssh -V", "bd list"] {
+            let d = decide(CliKind::OpenCode, shell(cmd));
+            assert!(matches!(d.decision, Decision::Deny { .. }) && matches!(d.basis, Basis::Runs(_)), "{cmd}: {d:?}");
+        }
+        let d = decide(CliKind::OpenCode, shell("ls -la"));
+        assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::No));
+        let u = tool_use(&shell("ls"));
+        assert_eq!(
+            (u.tool.as_str(), u.call_id.as_deref(), u.command.as_deref(), u.cwd.as_deref()),
+            ("shell", Some("call_1"), Some("ls"), Some("/srv/w"))
+        );
+        // Without `cwd`, an absolute `workdir` says where the command runs; a relative one does not.
+        let u = tool_use(&json!({"tool_name":"shell","tool_input":{"command":"ls","workdir":"/srv/x"}}));
+        assert_eq!(u.cwd.as_deref(), Some("/srv/x"));
+        let u = tool_use(&json!({"tool_name":"shell","tool_input":{"command":"ls","workdir":"sub"}}));
+        assert_eq!(u.cwd, None);
+        // OpenCode's MCP tools (`<server>_<tool>`) and its file tools are not shell tools.
+        for (tool, input) in [("partnerit_partnerit_status", json!({})), ("read", json!({"path":"/x/ssh"}))] {
+            let d = decide(CliKind::OpenCode, json!({"tool_name":tool,"tool_input":input}));
+            assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::NotShell), "{tool}");
+        }
     }
 
     #[test]

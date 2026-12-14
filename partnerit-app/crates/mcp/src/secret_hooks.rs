@@ -1,5 +1,8 @@
 //! Secret leak control on the agents' own routes (plan, "Secret leak control"; work package 6.2): the hook events of
-//! Claude Code, Copilot CLI and Codex CLI, with the detector of `partnerit-secrets`.
+//! Claude Code, Copilot CLI, Codex CLI and OpenCode, with the detector of `partnerit-secrets`. OpenCode (job-oltp) is handled like Claude
+//! Code: a credential-file read (`read`, `grep`, `shell`) is denied, every tool result with a hit is replaced (its
+//! guard plugin replaces the whole result, so `reached.model` is `no` for every tool), and a prompt with a secret is
+//! blocked.
 //!
 //! | Event | Claude Code | Copilot CLI | Codex CLI |
 //! |---|---|---|---|
@@ -51,11 +54,17 @@ pub fn route(cli: CliKind) -> Route {
         CliKind::Claude => Route::ClaudeCodeTool,
         CliKind::Copilot => Route::CopilotTool,
         CliKind::Codex => Route::CodexTool,
+        // Stand-in: `Route` (partnerit-secrets) and the audit's route have no OpenCode value yet, and adding one changes
+        // the audit record format, outside this work package (job-oltp oc-1). OpenCode's own tools behave like Claude
+        // Code's on this route (reads refused before, every result replaced after), and the incident's origin names
+        // the CLI (`opencode`).
+        CliKind::OpenCode => Route::ClaudeCodeTool,
     }
 }
 
-/// The file tools whose path is read (by name, both CLIs), and the input fields that carry the path.
-const READ_TOOLS: &[&str] = &["Read", "Grep", "NotebookRead", "view", "grep", "rg"];
+/// The file tools whose path is read (by name, all CLIs), and the input fields that carry the path. OpenCode's
+/// `read` and `grep` take the path in `path` (OpenCode 2.5.1, `packages/core/src/tool/plugin/read.ts`, `grep.ts`).
+const READ_TOOLS: &[&str] = &["Read", "Grep", "NotebookRead", "view", "grep", "rg", "read"];
 const PATH_FIELDS: &[&str] = &["file_path", "path", "notebook_path"];
 
 /// The tool's input object, from either CLI's payload (`tool_input`, `toolArgs` as an object or a JSON string).
@@ -168,6 +177,10 @@ impl SecretHooks {
             // the replacement, for `Bash` and an MCP tool). The mechanism does not depend on the tool, so every tool's
             // output is replaced; the record says `no` only for the two the spike saw.
             (CliKind::Codex, false) => (Some(red.clone()), if replacement_verified(cli, &tool.tool) { Reach::No } else { Reach::Unknown }),
+            // OpenCode: the whole tool result (`{output, content, metadata}`) with its strings redacted, every field
+            // kept; the plugin sets it as the result, which both the model and OpenCode's database then hold (spike
+            // job-oltp.1, case B).
+            (CliKind::OpenCode, false) => (Some(red.clone()), if replacement_verified(cli, &tool.tool) { Reach::No } else { Reach::Unknown }),
         };
         // The CLI may keep the original in its own session files: unknown for the disk.
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
@@ -212,6 +225,8 @@ impl SecretHooks {
             // agent-clis-codex.md E6: 0 tokens).
             CliKind::Claude | CliKind::Codex => (Reach::No, true),
             CliKind::Copilot => (Reach::Yes, false),
+            // OpenCode's plugin throws in the prompt hook: the prompt never reaches the model (spike job-oltp.1, case C).
+            CliKind::OpenCode => (Reach::No, true),
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let mut o = Outcome::default();
@@ -288,7 +303,19 @@ fn mcp_tool(cli: CliKind, tool: &str) -> bool {
         // Codex CLI 0.177.4 names them like Claude Code (`mcp__partnerit__partnerit_ping`, design agent-clis-codex.md E11).
         CliKind::Claude | CliKind::Codex => tool.starts_with("mcp__"),
         CliKind::Copilot => tool.contains('-'),
+        // OpenCode names them `<server>_<tool>` (`partnerit_partnerit_status`); its own tools with an underscore are
+        // the ones below (OpenCode 2.5.1 tools page and `packages/core/src/tool/plugin/`).
+        CliKind::OpenCode => tool.contains('_') && !opencode_builtin(tool),
     }
+}
+
+/// OpenCode 2.5.1's own tools whose names contain an underscore, so that they are not taken for MCP tools (names from
+/// `packages/core/src/tool/plugin/*.ts` and the tools page). Only [`replacement_verified`] asks, and it is true for
+/// every OpenCode tool, so a name missing here changes no decision.
+fn opencode_builtin(tool: &str) -> bool {
+    const NAMES: &[&str] = &["generate_image", "generate_video", "request_secret", "list_mcp_events", "list_mcp_resources", "read_mcp_resource"];
+    const PREFIXES: &[&str] = &["opencode_", "automation_", "browser_", "artifact_", "worktree_"];
+    NAMES.contains(&tool) || PREFIXES.iter().any(|p| tool.starts_with(p))
 }
 
 /// The tools whose replaced output was seen to reach the model replaced: Claude Code `Read` (in its full structure,
@@ -300,6 +327,9 @@ fn replacement_verified(cli: CliKind, tool: &str) -> bool {
             CliKind::Claude => tool == "Read",
             CliKind::Copilot => tool == "view",
             CliKind::Codex => tool == "Bash",
+            // Every tool: the plugin replaces the whole result in `execute.after`, and the replaced text is what the
+            // model got and what OpenCode's database holds (spike job-oltp.1, case B: no original left in it).
+            CliKind::OpenCode => true,
         }
 }
 
@@ -423,6 +453,52 @@ mod tests {
         // A credential file read through Codex's shell is denied before it runs.
         let p = json!({"tool_name": "Bash", "tool_input": {"command": "cat ~/.ssh/id_ed25519"}});
         assert!(matches!(h.pre_tool(&Who::default(), CliKind::Codex, &tool_use(&p), &p).decision, Some(Decision::Deny { .. })));
+    /// OpenCode (job-oltp): its plugin sends Claude-shaped payloads; `read` takes the path in `path`, the result is
+    /// `{output, content, metadata}`, and every replacement reaches the model replaced.
+    #[test]
+    fn opencode_reads_results_and_prompts() {
+        let h = SecretHooks::default();
+        let t = token();
+        for p in [
+            json!({"tool_name": "read", "tool_input": {"path": "/home/u/.ssh/id_ed25519"}, "tool_use_id": "call_1"}),
+            json!({"tool_name": "shell", "tool_input": {"command": "cat ~/.aws/credentials", "workdir": "/w"}, "tool_use_id": "call_2"}),
+        ] {
+            let o = h.pre_tool(&Who::default(), CliKind::OpenCode, &tool_use(&p), &p);
+            assert!(matches!(o.decision, Some(Decision::Deny { .. })), "{p}");
+            assert_eq!(o.incidents[0].location.origin, Origin::Hook { cli: "opencode".into(), event: "pre_tool".into() });
+        }
+        let p = json!({"tool_name": "read", "tool_input": {"path": "/srv/app/notes.txt"}});
+        assert!(h.pre_tool(&Who::default(), CliKind::OpenCode, &tool_use(&p), &p).decision.is_none());
+
+        // An MCP tool's result: every string replaced, every field kept.
+        let p = json!({"tool_name": "partnerit_partnerit_status", "tool_use_id": "call_3", "tool_response": {
+            "output": format!("pong {t}"), "content": [{"type": "text", "text": format!("pong {t}")}], "metadata": {"truncated": false}}});
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::OpenCode, &tool_use(&p), &p, false);
+        let Some(Decision::Replace { output }) = &o.decision else { panic!("{:?}", o.decision) };
+        let r = "pong ghp_[REDACTED:github-token:1]";
+        assert_eq!(output, &json!({"output": r, "content": [{"type": "text", "text": r}], "metadata": {"truncated": false}}));
+        assert_eq!((o.incidents[0].reached.model, o.incidents[0].route), (Reach::No, route(CliKind::OpenCode)));
+        assert!(mcp_tool(CliKind::OpenCode, "partnerit_partnerit_status") && !mcp_tool(CliKind::OpenCode, "generate_image"));
+        assert!(!mcp_tool(CliKind::OpenCode, "shell"));
+
+        // A shell result: `output` is the structured output; its strings are replaced, the exit code kept.
+        let p = json!({"tool_name": "shell", "tool_use_id": "call_4", "tool_response": {
+            "output": {"exitCode": 0, "wallTimeSeconds": 0.1, "output": format!("x {t}\n")}, "content": [{"type": "text", "text": format!("x {t}\n")}]}});
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::OpenCode, &tool_use(&p), &p, false);
+        let Some(Decision::Replace { output }) = &o.decision else { panic!("{:?}", o.decision) };
+        assert_eq!(output["output"]["exitCode"], json!(0));
+        assert_eq!(output["output"]["output"], json!("x ghp_[REDACTED:github-token:1]\n"));
+        assert_eq!(o.incidents[0].reached.model, Reach::No);
+
+        // A failed call is only detected.
+        let p = json!({"tool_name": "shell", "error": format!("failed {t}")});
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::OpenCode, &tool_use(&p), &p, true);
+        assert!(o.decision.is_none() && o.incidents[0].reached.model == Reach::Yes);
+
+        // A prompt with a secret is blocked.
+        let o = h.prompt(&conv(), &Who::default(), CliKind::OpenCode, &format!("use {t} please"));
+        assert!(matches!(&o.decision, Some(Decision::Block { reason }) if !reason.contains(&t)));
+        assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::UserPrompt, Reach::No));
     }
 
     #[test]
