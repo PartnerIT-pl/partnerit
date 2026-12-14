@@ -34,6 +34,9 @@ partnerit-link = { path = "../crates/link", features = ["wss"] }
 partnerit-ssh = { path = "../crates/ssh" }
 # The RDP connection of a link to a core on a Windows computer: the logon and the link channel (src/rdp_link.rs).
 partnerit-rdp = { path = "../crates/rdp" }
+# The pictures of the core installation's view of its RDP session (src/core_install/view.rs): the encoder of a core's RDP
+# view, without the core's services.
+partnerit-picture = { path = "../crates/picture" }
 # `window`: the browsers of a core's local web sessions run on this computer, every connection through the core
 # (src/core_link.rs, src/files.rs).
 partnerit-web = { path = "../crates/web", features = ["window"] }

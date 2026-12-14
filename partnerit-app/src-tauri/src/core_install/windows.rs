@@ -1,13 +1,15 @@
 //! One run of an installation on a Windows account over RDP (`core_install`): one logon with the PowerShell worker
 //! (`rdp_link::WorkerSession`), the file put on the connection's drive, one worker job per step. A job's output
-//! arrives when the job ends (the worker writes it then), so a Windows step shows its output at its end.
+//! arrives when the job ends (the worker writes it then), so a Windows step shows its output at its end. The run's
+//! connection goes to the sink while it is open, so the page can show the session; the `uac_install` job of
+//! `elevated_uac` waits for the person's answer to the UAC prompt in it ([`UAC_WAIT`]).
 
-use super::plan::{parse_windows_probe, windows_probe, Place, Step, WindowsFacts};
+use super::plan::{parse_windows_probe, windows_probe, Place, Step, WindowsFacts, UAC_ACCEPTED, UAC_DEADLINE_SECS};
 use super::run::{Outcome, Sink};
-use crate::rdp_link::{RdpLinks, RdpTarget};
+use crate::rdp_link::{RdpLinks, RdpTarget, WorkerSession};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 /// How long one job may take (copying, checking and extracting the `.zip`).
@@ -61,18 +63,35 @@ pub async fn run(rdp: &RdpLinks, session: &str, target: &RdpTarget, steps: &[Ste
         Ok(ws) => ws,
         Err(e) => return Outcome::failed(e.code(), None, Some(e.to_string())),
     };
+    // The page may show this session to the person while it is open (the UAC prompt of `elevated_uac`).
+    sink.session(Some(ws.session().clone()));
     let outcome = async {
         if let Err(e) = tokio::fs::copy(file, ws.drive().join(&name)).await {
             return Outcome::failed("file_unreadable", None, Some(e.to_string()));
         }
         let mut found = None;
         let (mut runs, mut expected) = (None, None);
+        let mut uac_told = false;
         for s in steps.iter().filter(|s| s.place == Place::RemoteWindows) {
             sink.step(s.id, "running", None);
             let command = s.commands.join("\r\n");
-            let job = tokio::select! {
-                r = ws.run(&command, JOB_LIMIT) => r,
-                _ = cancel.changed() => return Outcome::Cancelled { step: Some(s.id) },
+            let job = if s.kind == "uac_install" {
+                match uac_job(&ws, &command, s.id, sink.as_ref(), &mut cancel).await {
+                    UacWait::Ended(r, told) => {
+                        uac_told = told;
+                        r
+                    }
+                    UacWait::Cancelled => return Outcome::Cancelled { step: Some(s.id) },
+                    UacWait::TimedOut => {
+                        sink.step(s.id, "failed", None);
+                        return Outcome::failed("windows_uac_timeout", Some(s.id), Some(UAC_TIMED_OUT.into()));
+                    }
+                }
+            } else {
+                tokio::select! {
+                    r = ws.run(&command, JOB_LIMIT) => r,
+                    _ = cancel.changed() => return Outcome::Cancelled { step: Some(s.id) },
+                }
             };
             let (rc, out) = match job {
                 Ok(r) => r,
@@ -86,6 +105,22 @@ pub async fn run(rdp: &RdpLinks, session: &str, target: &RdpTarget, steps: &[Ste
             }
             let ok = match s.kind {
                 "install_file" => install_result(out.expose()),
+                "uac_install" => match install_result(out.expose()) {
+                    Ok(()) => {
+                        if !uac_told {
+                            sink.uac(s.id, "accepted");
+                        }
+                        Ok(())
+                    }
+                    Err(why) => match uac_refusal(&why) {
+                        Some((code, state, detail)) => {
+                            sink.uac(s.id, state);
+                            sink.step(s.id, "failed", Some(rc));
+                            return Outcome::failed(code, Some(s.id), Some(detail));
+                        }
+                        None => Err(why),
+                    },
+                },
                 "check_elevation" => match install_result(out.expose()) {
                     Ok(()) => Ok(()),
                     // Nothing was copied yet: the run ends with what the person can do about it.
@@ -125,7 +160,60 @@ pub async fn run(rdp: &RdpLinks, session: &str, target: &RdpTarget, steps: &[Ste
     }
     .await;
     ws.close().await;
+    // After the disconnect: a view still open ends with its `closed` message.
+    sink.session(None);
     outcome
+}
+
+/// How long the window waits for the person's answer to the UAC prompt: a little longer than the elevated job still
+/// installs after it appeared (`plan::UAC_DEADLINE_SECS`), so a Yes the window no longer waits for installs nothing.
+pub const UAC_WAIT: Duration = Duration::from_secs(UAC_DEADLINE_SECS + 30);
+const UAC_TIMED_OUT: &str = "nobody answered the UAC prompt in time; it may stay open in the disconnected Windows session, and a Yes there now installs nothing";
+
+/// How the wait for the `uac_install` job ended.
+enum UacWait {
+    /// The job ended; whether the page was told the prompt was accepted.
+    Ended(Result<(i32, partnerit_link::Secret), partnerit_link::HandshakeError>, bool),
+    Cancelled,
+    TimedOut,
+}
+
+/// Runs the `uac_install` job: the prompt is up while the worker waits in `Process.Start` with the `runas` verb; the
+/// worker's file `plan::UAC_ACCEPTED` on the connection's drive says the person accepted it. Until then the wait is
+/// [`UAC_WAIT`]; after it the installation's own limit.
+async fn uac_job(ws: &WorkerSession, command: &str, id: usize, sink: &dyn Sink, cancel: &mut watch::Receiver<bool>) -> UacWait {
+    let accepted_file = ws.drive().join(UAC_ACCEPTED);
+    sink.uac(id, "waiting");
+    let started = Instant::now();
+    let job = ws.run(command, UAC_WAIT + JOB_LIMIT);
+    tokio::pin!(job);
+    let mut accepted = false;
+    loop {
+        tokio::select! {
+            r = &mut job => return UacWait::Ended(r, accepted),
+            _ = cancel.changed() => return UacWait::Cancelled,
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                if !accepted && accepted_file.exists() {
+                    accepted = true;
+                    sink.uac(id, "accepted");
+                }
+                if !accepted && started.elapsed() >= UAC_WAIT {
+                    sink.uac(id, "timed_out");
+                    return UacWait::TimedOut;
+                }
+            }
+        }
+    }
+}
+
+/// The outcome of the `uac_install` job's own refusals (the worker's lines, `plan::windows_uac_install`): the code, the
+/// UAC state for the page and the detail; `None` for a failure of the installation itself.
+pub fn uac_refusal(why: &str) -> Option<(&'static str, &'static str, String)> {
+    match why {
+        "uac_declined" => Some(("windows_uac_declined", "declined", "the UAC prompt was answered No or closed: nothing was installed".into())),
+        "uac_expired" => Some(("windows_uac_timeout", "timed_out", UAC_TIMED_OUT.into())),
+        _ => why.strip_prefix("uac_unavailable").map(|rest| ("windows_uac_unavailable", "failed", format!("Windows did not start the elevated installation:{rest}"))),
+    }
 }
 
 #[cfg(test)]

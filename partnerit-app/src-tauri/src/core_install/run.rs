@@ -45,7 +45,9 @@ pub enum Outcome {
     /// `step_failed` (with the step and its exit code), `run_interrupted`, `version_mismatch` (with the version
     /// found), `core_not_found`, `core_shadowed` (installed, but a link would run another core: `detail` names it,
     /// `version` is the installed one), `download_failed`, `file_unreadable`, `windows_elevation_needs_consent`,
-    /// `windows_not_administrator`, `rdp_*` and the RDP link's codes.
+    /// `windows_not_administrator`, `windows_uac_declined` (the person answered No or closed the UAC prompt),
+    /// `windows_uac_timeout` (nobody answered it in time; a later Yes installs nothing), `windows_uac_unavailable`
+    /// (Windows did not start the elevated job), `rdp_*` and the RDP link's codes.
     Failed { code: String, step: Option<usize>, detail: Option<String>, version: Option<String> },
     /// The person cancelled (the run, or the sudo question).
     Cancelled { step: Option<usize> },
@@ -74,6 +76,12 @@ pub trait Sink: Send + Sync {
     /// The computer asks for a password to become root: `kind` `sudo` (the logged-in account's own password) or `su`
     /// (root's). The person's answer, or `None` when they cancelled.
     fn ask_root(&self, kind: &'static str) -> Pin<Box<dyn Future<Output = Option<Secret>> + Send>>;
+    /// A Windows run's RDP connection, while it is open (`None` once it closes), so the person can be shown the
+    /// session (the UAC prompt of `elevated_uac`).
+    fn session(&self, _session: Option<Arc<partnerit_rdp::Session>>) {}
+    /// The UAC prompt of step `id` (`elevated_uac`): `waiting` (the prompt is up in the session, the person answers
+    /// it), `accepted`, `declined` (No, or the prompt closed), `timed_out`, `failed` (Windows did not start the job).
+    fn uac(&self, _id: usize, _state: &'static str) {}
 }
 
 /// What a run needs.

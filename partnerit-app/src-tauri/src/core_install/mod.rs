@@ -11,8 +11,9 @@
 //!    administrator, whether the session is elevated, and the cores in the per-account and all-users folders.
 //! 2. **Plan** ([`Installs::plan`]): first who installs (`Install`): with the account's own rights, for the account
 //!    only (`~/.local`, no root), or for the whole computer through elevated rights (sudo as the account, a second
-//!    login as an administrator's account, `su -` with root's password; Windows: a logon as an administrator into
-//!    `%ProgramFiles%`). An account without administrator rights gets a question (`state: "question"`) instead of a
+//!    login as an administrator's account, `su -` with root's password; Windows: the UAC prompt in the account's own
+//!    session (`elevated_uac`, job-1q6w), or a logon as an administrator into `%ProgramFiles%`). An account without
+//!    administrator rights (Windows: a session that is not elevated) gets a question (`state: "question"`) instead of a
 //!    route: the page asks the person and plans again with the answer. Then the route and its visible steps with
 //!    their exact commands (`plan.rs`):
 //!    the project's repository (apt, dnf, pacman), the release file downloaded by the computer, the release file
@@ -23,7 +24,10 @@
 //! 3. **Run** ([`Installs::run`]): one SSH login (or one RDP logon); the steps' output streams to the page; the sudo
 //!    (or root's) password is asked only when sudo or su asks (`core-install-sudo-prompt`), goes from the page's
 //!    answer into the session's standard input at that program's own prompt and nowhere else: not into an argument, the environment, a file,
-//!    an event, a log or an audit record; nothing keeps it after the run. Cancel ends the login.
+//!    an event, a log or an audit record; nothing keeps it after the run. Cancel ends the login. A Windows run's RDP
+//!    connection is offered to the page while it is open (`core-install-session`), and `elevated_uac` says when its
+//!    UAC prompt is up (`core-install-uac`): the page shows the session (`core_install_view_*`, `view.rs`) and the
+//!    person answers the prompt in it with their own mouse and keyboard; the window never answers it.
 //! 4. **Outcome**: the installed version, then the wizard pairs as today (`core_register_ssh` / `core_register_rdp`
 //!    with the probe's `register` values).
 //!
@@ -36,6 +40,7 @@ pub mod plan;
 pub mod probe;
 pub mod run;
 pub mod script;
+pub mod view;
 pub mod windows;
 
 use crate::core_link::PageError;
@@ -45,15 +50,17 @@ use partnerit_link::Secret;
 use plan::{Inputs, Install, ReleaseFile, Route, Steps, Target, WindowsFacts};
 use probe::{SshProbe, SshTarget, System};
 use run::{Outcome, Sink};
+use view::{Message, Opened, UserInput, ViewSink, Views};
 use script::Root;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
 use tokio::sync::{oneshot, watch};
 
@@ -123,6 +130,16 @@ pub struct Installs {
     plans: Mutex<BTreeMap<String, Planned>>,
     sudo: Mutex<BTreeMap<u64, oneshot::Sender<Option<Secret>>>>,
     next: AtomicU64,
+    /// The RDP connection of each Windows run while it is open, which the page may show (`core_install_view_*`).
+    shown: Mutex<BTreeMap<String, Shown>>,
+    /// The page's views of those sessions: the same frames as a core's RDP view (`partnerit_services::desktop_view`).
+    views: Views,
+}
+
+/// A Windows run's session that the page may show, and the views of it open now.
+struct Shown {
+    session: Arc<partnerit_rdp::Session>,
+    views: BTreeSet<u64>,
 }
 
 impl Installs {
@@ -135,7 +152,7 @@ impl Installs {
 
     /// The same with another log and version (the tests install 0.2.2, the published release).
     pub fn with(emit: Emit, log: Log, ssh: Arc<SshLinks>, rdp: Arc<RdpLinks>, version: String) -> Arc<Installs> {
-        Arc::new(Installs { emit, log, ssh, rdp, version, probes: Mutex::default(), plans: Mutex::default(), sudo: Mutex::default(), next: AtomicU64::new(1) })
+        Arc::new(Installs { emit, log, ssh, rdp, version, probes: Mutex::default(), plans: Mutex::default(), sudo: Mutex::default(), next: AtomicU64::new(1), shown: Mutex::default(), views: Views::default() })
     }
 
     fn id(&self, prefix: &str) -> String {
@@ -364,6 +381,8 @@ impl Installs {
             "chosen": p.chosen.as_ref().map(|c| json!({ "sha256": c.sha256, "verified": c.verified })),
             "instructions": p.steps.instructions,
             "root": if p.transport == "ssh" { root } else { None },
+            // Windows: the UAC prompt `elevated_uac` brings up (`consent` or `credentials`), when the RDP probe told.
+            "uac_prompt": if p.transport == "rdp" { plan::uac_prompt(Self::facts(p, probed)) } else { None },
             "register": register,
         })
     }
@@ -444,7 +463,16 @@ impl Installs {
         let probed = lock(&self.probes).get(&probe).cloned();
         // Whose password sudo asks for: the account that logs in (the administrator's in a second login).
         let account_of_sudo = admin.clone().or_else(|| probed.as_ref().and_then(|p| p.target.user.clone()));
-        let sink: Arc<dyn Sink> = Arc::new(PageSink { installs: self.clone(), plan: plan_id.to_string(), host: probed.as_ref().map(|p| p.target.host.clone()).unwrap_or_default(), account: account_of_sudo });
+        // The UAC prompt Windows shows this account (the RDP probe's facts for it).
+        let uac_prompt = plan::uac_prompt(probed.as_ref().and_then(|p| p.windows.as_ref()).filter(|(a, _)| Some(a) == account.as_ref()).map(|(_, f)| f));
+        let sink: Arc<dyn Sink> = Arc::new(PageSink {
+            installs: self.clone(),
+            plan: plan_id.to_string(),
+            host: probed.as_ref().map(|p| p.target.host.clone()).unwrap_or_default(),
+            account: account_of_sudo,
+            windows_account: account.clone(),
+            uac_prompt,
+        });
         (self.log)(&format!("run {plan_id}: {transport}, install {:?}, route {:?}", steps.install, steps.route));
         let outcome = match probed {
             Some(probed) => self.run_steps(&probed, &steps, transport, account, admin, &version, chosen, listed, sink, cancel_rx).await,
@@ -561,6 +589,65 @@ impl Installs {
         let tx = lock(&self.sudo).remove(&id).ok_or_else(|| err("question_not_found"))?;
         tx.send(answer).map_err(|_| err("question_not_found"))
     }
+
+    /// Opens a view of the RDP session of the Windows run of `plan` (`core-install-session` `open`), its messages to
+    /// `sink` (`view.rs`). The first view turns the connection's picture on.
+    pub async fn view_open(&self, plan: &str, sink: ViewSink) -> Result<Opened, PageError> {
+        let session = lock(&self.shown).get(plan).map(|s| s.session.clone()).ok_or_else(|| err("install_session_not_shown"))?;
+        let first = lock(&self.shown).get(plan).is_some_and(|s| s.views.is_empty());
+        if first {
+            // Suppress Output off: the server sends the whole desktop again.
+            session.suppress(false).await.map_err(|e| err_with("install_session_not_shown", json!({ "detail": e.to_string() })))?;
+        }
+        let opened = self.views.open(session, sink);
+        match lock(&self.shown).get_mut(plan) {
+            Some(s) => {
+                s.views.insert(opened.view);
+            }
+            None => {
+                // The run's connection closed meanwhile.
+                self.views.close(opened.view);
+                return Err(err("install_session_not_shown"));
+            }
+        }
+        (self.log)(&format!("view {} of the session of {plan} opened", opened.view));
+        Ok(opened)
+    }
+
+    /// The page drew `count` binary messages of `view`.
+    pub fn view_ack(&self, view: u64, count: u32) {
+        self.views.ack(view, count);
+    }
+
+    /// Closes `view` of `plan`'s session; the last view turns the picture off again. Idempotent.
+    pub async fn view_close(&self, plan: &str, view: u64) {
+        self.views.close(view);
+        let quiet = {
+            let mut shown = lock(&self.shown);
+            match shown.get_mut(plan) {
+                Some(s) => (s.views.remove(&view) && s.views.is_empty()).then(|| s.session.clone()),
+                None => None,
+            }
+        };
+        if let Some(s) = quiet {
+            let _ = s.suppress(true).await;
+        }
+    }
+
+    /// The person's input in a view of `plan`'s session: the events of a core's RDP view (`view::UserInput`), or
+    /// `[{"type":"refresh"}]`, the page's request for a key picture. Returns the number of events skipped. Nothing of the
+    /// input is logged: it may be an administrator's password typed into the UAC prompt.
+    pub async fn view_input(&self, plan: &str, events: Value) -> Result<usize, PageError> {
+        let (session, views) = lock(&self.shown).get(plan).map(|s| (s.session.clone(), s.views.clone())).ok_or_else(|| err("install_session_not_shown"))?;
+        if events.as_array().is_some_and(|a| a.len() == 1 && a[0]["type"] == "refresh") {
+            views.iter().for_each(|v| self.views.refresh(*v));
+            return Ok(0);
+        }
+        let input: Vec<UserInput> = serde_json::from_value(events).map_err(|_| err_with("install_view_bad_input", json!({ "detail": "the events are not view input events" })))?;
+        let (events, skipped) = view::to_events(&input, session.size()).map_err(|d| err_with("install_view_bad_input", json!({ "detail": d })))?;
+        session.input_from_user(&events).await.map_err(|e| err_with("install_session_not_shown", json!({ "detail": e.to_string() })))?;
+        Ok(skipped)
+    }
 }
 
 /// The page's side of a run: the events of its steps and the sudo question.
@@ -570,6 +657,10 @@ struct PageSink {
     host: String,
     /// The account that logged in (the person's, or the administrator's of a second login): sudo asks for its password.
     account: Option<String>,
+    /// The Windows account of an RDP run.
+    windows_account: Option<String>,
+    /// The UAC prompt Windows shows that account (`consent` or `credentials`), when the RDP probe told.
+    uac_prompt: Option<&'static str>,
 }
 
 /// An open sudo question: withdrawn from the page when it goes (answered, timed out or the run ended).
@@ -608,6 +699,33 @@ impl Sink for PageSink {
             drop(asked);
             a.ok().and_then(Result::ok).flatten()
         })
+    }
+
+    fn session(&self, session: Option<Arc<partnerit_rdp::Session>>) {
+        match session {
+            Some(s) => {
+                let (width, height) = s.size();
+                lock(&self.installs.shown).insert(self.plan.clone(), Shown { session: s, views: BTreeSet::new() });
+                (self.installs.emit)("core-install-session", json!({ "plan": self.plan, "state": "open", "width": width, "height": height }));
+            }
+            None => {
+                // The views end by themselves with the connection (their last message is `closed`); the page closes
+                // them with `core_install_view_close`.
+                lock(&self.installs.shown).remove(&self.plan);
+                (self.installs.emit)("core-install-session", json!({ "plan": self.plan, "state": "closed" }));
+            }
+        }
+    }
+
+    fn uac(&self, id: usize, state: &'static str) {
+        (self.installs.log)(&format!("run {}: UAC prompt {state}", self.plan));
+        (self.installs.emit)(
+            "core-install-uac",
+            json!({
+                "plan": self.plan, "step": id, "state": state, "host": self.host, "account": self.windows_account,
+                "prompt": self.uac_prompt, "limit_s": windows::UAC_WAIT.as_secs(),
+            }),
+        );
     }
 }
 
@@ -649,6 +767,39 @@ pub async fn core_install_run(installs: State<'_, Arc<Installs>>, plan: String, 
 #[tauri::command]
 pub fn core_install_cancel(installs: State<'_, Arc<Installs>>, plan: String) -> Result<(), PageError> {
     installs.cancel(&plan)
+}
+
+/// Opens the page's view of the RDP session of a Windows run (`core-install-session`); see [`Installs::view_open`].
+/// The messages on `on_frame` are those of a core's RDP view.
+#[tauri::command]
+pub async fn core_install_view_open(installs: State<'_, Arc<Installs>>, plan: String, on_frame: Channel<InvokeResponseBody>) -> Result<Opened, PageError> {
+    let sink: ViewSink = Arc::new(move |m: Message| {
+        let body = match m {
+            Message::Json(s) => InvokeResponseBody::Json(s),
+            Message::Binary(b) => InvokeResponseBody::Raw(b),
+        };
+        on_frame.send(body).map_err(|_| ())
+    });
+    installs.view_open(&plan, sink).await
+}
+
+/// The page drew `count` binary messages of `view`.
+#[tauri::command]
+pub fn core_install_view_ack(installs: State<'_, Arc<Installs>>, view: u64, count: u32) {
+    installs.view_ack(view, count)
+}
+
+/// Closes a view of a run's session.
+#[tauri::command]
+pub async fn core_install_view_close(installs: State<'_, Arc<Installs>>, plan: String, view: u64) -> Result<(), PageError> {
+    installs.view_close(&plan, view).await;
+    Ok(())
+}
+
+/// The person's input in the view of a run's session; see [`Installs::view_input`].
+#[tauri::command]
+pub async fn core_install_view_input(installs: State<'_, Arc<Installs>>, plan: String, events: Value) -> Result<usize, PageError> {
+    installs.view_input(&plan, events).await
 }
 
 /// The answer to `core-install-sudo-prompt`.

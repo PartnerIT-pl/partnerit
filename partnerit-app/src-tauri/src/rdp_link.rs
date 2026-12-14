@@ -737,6 +737,11 @@ impl WorkerSession {
         self.connection.job(command, wait).await
     }
 
+    /// The RDP connection itself, so the session can be shown to the person (`core_install`'s view of the UAC prompt).
+    pub(crate) fn session(&self) -> &Arc<Session> {
+        &self.connection.session
+    }
+
     /// Tells the worker to stop, disconnects (the Windows session stays) and removes the drive's directory.
     pub(crate) async fn close(self) {
         let _ = self.connection.share.stop();

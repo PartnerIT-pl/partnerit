@@ -3680,6 +3680,7 @@ dependencies = [
  "partnerit-core",
  "partnerit-i18n",
  "partnerit-link",
+ "partnerit-picture",
  "partnerit-pipe",
  "partnerit-rdp",
  "partnerit-rdp-tools",

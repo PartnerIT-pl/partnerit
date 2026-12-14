@@ -589,3 +589,185 @@ async fn install_on_a_container() {
         .collect();
     println!("PIT-RESULT route={} internet={} steps=[{}] outcome={}", plan["route"], probe["ssh"]["system"]["internet"], states.join(" "), outcome);
 }
+
+/// The win11 VM, job-1q6w: an installation for all users through the UAC prompt, answered the way a person answers
+/// it: the test opens the page's view of the run's session (`Installs::view_open`, the frames the page draws), saves
+/// what the view shows when the prompt is up, and sends its answer through `Installs::view_input`, the command the
+/// page's view calls with the person's mouse and keyboard. Nothing else touches the prompt.
+///
+/// `PIT_UAC_ACCOUNT`: `User` (an administrator: the consent prompt) or `pitstd` (a standard account: the credentials
+/// prompt, answered with `User`'s name and the VM's test password). `PIT_UAC_ANSWER`: `yes` or `no`.
+/// `PIT_UAC_INPUT`: the answer as the view's input events (JSON), to replace the default. `PIT_UAC_SHOTS`: where the
+/// view's pictures go (PPM). A Yes installs the published v0.2.2 into Program Files; the test removes it again through
+/// a second UAC prompt answered the same way, so C: keeps no leftovers.
+///
+/// PARTNERIT_RDP_WIN_HOST=<address> PIT_UAC_ACCOUNT=User PIT_UAC_ANSWER=yes cargo test -p partnerit-app core_install::tests::win11_uac -- --ignored --nocapture
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the win11 VM"]
+async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
+    use partnerit_picture::Decoder;
+    let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+    let account = std::env::var("PIT_UAC_ACCOUNT").unwrap_or_else(|_| "User".into());
+    let answer = std::env::var("PIT_UAC_ANSWER").unwrap_or_else(|_| "yes".into());
+    let shots = PathBuf::from(std::env::var("PIT_UAC_SHOTS").unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned()));
+    let (links, dir) = crate::rdp_link::tests::win11_links();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+    let emit: Emit = Arc::new(move |name, payload| drop(tx.send((name.to_string(), payload))));
+    let ssh = SshLinks::new(emit.clone(), dir.join("a"), dir.join("no-helper"));
+    let i = Installs::with(emit, Arc::new(|l: &str| println!("PIT-UAC log: {l}")), ssh, links.clone(), "0.2.2".into());
+    let target = SshTarget { host: host.clone(), user: None, port: None };
+    lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: None, windows: None });
+
+    let probed = i.probe_rdp("p1", &account).await.unwrap_or_else(|e| panic!("rdp probe: {} {}", e.code, e.data));
+    println!("PIT-UAC probe: admin {} windows {} installs {} install {}", probed["admin"], probed["windows"], probed["installs"], probed["install"]);
+    assert_eq!(probed["installs"][0], "elevated_uac", "offered first to a session that is not elevated");
+    let plan = i.plan_as("p1", "rdp", None, Some(&account), Some("elevated_uac"), None, None).await.unwrap_or_else(|e| panic!("plan: {} {}", e.code, e.data));
+    let kinds: Vec<&str> = plan["steps"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap()).collect();
+    println!("PIT-UAC plan {} route {} steps {kinds:?} uac_prompt {}", plan["id"], plan["route"], plan["uac_prompt"]);
+    assert_eq!(kinds, ["download", "uac_install", "verify"], "the window downloads the release (it needs the internet)");
+    let prompt = if account == "User" { "consent" } else { "credentials" };
+    assert_eq!(plan["uac_prompt"], prompt);
+    let id = plan["id"].as_str().unwrap().to_string();
+    let run = tokio::spawn({
+        let (i, id) = (i.clone(), id.clone());
+        async move { i.run(&id, false).await }
+    });
+
+    // The prompt is up: the page shows the session.
+    let waiting = tokio::time::timeout(Duration::from_secs(600), async {
+        while let Some((name, p)) = events.recv().await {
+            if name != "core-install-output" {
+                println!("PIT-UAC event {name} {p}");
+            }
+            if name == "core-install-uac" && p["state"] == "waiting" {
+                return p;
+            }
+            assert_ne!(name, "core-install-finished", "the run ended before the prompt: {p}");
+        }
+        panic!("the events ended");
+    })
+    .await
+    .expect("the UAC prompt within 10 minutes");
+    assert_eq!((waiting["prompt"].as_str(), waiting["account"].as_str()), (Some(prompt), Some(account.as_str())));
+    let (frames_tx, mut frames) = tokio::sync::mpsc::unbounded_channel::<view::Message>();
+    let sink: view::ViewSink = Arc::new(move |m| frames_tx.send(m).map_err(|_| ()));
+    let opened = i.view_open(&id, sink).await.unwrap_or_else(|e| panic!("view: {} {}", e.code, e.data));
+    println!("PIT-UAC view opened {opened:?}");
+    let mut decoder = Decoder::new();
+    let mut closed = None;
+    /// Draws the view's messages for `until` as the page does (decode, acknowledge); the pictures drawn and the
+    /// `closed` message, when it came.
+    async fn receive(i: &Installs, view_id: u64, frames: &mut tokio::sync::mpsc::UnboundedReceiver<view::Message>, decoder: &mut Decoder, until: Duration) -> (u32, Option<String>) {
+        let (mut got, mut closed) = (0u32, None);
+        let deadline = tokio::time::Instant::now() + until;
+        while let Ok(Some(m)) = tokio::time::timeout_at(deadline, frames.recv()).await {
+            match m {
+                view::Message::Binary(b) => {
+                    // The Rust decoder leaves JPEG rectangles (photos, a wallpaper) to the page's browser; the
+                    // prompt itself has few colours and arrives as palettes.
+                    match decoder.apply(&b) {
+                        Ok(_) | Err(partnerit_picture::DecodeError::Jpeg) => {}
+                        Err(e) => panic!("a picture the page cannot draw: {e:?}"),
+                    }
+                    got += 1;
+                    i.view_ack(view_id, 1);
+                }
+                view::Message::Json(t) if t.contains("\"closed\"") => closed = Some(t),
+                view::Message::Json(_) => {}
+            }
+        }
+        (got, closed)
+    }
+    let (got, _) = receive(&i, opened.view, &mut frames, &mut decoder, Duration::from_secs(8)).await;
+    let save = |decoder: &Decoder, name: &str| {
+        let (w, h) = decoder.size();
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for px in decoder.pixels().chunks(4) {
+            ppm.extend_from_slice(&px[..3]);
+        }
+        let path = shots.join(format!("{name}.ppm"));
+        std::fs::write(&path, ppm).unwrap();
+        println!("PIT-UAC picture {}", path.display());
+    };
+    println!("PIT-UAC {got} pictures while the prompt is up");
+    assert!(got > 0, "the view shows the session");
+    save(&decoder, &format!("uac-{account}-prompt"));
+
+    // The person's answer, through the view's input.
+    let input = match std::env::var("PIT_UAC_INPUT") {
+        Ok(j) => serde_json::from_str::<Value>(&j).expect("PIT_UAC_INPUT is JSON"),
+        Err(_) => match (prompt, answer.as_str()) {
+            (_, "no") => json!([{ "type": "key", "code": "Escape", "down": true }, { "type": "key", "code": "Escape", "down": false }]),
+            // A click on Yes (seen on the VM: the prompt is centred on the 1280x800 desktop, Yes at about 538,547;
+            // the focus is on No, so Enter would decline).
+            ("consent", _) => json!([{ "type": "move", "x": 538, "y": 547 }, { "type": "button", "button": "left", "down": true }, { "type": "button", "button": "left", "down": false }]),
+            // The credentials prompt (seen on the VM) offers the administrator `User` already, with the focus in its
+            // password box; Yes is at about 539,708.
+            _ => json!([
+                { "type": "text", "text": "testtest" },
+                { "type": "move", "x": 539, "y": 708 }, { "type": "button", "button": "left", "down": true }, { "type": "button", "button": "left", "down": false },
+            ]),
+        },
+    };
+    // The input is not printed: it may hold a password.
+    let again = input.clone();
+    let skipped = i.view_input(&id, input).await.unwrap_or_else(|e| panic!("input: {} {}", e.code, e.data));
+    assert_eq!(skipped, 0);
+    let (_, c) = receive(&i, opened.view, &mut frames, &mut decoder, Duration::from_secs(4)).await;
+    closed = closed.or(c);
+    save(&decoder, &format!("uac-{account}-answered"));
+
+    let outcome = tokio::time::timeout(Duration::from_secs(900), run).await.expect("the run ends").unwrap().unwrap();
+    println!("PIT-UAC outcome {outcome}");
+    let mut states = Vec::new();
+    while let Ok((name, p)) = events.try_recv() {
+        if name == "core-install-uac" {
+            states.push(p["state"].as_str().unwrap_or_default().to_string());
+        }
+        if name == "core-install-session" || name == "core-install-step" {
+            println!("PIT-UAC event {name} {p}");
+        }
+    }
+    println!("PIT-UAC uac states after the answer: {states:?}");
+    let (_, c) = receive(&i, opened.view, &mut frames, &mut decoder, Duration::from_secs(3)).await;
+    closed = closed.or(c);
+    println!("PIT-UAC the view's last message: {closed:?}");
+    assert!(closed.is_some_and(|c| c.contains("client_disconnected")), "the view ends with the run's connection");
+    i.view_close(&id, opened.view).await;
+    assert_eq!(i.view_input(&id, json!([])).await.unwrap_err().code, "install_session_not_shown", "no input once the run ended");
+    if answer == "no" {
+        assert_eq!(outcome["code"], "windows_uac_declined", "{outcome}");
+        assert_eq!(states, ["declined"]);
+    } else {
+        assert_eq!(outcome["state"], "installed", "{outcome}");
+        assert_eq!(states, ["accepted"]);
+        assert!(outcome["path"].as_str().unwrap_or_default().to_ascii_lowercase().contains("program files\\partnerit"), "{outcome}");
+        // Remove it again: a second prompt, answered through the session's input the same way (C: keeps no leftovers).
+        // The worker does not always start on a logon right after the previous one ended (seen on the VM): retried.
+        let mut tries = 0;
+        let ws = loop {
+            tries += 1;
+            match links.worker_session("core-install-win11", &RdpTarget { host: host.clone(), port: 3389, account: account.clone() }).await {
+                Ok(ws) => break ws,
+                Err(e) if tries < 3 => println!("PIT-UAC cleanup logon {tries}: {} {e}", e.code()),
+                Err(e) => panic!("cleanup logon: {} {e}", e.code()),
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        };
+        let s = ws.session().clone();
+        let remove = "try { $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'Remove-Item -LiteralPath (Join-Path $env:ProgramFiles ''PartnerIT'') -Recurse -Force' -ErrorAction Stop; $p.WaitForExit(); 'removed ' + (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'PartnerIT'))) } catch { 'not removed ' + $_.Exception.Message }";
+        let answer_again = async {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let events: Vec<view::UserInput> = serde_json::from_value(again).unwrap();
+            let (input, _) = view::to_events(&events, s.size()).unwrap();
+            s.input_from_user(&input).await.unwrap();
+            std::future::pending::<()>().await
+        };
+        tokio::select! {
+            r = ws.run(remove, Duration::from_secs(120)) => println!("PIT-UAC cleanup: {}", r.unwrap().1.expose().trim()),
+            _ = answer_again => {}
+        }
+        ws.close().await;
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -78,6 +78,11 @@ pub enum Install {
     ElevatedLogin,
     /// For the whole computer through `su -` with root's password, over the account's own login.
     ElevatedSu,
+    /// Windows over RDP: for the whole computer through the UAC prompt in the account's own session, which the window
+    /// shows to the person while it waits: an administrator's consent (Yes or No), or, for a standard account, an
+    /// administrator's name and password typed by the person into Windows (over-the-shoulder elevation; that
+    /// administrator needs no RDP right). The window never answers the prompt and never handles that password.
+    ElevatedUac,
 }
 
 impl Install {
@@ -88,6 +93,7 @@ impl Install {
             "elevated_sudo" => Install::ElevatedSudo,
             "elevated_login" => Install::ElevatedLogin,
             "elevated_su" => Install::ElevatedSu,
+            "elevated_uac" => Install::ElevatedUac,
             _ => return None,
         })
     }
@@ -187,7 +193,8 @@ pub struct Step {
     pub id: usize,
     /// What the step does, a key the page translates: `prerequisites`, `keyring`, `key`, `repository`, `upgrade`,
     /// `install`, `release_file`, `download`, `pick_file`, `receive`, `install_file`, `install_user` (the package
-    /// extracted into the account's home), `check_elevation` (Windows: the session is elevated), `verify`,
+    /// extracted into the account's home), `check_elevation` (Windows: the session is elevated), `uac_install`
+    /// (Windows: the installation for all users started through the UAC prompt the person answers), `verify`,
     /// `stop_old_core`.
     pub kind: &'static str,
     pub place: Place,
@@ -706,28 +713,42 @@ pub fn plan(target: Target<'_>, version: &str, inputs: &Inputs) -> Steps {
 /// for an online and an offline computer alike, in one logon.
 ///
 /// Who installs (job-uxx7, part 2): per account (`user`, as in part 1) needs no rights. For the whole computer
-/// (`%ProgramFiles%\PartnerIT`, which the RDP worker also searches) the session must be elevated: `system` when the
-/// account's own session is (its logon told), `elevated_login` through a logon as an administrator's account the
-/// person names. With UAC on, an administrator's RDP session is not elevated (its token is filtered) and only the UAC
-/// prompt on the session's secure desktop would raise it, which a person must answer while looking at it; the worker's
-/// session has no picture, and the window never answers that prompt blindly. So such a run stops at its first job
-/// (`check_elevation`) with `windows_elevation_needs_consent`, before anything is copied. Why not
-/// `Start-Process -Credential` or a scheduled task with the administrator's password: the worker's jobs are files on
-/// the connection's drive, so the password would be written to disk, and a scheduled task keeps it in the system's
-/// store; and `-Credential` alone gives the same filtered token. The administrator's password goes only into the RDP
-/// client, as every RDP logon's does.
+/// (`%ProgramFiles%\PartnerIT`, which the RDP worker also searches) the installing job must run elevated: `system`
+/// when the account's own session is (its logon told), `elevated_uac` through the UAC prompt in the account's session
+/// (job-1q6w), `elevated_login` through a logon as an administrator's account the person names, whose session must be
+/// elevated: with UAC on an administrator's RDP session is not (its token is filtered), and that run stops at its first
+/// job (`check_elevation`) with `windows_elevation_needs_consent`, before anything is copied.
+///
+/// `elevated_uac` (job-1q6w): the worker starts the installing job with the `runas` verb (`Process.Start`); Windows shows the
+/// UAC prompt on the session's secure desktop; the window shows the session to the person (`core_install_view_*`), who
+/// answers it: Yes for an administrator's account, or an administrator's name and password for a standard account. The
+/// window never presses a key in the prompt. The plan offers it first when the session is not elevated and UAC is on,
+/// and never takes it without the person's answer (the question, or their choice). Why not `Start-Process -Credential`
+/// or a scheduled task with the administrator's password: the worker's jobs are files on the connection's drive, so the
+/// password would be written to disk, and a scheduled task keeps it in the system's store; and `-Credential` alone gives
+/// the same filtered token. A password the person types into the prompt goes from the view through the RDP client into
+/// Windows only.
 fn windows(version: &str, inputs: &Inputs, facts: Option<&WindowsFacts>) -> Steps {
     let file = ReleaseFile::windows(version);
     let (installs, default) = match facts {
         // Without the logon's facts: the per-account installation of part 1, which needs no rights.
-        None => (vec![Install::User, Install::ElevatedLogin], Some(Install::User)),
+        None => (vec![Install::User, Install::ElevatedUac, Install::ElevatedLogin], Some(Install::User)),
         Some(f) if f.elevated => (vec![Install::User, Install::System], Some(if f.found().is_some_and(|c| c.scope == "system") { Install::System } else { Install::User })),
-        Some(f) if f.admin => (vec![Install::User, Install::ElevatedLogin], Some(Install::User)),
-        // No administrator: the person decides, unless a per-account core is there to update.
-        Some(f) => (vec![Install::User, Install::ElevatedLogin], f.found().filter(|c| c.scope == "user").map(|_| Install::User)),
+        // Not elevated: the person decides, elevation through UAC first (the page's recommendation), unless a
+        // per-account core is there to update. Without UAC (`EnableLUA` 0) there is no prompt: an administrator's
+        // session would be elevated already, and a standard account cannot ask an administrator.
+        Some(f) => {
+            let mut v = Vec::new();
+            if f.uac != Some(false) {
+                v.push(Install::ElevatedUac);
+            }
+            v.extend([Install::User, Install::ElevatedLogin]);
+            (v, f.found().filter(|c| c.scope == "user").map(|_| Install::User))
+        }
     };
     let Some(install) = inputs.install.filter(|i| installs.contains(i)).or(default) else {
-        let question = Question { kind: "elevation", admin: "no", installs: installs.clone() };
+        let admin = if facts.is_some_and(|f| f.admin) { "yes" } else { "no" };
+        let question = Question { kind: "elevation", admin, installs: installs.clone() };
         return Steps { route: Route::Instructions, routes: vec![], steps: vec![], file: Some(file), instructions: None, install: None, installs, question: Some(question) };
     };
     let mut routes = Vec::new();
@@ -738,14 +759,92 @@ fn windows(version: &str, inputs: &Inputs, facts: Option<&WindowsFacts>) -> Step
     let route = inputs.route.filter(|r| routes.contains(r)).unwrap_or(routes[0]);
     let mut b = Builder { steps: Vec::new() };
     window_steps(&mut b, route, &file);
-    if install.system_wide() {
-        b.push("check_elevation", Place::RemoteWindows, None, windows_check_elevation());
-    }
     let dir = if install.system_wide() { WINDOWS_SYSTEM_DIR } else { WINDOWS_USER_DIR };
     let sha = inputs.sha256.clone().unwrap_or_else(|| "<sha256>".into()).to_ascii_uppercase();
-    b.push("install_file", Place::RemoteWindows, None, windows_install(&file, &sha, dir, version));
+    if install == Install::ElevatedUac {
+        b.push("uac_install", Place::RemoteWindows, None, windows_uac_install(&file, &sha, version));
+    } else {
+        if install.system_wide() {
+            b.push("check_elevation", Place::RemoteWindows, None, windows_check_elevation());
+        }
+        b.push("install_file", Place::RemoteWindows, None, windows_install(&file, &sha, dir, version));
+    }
     b.push("verify", Place::RemoteWindows, None, windows_verify(dir));
     Steps { route, routes, steps: b.steps, file: Some(file), instructions: None, install: Some(install), installs, question: None }
+}
+
+/// Which UAC prompt Windows shows the account (`elevated_uac`): `consent` (Yes or No) for an administrator,
+/// `credentials` (an administrator's name and password) for a standard account; `None` without the logon's facts.
+pub fn uac_prompt(facts: Option<&WindowsFacts>) -> Option<&'static str> {
+    facts.map(|f| if f.admin { "consent" } else { "credentials" })
+}
+
+/// The file on the connection's drive the worker writes once the UAC prompt was accepted (the elevated job started):
+/// the window tells the wait for the person's answer from the installation by it.
+pub const UAC_ACCEPTED: &str = "uac-accepted";
+/// The file on the connection's drive the elevated job writes its output to (it cannot write the worker's output).
+pub const UAC_RESULT: &str = "uac-result";
+/// How long after the prompt appears the elevated job still installs. Later it ends at once (exit code 3) and installs
+/// nothing, so a Yes after the window stopped waiting (it waits 30 s longer, `windows.rs`) changes nothing.
+pub const UAC_DEADLINE_SECS: u64 = 270;
+
+/// The job of `elevated_uac`: the installation for all users ([`windows_install`] into `%ProgramFiles%\PartnerIT`) as
+/// a script the worker starts elevated through the UAC prompt.
+///
+/// The elevated script travels as `-EncodedCommand` in the elevated process's command line, so nothing the account
+/// can write (its temporary folder, the connection's drive) is run elevated. It reads the `.zip` from the connection's
+/// drive (`\\tsclient\ai`, which ends with the window's connection), copies it into its own temporary folder and checks
+/// its SHA-256 there, so a file changed on the drive is not installed; after [`UAC_DEADLINE_SECS`] it ends at once.
+/// Its output goes to [`UAC_RESULT`] on the drive, and the worker prints it and its own verdict: `uac_declined` (No, or
+/// the prompt closed: Windows error 1223), `uac_unavailable` (Windows did not start it for another reason),
+/// `uac_expired`.
+fn windows_uac_install(file: &ReleaseFile, sha_upper: &str, version: &str) -> Vec<String> {
+    let accepted = ps_quote(&format!("\\\\tsclient\\ai\\{UAC_ACCEPTED}"));
+    let result = ps_quote(&format!("\\\\tsclient\\ai\\{UAC_RESULT}"));
+    let mut v = vec![
+        format!("$__pitAccepted = {accepted}"),
+        format!("$__pitResult = {result}"),
+        "Remove-Item -LiteralPath $__pitAccepted, $__pitResult -Force -ErrorAction SilentlyContinue".to_string(),
+        // The elevated script, literal (a single-quoted here-string); only its deadline is put in below.
+        "$__pitElevated = @'".to_string(),
+        "if ([DateTime]::UtcNow.Ticks -gt __PIT_DEADLINE__) { exit 3 }".to_string(),
+        "$__pitOut = @(& {".to_string(),
+    ];
+    v.extend(windows_install(file, sha_upper, WINDOWS_SYSTEM_DIR, version).into_iter().map(|l| format!("  {l}")));
+    v.extend([
+        "})".to_string(),
+        format!("$__pitOut | Set-Content -LiteralPath {result} -Encoding utf8"),
+        "if ($__pitOut -contains 'partnerit-install: ok') { exit 0 } else { exit 1 }".to_string(),
+        "'@".to_string(),
+        format!("$__pitElevated = $__pitElevated.Replace('__PIT_DEADLINE__', [string][DateTime]::UtcNow.AddSeconds({UAC_DEADLINE_SECS}).Ticks)"),
+        "$__pitEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($__pitElevated))".to_string(),
+        "$__pitProc = $null".to_string(),
+        // `Process.Start` with the `runas` verb, not `Start-Process -Verb RunAs`: Windows PowerShell 5.1's
+        // `Start-Process` turns Windows' error into an exception with only its translated message (seen on the win11
+        // VM), while `Process.Start` keeps the `Win32Exception` and its code.
+        "$__pitInfo = New-Object System.Diagnostics.ProcessStartInfo".to_string(),
+        "$__pitInfo.FileName = Join-Path $PSHOME 'powershell.exe'".to_string(),
+        "$__pitInfo.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $__pitEncoded".to_string(),
+        "$__pitInfo.Verb = 'runas'".to_string(),
+        "$__pitInfo.UseShellExecute = $true".to_string(),
+        "$__pitInfo.WindowStyle = 'Hidden'".to_string(),
+        "try {".to_string(),
+        "  $__pitProc = [System.Diagnostics.Process]::Start($__pitInfo)".to_string(),
+        "} catch {".to_string(),
+        // ERROR_CANCELLED (1223): the person said No, or closed the prompt.
+        "  if (@($_.Exception.NativeErrorCode, $_.Exception.InnerException.NativeErrorCode) -contains 1223) { 'partnerit-install: failed uac_declined' } else { 'partnerit-install: failed uac_unavailable ' + $_.Exception.Message }".to_string(),
+        "}".to_string(),
+        "if ($__pitProc) {".to_string(),
+        "  'accepted' | Set-Content -LiteralPath $__pitAccepted".to_string(),
+        "  $null = $__pitProc.Handle".to_string(),
+        "  $__pitProc.WaitForExit()".to_string(),
+        "  $__pitCode = $__pitProc.ExitCode".to_string(),
+        "  Get-Content -LiteralPath $__pitResult -ErrorAction SilentlyContinue".to_string(),
+        "  if ($__pitCode -eq 3) { 'partnerit-install: failed uac_expired' } elseif ($__pitCode -ne 0 -and -not (Test-Path -LiteralPath $__pitResult)) { 'partnerit-install: failed the elevated installation ended with ' + $__pitCode }".to_string(),
+        "  Remove-Item -LiteralPath $__pitAccepted, $__pitResult -Force -ErrorAction SilentlyContinue".to_string(),
+        "}".to_string(),
+    ]);
+    v
 }
 
 /// The installation's folders on Windows, as PowerShell expressions: per account (the Windows installer's per-user
@@ -1165,7 +1264,8 @@ mod tests {
         let core = |scope: &str| WindowsCore { scope: scope.into(), path: format!("C:\\{scope}\\partnerit-core.exe"), recorded: Some("0.2.1".into()), reports: None };
         let standard = WindowsFacts { admin: false, ..WindowsFacts::default() };
         let p = plan(Target::Windows(Some(&standard)), "0.2.2", &Inputs::default());
-        assert_eq!(p.question.unwrap().installs, [Install::User, Install::ElevatedLogin]);
+        let q = p.question.unwrap();
+        assert_eq!((q.admin, q.installs.as_slice()), ("no", [Install::ElevatedUac, Install::User, Install::ElevatedLogin].as_slice()), "UAC first, the person's own account kept");
         assert!(p.steps.is_empty());
         let with_user_core = WindowsFacts { cores: vec![core("user")], ..standard.clone() };
         assert_eq!(plan(Target::Windows(Some(&with_user_core)), "0.2.2", &Inputs::default()).install, Some(Install::User), "the per-account core is updated per account");
@@ -1177,8 +1277,53 @@ mod tests {
         let elevated = WindowsFacts { admin: true, elevated: true, cores: vec![core("system")], ..WindowsFacts::default() };
         let p = plan(Target::Windows(Some(&elevated)), "0.2.2", &Inputs::default());
         assert_eq!((p.install, p.installs.as_slice()), (Some(Install::System), [Install::User, Install::System].as_slice()));
-        let filtered = WindowsFacts { admin: true, elevated: false, ..WindowsFacts::default() };
-        assert_eq!(plan(Target::Windows(Some(&filtered)), "0.2.2", &Inputs::default()).install, Some(Install::User));
+        // An administrator under UAC is asked too (job-1q6w): the window never takes elevation, nor gives it up, by itself.
+        let filtered = WindowsFacts { admin: true, elevated: false, uac: Some(true), ..WindowsFacts::default() };
+        let p = plan(Target::Windows(Some(&filtered)), "0.2.2", &Inputs::default());
+        let q = p.question.expect("a question");
+        assert_eq!((p.install, q.admin, q.installs.as_slice()), (None, "yes", [Install::ElevatedUac, Install::User, Install::ElevatedLogin].as_slice()));
+        assert_eq!(plan(Target::Windows(Some(&filtered)), "0.2.2", &Inputs { install: Some(Install::User), ..Inputs::default() }).install, Some(Install::User));
+        // Without UAC there is no prompt to answer: not offered.
+        let no_uac = WindowsFacts { uac: Some(false), ..standard.clone() };
+        assert_eq!(plan(Target::Windows(Some(&no_uac)), "0.2.2", &Inputs::default()).question.unwrap().installs, [Install::User, Install::ElevatedLogin]);
+        assert_eq!(plan(Target::Windows(Some(&no_uac)), "0.2.2", &Inputs { install: Some(Install::ElevatedUac), ..Inputs::default() }).install, None, "not offered, not taken");
+        assert_eq!((uac_prompt(Some(&filtered)), uac_prompt(Some(&standard)), uac_prompt(None)), (Some("consent"), Some("credentials"), None));
+        assert_eq!(Install::parse("elevated_uac"), Some(Install::ElevatedUac));
+        assert_eq!(serde_json::to_value(Install::ElevatedUac).unwrap(), "elevated_uac");
+    }
+
+    /// `elevated_uac` (job-1q6w): one job that the worker starts elevated through the UAC prompt; the elevated script
+    /// travels in the command line, reads the file from the window's drive, checks it in its own folder, installs for
+    /// all users and refuses after its deadline. The worker's own lines tell the answer.
+    #[test]
+    fn windows_elevates_through_the_uac_prompt_in_one_job() {
+        let standard = WindowsFacts { admin: false, uac: Some(true), ..WindowsFacts::default() };
+        let p = plan(Target::Windows(Some(&standard)), "0.2.2", &Inputs { install: Some(Install::ElevatedUac), window_online: true, sha256: Some("ab".repeat(32)), ..Inputs::default() });
+        assert_eq!((p.install, p.question.is_none()), (Some(Install::ElevatedUac), true));
+        assert_eq!(kinds(&p), ["download", "uac_install", "verify"], "no check_elevation: the session is not elevated");
+        let job = p.steps[1].commands.clone();
+        let c = job.join("\n");
+        assert!(c.contains("$__pitInfo.Verb = 'runas'") && c.contains("[System.Diagnostics.Process]::Start($__pitInfo)"), "{c}");
+        assert!(c.contains("-EncodedCommand ' + $__pitEncoded"), "the elevated script is in the command line, not a file");
+        assert!(!c.contains("-Credential") && !c.to_ascii_lowercase().contains("password"), "no password passes through the job");
+        // The elevated script is the here-string between `@'` and `'@`: nothing in it ends it early.
+        let open = job.iter().position(|l| l == "$__pitElevated = @'").unwrap();
+        let close = job.iter().position(|l| l == "'@").unwrap();
+        let elevated = &job[open + 1..close];
+        assert!(elevated.iter().all(|l| !l.starts_with("'@")));
+        let e = elevated.join("\n");
+        assert!(e.starts_with("if ([DateTime]::UtcNow.Ticks -gt __PIT_DEADLINE__) { exit 3 }"), "the deadline comes first: {e}");
+        assert!(e.contains("$__pitDir = (Join-Path $env:ProgramFiles 'PartnerIT')"), "for all users");
+        assert!(e.contains("Join-Path '\\\\tsclient\\ai' 'partnerit-core-v0.2.2-x86_64-pc-windows-msvc.zip'"), "the file from the window's drive");
+        assert!(e.contains(&"AB".repeat(32)), "checked in the elevated job's own folder");
+        assert!(e.contains("Set-Content -LiteralPath '\\\\tsclient\\ai\\uac-result'"));
+        assert!(c.contains(&format!("AddSeconds({UAC_DEADLINE_SECS})")));
+        assert!(c.contains("-contains 1223) { 'partnerit-install: failed uac_declined' }"));
+        assert!(c.contains("'accepted' | Set-Content -LiteralPath $__pitAccepted") && c.contains("$__pitAccepted = '\\\\tsclient\\ai\\uac-accepted'"));
+        assert!(all(&p).contains("$__pitExe = Join-Path (Join-Path $env:ProgramFiles 'PartnerIT') 'partnerit-core.exe'"), "verify looks in Program Files");
+        // Without the logon's facts it is offered as well, never taken by itself.
+        let none = plan(Target::Windows(None), "0.2.2", &Inputs::default());
+        assert_eq!((none.install, none.installs.as_slice()), (Some(Install::User), [Install::User, Install::ElevatedUac, Install::ElevatedLogin].as_slice()));
     }
 
     #[test]
