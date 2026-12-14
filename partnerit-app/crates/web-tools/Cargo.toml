@@ -36,5 +36,6 @@ psl = "2"
 
 [dev-dependencies]
 partnerit-mcp = { path = "../mcp", features = ["test-driver"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+# `io-util`: the one-page HTTP server of `src/manager/gate_tests.rs`.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util"] }
 tempfile = "3"

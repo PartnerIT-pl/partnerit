@@ -4357,6 +4357,7 @@ dependencies = [
  "partnerit-ssh",
  "partnerit-vnc",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

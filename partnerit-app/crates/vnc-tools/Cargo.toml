@@ -23,4 +23,6 @@ serde_json = "1"
 partnerit-ssh = { path = "../ssh" }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+# `net` and `io-util`: the scripted RFB server of `src/manager/gate_tests.rs` on 127.0.0.1; `tempfile`: its audit log.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+tempfile = "3"

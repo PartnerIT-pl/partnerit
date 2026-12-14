@@ -429,6 +429,24 @@ impl VncManager {
         }
     }
 
+    /// The action lock for a call that the approval gate may let through, taken BEFORE the gate (job-jxay); `None` for
+    /// a call the gate will hold.
+    ///
+    /// The gate's redemption checks that nothing was sent to the session since the hold (the send count of the
+    /// session's context), which only means something when no other send can come between that check and the approved
+    /// input. The lock used to be taken after the gate, so another call of the same conversation already waiting for
+    /// it sent its input between them. Held from before the gate to after the input, the check and the input are one
+    /// step (the design of `partnerit-ssh`'s `SshManager::operation`, job-4lj.137; see the RDP tools'
+    /// `action_for_gate`). Not taken for a call the gate will hold: GUI input is not measured, nothing is sent, and
+    /// the hold needs no lock. The redemption is immediate, so the lock is held no longer than before but for that
+    /// check. Bounded by [`LOCK_WAIT`].
+    async fn action_for_gate<'a>(&self, s: &'a VncSession, block: &Option<Block>, approval: Option<&str>) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>, Fail> {
+        if approval.is_none() && matches!(block, Some(Block::NeedsApproval { .. })) {
+            return Ok(None);
+        }
+        self.action(s).await.map(Some)
+    }
+
     fn input_fail(&self, s: &VncSession, e: SessionError) -> Fail {
         match e {
             SessionError::InputPaused => Fail::new(code::BUSY, "paused", "The user took control (pause) while the input was being sent; the rest was not sent. Wait for the user."),
@@ -910,12 +928,19 @@ impl VncManager {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
             self.not_paused(&s)?;
+            // The lock before the gate, so that its check and the input are one step (job-jxay).
+            let g = self.action_for_gate(&s, &block, approval).await?;
+            // The human may have taken control while this call waited.
+            self.not_paused(&s)?;
             let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text, approval, what: "typed or clicked" };
             let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
             self.gate.gui(&self.audit, &self.incidents, &call, block, ANY_SHELL, || s.paused(), Some(s.server()), age, &mut sh).await?;
-            let _g = self.action(&s).await?;
-            // The human may have taken control while this call waited.
-            self.not_paused(&s)?;
+            // Only reached without a lock when the gate let a call through that `action_for_gate` expected it to hold,
+            // which it does not do; taken here then, as before.
+            let _g = match g {
+                Some(g) => g,
+                None => self.action(&s).await?,
+            };
             s.ctx.note_send();
             let mut v = send(s.clone()).await.map_err(|e| self.input_fail(&s, e))?;
             v["session"] = json!(s.name());
@@ -1262,6 +1287,9 @@ fn clipboard_fail(e: partnerit_vnc::SessionError) -> Fail {
         other => Fail::new(code::BUSY, "clipboard_failed", format!("The clipboard could not be used: {}", other.message())),
     }
 }
+
+#[cfg(test)]
+mod gate_tests;
 
 #[cfg(test)]
 mod tests {

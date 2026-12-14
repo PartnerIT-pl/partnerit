@@ -490,6 +490,31 @@ impl RdpManager {
         }
     }
 
+    /// The action lock for a call that the approval gate may let through, taken BEFORE the gate (job-jxay); `None` for
+    /// a call the gate will hold.
+    ///
+    /// The gate's redemption checks that nothing was sent to the session since the hold (`Gate::redeem`, the send
+    /// count of [`RdpCtx`]), which only means something when no other send can come between that check and the
+    /// approved input. The lock used to be taken after the gate, so another call of the same conversation (an agent may
+    /// send two tool calls at once; the lease lets both in) that was already waiting for the lock sent its input
+    /// between them. Held from before the gate to after the input, the check and the input are one step. The same
+    /// design as `partnerit-ssh`'s `SshManager::operation` (job-4lj.137), and closer to the original, whose
+    /// `lease_acquire` took the `flock` before the guard and kept it to the end of the command.
+    ///
+    /// Deliberate difference: not taken for a call the gate will hold (no approval given, and the guard asks for one):
+    /// the gate then returns `held_for_approval` and nothing of the agent's is sent. Its measurement (`exec`, a read-only job of the worker
+    /// through [`RdpManager::run_job`], which does not take the lock) records its jobs as internal itself and does not
+    /// move the send count, so it needs no lock, and screenshots do not wait behind it. (SSH holds its lock through
+    /// the measurement because its "internal" mark is one flag of the session; here it is per job.) The redemption
+    /// itself is immediate (no wait for the user's decision), so the lock is held no longer than before by more than
+    /// that check. Bounded by [`LOCK_WAIT`], as every other wait for the lock.
+    async fn action_for_gate<'a>(&self, s: &'a RdpSession, block: &Option<Block>, approval: Option<&str>) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>, Fail> {
+        if approval.is_none() && matches!(block, Some(Block::NeedsApproval { .. })) {
+            return Ok(None);
+        }
+        self.action(s).await.map(Some)
+    }
+
     fn input_fail(&self, s: &RdpSession, e: SessionError) -> Fail {
         match e {
             SessionError::InputPaused => Fail::new(code::BUSY, "paused", "The user took control (pause) while the input was being sent; the rest was not sent. Wait for the user."),
@@ -1082,10 +1107,17 @@ impl RdpManager {
             let t = self.lease(&s, who, Duration::from_secs(30).saturating_add(typing))?;
             self.connected(&s)?;
             self.not_paused(&s)?;
-            self.gate(&s, who, tool, field, text, block, approval, &mut sh).await?;
-            let _g = self.action(&s).await?;
+            // The lock before the gate, so that its check and the input are one step (job-jxay).
+            let g = self.action_for_gate(&s, &block, approval).await?;
             // The human may have taken control while this call waited.
             self.not_paused(&s)?;
+            self.gate(&s, who, tool, field, text, block, approval, &mut sh).await?;
+            // Only reached without a lock when the gate let a call through that `action_for_gate` expected it to hold,
+            // which it does not do; taken here then, as before.
+            let _g = match g {
+                Some(g) => g,
+                None => self.action(&s).await?,
+            };
             s.ctx.note_send();
             let mut v = send(s.clone()).await.map_err(|e| self.input_fail(&s, e))?;
             v["session"] = json!(s.name());
@@ -1339,7 +1371,12 @@ impl RdpManager {
         let t = self.lease(s, who, tmo + Duration::from_secs(30))?;
         self.connected(s)?;
         self.not_paused(s)?;
-        self.gate(s, who, "exec", "command", command, guard::decide_powershell(command), approval, sh).await?;
+        let block = guard::decide_powershell(command);
+        // The lock before the gate (job-jxay, see `action_for_gate`); the worker's state is then read under it, which
+        // is a read of its heartbeat file.
+        let g = self.action_for_gate(s, &block, approval).await?;
+        self.not_paused(s)?;
+        self.gate(s, who, "exec", "command", command, block, approval, sh).await?;
         let st = s.share.alive().await;
         let WorkerState::Running(beat) = st else {
             return Err(Fail::new(
@@ -1349,7 +1386,10 @@ impl RdpManager {
             )
             .with("session", json!(s.name())));
         };
-        let _g = self.action(s).await?;
+        let _g = match g {
+            Some(g) => g,
+            None => self.action(s).await?,
+        };
         self.not_paused(s)?;
         let mut notes = t.notes.clone();
         if let Some(b) = beat.busy_with() {
@@ -1540,6 +1580,10 @@ impl RdpManager {
                 record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_input_blocked", json!({"tool": "put", "category": "secret", "rule": rule}));
                 return Err(Fail::new(code::BLOCKED, "blocked_secret", format!("BLOCKED (secret in the content, rule {rule}): nothing was written. Credentials go to the server only through the user.")));
             }
+            // A file on the share is counted as input, so it is written under the action lock (job-jxay): otherwise it
+            // could land between the gate's check of an approved `exec` and that job, which may run the file. As the
+            // original, whose `lease_acquire` took the `flock` for every command, `cmd_put` included.
+            let _g = self.action(&s).await?;
             let p = s.share.path(file);
             if p.symlink_metadata().is_ok_and(|m| !m.is_file()) {
                 return Err(Fail::usage(format!("'{}' exists on the share and is not a file", shown(file))));
@@ -1767,6 +1811,9 @@ fn logon_held_note(n: partnerit_rdp::LogonNotice) -> String {
         n.message()
     )
 }
+
+#[cfg(test)]
+mod gate_tests;
 
 #[cfg(test)]
 mod tests {

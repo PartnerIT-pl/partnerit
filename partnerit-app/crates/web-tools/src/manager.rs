@@ -668,6 +668,41 @@ impl WebManager {
         }
     }
 
+    /// The action lock for a call that the approval gate may let through, taken BEFORE the gate (job-jxay); `None` for
+    /// a call the gate will hold.
+    ///
+    /// The gate's redemption checks that nothing was done in the session since the hold (`still_same` in
+    /// [`WebManager::gate`], the send count of the session's context), which only means something when no other action
+    /// can come between that check and the approved one. The lock used to be taken after the gate, so another call of
+    /// the same conversation already waiting for it acted between them. Held from before the gate to after the action,
+    /// the check and the action are one step (the design of `partnerit-ssh`'s `SshManager::operation`, job-4lj.137;
+    /// see the RDP tools' `action_for_gate`). Taken after the element is described and, for `type`, after a password
+    /// field was handed to the user (that waits for the user and must not hold the session). Not taken for a call the
+    /// gate will hold: nothing is done, and the hold's picture of the element is the application's own read. The
+    /// redemption is immediate, so the lock is held no longer than before but for that check. Bounded by
+    /// [`LOCK_WAIT`].
+    async fn action_for_gate<'a>(&self, s: &'a Session, block: &Option<Block>, approval: Option<&str>) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>, Fail> {
+        if approval.is_none() && matches!(block, Some(Block::NeedsApproval { .. })) {
+            return Ok(None);
+        }
+        self.action(s).await.map(Some)
+    }
+
+    /// The gate of an action under the lock of [`WebManager::action_for_gate`]: the lock, the user's pause checked again
+    /// after the wait, the gate, and the lock to hold through the action.
+    async fn gated<'a>(&self, s: &'a Arc<Session>, who: &ConversationId, call: &GateCall<'_>, block: Option<Block>, approval: Option<&str>) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
+        let g = self.action_for_gate(s, &block, approval).await?;
+        // The human may have taken control while this call waited.
+        self.not_paused(s)?;
+        self.gate(s, who, call, block, approval).await?;
+        // Only reached without a lock when the gate let a call through that `action_for_gate` expected it to hold,
+        // which it does not do; taken here then, as before.
+        match g {
+            Some(g) => Ok(g),
+            None => self.action(s).await,
+        }
+    }
+
     /// The tool's error for a library error.
     fn fail(&self, s: &Session, e: WebError) -> Fail {
         let name = s.name();
@@ -1634,8 +1669,7 @@ impl WebManager {
                 tab: el.tab.clone(),
                 element: Some((el.role.clone(), el.name.clone())),
             };
-            self.gate(&s, who, &call, guard::decide_label(&el.name), approval).await?;
-            let _g = self.action(&s).await?;
+            let _g = self.gated(&s, who, &call, guard::decide_label(&el.name), approval).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             let out = s.web.click(reference).await.map_err(|e| self.fail(&s, e))?;
@@ -1677,8 +1711,7 @@ impl WebManager {
                 tab: el.tab.clone(),
                 element: Some((el.role.clone(), el.name.clone())),
             };
-            self.gate(&s, who, &call, guard::decide_text(text), approval).await?;
-            let _g = self.action(&s).await?;
+            let _g = self.gated(&s, who, &call, guard::decide_text(text), approval).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             let out = match s.web.type_text(reference, text, clear).await {
@@ -1730,8 +1763,7 @@ impl WebManager {
                 tab: el.tab.clone(),
                 element: Some((el.role.clone(), el.name.clone())),
             };
-            self.gate(&s, who, &call, guard::decide_label(&opt.label), approval).await?;
-            let _g = self.action(&s).await?;
+            let _g = self.gated(&s, who, &call, guard::decide_label(&opt.label), approval).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             // By the index of the option the gate showed: two options may share a value (the library chooses by
@@ -1823,8 +1855,7 @@ impl WebManager {
                 tab: tab.clone(),
                 element: target.as_ref().map(|e| (e.role.clone(), e.name.clone())),
             };
-            self.gate(&s, who, &call, block, approval).await?;
-            let _g = self.action(&s).await?;
+            let _g = self.gated(&s, who, &call, block, approval).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             if let Some(r) = reference {
@@ -1880,8 +1911,7 @@ impl WebManager {
                 tab: tab.clone(),
                 element: None,
             };
-            self.gate(&s, who, &call, block, approval).await?;
-            let _g = self.action(&s).await?;
+            let _g = self.gated(&s, who, &call, block, approval).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             s.web.answer_dialog(&tab, accept, text).map_err(|e| self.fail(&s, e))?;
@@ -1914,6 +1944,9 @@ impl WebManager {
                 "switch" => {
                     self.not_paused(&s)?;
                     let id = pick(tab)?;
+                    // Counted as an action, so under the lock (job-jxay): it must not fall between the gate's check of
+                    // an approved action and that action.
+                    let _g = self.action(&s).await?;
                     s.ctx.note_send();
                     s.set_tab(&id);
                     s.ctx.set_host(&s.origin_of_tab(&id));
@@ -2463,6 +2496,9 @@ pub fn find_element(snapshot: &str, role: Option<&str>, name: Option<&str>) -> O
     }
     None
 }
+
+#[cfg(test)]
+mod gate_tests;
 
 #[cfg(test)]
 mod tests {
