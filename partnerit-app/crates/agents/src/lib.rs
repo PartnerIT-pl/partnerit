@@ -1302,7 +1302,7 @@ mod tests {
     fn instructions_cover_the_required_points() {
         // The redaction marker of work package 6.2: what it means, that the number identifies the value, and that the
         // value must not be obtained another way.
-        for needle in ["`partnerit`", "partnerit_status", "`ssh`", "`tmux`", "`win-rdp`", "`bd`", "password", "Open issues", "[REDACTED:<type>:<n>]", "the same number", "Do not try to obtain the value another way",
+        for needle in ["`partnerit`", "partnerit_status", "`ssh`", "`tmux`", "`win-rdp`", "`bd`", "password", "Open issues", "Work with the issues of the system you work on", "`update <id> --claim`", "`unclaim`", "[REDACTED:<type>:<n>]", "the same number", "Do not try to obtain the value another way",
             // The RDP section of work package 2.2.
             "tmux_rdp_exec", "tmux_rdp_screenshot", "grid", "Never type a password", "tmux_rdp_pause",
             // The VNC section of work package 3.2.

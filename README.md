@@ -380,7 +380,10 @@ server with the other knowledge-base changes. The server keeps them (`kb_agent_f
 What agents learned on one core is known to the agents of the others. The download of a system, made when a host is attached to it, carries the agents' facts of the matching host records: the host's own facts and those recorded in that system. They are merged into the core's knowledge base, so `kb_system` and `kb_search` show them with their source, channel, session, author and date, marked "on another core". A collector's fact of the same key still wins for display and a differing value is shown as a conflict; a newer fact of the core's own agents is kept. What is downloaded is never uploaded again. The download happens when a host is attached to a system and then again every ten minutes for each system that has a host of this core in it, so a connection or a fact from another core arrives within minutes. The first repeat comes two to three minutes after the login, not at once, and the systems of one round are asked two seconds apart. When the server cannot be reached the wait doubles up to an hour and returns to ten minutes after the first success. The repeat runs only in the server mode, while a person is logged in; the standalone mode and a logged-out core never ask the server. A repeated download is not added to the managers' list of downloads again.
 
 Issues: the agents' `bd` tool works on a bundled, pinned `bd` 1.3.4, with one database per system, a write queue across
-conversations, allowed commands only and secrets refused. The window uploads the journals to the server, which shows
+conversations, allowed commands only and secrets refused. The agents plan their work on a system in it: before they
+start they read its open issues and continue a matching one; work of more than one quick step gets an issue that they
+claim, note while working and close with what was done and how it was checked; what they leave unfinished stays open
+with a note for the next conversation. The window uploads the journals to the server, which shows
 the issues on `/issues`; the issue panel in the window is not built yet.
 </details>
 

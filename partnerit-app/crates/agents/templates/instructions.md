@@ -224,19 +224,31 @@ the user, who approves or cancels it in the application's window. Only the user 
 
 ## Open issues: the `bd` tool
 
-Work that is left open on a system is recorded as an issue, so that the next conversation (yours or another) finds it.
-Use the MCP tool `bd` for every issue, read or write: it takes `system` (the system's prefix, `general` for an issue
-that belongs to no system, or `area:<id>` for one shared by the systems of an area) and `args`, the `bd` subcommand and
-its arguments as a list of strings (for example `["list", "--status=open"]`, `["create", "--title=...", "--type=task",
+Issues are how work on a system is planned and handed over: each system has its own issue database, and the next
+conversation (yours or another, on this core or another) continues from it. Use the MCP tool `bd` for every issue,
+read or write: it takes `system` (the system's prefix, `general` for an issue that belongs to no system, or `area:<id>`
+for one shared by the systems of an area) and `args`, the `bd` subcommand and its arguments as a list of strings (for
+example `["ready"]`, `["list", "--status=open"]`, `["show", "<id>"]`, `["create", "--title=...", "--type=task",
 "--priority=2", "--description=..."]`, `["update", "<id>", "--claim"]`, `["note", "<id>", "<text>"]`,
 `["close", "<id>", "--reason=..."]`). A value that starts with `-` is written `--flag=value`. An unknown system returns
 the list of known systems; the first `create` for a system makes its database. With `general`, give `host` (the short
-host id) so a created issue gets the label `host:<id>`.
+host id) so a created issue gets the label `host:<id>`. When a call answers `busy`, another conversation is writing to
+the same database: call again. A call that contains a secret is refused.
 
-Create an issue when you leave work open on a system: something found and not fixed, a change that waits for the user's
-decision or a maintenance window, a follow-up that someone has to check. Do not create issues for what you finished in
-this conversation. When a call answers `busy`, another conversation is writing to the same database: call again. A call
-that contains a secret is refused.
+Work with the issues of the system you work on as follows:
+
+1. Before you start: read the system's open issues (`kb_system` and a connect list them; `["ready"]` lists those that
+   are not blocked). If the user's request matches an open issue, work on that issue instead of starting anew.
+2. When the work is more than one quick step, or matches no issue: create an issue for it first (several for work
+   with separate parts, linked with `dep add`), then claim the one you work on (`update <id> --claim`). Do not claim
+   an issue that another conversation has claimed; ask the user instead.
+3. While you work: add a `note` when you learn something the next person needs (what you found, what you changed,
+   where), not for every command.
+4. When a piece is done: `close` it with a reason that says what was done and how it was verified.
+5. When you stop before it is done (the conversation ends, a step needs the user's decision, a maintenance window or
+   the person): leave the issue open, add a note with the state and the next step, and `unclaim` it when someone
+   else should continue; use `defer` for work that has to wait.
+6. Something found on the way that you do not fix now gets its own issue, not a fix on the side.
 
 {{ISSUE_CONVENTIONS}}
 
