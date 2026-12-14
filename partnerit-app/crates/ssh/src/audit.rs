@@ -346,8 +346,14 @@ impl Observer for AuditObserver {
         let internal = self.ctx.internal.load(Ordering::SeqCst);
         match ev {
             SessionEvent::Sent { kind, text } => {
+                // The application's own lines (and the uncounted reads of `run_labelled`) are always `run`s, typed
+                // under the session's operation lock that also covers the marks (job-4lj.137). `keys` and `send_raw`
+                // may be typed without that lock (the rescue tools), so a mark set by another call's helper must not
+                // label them: they are always the agent's, and always counted.
+                let is_run = *kind == SendKind::Run;
+                let internal = internal && is_run;
                 if !internal {
-                    if !self.ctx.uncounted.load(Ordering::SeqCst) {
+                    if !(is_run && self.ctx.uncounted.load(Ordering::SeqCst)) {
                         self.ctx.note_send();
                     }
                     self.ctx.note_last(crate::guard::kind_name(*kind), text);

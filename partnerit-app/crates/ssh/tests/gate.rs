@@ -398,3 +398,81 @@ async fn an_application_read_between_hold_and_redeem_keeps_the_approval() {
     assert!(exists(&sshd, "/tmp/partnerit-gate/A/build/sub/f1"));
     fx.finish().await;
 }
+
+/// job-4lj.137: two tool calls of one conversation at once on one session, an approved command and a command the gate
+/// measures and holds. Seen in e2e-gate (Copilot sent both at once): the approved `rm -rf` was recorded internal and
+/// the measurement's lines were not, because "internal" was one flag of the session that both calls toggled. Each
+/// `ssh_command_sent` must carry its own mark, and the count of sends the second hold's marker took must match the
+/// order the two calls really ran in: the second approval redeems only when the approved command ran before its
+/// measurement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_calls_on_one_session_keep_internal_marks_and_the_send_count() {
+    let Some(sshd) = Sshd::start("concurrent_calls_keep_internal_marks") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let (svc, panel) = Approvals::new(fx.audit.clone(), Config::new(Arc::new(partnerit_mcp::PassThroughRedactor), Some("partnerit-test-user".into())));
+    m.set_approvals(svc.clone());
+    let c1 = conv(53);
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    m.connect(&c1, Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap(), None, false, None).await.unwrap();
+    let (mut before, mut after) = (0, 0);
+    for round in 0..4u64 {
+        sshd.exec(&format!(
+            "for d in x y; do mkdir -p /tmp/partnerit-gate/r{round}/$d/build/sub && for i in $(seq 1 {FILES}); do echo x > /tmp/partnerit-gate/r{round}/$d/build/sub/f$i; done; done; chown -R tester:tester /tmp/partnerit-gate"
+        ));
+        let x = format!("rm -rf /tmp/partnerit-gate/r{round}/x/build");
+        let y = format!("rm -rf /tmp/partnerit-gate/r{round}/y/build");
+        let ix = id_of(&err_of(m.run(&c1, None, &x, None, None).await, "held_for_approval"));
+        panel.decide(&ix, PanelDecision::Approve).unwrap();
+        let start = fx.audit_records("ssh_command_sent").len();
+        // Even rounds start the measured call first, so its lines are in flight when the approved one arrives; odd
+        // rounds start the approved one first, so the measurement arrives while it runs.
+        let (dy, dx) = if round % 2 == 0 { (0, 20 + 20 * round) } else { (20 + 20 * round, 0) };
+        let (ry, rx) = tokio::join!(
+            async {
+                tokio::time::sleep(Duration::from_millis(dy)).await;
+                m.run(&c1, None, &y, None, None).await
+            },
+            async {
+                tokio::time::sleep(Duration::from_millis(dx)).await;
+                m.run(&c1, None, &x, None, Some(ix.as_str())).await
+            }
+        );
+        assert_eq!(rx.unwrap_or_else(|f| panic!("round {round}: the approved command: {} {}", f.kind, f.message))["exit_code"], 0);
+        assert!(!exists(&sshd, &format!("/tmp/partnerit-gate/r{round}/x/build")), "round {round}: approved and removed");
+        let iy = id_of(&err_of(ry, "held_for_approval"));
+        let sent: Vec<Value> = fx.audit_records("ssh_command_sent").split_off(start);
+        // Exactly one record of the approved command, not internal; every other line of this round (the measurement,
+        // the directory reads of the hold and of the redemption) is the application's own and internal.
+        let pos: Vec<usize> = sent.iter().enumerate().filter(|(_, r)| r["data"]["text"] == json!(x)).map(|(i, _)| i).collect();
+        assert_eq!(pos.len(), 1, "round {round}: {sent:#?}");
+        assert_eq!(sent[pos[0]]["data"]["internal"], json!(false), "round {round}: the approved command is recorded internal: {sent:#?}");
+        for (i, r) in sent.iter().enumerate() {
+            if i != pos[0] {
+                assert_eq!(r["data"]["internal"], json!(true), "round {round}: an application line is recorded as an agent send: {sent:#?}");
+            }
+        }
+        assert!(!sent.iter().any(|r| r["data"]["text"] == json!(y)), "round {round}: the held command was sent");
+        let measured: Vec<usize> = sent.iter().enumerate().filter(|(_, r)| r.to_string().contains("partnerit-gate impact measurement")).map(|(i, _)| i).collect();
+        assert!(!measured.is_empty(), "round {round}: {sent:#?}");
+        // The calls ran one after the other: the approved send is before or after all of the measurement's lines.
+        let x_first = pos[0] < measured[0];
+        assert!(x_first || pos[0] > *measured.last().unwrap(), "round {round}: the approved command ran inside the measurement: {sent:#?}");
+        panel.decide(&iy, PanelDecision::Approve).unwrap();
+        let ry = m.run(&c1, None, &y, None, Some(iy.as_str())).await;
+        if x_first {
+            before += 1;
+            assert_eq!(ry.unwrap()["exit_code"], 0, "round {round}: the approved command ran before the measurement, so the marker counted it");
+            assert!(!exists(&sshd, &format!("/tmp/partnerit-gate/r{round}/y/build")));
+        } else {
+            after += 1;
+            err_of(ry, "session_changed");
+            assert!(exists(&sshd, &format!("/tmp/partnerit-gate/r{round}/y/build/sub/f1")), "round {round}: withdrawn, kept");
+        }
+    }
+    eprintln!("approved command first: {before} rounds, measurement first: {after} rounds");
+    partnerit_audit::verify(&fx.audit_path).unwrap();
+    fx.finish().await;
+}

@@ -276,6 +276,9 @@ pub struct SshSession {
     /// Set by `resume`: the next successful sending call tells the agent that the user had the session and that the
     /// prompt check ran.
     resumed_notice: AtomicBool,
+    /// Serialises the operations that type a `run`-kind line into the terminal or depend on the session's per-send
+    /// state (job-4lj.137); taken through [`SshManager::operation`]. See there.
+    ops: tokio::sync::Mutex<()>,
 }
 
 /// The user's pause of a session: the agents may read it but not type into it; the user has the keyboard.
@@ -697,6 +700,46 @@ impl SshManager {
         Ok(ticket)
     }
 
+    /// One operation on the session at a time (job-4lj.137).
+    ///
+    /// The lease lets several calls of one conversation use a session at once (an agent may send two tool calls
+    /// together), and the terminal's own lock in `partnerit-term-proto` serialises only single exchanges. What lives
+    /// between exchanges was shared by those calls: the "internal" and "uncounted" marks the audit observer reads at
+    /// each `Sent` event ([`SessionCtx`](crate::audit::SessionCtx)), the guard's one-shot permit, the label of
+    /// `run_labelled`, and the approval gate's check that the session is unchanged, which is only meaningful when no
+    /// other send can come between the check and the approved command. Seen in e2e-gate: an approved `rm -rf` sent
+    /// while another call measured its own hold was recorded internal (so not counted for the markers of other holds),
+    /// and a measurement line was recorded as an agent's send.
+    ///
+    /// So every operation that types a `run`-kind line (`run`, `start`, `stop`, `run_labelled`, `su`, the login's
+    /// probes) or passes through the approval gate holds this lock from before the gate to after its send. The
+    /// marks are then only ever set by the holder, and the gate's check and the approved send are one step for every
+    /// such operation. The lock is taken after `ensure_ready` (which may finish a login, which takes it itself) and
+    /// is never taken again inside: the gate's measurement and directory reads only use the terminal's lock.
+    ///
+    /// Not taken by plain `keys` and `send_raw` (no approval involved): they are the rescue tools of a hung command,
+    /// which the original also ran without the pane's lock, and they must not wait for the very `run` they interrupt.
+    /// Their records are never internal ([`crate::audit::AuditObserver`]); they are always counted. A plain one typed
+    /// between the gate's check and the approved send is not caught (a known gap, accepted to keep the rescue tools
+    /// free); one typed during a measurement is (it moves the count the hold's marker took). The original ran one command per pane at a time under `flock`
+    /// (`pane_exec`, `cmd_su`); the wait is bounded the same way as the terminal's lock (`lock_wait`).
+    pub(crate) async fn operation<'a>(&self, s: &'a SshSession) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
+        let wait = self.settings.term.lock_wait;
+        tokio::time::timeout(wait, s.ops.lock()).await.map_err(|_| Fail::from_term(&TermError::Locked { secs: wait.as_secs() }).with("session", json!(s.name())))
+    }
+
+    /// [`SshManager::operation`] for `keys` and `send_raw`, only when the approval gate acts on the call (an approval
+    /// id is given, or the guard would hold the text: then the gate reads the session and measures or checks it);
+    /// `None` for a plain rescue send, which must not wait (see there).
+    async fn gate_operation<'a>(&self, s: &'a SshSession, kind: SendKind, text: &str, approval: Option<&str>) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>, Fail> {
+        let gated = approval.is_some() || matches!(crate::guard::decide(kind, text), Some(Block::NeedsApproval { .. }));
+        if gated {
+            self.operation(s).await.map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Port of `lease_busy_exit`: the session is held by another conversation; nothing was sent.
     fn busy(&self, s: &SshSession, who: &ConversationId, e: LeaseError) -> Fail {
         let LeaseError::HeldByOther { holder, idle_secs, requester_lost_it } = e;
@@ -992,6 +1035,7 @@ impl SshManager {
             created_ms: now_ms(),
             paused: Mutex::new(None),
             resumed_notice: AtomicBool::new(false),
+            ops: tokio::sync::Mutex::new(()),
         });
         // The observer's records that quote the terminal read it through this (job-5d5.6).
         let weak = Arc::downgrade(&s);
@@ -1204,6 +1248,7 @@ impl SshManager {
     /// Port of `connect_finish`: shell detection (which silences the history), the real host name from the remote
     /// shell, and the final name `ai-<host>` for an automatically named session.
     async fn finish_login(&self, s: &Arc<SshSession>) -> Result<Value, Fail> {
+        let op = self.operation(s).await?;
         s.ctx.set_internal(true);
         let r = async {
             let shell = s.term.shell().await?;
@@ -1212,6 +1257,7 @@ impl SshManager {
         }
         .await;
         s.ctx.set_internal(false);
+        drop(op);
         let (shell, o) = r.map_err(|e| self.term_error(s, e))?;
         let ident = o.identity.clone();
         let host = ident.split_once('@').map(|(_, h)| h.to_string()).unwrap_or_default();
@@ -1385,9 +1431,11 @@ impl SshManager {
         self.refuse_if_paused(&s, who, "tmux_ssh_run")?;
         let t = self.lease(&s, who, timeout)?;
         self.ensure_ready(&s).await?;
+        let op = self.operation(&s).await?;
         self.approval_gate(&s, who, SendKind::Run, command, approval, sh).await?;
         let r = s.term.run(command, RunOptions { timeout: Some(timeout), force: false }).await;
         s.ctx.set_permit(None);
+        drop(op);
         match r {
             Ok(o) => {
                 s.note_identity(&o.identity);
@@ -1440,17 +1488,20 @@ impl SshManager {
             self.refuse_if_paused(&s, who, tool)?;
             let _t = self.lease(&s, who, timeout)?;
             self.ensure_ready(&s).await?;
+            let op = self.operation(&s).await?;
             s.ctx.set_label(Some((command.to_string(), crate::audit::CommandLabel { tool: tool.to_string(), label: label.to_string() })));
             // Job-hge: the caller is the application's own collector, not the agent: its commands are fixed, read-only
             // and pass the guard as harmless, so they cannot change what a held command would act on. They are
             // recorded as ordinary sends but not counted, or a collection would withdraw an approval held before it
             // (`session_changed`). What the agent sends, the user's pause and `su` still move the counter; a changed
-            // working directory is still caught by the re-read in the gate. The lease is held, so no agent send
-            // overlaps this one.
+            // working directory is still caught by the re-read in the gate. The session's operation lock is held
+            // (job-4lj.137; the lease alone let another call of the same conversation overlap this one), so no other
+            // `run`-kind send takes the "uncounted" mark or the label.
             s.ctx.set_uncounted(true);
             let r = s.term.run(command, RunOptions { timeout: Some(timeout), force: false }).await;
             s.ctx.set_uncounted(false);
             s.ctx.set_label(None);
+            drop(op);
             match r {
                 Ok(o) => {
                     s.note_identity(&o.identity);
@@ -1729,9 +1780,12 @@ impl SshManager {
             self.refuse_if_paused(&s, who, "tmux_ssh_keys")?;
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
             // The guard sees the keys joined with single spaces (`partnerit_term_proto::TermSession::keys`).
-            self.approval_gate(&s, who, SendKind::Keys, &keys.join(" "), approval, &mut sh).await?;
+            let text = keys.join(" ");
+            let op = self.gate_operation(&s, SendKind::Keys, &text, approval).await?;
+            self.approval_gate(&s, who, SendKind::Keys, &text, approval, &mut sh).await?;
             let r = s.term.keys(keys, s.baseline_for(who)).await;
             s.ctx.set_permit(None);
+            drop(op);
             match r {
                 // 15 lines: the window `partnerit-term-proto` returns after keys.
                 Ok(o) => {
@@ -1753,9 +1807,11 @@ impl SshManager {
             self.refuse_if_paused(&s, who, "tmux_ssh_send_raw")?;
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
             self.ensure_ready(&s).await?;
+            let op = self.gate_operation(&s, SendKind::Raw, text, approval).await?;
             self.approval_gate(&s, who, SendKind::Raw, text, approval, &mut sh).await?;
             let r = s.term.send_raw(text, s.baseline_for(who)).await;
             s.ctx.set_permit(None);
+            drop(op);
             match r {
                 // 20 lines: the window `partnerit-term-proto` returns after send_raw.
                 Ok(o) => {
@@ -1782,9 +1838,11 @@ impl SshManager {
         self.refuse_if_paused(&s, who, "tmux_ssh_start")?;
         let _t = self.lease(&s, who, self.settings.term.job_timeout)?;
         self.ensure_ready(&s).await?;
+        let op = self.operation(&s).await?;
         self.approval_gate(&s, who, SendKind::Start, command, approval, sh).await?;
         let r = s.term.job_start(who, command, false).await;
         s.ctx.set_permit(None);
+        drop(op);
         match r {
             Ok(job) => {
                 self.jobs.lock().unwrap_or_else(|p| p.into_inner()).push(JobRecord {
@@ -1901,7 +1959,12 @@ impl SshManager {
         self.refuse_if_paused(&s, who, "tmux_ssh_stop")?;
         let _t = self.lease(&s, who, self.settings.term.job_timeout)?;
         self.ensure_ready(&s).await?;
-        match s.term.job_stop(who, job).await {
+        // `stop` is counted like an agent's send; under the operation lock so that it is not counted inside another
+        // call's gate check and approved send (job-4lj.137).
+        let op = self.operation(&s).await?;
+        let r = s.term.job_stop(who, job).await;
+        drop(op);
+        match r {
             Ok(o) => {
                 self.note_job(job, "STOPPED", true);
                 Ok(json!({"session": s.name(), "job": job, "output": o}))
@@ -2021,6 +2084,9 @@ impl SshManager {
         let wait = wait.unwrap_or(self.settings.su_wait);
         let _t = self.lease(&s, who, wait + self.settings.su_result_wait + Duration::from_secs(360))?;
         self.ensure_ready(&s).await?;
+        // The whole exchange, from the identity probe to the new shell's probe, is one operation (job-4lj.137): its
+        // probes are marked internal, and `su` moves the count of sends.
+        let _op = self.operation(&s).await?;
         // Who and where, from the remote shell itself.
         s.ctx.set_internal(true);
         let id = s.term.run(":", RunOptions::default()).await;
