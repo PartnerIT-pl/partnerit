@@ -58,7 +58,7 @@ const props = withDefaults(
   defineProps<{
     transport: 'ssh' | 'rdp'
     /** The computer as the person named it (what the check was made with). */
-    target: { host: string; user?: string; port?: number; rdpPort?: number }
+    target: { host: string; user?: string; port?: number; rdpPort?: number; options?: string[] }
     /** The quiet check of the computer. */
     probe: InstallProbe
     /** The Windows account of an RDP core. */

@@ -26,6 +26,10 @@
 #   user-arch    archlinux:latest install user, route release_download (curl; bsdtar)
 #   admin        debian:12        install elevated_login: a second login as the account `pitadmin` (sudo group, its own
 #                                 visibly fake password for sudo), route repository
+#   bastion      debian:12        install user through a bastion (job-j5m1): the computer sits on a docker network the
+#                                 host cannot resolve; a second container (the bastion, SSH published on 127.0.0.1) is on
+#                                 the same network, and the window's SSH step carries `ProxyJump=op@127.0.0.1:<port>`.
+#                                 The probe, the install and the link's own check must all go through it.
 #   su           debian:12        install elevated_su: `su -` with root's visibly fake password over op's own login,
 #                                 route window_download (the file received by op, root's copy checked again)
 #
@@ -44,11 +48,12 @@ PASSWORD="fake-sudo-pw-0001"
 ADMIN_PASSWORD="fake-adm-pw-0002"
 ROOT_PASSWORD="fake-root-pw-0003"
 WORK="$(mktemp -d /tmp/pit-install-XXXXXX)"
-CASES="${PARTNERIT_E2E_ONLY:-debian fedora arch offline release user user-fedora user-arch admin su}"
+CASES="${PARTNERIT_E2E_ONLY:-debian fedora arch offline release user user-fedora user-arch admin bastion su}"
 FAILED=0
 
 cleanup() {
   docker ps -aq --filter "name=partnerit-install-$RUN-" | xargs -r docker rm -f >/dev/null 2>&1
+  docker network rm "partnerit-install-$RUN-net" >/dev/null 2>&1
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -118,9 +123,15 @@ run_case() { # <case> <image> <family> <mode> <route> <install> [extra docker ar
       echo "FAIL: $case: the container still reaches the internet"; FAILED=1; return
     fi
   fi
-  local admin=
+  local admin= host=127.0.0.1 options= via=()
   [ "$install" = elevated_login ] && admin=pitadmin
-  PIT_INSTALL_HOST=127.0.0.1 PIT_INSTALL_PORT=$port PIT_INSTALL_USER=op PIT_INSTALL_SUDO=$PASSWORD PIT_INSTALL_VERSION=$VERSION \
+  if [ "$case" = bastion ]; then
+    # The computer by its container name (only the docker network resolves it), reached through the bastion.
+    local jump
+    jump=$(start bastion-jump debian:12 debian nosudo --network "partnerit-install-$RUN-net") || { echo "FAIL: $case: the bastion did not start"; FAILED=1; return; }
+    host=$name port=22 options="ProxyJump=op@127.0.0.1:$jump" via=(-o "ProxyJump=op@127.0.0.1:$jump")
+  fi
+  PIT_INSTALL_OPTIONS=$options PIT_INSTALL_HOST=$host PIT_INSTALL_PORT=$port PIT_INSTALL_USER=op PIT_INSTALL_SUDO=$PASSWORD PIT_INSTALL_VERSION=$VERSION \
     PIT_INSTALL_ROUTE=$route PIT_INSTALL_SSH="$WORK/ssh" PIT_INSTALL_INSTALL=$install PIT_INSTALL_ADMIN=$admin \
     PIT_INSTALL_ADMIN_SUDO=$ADMIN_PASSWORD PIT_INSTALL_ROOT=$ROOT_PASSWORD \
     cargo test --manifest-path "$APP/src-tauri/Cargo.toml" -p partnerit-app core_install::tests::install_on_a_container -- --ignored --nocapture \
@@ -136,8 +147,8 @@ run_case() { # <case> <image> <family> <mode> <route> <install> [extra docker ar
     pkg=$(docker exec -u op "$name" sh -c 'cat ~/.local/lib/partnerit-core/version' 2>&1)
     local bd bare path
     bd=$(docker exec -u op "$name" sh -c 'find ~/.local/lib/partnerit-core/sidecars -name bd -type f -perm -u+x' 2>&1)
-    path=$("$WORK/ssh" -p "$port" op@127.0.0.1 'echo $PATH' 2>&1)
-    "$WORK/ssh" -p "$port" op@127.0.0.1 'partnerit-core --version' >/dev/null 2>&1
+    path=$("$WORK/ssh" -p "$port" "${via[@]}" op@"$host" 'echo $PATH' 2>&1)
+    "$WORK/ssh" -p "$port" "${via[@]}" op@"$host" 'partnerit-core --version' >/dev/null 2>&1
     bare=$?
     ! docker exec "$name" test -e /usr/bin/partnerit-core || { echo "  a system-wide core is installed too"; ok=0; }
     [ -n "$bd" ] || { echo "  no executable bd below ~/.local/lib/partnerit-core/sidecars"; ok=0; }
@@ -154,7 +165,7 @@ run_case() { # <case> <image> <family> <mode> <route> <install> [extra docker ar
       local cores='for p in /proc/[0-9]*; do readlink "$p/exe"; done 2>/dev/null | grep -c partnerit-core'
       echo "  again: core processes before the update: $(docker exec "$name" sh -c "$cores")"
       docker exec -u op "$name" sh -c 'echo 0.2.1 > ~/.local/lib/partnerit-core/version; mkdir -p ~/.local/lib/partnerit-core.new/stale'
-      PIT_INSTALL_HOST=127.0.0.1 PIT_INSTALL_PORT=$port PIT_INSTALL_USER=op PIT_INSTALL_SUDO=$PASSWORD PIT_INSTALL_VERSION=$VERSION PIT_INSTALL_ROUTE=$route \
+      PIT_INSTALL_OPTIONS=$options PIT_INSTALL_HOST=$host PIT_INSTALL_PORT=$port PIT_INSTALL_USER=op PIT_INSTALL_SUDO=$PASSWORD PIT_INSTALL_VERSION=$VERSION PIT_INSTALL_ROUTE=$route \
         PIT_INSTALL_SSH="$WORK/ssh" PIT_INSTALL_INSTALL=user PIT_INSTALL_AGAIN=1 \
         cargo test --manifest-path "$APP/src-tauri/Cargo.toml" -p partnerit-app core_install::tests::install_on_a_container -- --ignored --nocapture \
         > "$WORK/$case-again.log" 2>&1 || { echo "  the update failed"; tail -40 "$WORK/$case-again.log"; ok=0; }
@@ -182,7 +193,7 @@ run_case() { # <case> <image> <family> <mode> <route> <install> [extra docker ar
     tail -60 "$WORK/$case.log"
     FAILED=1
   fi
-  docker rm -f "$name" >/dev/null 2>&1
+  docker rm -f "$name" "partnerit-install-$RUN-bastion-jump" >/dev/null 2>&1
 }
 
 for c in $CASES; do
@@ -196,6 +207,9 @@ for c in $CASES; do
     user-fedora) run_case user-fedora fedora:latest fedora nosudo release_download user ;;
     user-arch) run_case user-arch archlinux:latest arch nosudo release_download user ;;
     admin) run_case admin debian:12 debian admin repository elevated_login ;;
+    bastion)
+      docker network create "partnerit-install-$RUN-net" >/dev/null || { echo "FAIL: bastion: the network was not created"; FAILED=1; continue; }
+      run_case bastion debian:12 debian nosudo window_download user --network "partnerit-install-$RUN-net" ;;
     su) run_case su debian:12 debian su window_download elevated_su ;;
     *) echo "FAIL: unknown case $c"; FAILED=1 ;;
   esac

@@ -28,6 +28,9 @@ pub struct SshTarget {
     pub host: String,
     pub user: Option<String>,
     pub port: Option<u16>,
+    /// The person's `ssh_config` options of the SSH step (`Key=Value`, checked by `cores::clean_options`: a
+    /// `ProxyJump`, an `IdentityFile`, ...), passed to every `ssh` of the installation as `-o`.
+    pub options: Vec<String>,
 }
 
 /// A host: never an option, no spaces, `@` or control characters (`ssh` takes it as one argument after `--`).
@@ -43,7 +46,8 @@ pub fn valid_user(u: &str) -> bool {
 impl SshTarget {
     /// The options of every `ssh` of the installation: the window's fixed ones first (`ssh` keeps the first value of
     /// an option), as for a link (`partnerit_link::process::Ssh::args`): no forwarding, no control master, no local
-    /// command.
+    /// command. The person's options come last, after the account and the port: `ssh` keeps the first value, so the
+    /// account of a second login (`elevated_login`) wins over a `User=` among the options.
     pub fn args(&self, batch: bool, remote: &str) -> Vec<OsString> {
         let mut a: Vec<OsString> = vec!["-T".into()];
         let mut opts = vec!["ClearAllForwardings=yes", "ForwardAgent=no", "ForwardX11=no", "ControlMaster=no", "ControlPath=none", "PermitLocalCommand=no", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4"];
@@ -55,10 +59,15 @@ impl SshTarget {
             a.push(o.into());
         }
         a.extend(self.user_port());
+        a.extend(self.person_options());
         a.push("--".into());
         a.push(self.host.clone().into());
         a.push(remote.into());
         a
+    }
+
+    fn person_options(&self) -> Vec<OsString> {
+        self.options.iter().flat_map(|o| ["-o".into(), o.into()]).collect()
     }
 
     fn user_port(&self) -> Vec<OsString> {
@@ -80,7 +89,9 @@ impl SshTarget {
             Some(u) => format!("{u}@{}", self.host),
             None => self.host.clone(),
         };
-        let options: Vec<String> = self.port.map(|p| format!("Port={p}")).into_iter().collect();
+        let has_port = self.options.iter().any(|o| o.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("port")));
+        let port = self.port.filter(|_| !has_port).map(|p| format!("Port={p}"));
+        let options: Vec<String> = port.into_iter().chain(self.options.iter().cloned()).collect();
         serde_json::json!({ "destination": destination, "options": options })
     }
 }
@@ -322,7 +333,7 @@ pub async fn port_open(host: &str, port: u16) -> bool {
 /// `ssh -G` for the target.
 pub async fn resolve(program: &OsStr, target: &SshTarget) -> Resolved {
     let mut c = Command::new(program);
-    c.arg("-G").args(target.user_port()).arg("--").arg(&target.host).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    c.arg("-G").args(target.user_port()).args(target.person_options()).arg("--").arg(&target.host).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
     match tokio::time::timeout(Duration::from_secs(5), c.output()).await {
         Ok(Ok(o)) if o.status.success() => parse_resolved(&String::from_utf8_lossy(&o.stdout), target),
         _ => parse_resolved("", target),
@@ -378,7 +389,7 @@ mod tests {
 
     #[test]
     fn the_person_s_config_decides_the_host_port_and_user() {
-        let t = SshTarget { host: "db1".into(), user: None, port: None };
+        let t = SshTarget { host: "db1".into(), user: None, port: None, options: vec![] };
         let r = parse_resolved("user op\nhostname 10.0.0.5\nport 2222\nproxyjump none\nproxycommand none\n", &t);
         assert_eq!(r, Resolved { hostname: "10.0.0.5".into(), port: 2222, user: Some("op".into()), via_proxy: false });
         assert!(parse_resolved("proxyjump bastion\n", &t).via_proxy);
@@ -399,7 +410,7 @@ mod tests {
 
     #[test]
     fn the_ssh_arguments_put_the_window_s_options_first_and_the_host_after_the_end_of_options() {
-        let t = SshTarget { host: "db1".into(), user: Some("op".into()), port: Some(2222) };
+        let t = SshTarget { host: "db1".into(), user: Some("op".into()), port: Some(2222), options: vec![] };
         let a: Vec<String> = t.args(true, "sh -c x").into_iter().map(|s| s.into_string().unwrap()).collect();
         let dd = a.iter().position(|x| x == "--").unwrap();
         assert_eq!(&a[dd..], ["--", "db1", "sh -c x"]);
@@ -408,6 +419,18 @@ mod tests {
         assert!(a.iter().position(|x| x == "ControlMaster=no").unwrap() < dd);
         assert!(!t.args(false, "x").iter().any(|x| x == "BatchMode=yes"));
         assert_eq!(t.register(), serde_json::json!({ "destination": "op@db1", "options": ["Port=2222"] }));
+    }
+
+    #[test]
+    fn the_person_s_options_follow_the_window_s_and_the_account_and_come_before_the_host() {
+        let t = SshTarget { host: "db1".into(), user: Some("adm".into()), port: None, options: vec!["User=other".into(), "ProxyJump=bastion".into()] };
+        let a: Vec<String> = t.args(true, "x").into_iter().map(|s| s.into_string().unwrap()).collect();
+        let at = |x: &str| a.iter().position(|y| y == x).unwrap();
+        assert!(a.windows(2).any(|w| w == ["-o", "ProxyJump=bastion"]) && a.windows(2).any(|w| w == ["-o", "User=other"]));
+        assert!(at("BatchMode=yes") < at("adm") && at("adm") < at("User=other") && at("ProxyJump=bastion") < at("--"));
+        assert_eq!(t.register()["options"], serde_json::json!(["User=other", "ProxyJump=bastion"]));
+        let with_port = SshTarget { port: Some(22), options: vec!["port=2200".into()], ..t };
+        assert_eq!(with_port.register()["options"], serde_json::json!(["port=2200"]), "no second Port next to the person's own");
     }
 
     #[test]

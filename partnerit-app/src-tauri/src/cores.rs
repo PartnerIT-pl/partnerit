@@ -404,16 +404,23 @@ pub fn wss_entry(target: &Target, name: String, paired: Paired, connect_at_start
     }
 }
 
+/// The `ssh_config` options of an SSH core, trimmed, without empty lines and each checked (`core_option_invalid`). The
+/// core wizard's probe and installation take their options through this too, so they refuse what the link refuses.
+pub fn clean_options(raw: &[String]) -> Result<Vec<String>, PageError> {
+    let options: Vec<String> = raw.iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
+    if !options.iter().all(|o| valid_option(o)) {
+        return Err(invalid("core_option_invalid"));
+    }
+    Ok(options)
+}
+
 /// The entry of an SSH core, checked.
 pub fn ssh_entry(r: &SshRequest) -> Result<Entry, PageError> {
     let destination = r.destination.trim();
     if !valid_destination(destination) {
         return Err(invalid("core_destination_invalid"));
     }
-    let options: Vec<String> = r.options.iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
-    if !options.iter().all(|o| valid_option(o)) {
-        return Err(invalid("core_option_invalid"));
-    }
+    let options = clean_options(&r.options)?;
     Ok(Entry {
         id: format!("ssh:{destination}"),
         name: clean_name(r.name.as_deref(), destination.to_string())?,

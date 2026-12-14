@@ -67,7 +67,7 @@ fn installs(dir: &Path, steps: Vec<Step>, privilege: &str, route: Route, file: O
     let ssh = SshLinks::new(emit.clone(), dir.join("a"), dir.join("no-helper")).with_program(ssh_program.to_str().unwrap());
     let rdp = RdpLinks::new(emit.clone(), dir.join("known.json"));
     let i = Installs::with(emit, Arc::new(move |line: &str| lock(&l).push(line.to_string())), ssh, rdp, "0.2.2".into());
-    let target = SshTarget { host: "db1.test".into(), user: Some("op".into()), port: Some(2222) };
+    let target = SshTarget { host: "db1.test".into(), user: Some("op".into()), port: Some(2222), options: vec![] };
     let system = System { kernel: "Linux".into(), arch: "x86_64".into(), privilege: privilege.into(), ..System::default() };
     lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: Some(system), windows: None });
     let chosen = file.map(|path| {
@@ -312,6 +312,53 @@ async fn a_second_login_logs_in_as_the_administrator_and_sudo_asks_for_its_passw
     assert!(!format!("{argv}{env}{:?}{:?}", lock(&events), lock(&logs)).contains(PASSWORD), "the password is in the argv, env, events or log");
 }
 
+/// The person's ssh options of the SSH step reach the `ssh` of the probe (`-G` and the login), of the run and of the
+/// second login, where the administrator's account still wins over a `User=` among them; a refused option is refused
+/// the way the link's entry refuses it.
+#[tokio::test]
+async fn the_ssh_options_reach_every_ssh_of_the_probe_and_the_run() {
+    let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+    let options = vec!["ProxyJump=bastion.test".to_string(), "IdentityFile=~/.ssh/bastion-key".to_string()];
+    let wanted: Vec<String> = options.iter().flat_map(|o| ["-o".to_string(), o.clone()]).collect();
+    let has = |args: &[&str], pairs: &[String]| pairs.chunks(2).all(|c| args.windows(2).any(|w| w[0] == c[0] && w[1] == c[1]));
+    // The probe: a listening port stands for the computer's sshd; the stand-in `ssh` answers the script.
+    let (i, _events, _logs) = installs(base.path(), vec![], "sudo_password", Route::Repository, None);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let probe = i.probe("127.0.0.1", Some("op"), Some(port), Some(1), false, &[format!(" {} ", options[0]), String::new(), options[1].clone()]).await.unwrap();
+    assert_eq!(probe["register"]["options"], json!([format!("Port={port}"), options[0], options[1]]), "{probe}");
+    let argv = std::fs::read_to_string(base.path().join("argv")).unwrap();
+    let args: Vec<&str> = argv.lines().collect();
+    assert!(has(&args, &wanted), "{argv}");
+    assert!(args.contains(&"-G") && args.iter().filter(|a| **a == "ProxyJump=bastion.test").count() == 2, "both the `ssh -G` and the login carry the options: {argv}");
+    // A refused option is the link's `core_option_invalid`.
+    for bad in ["-oProxyCommand=x", "ProxyCommand", "Key=", "Bad Key=1", "Key=a\nb"] {
+        let e = i.probe("127.0.0.1", Some("op"), Some(port), Some(1), false, &[bad.to_string()]).await.unwrap_err();
+        let linked = crate::cores::ssh_entry(&crate::cores::SshRequest { name: None, destination: "op@db1".into(), options: vec![bad.to_string()], forward_x11: false, x11_trusted: false, forward_agent: false, activate: false, connect_at_start: false }).unwrap_err();
+        assert_eq!((e.code.as_str(), linked.code.as_str()), ("core_option_invalid", "core_option_invalid"), "{bad}");
+    }
+    // The run, and its second login: the same options, the administrator's account before them.
+    std::fs::remove_file(base.path().join("argv")).unwrap();
+    let steps = vec![step(1, "install", Place::RemoteRoot, &["echo as-root"]), step(2, "verify", Place::Remote, &["partnerit-core --version", "printf 'package %s\\n' \"$(dpkg-query -W partnerit-core)\""])];
+    let (i, events, _logs) = installs(base.path(), steps, "no_sudo", Route::Repository, None);
+    {
+        lock(&i.probes).get_mut("p1").unwrap().target.options = vec!["User=other".into(), options[0].clone(), options[1].clone()];
+        let mut plans = lock(&i.plans);
+        let p = plans.get_mut("i1").unwrap();
+        p.steps.install = Some(Install::ElevatedLogin);
+        p.admin = Some("adm".into());
+    }
+    let answering = person(&i, &events, PASSWORD);
+    let outcome = i.run("i1", false).await.unwrap();
+    answering.abort();
+    assert_eq!(outcome["state"], "installed", "{outcome}");
+    let argv = std::fs::read_to_string(base.path().join("argv")).unwrap();
+    let args: Vec<&str> = argv.lines().collect();
+    assert!(has(&args, &wanted), "{argv}");
+    let at = |x: &str| args.iter().position(|a| *a == x).unwrap();
+    assert!(args.windows(2).any(|w| w == ["-l", "adm"]) && at("adm") < at("User=other"), "the account comes before a `User=` among the options: {argv}");
+}
+
 /// A plan that asks runs nothing.
 #[tokio::test]
 async fn a_plan_with_an_open_question_does_not_run() {
@@ -469,7 +516,8 @@ async fn install_on_a_container() {
     }
     let rdp = RdpLinks::new(emit.clone(), base.path().join("known.json"));
     let i = Installs::with(emit, Arc::new(move |line: &str| lock(&l).push(line.to_string())), ssh, rdp, version.clone());
-    let probe = i.probe(&host, Some(&user), Some(port), Some(1), false).await.unwrap();
+    let options: Vec<String> = std::env::var("PIT_INSTALL_OPTIONS").map(|v| v.lines().map(str::to_string).collect()).unwrap_or_default();
+    let probe = i.probe(&host, Some(&user), Some(port), Some(1), false, &options).await.unwrap();
     eprintln!("probe {probe:#}");
     assert_eq!(probe["ssh"]["login"], "ok", "{probe}");
     let probe_id = probe["id"].as_str().unwrap();
@@ -511,14 +559,14 @@ async fn install_on_a_container() {
     println!("PIT-ASKED {}", asked.join(" "));
     if install.as_deref() == Some("user") {
         // The probe finds the per-user core where the link would, with its recorded version.
-        let again = i.probe(&host, Some(&user), Some(port), Some(1), false).await.unwrap();
+        let again = i.probe(&host, Some(&user), Some(port), Some(1), false, &options).await.unwrap();
         assert_eq!(again["core"]["scope"], "user", "{again}");
         assert!(again["core"]["path"].as_str().unwrap_or_default().ends_with("/.local/bin/partnerit-core"), "{again}");
         assert_eq!((again["core"]["installed"].as_str(), again["core"]["matches"].as_bool()), (Some(version.as_str()), Some(true)), "{again}");
         // The link's own remote command over the real `ssh`: it finds the core outside the login's PATH and runs
         // `stdio`, whose first message (the pairing offer) or refusal comes from the core itself.
         let program = std::env::var("PIT_INSTALL_SSH").unwrap_or_else(|_| "ssh".into());
-        let link = partnerit_link::process::Ssh { destination: format!("{user}@{host}"), options: vec![format!("Port={port}"), "BatchMode=yes".into()], forward_agent: false, x11: partnerit_link::process::X11Mode::Off };
+        let link = partnerit_link::process::Ssh { destination: format!("{user}@{host}"), options: [vec![format!("Port={port}"), "BatchMode=yes".into()], options.clone()].concat(), forward_agent: false, x11: partnerit_link::process::X11Mode::Off };
         let spawn = move |remote: partnerit_link::process::Remote| link.command(std::ffi::OsStr::new(&program), remote);
         let key = partnerit_link::WindowKeyPair::generate().unwrap();
         let hello = partnerit_link::WindowHello { id: "e2e-core-install", key: &key, resume: None, desktop: None };

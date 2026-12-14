@@ -77,7 +77,7 @@ const missing = ref(false)
  *  `rdpLink`: an RDP core added and linked at once, while the RDP connection asks (RdpPromptDialog.vue). */
 const busy = ref<null | 'detect' | 'pair' | 'add' | 'link' | 'rdpLink' | 'probe'>(null)
 /** The installation view in the step's place, after a check that found no core of the window's version. */
-const installing = ref<{ transport: 'ssh' | 'rdp'; target: { host: string; user?: string; port?: number; rdpPort?: number }; probe: InstallProbe; account?: string } | null>(null)
+const installing = ref<{ transport: 'ssh' | 'rdp'; target: { host: string; user?: string; port?: number; rdpPort?: number; options?: string[] }; probe: InstallProbe; account?: string } | null>(null)
 /** The computer being checked, for the busy line. */
 const probing = ref('')
 const notFound = ref(false)
@@ -324,7 +324,7 @@ async function pair(): Promise<void> {
 }
 
 /** The quiet check of the computer; null when it could not be made (the core is then added as before). */
-async function quietProbe(target: { host: string; user?: string; port?: number; rdpPort?: number }): Promise<InstallProbe | null> {
+async function quietProbe(target: { host: string; user?: string; port?: number; rdpPort?: number; options?: string[] }): Promise<InstallProbe | null> {
   busy.value = 'probe'
   probing.value = target.host
   try {
@@ -339,7 +339,9 @@ async function quietProbe(target: { host: string; user?: string; port?: number; 
 async function sendSsh(): Promise<void> {
   problem.value = null
   if (busy.value || !(await checkAll(['sshName', 'destination', 'options']))) return
-  const target = sshTarget(ssh.destination.trim(), optionLines())
+  const found = sshTarget(ssh.destination.trim(), optionLines())
+  // The options of the SSH step go to the check and the install as they are (a jumphost, a key).
+  const target = found ? { ...found, options: optionLines() } : null
   const probe = target ? await quietProbe(target) : null
   if (target && probe && !probe.core.matches) {
     installing.value = { transport: 'ssh', target, probe }

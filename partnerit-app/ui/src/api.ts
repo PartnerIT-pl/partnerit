@@ -519,8 +519,11 @@ export interface InstallSudoQuestion {
 }
 
 export const installApi = {
-  /** Probes a computer; `interactive`: the SSH login may ask (`ssh-link-prompt` under `install:<host>`). */
-  probe: (host: string, opts: { user?: string; port?: number; rdpPort?: number; interactive?: boolean }) =>
+  /**
+   * Probes a computer; `interactive`: the SSH login may ask (`ssh-link-prompt` under `install:<host>`); `options`: the
+   * `ssh_config` options of the SSH step (`Key=Value`, as for a link), passed to every `ssh` of the check and the install.
+   */
+  probe: (host: string, opts: { user?: string; port?: number; rdpPort?: number; interactive?: boolean; options?: string[] }) =>
     invoke<InstallProbe>('core_install_probe', { host, ...opts }),
   /** One logon to the Windows account (`rdp-prompts` under `install:rdp:<host>`). */
   probeRdp: (probe: string, account: string) => invoke<InstallRdpProbe>('core_install_probe_rdp', { probe, account }),

@@ -144,7 +144,7 @@ impl Installs {
 
     /// Probes `host`: its SSH and RDP ports, and over SSH its system. `interactive`: the login may ask the person
     /// (`ssh-link-prompt` under the session `install:<host>`); otherwise it asks nothing.
-    pub async fn probe(&self, host: &str, user: Option<&str>, port: Option<u16>, rdp_port: Option<u16>, interactive: bool) -> Result<Value, PageError> {
+    pub async fn probe(&self, host: &str, user: Option<&str>, port: Option<u16>, rdp_port: Option<u16>, interactive: bool, options: &[String]) -> Result<Value, PageError> {
         let host = host.trim();
         if !probe::valid_host(host) {
             return Err(err("install_host_invalid"));
@@ -156,7 +156,8 @@ impl Installs {
         if port == Some(0) || rdp_port == Some(0) {
             return Err(err("install_port_invalid"));
         }
-        let target = SshTarget { host: host.into(), user: user.map(str::to_string), port };
+        let options = crate::cores::clean_options(options)?;
+        let target = SshTarget { host: host.into(), user: user.map(str::to_string), port, options };
         let program = self.ssh.program().to_owned();
         let resolved = probe::resolve(&program, &target).await;
         let rdp_port = rdp_port.unwrap_or(probe::RDP_PORT);
@@ -614,8 +615,8 @@ impl Sink for PageSink {
 
 /// Probes a computer for the core wizard; see [`Installs::probe`].
 #[tauri::command]
-pub async fn core_install_probe(installs: State<'_, Arc<Installs>>, host: String, user: Option<String>, port: Option<u16>, rdp_port: Option<u16>, interactive: Option<bool>) -> Result<Value, PageError> {
-    installs.probe(&host, user.as_deref(), port, rdp_port, interactive.unwrap_or(false)).await
+pub async fn core_install_probe(installs: State<'_, Arc<Installs>>, host: String, user: Option<String>, port: Option<u16>, rdp_port: Option<u16>, interactive: Option<bool>, options: Option<Vec<String>>) -> Result<Value, PageError> {
+    installs.probe(&host, user.as_deref(), port, rdp_port, interactive.unwrap_or(false), &options.unwrap_or_default()).await
 }
 
 /// The RDP probe of a probe for a Windows account; see [`Installs::probe_rdp`].
