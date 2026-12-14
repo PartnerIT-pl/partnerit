@@ -522,6 +522,100 @@ async fn secret_hooks_through_the_bridge() {
     assert!(!raw.contains(&token[4..]), "the token is not in the audit log");
 }
 
+/// The text of a Codex post-tool replacement (`{"decision":"block","reason":…}`), checked to start with the fixed line.
+fn codex_replaced(out: &str) -> String {
+    let v: Value = serde_json::from_str(out).unwrap_or_else(|_| panic!("not JSON: {}", &out[..out.len().min(300)]));
+    assert_eq!(v["decision"], json!("block"), "{}", &out[..out.len().min(300)]);
+    let reason = v["reason"].as_str().unwrap_or_default();
+    let rest = reason.strip_prefix(partnerit_mcp::bridge::hook::CODEX_REPLACED).and_then(|r| r.strip_prefix('\n'));
+    rest.unwrap_or_else(|| panic!("no fixed first line: {}", &reason[..reason.len().min(300)])).to_string()
+}
+
+/// Work package C1 (design agent-clis-codex.md): the forms of `--cli codex` through the real bridge. Pre-tool deny and
+/// prompt block are Claude Code's (E11, E6); a replaced output is a post-tool block whose reason is the fixed first
+/// line and the redacted output as text (a string as it is, MCP text blocks joined; E14); an oversized output is
+/// withheld in the same form, also with the application down; the fail-closed answers are Claude Code's forms too.
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_forms_through_the_bridge() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (codex, _, key) = app.launch("conv-fake-codex-forms", CliKind::Codex);
+    let s = app.socket();
+
+    // Pre-tool: Codex names its shell `Bash` with `tool_input.command` (E11).
+    let (out, code, _) = hook("codex", "PreToolUse", &s, &key, &claude_pre("ssh -V"), 3000).await;
+    assert!(is_claude_deny(&out) && code == Some(0) && out.contains("application's MCP tools"), "{out}");
+    let (out, _, _) = hook("codex", "PreToolUse", &s, &key, &claude_pre("ls -la"), 3000).await;
+    assert_eq!(out, "");
+
+    // Prompt with a secret: blocked in the Claude Code form.
+    let (out, _, _) = hook("codex", "UserPromptSubmit", &s, &key, &json!({"hook_event_name":"UserPromptSubmit","prompt":format!("use {token}")}), 3000).await;
+    assert!(is_block(&out) && out.contains("text.secret.github.token") && !out.contains(&token[4..]), "{out}");
+
+    // `Bash`: `tool_response` is a string.
+    let p = json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"call_1","tool_input":{"command":"cat note.txt"},"tool_response":format!("line one\nvalue {token}\n")});
+    let (out, code, _) = hook("codex", "PostToolUse", &s, &key, &p, 3000).await;
+    assert_eq!(code, Some(0));
+    assert_eq!(codex_replaced(&out), "line one\nvalue ghp_[REDACTED:github-token:1]\n");
+    // An MCP tool: `{"content":[…]}`, its text blocks joined.
+    let p = json!({"hook_event_name":"PostToolUse","tool_name":"mcp__partnerit__tmux_ssh_run","tool_use_id":"call_2","tool_input":{},
+        "tool_response":{"content":[{"type":"text","text":"first"},{"type":"text","text":format!("second {token}")}]}});
+    let (out, _, _) = hook("codex", "PostToolUse", &s, &key, &p, 3000).await;
+    assert_eq!(codex_replaced(&out), "first\nsecond ghp_[REDACTED:github-token:1]");
+    assert!(!out.contains(&token[4..]));
+    // Nothing found: nothing printed.
+    let p = json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"call_3","tool_input":{"command":"ls"},"tool_response":"FAKE-CONTENT"});
+    let (out, _, _) = hook("codex", "PostToolUse", &s, &key, &p, 3000).await;
+    assert_eq!(out, "");
+
+    // Oversized: withheld in the same form, with the notice; also when the application is down.
+    let big = oversized_text(&token, 160_000);
+    let withheld = |t: &str| t.contains("Output withheld by the PartnerIT application") && !t.contains("FAKE-OVERSIZED") && !t.contains(&token[4..]);
+    let p = json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"call_big_1","tool_input":{"command":"cat big.txt"},"tool_response":big});
+    let (out, code, _) = hook("codex", "PostToolUse", &s, &key, &p, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(withheld(&codex_replaced(&out)), "{}", &out[..out.len().min(600)]);
+    let mcp = json!({"hook_event_name":"PostToolUse","tool_name":"mcp__partnerit__tmux_ssh_run","tool_use_id":"call_big_2","tool_input":{},"tool_response":{"content":[{"type":"text","text":big}]}});
+    let (out, _, _) = hook("codex", "PostToolUse", &s, &key, &mcp, 5000).await;
+    assert!(withheld(&codex_replaced(&out)), "{}", &out[..out.len().min(600)]);
+    let (out, code, _) = hook("codex", "PostToolUse", &app.dir.path().join("absent.sock"), &key, &p, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(withheld(&codex_replaced(&out)), "{}", &out[..out.len().min(600)]);
+    drop(big);
+
+    // Fail closed: the application down or stalled.
+    let dir = tempfile::tempdir().unwrap();
+    let stalled = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), None).await;
+    for (name, sock) in [("down", dir.path().join("absent.sock")), ("stalled", stalled)] {
+        let (out, code, took) = hook("codex", "PreToolUse", &sock, &key, &claude_pre("ls"), 800).await;
+        assert!(is_claude_deny(&out) && out.contains("fail-closed") && code == Some(0), "{name}: {out}");
+        assert!(took < Duration::from_millis(800) + LOAD_MARGIN, "{name}: took {took:?}");
+        let (out, _, _) = hook("codex", "UserPromptSubmit", &sock, &key, &json!({"prompt":"FAKE-CONTENT"}), 800).await;
+        assert!(is_block(&out) && out.contains("fail-closed"), "{name}: {out}");
+        for event in ["PostToolUse", "SessionStart", "Stop", "SessionEnd", "PermissionRequest"] {
+            let (out, code, _) = hook("codex", event, &sock, &key, &json!({"hook_event_name":event,"tool_name":"Bash"}), 800).await;
+            assert_eq!((out.as_str(), code), ("", Some(0)), "{name}: {event}");
+        }
+    }
+
+    // The records: the route, the reach (`Bash` and MCP tools verified), the oversized incidents.
+    let incidents: Vec<(String, String, String)> = app
+        .records()
+        .iter()
+        .filter(|r| matches!(r.event, Event::SecretDetected { .. }) && r.conversation.as_ref().map(|c| c.as_str()) == Some(codex.as_str()))
+        .map(|r| {
+            let d = serde_json::to_value(&r.event).unwrap()["data"].clone();
+            (d["route"].as_str().unwrap_or("").into(), d["reached"]["model"].as_str().unwrap_or("").into(), d["rule"].as_str().unwrap_or("").into())
+        })
+        .collect();
+    let too_large = partnerit_mcp::secret_hooks::UNCHECKED_TOO_LARGE;
+    let routes: Vec<(&str, &str)> = incidents.iter().map(|(r, m, _)| (r.as_str(), m.as_str())).collect();
+    assert_eq!(routes, vec![("user_prompt", "no"), ("codex_tool", "no"), ("codex_tool", "no"), ("codex_tool", "no"), ("codex_tool", "no")], "{incidents:?}");
+    assert!(incidents[3..].iter().all(|(_, _, rule)| rule == too_large), "{incidents:?}");
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(!raw.contains(&token[4..]) && !raw.contains("FAKE-OVERSIZED"));
+}
+
 /// job-5d5.6: the bridge reports the hook protocol, and it is the application's.
 #[test]
 fn the_hook_bridge_reports_the_applications_hook_protocol() {
@@ -1207,6 +1301,38 @@ async fn a_client_with_initialize_is_counted_by_it_alone() {
     hook("copilot", "sessionStart", &app.socket(), &key, &json!({"source":"new"}), 3000).await;
     assert!(app.host.guard_state(&conv).unwrap().guarded());
     b.finish().await;
+}
+
+/// Work package C1 (job-oltp, design agent-clis-codex.md E11): Codex CLI 0.177.4 opens with `server/discover` (id 0,
+/// the 2026-07-28 lifecycle) and then speaks the standard lifecycle (`initialize`, `notifications/initialized`,
+/// `tools/list`). The lines are the ones Codex sent to a logging server (`codex debug prompt-input`, 2026-12-15). The
+/// host answers each request, closes nothing, and the tools work afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_opens_with_server_discover_and_then_initializes() {
+    let app = App::start(PeerCheck::default());
+    let (conv, token, _) = app.launch("conv-fake-codex-mcp", CliKind::Codex);
+    let mut b = Bridge::spawn(&app.socket(), &token);
+    let caps = json!({"experimental":{"codex/auth-change":{}},"extensions":{"codex/connection-lease":{}},"elicitation":{"form":{},"url":{}}});
+    let info = json!({"name":"codex-mcp-client","title":"Codex","version":"0.177.4"});
+    let discover = b
+        .request(
+            0,
+            "server/discover",
+            json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":info,"io.modelcontextprotocol/clientCapabilities":caps}}),
+        )
+        .await;
+    // A result or an error both let Codex go on to `initialize` (the spike's server answered an error); the host answers.
+    assert!(discover["result"].is_object() || discover["error"].is_object(), "{discover}");
+    let init = b.request(1, "initialize", json!({"protocolVersion":"2025-06-18","capabilities":caps,"clientInfo":info})).await;
+    assert_eq!(init["result"]["serverInfo"]["name"], json!("partnerit"), "{init}");
+    b.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+    let list = b.request(2, "tools/list", json!({"_meta":{"progressToken":0}})).await;
+    assert_eq!(list["result"]["tools"][0]["name"], json!("partnerit_status"), "{list}");
+    let (err, text) = b.call(3, "partnerit_status", json!({})).await;
+    assert!(!err && text.contains(conv.as_str()), "{text}");
+    assert!(app.host.guard_state(&conv).unwrap().mcp_initialized);
+    let (code, _) = b.finish().await;
+    assert_eq!(code, Some(0));
 }
 
 /// job-8vg.25: `/mcp` reconnect restarts the bridge with a token that was used. The token stays single-use; the second

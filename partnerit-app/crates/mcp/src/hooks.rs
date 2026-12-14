@@ -111,7 +111,7 @@ pub enum Decision {
     },
     /// Replace the tool output the model sees (post-tool events; work package 6.2). `output` is in the CLI's own
     /// shape: Claude Code's `tool_response` (printed as `updatedToolOutput`), Copilot CLI's `toolResult` (printed as
-    /// `modifiedResult`).
+    /// `modifiedResult`), Codex CLI's `tool_response` (printed as the text of a post-tool `block`, work package C1).
     Replace {
         /// The replacement output.
         output: serde_json::Value,

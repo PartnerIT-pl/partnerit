@@ -54,8 +54,10 @@ pub const MAX_HOOK_EVENT: usize = 4 * 1024 * 1024;
 /// older bridge fails closed on an answer it does not know and every tool call of the agent would be refused.
 ///
 /// 1: `allow`, `deny`, `block` (work package 1.3). 2: `replace` answers (6.2). 3: the oversized post-tool notice
-/// (job-5d5.6). The bridge is a module of this crate ([`crate::bridge::hook`]) and prints this very constant.
-pub const HOOK_PROTOCOL: u32 = 3;
+/// (job-5d5.6). 4: the CLI kind `codex` (`--cli codex` and its preamble value, work package C1); an older bridge
+/// rejects `--cli codex`, which a Codex launch would only show as every call refused. The bridge is a module of this
+/// crate ([`crate::bridge::hook`]) and prints this very constant.
+pub const HOOK_PROTOCOL: u32 = 4;
 /// Time a peer has to send its preamble and hook event.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Name of the socket file in the socket directory.

@@ -1,16 +1,17 @@
 //! Secret leak control on the agents' own routes (plan, "Secret leak control"; work package 6.2): the hook events of
-//! Claude Code and Copilot CLI, with the detector of `partnerit-secrets`.
+//! Claude Code, Copilot CLI and Codex CLI, with the detector of `partnerit-secrets`.
 //!
-//! | Event | Claude Code | Copilot CLI |
-//! |---|---|---|
-//! | pre-tool | a file tool (`Read`, `Grep`, `NotebookRead`) or a shell command reading a credential file is denied | the same (`view`, `grep`, `rg`, shell) |
-//! | post-tool | a hit replaces the output through `updatedToolOutput`, in the tool's own shape (every tool) | a hit replaces the output through `modifiedResult` for `view` and MCP tools (the shapes spike 0.4 verified); other tools: detected only |
-//! | post-tool failure | detected only | detected only |
-//! | prompt | blocked with a request to rephrase | detected only (the plan: Copilot's command hooks cannot change prompts by their documentation) |
+//! | Event | Claude Code | Copilot CLI | Codex CLI |
+//! |---|---|---|---|
+//! | pre-tool | a file tool (`Read`, `Grep`, `NotebookRead`) or a shell command reading a credential file is denied | the same (`view`, `grep`, `rg`, shell) | the same (its shell, `Bash`; it has no file-reading tool of its own) |
+//! | post-tool | a hit replaces the output through `updatedToolOutput`, in the tool's own shape (every tool) | a hit replaces the output through `modifiedResult` for `view` and MCP tools (the shapes spike 0.4 verified); other tools: detected only | a hit replaces the output through a post-tool `block` whose reason the model reads instead (every tool; the bridge prints the redacted output as text, `bridge::hook::CODEX_REPLACED`) |
+//! | post-tool failure | detected only | detected only | (Codex has no such event) |
+//! | prompt | blocked with a request to rephrase | detected only (the plan: Copilot's command hooks cannot change prompts by their documentation) | blocked, as Claude Code (design `agent-clis-codex.md` E6) |
 //!
 //! `reached.model` says what the record can stand behind: `no` only where the replacement is a shape the spike
-//! verified (Claude Code `Read` and MCP tools, Copilot CLI `view` and MCP tools), `unknown` where the output was
-//! replaced in a shape not verified (Claude Code `Bash`, `Grep`, ...), `yes` where it was only detected.
+//! verified (Claude Code `Read` and MCP tools, Copilot CLI `view` and MCP tools, Codex CLI `Bash` and MCP tools),
+//! `unknown` where the output was replaced in a shape not verified (Claude Code `Bash`, `Grep`, ...; Codex's other
+//! tools such as `apply_patch`), `yes` where it was only detected.
 //!
 //! A post-tool event too large for the application to check (over `MAX_HOOK_EVENT`) is withheld by the bridge itself
 //! and announced without its content; it becomes one incident with the rule [`UNCHECKED_TOO_LARGE`]
@@ -162,9 +163,11 @@ impl SecretHooks {
                 (Some(r), Reach::No)
             }
             (CliKind::Copilot, false) => (None, Reach::Yes),
-            // Placeholder until the bridge prints Codex's replacement form (design agent-clis-codex.md, work package
-            // C1): detected and recorded, not replaced.
-            (CliKind::Codex, false) => (None, Reach::Yes),
+            // Codex cannot rewrite an output; the bridge prints the redacted `tool_response` as the text of a post-tool
+            // block, which the model reads instead of the output (design agent-clis-codex.md E14: the model quoted only
+            // the replacement, for `Bash` and an MCP tool). The mechanism does not depend on the tool, so every tool's
+            // output is replaced; the record says `no` only for the two the spike saw.
+            (CliKind::Codex, false) => (Some(red.clone()), if replacement_verified(cli, &tool.tool) { Reach::No } else { Reach::Unknown }),
         };
         // The CLI may keep the original in its own session files: unknown for the disk.
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
@@ -193,7 +196,7 @@ impl SecretHooks {
         Incident::from_command(&secret, None, occurrence(who, cli, event, Some("tool_output"), reached))
     }
 
-    /// Prompt: Claude Code's is blocked, Copilot CLI's is let through and recorded.
+    /// Prompt: Claude Code's and Codex CLI's are blocked, Copilot CLI's is let through and recorded.
     pub fn prompt(&self, conversation: &ConversationId, who: &Who, cli: CliKind, prompt: &str) -> Outcome {
         let r = self.redact(conversation, prompt);
         if r.hits.is_empty() {
@@ -205,10 +208,10 @@ impl SecretHooks {
         }
         // The CLI keeps the prompt in its history either way (Claude Code even prints it after the block).
         let (model, decision) = match cli {
-            CliKind::Claude => (Reach::No, true),
+            // Codex CLI stops a prompt blocked in the Claude Code form before any model call (design
+            // agent-clis-codex.md E6: 0 tokens).
+            CliKind::Claude | CliKind::Codex => (Reach::No, true),
             CliKind::Copilot => (Reach::Yes, false),
-            // Placeholder until work package C1 (Codex blocks a prompt with the Claude Code form; design E6).
-            CliKind::Codex => (Reach::Yes, false),
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let mut o = Outcome::default();
@@ -290,14 +293,13 @@ fn mcp_tool(cli: CliKind, tool: &str) -> bool {
 
 /// The tools whose replaced output was seen to reach the model replaced: Claude Code `Read` (in its full structure,
 /// Claude Code 2.1.339, tests/e2e-secrets.sh) and MCP tools (spike 0.4), Copilot CLI `view` (1.0.122) and MCP tools
-/// (spike 0.4).
+/// (spike 0.4), Codex CLI `Bash` and MCP tools (0.177.4, design agent-clis-codex.md E14).
 fn replacement_verified(cli: CliKind, tool: &str) -> bool {
     mcp_tool(cli, tool)
         || match cli {
             CliKind::Claude => tool == "Read",
             CliKind::Copilot => tool == "view",
-            // Placeholder until work package C1 sets `Bash` (design E14).
-            CliKind::Codex => false,
+            CliKind::Codex => tool == "Bash",
         }
 }
 
@@ -396,12 +398,43 @@ mod tests {
         assert_eq!(o.incidents[0].route, Route::CopilotTool);
     }
 
+    /// Work package C1: Codex's outputs are replaced for every tool (the bridge prints them as a post-tool block); the
+    /// record says `no` for `Bash` and MCP tools (design E14) and `unknown` for the others.
+    #[test]
+    fn codex_outputs_are_replaced_with_an_honest_reach() {
+        let h = SecretHooks::default();
+        let t = token();
+        let cases = [
+            ("Bash", json!(format!("x {t}\n")), json!("x ghp_[REDACTED:github-token:1]\n"), Reach::No),
+            (
+                "mcp__partnerit__tmux_ssh_run",
+                json!({"content": [{"type": "text", "text": format!("y {t}")}]}),
+                json!({"content": [{"type": "text", "text": "y ghp_[REDACTED:github-token:1]"}]}),
+                Reach::No,
+            ),
+            ("apply_patch", json!(format!("z {t}")), json!("z ghp_[REDACTED:github-token:1]"), Reach::Unknown),
+        ];
+        for (tool, response, replaced, reach) in cases {
+            let p = json!({"hook_event_name": "PostToolUse", "tool_name": tool, "tool_use_id": "call_fake", "tool_response": response});
+            let o = h.post_tool(&conv(), &Who::default(), CliKind::Codex, &tool_use(&p), &p, false);
+            assert_eq!(o.decision, Some(Decision::Replace { output: replaced }), "{tool}");
+            assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::CodexTool, reach), "{tool}");
+        }
+        // A credential file read through Codex's shell is denied before it runs.
+        let p = json!({"tool_name": "Bash", "tool_input": {"command": "cat ~/.ssh/id_ed25519"}});
+        assert!(matches!(h.pre_tool(&Who::default(), CliKind::Codex, &tool_use(&p), &p).decision, Some(Decision::Deny { .. })));
+    }
+
     #[test]
     fn prompts() {
         let h = SecretHooks::default();
         let t = token();
         let o = h.prompt(&conv(), &Who::default(), CliKind::Claude, &format!("use {t} please"));
         assert!(matches!(&o.decision, Some(Decision::Block { reason }) if reason.contains("text.secret.github.token") && !reason.contains(&t)));
+        assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::UserPrompt, Reach::No));
+        // Codex CLI blocks like Claude Code (design E6).
+        let o = h.prompt(&conv(), &Who::default(), CliKind::Codex, &format!("use {t} please"));
+        assert!(matches!(&o.decision, Some(Decision::Block { .. })), "{:?}", o.decision);
         assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::UserPrompt, Reach::No));
         let o = h.prompt(&conv(), &Who::default(), CliKind::Copilot, &format!("use {t} please"));
         assert!(o.decision.is_none());

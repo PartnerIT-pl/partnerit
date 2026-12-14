@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Per-launch directory, command line and environment for the agent CLIs (Claude Code, Copilot CLI)"
+description = "Per-launch directory, command line and environment for the agent CLIs (Claude Code, Copilot CLI, Codex CLI)"
 
 [features]
 # Only for the headless test driver: keeping a launch directory after the launch ends. The window crate must not
@@ -19,6 +19,10 @@ partnerit-mcp = { path = "../mcp" }
 partnerit-beads = { path = "../beads" }
 # Whether the process that left a launch directory still runs (remove_stale_launch_dirs).
 libc = "=0.2.191"
+# Codex CLI's `config.toml`: the user's read, the launch's written (work package C1); the version already in the lock file.
+toml = "1.2"
+# The trust hash of a Codex hook (`sha256:` over its canonical JSON); the version partnerit-mcp already uses.
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
