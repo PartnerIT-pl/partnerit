@@ -206,6 +206,26 @@ async fn cancel_ends_the_run() {
     refusing.abort();
 }
 
+/// Closing the wizard (`core_install_close`) cancels its running plan and closes what it kept; another probe's runs go
+/// on; closing again or an unknown probe does nothing.
+#[tokio::test]
+async fn closing_the_wizard_cancels_its_run() {
+    let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+    let steps = vec![step(1, "install", Place::RemoteRoot, &["echo started", "sleep 30"]), step(2, "verify", Place::Remote, &["partnerit-core --version", "printf 'package %s\\n' \"$(dpkg-query -W partnerit-core)\""])];
+    let (i, events, logs) = installs(base.path(), steps, "root", Route::Repository, None);
+    let runner = { let i = i.clone(); tokio::spawn(async move { i.run("i1", false).await }) };
+    while !outputs(&events).iter().any(|l| l == "started") {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(i.close("p-other").await, 0);
+    assert!(!runner.is_finished(), "another wizard's close leaves the run");
+    assert_eq!(i.close("p1").await, 0, "nothing was kept over SSH");
+    let outcome = tokio::time::timeout(Duration::from_secs(10), runner).await.unwrap().unwrap().unwrap();
+    assert_eq!(outcome, json!({ "state": "cancelled", "step": 1 }));
+    assert_eq!(i.close("p1").await, 0);
+    assert!(lock(&logs).iter().any(|l| l == "wizard of p1 closed: 0 kept RDP connection(s) closed"), "{:?}", lock(&logs));
+}
+
 const ROOT_PASSWORD: &str = "fake-root-pw-0003";
 
 /// Stand-ins for `script` (runs its command, as `script -qec <command> /dev/null`) and `su` (prints its prompt on the
@@ -422,7 +442,7 @@ async fn win11_the_probe_reads_the_logon_and_an_unelevated_install_stops_before_
         }
     };
     inventory("before").await;
-    let facts = windows::probe(&links, "core-install-win11", &target).await.unwrap_or_else(|e| panic!("probe: {e:?}"));
+    let facts = windows::probe(&links, "p-win11", "core-install-win11", &target).await.unwrap_or_else(|e| panic!("probe: {e:?}"));
     println!("PIT-WIN11 facts {}", serde_json::to_string(&facts).unwrap());
     let offered = plan::plan(Target::Windows(Some(&facts)), "0.2.2", &Inputs::default());
     println!("PIT-WIN11 offered {:?} default {:?} question {:?}", offered.installs, offered.install, offered.question.as_ref().map(|q| q.admin));
@@ -436,7 +456,7 @@ async fn win11_the_probe_reads_the_logon_and_an_unelevated_install_stops_before_
         let steps = plan::plan(Target::Windows(Some(&facts)), "0.2.2", &Inputs { install: Some(Install::ElevatedLogin), sha256: Some(sha), ..Inputs::default() });
         assert_eq!(steps.install, Some(Install::ElevatedLogin), "offered to a logon that is not elevated: {:?}", steps.installs);
         let (_tx, cancel) = watch::channel(false);
-        let outcome = windows::run(&links, "core-install-win11", &target, &steps.steps, &file, "0.2.2", Arc::new(PrintSink), cancel).await;
+        let outcome = windows::run(&links, "p-win11", "core-install-win11", &target, windows::After::Close, &steps.steps, &file, "0.2.2", Arc::new(PrintSink), cancel).await;
         let outcome = serde_json::to_value(&outcome).unwrap();
         println!("PIT-WIN11 outcome {outcome}");
         let expected = if facts.admin { "windows_elevation_needs_consent" } else { "windows_not_administrator" };
@@ -747,8 +767,9 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
         let mut tries = 0;
         let ws = loop {
             tries += 1;
-            match links.worker_session("core-install-win11", &RdpTarget { host: host.clone(), port: 3389, account: account.clone() }).await {
-                Ok(ws) => break ws,
+            // The run's connection, kept for the new core's link (job-ds8r), serves the clean-up when it is still up.
+            match links.kept_or_worker_session("core-install-win11", &RdpTarget { host: host.clone(), port: 3389, account: account.clone() }).await {
+                Ok((ws, _)) => break ws,
                 Err(e) if tries < 3 => println!("PIT-UAC cleanup logon {tries}: {} {e}", e.code()),
                 Err(e) => panic!("cleanup logon: {} {e}", e.code()),
             }
@@ -770,4 +791,123 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
         ws.close().await;
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Stops the per-user core and removes what a per-user installation and its first start leave (win11 checks).
+const WIN11_REMOVE_USER_CORE: &str = "Get-Process partnerit-core -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\r\n\
+    Start-Sleep -Seconds 2\r\n\
+    foreach ($p in (Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT'), (Join-Path $env:LOCALAPPDATA 'PartnerIT')) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue; 'removed ' + $p + ' ' + (-not (Test-Path -LiteralPath $p)) } }";
+
+/// The win11 VM, job-ds8r: one wizard, one sign-in. The RDP probe logs on (the password is asked), the run installs the
+/// published v0.2.2 for the account only over the probe's kept connection, and the new core's first link
+/// (`RdpLinks::link`, what `core_register_rdp` makes) pairs over the run's kept connection: the password is asked once
+/// for the three. The check then removes the core with a logon of its own.
+///
+/// PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-app core_install::tests::win11_one_sign_in -- --ignored --nocapture
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the win11 VM"]
+async fn win11_one_sign_in_for_the_probe_the_run_and_the_first_link() {
+    let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+    let (links, dir, asked) = crate::rdp_link::tests::win11_links_counted();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+    let emit: Emit = Arc::new(move |name, payload| drop(tx.send((name.to_string(), payload))));
+    tokio::spawn(async move {
+        while let Some((name, p)) = events.recv().await {
+            println!("PIT-ONCE event {name} {p}");
+        }
+    });
+    let ssh = SshLinks::new(emit.clone(), dir.join("a"), dir.join("no-helper"));
+    let i = Installs::with(emit, Arc::new(|l: &str| println!("PIT-ONCE log: {l}")), ssh, links.clone(), "0.2.2".into());
+    let target = SshTarget { host: host.clone(), user: None, port: None, options: Vec::new() };
+    lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: None, windows: None });
+    let rdp = RdpTarget { host: host.clone(), port: 3389, account: "User".into() };
+
+    let probed = i.probe_rdp("p1", "User").await.unwrap_or_else(|e| panic!("rdp probe: {} {}", e.code, e.data));
+    println!("PIT-ONCE probe: admin {} installs {} core {}", probed["admin"], probed["installs"], probed["core"]);
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the probe asked for the password");
+    assert!(links.has_kept(&rdp), "the probe's connection is kept for the run");
+
+    let plan = i.plan_as("p1", "rdp", None, Some("User"), Some("user"), None, None).await.unwrap_or_else(|e| panic!("plan: {} {}", e.code, e.data));
+    let kinds: Vec<&str> = plan["steps"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap()).collect();
+    println!("PIT-ONCE plan {} steps {kinds:?}", plan["id"]);
+    let outcome = i.run(plan["id"].as_str().unwrap(), false).await.unwrap_or_else(|e| panic!("run: {} {}", e.code, e.data));
+    println!("PIT-ONCE outcome {outcome}");
+    assert_eq!(outcome["state"], "installed", "{outcome}");
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the run used the probe's connection");
+    assert!(links.has_kept(&rdp), "the run's connection is kept for the first link");
+
+    // The registration's first link, as `core_register_rdp` makes it (the list of cores writes the host in lower case).
+    let key = partnerit_link::WindowKeyPair::generate().unwrap();
+    let hello = partnerit_link::WindowHello { id: "w-win11-once", key: &key, resume: None, desktop: None };
+    let listed = RdpTarget { host: host.to_ascii_lowercase(), ..rdp.clone() };
+    let linked = links.link(&format!("rdp:User@{host}:3389"), &listed, &hello, partnerit_link::Options::default(), false).await;
+    let paired = match &linked {
+        Ok((welcomed, _, _)) => {
+            println!("PIT-ONCE first link: transport {:?} paired {} core {} {}", welcomed.transport, welcomed.paired, welcomed.core.host, welcomed.core.account);
+            welcomed.paired
+        }
+        Err(e) => {
+            println!("PIT-ONCE first link failed: {} {e}", e.code());
+            false
+        }
+    };
+    let total = asked.load(Ordering::SeqCst);
+    println!("PIT-ONCE password questions for the probe, the run and the first link: {total}");
+    assert!(!links.has_kept(&rdp), "the link took the kept connection");
+    if let Ok((_, end, _)) = linked {
+        end.close();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+
+    // Clean-up with a logon of its own (after the count).
+    let ws = links.worker_session("core-install-win11", &rdp).await.unwrap_or_else(|e| panic!("clean-up logon: {} {e}", e.code()));
+    let r = ws.run(WIN11_REMOVE_USER_CORE, Duration::from_secs(120)).await;
+    println!("PIT-ONCE clean-up: {}", r.map(|r| r.1.expose().trim().replace('\n', " | ")).unwrap_or_else(|e| e.to_string()));
+    let r = ws.run(WIN11_INVENTORY, Duration::from_secs(120)).await;
+    println!("PIT-ONCE after: {}", r.map(|r| r.1.expose().trim().replace('\n', " | ")).unwrap_or_else(|e| e.to_string()));
+    ws.close().await;
+    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(total, 1, "one password question for the whole wizard");
+    assert!(paired, "the first link paired over the kept connection");
+}
+
+/// The win11 VM, job-a7bf: logons that alternate between `pitstd` and `User`, each right after the other account's
+/// session was disconnected. A worker start that needed the second try in the same connection says so on standard
+/// error ("trying once more in the same connection"); `rdp_worker_unavailable` must not end a logon any more. A
+/// logon the server itself ends (seen: "the user logged off") cannot be tried again in its connection: the check
+/// records it and logs on again, as the person would with "Try again".
+///
+/// PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-app core_install::tests::win11_worker_after -- --ignored --nocapture
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the win11 VM"]
+async fn win11_worker_after_another_account_s_session_starts_in_one_logon() {
+    let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+    let rounds: usize = std::env::var("PIT_A7BF_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(4);
+    let (links, dir) = crate::rdp_link::tests::win11_links();
+    let mut failed = Vec::new();
+    for n in 0..rounds * 2 {
+        let account = if n % 2 == 0 { "pitstd" } else { "User" };
+        let target = RdpTarget { host: host.clone(), port: 3389, account: account.into() };
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let t = std::time::Instant::now();
+            match links.worker_session("core-install-win11", &target).await {
+                Ok(ws) => {
+                    let r = ws.run("whoami", Duration::from_secs(60)).await;
+                    println!("PIT-A7BF logon {n} as {account} (try {tries}): worker in {} ms, whoami {:?}", t.elapsed().as_millis(), r.map(|r| r.1.expose().trim().to_string()).map_err(|e| e.to_string()));
+                    ws.close().await;
+                    break;
+                }
+                Err(e) => {
+                    println!("PIT-A7BF logon {n} as {account} (try {tries}) failed after {} ms: {} {e}", t.elapsed().as_millis(), e.code());
+                    failed.push((n, account, e.code().to_string(), e.to_string()));
+                    assert!(tries < 2, "a new logon after the failure failed too");
+                }
+            }
+        }
+    }
+    println!("PIT-A7BF failed logons: {failed:?}");
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(failed.iter().all(|f| f.2 != "rdp_worker_unavailable"), "the worker start is tried again in the connection: {failed:?}");
 }

@@ -23,6 +23,9 @@
 //!   (disconnected, not logged off), and the core, its terminals and its agents keep running with no operator window.
 //!   The next link resumes the window session. Every connection needs the password again (NLA: the auto-reconnect
 //!   cookie cannot replace CredSSP), so a link after a break asks for it.
+//! - **Kept connections.** The core wizard (`core_install`) keeps its live connection between its check, its run and
+//!   the new core's first link ([`RdpLinks::keep`], job-ds8r), so the person signs in once; a kept connection is closed
+//!   when nobody takes it in time or the wizard ends. The connection is kept, never the password.
 //! - **No signal before the takeover.** A client edition of Windows gives the account one interactive session, so the
 //!   logon takes the session from a person signed in at the computer's console (their screen shows the lock screen).
 //!   The window does not ask before it, because it has nothing reliable to ask from (job-4lj.117, probed on the win11 VM
@@ -73,6 +76,8 @@ const DRIVE_WAIT: Duration = Duration::from_secs(60);
 const TYPING_SETTLE: Duration = Duration::from_secs(6);
 /// The worker's heartbeat after Win+R, per try (as the original: 20 s, then once more).
 const WORKER_WAIT: Duration = Duration::from_secs(20);
+/// The pause before the second start of the worker after a logon (job-a7bf).
+const WORKER_RETRY_PAUSE: Duration = Duration::from_secs(5);
 /// The worker's job: the core's start and the pairing code.
 const JOB_WAIT: Duration = Duration::from_secs(60);
 /// The first id of the window's own RDP questions: far above the ids of a core's question queue, so the page's answer
@@ -674,8 +679,28 @@ impl Connection {
         Ok(job_outcome(job, rc, &output))
     }
 
-    /// Waits for the drive and starts the worker in the session.
+    /// Starts the worker in the session, unless the worker of a kept connection ([`RdpLinks::keep`]) still runs there.
+    ///
+    /// A start that fails with `rdp_worker_unavailable` while the session is still up is tried once more in the same
+    /// connection (job-a7bf): on the win11 VM the first logon after another account's session ended often lost the
+    /// typed Win+R line while Windows was still preparing the desktop, and a later try worked. Trying again in the
+    /// connection costs only time; a new logon would ask the person for the password again.
     async fn start_worker(&self) -> Result<(), HandshakeError> {
+        if self.share.alive() {
+            return Ok(());
+        }
+        match self.start_worker_once().await {
+            Err(e) if e.code() == "rdp_worker_unavailable" && self.session.end_reason().is_none() && !matches!(self.session.drive_status(), DriveStatus::Refused(_)) => {
+                eprintln!("[PartnerIT] rdp: the worker did not start after the logon ({e}); trying once more in the same connection");
+                tokio::time::sleep(WORKER_RETRY_PAUSE).await;
+                self.start_worker_once().await
+            }
+            r => r,
+        }
+    }
+
+    /// Waits for the drive and starts the worker in the session: Win+R and its line, twice at most.
+    async fn start_worker_once(&self) -> Result<(), HandshakeError> {
         self.wait_drive().await?;
         let settle = TYPING_SETTLE.saturating_sub(self.connected.elapsed());
         tokio::time::sleep(settle).await;
@@ -747,6 +772,26 @@ impl WorkerSession {
         let _ = self.connection.share.stop();
         self.connection.close().await;
     }
+
+    /// The connection ended by itself (the server, the network): it cannot serve another job.
+    fn ended(&self) -> bool {
+        self.connection.session.end_reason().is_some()
+    }
+}
+
+/// How a kept connection is found again: the host as the list of cores writes it (`cores::rdp_entry`: trimmed, no
+/// trailing dot, lower case), the port, and the account without case (Windows accounts ignore it).
+fn kept_key(t: &RdpTarget) -> (String, u16, String) {
+    (t.host.trim().trim_end_matches('.').to_ascii_lowercase(), t.port, t.account.trim().to_ascii_lowercase())
+}
+
+/// A worker session kept between the steps of one core installation wizard (job-ds8r), so its person signs in once.
+struct Kept {
+    id: u64,
+    /// Who kept it (the wizard's probe), so the wizard can close what it kept.
+    owner: String,
+    key: (String, u16, String),
+    ws: WorkerSession,
 }
 
 /// The options of every logon of the window to an account's Windows session: NLA, the desktop display sessions are
@@ -773,6 +818,9 @@ fn logon_options() -> ConnectOptions {
 pub struct RdpLinks {
     prompts: Arc<RdpPrompts>,
     known_certificates: PathBuf,
+    /// The live connections kept for a next step of the same person on the same account ([`RdpLinks::keep`]).
+    kept: Mutex<Vec<Kept>>,
+    next_kept: AtomicU64,
     /// The RDP connection of the latest link, so a test can end the connection itself (a dropped connection).
     #[cfg(test)]
     last_session: Mutex<Option<std::sync::Weak<Session>>>,
@@ -784,6 +832,8 @@ impl RdpLinks {
         Arc::new(RdpLinks {
             prompts: RdpPrompts::new(emit),
             known_certificates,
+            kept: Mutex::default(),
+            next_kept: AtomicU64::new(1),
             #[cfg(test)]
             last_session: Mutex::new(None),
         })
@@ -825,10 +875,106 @@ impl RdpLinks {
         }
     }
 
+    /// The connection kept for `target` ([`RdpLinks::keep`]) with its worker running, or else a new logon
+    /// ([`RdpLinks::worker_session`]). The flag says whether the kept one served.
+    pub(crate) async fn kept_or_worker_session(&self, session: &str, target: &RdpTarget) -> Result<(WorkerSession, bool), HandshakeError> {
+        if let Some(ws) = self.take_kept(target) {
+            // Its worker normally still runs; one that stopped is started again in the same connection (no password).
+            match ws.connection.start_worker().await {
+                Ok(()) => return Ok((ws, true)),
+                Err(e) => {
+                    eprintln!("[PartnerIT] rdp: the kept connection's worker is gone ({e}); logging on again");
+                    ws.close().await;
+                }
+            }
+        }
+        Ok((self.worker_session(session, target).await?, false))
+    }
+
+    /// Keeps the live connection `ws` to `target` for the next step of the same person on the same account (job-ds8r:
+    /// the core wizard's check, its run and the new core's first link sign in once): the next
+    /// [`RdpLinks::kept_or_worker_session`] or [`RdpLinks::link`] to that target takes it instead of logging on, so the
+    /// person is not asked for the password again. What is kept is the connection, never the password: NLA asks for
+    /// it at every logon and the window keeps it nowhere. `limit` bounds the wait: a connection nobody took by then
+    /// is closed (the Windows session stays, disconnected). A connection already kept for `target` is closed.
+    /// `owner` is the wizard's probe, which [`RdpLinks::close_kept`] closes when the wizard ends.
+    pub(crate) fn keep(self: &Arc<Self>, owner: &str, target: &RdpTarget, ws: WorkerSession, limit: Duration) {
+        let id = self.next_kept.fetch_add(1, Ordering::Relaxed);
+        let key = kept_key(target);
+        let replaced: Vec<Kept> = {
+            let mut kept = lock(&self.kept);
+            let (old, rest): (Vec<Kept>, Vec<Kept>) = std::mem::take(&mut *kept).into_iter().partition(|k| k.key == key);
+            *kept = rest;
+            kept.push(Kept { id, owner: owner.to_string(), key, ws });
+            old
+        };
+        let links = Arc::downgrade(self);
+        tokio::spawn(async move {
+            for k in replaced {
+                k.ws.close().await;
+            }
+            tokio::time::sleep(limit).await;
+            let Some(links) = links.upgrade() else { return };
+            let expired = {
+                let mut kept = lock(&links.kept);
+                kept.iter().position(|k| k.id == id).map(|i| kept.remove(i))
+            };
+            if let Some(k) = expired {
+                k.ws.close().await;
+            }
+        });
+    }
+
+    /// Takes the connection kept for `target`, when there is one and it is still up.
+    fn take_kept(&self, target: &RdpTarget) -> Option<WorkerSession> {
+        let key = kept_key(target);
+        let k = {
+            let mut kept = lock(&self.kept);
+            let i = kept.iter().position(|k| k.key == key)?;
+            kept.remove(i)
+        };
+        if k.ws.ended() {
+            tokio::spawn(k.ws.close());
+            return None;
+        }
+        Some(k.ws)
+    }
+
+    /// Closes the connections `owner` kept (the wizard was closed or cancelled). Returns how many.
+    pub(crate) async fn close_kept(&self, owner: &str) -> usize {
+        let closed: Vec<Kept> = {
+            let mut kept = lock(&self.kept);
+            let (mine, rest): (Vec<Kept>, Vec<Kept>) = std::mem::take(&mut *kept).into_iter().partition(|k| k.owner == owner);
+            *kept = rest;
+            mine
+        };
+        let n = closed.len();
+        for k in closed {
+            k.ws.close().await;
+        }
+        n
+    }
+
+    /// Whether a connection is kept for `target` now.
+    #[cfg(test)]
+    pub(crate) fn has_kept(&self, target: &RdpTarget) -> bool {
+        let key = kept_key(target);
+        lock(&self.kept).iter().any(|k| k.key == key)
+    }
+
     /// The link to the core `core` (its id on the list of cores) in the Windows session of `target`: one RDP connection
     /// for the life of the link, disconnected when the link ends. `again`: a link after a break, which never pairs.
+    ///
+    /// A connection kept for `target` ([`RdpLinks::keep`]: the core wizard's, which installed the core in this session
+    /// moments ago) serves the link instead of a new logon, so the person is not asked for the password again. Its
+    /// security is the link's own: the same account on the same host and port, logged on with NLA by the person's
+    /// password, the server's certificate checked against the same known-certificates file, and the same options (the
+    /// window's private drive, the link channel). Its worker, still running, does the link's job.
     pub async fn link(&self, core: &str, target: &RdpTarget, hello: &WindowHello<'_>, opts: Options, again: bool) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
-        let connection = Connection::open(self, core, target).await?;
+        let connection = match self.take_kept(target) {
+            Some(ws) => ws.connection,
+            None => Connection::open(self, core, target).await?,
+        };
         #[cfg(test)]
         {
             *lock(&self.last_session) = Some(Arc::downgrade(&connection.session));
@@ -1069,6 +1215,25 @@ pub(crate) mod tests {
         assert!(!crate::core_link::retryable("rdp_logon_held"));
     }
 
+    #[test]
+    fn a_kept_connection_is_found_by_the_target_as_the_list_of_cores_writes_it() {
+        let t = |host: &str, port: u16, account: &str| kept_key(&RdpTarget { host: host.into(), port, account: account.into() });
+        assert_eq!(t(" Win11.Example. ", 3389, "User"), t("win11.example", 3389, "user"));
+        assert_eq!(t("h", 3389, "LAB\\Tester"), t("h", 3389, "lab\\tester"));
+        assert_ne!(t("h", 3389, "User"), t("h", 3390, "User"), "another port is another connection");
+        assert_ne!(t("h", 3389, "User"), t("h", 3389, "pitstd"), "another account is another sign-in");
+    }
+
+    #[tokio::test]
+    async fn nothing_kept_means_a_new_logon_and_nothing_to_close() {
+        let (links, dir) = win11_links();
+        let target = RdpTarget { host: "h".into(), port: 3389, account: "User".into() };
+        assert!(!links.has_kept(&target));
+        assert!(links.take_kept(&target).is_none());
+        assert_eq!(links.close_kept("p1").await, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // ---- the check on the win11 VM
 
     pub(crate) fn win11_raw(v: &Value) -> Box<serde_json::value::RawValue> {
@@ -1091,6 +1256,14 @@ pub(crate) mod tests {
     /// The window's RDP links of a win11 check, in a private directory of their own: the certificate is accepted and the
     /// password question gets the win11 test password (the owner's test value for that VM).
     pub(crate) fn win11_links() -> (Arc<RdpLinks>, PathBuf) {
+        let (links, dir, _) = win11_links_counted();
+        (links, dir)
+    }
+
+    /// [`win11_links`] with the number of password questions asked so far.
+    pub(crate) fn win11_links_counted() -> (Arc<RdpLinks>, PathBuf, Arc<AtomicU64>) {
+        let asked = Arc::new(AtomicU64::new(0));
+        let counted = asked.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
         let dir = private_dir().unwrap();
         let links = RdpLinks::new(Arc::new(move |e, p| drop(tx.send((e.to_string(), p)))), dir.join(KNOWN_CERTIFICATES));
@@ -1107,14 +1280,17 @@ pub(crate) mod tests {
                     let kind = q["kind"].as_str().unwrap_or_default().to_string();
                     let r = match kind.as_str() {
                         "certificate_unknown" => prompts.answer(id, "accept", None),
-                        "password" => prompts.answer(id, "text", Some(Secret::new("testtest"))),
+                        "password" => {
+                            counted.fetch_add(1, Ordering::SeqCst);
+                            prompts.answer(id, "text", Some(Secret::new("testtest")))
+                        }
                         _ => prompts.answer(id, "cancel", None),
                     };
                     println!("[win11] window question {kind} ({}) answered: {:?}", q["fingerprint"], r.map_err(|e| e.code));
                 }
             }
         });
-        (links, dir)
+        (links, dir, asked)
     }
 
     /// The link questions of the SSH login the core makes: the test container's host key and its visibly fake password.

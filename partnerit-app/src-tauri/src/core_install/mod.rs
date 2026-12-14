@@ -31,8 +31,16 @@
 //! 4. **Outcome**: the installed version, then the wizard pairs as today (`core_register_ssh` / `core_register_rdp`
 //!    with the probe's `register` values).
 //!
+//! **One RDP sign-in per wizard** (job-ds8r): the RDP probe's connection is kept for the run
+//! ([`windows::KEPT_AFTER_PROBE`]), and after a run that installed the core for the account that signed in, for the
+//! new core's first link ([`windows::KEPT_AFTER_RUN`]; `rdp_link::RdpLinks::link` takes it), so the person types the
+//! password once. The window keeps the live connection, never the password. A kept connection is closed when its time
+//! runs out, when the run fails or is cancelled, when the probe runs again, and when the page closes the wizard
+//! ([`Installs::close`], `core_install_close`). A logon as an administrator's account (`elevated_login`) is its own
+//! sign-in and is closed after the run.
+//!
 //! Limits: cancel ends the window's `ssh`; a package manager already running on the computer may finish its
-//! transaction there (stopping dpkg or rpm half-way would break the computer's package database). A login with a
+//! transaction there (stopping dpkg or rpm half-way would break the computer's package database). An SSH login with a
 //! password asks for it at the probe and again at the run (two logins).
 
 pub mod fetch;
@@ -237,7 +245,9 @@ impl Installs {
         }
         let target = RdpTarget { host: probed.target.host.clone(), port: probed.view["rdp"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(probe::RDP_PORT), account: account.to_string() };
         let session = format!("install:rdp:{}", probed.target.host);
-        let facts = windows::probe(&self.rdp, &session, &target).await.map_err(|(code, detail)| err_with(&code, json!({ "detail": detail })))?;
+        // A probe again (another account, or the same once more) replaces what this wizard kept.
+        self.rdp.close_kept(probe).await;
+        let facts = windows::probe(&self.rdp, probe, &session, &target).await.map_err(|(code, detail)| err_with(&code, json!({ "detail": detail })))?;
         let found = facts.found().cloned();
         let installed = found.as_ref().and_then(|c| c.version().map(str::to_string));
         let offered = plan::plan(plan::Target::Windows(Some(&facts)), &self.version, &Inputs::default());
@@ -475,7 +485,7 @@ impl Installs {
         });
         (self.log)(&format!("run {plan_id}: {transport}, install {:?}, route {:?}", steps.install, steps.route));
         let outcome = match probed {
-            Some(probed) => self.run_steps(&probed, &steps, transport, account, admin, &version, chosen, listed, sink, cancel_rx).await,
+            Some(probed) => self.run_steps(&probe, &probed, &steps, transport, account, admin, &version, chosen, listed, sink, cancel_rx).await,
             None => Outcome::failed("install_probe_not_found", None, None),
         };
         if let Some(p) = lock(&self.plans).get_mut(plan_id) {
@@ -488,7 +498,7 @@ impl Installs {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn run_steps(&self, probed: &Probed, steps: &Steps, transport: &str, account: Option<String>, admin: Option<String>, version: &str, chosen: Option<Chosen>, listed: Option<String>, sink: Arc<dyn Sink>, cancel: watch::Receiver<bool>) -> Outcome {
+    async fn run_steps(&self, probe_id: &str, probed: &Probed, steps: &Steps, transport: &str, account: Option<String>, admin: Option<String>, version: &str, chosen: Option<Chosen>, listed: Option<String>, sink: Arc<dyn Sink>, cancel: watch::Receiver<bool>) -> Outcome {
         // The window's own steps first: the file the computer gets.
         let dir = match fetch::RunDir::new() {
             Ok(d) => d,
@@ -537,9 +547,12 @@ impl Installs {
         match transport {
             "rdp" => {
                 let Some(file) = file else { return Outcome::failed("install_file_needed", None, None) };
+                // The new core runs in the person's own session, so only the connection of the person's account serves
+                // its first link; an administrator's logon is closed after the run.
+                let after = if admin.is_none() { windows::After::KeepForLink } else { windows::After::Close };
                 let target = RdpTarget { host: probed.target.host.clone(), port: probed.view["rdp"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(probe::RDP_PORT), account: admin.or(account).unwrap_or_default() };
                 let session = format!("install:rdp:{}", probed.target.host);
-                windows::run(&self.rdp, &session, &target, &steps.steps, &file, version, sink, cancel).await
+                windows::run(&self.rdp, probe_id, &session, &target, after, &steps.steps, &file, version, sink, cancel).await
             }
             _ => {
                 let root = match (steps.install, probed.system.as_ref().map(|s| s.privilege.as_str())) {
@@ -577,6 +590,20 @@ impl Installs {
         let r = p.running.as_ref().ok_or_else(|| err("install_not_running"))?;
         let _ = r.send(true);
         Ok(())
+    }
+
+    /// The wizard of the probe `probe` was closed or cancelled: its running plans are cancelled and the RDP connection
+    /// it kept for its next step (job-ds8r) is closed. Idempotent; an unknown probe has nothing to close. Returns how
+    /// many connections were closed.
+    pub async fn close(&self, probe: &str) -> usize {
+        for p in lock(&self.plans).values().filter(|p| p.probe == probe) {
+            if let Some(r) = &p.running {
+                let _ = r.send(true);
+            }
+        }
+        let n = self.rdp.close_kept(probe).await;
+        (self.log)(&format!("wizard of {probe} closed: {n} kept RDP connection(s) closed"));
+        n
     }
 
     /// The person's answer to the sudo question `id`: `text` with the password, or `cancel`.
@@ -709,9 +736,14 @@ impl Sink for PageSink {
                 (self.installs.emit)("core-install-session", json!({ "plan": self.plan, "state": "open", "width": width, "height": height }));
             }
             None => {
-                // The views end by themselves with the connection (their last message is `closed`); the page closes
-                // them with `core_install_view_close`.
-                lock(&self.installs.shown).remove(&self.plan);
+                // The views end with their last message, `closed`: by themselves when the connection closed, or here
+                // when it is kept for the new core's link (job-ds8r). The page closes them with
+                // `core_install_view_close`.
+                if let Some(shown) = lock(&self.installs.shown).remove(&self.plan) {
+                    for v in shown.views {
+                        self.installs.views.end(v, "client_disconnected", "the installation's run ended");
+                    }
+                }
                 (self.installs.emit)("core-install-session", json!({ "plan": self.plan, "state": "closed" }));
             }
         }
@@ -767,6 +799,13 @@ pub async fn core_install_run(installs: State<'_, Arc<Installs>>, plan: String, 
 #[tauri::command]
 pub fn core_install_cancel(installs: State<'_, Arc<Installs>>, plan: String) -> Result<(), PageError> {
     installs.cancel(&plan)
+}
+
+/// The wizard of a probe was closed or cancelled; see [`Installs::close`]. Answers how many kept RDP connections were
+/// closed.
+#[tauri::command]
+pub async fn core_install_close(installs: State<'_, Arc<Installs>>, probe: String) -> Result<usize, PageError> {
+    Ok(installs.close(&probe).await)
 }
 
 /// Opens the page's view of the RDP session of a Windows run (`core-install-session`); see [`Installs::view_open`].

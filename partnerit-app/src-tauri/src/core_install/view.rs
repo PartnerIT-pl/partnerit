@@ -60,8 +60,8 @@ pub struct Opened {
 struct Open {
     window: Arc<Semaphore>,
     refresh: Arc<Notify>,
-    /// Dropping it ends the forwarder.
-    _cancel: watch::Sender<()>,
+    /// Dropping it ends the forwarder; a value sent ends it with that `closed` message ([`Views::end`]).
+    cancel: watch::Sender<Option<(&'static str, String)>>,
 }
 
 /// The open views of the runs' sessions.
@@ -81,10 +81,10 @@ impl Views {
         let view = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let window = Arc::new(Semaphore::new(WINDOW));
         let refresh = Arc::new(Notify::new());
-        let (cancel, cancelled) = watch::channel(());
+        let (cancel, cancelled) = watch::channel(None);
         let (width, height) = session.size();
         tauri::async_runtime::spawn(forward(session, sink, window.clone(), refresh.clone(), cancelled));
-        self.lock().insert(view, Open { window, refresh, _cancel: cancel });
+        self.lock().insert(view, Open { window, refresh, cancel });
         Opened { view, width, height, control: "user" }
     }
 
@@ -107,6 +107,22 @@ impl Views {
     pub fn close(&self, view: u64) -> bool {
         self.lock().remove(&view).is_some()
     }
+
+    /// Ends the view with a `closed` message of `code` and `reason` while its session stays connected (the run's
+    /// connection kept for the new core's link, job-ds8r): the page sees the end as when the connection closes.
+    pub fn end(&self, view: u64, code: &'static str, reason: &str) {
+        if let Some(v) = self.lock().remove(&view) {
+            let _ = v.cancel.send(Some((code, reason.to_string())));
+        }
+    }
+}
+
+/// The forwarder's end when its view was closed: the `closed` message [`Views::end`] asked for, if any.
+fn ended(sink: &ViewSink, cancelled: &watch::Receiver<Option<(&'static str, String)>>) {
+    let end = cancelled.borrow().clone();
+    if let Some((code, reason)) = end {
+        let _ = sink(json_message(json!({ "type": "closed", "code": code, "reason": reason })));
+    }
 }
 
 fn json_message(v: serde_json::Value) -> Message {
@@ -114,7 +130,7 @@ fn json_message(v: serde_json::Value) -> Message {
 }
 
 /// The forwarder: the session's damage painted into the view's encoder and sent as the window has room.
-async fn forward(session: Arc<Session>, sink: ViewSink, window: Arc<Semaphore>, refresh: Arc<Notify>, mut cancelled: watch::Receiver<()>) {
+async fn forward(session: Arc<Session>, sink: ViewSink, window: Arc<Semaphore>, refresh: Arc<Notify>, mut cancelled: watch::Receiver<Option<(&'static str, String)>>) {
     let mut stream = session.damage();
     let mut size = (0u16, 0u16);
     let mut encoder: Option<Box<Encoder>> = None;
@@ -132,7 +148,7 @@ async fn forward(session: Arc<Session>, sink: ViewSink, window: Arc<Semaphore>, 
     };
     loop {
         let update = tokio::select! {
-            _ = cancelled.changed() => return,
+            _ = cancelled.changed() => return ended(&sink, &cancelled),
             _ = tick.tick() => {
                 if !send_pointer(&mut pointer) {
                     return;
@@ -179,7 +195,7 @@ async fn forward(session: Arc<Session>, sink: ViewSink, window: Arc<Semaphore>, 
             continue;
         }
         tokio::select! {
-            _ = cancelled.changed() => return,
+            _ = cancelled.changed() => return ended(&sink, &cancelled),
             permit = window.acquire() => match permit {
                 Ok(p) => p.forget(),
                 Err(_) => return,

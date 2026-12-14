@@ -135,6 +135,7 @@ macro_rules! commands {
             core_install::core_install_file,
             core_install::core_install_run,
             core_install::core_install_cancel,
+            core_install::core_install_close,
             core_install::core_install_sudo_answer,
             core_install::core_install_view_open,
             core_install::core_install_view_ack,

@@ -1,5 +1,5 @@
 //! One run of an installation on a Windows account over RDP (`core_install`): one logon with the PowerShell worker
-//! (`rdp_link::WorkerSession`), the file put on the connection's drive, one worker job per step. A job's output
+//! (`rdp_link::WorkerSession`; the probe's connection, kept for the run, when there is one), the file put on the connection's drive, one worker job per step. A job's output
 //! arrives when the job ends (the worker writes it then), so a Windows step shows its output at its end. The run's
 //! connection goes to the sink while it is open, so the page can show the session; the `uac_install` job of
 //! `elevated_uac` waits for the person's answer to the UAC prompt in it ([`UAC_WAIT`]).
@@ -40,27 +40,52 @@ fn said(output: &str, key: &str) -> Option<String> {
 /// How long the RDP probe's job may take.
 const PROBE_LIMIT: Duration = Duration::from_secs(60);
 
-/// The RDP probe: one logon to the account's Windows session with the worker, the read-only job
-/// (`plan::windows_probe`), the logon ended. The account's password goes only into the RDP client.
-pub async fn probe(rdp: &RdpLinks, session: &str, target: &RdpTarget) -> Result<WindowsFacts, (String, Option<String>)> {
-    let ws = rdp.worker_session(session, target).await.map_err(|e| (e.code().to_string(), Some(e.to_string())))?;
-    let job = ws.run(&windows_probe().join("\r\n"), PROBE_LIMIT).await;
-    ws.close().await;
-    let (_, out) = job.map_err(|e| (e.code().to_string(), Some(e.to_string())))?;
-    parse_windows_probe(out.expose()).ok_or_else(|| ("windows_probe_incomplete".to_string(), Some("the probe's job did not run to its end".into())))
+/// How long the probe's connection is kept for the run (job-ds8r): the person reads the plan and may pick a file.
+pub const KEPT_AFTER_PROBE: Duration = Duration::from_secs(15 * 60);
+/// How long the run's connection is kept for the new core's first link (`core_register_rdp`) after the core was
+/// installed for the account that signed in.
+pub const KEPT_AFTER_RUN: Duration = Duration::from_secs(5 * 60);
+
+/// Where a run's connection goes when the run ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// Closed.
+    Close,
+    /// Kept for the new core's first link ([`KEPT_AFTER_RUN`]) when the core was installed; closed otherwise.
+    KeepForLink,
 }
 
-pub async fn run(rdp: &RdpLinks, session: &str, target: &RdpTarget, steps: &[Step], file: &Path, version: &str, sink: Arc<dyn Sink>, mut cancel: watch::Receiver<bool>) -> Outcome {
+/// The RDP probe: one logon to the account's Windows session with the worker and the read-only job
+/// (`plan::windows_probe`). The account's password goes only into the RDP client. The connection is then kept for the
+/// run of the same wizard (`owner`, [`KEPT_AFTER_PROBE`]), so the run does not ask for the password again (job-ds8r);
+/// a failed job closes it.
+pub async fn probe(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTarget) -> Result<WindowsFacts, (String, Option<String>)> {
+    let ws = rdp.worker_session(session, target).await.map_err(|e| (e.code().to_string(), Some(e.to_string())))?;
+    let job = ws.run(&windows_probe().join("\r\n"), PROBE_LIMIT).await;
+    let facts = job.as_ref().ok().and_then(|(_, out)| parse_windows_probe(out.expose()));
+    match facts {
+        Some(_) => rdp.keep(owner, target, ws, KEPT_AFTER_PROBE),
+        None => ws.close().await,
+    }
+    job.map_err(|e| (e.code().to_string(), Some(e.to_string())))?;
+    facts.ok_or_else(|| ("windows_probe_incomplete".to_string(), Some("the probe's job did not run to its end".into())))
+}
+
+/// Runs the Windows steps over the connection the probe kept for `target`, or a new logon when none is kept (another
+/// account, the time ran out, the wizard was closed meanwhile). `after`: whether the connection is kept for the new
+/// core's link once the core is installed.
+#[allow(clippy::too_many_arguments)]
+pub async fn run(rdp: &Arc<RdpLinks>, owner: &str, session: &str, target: &RdpTarget, after: After, steps: &[Step], file: &Path, version: &str, sink: Arc<dyn Sink>, mut cancel: watch::Receiver<bool>) -> Outcome {
     let name = match file.file_name() {
         Some(n) => n.to_owned(),
         None => return Outcome::failed("file_unreadable", None, None),
     };
     let opened = tokio::select! {
-        s = rdp.worker_session(session, target) => s,
+        s = rdp.kept_or_worker_session(session, target) => s,
         _ = cancel.changed() => return Outcome::Cancelled { step: None },
     };
     let ws = match opened {
-        Ok(ws) => ws,
+        Ok((ws, _)) => ws,
         Err(e) => return Outcome::failed(e.code(), None, Some(e.to_string())),
     };
     // The page may show this session to the person while it is open (the UAC prompt of `elevated_uac`).
@@ -159,9 +184,19 @@ pub async fn run(rdp: &RdpLinks, session: &str, target: &RdpTarget, steps: &[Ste
         }
     }
     .await;
-    ws.close().await;
-    // After the disconnect: a view still open ends with its `closed` message.
-    sink.session(None);
+    // The installation's files leave the connection's drive: a kept connection's drive then holds only the worker's.
+    let _ = tokio::fs::remove_file(ws.drive().join(&name)).await;
+    let _ = tokio::fs::remove_file(ws.drive().join(UAC_ACCEPTED)).await;
+    if after == After::KeepForLink && matches!(outcome, Outcome::Installed { .. }) {
+        // The page's views end first (their `closed` message), then the session draws nothing again.
+        sink.session(None);
+        let _ = ws.session().suppress(true).await;
+        rdp.keep(owner, target, ws, KEPT_AFTER_RUN);
+    } else {
+        ws.close().await;
+        // After the disconnect: a view still open ends with its `closed` message.
+        sink.session(None);
+    }
     outcome
 }
 
