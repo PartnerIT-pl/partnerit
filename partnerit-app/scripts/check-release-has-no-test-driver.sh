@@ -140,7 +140,8 @@ check_package() {
   case "$pkg" in
     partnerit-app)
       if grep -a -q -e 'selftest_tool_call' -e 'selftest_ssh_state' -e 'PARTNERIT_SELFTEST_SSH_PASSWORD' \
-        -e 'selftest_agent_start' -e 'selftest_agent_state' -e 'selftest_observe_host' -e 'selftest_link_gap' "$binary"; then
+        -e 'selftest_agent_start' -e 'selftest_agent_state' -e 'selftest_observe_host' -e 'selftest_link_gap' \
+        -e 'selftest_display_windows' -e 'selftest_display_window_close' "$binary"; then
         echo "FAIL: the executable $binary contains the test-only direct tool call of the self-test"
         bad=1
       fi

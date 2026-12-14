@@ -28,6 +28,8 @@
 //!   password into the password window like a user. It is never in a file of the repository.
 //! * `selftest_web_target` gives the web case the test pages' address (`PARTNERIT_SELFTEST_WEB_URL`).
 //! * `selftest_pids_alive` says which of the given processes still run.
+//! * `selftest_display_windows` lists the separate windows of display sessions with their titles and inner sizes, and
+//!   `selftest_display_window_close` closes one as the person's close button does (the display-window case).
 //! * `selftest_core_children` lists the running child processes of the self-test's core (its terminals, sessions and
 //!   agents): the core outlives a logout, what it ran must not.
 //! * `selftest_core_token` says where the core keeps its refresh token and whether it holds one (no token).
@@ -285,6 +287,49 @@ pub fn signal(name: &str) {
 pub fn selftest_pids_alive(pids: Vec<u32>) -> Result<Vec<u32>, ApiError> {
     enabled()?;
     Ok(pids.into_iter().filter(|p| pid_runs(*p)).collect())
+}
+
+/// A separate window of a display session as the window system has it now.
+#[derive(Serialize)]
+pub struct DisplayWindowState {
+    pub label: String,
+    pub title: String,
+    /// The inner size in logical pixels (the physical size divided by the window's scale factor).
+    pub width: f64,
+    pub height: f64,
+    pub visible: bool,
+}
+
+/// The separate windows of display sessions that exist now (`display-<n>`, display_windows.rs), read from the real
+/// windows: their titles and inner sizes, which the page of the main window cannot see.
+#[tauri::command]
+pub async fn selftest_display_windows(app: tauri::AppHandle) -> Result<Vec<DisplayWindowState>, ApiError> {
+    enabled()?;
+    use tauri::Manager as _;
+    let failed = |e: tauri::Error| ApiError::with("window_failed", json!({ "detail": e.to_string() }));
+    let mut out = Vec::new();
+    for (label, window) in app.webview_windows() {
+        if !label.starts_with(crate::display_windows::LABEL_PREFIX) {
+            continue;
+        }
+        let size = window.inner_size().map_err(failed)?.to_logical::<f64>(window.scale_factor().map_err(failed)?);
+        out.push(DisplayWindowState { title: window.title().map_err(failed)?, width: size.width, height: size.height, visible: window.is_visible().map_err(failed)?, label });
+    }
+    out.sort_by(|a, b| a.label.cmp(&b.label));
+    Ok(out)
+}
+
+/// Closes a separate window of a display session the way the person's close button does: the close is requested and
+/// the window is destroyed, so its `Destroyed` event reaches display_windows.rs.
+#[tauri::command]
+pub async fn selftest_display_window_close(app: tauri::AppHandle, label: String) -> Result<(), ApiError> {
+    enabled()?;
+    use tauri::Manager as _;
+    if !label.starts_with(crate::display_windows::LABEL_PREFIX) {
+        return Err(ApiError::new("not_a_display_window"));
+    }
+    let window = app.get_webview_window(&label).ok_or_else(|| ApiError::new("not_a_display_window"))?;
+    window.close().map_err(|e| ApiError::with("window_failed", json!({ "detail": e.to_string() })))
 }
 
 fn pid_runs(pid: u32) -> bool {

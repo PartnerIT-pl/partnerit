@@ -104,6 +104,10 @@
 //   web      start with the stored login; the question about a new site, the panel's web row, the page in a tab with the
 //            user's control and typed keys, and the password question, against the local test pages container (free,
 //            no agent): see selftest-web.ts
+//   display-window  start with the stored login; the separate windows of display sessions (src-tauri/src/display_windows.rs):
+//            an agent's display session shown in a real window display-<n> with its program in the title, the window
+//            following the desktop's size and display_window_fit, display_move to a tab and back, and the person's close
+//            (free, no agent, no container): see selftest-display.ts
 // Everything is read from the DOM, the xterm buffer and Rust (`terminal_list`, `selftest_leftovers`); nothing looks at
 // the screen. The result goes to Rust (`selftest_report`), which prints it as one JSON object and ends the process.
 import { invoke } from '@tauri-apps/api/core'
@@ -125,6 +129,7 @@ import { closeTab, openAgentTab, openTab, workspace, type Tab } from './workspac
 import { rdpCase } from './selftest-rdp'
 import { vncCase } from './selftest-vnc'
 import { webCase } from './selftest-web'
+import { displayCase } from './selftest-display'
 
 type I18n = Awaited<ReturnType<typeof setupI18n>>
 
@@ -2874,6 +2879,9 @@ Then report the exact output of step 2.`
       break
     case 'web':
       await webCase({ step, call, waitFor, waitForAsync, tr, report, workspaceOpens })
+      break
+    case 'display-window':
+      await displayCase({ step, call, waitFor, waitForAsync, tr, report, workspaceOpens })
       break
     default:
       await step('the case is known', async () => {

@@ -109,8 +109,15 @@
 # approved and run once; and Disconnect ends the session (ui/src/selftest-web.ts). It needs an installed Chromium-family browser. Afterwards the fake password
 # must be in no file of the window's data directory.
 #
+# The display-window case (job-4lj.58) runs the separate windows of display sessions (src-tauri/src/display_windows.rs),
+# free and without a container: the self-test's core starts an agent's display session on this computer (its own Xvnc),
+# the page shows it in a separate window and reads the real windows through the test-only selftest_display_windows (their
+# labels, titles and inner sizes): the window display-<n> titled with the program, its size following the desktop and
+# display_window_fit, display_move to a tab (the window is destroyed) and back, and the person's close (the window is
+# destroyed, the session goes on). Afterwards the script checks that the core's display server (Xvnc) of the run is gone.
+#
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login-cancel login-timeout
-# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web revoke agent-revoke
+# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web display-window revoke agent-revoke
 # offline expired login-grace single-instance) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs. The paid agent cases are named "agent-paid" (every CLI
 # of PARTNERIT_E2E_CLIS) or "<cli>-agent" (one CLI); each adds the free "agent" case it needs, and "agent" alone is the free case.
@@ -1265,6 +1272,14 @@ if want web; then                               # job-1sj.5: the new-site questi
   else
     FAILS=$((FAILS+1))
   fi
+fi
+if want display-window; then                    # job-4lj.58: the separate windows of display sessions (free, no container)
+  xvnc_before=$(pgrep -u "$(id -u)" -x Xvnc | sort)
+  run_case display-window en_US.UTF-8
+  # The core's display server of the run (an Xvnc started during it; the nested display's Xvnc is older) must be gone.
+  xvnc_left=$(comm -13 <(printf '%s\n' "$xvnc_before") <(pgrep -u "$(id -u)" -x Xvnc | sort) | tr '\n' ' ')
+  if [ -n "${xvnc_left// /}" ]; then fail "display-window: an Xvnc started during the run is left (pid $xvnc_left)"
+  else pass "display-window: no Xvnc started during the run is left"; fi
 fi
 run_case revoke en_US.UTF-8 revoke_when_ready   # 4: revocation on the server while a terminal is open
 run_case seed en_US.UTF-8
