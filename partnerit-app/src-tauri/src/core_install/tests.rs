@@ -610,6 +610,38 @@ async fn install_on_a_container() {
     println!("PIT-RESULT route={} internet={} steps=[{}] outcome={}", plan["route"], probe["ssh"]["system"]["internet"], states.join(" "), outcome);
 }
 
+/// The core a win11 check installs: by default the published v0.2.2, which the window downloads (`window_download`).
+/// With `PIT_CORE_FILE` (a release `.zip` on this computer) and `PIT_CORE_SUMS` (its `SHA256SUMS`), that file as the
+/// person's file (`window_file`, checked against the checksum file), on the version its name carries, so a build that is
+/// not published yet (a CI build) can be checked. A link to that core then needs a test build with the same
+/// `PARTNERIT_VERSION`. Returns the version and the file with its checksum file.
+fn win11_core() -> (String, Option<(String, String)>) {
+    match std::env::var("PIT_CORE_FILE") {
+        Ok(file) => {
+            let name = Path::new(&file).file_name().unwrap().to_string_lossy().into_owned();
+            let version = name.strip_prefix("partnerit-core-v").and_then(|n| n.strip_suffix("-x86_64-pc-windows-msvc.zip")).unwrap_or_else(|| panic!("not a Windows core release file: {name}"));
+            (version.to_string(), Some((file.clone(), std::env::var("PIT_CORE_SUMS").expect("PIT_CORE_SUMS with PIT_CORE_FILE"))))
+        }
+        Err(_) => ("0.2.2".into(), None),
+    }
+}
+
+/// [`Installs::plan_as`] over RDP with the core of [`win11_core`]: its local file chosen as the person's file when
+/// there is one. The plan's view.
+async fn win11_plan(i: &Installs, account: &str, install: &str, local: &Option<(String, String)>) -> Value {
+    let route = local.as_ref().map(|_| "window_file");
+    let plan = i.plan_as("p1", "rdp", route, Some(account), Some(install), None, None).await.unwrap_or_else(|e| panic!("plan: {} {}", e.code, e.data));
+    match local {
+        Some((file, sums)) => {
+            let chosen = i.choose_file(plan["id"].as_str().unwrap(), file, Some(sums)).await.unwrap_or_else(|e| panic!("file: {} {}", e.code, e.data));
+            println!("PIT-WIN11 file {}", chosen["file"]);
+            assert_eq!(chosen["file"]["verified"], true, "the file is checked against its SHA256SUMS");
+            chosen["plan"].clone()
+        }
+        None => plan,
+    }
+}
+
 /// The win11 VM, job-1q6w: an installation for all users through the UAC prompt, answered the way a person answers
 /// it: the test opens the page's view of the run's session (`Installs::view_open`, the frames the page draws), saves
 /// what the view shows when the prompt is up, and sends its answer through `Installs::view_input`, the command the
@@ -618,7 +650,8 @@ async fn install_on_a_container() {
 /// `PIT_UAC_ACCOUNT`: `User` (an administrator: the consent prompt) or `pitstd` (a standard account: the credentials
 /// prompt, answered with `User`'s name and the VM's test password). `PIT_UAC_ANSWER`: `yes` or `no`.
 /// `PIT_UAC_INPUT`: the answer as the view's input events (JSON), to replace the default. `PIT_UAC_SHOTS`: where the
-/// view's pictures go (PPM). A Yes installs the published v0.2.2 into Program Files; the test removes it again through
+/// view's pictures go (PPM). A Yes installs the core of [`win11_core`] (the published v0.2.2 by default, or the
+/// `PIT_CORE_FILE`) into Program Files; the test removes it again through
 /// a second UAC prompt answered the same way, so C: keeps no leftovers.
 ///
 /// PARTNERIT_RDP_WIN_HOST=<address> PIT_UAC_ACCOUNT=User PIT_UAC_ANSWER=yes cargo test -p partnerit-app core_install::tests::win11_uac -- --ignored --nocapture
@@ -634,17 +667,19 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
     let emit: Emit = Arc::new(move |name, payload| drop(tx.send((name.to_string(), payload))));
     let ssh = SshLinks::new(emit.clone(), dir.join("a"), dir.join("no-helper"));
-    let i = Installs::with(emit, Arc::new(|l: &str| println!("PIT-UAC log: {l}")), ssh, links.clone(), "0.2.2".into());
+    let (version, local) = win11_core();
+    let i = Installs::with(emit, Arc::new(|l: &str| println!("PIT-UAC log: {l}")), ssh, links.clone(), version);
     let target = SshTarget { host: host.clone(), user: None, port: None, options: Vec::new() };
     lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: None, windows: None });
 
     let probed = i.probe_rdp("p1", &account).await.unwrap_or_else(|e| panic!("rdp probe: {} {}", e.code, e.data));
     println!("PIT-UAC probe: admin {} windows {} installs {} install {}", probed["admin"], probed["windows"], probed["installs"], probed["install"]);
     assert_eq!(probed["installs"][0], "elevated_uac", "offered first to a session that is not elevated");
-    let plan = i.plan_as("p1", "rdp", None, Some(&account), Some("elevated_uac"), None, None).await.unwrap_or_else(|e| panic!("plan: {} {}", e.code, e.data));
+    let plan = win11_plan(&i, &account, "elevated_uac", &local).await;
     let kinds: Vec<&str> = plan["steps"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap()).collect();
     println!("PIT-UAC plan {} route {} steps {kinds:?} uac_prompt {}", plan["id"], plan["route"], plan["uac_prompt"]);
-    assert_eq!(kinds, ["download", "uac_install", "verify"], "the window downloads the release (it needs the internet)");
+    let first = if local.is_some() { "pick_file" } else { "download" };
+    assert_eq!(kinds, [first, "uac_install", "verify"], "the window brings the release (downloaded: it needs the internet)");
     let prompt = if account == "User" { "consent" } else { "credentials" };
     assert_eq!(plan["uac_prompt"], prompt);
     let id = plan["id"].as_str().unwrap().to_string();
@@ -799,7 +834,7 @@ const WIN11_REMOVE_USER_CORE: &str = "Get-Process partnerit-core -ErrorAction Si
     foreach ($p in (Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT'), (Join-Path $env:LOCALAPPDATA 'PartnerIT')) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue; 'removed ' + $p + ' ' + (-not (Test-Path -LiteralPath $p)) } }";
 
 /// The win11 VM, job-ds8r: one wizard, one sign-in. The RDP probe logs on (the password is asked), the run installs the
-/// published v0.2.2 for the account only over the probe's kept connection, and the new core's first link
+/// core of [`win11_core`] (the published v0.2.2 by default) for the account only over the probe's kept connection, and the new core's first link
 /// (`RdpLinks::link`, what `core_register_rdp` makes) pairs over the run's kept connection: the password is asked once
 /// for the three. The check then removes the core with a logon of its own.
 ///
@@ -817,7 +852,8 @@ async fn win11_one_sign_in_for_the_probe_the_run_and_the_first_link() {
         }
     });
     let ssh = SshLinks::new(emit.clone(), dir.join("a"), dir.join("no-helper"));
-    let i = Installs::with(emit, Arc::new(|l: &str| println!("PIT-ONCE log: {l}")), ssh, links.clone(), "0.2.2".into());
+    let (version, local) = win11_core();
+    let i = Installs::with(emit, Arc::new(|l: &str| println!("PIT-ONCE log: {l}")), ssh, links.clone(), version);
     let target = SshTarget { host: host.clone(), user: None, port: None, options: Vec::new() };
     lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: None, windows: None });
     let rdp = RdpTarget { host: host.clone(), port: 3389, account: "User".into() };
@@ -827,9 +863,9 @@ async fn win11_one_sign_in_for_the_probe_the_run_and_the_first_link() {
     assert_eq!(asked.load(Ordering::SeqCst), 1, "the probe asked for the password");
     assert!(links.has_kept(&rdp), "the probe's connection is kept for the run");
 
-    let plan = i.plan_as("p1", "rdp", None, Some("User"), Some("user"), None, None).await.unwrap_or_else(|e| panic!("plan: {} {}", e.code, e.data));
+    let plan = win11_plan(&i, "User", "user", &local).await;
     let kinds: Vec<&str> = plan["steps"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap()).collect();
-    println!("PIT-ONCE plan {} steps {kinds:?}", plan["id"]);
+    println!("PIT-ONCE plan {} route {} steps {kinds:?}", plan["id"], plan["route"]);
     let outcome = i.run(plan["id"].as_str().unwrap(), false).await.unwrap_or_else(|e| panic!("run: {} {}", e.code, e.data));
     println!("PIT-ONCE outcome {outcome}");
     assert_eq!(outcome["state"], "installed", "{outcome}");
@@ -910,4 +946,7 @@ async fn win11_worker_after_another_account_s_session_starts_in_one_logon() {
     println!("PIT-A7BF failed logons: {failed:?}");
     let _ = std::fs::remove_dir_all(dir);
     assert!(failed.iter().all(|f| f.2 != "rdp_worker_unavailable"), "the worker start is tried again in the connection: {failed:?}");
+    // A logon Windows ends right after the sign-in is `rdp_logon_ended` with its advice, no longer `rdp_failed` with
+    // "the user logged off".
+    assert!(failed.iter().all(|f| !f.3.contains("logged off")), "the logoff during the logon is said as rdp_logon_ended: {failed:?}");
 }
