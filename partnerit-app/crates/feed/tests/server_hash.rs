@@ -63,5 +63,9 @@ fn records_of_the_real_writer_as_the_queue_holds_them() {
     if std::env::var_os("PARTNERIT_REGEN_FIXTURE").is_some() {
         std::fs::write(&fixture, &text).unwrap();
     }
-    assert_eq!(text, std::fs::read_to_string(&fixture).unwrap(), "the fixture differs; regenerate it with PARTNERIT_REGEN_FIXTURE=1");
+    // Compared as JSON values, line by line: the key order of a payload depends on the build (serde_json's
+    // `preserve_order` is on when another crate of the same build enables it, as in the window), while the hash is
+    // computed over the canonical form and the server parses the line, so only the values have to match.
+    let parse = |t: &str| t.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).collect::<Vec<_>>();
+    assert_eq!(parse(&text), parse(&std::fs::read_to_string(&fixture).unwrap()), "the fixture differs; regenerate it with PARTNERIT_REGEN_FIXTURE=1");
 }
