@@ -55,11 +55,7 @@ pub fn route(cli: CliKind) -> Route {
         CliKind::Claude => Route::ClaudeCodeTool,
         CliKind::Copilot => Route::CopilotTool,
         CliKind::Codex => Route::CodexTool,
-        // Stand-in: `Route` (partnerit-secrets) and the audit's route have no OpenCode value yet, and adding one changes
-        // the audit record format, outside this work package (job-oltp oc-1). OpenCode's own tools behave like Claude
-        // Code's on this route (reads refused before, every result replaced after), and the incident's origin names
-        // the CLI (`opencode`).
-        CliKind::OpenCode => Route::ClaudeCodeTool,
+        CliKind::OpenCode => Route::OpenCodeTool,
         CliKind::Pi => Route::PiTool,
     }
 }
@@ -492,7 +488,7 @@ mod tests {
         let Some(Decision::Replace { output }) = &o.decision else { panic!("{:?}", o.decision) };
         let r = "pong ghp_[REDACTED:github-token:1]";
         assert_eq!(output, &json!({"output": r, "content": [{"type": "text", "text": r}], "metadata": {"truncated": false}}));
-        assert_eq!((o.incidents[0].reached.model, o.incidents[0].route), (Reach::No, route(CliKind::OpenCode)));
+        assert_eq!((o.incidents[0].reached.model, o.incidents[0].route), (Reach::No, Route::OpenCodeTool));
         assert!(mcp_tool(CliKind::OpenCode, "partnerit_partnerit_status") && !mcp_tool(CliKind::OpenCode, "generate_image"));
         assert!(!mcp_tool(CliKind::OpenCode, "shell"));
 

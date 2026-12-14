@@ -76,6 +76,8 @@ fn cli_of(i: &Incident, launch_cli: impl Fn(&str) -> Option<&'static str>) -> Op
         Route::ClaudeCodeTool => return Some("claude"),
         Route::CopilotTool => return Some("copilot"),
         Route::CodexTool => return Some("codex"),
+        Route::OpenCodeTool => return Some("opencode"),
+        Route::PiTool => return Some("pi"),
         _ => {}
     }
     if let Origin::Hook { cli, .. } = &i.location.origin {
@@ -83,6 +85,8 @@ fn cli_of(i: &Incident, launch_cli: impl Fn(&str) -> Option<&'static str>) -> Op
             "claude" => return Some("claude"),
             "copilot" => return Some("copilot"),
             "codex" => return Some("codex"),
+            "opencode" => return Some("opencode"),
+            "pi" => return Some("pi"),
             _ => {}
         }
     }

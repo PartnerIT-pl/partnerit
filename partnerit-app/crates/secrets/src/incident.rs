@@ -17,7 +17,8 @@ use crate::context::{CorrelationKey, RedactedHit};
 /// The five paths of the plan's table "Secret leak control".
 ///
 /// Converts to the audit type with [`From`]; since work package 6.2 the audit type names the CLI too
-/// (`claude_code_tool`, `copilot_tool`; `agent_tool` stays readable for older records).
+/// (`claude_code_tool`, `copilot_tool`, `codex_tool`, `opencode_tool`, `pi_tool`; `agent_tool` stays readable for older
+/// records).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Route {
@@ -32,6 +33,9 @@ pub enum Route {
     /// A tool of Codex CLI itself (refused before; after, the output the model sees is replaced through the
     /// post-tool hook's block answer).
     CodexTool,
+    /// A tool of OpenCode itself (`read`, `grep`, `shell`, ...; read refused, or the whole result replaced through the
+    /// guard plugin's `execute.after`).
+    OpenCodeTool,
     /// A tool of Pi itself (`read`, `bash`, ...; read refused, or result replaced through the generated extension's
     /// `tool_result` handler).
     PiTool,
@@ -47,10 +51,8 @@ impl From<Route> for SecretRoute {
             Route::ClaudeCodeTool => SecretRoute::ClaudeCodeTool,
             Route::CopilotTool => SecretRoute::CopilotTool,
             Route::CodexTool => SecretRoute::CodexTool,
-            // The audit type has no Pi variant yet (crate `partnerit-audit` is outside the Pi work package, job-oltp.1):
-            // the record says "the agent's own tool", which the audit type keeps for a CLI it does not name. The
-            // incident itself keeps `pi_tool`, and its origin names the CLI.
-            Route::PiTool => SecretRoute::AgentTool,
+            Route::OpenCodeTool => SecretRoute::OpenCodeTool,
+            Route::PiTool => SecretRoute::PiTool,
             Route::UserPrompt => SecretRoute::UserPrompt,
         }
     }

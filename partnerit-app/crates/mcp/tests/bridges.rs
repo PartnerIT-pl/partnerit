@@ -703,7 +703,7 @@ async fn pi_formats_through_the_bridge() {
         })
         .collect();
     let want: Vec<(String, String)> =
-        [("agent_tool", "no"), ("agent_tool", "no"), ("user_prompt", "no"), ("agent_tool", "no")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        [("pi_tool", "no"), ("pi_tool", "no"), ("user_prompt", "no"), ("pi_tool", "no")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
     assert_eq!(routes, want);
     let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
     assert!(!raw.contains(&token[4..]) && !raw.contains("FAKE-CONTENT"));
