@@ -14,9 +14,6 @@ where the team signs in and a manager reads the audit, the incidents, the issues
 [![Latest release](https://img.shields.io/github/v/release/PartnerIT-pl/partnerit)](https://github.com/PartnerIT-pl/partnerit/releases/latest)
 ![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)
 
-**[Install](#install):** Linux (Fedora, RHEL, Debian, Ubuntu, Raspberry Pi OS, Arch; x86_64 and arm64) and Windows
-x86_64, or the files on the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest).
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-agent-approval-dark.png">
   <img alt="The window with a Claude Code tab and the approvals panel: a held rm -rf on web-01.example.test with its measured impact, 1284 files to delete, and the buttons Cancel and Approve" src="branding/screenshot-agent-approval-light.png" width="720">
