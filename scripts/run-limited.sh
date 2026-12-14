@@ -96,7 +96,11 @@ if command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >
   # An explicit unit name: the default name is derived from the process id, and a scope of an earlier process with
   # the same id that systemd has not collected yet makes the start fail ("was already loaded", seen 2026-12-06).
   unit="partnerit-limited-$$-$(date +%s%N)-$RANDOM"
-  exec ${pre[@]+"${pre[@]}"} systemd-run --user --scope --quiet --collect --unit "$unit" -p MemoryMax="$limit" -p MemorySwapMax=0 -p OOMPolicy=kill -- "$@"
+  # OOMPolicy on a scope needs systemd 253; older ones (Ubuntu 22.04's 249 on the arm64 release runner) refuse the
+  # whole command with "Unknown assignment", so there the cap stays and the policy is left at its default.
+  oom=(-p OOMPolicy=kill)
+  [ "$(systemctl --version 2>/dev/null | awk 'NR==1 {print $2+0}')" -ge 253 ] 2>/dev/null || oom=()
+  exec ${pre[@]+"${pre[@]}"} systemd-run --user --scope --quiet --collect --unit "$unit" -p MemoryMax="$limit" -p MemorySwapMax=0 ${oom[@]+"${oom[@]}"} -- "$@"
 fi
 echo "run-limited: no systemd user manager here; running without a memory cap" >&2
 exec ${pre[@]+"${pre[@]}"} "$@"
