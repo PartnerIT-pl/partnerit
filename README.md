@@ -261,7 +261,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC, directly or through an SSH tunnel | in progress: tested against TigerVNC only |
-| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core | in progress: tested against local test pages only |
+| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core | in progress: tested against local test pages only; not started on Windows yet |
 | `tmux_display_*`, display sessions | programs with a graphical interface on a core, in a desktop the core owns (Xvnc on Linux, the account's session on Windows), which agents and you can see and operate | in progress: the core's side tested on Linux and on the Windows 11 test VM; the window's view checked in its preview only |
 | Files and clipboard | files to a web page's file chooser and kept downloads back; clipboard text of RDP, VNC and display sessions both ways, checked for secrets | in progress: built and tested without a real web session between two computers |
 | Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | in progress: linking, pairing and routing tested; the window's screens checked in its preview, not yet in a window test with two linked cores |
@@ -511,19 +511,21 @@ another account is signed in, the agent is told why and asks you first.
 removed when the session ends. Every site new to a session, a certificate, a password, a one-time code and an HTTP
 login are questions in the window, and their answers never reach the agent. The agents read the page as text and
 click, type, select and answer dialogs; a click on Delete and the like waits for approval with a picture of the
-element; secrets on a page are redacted. "Show page" opens the page in a tab where you can take control.
+element; secrets on a page are redacted. "Show page" opens the page in a tab where you can take control. On Windows the
+browser is found but not started yet, so web sessions do not work there, in either mode.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-browser-dark.png">
   <img alt="A browser tab of the window, view only while the agents drive it: the users page of a demo admin console at admin.example.test lists four operator accounts, with the button Take control above it" src="branding/screenshot-browser-light.png" width="720">
 </picture>
 
-**The local-browser mode** (in progress, off by default; "Open web pages on this computer" under each core in
+**The local-browser mode** (off by default; "Open web pages on this computer" under each core in
 Settings) runs a core's browser on your own computer while the core stays in charge: the core drives it and opens
 every connection the page makes, so the page reaches only what the core reaches. Sites approved in the session pass
 (with the rest of the same registrable domain); a host whose resolved address is loopback, private, link-local or
 carrier-grade NAT is refused; every other host waits for your answer. When the window's link breaks, the session's
-calls are refused; the browser never moves to the core's computer.
+calls are refused; the browser never moves to the core's computer. Tested with a Linux workstation against a jumphost
+container and local test pages.
 </details>
 
 <details>
@@ -561,8 +563,8 @@ The terminal is the content; the rest is a thin frame: tabs and tools at the top
 Incidents and Systems, each with a count), the terminal of the selected tab, and a status bar with the synchronisation
 state and the shortcuts. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
-server; a host-key question has the keyboard on Refuse. Checked on Linux (WebKitGTK); not yet in WebView2 (Windows),
-WKWebView (macOS) or with a screen reader.
+server; a host-key question has the keyboard on Refuse. Checked on Linux (WebKitGTK). On Windows (WebView2) it starts and links its core, but its screens were not
+checked there; not yet in WKWebView (macOS) or with a screen reader.
 
 A terminal keeps its own keys: Tab, Escape, the function keys and every Ctrl or Alt combination go to the program in
 it. The window takes only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down and Ctrl+F6.
