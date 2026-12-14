@@ -232,7 +232,10 @@ answer within five minutes, installs nothing, and a Yes after four and a half mi
 counts down to it). The UAC page is checked in the page's preview and its backend on a Windows 11 test machine, not yet
 together in a run of the real window.
 
-<!-- Screenshot of the wizard's Windows UAC page: to be added once that page is built. -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-core-install-uac-dark.png">
+  <img alt="The installation on win11.example.test waiting for the UAC prompt, 1 of 3 steps finished, with 4:30 left to answer and a Cancel the installation button. Below, the remote Windows session shows the prompt Do you want to allow this app to make changes to your device? for Windows PowerShell, verified publisher Microsoft Windows, with the buttons Yes and No and No selected. A note says every key goes to the session, Tab and Escape too, and Ctrl+F6 leaves it" src="branding/screenshot-core-install-uac-light.png" width="480">
+</picture>
 
 <details>
 <summary><b>A core on a jumphost</b>: installing it by hand, starting on demand, pairing, the WSS front</summary>
