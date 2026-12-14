@@ -14,31 +14,132 @@ where the team signs in and a manager reads the audit, the incidents, the issues
 [![Latest release](https://img.shields.io/github/v/release/PartnerIT-pl/partnerit)](https://github.com/PartnerIT-pl/partnerit/releases/latest)
 ![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)
 
-**Try it:** Linux packages for Debian, Ubuntu, Fedora, RHEL and Arch ([below](#try-it)), or the files on the
-[releases page](https://github.com/PartnerIT-pl/partnerit/releases).
+**[Install](#install):** Linux (Fedora, RHEL, Debian, Ubuntu, Raspberry Pi OS, Arch; x86_64 and arm64) and Windows
+x86_64, or the files on the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-agent-approval-dark.png">
   <img alt="The window with a Claude Code tab and the approvals panel: a held rm -rf on web-01.example.test with its measured impact, 1284 files to delete, and the buttons Cancel and Approve" src="branding/screenshot-agent-approval-light.png" width="720">
 </picture>
 
-## Try it
+## Install
 
-On Debian or Ubuntu (amd64 or arm64):
+PartnerIT has two parts. The *window* (package `partnerit`) is the interface. The *core* (`partnerit-core`) is the
+program behind it that runs the terminals, the agents and the guards, on this computer or on a jumphost. The window
+recommends the core and does not require it, because a window's cores can all be on other computers.
+
+| System | Architectures | How |
+|---|---|---|
+| Fedora, RHEL, Rocky, Alma | x86_64, aarch64 | signed DNF repository (below) |
+| Debian, Ubuntu, Raspberry Pi OS | amd64, arm64 | signed APT repository (below) |
+| Arch Linux | x86_64, aarch64 | signed pacman repository (below) |
+| Other Linux | x86_64, aarch64 | AppImage of the window on the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
+| Windows | x86_64 | installer `PartnerIT_<version>_x64-setup.exe` on the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
+| macOS | | not published: nothing has been tested on a Mac |
+
+The Linux packages need glibc 2.35 or newer (Ubuntu 22.04 and later); after installing, the system's updater keeps
+them current.
+
+<details>
+<summary><b>Fedora, RHEL, Rocky, Alma</b> (dnf)</summary>
+
+```bash
+sudo dnf install https://partnerit-pl.github.io/partnerit/partnerit-release.rpm   # adds the signed repository
+sudo dnf install partnerit            # the window and, recommended, the core; or partnerit-core alone
+```
+
+The first `dnf` command asks you to confirm the project key:
+`BE95 BD2F E561 FCF3 B985  80D3 5E04 87A3 C99A 2DA3` (RSA 4096, valid until 2029-12-10; also
+[`packaging/partnerit.gpg.asc`](packaging/partnerit.gpg.asc)). `dnf` checks the signature of every package and of the
+repository metadata. Leave the core out with `--setopt=install_weak_deps=False`.
+</details>
+
+<details>
+<summary><b>Debian, Ubuntu, Raspberry Pi OS</b> (apt)</summary>
 
 ```bash
 curl -fsSLO https://partnerit-pl.github.io/partnerit/partnerit-release.deb
-sudo apt install ./partnerit-release.deb    # adds PartnerIT's signed package repository
-sudo apt install partnerit                  # the window and, recommended, the PartnerIT core
+sudo apt install ./partnerit-release.deb    # adds the signed repository
+sudo apt install partnerit                  # the window and, recommended, the core; or partnerit-core alone
 ```
 
-The *window* is the interface; the *core* (`partnerit-core`) is the program behind it that runs the terminals, the
-agents and the guards, on this computer or on a jumphost. Start PartnerIT from the application menu and choose
-**Standalone**: no server, no login, nothing uploaded. "Start agent" (Ctrl+Shift+N) runs Claude Code or Copilot CLI,
-which you install and log in to yourself. Ask the agent to work on a server: it connects over SSH in a terminal you
-see, the window asks you for the password, and a destructive command waits in Approvals. Fedora, RHEL,
-Arch Linux and Windows are under [Install](#install); every file is on the
-[releases page](https://github.com/PartnerIT-pl/partnerit/releases).
+`apt` checks the repository's signed `InRelease` file. Leave the core out with `--no-install-recommends`. 32-bit
+Raspberry Pi OS is not built, and the arm64 packages have not been tried on a real Raspberry Pi yet.
+</details>
+
+<details>
+<summary><b>Arch Linux</b></summary>
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PartnerIT-pl/partnerit/main/packaging/partnerit.gpg.asc | sudo pacman-key --add -
+sudo pacman-key --finger BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3   # compare with the fingerprint under dnf
+sudo pacman-key --lsign-key BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3
+printf '\n[partnerit]\nSigLevel = Required\nServer = https://github.com/PartnerIT-pl/partnerit/releases/download/arch-$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu partnerit partnerit-core   # partnerit alone for cores on other computers
+```
+
+`partnerit-core` is an optional dependency of `partnerit`; `tigervnc` (display sessions) and `polkit` (the front
+listener) are optional dependencies of the core. The AUR packages `partnerit-bin` and `partnerit-core-bin` are in
+progress: their files are made and tested, but they are not on the AUR yet.
+</details>
+
+<details>
+<summary><b>Windows</b></summary>
+
+Windows on x86_64 only. Since v0.2.3 each release has the window's installer,
+`PartnerIT_<version>_x64-setup.exe`, and the core alone as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`
+(releases up to v0.2.2 carry only the core). The installer has been tested on a Windows 11 test machine (its Polish
+texts not yet checked).
+
+The installer installs for the account that runs it, without administrator's rights, into `%LOCALAPPDATA%\Programs\PartnerIT`, and downloads WebView2 when
+Windows lacks it. Its one
+optional component, **PartnerIT core**, is ticked by default; untick it when the window only links cores on other
+computers. `/S` installs silently, `/NOCORE` leaves the core out, `/D=<folder>` sets the folder. The uninstaller keeps
+the core's data (its audit log and settings).
+
+For a Windows jumphost, or a computer that only needs the core, extract the core `.zip` into
+`%LOCALAPPDATA%\Programs\PartnerIT`, where a window linking the core over RDP looks for it, or let the window install
+it (see [Installing the core on another computer](#installing-the-core-on-another-computer)).
+</details>
+
+<details>
+<summary><b>The server</b> (container image)</summary>
+
+Each release has the image `ghcr.io/partnerit-pl/partnerit-server:<version>` (amd64 and arm64) and a compose file,
+`partnerit-server-compose-<version>.yml`, that runs it with PostgreSQL and lists every variable the server reads.
+Edit the three values marked `CHANGE THIS` (`POSTGRES_PASSWORD`, `AUTH_SECRET`, `BASE_URL`), then:
+
+```bash
+docker compose -f partnerit-server-compose-<version>.yml up -d     # migrates the schema before every start
+docker compose -f partnerit-server-compose-<version>.yml run --rm server node scripts/create-admin.mjs
+```
+
+`AUTH_SECRET` must be at least 32 random characters and stay stable: it encrypts the signing keys. Behind a reverse
+proxy set `TRUST_PROXY=true` and make the proxy overwrite `X-Forwarded-For` with the client address, or the rate
+limiter sees the proxy's address for every client. Administrators create users under `/admin/users`; each user gets a
+one-time invitation link (valid 72 hours) to choose a password and enrol the authenticator.
+
+The pages are in English or Polish (by the browser, or by the user's choice in the account panel), light or dark, and
+usable with the keyboard alone. `admin` manages users and devices; `manager` sees everything the devices uploaded;
+`operator` sees what their own devices uploaded.
+
+| Address | What it shows |
+|---|---|
+| `/incidents`, `/incidents/report` | incidents of the secret-leak control, and a printable report of a period |
+| `/audit`, `/audit/chains`, `/audit/delegations` | the uploaded audit records, the state of each device's hash chain, and the delegated sign-ins |
+| `/issues` | the Beads issues of every database |
+| `/knowledge`, `/knowledge/registry` | systems with their hosts, facts and documents; the registry of every station |
+| `/flags` | what the synchronisation intake flagged |
+| `/admin/users`, `/admin/devices`, `/admin/settings` | accounts, invitations and window keys; the cores that signed in; the offline ticket's lifetime |
+
+The pages read the JSON API under `/api/manager/`; the comment at the top of each handler in
+`partnerit-server/server/api/` describes its route.
+</details>
+
+**First start.** Start PartnerIT from the application menu and choose **Standalone**: no server, no login, nothing
+uploaded. "Start agent" (Ctrl+Shift+N) runs Claude Code or Copilot CLI, which you install and log in to yourself.
+Ask the agent to work on a server: it connects over SSH in a terminal you see, the window asks you for the password,
+and a destructive command waits in Approvals.
 
 ## Status
 
@@ -490,105 +591,6 @@ it. The window takes only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down an
 | Escape | Close the panel, view, menu or dialog that has the keyboard |
 
 No key decides an approval from outside the panel: Approve has to be reached and pressed on purpose.
-</details>
-
-## Install
-
-The window (`partnerit`) and the PartnerIT core (`partnerit-core`) are separate packages, for x86_64 / amd64 and
-aarch64 / arm64. The window recommends the core and does not require it, because a window's cores can all be on other
-computers. Without a local core, `ssh`'s questions for a link to a jumphost are still answered in the window.
-
-<details>
-<summary><b>Fedora, RHEL, Rocky, Alma (dnf) and Debian, Ubuntu, Raspberry Pi OS (apt)</b></summary>
-
-```bash
-# dnf
-sudo dnf install https://partnerit-pl.github.io/partnerit/partnerit-release.rpm
-sudo dnf install partnerit            # the window and, recommended, the core; or partnerit-core alone
-# apt
-curl -fsSLO https://partnerit-pl.github.io/partnerit/partnerit-release.deb
-sudo apt install ./partnerit-release.deb
-sudo apt install partnerit            # the window and, recommended, the core; or partnerit-core alone
-```
-
-Leave the core out with `--setopt=install_weak_deps=False` (dnf) or `--no-install-recommends` (apt). After that the
-system's updater keeps both current. `dnf` checks the signature of every package and of the repository metadata;
-`apt` checks the signed `InRelease` file. The first `dnf` command asks you to confirm the project key:
-
-`BE95 BD2F E561 FCF3 B985  80D3 5E04 87A3 C99A 2DA3` (RSA 4096, valid until 2029-12-10; also
-[`packaging/partnerit.gpg.asc`](packaging/partnerit.gpg.asc)).
-
-The Linux packages need glibc 2.35 or newer (Ubuntu 22.04 and later). 32-bit Raspberry Pi OS is not built. The arm64
-packages have not been tried on a real Raspberry Pi yet.
-</details>
-
-<details>
-<summary><b>Arch Linux</b></summary>
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/PartnerIT-pl/partnerit/main/packaging/partnerit.gpg.asc | sudo pacman-key --add -
-sudo pacman-key --finger BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3   # compare with the fingerprint above
-sudo pacman-key --lsign-key BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3
-printf '\n[partnerit]\nSigLevel = Required\nServer = https://github.com/PartnerIT-pl/partnerit/releases/download/arch-$arch\n' | sudo tee -a /etc/pacman.conf
-sudo pacman -Syu partnerit partnerit-core   # partnerit alone for cores on other computers
-```
-
-`partnerit-core` is an optional dependency of `partnerit`; `tigervnc` (display sessions) and `polkit` (the front
-listener) are optional dependencies of the core. The AUR packages `partnerit-bin` and `partnerit-core-bin` are in
-progress: their files are made and tested, but they are not on the AUR yet.
-</details>
-
-<details>
-<summary><b>Windows</b></summary>
-
-Windows on x86_64 only. Since v0.2.3 each release has the window's installer,
-`PartnerIT_<version>_x64-setup.exe`, and the core alone as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`
-(releases up to v0.2.2 carry only the core). The installer has been tested on a Windows 11 test machine (its Polish
-texts not yet checked).
-
-The installer installs for the account that runs it, without administrator's rights, into `%LOCALAPPDATA%\Programs\PartnerIT`, and downloads WebView2 when
-Windows lacks it. Its one
-optional component, **PartnerIT core**, is ticked by default; untick it when the window only links cores on other
-computers. `/S` installs silently, `/NOCORE` leaves the core out, `/D=<folder>` sets the folder. The uninstaller keeps
-the core's data (its audit log and settings).
-
-For a Windows jumphost, or a computer that only needs the core, extract the core `.zip` into
-`%LOCALAPPDATA%\Programs\PartnerIT`, where a window linking the core over RDP looks for it, or let the window install
-it (see [Installing the core on another computer](#installing-the-core-on-another-computer)).
-</details>
-
-<details>
-<summary><b>The server</b> (container image)</summary>
-
-Each release has the image `ghcr.io/partnerit-pl/partnerit-server:<version>` (amd64 and arm64) and a compose file,
-`partnerit-server-compose-<version>.yml`, that runs it with PostgreSQL and lists every variable the server reads.
-Edit the three values marked `CHANGE THIS` (`POSTGRES_PASSWORD`, `AUTH_SECRET`, `BASE_URL`), then:
-
-```bash
-docker compose -f partnerit-server-compose-<version>.yml up -d     # migrates the schema before every start
-docker compose -f partnerit-server-compose-<version>.yml run --rm server node scripts/create-admin.mjs
-```
-
-`AUTH_SECRET` must be at least 32 random characters and stay stable: it encrypts the signing keys. Behind a reverse
-proxy set `TRUST_PROXY=true` and make the proxy overwrite `X-Forwarded-For` with the client address, or the rate
-limiter sees the proxy's address for every client. Administrators create users under `/admin/users`; each user gets a
-one-time invitation link (valid 72 hours) to choose a password and enrol the authenticator.
-
-The pages are in English or Polish (by the browser, or by the user's choice in the account panel), light or dark, and
-usable with the keyboard alone. `admin` manages users and devices; `manager` sees everything the devices uploaded;
-`operator` sees what their own devices uploaded.
-
-| Address | What it shows |
-|---|---|
-| `/incidents`, `/incidents/report` | incidents of the secret-leak control, and a printable report of a period |
-| `/audit`, `/audit/chains`, `/audit/delegations` | the uploaded audit records, the state of each device's hash chain, and the delegated sign-ins |
-| `/issues` | the Beads issues of every database |
-| `/knowledge`, `/knowledge/registry` | systems with their hosts, facts and documents; the registry of every station |
-| `/flags` | what the synchronisation intake flagged |
-| `/admin/users`, `/admin/devices`, `/admin/settings` | accounts, invitations and window keys; the cores that signed in; the offline ticket's lifetime |
-
-The pages read the JSON API under `/api/manager/`; the comment at the top of each handler in
-`partnerit-server/server/api/` describes its route.
 </details>
 
 ## Architecture
