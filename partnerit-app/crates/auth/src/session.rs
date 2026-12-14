@@ -16,6 +16,7 @@
 //! | `Valid`/`ExpiredRenewing` | expired and no refresh token                | `LoginRequired`   | `LoginRequired`                                 |
 //! | any               | server answers `invalid_grant` or `invalid_client`  | `LoginRequired`   | `EndAllSessions{Revoked}`, `LoginRequired` (tokens cleared) |
 //! | any               | a copy taken by `adopt_refresh_token` is refused    | unchanged         | - (the copy is dropped)                         |
+//! | `LoggedOut`       | `adopt_refresh_token` cannot reach the server       | `ExpiredRenewing` | `RenewalFailed{will_retry: true}` (copy kept)   |
 //! | `LoginRequired`   | silent renewal succeeds (tokens were kept)          | `Valid`           | `Renewed`                                       |
 //! | any               | `logout`                                            | `LoggedOut`       | `EndAllSessions{Logout}`, `LoggedOut`           |
 //!
@@ -696,7 +697,18 @@ impl AuthManager {
             Err(error) => {
                 // Nothing is known of the copy yet: keep it, and let the renewal try again.
                 self.store.save(&token)?;
-                relock(&self.inner).unverified_copy = true;
+                {
+                    let mut inner = relock(&self.inner);
+                    inner.unverified_copy = true;
+                    // A core that restarted with its ticket past its term and its refresh token in memory came up
+                    // logged out (`restore` found no refresh token). With the copy it is where a core that kept its
+                    // token comes up: the ticket is renewed from now on, and the grace time starts now. Logged out,
+                    // `tick` and `note_failure` would never try again.
+                    if inner.state == SessionState::LoggedOut {
+                        inner.state = SessionState::ExpiredRenewing;
+                        inner.expired_since = Some(self.clock.now());
+                    }
+                }
                 self.note_failure(&error);
                 Err(error.into())
             }

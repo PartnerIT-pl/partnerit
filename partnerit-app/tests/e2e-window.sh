@@ -10,7 +10,8 @@
 #
 # Cases (see the head of ui/src/selftest.ts): login, seed, stored, ssh (below), revoke (the script revokes the user's
 # tokens on the server while a terminal is open), leave, offline (server stopped, valid ticket), expired (server stopped,
-# ticket past its term; takes about 70 s because the shortest ticket the server allows is 60 s).
+# ticket past its term: the workspace opens with new work paused; takes about 70 s because the shortest ticket the server
+# allows is 60 s).
 #
 # The ssh case runs the application's tools in the window against a local sshd container (tests/sshd; named
 # partnerit-e2e-window-sshd-<pid>, published on 127.0.0.1 only, the visibly fake passwords of its Dockerfile, removed at the
@@ -1280,12 +1281,14 @@ if want offline; then
 fi
 if want expired; then
   helper ttl 60 >/dev/null || { echo "FAIL: could not set the ticket lifetime"; exit 1; }
-  run_case leave en_US.UTF-8                      # logout from a stored login (a clean start for the next case)
-  run_case seed en_US.UTF-8                       # a ticket of 60 s
+  # The case's own preparation: run also when PARTNERIT_E2E_ONLY names the case (without it the window would start with
+  # the stored login's ticket of 300 s, which has not run out).
+  RUN_FORCED=1 run_case leave en_US.UTF-8         # logout from a stored login (a clean start for the next case)
+  RUN_FORCED=1 run_case seed en_US.UTF-8          # a ticket of 60 s
   fixture_stop_server || FAILS=$((FAILS+1))
   echo "# waiting for the 60 s ticket to run out"
   fg_run sleep 66
-  run_case expired en_US.UTF-8                    # 5: server stopped, ticket past its term: the server is needed
+  run_case expired en_US.UTF-8                    # 5: server stopped, ticket past its term: the workspace, new work paused
 fi
 # job-8vg.40: the end of the offline grace. A ticket of 60 s, a window that starts with it and no server, and a grace of 4 s
 # (tuning grace= of the core's login timers): when the ticket has run out new work is paused, and after the grace the login screen is shown.

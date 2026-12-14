@@ -116,6 +116,10 @@ pub struct Status {
     /// Why the last login ended everything on the core (`revoked`: the server refused the device or the user;
     /// `logout`), until the next `auth.begin` or login; null otherwise. The window's login screen says why from it.
     pub ended: Option<&'static str>,
+    /// Why the last renewal of the ticket failed (`network`, `server_status`, `storage`, or another code of
+    /// `partnerit_auth`), while it is retried; null once a renewal or a login succeeds and after a logout or a revocation. The window's
+    /// status bar says it quietly: the work goes on.
+    pub renewal_failed: Option<&'static str>,
     pub refresh_token: TokenStatus,
 }
 
@@ -150,6 +154,8 @@ pub struct Login {
     delegated_login: AtomicBool,
     /// [`Status::ended`].
     ended: Mutex<Option<&'static str>>,
+    /// [`Status::renewal_failed`].
+    renewal_failed: Mutex<Option<&'static str>>,
     /// A hand-back question is open on the current link.
     asking: AtomicBool,
     stop: Arc<AtomicBool>,
@@ -205,6 +211,7 @@ impl Login {
             login_waiting: AtomicBool::new(false),
             delegated_login: AtomicBool::new(false),
             ended: Mutex::new(None),
+            renewal_failed: Mutex::new(None),
             asking: AtomicBool::new(false),
             stop: stop.clone(),
             renewal: Mutex::new(None),
@@ -261,6 +268,10 @@ impl Login {
         *self.ended.lock().unwrap_or_else(|e| e.into_inner()) = ended;
     }
 
+    fn set_renewal_failed(&self, code: Option<&'static str>) {
+        *self.renewal_failed.lock().unwrap_or_else(|e| e.into_inner()) = code;
+    }
+
     pub fn status(&self) -> Status {
         let auth = &self.auth;
         let state = match auth.state() {
@@ -280,6 +291,7 @@ impl Login {
             account,
             login_waiting: self.login_waiting.load(Ordering::SeqCst),
             ended: *self.ended.lock().unwrap_or_else(|e| e.into_inner()),
+            renewal_failed: *self.renewal_failed.lock().unwrap_or_else(|e| e.into_inner()),
             refresh_token: TokenStatus { place: self.place, held: auth.refresh_token().ok().flatten().is_some(), rotation: self.rotation.load(Ordering::SeqCst) },
         }
     }
@@ -337,12 +349,19 @@ fn on_event(login: Option<&Arc<Login>>, gate: &Weak<Gate>, services: &Weak<Servi
             if let Some(login) = login {
                 login.rotation.fetch_add(1, Ordering::SeqCst);
                 login.set_ended(None);
+                login.set_renewal_failed(None);
+            }
+        }
+        AuthEvent::RenewalFailed { code, .. } => {
+            if let Some(login) = login {
+                login.set_renewal_failed(Some(code));
             }
         }
         // An expired ticket ends nothing; `partnerit_auth` emits only these two, the filter keeps it that way.
         AuthEvent::EndAllSessions { reason: reason @ (EndReason::Revoked | EndReason::Logout) } => {
             if let Some(login) = login {
                 login.set_ended(Some(if *reason == EndReason::Revoked { "revoked" } else { "logout" }));
+                login.set_renewal_failed(None);
             }
             if let Some(gate) = gate.upgrade() {
                 gate.end_all(*reason);

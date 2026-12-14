@@ -9,7 +9,8 @@
 //   revoke   start with the stored login; the script revokes it on the server; every terminal must end
 //   leave    start with the stored login and log out (leaves a logged-out state for the next case)
 //   offline  start with a valid ticket and no server
-//   expired  start with an expired ticket and no server
+//   expired  start with an expired ticket and no server: the workspace opens with new work paused, a new terminal is
+//            refused (ticket_expired)
 //   ssh      start with the stored login; the tools against the local sshd container (PARTNERIT_SELFTEST_SSH_*), called
 //            through the test-only direct call: the password window (host key with the accept button, the password
 //            typed into the field, a cancelled password), `uptime`, `rm -rf` held in the approval panel (Cancel, then
@@ -249,7 +250,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     } catch (e) {
       failed = true
       const detail = e instanceof Error ? e.message : String(e)
-      steps.push({ name, ok: false, ms: Math.round(performance.now() - t0), detail: `${detail}${await notDrawn()}` })
+      // The window's start-up error replaces every screen (App.vue): a step that fails under it names it.
+      const appError = byId('app-error')?.textContent?.trim()
+      steps.push({ name, ok: false, ms: Math.round(performance.now() - t0), detail: `${detail}${appError ? ` [the window shows its start-up error: "${appError}"]` : ''}${await notDrawn()}` })
     }
   }
 
@@ -2816,18 +2819,20 @@ Then report the exact output of step 2.`
       break
     }
     case 'expired': {
-      await step('the login screen says that the server is needed', () => loginScreenWith('server_needed'))
-      await step('no terminal exists and none can be reached', async () => {
+      // A start with a ticket past its term and no server: the core keeps the login and retries the renewal, the login
+      // gate refuses new work and ends nothing (PLAN, "Ticket renewal and expiry"). The window shows the core's login
+      // state: the workspace, with new work paused.
+      await step('the workspace opens with new work paused, and the status bar says so', async () => {
+        await workspaceOpens()
+        const el = await waitFor('the paused status', () => (byId('status')?.textContent?.trim() === tr('login.status.paused') ? byId('status') : null), 30000)
+        if (byId('login-screen')) throw new Error('the login screen is shown')
+        return `"${el.textContent?.trim()}"`
+      })
+      await step('a new terminal is refused while the ticket has run out, and nothing runs', async () => {
+        const refused = await refusal(() => api.open({ ...SHELL, cols: 80, rows: 24 }))
+        if (refused !== 'ticket_expired') throw new Error(`terminal_open answered ${refused}`)
         const detail = await nothingLeftInTheCore()
-        if (!(await api.list().then(() => false, () => true))) throw new Error('terminal_list answered although the login is required')
-        for (const [what, fn] of [
-          ['audit_page', () => api.auditPage({ conversation: null, sessions: [], session_keys: [], kinds: [], outcomes: [], text: null, from: null, to: null }, null, 10, null)],
-          ['audit_facets', () => api.auditFacets()],
-          ['audit_verify', () => api.auditVerify()],
-        ] as const) {
-          if (!(await fn().then(() => false, () => true))) throw new Error(`${what} answered although the login is required`)
-        }
-        return detail
+        return `terminal_open: ${refused}; ${detail}`
       })
       break
     }

@@ -764,6 +764,17 @@ impl Controller {
         }
     }
 
+    /// The status bar's quiet line from the core's status (`renewal_failed`, PROTOCOL.md 5.6): why the last renewal
+    /// failed while the core retries it (`login.status.<code>`); a code the page has no text for reads as `failed`.
+    fn renewal_status(auth: &Option<Value>) -> Option<&'static str> {
+        match Self::auth_field(auth, "renewal_failed").and_then(Value::as_str)? {
+            "network" => Some("network"),
+            "server_status" => Some("server_status"),
+            "storage" => Some("storage"),
+            _ => Some("failed"),
+        }
+    }
+
     fn auth_field<'a>(auth: &'a Option<Value>, key: &str) -> Option<&'a Value> {
         auth.as_ref().and_then(|a| a.get(key))
     }
@@ -806,7 +817,7 @@ impl Controller {
             work_mode: self.work_mode_state(pinned.as_ref()),
             account,
             notice: if screen == Screen::Login { inner.notice.or_else(|| Self::ended_notice(&auth)) } else { None },
-            status: None,
+            status: if on_workspace && server_mode { Self::renewal_status(&auth) } else { None },
             work_paused: on_workspace && server_mode && refusal,
             login_waiting: server_mode && self.login.is_open(),
             login_error: if screen == Screen::Login { inner.login_error } else { None },
@@ -1121,6 +1132,17 @@ mod tests {
         assert_eq!(Controller::ended_notice(&status(Value::Null)), None);
         assert_eq!(Controller::ended_notice(&status(json!("something_new"))), None);
         assert_eq!(Controller::ended_notice(&None), None);
+    }
+
+    #[test]
+    fn the_core_s_failed_renewal_gives_the_status_bar_s_line() {
+        let status = |code: Value| Some(json!({ "state": "valid", "renewal_failed": code }));
+        assert_eq!(Controller::renewal_status(&status(json!("network"))), Some("network"));
+        assert_eq!(Controller::renewal_status(&status(json!("server_status"))), Some("server_status"));
+        assert_eq!(Controller::renewal_status(&status(json!("storage"))), Some("storage"));
+        assert_eq!(Controller::renewal_status(&status(json!("certificate"))), Some("failed"));
+        assert_eq!(Controller::renewal_status(&status(Value::Null)), None);
+        assert_eq!(Controller::renewal_status(&None), None);
     }
 
     #[test]

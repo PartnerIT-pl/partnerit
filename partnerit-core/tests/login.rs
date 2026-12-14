@@ -79,6 +79,7 @@ fn a_server_core_relays_only_to_its_server_and_refuses_work_before_a_login() {
         assert_eq!(status["server"], format!("http://127.0.0.1:{port}"));
         assert_eq!(status["state"], "logged_out");
         assert_eq!(status["refusal"], "not_logged_in");
+        assert_eq!(status["renewal_failed"], Value::Null, "no renewal has failed: {status}");
         assert_eq!(status["refresh_token"], json!({"place": "window", "held": false, "rotation": 0}));
         assert!(status.get("refresh_token").and_then(|t| t.get("token")).is_none());
 

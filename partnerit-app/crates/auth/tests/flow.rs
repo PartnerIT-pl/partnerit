@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use common::Rig;
-use partnerit_auth::{AuthError, AuthEvent, EndReason, FlowError, MemoryTokenStore, Secret, SessionState, TokenStore};
+use partnerit_auth::{AuthError, AuthEvent, EndReason, FlowError, MemoryTokenStore, Refusal, Secret, SessionState, TokenStore};
 
 fn query(url: &str) -> HashMap<String, String> {
     url::Url::parse(url).unwrap().query_pairs().into_owned().collect()
@@ -200,6 +200,34 @@ fn a_copy_taken_while_the_server_is_away_is_kept_and_dropped_quietly_when_it_pro
     let events = rig.take_events();
     assert!(ended(&events).is_empty(), "an out-of-date copy ends nothing: {events:?}");
     assert!(restarted.refresh_token().unwrap().is_none());
+}
+
+#[test]
+fn a_copy_taken_after_the_ticket_ran_out_while_the_server_is_away_pauses_new_work_and_renews_when_it_is_back() {
+    let rig = Rig::new();
+    let manager = rig.manager_with_store(rig.config(), Arc::new(MemoryTokenStore::new()));
+    core_login(&rig, &manager);
+    let copy = manager.refresh_token().unwrap().unwrap();
+    drop(manager);
+
+    // The core restarts after its ticket ran out: its memory is empty, so it comes up logged out.
+    rig.clock.advance(3600 + 60);
+    rig.fake.set_online(false);
+    let restarted = rig.manager_with_store(rig.config(), Arc::new(MemoryTokenStore::new()));
+    assert_eq!(restarted.state(), SessionState::LoggedOut);
+    rig.take_events();
+    assert!(matches!(restarted.adopt_refresh_token(copy).unwrap_err(), FlowError::Auth(AuthError::Network(_))));
+    assert_eq!(restarted.state(), SessionState::ExpiredRenewing, "the copy makes the login one that is being renewed");
+    assert_eq!(restarted.may_start_work().unwrap_err(), Refusal::TicketExpired);
+    let events = rig.take_events();
+    assert!(matches!(events.as_slice(), [AuthEvent::RenewalFailed { will_retry: true, code: "network" }]), "{events:?}");
+
+    rig.fake.set_online(true);
+    rig.clock.advance(60);
+    restarted.tick();
+    assert_eq!(restarted.state(), SessionState::Valid, "the renewal was tried again and succeeded");
+    assert!(restarted.may_start_work().is_ok());
+    assert!(rig.take_events().iter().any(|e| matches!(e, AuthEvent::Renewed { .. })));
 }
 
 #[test]

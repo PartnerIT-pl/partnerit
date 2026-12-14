@@ -470,8 +470,10 @@ login screen says through which core; when no core could, it says why above the 
 which core it was signed in, and its single sign-on while it runs or when it failed, is on its row of the list of
 cores; the menu of cores in the status bar says each linked core's single sign-on in a few words. Status: in progress.
 
-**While you work.** The core renews the ticket in the background, also with no window attached. An expired ticket that
-cannot be renewed refuses new work and ends nothing; an administrator's revocation and "Log out" end everything the
+**While you work.** The core renews the ticket in the background, also with no window attached. A renewal that fails
+(the server cannot be reached, it reports a problem) is retried, and the status bar says so quietly. An expired ticket that
+cannot be renewed refuses new work and ends nothing: the workspace stays, and the status bar says new terminals cannot be
+opened until the login is renewed; an administrator's revocation and "Log out" end everything the
 core runs. Closing the window ends nothing: the core keeps its terminals, sessions and agents.
 </details>
 

@@ -319,7 +319,10 @@ export async function initServices(): Promise<void> {
   await listenShown<IncidentCounts>('incidents', (counts) => {
     services.incidents = counts
   })
-  await readServices()
+  // The window may start with no linked core (the choice of the work mode, the login screen without an address, a core
+  // not linked yet): the lists cannot be read then (`core_not_linked`) and that is no failure of the window; the core's
+  // events bring them once it is linked, as after any list that cannot be read now (reloadServices).
+  await reloadServices()
   // Another active core: its lists. A core whose link came up: what it asks; one whose link ended: nothing.
   watch(
     () => app.state?.active_core,
