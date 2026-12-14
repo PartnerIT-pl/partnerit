@@ -553,7 +553,18 @@ fn read_capped<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandl
 /// Runs `cmd` (its standard output and, when piped, standard error captured) and returns at most 64 KiB of each and
 /// the exit code, waiting at most `wait`.
 fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<Bounded> {
-    let mut child = cmd.spawn()?;
+    // "Text file busy": a program written a moment ago can still be open for writing in a process another thread is
+    // just forking (seen with the fake CLIs of this crate's parallel tests); the moment passes, so try again briefly.
+    let mut attempt = 0;
+    let mut child = loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 5 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => break r?,
+        }
+    };
     let stdout = read_capped(child.stdout.take());
     let stderr = read_capped(child.stderr.take());
     let started = Instant::now();
