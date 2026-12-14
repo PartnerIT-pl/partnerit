@@ -459,11 +459,12 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
         Err(_) => None,
     };
     // The login store is the user's whatever the launch takes from their configuration: a keyring entry is keyed by
-    // the path of the Codex home (`compute_store_key`), which a launch home never matches (design section 5).
-    match user.as_ref().and_then(|t| t.get("cli_auth_credentials_store")).and_then(Toml::as_str) {
-        Some("keyring") => warnings.push(KEYRING_WARNING.into()),
-        Some("auto") if !has_auth => warnings.push(KEYRING_WARNING.into()),
-        _ => {}
+    // the path of the Codex home (`compute_store_key`), which a launch home never matches (design section 5). The
+    // launch is refused then (owner's decision 2026-12-15, open question 1), unless a token variable logs Codex in.
+    let store = user.as_ref().and_then(|t| t.get("cli_auth_credentials_store")).and_then(Toml::as_str);
+    let token_var = crate::cli_state::CODEX_TOKEN_VARS.iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+    if keyring_login(store, has_auth) && !token_var {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, KEYRING_REFUSAL));
     }
 
     let server = McpServer::new(&req.bridges, token_file);
@@ -500,10 +501,21 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
     })
 }
 
-/// The warning for a login kept in the system keyring.
-pub const KEYRING_WARNING: &str = "your Codex login is kept in the system keyring (cli_auth_credentials_store), which a launch cannot \
-                                   reach: Codex will not be logged in. Switch Codex to the file store (cli_auth_credentials_store = \
-                                   \"file\") and log in again, or set CODEX_API_KEY";
+/// Whether the user's Codex keeps its login in the system keyring: `cli_auth_credentials_store = "keyring"`, or `auto`
+/// with no `auth.json` (Codex then uses the keyring when one is available).
+pub fn keyring_login(store: Option<&str>, has_auth: bool) -> bool {
+    match store {
+        Some("keyring") => true,
+        Some("auto") => !has_auth,
+        _ => false,
+    }
+}
+
+/// The refusal of a launch whose Codex login is kept in the system keyring (English, shown to the user).
+pub const KEYRING_REFUSAL: &str = "your Codex login is kept in the system keyring (cli_auth_credentials_store), which a launch cannot \
+                                   reach, so Codex would not be logged in; the launch was refused. Switch Codex to the file store \
+                                   (cli_auth_credentials_store = \"file\" in your Codex config.toml) and log in again, or set \
+                                   CODEX_API_KEY in the environment of the PartnerIT core";
 
 /// With the user's configuration: a copy of the user's `hooks.json` (0600; the trust keys of its hooks were moved to
 /// the launch's path), links to the user's rule files next to the launch's own, and links to each entry of the user's

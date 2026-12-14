@@ -895,7 +895,7 @@ fn codex_session_variables_are_removed_and_credentials_kept() {
 }
 
 /// Without the user's configuration (the test driver): the login link is made all the same (the login is needed), the
-/// user's settings stay out, and every skill of `~/.agents/skills` is turned off. A keyring login is warned about.
+/// user's settings stay out, and every skill of `~/.agents/skills` is turned off.
 #[test]
 fn codex_without_the_user_configuration_turns_off_the_agents_skills() {
     if std::env::var_os("CODEX_HOME").is_some() {
@@ -906,7 +906,7 @@ fn codex_without_the_user_configuration_turns_off_the_agents_skills() {
     let user = fx.home.join(".codex");
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(user.join("auth.json"), "{\"fake\": true}").unwrap();
-    std::fs::write(user.join("config.toml"), "model = \"fake-model\"\ncli_auth_credentials_store = \"keyring\"\n").unwrap();
+    std::fs::write(user.join("config.toml"), "model = \"fake-model\"\ncli_auth_credentials_store = \"file\"\n").unwrap();
     for s in ["tmux", "win-rdp"] {
         std::fs::create_dir_all(fx.home.join(".agents/skills").join(s)).unwrap();
         std::fs::write(fx.home.join(".agents/skills").join(s).join("SKILL.md"), "fake skill").unwrap();
@@ -929,13 +929,40 @@ fn codex_without_the_user_configuration_turns_off_the_agents_skills() {
         .collect();
     let skill = |s: &str| fx.home.join(".agents/skills").join(s).join("SKILL.md").to_string_lossy().into_owned();
     assert_eq!(rules, [(skill("tmux"), false), (skill("win-rdp"), false)]);
-    assert_eq!(l.warnings().len(), 1, "{:?}", l.warnings());
-    assert!(l.warnings()[0].contains("system keyring"), "{:?}", l.warnings());
+    assert!(l.warnings().is_empty(), "{:?}", l.warnings());
     for e in ["hooks.json", "skills", "plugins"] {
         assert!(std::fs::symlink_metadata(h.join(e)).is_err(), "{e}");
     }
     drop(l);
     assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+}
+
+/// Owner's decision 2026-12-15 (Codex design, open question 1): a Codex login kept in the system keyring cannot be
+/// reached from a launch's own `CODEX_HOME`, so the launch is refused with the advice, and nothing is left behind.
+#[test]
+fn codex_with_a_keyring_login_is_refused_with_advice() {
+    if std::env::var_os("CODEX_HOME").is_some() || partnerit_agents::cli_state::CODEX_TOKEN_VARS.iter().any(|k| std::env::var_os(k).is_some()) {
+        eprintln!("skipped: CODEX_HOME or a Codex token variable is set in this environment");
+        return;
+    }
+    let fx = Fx::new();
+    let user = fx.home.join(".codex");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n").unwrap();
+    let before = listing(&fx.home);
+    let req = fx.request(CliKind::Codex, Mode::Interactive, "conv-fake-codex-keyring");
+    let secrets = fx.table.register(&req.conversation, CliKind::Codex).unwrap();
+    let e = prepare(&req, &secrets).err().expect("refused");
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+    let text = e.to_string();
+    assert!(text.contains("system keyring") && text.contains("cli_auth_credentials_store = \"file\"") && text.contains("CODEX_API_KEY"), "{text}");
+    assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+    assert!(std::fs::read_dir(&req.runtime_dir).map(|d| d.count() == 0).unwrap_or(true), "the launch directory is gone");
+
+    // Which stores count as a keyring login: `keyring`, and `auto` without an `auth.json`.
+    use partnerit_agents::codex::keyring_login;
+    assert!(keyring_login(Some("keyring"), true) && keyring_login(Some("auto"), false));
+    assert!(!keyring_login(Some("auto"), true) && !keyring_login(Some("file"), false) && !keyring_login(None, false));
 }
 
 /// With the user's configuration (the window): the user's `config.toml` is the base (instructions after the user's,
