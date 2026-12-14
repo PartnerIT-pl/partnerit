@@ -194,6 +194,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 **Agents.** PartnerIT starts the agent's own CLI in one of its terminals and gives it PartnerIT's tools through an MCP
 server, hooks and instructions generated for that launch. Supported today: Claude Code and GitHub Copilot CLI,
 installed and logged in on the computer where the core runs (not bundled). PartnerIT has no agent loop of its own.
+OpenCode support is in progress: the hook protocol is in place, and the launch and its end-to-end tests are not yet run.
 
 ## Protection limits
 

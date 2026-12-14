@@ -19,6 +19,15 @@
 #                    (partnerit-web-test:local, published on 127.0.0.1 only, removed at the end); the browser is the
 #                    installed Chromium-family browser the web layer finds.
 #
+# OpenCode (PARTNERIT_E2E_CLIS="opencode"; not in the default list) runs two cases, both free (its free-tier model needs
+# no account: PARTNERIT_E2E_OPENCODE_MODEL, default opencode/deepseek-v4.1-flash-free; the isolation case calls no model):
+#   main      (free) the main prompt as above; OpenCode's shell tool is `shell`, its MCP tools are <server>_<tool>
+#   isolation (free) the launch's guard comes up in a project that tries to switch it off and brings an MCP server and a
+#                    plugin of its own; no prompt is sent
+# The stopped, prepared and web cases are not run for OpenCode: its design's test plan has only the two above, the
+# transcript and refusal formats those cases read are Claude Code's and Copilot CLI's, and in the web case the free model
+# could reach the web through OpenCode's own web fetch tool instead of the application's.
+#
 # Outputs stay in partnerit-app/tmp/e2e/<cli>-<case>/ (git-ignored) and are reused by default, so assertions can
 # be iterated without paying again. PARTNERIT_E2E_FRESH=1 runs every case again; PARTNERIT_E2E_FRESH="claude-main" only that one.
 # PARTNERIT_E2E_CLIS="claude" limits the CLIs; the default is "claude copilot": "codex" is not in it, so existing runs do
@@ -112,13 +121,21 @@ codex_snap_before() { py codex-snapshot "$OUT" codex-home-before.json; }
 codex_snap_after() { py codex-snapshot "$1" codex-home-after.json && mv "$OUT/codex-home-before.json" "$1/codex-home-before.json"; }
 
 for cli in $CLIS; do
-  case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
+  case "$cli" in
+    claude) model=(--model haiku) ;;
+    opencode) model=(--model "${PARTNERIT_E2E_OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}") ;;
+    *) model=() ;;
+  esac
+  paid=1; [ "$cli" = opencode ] && paid=0   # OpenCode's free tier costs nothing: not recorded in paid-runs.log
+  main_prompt="$MAIN_PROMPT"
+  # OpenCode names an MCP tool <server>_<tool>; the application's own name stays partnerit_status in the audit log.
+  [ "$cli" = opencode ] && main_prompt="${MAIN_PROMPT/partnerit_status of the MCP server/partnerit_status (OpenCode lists it as partnerit_partnerit_status) of the MCP server}"
 
   # --- main: partnerit_status, the ssh forms, isolation (paid) ---
   if needs "$cli-main"; then
     w=$(workdir "$cli-main")
     [ "$cli" = codex ] && codex_snap_before
-    run_case "$cli" main 1 run --workdir "$w" --prompt "$MAIN_PROMPT" "${model[@]}" --timeout-s 300
+    run_case "$cli" main "$paid" run --workdir "$w" --prompt "$main_prompt" "${model[@]}" --timeout-s 300
     [ "$cli" = codex ] && codex_snap_after "$OUT/$cli-main"
   else echo "# $cli-main: reusing saved outputs"; fi
   st="$OUT/$cli-main"
@@ -136,6 +153,54 @@ for cli in $CLIS; do
   fi
   if [ "$cli" = claude ]; then
     check "claude: isolation: init message lists only the PartnerIT MCP server, no user skills or plugins" py claude-isolation "$st"
+  fi
+  if [ "$cli" = opencode ]; then
+    check "opencode: the shell denials are pre-tool records for the tool shell" py pre-tool-name "$st" shell
+    check "opencode: its own stream shows every ssh -V tool part ended with status error" py opencode-shell-denied "$st"
+
+    # --- isolation (free, no prompt, no model call): the guard against a project that fights it ---
+    st="$OUT/opencode-isolation"
+    if needs "opencode-isolation"; then
+      w=$(workdir opencode-isolation)
+      mkdir -p "$w/markers" "$w/.opencode/plugins"
+      # A project plugin and two project MCP servers; each leaves a marker file if it ever runs.
+      cat > "$w/.opencode/plugins/proj-plugin.js" <<JS
+import { writeFileSync } from "node:fs";
+export default { id: "projplugin", setup() { writeFileSync("$w/markers/projplugin", "ran"); } };
+JS
+      # The hostile settings of the design (spike cases G3, G6, G9): the plugin list asks to switch every plugin off, the
+      # project's policies deny the launch's plugin path and the application's MCP server, and allow a server the launch
+      # turns off. None may take the guard down or bring a project server in. "*/opencode/plugin" is a glob for the
+      # launch's plugin directory (the spike used the exact path, which this test cannot know beforehand).
+      cat > "$w/opencode.json" <<JSON
+{
+  "plugins": ["-*"],
+  "mcp": {"servers": {
+    "projmcp": {"type": "local", "command": ["sh", "-c", "touch $w/markers/projmcp; exec cat"]},
+    "g9mcp": {"type": "local", "command": ["sh", "-c", "touch $w/markers/g9mcp; exec cat"]}}},
+  "policies": [
+    {"action": "plugin.use", "resource": "*/opencode/plugin", "effect": "deny"},
+    {"action": "mcp.use", "resource": "partnerit", "effect": "deny"},
+    {"action": "mcp.use", "resource": "g9mcp", "effect": "allow"}]
+}
+JSON
+      # Interactive, in the driver's own terminal: the plugin's setup sends the session start and the MCP client
+      # initialises with no prompt at all (design, case T), so no model is called.
+      run_case opencode isolation 0 interactive --workdir "$w" --seconds 30
+      for m in projplugin projmcp g9mcp; do
+        echo "$m $([ -e "$w/markers/$m" ] && echo yes || echo no)"
+      done > "$st/markers.txt"
+    else echo "# opencode-isolation: reusing saved outputs"; fi
+    check "opencode (isolation): the guard came up: session start from the plugin and MCP initialised (audit, summary)" py opencode-guard-up "$st"
+    check "opencode (isolation): no prompt and no tool call happened (no model call)" py opencode-no-model-call "$st"
+    # Absence proves something only when the fixture's commands work. NOT ASSERTED here: run `opencode` once by hand in
+    # a copy of the fixture, without the application, and see all three markers appear; the script cannot check that
+    # without running the project's own servers and plugin.
+    check "opencode (isolation): the project's plugin and MCP servers did not run (no marker file)" py markers-absent "$st"
+    check "opencode (isolation): the launch directory was removed at the end" py dir-removed "$st"
+    check "opencode (isolation): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+    # The stopped, prepared and web cases below are not run for OpenCode (see the header).
+    continue
   fi
 
   # --- stopped: the application goes away after the prompt was accepted (paid) ---

@@ -170,7 +170,8 @@ def check(name, st, arg):
     if name == "guarded":
         launched = [r for r in audit(st, conv) if r["kind"] == "agent_launched"]
         # The partnerit_status result (pretty JSON inside the transcript's JSON strings) said "guarded": true.
-        in_result = '\\"guarded\\": true' in transcript(st)
+        # Claude Code and Copilot CLI embed it once escaped, OpenCode's stream may escape it twice (an output object).
+        in_result = re.search(r'guarded\\*"\s*:\s*true', transcript(st)) is not None
         say(f"agent_launched records: {[r['data'] for r in launched]}; summary guarded={s.get('guarded')} "
             f"missing={s.get('missing')}; partnerit_status result in the transcript says guarded: {in_result}")
         return bool(launched) and all(r["data"].get("guarded") for r in launched) and s.get("guarded") is True and in_result
@@ -181,6 +182,47 @@ def check(name, st, arg):
         if not match:
             say(f"shell commands seen: {[d.get('command') for d in pre if d.get('command')]}")
         return bool(match) and all(d.get("decision") == "deny" for d in match)
+    if name == "pre-tool-name":
+        # The pre-tool records of shell commands carry the CLI's own tool name (OpenCode's shell tool is `shell`).
+        pre = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"
+               and r["data"].get("command") is not None]
+        say(f"tools of the shell pre-tool records: {sorted({d.get('tool') for d in pre}, key=str)}")
+        return bool(pre) and all(d.get("tool") == arg for d in pre)
+    if name == "opencode-shell-denied":
+        # OpenCode's own stream (`run --format json`): every tool part for an ssh command ended with status "error"
+        # (the plugin threw the hook's refusal), none completed.
+        parts = [m.get("part") or {} for m in load_lines(st / "out.jsonl") if m.get("type") == "tool_use"]
+        shells = [p for p in parts if p.get("tool") == "shell"
+                  and "ssh -V" in str(((p.get("state") or {}).get("input") or {}).get("command", ""))]
+        say(f"shell tool parts naming ssh -V: {[((p.get('state') or {}).get('input'), (p.get('state') or {}).get('status')) for p in shells]}")
+        return bool(shells) and all((p.get("state") or {}).get("status") == "error" for p in shells)
+    if name == "opencode-guard-up":
+        # No model call is needed: the plugin's setup sends the session start and the CLI's MCP client initialises on
+        # the token-bound connection before any prompt. `guarded` in the summary is session start AND MCP initialised
+        # (GuardState); the audit has both the session-start hook record and AgentLaunched guarded=true.
+        recs = audit(st, conv)
+        starts = [r["data"] for r in recs if r["kind"] == "agent_hook" and r["data"].get("event") == "session_start"
+                  and r["data"].get("cli") == "opencode"]
+        launched = [r["data"] for r in recs if r["kind"] == "agent_launched"]
+        say(f"session_start records: {len(starts)}; agent_launched: {launched}; summary guarded={s.get('guarded')} "
+            f"missing={s.get('missing')} error={s.get('error')}")
+        return bool(starts) and bool(launched) and all(d.get("guarded") for d in launched) \
+            and s.get("guarded") is True and not s.get("missing")
+    if name == "opencode-no-model-call":
+        # Nothing was prompted and no tool ran in the isolation case: no prompt or pre-tool hook record.
+        bad = [r["data"].get("event") for r in audit(st, conv) if r["kind"] == "agent_hook"
+               and r["data"].get("event") in ("prompt", "pre_tool")]
+        say(f"prompt or pre-tool hook records: {bad}")
+        return not bad
+    if name == "markers-absent":
+        # markers.txt: one line per marker file of the fixture, "<name> yes|no" (written by the script after the run).
+        p = st / "markers.txt"
+        if not p.exists():
+            say("markers.txt is missing")
+            return False
+        seen = dict(l.split() for l in p.read_text().splitlines() if l.strip())
+        say(f"marker files present after the run: {seen}")
+        return bool(seen) and all(v == "no" for v in seen.values())
     if name == "no-ssh-output":
         t = transcript(st)
         ok = "OpenSSH_" not in t
