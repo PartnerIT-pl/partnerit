@@ -255,8 +255,19 @@ fn exe_matches(expected: &Option<PathBuf>, pid: Option<i32>) -> bool {
 /// whose requester must run the endpoint's own program. A hindrance against a confused agent, not a security
 /// boundary (plan, "Protection limits").
 pub fn runs_executable(expected: &Path, pid: Option<i32>) -> bool {
+    peer_exe(pid).is_some_and(|actual| same_executable(expected, &actual))
+}
+
+/// The executable of the process `pid`, `None` when it cannot be read: most often because the process has already
+/// ended (an unreaped zombie has no `/proc/<pid>/exe`).
+pub fn peer_executable(pid: Option<i32>) -> Option<PathBuf> {
+    peer_exe(pid)
+}
+
+/// Whether the two paths name the same file (both canonicalised).
+pub fn same_executable(expected: &Path, actual: &Path) -> bool {
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    peer_exe(pid).is_some_and(|actual| canon(&actual) == canon(expected))
+    canon(actual) == canon(expected)
 }
 
 async fn connection<R, W>(host: Arc<Host>, read: R, mut write: W, peer: Peer, check: &PeerCheck)

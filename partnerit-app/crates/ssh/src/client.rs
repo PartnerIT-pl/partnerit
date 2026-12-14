@@ -140,19 +140,32 @@ mod tests {
         p
     }
 
+    /// `check` of a stand-in, run again while the file is "busy": a parallel test's fork can hold the write
+    /// descriptor of the file just written until its own exec, and running the file fails with ETXTBSY meanwhile.
+    #[cfg(unix)]
+    fn check_fake(p: &Path) -> Result<(u32, u32), ClientError> {
+        for _ in 0..50 {
+            match check(p, &BTreeMap::new()) {
+                Err(ClientError::Missing { detail }) if detail.contains("busy") => std::thread::sleep(std::time::Duration::from_millis(20)),
+                r => return r,
+            }
+        }
+        check(p, &BTreeMap::new())
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_old_or_foreign_client_is_refused_and_a_current_one_accepted() {
         let dir = tempfile::tempdir().unwrap();
         let old = fake_ssh(dir.path(), "old", "OpenSSH_8.2p1 Ubuntu-4ubuntu0.5, OpenSSL 1.1.1f  31 Mar 2020");
-        let e = check(&old, &BTreeMap::new()).unwrap_err();
+        let e = check_fake(&old).unwrap_err();
         assert_eq!(e, ClientError::Unsupported { found: "OpenSSH_8.2p1 Ubuntu-4ubuntu0.5, OpenSSL 1.1.1f  31 Mar 2020".into() });
         assert_eq!(e.code(), UNSUPPORTED);
         assert!(e.message().contains("install or update the OpenSSH client") && e.message().contains("RDP"), "{}", e.message());
         let foreign = fake_ssh(dir.path(), "foreign", "Dropbear v2022.83");
-        assert_eq!(check(&foreign, &BTreeMap::new()).unwrap_err().code(), UNSUPPORTED);
+        assert_eq!(check_fake(&foreign).unwrap_err().code(), UNSUPPORTED);
         let current = fake_ssh(dir.path(), "current", "OpenSSH_9.6p1 Ubuntu-3ubuntu13, OpenSSL 3.0.13 30 Jan 2024");
-        assert_eq!(check(&current, &BTreeMap::new()), Ok((9, 6)));
+        assert_eq!(check_fake(&current), Ok((9, 6)));
     }
 
     /// The `ssh` of this computer, found on the `PATH`: the tests of this crate need a current one anyway.

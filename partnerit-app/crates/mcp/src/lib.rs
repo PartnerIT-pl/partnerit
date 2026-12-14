@@ -41,4 +41,4 @@ pub use images::{attach_image, check_image_size, collect_images, ToolImage, MAX_
 pub use placeholder::PassThroughRedactor;
 pub use launch::{CliKind, GuardState, LaunchSecrets, LaunchTable, RegisterError};
 pub use registry::{ArgSummary, CallContext, Registry, RegistryError, ToolError, ToolFuture, ToolHandler, ToolOutput, ToolSpec};
-pub use server::{runs_executable, serve, PeerCheck, ServerHandle, HOOK_PROTOCOL, MAX_HOOK_EVENT, SOCKET_NAME};
+pub use server::{peer_executable, runs_executable, same_executable, serve, PeerCheck, ServerHandle, HOOK_PROTOCOL, MAX_HOOK_EVENT, SOCKET_NAME};

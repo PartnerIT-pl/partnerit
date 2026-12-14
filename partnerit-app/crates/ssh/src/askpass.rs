@@ -606,7 +606,14 @@ impl AskpassService {
     /// an answer) and the reason goes to the log, without the question. Added with the askpass mode: the requester
     /// must be the endpoint's own program, as the MCP server checks its bridges.
     fn runs_program(&self, pid: Option<i32>) -> bool {
-        if partnerit_mcp::runs_executable(&self.cfg.program, pid) {
+        let Some(actual) = partnerit_mcp::peer_executable(pid) else {
+            // The requester ended between its connect and this check (ssh ends its askpass children when the attempt
+            // is cancelled): it cannot be told apart from a foreign program, but it is not one, and nobody is left
+            // to answer. Its own word keeps the audit record from naming a program that was never seen.
+            self.reject(REJECT_UNKNOWN_PEER);
+            return false;
+        };
+        if partnerit_mcp::same_executable(&self.cfg.program, &actual) {
             return true;
         }
         eprintln!("[PartnerIT] askpass: a requester was refused: it does not run {}", self.cfg.program.display());

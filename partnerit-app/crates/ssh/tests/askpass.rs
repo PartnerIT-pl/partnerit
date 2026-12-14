@@ -217,7 +217,10 @@ async fn a_requester_that_runs_another_executable_is_refused() {
 async fn raw_request(sock: &std::path::Path, token: &str, prompt: &str) -> Raw {
     let mut s = open_raw(sock).await;
     let req = serde_json::json!({"v": 1, "token": token, "kind": "secret", "prompt": prompt, "pid": 1, "ppid": 1});
-    s.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+    // The endpoint refuses a requester that runs another executable as soon as it has read the peer's credentials,
+    // without reading the request, and closes the connection. This write may then reach a closed socket (EPIPE);
+    // that is the refusal itself, and the reply (or its absence) is what the callers check.
+    let _ = s.write_all(format!("{req}\n").as_bytes()).await;
     s
 }
 

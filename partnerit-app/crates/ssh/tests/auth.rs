@@ -248,7 +248,12 @@ async fn password_cancel_wrong_and_locked() {
     assert_eq!(script.kinds(), vec![PromptKind::Password], "one cancel, one window");
     let outcomes: Vec<String> = prompts(&fx).into_iter().map(|(_, o)| o).collect();
     assert_eq!(outcomes.first().map(String::as_str), Some("cancelled"), "{outcomes:?}");
-    assert!(outcomes[1..].iter().all(|o| o == "cancelled_remembered"), "later questions of the launch got no window: {outcomes:?}");
+    // A later askpass child that ssh ends together with the cancelled attempt may be gone before the endpoint checks
+    // its program: that question is `rejected` (reason `unknown_peer`) instead of answered; either way no window.
+    assert!(
+        outcomes[1..].iter().all(|o| o == "cancelled_remembered" || o == "rejected"),
+        "later questions of the launch got no window: {outcomes:?}"
+    );
     nothing_typed(&fx);
     nothing_left(&fx).await;
 
@@ -449,6 +454,11 @@ async fn closed_by_server_and_nothing_listening() {
         c.write_all(b"SSH-2.0-partnerit-test-closes\r\n").await.unwrap();
         let mut b = [0u8; 256];
         let _ = tokio::time::timeout(Duration::from_secs(5), c.read(&mut b)).await;
+        // Close the way a server does: send FIN, then read what the client still sends until it hangs up. Dropping
+        // the socket with unread client data (its banner and key exchange) makes the kernel send RST instead of FIN,
+        // and ssh then reports "Connection reset" (ssh_ended) rather than "Connection closed" (connection_closed).
+        let _ = c.shutdown().await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), async { while c.read(&mut b).await.is_ok_and(|n| n > 0) {} }).await;
     });
     let t0 = Instant::now();
     let f = failed(m.connect(&conv(1), target("tester", port), None, false, None).await, "connection_closed");
