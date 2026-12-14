@@ -42,7 +42,7 @@ Arch Linux and Windows are under [Install](#install); every file is on the
 
 ## Status
 
-PartnerIT is in pre-release (v0.2.2). On Linux, SSH work, approvals, secret redaction, the audit log and the server
+PartnerIT is in pre-release (v0.2.3). On Linux, SSH work, approvals, secret redaction, the audit log and the server
 work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
 are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
 production servers. The PartnerIT core runs on Windows, but launching an agent there is not implemented yet. macOS
@@ -541,12 +541,12 @@ progress: their files are made and tested, but they are not on the AUR yet.
 <details>
 <summary><b>Windows</b></summary>
 
-Windows on x86_64 only. Releases up to v0.2.2 carry the core alone, as
-`partnerit-core-<version>-x86_64-pc-windows-msvc.zip`; the window's installer will come with the next release. It has
-been tested on a clean Windows 11 (its Polish texts not yet checked).
+Windows on x86_64 only. Since v0.2.3 each release has the window's installer,
+`PartnerIT_<version>_x64-setup.exe`, and the core alone as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`
+(releases up to v0.2.2 carry only the core). The installer has been tested on a Windows 11 test machine (its Polish
+texts not yet checked).
 
-The window's installer, `PartnerIT_<version>_x64-setup.exe` (from the next release), will install for the account
-that runs it, without administrator's rights, into `%LOCALAPPDATA%\Programs\PartnerIT`, and download WebView2 when
+The installer installs for the account that runs it, without administrator's rights, into `%LOCALAPPDATA%\Programs\PartnerIT`, and downloads WebView2 when
 Windows lacks it. Its one
 optional component, **PartnerIT core**, is ticked by default; untick it when the window only links cores on other
 computers. `/S` installs silently, `/NOCORE` leaves the core out, `/D=<folder>` sets the folder. The uninstaller keeps
