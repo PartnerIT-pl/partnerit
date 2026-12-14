@@ -1074,8 +1074,8 @@ Windows on ARM build).
 
 The window is one installer, `PartnerIT_<version>_x64-setup.exe` (NSIS, English or Polish by the system language), made for the
 account that runs it (no administrator's rights): the folder is `%LOCALAPPDATA%\Programs\PartnerIT`. It needs WebView2, which
-the installer downloads when Windows lacks it. The installer's components page has one optional component, **PartnerIT core on
-this computer**, ticked by default, the Windows counterpart of the Linux packages that only recommend the core (a window's
+the installer downloads when Windows lacks it. The installer's components page has one optional component, **PartnerIT core**
+(**Rdzeń PartnerIT** in Polish), ticked by default, the Windows counterpart of the Linux packages that only recommend the core (a window's
 cores can be on other computers, for example a jumphost):
 
 | Folder | Files | Installed |

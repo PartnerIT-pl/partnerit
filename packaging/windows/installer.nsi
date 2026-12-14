@@ -1,7 +1,7 @@
 ; PartnerIT installer template for the window: a copy of the NSIS template of tauri-bundler 2.11.0 (the bundler of tauri-cli
 ; 2.13.0, which the release workflow pins; a template written for another bundler version may not match the include files
 ; that bundler writes next to it), with the changes below, each marked "PartnerIT:".
-;   1. a components page with one optional component, "PartnerIT core on this computer" (selected by default), which installs
+;   1. a components page with one optional component, "PartnerIT core" (selected by default), which installs
 ;      partnerit-core.exe, the helpers it starts and the pinned bd beside the window (scripts/release.sh stages them in the
 ;      folder named by the environment variable PARTNERIT_CORE_STAGE). The window recommends the core and does not require it,
 ;      because its cores can be on other computers (a jumphost): without the component it starts and opens the core wizard.
@@ -323,11 +323,11 @@ LangString choowHowToInstall 0 ""
 {{/each}}
 
 ; PartnerIT: the texts of the components page
-LangString coreSectionName ${LANG_ENGLISH} "PartnerIT core on this computer"
-LangString coreSectionDescription ${LANG_ENGLISH} "The program that runs terminals, remote sessions and agents for this Windows account, with its helpers and the bd tool. Leave it unticked when the window only connects to cores on other computers."
+LangString coreSectionName ${LANG_ENGLISH} "PartnerIT core"
+LangString coreSectionDescription ${LANG_ENGLISH} "Installs the PartnerIT core on this computer: it runs terminals, remote sessions and agents for this Windows account. Untick it when the window only connects to cores on other computers."
 !ifdef LANG_POLISH
-LangString coreSectionName ${LANG_POLISH} "Rdzeń PartnerIT na tym komputerze"
-LangString coreSectionDescription ${LANG_POLISH} "Program, który obsługuje terminale, sesje zdalne i agentów dla tego konta Windows, razem z programami pomocniczymi i narzędziem bd. Odznacz, jeśli okno łączy się tylko z rdzeniami na innych komputerach."
+LangString coreSectionName ${LANG_POLISH} "Rdzeń PartnerIT"
+LangString coreSectionDescription ${LANG_POLISH} "Instaluje rdzeń PartnerIT na tym komputerze: obsługuje terminale, sesje zdalne i agentów tego konta Windows. Odznacz, jeśli okno łączy się tylko z rdzeniami na innych komputerach."
 !endif
 
 Function .onInit
