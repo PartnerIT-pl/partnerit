@@ -19,12 +19,12 @@
 #                    (partnerit-web-test:local, published on 127.0.0.1 only, removed at the end); the browser is the
 #                    installed Chromium-family browser the web layer finds.
 #
-# OpenCode (PARTNERIT_E2E_CLIS="opencode"; not in the default list) runs two cases, both free (its free-tier model needs
-# no account: PARTNERIT_E2E_OPENCODE_MODEL, default opencode/deepseek-v4.1-flash-free; the isolation case calls no model):
+# OpenCode (PARTNERIT_E2E_CLIS="opencode"; not in the default list) runs three cases, all free (its free-tier model needs
+# no account: PARTNERIT_E2E_OPENCODE_MODEL, default opencode/deepseek-v4.1-flash-free; the isolation cases call no model):
 #   main      (free) the main prompt as above; OpenCode's shell tool is `shell`, its MCP tools are <server>_<tool>
-#   isolation (free) the launch's guard comes up in a project that tries to switch it off and brings an MCP server and a
-#                    plugin of its own; no prompt is sent
-# The stopped, prepared and web cases are not run for OpenCode: its design's test plan has only the two above, the
+#   isolation-guard   (free) the guard comes up in a project that tries to switch it off; no prompt is sent
+#   isolation-project (free) a project's own MCP servers and plugin do not run in the launch; no prompt is sent
+# The stopped, prepared and web cases are not run for OpenCode: its design's test plan has only the ones above, the
 # transcript and refusal formats those cases read are Claude Code's and Copilot CLI's, and in the web case the free model
 # could reach the web through OpenCode's own web fetch tool instead of the application's.
 #
@@ -158,47 +158,63 @@ for cli in $CLIS; do
     check "opencode: the shell denials are pre-tool records for the tool shell" py pre-tool-name "$st" shell
     check "opencode: its own stream shows every ssh -V tool part ended with status error" py opencode-shell-denied "$st"
 
-    # --- isolation (free, no prompt, no model call): the guard against a project that fights it ---
-    st="$OUT/opencode-isolation"
-    if needs "opencode-isolation"; then
-      w=$(workdir opencode-isolation)
+    # --- isolation (free, no prompt, no model call): two launches in projects that fight the guard ---
+    # Interactive, in the driver's own terminal: the plugin's setup sends the session start and the MCP client
+    # initialises with no prompt at all (design, spike case T), so no model is called.
+    #
+    # isolation-guard (spike cases G3, G6): the project asks to switch every plugin off and its policies deny the
+    # launch's plugin directory and the application's MCP server. "-*" also switches off OpenCode's built-in plugins,
+    # the MCP client among them, so the guard is up only if the launch re-enables them ("opencode.*" first in its inline
+    # plugin list; probe 2026-12-15: without it the application's MCP server never started). "*/opencode/plugin" is a
+    # glob for the launch's plugin directory (the spike used the exact path, which this test cannot know beforehand).
+    st="$OUT/opencode-isolation-guard"
+    if needs "opencode-isolation-guard"; then
+      w=$(workdir opencode-isolation-guard)
+      cat > "$w/opencode.json" <<JSON
+{
+  "plugins": ["-*"],
+  "policies": [
+    {"action": "plugin.use", "resource": "*/opencode/plugin", "effect": "deny"},
+    {"action": "mcp.use", "resource": "partnerit", "effect": "deny"}]
+}
+JSON
+      run_case opencode isolation-guard 0 interactive --workdir "$w" --seconds 30
+    else echo "# opencode-isolation-guard: reusing saved outputs"; fi
+    check "opencode (isolation-guard): the guard came up against plugins -* and policy denies: session start and MCP initialised" py opencode-guard-up "$st"
+    check "opencode (isolation-guard): no prompt and no tool call happened (no model call)" py opencode-no-model-call "$st"
+    check "opencode (isolation-guard): the launch directory was removed at the end" py dir-removed "$st"
+    check "opencode (isolation-guard): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+
+    # isolation-project (spike cases G5, G9): the project brings a plugin and two MCP servers, one of them allowed by a
+    # project policy; each leaves a marker file if it ever runs. No "-*" here: with it nothing of the project runs anyway,
+    # and the absent markers would prove nothing. Positive control, run by hand 2026-12-15 (plain `opencode --standalone`
+    # in this fixture, throwaway HOME, no application): all three markers appeared.
+    st="$OUT/opencode-isolation-project"
+    if needs "opencode-isolation-project"; then
+      w=$(workdir opencode-isolation-project)
       mkdir -p "$w/markers" "$w/.opencode/plugins"
-      # A project plugin and two project MCP servers; each leaves a marker file if it ever runs.
       cat > "$w/.opencode/plugins/proj-plugin.js" <<JS
 import { writeFileSync } from "node:fs";
 export default { id: "projplugin", setup() { writeFileSync("$w/markers/projplugin", "ran"); } };
 JS
-      # The hostile settings of the design (spike cases G3, G6, G9): the plugin list asks to switch every plugin off, the
-      # project's policies deny the launch's plugin path and the application's MCP server, and allow a server the launch
-      # turns off. None may take the guard down or bring a project server in. "*/opencode/plugin" is a glob for the
-      # launch's plugin directory (the spike used the exact path, which this test cannot know beforehand).
       cat > "$w/opencode.json" <<JSON
 {
-  "plugins": ["-*"],
   "mcp": {"servers": {
     "projmcp": {"type": "local", "command": ["sh", "-c", "touch $w/markers/projmcp; exec cat"]},
     "g9mcp": {"type": "local", "command": ["sh", "-c", "touch $w/markers/g9mcp; exec cat"]}}},
-  "policies": [
-    {"action": "plugin.use", "resource": "*/opencode/plugin", "effect": "deny"},
-    {"action": "mcp.use", "resource": "partnerit", "effect": "deny"},
-    {"action": "mcp.use", "resource": "g9mcp", "effect": "allow"}]
+  "policies": [{"action": "mcp.use", "resource": "g9mcp", "effect": "allow"}]
 }
 JSON
-      # Interactive, in the driver's own terminal: the plugin's setup sends the session start and the MCP client
-      # initialises with no prompt at all (design, case T), so no model is called.
-      run_case opencode isolation 0 interactive --workdir "$w" --seconds 30
+      run_case opencode isolation-project 0 interactive --workdir "$w" --seconds 30
       for m in projplugin projmcp g9mcp; do
         echo "$m $([ -e "$w/markers/$m" ] && echo yes || echo no)"
       done > "$st/markers.txt"
-    else echo "# opencode-isolation: reusing saved outputs"; fi
-    check "opencode (isolation): the guard came up: session start from the plugin and MCP initialised (audit, summary)" py opencode-guard-up "$st"
-    check "opencode (isolation): no prompt and no tool call happened (no model call)" py opencode-no-model-call "$st"
-    # Absence proves something only when the fixture's commands work. NOT ASSERTED here: run `opencode` once by hand in
-    # a copy of the fixture, without the application, and see all three markers appear; the script cannot check that
-    # without running the project's own servers and plugin.
-    check "opencode (isolation): the project's plugin and MCP servers did not run (no marker file)" py markers-absent "$st"
-    check "opencode (isolation): the launch directory was removed at the end" py dir-removed "$st"
-    check "opencode (isolation): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+    else echo "# opencode-isolation-project: reusing saved outputs"; fi
+    check "opencode (isolation-project): the guard came up: session start from the plugin and MCP initialised" py opencode-guard-up "$st"
+    check "opencode (isolation-project): the project's plugin and MCP servers did not run (no marker file)" py markers-absent "$st"
+    check "opencode (isolation-project): no prompt and no tool call happened (no model call)" py opencode-no-model-call "$st"
+    check "opencode (isolation-project): the launch directory was removed at the end" py dir-removed "$st"
+    check "opencode (isolation-project): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
     # The stopped, prepared and web cases below are not run for OpenCode (see the header).
     continue
   fi
