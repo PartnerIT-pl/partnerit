@@ -26,6 +26,9 @@
 //!   `config.json` (`$COPILOT_HOME`, else `~/.copilot`) names a logged-in account (`loggedInUsers` or
 //!   `lastLoggedInUser`: host and login; the token itself is in the system's credential store). Only whether those
 //!   entries exist is read; the launch already copies the same file into its own Copilot home.
+//! - **OpenCode**: its own status command, `opencode auth list --standalone --format json` ([`opencode_auth_answer`]):
+//!   only the connection types are kept, never a label or an id. OpenCode also runs without any connection (free
+//!   models), which is reported as not logged in with the detail [`OPENCODE_FREE_ONLY`].
 
 use partnerit_mcp::CliKind;
 use serde_json::Value;
@@ -80,7 +83,8 @@ pub struct CliState {
     /// How the CLI is logged in: Claude Code's `authMethod` (`claude.ai`, `api_key`, …), or for Copilot CLI the
     /// name of the token variable or `stored_login`. Never a credential.
     pub method: Option<String>,
-    /// Why the state is [`Login::Unknown`] (English, no secret).
+    /// Why the state is [`Login::Unknown`], or for an OpenCode without a connection [`OPENCODE_FREE_ONLY`] (English, no
+    /// secret).
     pub detail: Option<String>,
 }
 
@@ -172,8 +176,11 @@ pub fn find_outside_path(cli: CliKind, home: &Path) -> Option<PathBuf> {
     find_program(name, Some(&joined)).or_else(|| match cli {
         CliKind::Claude => claude_native_version(home),
         CliKind::Copilot | CliKind::Codex => None,
-        // oc-2: OpenCode launch (its curl installer's `~/.opencode/bin` and mise's shims).
-        CliKind::OpenCode => None,
+        // OpenCode's curl installer puts it in `~/.opencode/bin`; mise's shims are another usual place.
+        CliKind::OpenCode => {
+            let joined = std::env::join_paths([home.join(".opencode/bin"), home.join(".local/share/mise/shims")]).ok()?;
+            find_program(name, Some(&joined))
+        }
     })
 }
 
@@ -197,18 +204,7 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
         CliKind::Claude => claude_login(&program, env, home.as_deref()),
         CliKind::Copilot => copilot_login(env, home.as_deref()),
         CliKind::Codex => codex_login(&program, env, home.as_deref()),
-        // oc-2: OpenCode launch. Until it exists OpenCode is reported as not installed, so that no launch of it is
-        // offered or started.
-        CliKind::OpenCode => {
-            return CliState {
-                cli,
-                program: None,
-                outside_path: None,
-                login: None,
-                method: None,
-                detail: Some("OpenCode launch is not implemented yet".into()),
-            }
-        }
+        CliKind::OpenCode => opencode_login(&program, env, home.as_deref()),
     };
     CliState { cli, program: Some(program), outside_path: None, login: Some(login), method, detail }
 }
@@ -329,6 +325,87 @@ pub fn copilot_config_has_login(config: &[u8]) -> Option<bool> {
     let users = o.get("loggedInUsers").and_then(Value::as_array).is_some_and(|u| !u.is_empty());
     let last = o.get("lastLoggedInUser").and_then(Value::as_object).is_some_and(|u| !u.is_empty());
     Some(users || last)
+}
+
+/// The detail of an OpenCode that has no connection: it still runs on OpenCode's free models (spike job-oltp.1,
+/// finding 6), so "not logged in" does not stop it at a login prompt the way it stops the other CLIs.
+pub const OPENCODE_FREE_ONLY: &str = "free models only";
+
+/// OpenCode's own `auth list --standalone --format json` (OpenCode 2.5.1: local, no model call, about 1.5 s; no
+/// secret in the answer). `--standalone`, because without it the command talks to the user's shared background
+/// service. Run with the launch's environment (`HOME`, `PATH`, `XDG_*` unchanged, so a version manager's shim finds
+/// its install and the user's database is the one read) and a throwaway `TMPDIR`, removed afterwards: OpenCode's
+/// default `/tmp/opencode` is shared by every account.
+fn opencode_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    let unknown = |d: String| (Login::Unknown, None, Some(d));
+    let parent = env.get("TMPDIR").filter(|t| Path::new(t).is_absolute()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let tmp = match throwaway_dir(&parent) {
+        Ok(t) => t,
+        Err(e) => return unknown(format!("no temporary directory for `opencode auth list`: {e}")),
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(["auth", "list", "--standalone", "--format", "json"])
+        .env_clear()
+        .envs(env)
+        .env("TMPDIR", &tmp)
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(h) = home.filter(|h| h.is_dir()) {
+        cmd.current_dir(h);
+    }
+    let out = run_bounded(cmd, STATUS_WAIT);
+    let _ = std::fs::remove_dir_all(&tmp);
+    match out {
+        Ok(o) => opencode_auth_answer(&o.stdout),
+        Err(e) => unknown(format!("`opencode auth list` could not be run: {e}")),
+    }
+}
+
+/// A new private directory under `parent` (mode 0700).
+fn throwaway_dir(parent: &Path) -> std::io::Result<PathBuf> {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    for n in 0..100u32 {
+        let d = parent.join(format!("partnerit-opencode-status-{}-{:08x}", std::process::id(), nanos.wrapping_add(n)));
+        match crate::private_dir_builder().create(&d) {
+            Ok(()) => return Ok(d),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free directory name"))
+}
+
+/// Reads OpenCode's `auth list --format json` answer: a list of integrations, each with its `connections`. Logged in
+/// when any integration has a connection; `method` is the distinct connection `type`s (`credential`, `environment`,
+/// …) joined by commas, never a label or an id (those name the account). No connection, or the text OpenCode prints in
+/// its other format: [`Login::NotLoggedIn`] with [`OPENCODE_FREE_ONLY`]. Anything else: unknown.
+pub fn opencode_auth_answer(out: &str) -> LoginRead {
+    let out = out.trim();
+    if out.contains("No authenticated integrations") {
+        return (Login::NotLoggedIn, None, Some(OPENCODE_FREE_ONLY.into()));
+    }
+    let Some(list) = serde_json::from_str::<Value>(out).ok().and_then(|v| v.as_array().cloned()) else {
+        return (Login::Unknown, None, Some("`opencode auth list --format json` gave no list of integrations".into()));
+    };
+    let mut types: Vec<String> = Vec::new();
+    let mut any = false;
+    for integration in &list {
+        for c in integration.get("connections").and_then(Value::as_array).into_iter().flatten() {
+            any = true;
+            let t = c.get("type").and_then(Value::as_str).unwrap_or_default();
+            if !t.is_empty() && t.len() <= 32 && t.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !types.iter().any(|x| x == t) {
+                types.push(t.to_string());
+            }
+        }
+    }
+    if any {
+        types.sort();
+        (Login::LoggedIn, (!types.is_empty()).then(|| types.join(",")), None)
+    } else {
+        (Login::NotLoggedIn, None, Some(OPENCODE_FREE_ONLY.into()))
+    }
 }
 
 /// What a bounded command wrote and how it ended.
@@ -501,6 +578,78 @@ fi"#,
         assert_eq!((s.installed(), s.outside_path), (false, Some(nvm.join("copilot"))));
         let s = cli_state(CliKind::Claude, &env);
         assert_eq!((s.installed(), s.outside_path), (false, Some(native.join("2.1.341"))));
+    }
+
+    /// A fake `opencode` that answers `auth list --standalone --format json` like OpenCode 2.5.1, from a file in its
+    /// home directory (`$HOME/answer`), and records the `TMPDIR` it got. Shell builtins only: the test's `PATH` has
+    /// nothing else.
+    #[cfg(unix)]
+    fn fake_opencode(bin: &Path) {
+        script(
+            bin,
+            "opencode",
+            r#"[ "$*" = "auth list --standalone --format json" ] || exit 9
+[ "$OPENCODE_DISABLE_AUTOUPDATE" = 1 ] || exit 8
+echo "$TMPDIR" > "$HOME/tmpdir-seen"
+[ -d "$TMPDIR" ] || exit 7
+while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$HOME/answer""#,
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn opencode_connections_none_and_garbage() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        fake_opencode(&bin);
+        let mut env = env_of(&home, &bin);
+        env.insert("TMPDIR".into(), t.path().display().to_string());
+
+        // No connection (2.5.1 prints an empty list): not logged in, but it runs on the free models.
+        std::fs::write(home.join("answer"), "[]\n").unwrap();
+        let s = cli_state(CliKind::OpenCode, &env);
+        assert_eq!(s.program, Some(bin.join("opencode")));
+        assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::NotLoggedIn), None, Some(OPENCODE_FREE_ONLY)));
+        // The throwaway TMPDIR was a new directory under the given one, and is gone again.
+        let seen = PathBuf::from(std::fs::read_to_string(home.join("tmpdir-seen")).unwrap().trim());
+        assert!(seen.starts_with(t.path()) && seen != t.path() && !seen.exists(), "{seen:?}");
+
+        // A stored key and an environment provider: only the connection types are kept.
+        std::fs::write(
+            home.join("answer"),
+            r#"[{"id":"anthropic","name":"Anthropic","connections":[{"type":"credential","id":"cred_fake1","label":"fake-label","method":"key"}]},
+                {"id":"openai","name":"OpenAI","connections":[{"type":"environment","id":"env_fake2","label":"OPENAI_API_KEY"},{"type":"credential","id":"cred_fake3","label":"x"}]},
+                {"id":"none","name":"None","connections":[]}]"#,
+        )
+        .unwrap();
+        let s = cli_state(CliKind::OpenCode, &env);
+        assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::LoggedIn), Some("credential,environment"), None));
+        let shown = format!("{s:?}");
+        assert!(!shown.contains("fake-label") && !shown.contains("cred_fake1") && !shown.contains("OPENAI_API_KEY"), "{shown}");
+
+        // Garbage, and the other output format's text.
+        std::fs::write(home.join("answer"), "error: something odd\n").unwrap();
+        assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::Unknown));
+        std::fs::write(home.join("answer"), "{\"connections\": []}").unwrap();
+        assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::Unknown));
+        assert_eq!(opencode_auth_answer("No authenticated integrations\n").0, Login::NotLoggedIn);
+
+        // Not on the search path, but in the curl installer's place.
+        std::fs::remove_file(bin.join("opencode")).unwrap();
+        script(&home.join(".opencode/bin"), "opencode", "exit 0");
+        let s = cli_state(CliKind::OpenCode, &env);
+        assert_eq!((s.installed(), s.login, s.outside_path), (false, None, Some(home.join(".opencode/bin/opencode"))));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn opencode_behind_mise_shims_is_named_outside_the_search_path() {
+        let t = tempfile::tempdir().unwrap();
+        let shims = t.path().join(".local/share/mise/shims");
+        script(&shims, "opencode", "exit 0");
+        assert_eq!(find_outside_path(CliKind::OpenCode, t.path()), Some(shims.join("opencode")));
     }
 
     #[test]
