@@ -410,6 +410,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
       GH_TOKEN: ${{ github.token }}
+      # The upload step works in $RUNNER_TEMP, outside the checkout, where gh cannot tell the repository by itself.
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
         with:
