@@ -17,6 +17,10 @@
 // the dialog. While a question of the link is open, the window's other questions (a terminal's password, an RDP
 // certificate, …) wait: the link comes first, and two blocking dialogs never stack.
 //
+// The login of the installation of a core (CoreInstall.vue, src-tauri/src/core_install) asks through the same endpoint,
+// under `install:<host>` with the purpose `PartnerIT core installation ssh <destination>`: its questions say that the
+// window logs in to install or check partnerit-core there, not that it links a core.
+//
 // A typed answer is read from the field when it is sent, the field is emptied at once, and the value goes to Rust only
 // (`ssh_link_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off (one-time-code for the
 // server's questions), so no WebView offers to keep an SSH credential.
@@ -59,9 +63,16 @@ const hostKey = (q: SshLinkQuestion) => q.kind === 'host_key_unknown' || q.kind 
 /** A keyboard-interactive question that names a code (the server's words, in English or Polish). */
 const asksCode = (q: SshLinkQuestion) => q.kind === 'keyboard_interactive' && /(code|token|otp|verification|kod)/i.test(q.text)
 const kindOf = (q: SshLinkQuestion) => (asksCode(q) ? 'code' : te(`sshLink.kind.${q.kind}`) ? q.kind : 'other')
+/** The title: a check or an installation logs in to the computer itself, which is not (yet) a jumphost. */
+const titleOf = (q: SshLinkQuestion) =>
+  installing(q) && te(`sshLink.installKind.${kindOf(q)}`) ? t(`sshLink.installKind.${kindOf(q)}`) : t(`sshLink.kind.${kindOf(q)}`)
 const icon = (q: SshLinkQuestion): IconName => KIND_ICON[kindOf(q)] ?? 'question'
-/** The jumphost as ssh is given it: the purpose is `ssh <destination>`. */
-const destination = (q: SshLinkQuestion) => (q.purpose.startsWith('ssh ') ? q.purpose.slice(4) : q.purpose)
+/** A question of the installation's login, not of a link. */
+const INSTALL_PURPOSE = 'PartnerIT core installation ssh '
+const installing = (q: SshLinkQuestion) => q.core?.startsWith('install:') || q.purpose.startsWith(INSTALL_PURPOSE)
+/** The jumphost as ssh is given it: the purpose is `ssh <destination>` (`PartnerIT core installation ssh <destination>`). */
+const destination = (q: SshLinkQuestion) =>
+  q.purpose.startsWith(INSTALL_PURPOSE) ? q.purpose.slice(INSTALL_PURPOSE.length) : q.purpose.startsWith('ssh ') ? q.purpose.slice(4) : q.purpose
 /** The core on the window's list that is reached at this destination, when there is one. */
 const core = computed(() => {
   const q = current.value
@@ -119,12 +130,12 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
     @cancel="send(current.id, 'cancel')"
     @dismissed="send(current.id, 'cancel')"
   >
-    <div class="modal-body prompt" data-testid="ssh-link-prompt" :data-kind="current.kind">
+    <div class="modal-body prompt" data-testid="ssh-link-prompt" :data-kind="current.kind" :data-install="installing(current) || undefined">
       <div class="modal-head">
         <Icon :name="icon(current)" />
-        <h2 id="ssh-link-prompt-title" data-testid="ssh-link-prompt-title">{{ t(`sshLink.kind.${kindOf(current)}`) }}</h2>
+        <h2 id="ssh-link-prompt-title" data-testid="ssh-link-prompt-title">{{ titleOf(current) }}</h2>
       </div>
-      <p id="ssh-link-prompt-intro" class="field-hint" data-testid="ssh-link-prompt-intro">{{ t('sshLink.intro', { destination: destination(current) }) }}</p>
+      <p id="ssh-link-prompt-intro" class="field-hint" data-testid="ssh-link-prompt-intro">{{ t(installing(current) ? 'sshLink.introInstall' : 'sshLink.intro', { destination: destination(current) }) }}</p>
       <p v-if="again" class="message" data-tone="warning" data-testid="ssh-link-prompt-again"><Icon name="refresh" /><span>{{ t('prompt.again') }}</span></p>
       <!-- What the question is about scrolls when the window is small; the field and the buttons stay in view. For the
            host key, what the decision rests on comes first: the fingerprint and the advice. -->
@@ -134,10 +145,10 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
             <span class="quoted-label">{{ t('prompt.fingerprint') }}</span>
             <code class="fingerprint">{{ current.fingerprint ?? t('sshLink.noFingerprint') }}</code>
           </p>
-          <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('sshLink.hostKeyHelp') }}</span></p>
+          <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t(installing(current) ? 'sshLink.hostKeyHelpInstall' : 'sshLink.hostKeyHelp') }}</span></p>
         </template>
         <dl class="facts">
-          <dt>{{ t('sshLink.label.jumphost') }}</dt>
+          <dt>{{ t(installing(current) ? 'sshLink.label.computer' : 'sshLink.label.jumphost') }}</dt>
           <dd data-testid="ssh-link-prompt-destination"><span class="core-literal">{{ destination(current) }}</span></dd>
           <template v-if="core">
             <dt>{{ t('sshLink.label.core') }}</dt>

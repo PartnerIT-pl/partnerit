@@ -24,3 +24,12 @@ export async function pickFiles(title?: string, multiple = true): Promise<string
 export async function pickSavePath(suggested?: string, title?: string): Promise<string | null> {
   return save({ ...(suggested ? { defaultPath: suggested } : {}), ...(title ? { title } : {}) })
 }
+
+/**
+ * Asks the person for one file, suggesting `suggested` (the exact name the caller expects) and offering `filters`; null
+ * when cancelled. A filter without extensions is left out: some dialogs would show no file at all with it.
+ */
+export async function pickOneFile(title: string, suggested: string, filters: { name: string; extensions: string[] }[]): Promise<string | null> {
+  const usable = filters.filter((f) => f.extensions.length > 0)
+  return open({ directory: false, multiple: false, title, defaultPath: suggested, ...(usable.length ? { filters: usable } : {}) })
+}

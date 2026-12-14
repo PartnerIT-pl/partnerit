@@ -1604,7 +1604,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `${st.tools.length} tools`
     })
 
-    await step('Start agent: the stand-in lists the tools through partnerit-mcp-bridge and the launch is guarded', async () => {
+    await step('Start agent: the stand-in lists the tools through partnerit-core mcp-bridge and the launch is guarded', async () => {
       await closeTab((await firstTabRunning()).key)
       guarded = await startThroughForm('claude', `${workdir}/guarded`, true)
       if (tabTitle(guarded) !== tr('agent.cli.claude')) throw new Error(`the tab is titled "${tabTitle(guarded)}"`)

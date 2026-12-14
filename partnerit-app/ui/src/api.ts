@@ -376,6 +376,164 @@ export const linkApi = {
   sshPromptsOpen: () => invoke<SshLinkQuestion[]>('ssh_link_prompts_open'),
 }
 
+// ---- installing partnerit-core on another computer (src-tauri/src/core_install/mod.rs, job-uxx7)
+
+/** Who installs: the account's own rights for the whole computer, this account only, or elevated rights. */
+export type InstallKind = 'system' | 'user' | 'elevated_sudo' | 'elevated_login' | 'elevated_su'
+/** Where the release file comes from; `instructions`: nothing runs. */
+export type InstallRoute = 'repository' | 'release_download' | 'window_download' | 'window_file' | 'instructions'
+/** The account's administrator rights as the window can see them. */
+export type InstallAdmin = 'yes' | 'unknown' | 'no'
+
+/** The core found on the computer and the version the window needs (it must be the window's own). */
+export interface InstallCoreState {
+  installed: string | null
+  wanted: string
+  matches: boolean
+  path: string | null
+  /** `system`, `user` or `other`. */
+  scope: string | null
+}
+
+/** What the probe's script read on a Linux or Unix computer (probe.rs `System`). */
+export interface InstallSystem {
+  kernel: string
+  arch: string
+  os_id: string | null
+  os_name: string | null
+  os_version: string | null
+  package_manager: string | null
+  glibc: string | null
+  /** `root`, `sudo_nopasswd`, `sudo_password`, `sudo_unknown`, `no_sudo`. */
+  privilege: string
+  internet: boolean | null
+}
+
+/** `core_install_probe`: the ports, the quiet (or asking) SSH login and what it read. */
+export interface InstallProbe {
+  id: string
+  host: string
+  user: string | null
+  ssh: {
+    resolved: { hostname: string; port: number; user: string | null; via_proxy: boolean }
+    port_open: boolean | null
+    /** `ok`, `failed` (see `code`) or `not_tried`. */
+    login: 'ok' | 'failed' | 'not_tried'
+    /** `ssh_auth_failed`, `ssh_host_key_failed`, `ssh_unreachable`, `remote_shell_unsupported`, `probe_timed_out`, `ssh_failed`. */
+    code: string | null
+    detail: string | null
+    system: InstallSystem | null
+  }
+  rdp: { port: number; port_open: boolean }
+  core: InstallCoreState
+  admin: InstallAdmin | null
+  installs: InstallKind[]
+  /** Taken without asking; null: the plan asks. */
+  install: InstallKind | null
+  register: { destination: string; options: string[] }
+}
+
+/** `core_install_probe_rdp`: one logon to the Windows account. */
+export interface InstallRdpProbe {
+  probe: string
+  account: string
+  windows: {
+    admin: boolean
+    elevated: boolean
+    uac: boolean | null
+    consent_admin: number | null
+    arch: string
+    cores: { scope: string; path: string; recorded: string | null; reports: string | null }[]
+  }
+  admin: InstallAdmin
+  core: InstallCoreState
+  installs: InstallKind[]
+  install: InstallKind | null
+}
+
+/** One visible step of a plan, with its exact commands (shell, PowerShell, or what a window step does). */
+export interface InstallStep {
+  id: number
+  kind: string
+  place: 'window' | 'remote' | 'remote_root' | 'remote_windows'
+  condition: string | null
+  commands: string[]
+}
+
+/** The release file of the window's version for the computer. */
+export interface InstallReleaseFile {
+  format: string
+  name: string
+  url: string
+  sums_name: string
+  sums_url: string
+}
+
+/** What the system's file dialog is opened with: the exact file name suggested, and its extension. */
+export interface InstallDialogOptions {
+  default_path: string
+  filters: { name: string; extensions: string[] }[]
+}
+
+export interface InstallPlan {
+  id: string
+  probe: string
+  transport: 'ssh' | 'rdp'
+  version: string
+  state: 'question' | 'instructions' | 'ready'
+  question: { kind: 'elevation'; admin: InstallAdmin; installs: InstallKind[] } | null
+  install: InstallKind | null
+  installs: InstallKind[]
+  admin: string | null
+  route: InstallRoute
+  routes: InstallRoute[]
+  steps: InstallStep[]
+  file: (InstallReleaseFile & { sha256: string | null; dialog: InstallDialogOptions; sums_dialog: InstallDialogOptions }) | null
+  chosen: { sha256: string; verified: boolean } | null
+  instructions: { reason: string; file: InstallReleaseFile | null } | null
+  /** How root is reached over SSH: `root`, `sudo`, `admin_login`, `su`. */
+  root: 'root' | 'sudo' | 'admin_login' | 'su' | null
+  register: Record<string, unknown>
+}
+
+/** The person's file, checked: its SHA-256, and whether a checksum file confirmed it. */
+export interface InstallChosenFile {
+  name: string
+  size: number
+  sha256: string
+  verified: boolean
+}
+
+export type InstallOutcome =
+  | { state: 'installed'; version: string; core_reports: string | null; path: string | null }
+  | { state: 'failed'; code: string; step: number | null; detail: string | null; version: string | null }
+  | { state: 'cancelled'; step: number | null }
+
+/** `core-install-sudo-prompt`: sudo (the logged-in account's password) or su (root's) asks during a run. */
+export interface InstallSudoQuestion {
+  plan: string
+  id: number
+  host: string
+  kind: 'sudo' | 'su'
+  account: string | null
+}
+
+export const installApi = {
+  /** Probes a computer; `interactive`: the SSH login may ask (`ssh-link-prompt` under `install:<host>`). */
+  probe: (host: string, opts: { user?: string; port?: number; rdpPort?: number; interactive?: boolean }) =>
+    invoke<InstallProbe>('core_install_probe', { host, ...opts }),
+  /** One logon to the Windows account (`rdp-prompts` under `install:rdp:<host>`). */
+  probeRdp: (probe: string, account: string) => invoke<InstallRdpProbe>('core_install_probe_rdp', { probe, account }),
+  plan: (probe: string, opts: { transport?: 'ssh' | 'rdp'; route?: InstallRoute; account?: string; install?: InstallKind; admin?: string }) =>
+    invoke<InstallPlan>('core_install_plan', { probe, ...opts }),
+  /** The person's file (and checksum file) for the `window_file` route. */
+  file: (plan: string, path: string, sumsPath?: string) => invoke<{ file: InstallChosenFile; plan: InstallPlan }>('core_install_file', { plan, path, sumsPath }),
+  run: (plan: string, acceptUnverified = false) => invoke<InstallOutcome>('core_install_run', { plan, acceptUnverified }),
+  cancel: (plan: string) => invoke<void>('core_install_cancel', { plan }),
+  /** The answer to `core-install-sudo-prompt`: `text` with the password, which goes to Rust and nowhere else, or `cancel`. */
+  sudoAnswer: (id: number, choice: 'text' | 'cancel', value?: string) => invoke<void>('core_install_sudo_answer', { id, choice, value }),
+}
+
 /**
  * A question of the linked core that is not about a session (the event `core-question`, src-tauri/src/core_link.rs).
  * `pairing` carries `{ key, window, transport }`: another window proved the pairing code and waits for a confirmation.

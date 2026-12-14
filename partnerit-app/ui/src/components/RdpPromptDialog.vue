@@ -18,6 +18,9 @@
 // window's RDP connection that opens the Windows session of a core linked over WSS (windows_session.rs); its password
 // question says that instead of a link.
 //
+// The installation of a core on a Windows computer (CoreInstall.vue, src-tauri/src/core_install) signs in through the same
+// logon, under `install:rdp:<host>`: its questions say that the window signs in to check or install partnerit-core.
+//
 // The typed password is read from the field when it is sent, the field is cleared at once, and the value goes to Rust
 // only (`rdp_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off, so that no WebView offers to
 // keep it.
@@ -57,6 +60,8 @@ const linkName = computed(() => {
   const row = coreRow(id)
   return row ? coreLabel(t, row) : id.replace(/^rdp:/, '')
 })
+/** A question of the sign-in of a core's installation, not of a link. */
+const installAsk = computed(() => Boolean(current.value?.core?.startsWith('install:rdp:')))
 /** A question of opening a WSS core's Windows session over Remote Desktop (windows-session.ts), not of a link. */
 const windowsSessionAsk = computed(() => {
   const core = current.value?.core
@@ -98,7 +103,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
     @cancel="send(currentKey!, 'cancel')"
     @dismissed="send(currentKey!, 'cancel')"
   >
-    <div class="modal-body prompt" data-testid="rdp-prompt" :data-kind="current.kind">
+    <div class="modal-body prompt" data-testid="rdp-prompt" :data-kind="current.kind" :data-install="installAsk || undefined">
       <div class="modal-head" :data-tone="current.kind === 'certificate_changed' ? 'danger' : undefined">
         <Icon :name="ICON[current.kind]" />
         <h2 id="rdp-prompt-title" data-testid="rdp-prompt-title">{{ t(`rdp.prompt.kind.${current.kind}`) }}</h2>
@@ -110,7 +115,9 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
       <p v-else id="rdp-prompt-text" class="field-hint">
         {{
           current.kind === 'password'
-            ? linkCore
+            ? installAsk
+              ? t('rdp.prompt.installPasswordText', { target: current.target })
+              : linkCore
               ? t(windowsSessionAsk ? 'rdp.prompt.windowsSessionPasswordText' : 'rdp.prompt.linkPasswordText', { target: current.target, core: linkName })
               : t('rdp.prompt.passwordText', { target: current.target })
             : t('rdp.prompt.unknownText', { target: current.target })
@@ -139,11 +146,11 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
           <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('rdp.prompt.unknownHelp') }}</span></p>
         </template>
         <dl class="facts">
-          <template v-if="linkCore">
+          <template v-if="linkCore && !installAsk">
             <dt>{{ t('cores.tag.label') }}</dt>
             <dd data-testid="question-core" :data-core="current.core">{{ linkName }}</dd>
           </template>
-          <template v-else-if="coreTag(t, current.core)">
+          <template v-else-if="!installAsk && coreTag(t, current.core)">
             <dt>{{ t('cores.tag.label') }}</dt>
             <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
           </template>
@@ -162,7 +169,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
             <dd data-testid="rdp-prompt-session">{{ current.session }}</dd>
           </template>
           <dt>{{ t('prompt.label.purpose') }}</dt>
-          <dd data-testid="rdp-prompt-purpose">{{ current.purpose }}</dd>
+          <dd data-testid="rdp-prompt-purpose">{{ installAsk ? t('rdp.prompt.installPurpose') : current.purpose }}</dd>
           <template v-if="current.kind === 'password'">
             <dt>{{ t('rdp.prompt.label.certificate') }}</dt>
             <dd><code class="fingerprint-inline" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code></dd>

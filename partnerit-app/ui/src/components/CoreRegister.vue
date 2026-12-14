@@ -20,11 +20,19 @@
 // this form. Linking takes over the account's Windows session, so the step says that before it is sent: someone
 // signed in to that account at the computer itself loses the screen to the link.
 //
+// Installing the core: when the SSH or RDP step is sent, the window first checks the computer quietly
+// (`core_install_probe`: whether its ports answer, and an SSH login that asks nothing). When the right core is there the
+// core is added at once, as before; otherwise CoreInstall.vue takes the step's place and leads to installing
+// partnerit-core there (owner's request, 2026-12-14). Its Back comes back to the step with what was typed; its "add"
+// goes on with the adding as before. A destination the check cannot take (probe.rs `valid_host`) is added unchecked.
+//
 // "On this computer" asks the window to look for the local core again (`cores_detect`); when it is found the window
 // links it and this screen goes by itself.
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { asApiError, coresApi, type ApiError, type CoresView } from '../api'
+import { asApiError, coresApi, installApi, type ApiError, type CoresView, type InstallProbe } from '../api'
+import { sshTarget } from '../core-install'
+import CoreInstall from './CoreInstall.vue'
 import { codeChars, codeComplete, codeGroups, coreErrorText, cores, localListed } from '../cores'
 import { clearSshLinkNotice, sshLink } from '../ssh-link'
 import CoreForwardingFields, { type X11Choice } from './CoreForwardingFields.vue'
@@ -67,7 +75,11 @@ const kind = ref<Kind | null>(props.start === 'choose' ? null : props.start)
 const missing = ref(false)
 /** `link`: an SSH core added and linked at once, while ssh may ask (SshLinkPromptDialog.vue opens over this form);
  *  `rdpLink`: an RDP core added and linked at once, while the RDP connection asks (RdpPromptDialog.vue). */
-const busy = ref<null | 'detect' | 'pair' | 'add' | 'link' | 'rdpLink'>(null)
+const busy = ref<null | 'detect' | 'pair' | 'add' | 'link' | 'rdpLink' | 'probe'>(null)
+/** The installation view in the step's place, after a check that found no core of the window's version. */
+const installing = ref<{ transport: 'ssh' | 'rdp'; target: { host: string; user?: string; port?: number; rdpPort?: number }; probe: InstallProbe; account?: string } | null>(null)
+/** The computer being checked, for the busy line. */
+const probing = ref('')
 const notFound = ref(false)
 const problem = ref<string | null>(null)
 
@@ -311,9 +323,33 @@ async function pair(): Promise<void> {
   }
 }
 
-async function addSsh(): Promise<void> {
+/** The quiet check of the computer; null when it could not be made (the core is then added as before). */
+async function quietProbe(target: { host: string; user?: string; port?: number; rdpPort?: number }): Promise<InstallProbe | null> {
+  busy.value = 'probe'
+  probing.value = target.host
+  try {
+    return await installApi.probe(target.host, { ...target, interactive: false })
+  } catch {
+    return null
+  } finally {
+    busy.value = null
+  }
+}
+
+async function sendSsh(): Promise<void> {
   problem.value = null
   if (busy.value || !(await checkAll(['sshName', 'destination', 'options']))) return
+  const target = sshTarget(ssh.destination.trim(), optionLines())
+  const probe = target ? await quietProbe(target) : null
+  if (target && probe && !probe.core.matches) {
+    installing.value = { transport: 'ssh', target, probe }
+    return
+  }
+  await addSsh()
+}
+
+async function addSsh(): Promise<void> {
+  problem.value = null
   // The window links the new core at once when it becomes the active one (app_state.rs `register_ssh`).
   busy.value = props.activate || !cores.view?.active ? 'link' : 'add'
   try {
@@ -336,9 +372,21 @@ async function addSsh(): Promise<void> {
   }
 }
 
-async function addRdp(): Promise<void> {
+async function sendRdp(): Promise<void> {
   problem.value = null
   if (busy.value || !(await checkAll(['rdpHost', 'rdpAccount', 'rdpPort', 'rdpName']))) return
+  const target = { host: rdp.host.trim(), rdpPort: Number(rdp.port.trim()) }
+  const probe = await quietProbe(target)
+  // Nothing tells over RDP whether the core is there without a sign-in: the installation view offers it.
+  if (probe) {
+    installing.value = { transport: 'rdp', target, probe, account: rdp.account.trim() }
+    return
+  }
+  await addRdp()
+}
+
+async function addRdp(): Promise<void> {
+  problem.value = null
   // The window links the new core at once when it becomes the active one (app_state.rs `register_rdp`).
   busy.value = props.activate || !cores.view?.active ? 'rdpLink' : 'add'
   try {
@@ -372,12 +420,37 @@ watch(
   },
   { flush: 'post' },
 )
+// The line that says what the step is doing (the quiet check, the link) is under a long form: once it appears it is
+// brought into view, so a small window or a long translation does not hide that something runs.
+watch(
+  busy,
+  (now, before) => {
+    if (now && !before) busyEl.value?.scrollIntoView({ block: 'nearest' })
+  },
+  { flush: 'post' },
+)
 
 function submit(): void {
   if (step.value === 'choose') void choose()
   else if (step.value === 'wss') void pair()
-  else if (step.value === 'rdp') void addRdp()
-  else void addSsh()
+  else if (step.value === 'rdp') void sendRdp()
+  else void sendSsh()
+}
+
+/** The installation view's "add": back to the step, which adds the core as before. */
+async function installedAdd(): Promise<void> {
+  const transport = installing.value?.transport
+  installing.value = null
+  await nextTick()
+  if (transport === 'rdp') await addRdp()
+  else await addSsh()
+}
+
+/** The installation view's Back: the step again, with what was typed and the keyboard on its heading. */
+async function installBack(): Promise<void> {
+  installing.value = null
+  await nextTick()
+  heading.value?.focus()
 }
 
 // Pairing a known core again (a preset address on the WSS step) says so, with the core's name.
@@ -390,7 +463,18 @@ const title = computed(() =>
 </script>
 
 <template>
-  <form class="core-register" novalidate :data-step="step" data-testid="core-register" :aria-busy="busy ? 'true' : undefined" @submit.prevent="submit">
+  <CoreInstall
+    v-if="installing"
+    :transport="installing.transport"
+    :target="installing.target"
+    :probe="installing.probe"
+    :account="installing.account"
+    :heading-tag="headingTag"
+    :title-id="titleId"
+    @add="installedAdd"
+    @back="installBack"
+  />
+  <form v-else class="core-register" novalidate :data-step="step" data-testid="core-register" :aria-busy="busy ? 'true' : undefined" @submit.prevent="submit">
     <header class="core-register-head">
       <!-- In a dialog the choice step opens with the keyboard on its heading too: a ring on the first way would read as
            a choice already made (as on the first-start screen). -->
@@ -722,8 +806,8 @@ const title = computed(() =>
       <Icon name="alert" /><span>{{ problem }}</span>
     </p>
     <div v-if="busy" ref="busyEl" class="core-register-busy" role="status" tabindex="-1" data-testid="core-register-busy" :data-busy="busy">
-      <LoadingState :label="t(`cores.register.busy.${busy}`)" />
-      <span>{{ t(`cores.register.busy.${busy}`) }}</span>
+      <LoadingState :label="t(`cores.register.busy.${busy}`, { host: probing })" />
+      <span>{{ t(`cores.register.busy.${busy}`, { host: probing }) }}</span>
     </div>
     <SshLinkNotice v-if="busy === 'link'" />
 

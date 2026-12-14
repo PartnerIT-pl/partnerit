@@ -19,6 +19,10 @@
 // the server's questions, `off` for passwords and passphrases so that no WebView offers to store an SSH credential.
 // Paste is not blocked.
 //
+// The installation of a core (CoreInstall.vue) shows sudo's and su's password question of its run here too, in its own
+// view: it passes `answer` (the answer goes to `core_install_sudo_answer` instead of a core's ssh question), its own
+// `facts` and `fieldLabel`, and an `idBase` so its ids never meet the workspace dialog's.
+//
 // A question of the same kind for the same session that arrives right after an answer was sent is what `ssh` does
 // after a wrong password. It is a new question with an empty field, and it says so; only the fact that an answer was
 // sent is remembered for that, never the answer.
@@ -35,11 +39,22 @@ import ScrollArea from './ui/ScrollArea.vue'
 /** A question that follows an answer this soon is `ssh` asking again. */
 const AGAIN_MS = 20_000
 
-const props = defineProps<{
-  question: Question
-  /** On the session's tab: the line under the heading says whose ssh asks there (`asker`). */
-  asker?: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    question: Question
+    /** On the session's tab: the line under the heading says whose ssh asks there (`asker`). */
+    asker?: string
+    /** Where the answer goes instead of the core's ssh question (`prompt_answer`). */
+    answer?: (choice: PromptChoice, value?: string) => Promise<void>
+    /** The facts shown instead of the session's. */
+    facts?: { label: string; value: string; testid?: string }[]
+    /** The field's label instead of the one of the question's kind. */
+    fieldLabel?: string
+    /** The base of the element ids. */
+    idBase?: string
+  }>(),
+  { asker: undefined, answer: undefined, facts: undefined, fieldLabel: undefined, idBase: 'prompt' },
+)
 const { t, te } = useI18n()
 const q = computed(() => props.question)
 const key = computed(() => itemKey(q.value.core, q.value.id))
@@ -77,6 +92,7 @@ const icon = computed<IconName>(() => KIND_ICON[kind.value] ?? 'question')
 const where = computed(() => sessionOf(q.value.session, 'ssh', q.value.core ?? null))
 const account = computed(() => (where.value ? `${where.value.account}@${where.value.host}` : ''))
 const fieldLabel = computed(() => {
+  if (props.fieldLabel) return props.fieldLabel
   if (asksCode.value) return t('prompt.field.code')
   if (q.value.kind === 'password') return account.value ? t('prompt.field.passwordFor', { account: account.value }) : t('prompt.field.password')
   return te(`prompt.field.${q.value.kind}`) ? t(`prompt.field.${q.value.kind}`) : t('prompt.answer')
@@ -100,7 +116,8 @@ async function send(choice: PromptChoice): Promise<void> {
   problem.value = null
   lastAnswer.value = choice === 'text' ? { key: key.value, core: p.core ?? null, session: p.session, kind: p.kind, at: performance.now() } : null
   try {
-    await api.promptAnswer(p.id, choice, value, p.core)
+    if (props.answer) await props.answer(choice, value)
+    else await api.promptAnswer(p.id, choice, value, p.core)
   } catch (e) {
     problem.value = errorText(t, te, asApiError(e))
   } finally {
@@ -123,7 +140,7 @@ defineExpose({ cancel: () => send('cancel'), first })
     <div class="modal-head prompt-head">
       <Icon :name="icon" />
       <div class="prompt-heading">
-        <h2 id="prompt-title" data-testid="prompt-title">{{ title }}</h2>
+        <h2 :id="`${idBase}-title`" data-testid="prompt-title">{{ title }}</h2>
         <!-- On the session's tab: whose ssh asks, in the tab's own words. -->
         <p v-if="asker" class="prompt-asker" data-testid="prompt-asker">{{ asker }}</p>
       </div>
@@ -132,7 +149,13 @@ defineExpose({ cancel: () => send('cancel'), first })
     <p v-if="again" class="message" data-tone="warning" data-testid="prompt-again"><Icon name="refresh" /><span>{{ t('prompt.again') }}</span></p>
     <!-- What the question is about scrolls when the room is small; the field and the buttons stay in view. -->
     <ScrollArea :label="t('prompt.details')">
-      <dl class="facts">
+      <dl v-if="facts" class="facts">
+        <template v-for="f in facts" :key="f.label">
+          <dt>{{ f.label }}</dt>
+          <dd :data-testid="f.testid">{{ f.value }}</dd>
+        </template>
+      </dl>
+      <dl v-else class="facts">
         <template v-if="coreTag(t, question.core)">
           <dt>{{ t('cores.tag.label') }}</dt>
           <dd data-testid="question-core" :data-core="question.core">{{ coreTag(t, question.core) }}</dd>
@@ -151,9 +174,9 @@ defineExpose({ cancel: () => send('cancel'), first })
         <dt>{{ t('prompt.label.purpose') }}</dt>
         <dd data-testid="prompt-purpose">{{ question.purpose }}</dd>
       </dl>
-      <div class="quoted">
+      <div v-if="question.text" class="quoted">
         <p class="quoted-label">{{ asks }}</p>
-        <p id="prompt-text" class="prompt-text" data-testid="prompt-text">{{ question.text }}</p>
+        <p :id="`${idBase}-text`" class="prompt-text" data-testid="prompt-text">{{ question.text }}</p>
       </div>
       <p v-if="question.fingerprint" class="prompt-fingerprint" data-testid="prompt-fingerprint">
         <span class="quoted-label">{{ t('prompt.fingerprint') }}</span>
@@ -173,9 +196,9 @@ defineExpose({ cancel: () => send('cancel'), first })
     </div>
     <form v-else class="prompt-form" @submit.prevent="send('text')">
       <div class="field">
-        <label for="prompt-field" data-testid="prompt-label">{{ fieldLabel }}</label>
+        <label :for="`${idBase}-field`" data-testid="prompt-label">{{ fieldLabel }}</label>
         <input
-          id="prompt-field"
+          :id="`${idBase}-field`"
           ref="field"
           name="prompt-answer"
           type="password"
@@ -186,10 +209,10 @@ defineExpose({ cancel: () => send('cancel'), first })
           autocorrect="off"
           spellcheck="false"
           autofocus
-          aria-describedby="prompt-never-stored"
+          :aria-describedby="`${idBase}-never-stored`"
           :disabled="busy"
         />
-        <p id="prompt-never-stored" class="field-hint">{{ t('prompt.neverStored') }}</p>
+        <p :id="`${idBase}-never-stored`" class="field-hint">{{ answer ? t('cores.install.sudo.neverStored') : t('prompt.neverStored') }}</p>
       </div>
       <div class="actions">
         <button type="button" class="btn" data-testid="prompt-cancel" :disabled="busy" @click="send('cancel')">{{ t('prompt.cancel') }}</button>
@@ -197,7 +220,7 @@ defineExpose({ cancel: () => send('cancel'), first })
       </div>
     </form>
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="prompt-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
-    <p v-if="waitingQuestions" class="field-hint" data-testid="prompt-waiting">{{ t('prompt.waiting', { n: waitingQuestions }) }}</p>
+    <p v-if="waitingQuestions && !answer" class="field-hint" data-testid="prompt-waiting">{{ t('prompt.waiting', { n: waitingQuestions }) }}</p>
     </div>
   </div>
 </template>

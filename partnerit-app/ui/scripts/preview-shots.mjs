@@ -779,6 +779,34 @@ const VIEWS = [
   ['weblocal-detached', 'panel=sessions&scroll=web&webplace=local&link=reconnecting'],
   ['weblocal-host', 'dialog=web-host&webplace=local'],
   ['weblocal-refused', 'tab=1&refused=local'],
+  // Installing partnerit-core on the computer of a core being added (job-wg2v): every stage on the screen without a
+  // core, and the plan and a run in the dialog of the settings.
+  ['install-probing', 'screen=core-setup&setup=install-probing'],
+  ['install-login', 'screen=core-setup&setup=install-login'],
+  ['install-login-asking', 'screen=core-setup&setup=install-login-asking'],
+  ['install-unreachable', 'screen=core-setup&setup=install-unreachable'],
+  ['install-question', 'screen=core-setup&setup=install-question'],
+  ['install-question-missing', 'screen=core-setup&setup=install-question-missing'],
+  ['install-question-unknown', 'screen=core-setup&setup=install-question-unknown'],
+  ['install-plan', 'screen=core-setup&setup=install-plan'],
+  ['install-plan-user', 'screen=core-setup&setup=install-plan-user'],
+  ['install-file', 'screen=core-setup&setup=install-file'],
+  ['install-file-unverified', 'screen=core-setup&setup=install-file-unverified'],
+  ['install-instructions', 'screen=core-setup&setup=install-instructions'],
+  ['install-running', 'screen=core-setup&setup=install-running'],
+  ['install-sudo', 'screen=core-setup&setup=install-sudo'],
+  ['install-su', 'screen=core-setup&setup=install-su'],
+  ['install-done', 'screen=core-setup&setup=install-done'],
+  ['install-failed', 'screen=core-setup&setup=install-failed'],
+  ['install-shadowed', 'screen=core-setup&setup=install-shadowed'],
+  ['install-cancelled', 'screen=core-setup&setup=install-cancelled'],
+  ['install-rdp-check', 'screen=core-setup&setup=install-rdp-check'],
+  ['install-rdp-password', 'screen=core-setup&setup=install-rdp-password'],
+  ['install-rdp-question', 'screen=core-setup&setup=install-rdp-question'],
+  ['install-rdp-plan', 'screen=core-setup&setup=install-rdp-plan'],
+  ['install-rdp-consent', 'screen=core-setup&setup=install-rdp-consent'],
+  ['install-add-plan', 'dialog=core-add&cores=many&setup=install-plan'],
+  ['install-add-sudo', 'dialog=core-add&cores=many&setup=install-sudo'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],
@@ -798,7 +826,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
+const CRAMPED = new Set(['install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -2158,8 +2186,69 @@ async function keyChecks(mode, extra) {
     ok((await active()) === 'core-rdp-host' && (await shown('core-rdp-host-error')) && (await calls('core_register_rdp')) === '[]', 'an empty computer: Enter puts the keyboard on it with its error, nothing is sent', await active())
     await evaluate(`(() => { for (const [id, v] of [['core-rdp-host', 'win11.example.test'], ['core-rdp-account', 'LAB\\\\tester']]) { const f = document.querySelector('[data-testid=' + id + ']'); f.value = v; f.dispatchEvent(new Event('input')) } })()`)
     await evaluate(`document.querySelector('[data-testid=core-register-submit]').click()`)
+    // The quiet check cannot tell over RDP whether the core is there: it offers the sign-in to check, with the keyboard
+    // on its heading and nothing registered yet; "Add without installing" registers as before.
+    await waitFor(`document.querySelector('[data-testid=core-install][data-reason=rdp_check]')`)
+    await sleep(200)
+    ok((await active()) === 'core-install-title' && (await calls('core_register_rdp')) === '[]', 'the check offers a sign-in, with the keyboard on its heading, and registers nothing yet', await active())
+    await evaluate(`document.querySelector('[data-testid=core-install-skip]').click()`)
     await sleep(400)
     ok((await calls('core_register_rdp')) === JSON.stringify([{ core: { host: 'win11.example.test', port: 3389, account: 'LAB\\tester', activate: true, connectAtStart: false } }]), 'sending registers the RDP core once', await calls('core_register_rdp'))
+  })
+
+  // Installing partnerit-core (job-wg2v): nothing is chosen in advance in the question; Continue with nothing chosen puts
+  // the keyboard on the first way; the arrows choose the administrator's login, whose empty account is refused on its
+  // field; with it typed, Enter plans with that choice. In a run, sudo's question takes the keyboard, Enter answers it
+  // (only that it was answered is recorded), and once installed Enter adds the core.
+  await group(mode, 'installing a core', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    await open(`screen=core-setup&setup=install-question${extra}`)
+    await sleep(200)
+    ok((await active()) === 'core-install-title', 'the question opens with the keyboard on its heading', await active())
+    ok(await evaluate(`![...document.querySelectorAll('[data-testid=core-install-choices] input')].some((r) => r.checked)`), 'no way of installing is chosen in advance', 'a radio is checked')
+    await evaluate(`document.querySelector('[data-testid=core-install-primary]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await shown('core-install-choice-missing')) && (await evaluate(`document.activeElement?.name`)) === 'core-install-kind', 'Continue with nothing chosen says so and puts the keyboard on the ways', await active())
+    ok((await calls('core_install_plan')).split('install').length === 1, 'and plans nothing with a choice', await calls('core_install_plan'))
+    await key('ArrowDown')
+    await sleep(200)
+    ok((await evaluate(`document.querySelector('[data-testid=core-install-radio-elevated_login]').checked`)) && (await shown('core-install-admin')), 'ArrowDown chooses the administrator\'s login and its account field appears', await active())
+    await evaluate(`document.querySelector('[data-testid=core-install-admin]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await active()) === 'core-install-admin' && (await shown('core-install-admin-error')), 'an empty account: Enter keeps the keyboard on it with its error', await active())
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=core-install-admin]'); f.value = 'admin'; f.dispatchEvent(new Event('input')) })()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-install][data-stage=plan]')`, 3000)
+    await sleep(200)
+    ok((await active()) === 'core-install-title', 'Enter plans with that choice, with the keyboard on the plan\'s heading', await active())
+    ok((await calls('core_install_plan')).includes('"install":"elevated_login","admin":"admin"'), 'the plan is asked with the chosen way and account', await calls('core_install_plan'))
+
+    await open(`screen=core-setup&setup=install-sudo${extra}`)
+    await sleep(300)
+    ok((await active()) === 'prompt-field', "sudo's question takes the keyboard in the run's view", await active())
+    await evaluate(`document.activeElement.value = 'fake-sudo-pw-not-real'`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-install][data-outcome=installed]')`, 3000)
+    await sleep(200)
+    ok((await calls('core_install_sudo_answer')) === JSON.stringify([{ id: 77, choice: 'text' }]), 'Enter answers it, and only the choice is recorded', await calls('core_install_sudo_answer'))
+    ok((await active()) === 'core-install-title', 'the outcome has the keyboard on its heading', await active())
+    await evaluate(`document.querySelector('[data-testid=core-install-primary]').focus()`)
+    await key('Enter')
+    await sleep(400)
+    ok((await calls('core_register_ssh')).includes('deploy@build-01.example.test'), 'Enter on "Add the core" adds it as before', await calls('core_register_ssh'))
+
+    // In the settings' dialog in a small window the plan is taller than the room: the dialog scrolls, and Install, once
+    // it has the keyboard, is whole in view. In a run, Cancel is in view above the steps and the output.
+    await setup({ width: 800, height: 600 })
+    await open(`dialog=core-add&cores=many&setup=install-plan${extra}`)
+    await evaluate(`document.querySelector('[data-testid=core-install-primary]').focus()`)
+    await sleep(300)
+    const inView = (testid) => `(() => { const r = document.querySelector('[data-testid=${testid}]').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth ? 'ok' : [r.top, r.bottom, innerHeight].map(Math.round).join(' ') })()`
+    ok((await evaluate(inView('core-install-primary'))) === 'ok', 'a small window: Install in the dialog scrolls into view when it has the keyboard', await evaluate(inView('core-install-primary')))
+    await open(`screen=core-setup&setup=install-running${extra}`)
+    ok((await evaluate(inView('core-install-cancel'))) === 'ok', 'a small window: Cancel of a run is in view', await evaluate(inView('core-install-cancel')))
   })
 
   // The forwarding of an SSH core (job-4lj.111): "Forwarding…" opens the dialog with the keyboard on the X11 choice in

@@ -2,6 +2,14 @@
 // are visibly fake, and nothing here is a credential. scripts/check-no-preview.mjs fails the build if the marker
 // `PREVIEW-ONLY` or these values reach dist/.
 import type { DisplayView,
+  InstallKind,
+  InstallPlan,
+  InstallProbe,
+  InstallRdpProbe,
+  InstallReleaseFile,
+  InstallRoute,
+  InstallStep,
+  InstallSystem,
   AgentCliState,
   AgentEnded,
   AgentView,
@@ -267,8 +275,8 @@ export const hold2: HoldView = {
 
 /** The long error of an agent start that the application may return (English, not translated). */
 export const AGENT_START_ERROR =
-  'the hook helper /opt/partnerit/helpers/partnerit-hook-bridge speaks hook protocol 3, but the application 0.1.0 expects protocol 4.\n' +
-  'Reinstall the application, or rebuild the helpers together with it (partnerit-app/tests/e2e-window.sh builds both).'
+  'partnerit-core hook-bridge (/usr/bin/partnerit-core) speaks hook protocol 3, but the application 0.1.0 expects protocol 4.\n' +
+  'Install the partnerit-core package of the same version as the window (partnerit-app/tests/e2e-window.sh builds both).'
 
 export const prompts = (kind: string | null): PromptsView => ({
   questions: kind && questions[kind] ? [questions[kind]] : [],
@@ -748,4 +756,196 @@ export function refusedStepsLocal(): { kind: string; session: string | null; con
     { kind: 'relay_refused', session: WEB_NAME, conversation: null, at_ms: at - 20 * 60_000, summary: 'Connection to intranet.example.test:443', reason: 'not_public' },
     { kind: 'web_host', session: WEB_NAME, conversation: null, at_ms: at - 18 * 60_000, summary: 'Host cdn.assets-demo.example.net:443 asked by https://admin.example.test' },
   ]
+}
+
+// ---- installing partnerit-core on the computer of a core being added (CoreInstall.vue, `setup=install-…`)
+
+/** The window's version in the preview: the version every installation brings. */
+export const INSTALL_VERSION = '0.2.3'
+const RELEASE = `https://github.com/PartnerIT-pl/partnerit/releases/download/v${INSTALL_VERSION}`
+/** A visibly fake SHA-256. */
+export const FAKE_SHA = 'fa4efa4efa4efa4e00000000000000000000000000000000fa4efa4efa4efa4e'
+
+/** The Linux computer the scenarios check: what the probe read, by scenario. */
+function installSystem(scenario: string): InstallSystem {
+  const debian: InstallSystem = {
+    kernel: 'Linux', arch: 'x86_64', os_id: 'debian', os_name: 'Debian GNU/Linux 13 (trixie)', os_version: '13', package_manager: 'apt',
+    glibc: '2.41', privilege: 'sudo_password', internet: true,
+  }
+  if (scenario === 'install-question' || scenario === 'install-question-missing') return { ...debian, privilege: 'no_sudo' }
+  if (scenario === 'install-question-unknown') return { ...debian, privilege: 'sudo_unknown' }
+  if (scenario === 'install-su') return { ...debian, privilege: 'no_sudo' }
+  if (scenario === 'install-instructions') return { ...debian, os_name: 'Ubuntu 20.04.6 LTS', os_id: 'ubuntu', os_version: '20.04', glibc: '2.31' }
+  if (scenario.startsWith('install-file')) return { ...debian, internet: false }
+  return debian
+}
+
+/** `core_install_probe` of a scenario (fixtures of probe.rs's view); without one, the right core is there. */
+export function installProbe(scenario: string | null, host: string, user: string | null, interactive: boolean): InstallProbe {
+  const windows = host.startsWith('win11')
+  const base: InstallProbe = {
+    id: 'p1',
+    host,
+    user,
+    ssh: { resolved: { hostname: host, port: 22, user: user ?? 'operator', via_proxy: false }, port_open: true, login: 'ok', code: null, detail: null, system: installSystem(scenario ?? '') },
+    rdp: { port: 3389, port_open: windows },
+    core: { installed: INSTALL_VERSION, wanted: INSTALL_VERSION, matches: true, path: '/usr/bin/partnerit-core', scope: 'system' },
+    admin: 'yes',
+    installs: ['system', 'user'],
+    install: 'system',
+    register: { destination: user ? `${user}@${host}` : host, options: [] },
+  }
+  const missing = { ...base.core, installed: null, matches: false, path: null, scope: null }
+  if (windows) return { ...base, ssh: { ...base.ssh, port_open: false, login: 'not_tried', code: 'ssh_unreachable', system: null }, core: missing, admin: null, installs: [], install: null }
+  if (!scenario?.startsWith('install-')) return base
+  if (scenario === 'install-login' || (scenario === 'install-login-asking' && !interactive))
+    return { ...base, ssh: { ...base.ssh, login: 'failed', code: 'ssh_auth_failed', detail: 'deploy@build-01.example.test: Permission denied (publickey,password).', system: null }, core: missing, admin: null, installs: [], install: null }
+  if (scenario === 'install-unreachable')
+    return { ...base, ssh: { ...base.ssh, port_open: false, login: 'not_tried', code: 'ssh_unreachable', system: null }, rdp: { port: 3389, port_open: true }, core: missing, admin: null, installs: [], install: null }
+  const system = base.ssh.system!
+  const admin = system.privilege === 'sudo_unknown' ? 'unknown' : system.privilege === 'no_sudo' ? 'no' : 'yes'
+  const installs: InstallKind[] = admin === 'yes' ? ['system', 'user'] : admin === 'unknown' ? ['user', 'elevated_sudo', 'elevated_login', 'elevated_su'] : ['user', 'elevated_login', 'elevated_su']
+  // An older core in /usr/bin for the plan's scenarios; none elsewhere.
+  const old = scenario.startsWith('install-plan') || scenario === 'install-shadowed'
+  return {
+    ...base,
+    core: old ? { ...base.core, installed: '0.2.2', matches: false } : missing,
+    admin,
+    installs,
+    install: admin === 'yes' ? 'system' : null,
+  }
+}
+
+/** `core_install_probe_rdp`: a Windows account without administrator's rights (an administrator for the plan) and no core. */
+export function installRdpProbe(probe: string, account: string, scenario: string | null): InstallRdpProbe {
+  const admin = scenario === 'install-rdp-plan' || scenario === 'install-rdp-consent'
+  return {
+    probe,
+    account,
+    windows: { admin, elevated: false, uac: true, consent_admin: 5, arch: 'AMD64', cores: [] },
+    admin: admin ? 'yes' : 'no',
+    core: { installed: null, wanted: INSTALL_VERSION, matches: false, path: null, scope: null },
+    installs: ['user', 'elevated_login'],
+    install: admin ? 'user' : null,
+  }
+}
+
+const LINUX_FILE: InstallReleaseFile = {
+  format: 'deb',
+  name: `partnerit-core_${INSTALL_VERSION}_amd64.deb`,
+  url: `${RELEASE}/partnerit-core_${INSTALL_VERSION}_amd64.deb`,
+  sums_name: 'SHA256SUMS-linux',
+  sums_url: `${RELEASE}/SHA256SUMS-linux`,
+}
+const WINDOWS_FILE: InstallReleaseFile = {
+  format: 'windows_zip',
+  name: `partnerit-core-v${INSTALL_VERSION}-x86_64-pc-windows-msvc.zip`,
+  url: `${RELEASE}/partnerit-core-v${INSTALL_VERSION}-x86_64-pc-windows-msvc.zip`,
+  sums_name: 'SHA256SUMS-windows',
+  sums_url: `${RELEASE}/SHA256SUMS-windows`,
+}
+const fileView = (f: InstallReleaseFile, ext: string, sha: string | null) => ({
+  ...f,
+  sha256: sha,
+  dialog: { default_path: f.name, filters: [{ name: f.name, extensions: [ext] }] },
+  sums_dialog: { default_path: f.sums_name, filters: [{ name: f.sums_name, extensions: [] }] },
+})
+
+const APT = 'DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Use-Pty=0'
+const CORE_SEARCH = 'c=$(command -v partnerit-core || ls ~/.local/bin/partnerit-core /usr/local/bin/partnerit-core /usr/bin/partnerit-core 2>/dev/null | head -n 1)'
+
+/** The steps of a Linux plan (the shapes of plan.rs; the commands shortened but real in form). */
+function linuxSteps(install: InstallKind, route: InstallRoute, oldCore: boolean): InstallStep[] {
+  const steps: Omit<InstallStep, 'id'>[] = []
+  const f = LINUX_FILE
+  const fetch = (u: string) => `curl -fsSLO --retry 3 '${u}'`
+  const root: InstallStep['place'] = 'remote_root'
+  if (route === 'window_download') steps.push({ kind: 'download', place: 'window', condition: null, commands: [`download ${f.url}`, `download ${f.sums_url}`, `check the SHA-256 of ${f.name} against ${f.sums_name}`] })
+  if (route === 'window_file') steps.push({ kind: 'pick_file', place: 'window', condition: null, commands: [`the file ${f.name} chosen on this computer`] })
+  if (install === 'user') {
+    if (route === 'release_download') steps.push({ kind: 'release_file', place: 'remote', condition: null, commands: [fetch(f.url), fetch(f.sums_url), `grep ' ${f.name}$' ${f.sums_name} | sha256sum -c -`] })
+    else steps.push({ kind: 'receive', place: 'remote', condition: null, commands: [`cat <&3 > '${f.name}'`, `printf '%s  %s\\n' '${FAKE_SHA}' '${f.name}' | sha256sum -c -`] })
+    steps.push({
+      kind: 'install_user', place: 'remote', condition: null,
+      commands: [`dpkg-deb -x './${f.name}' x`, "[ -x x/usr/bin/partnerit-core ] || { echo 'the package holds no usr/bin/partnerit-core'; exit 1; }", 'mkdir -p ~/.local/bin ~/.local/lib/partnerit-core', 'cp x/usr/bin/partnerit-core ~/.local/bin/.partnerit-core.new && mv -f ~/.local/bin/.partnerit-core.new ~/.local/bin/partnerit-core', `printf '%s\\n' '${INSTALL_VERSION}' > ~/.local/lib/partnerit-core/version`],
+    })
+  } else if (route === 'repository') {
+    steps.push({ kind: 'prerequisites', place: root, condition: null, commands: [`${APT} update`, `${APT} install -y ca-certificates curl`] })
+    steps.push({ kind: 'repository', place: root, condition: null, commands: [fetch('https://partnerit-pl.github.io/partnerit/partnerit-release.deb'), `${APT} install -y ./partnerit-release.deb`, `${APT} update`] })
+    steps.push({ kind: 'install', place: root, condition: `apt-cache show 'partnerit-core=${INSTALL_VERSION}' >/dev/null 2>&1`, commands: [`${APT} install -y 'partnerit-core=${INSTALL_VERSION}'`] })
+    steps.push({ kind: 'release_file', place: root, condition: `! dpkg-query -W -f='\${Version}' partnerit-core 2>/dev/null | grep -qx '${INSTALL_VERSION}'`, commands: [fetch(f.url), fetch(f.sums_url), `grep ' ${f.name}$' ${f.sums_name} | sha256sum -c -`, `${APT} install -y './${f.name}'`] })
+  } else if (route === 'release_download') {
+    steps.push({ kind: 'prerequisites', place: root, condition: null, commands: [`${APT} update`, `${APT} install -y ca-certificates curl`] })
+    steps.push({ kind: 'release_file', place: root, condition: null, commands: [fetch(f.url), fetch(f.sums_url), `grep ' ${f.name}$' ${f.sums_name} | sha256sum -c -`, `${APT} install -y './${f.name}'`] })
+  } else {
+    const su = install === 'elevated_su'
+    steps.push({ kind: 'receive', place: su ? 'remote' : root, condition: null, commands: [su ? `head -c "$PIT_SIZE" <&3 > '${f.name}'` : `cat <&3 > '${f.name}'`, `printf '%s  %s\\n' '${FAKE_SHA}' '${f.name}' | sha256sum -c -`] })
+    steps.push({ kind: 'install_file', place: root, condition: null, commands: [`${APT} install -y './${f.name}'`] })
+  }
+  if (oldCore && install !== 'elevated_login') steps.push({ kind: 'stop_old_core', place: 'remote', condition: null, commands: [CORE_SEARCH, '[ -z "$c" ] || "$c" stop || true'] })
+  const expected = install === 'user' ? '"$HOME/.local/bin/partnerit-core"' : '/usr/bin/partnerit-core'
+  steps.push({ kind: 'verify', place: 'remote', condition: null, commands: [CORE_SEARCH, "printf 'found %s\\n' \"$c\"", `printf 'expected %s\\n' ${expected}`, `${expected} --version`] })
+  return steps.map((s, i) => ({ ...s, id: i + 1 }))
+}
+
+/** The steps of a Windows plan. */
+function windowsSteps(install: InstallKind, route: InstallRoute): InstallStep[] {
+  const f = WINDOWS_FILE
+  const dir = install === 'user' ? "(Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT')" : "(Join-Path $env:ProgramFiles 'PartnerIT')"
+  const steps: Omit<InstallStep, 'id'>[] = [
+    route === 'window_download'
+      ? { kind: 'download', place: 'window', condition: null, commands: [`download ${f.url}`, `download ${f.sums_url}`, `check the SHA-256 of ${f.name} against ${f.sums_name}`] }
+      : { kind: 'pick_file', place: 'window', condition: null, commands: [`the file ${f.name} chosen on this computer`] },
+  ]
+  if (install !== 'user') steps.push({ kind: 'check_elevation', place: 'remote_windows', condition: null, commands: ["if (-not (@(whoami /groups /fo csv /nh | ConvertFrom-Csv -Header n,t,s,a | ForEach-Object { $_.s }) -contains 'S-1-16-12288')) { 'partnerit-install: failed not_elevated'; exit 1 }"] })
+  steps.push({ kind: 'install_file', place: 'remote_windows', condition: null, commands: [`$zip = Join-Path $drive '${f.name}'`, `if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '${FAKE_SHA.toUpperCase()}') { 'partnerit-install: failed checksum'; exit 1 }`, `Expand-Archive $zip -DestinationPath ${dir} -Force`, "'partnerit-install: ok'"] })
+  steps.push({ kind: 'verify', place: 'remote_windows', condition: null, commands: [`& (Join-Path ${dir} 'partnerit-core.exe') --version`] })
+  return steps.map((s, i) => ({ ...s, id: i + 1 }))
+}
+
+/** `core_install_plan` of a scenario: the question while no choice was made, else the steps. */
+export function installPlan(scenario: string, probe: InstallProbe, args: { transport?: string; route?: string; install?: string; admin?: string }, n: number): InstallPlan {
+  const rdp = args.transport === 'rdp'
+  const sys = probe.ssh.system
+  const base = {
+    id: `i${n}`,
+    probe: probe.id,
+    transport: (rdp ? 'rdp' : 'ssh') as 'ssh' | 'rdp',
+    version: INSTALL_VERSION,
+    admin: null as string | null,
+    chosen: null,
+    instructions: null,
+    root: null as InstallPlan['root'],
+    register: rdp ? { host: probe.host, account: 'tester' } : probe.register,
+  }
+  if (!rdp && scenario === 'install-instructions')
+    return { ...base, state: 'instructions', question: null, install: null, installs: [], route: 'instructions', routes: [], steps: [], file: fileView(LINUX_FILE, 'deb', null), instructions: { reason: 'glibc_too_old', file: LINUX_FILE } }
+  const installs: InstallKind[] = rdp ? ['user', 'elevated_login'] : probe.installs
+  const rdpDefault: InstallKind | null = scenario === 'install-rdp-plan' ? 'user' : scenario === 'install-rdp-consent' ? 'elevated_login' : null
+  const install = (args.install as InstallKind | undefined) ?? (rdp ? rdpDefault : probe.install)
+  const file = rdp ? fileView(WINDOWS_FILE, 'zip', null) : fileView(LINUX_FILE, 'deb', null)
+  if (!install) {
+    const admin = rdp ? 'no' : (probe.admin ?? 'no')
+    return { ...base, state: 'question', question: { kind: 'elevation', admin, installs }, install: null, installs, route: 'instructions', routes: [], steps: [], file }
+  }
+  const online = !scenario.startsWith('install-file')
+  const routes: InstallRoute[] = rdp
+    ? [...(online ? (['window_download'] as InstallRoute[]) : []), 'window_file']
+    : install === 'user'
+      ? [...(sys?.internet ? (['release_download'] as InstallRoute[]) : []), ...(online ? (['window_download'] as InstallRoute[]) : []), 'window_file']
+      : [...(sys?.internet ? (['repository', 'release_download'] as InstallRoute[]) : []), ...(online ? (['window_download'] as InstallRoute[]) : []), 'window_file']
+  const wanted = args.route as InstallRoute | undefined
+  const route = wanted && routes.includes(wanted) ? wanted : routes[0]
+  const steps = rdp ? windowsSteps(install, route) : linuxSteps(install, route, probe.core.installed !== null)
+  const root: InstallPlan['root'] = rdp ? null : install === 'system' ? (sys?.privilege === 'root' ? 'root' : 'sudo') : install === 'elevated_sudo' ? 'sudo' : install === 'elevated_login' ? 'admin_login' : install === 'elevated_su' ? 'su' : null
+  return { ...base, state: 'ready', question: null, install, installs, admin: install === 'elevated_login' ? (args.admin ?? 'Administrator') : null, route, routes, steps, file: { ...file, sha256: online ? FAKE_SHA : null }, root }
+}
+
+/** What a run says (the computer's own words, fake), by step kind. */
+export const INSTALL_OUTPUT: Record<string, string[]> = {
+  prerequisites: ['Hit:1 http://deb.debian.org/debian trixie InRelease', 'Reading package lists...', 'ca-certificates is already the newest version (20250419).', 'curl is already the newest version (8.14.1-2).'],
+  repository: ['Selecting previously unselected package partnerit-release.', 'Unpacking partnerit-release (1) ...', 'Setting up partnerit-release (1) ...', 'Get:2 https://partnerit-pl.github.io/partnerit/apt stable InRelease [2,481 B]'],
+  install: ['Reading package lists...', 'The following packages will be upgraded:', '  partnerit-core', `Get:1 https://partnerit-pl.github.io/partnerit/apt stable/main amd64 partnerit-core amd64 ${INSTALL_VERSION} [9,912 kB]`, `Unpacking partnerit-core (${INSTALL_VERSION}) over (0.2.2) ...`],
+  stop_old_core: ['the core stopped'],
+  verify: ['found /usr/bin/partnerit-core', 'expected /usr/bin/partnerit-core', 'same yes', `partnerit-core ${INSTALL_VERSION}`],
 }

@@ -163,6 +163,19 @@
 //   setup=rdp|rdp-errors|rdp-link  with screen=core-setup (or dialog=core-add): the RDP step empty, sent empty, or
 //                         filled and sent: the window links the core and its RDP link asks for the certificate
 //                         (rdplink=password: for the password) over the form
+//   setup=install-<state> with screen=core-setup (or dialog=core-add): the installation of partnerit-core on the computer
+//                         of the core being added (CoreInstall.vue). SSH (deploy@build-01.example.test): probing (the
+//                         quiet check runs), login (the quiet login was refused), login-asking (the login that may ask,
+//                         with ssh's password question), unreachable (no SSH, Remote Desktop answers), question (no
+//                         administrator's rights), question-missing (Continue with nothing chosen), question-unknown
+//                         (sudo without a group; an administrator's login chosen), plan (an older core, the repository
+//                         route), plan-user (Change… to this account only), file (neither side online: the person's
+//                         file), file-unverified (a file chosen, no checksum file), instructions (glibc too old),
+//                         running, sudo, su (the password question in the run), done, failed, shadowed, cancelled.
+//                         RDP (tester on win11.example.test): rdp-check, rdp-password (the sign-in's password question),
+//                         rdp-question (an account without rights; an administrator's account typed), rdp-plan,
+//                         rdp-consent (an administrator's session that UAC does not elevate). Without such a scenario the
+//                         quiet check finds the right core and the core is added as before
 //   dialog=core-stop      with cores=many or rdp: the question before "End all and stop" of the WSS core;
 //                         stop=refused: the core refuses it (another window is linked to it); stop=done: it is
 //                         confirmed, so the row shows the stopped core
@@ -174,7 +187,7 @@ import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
-import type { AgentEnded, AgentView, AppState, AuditFilter, CoreRow, HoldView, Incident, PromptsView, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
+import type { AgentEnded, AgentView, AppState, AuditFilter, CoreRow, HoldView, Incident, InstallOutcome, InstallPlan, InstallProbe, PromptsView, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
 import { services } from '../services'
 import { setShownCore, shownCore } from '../api'
 import { itemKey } from '../cores'
@@ -437,6 +450,75 @@ let prompts = placed(F.prompts(dialog === 'again' ? 'password' : dialog && dialo
 /** What the page asked for, for the keyboard checks of the screenshot script (never a typed value). */
 const calls: { cmd: string; args: Record<string, unknown> }[] = []
 
+// ---- the installation of a core (`setup=install-…`, CoreInstall.vue): the probe and plan in force, and the run
+let installProbeView: InstallProbe | null = null
+let installPlanView: InstallPlan | null = null
+let installPlans = 0
+let installFinish: ((o: InstallOutcome) => void) | null = null
+let installSudoAnswered: ((choice: string) => void) | null = null
+
+/** A run of the plan as the window reports it: the steps' events and output, then its outcome, by scenario. */
+function runInstall(plan: string): Promise<InstallOutcome> {
+  const s = q.get('setup') ?? ''
+  const steps = installPlanView?.steps ?? []
+  const step = (id: number, state: string, rc: number | null = null) => emit('core-install-step', { plan, step: id, state, rc })
+  const out = (id: number, line: string) => emit('core-install-output', { plan, step: id, line })
+  const tick = () => new Promise((r) => setTimeout(r, 20))
+  const doStep = async (id: number, kind: string) => {
+    await step(id, 'running')
+    for (const l of F.INSTALL_OUTPUT[kind] ?? []) await out(id, l)
+    await tick()
+    await step(id, 'done', 0)
+  }
+  return new Promise((resolve) => {
+    installFinish = (o) => {
+      installFinish = null
+      void emit('core-install-finished', { plan, outcome: o })
+      resolve(o)
+    }
+    const installed: InstallOutcome = { state: 'installed', version: F.INSTALL_VERSION, core_reports: F.INSTALL_VERSION, path: installPlanView?.install === 'user' ? '/home/deploy/.local/bin/partnerit-core' : '/usr/bin/partnerit-core' }
+    void (async () => {
+      const stopAt = s === 'install-running' || s === 'install-failed' ? 3 : ['install-sudo', 'install-su', 'install-cancelled', 'install-rdp-consent'].includes(s) ? 2 : steps.length + 1
+      for (const st of steps) if (st.id < stopAt) await doStep(st.id, st.kind)
+      const at = steps.find((x) => x.id === stopAt)
+      if (s === 'install-running' || s === 'install-cancelled') {
+        if (at) {
+          await step(at.id, 'running')
+          for (const l of F.INSTALL_OUTPUT[at.kind] ?? []) await out(at.id, l)
+        }
+        return
+      }
+      if ((s === 'install-sudo' || s === 'install-su') && at) {
+        await step(at.id, 'running')
+        installSudoAnswered = async (choice) => {
+          installSudoAnswered = null
+          if (choice === 'cancel') return installFinish?.({ state: 'cancelled', step: at.id })
+          await tick()
+          await step(at.id, 'done', 0)
+          for (const st of steps) if (st.id > at.id) await doStep(st.id, st.kind)
+          installFinish?.(installed)
+        }
+        void emit('core-install-sudo-prompt', { plan, id: 77, host: installProbeView?.host ?? '', kind: s === 'install-su' ? 'su' : 'sudo', account: s === 'install-su' ? 'root' : 'deploy' })
+        return
+      }
+      if (s === 'install-failed' && at) {
+        await step(at.id, 'running')
+        for (const l of ['Reading package lists...', 'Building dependency tree...', `E: Version '${F.INSTALL_VERSION}' for 'partnerit-core' was not found`]) await out(at.id, l)
+        await step(at.id, 'failed', 100)
+        return installFinish?.({ state: 'failed', code: 'step_failed', step: at.id, detail: `E: Version '${F.INSTALL_VERSION}' for 'partnerit-core' was not found`, version: null })
+      }
+      if (s === 'install-rdp-consent' && at) {
+        await step(at.id, 'running')
+        await out(at.id, 'partnerit-install: failed not_elevated')
+        await step(at.id, 'failed', 1)
+        return installFinish?.({ state: 'failed', code: 'windows_elevation_needs_consent', step: at.id, detail: 'the session of this administrator is not elevated (UAC)', version: null })
+      }
+      if (s === 'install-shadowed') return installFinish?.({ state: 'failed', code: 'core_shadowed', step: null, detail: '/usr/local/bin/partnerit-core', version: F.INSTALL_VERSION })
+      installFinish?.(installed)
+    })()
+  })
+}
+
 /** The state of the application's tools (`tools=`): failed for a reason, starting, or ready. */
 const toolsParam = q.get('tools')
 const toolsRetry = q.get('toolsretry')
@@ -474,7 +556,7 @@ mockIPC(
   async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>
     // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
-    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer')
+    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer' && cmd !== 'core_install_sudo_answer')
       // A pairing code is a credential: the call is noted without its arguments.
       calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd.startsWith('display_view_') || cmd === 'core_register_wss' ? {} : args })
     // The registry of systems and the knowledge base (kb-mock.ts).
@@ -549,6 +631,35 @@ mockIPC(
         emitCores()
         return coresList
       }
+ // The installation of a core (`setup=install-…`): without such a scenario the right core is already there.
+      case 'core_install_probe': {
+        const scenario = q.get('setup')
+        if (scenario === 'install-probing' || (scenario === 'install-login-asking' && args.interactive)) return new Promise(() => {})
+        installProbeView = F.installProbe(scenario, String(args.host), (args.user as string | undefined) ?? null, Boolean(args.interactive))
+        return installProbeView
+      }
+      case 'core_install_probe_rdp':
+        if (q.get('setup') === 'install-rdp-password') return new Promise(() => {})
+        return F.installRdpProbe(String(args.probe), String(args.account), q.get('setup'))
+      case 'core_install_plan':
+        installPlanView = F.installPlan(q.get('setup') ?? '', installProbeView!, args as { transport?: string; route?: string; install?: string; admin?: string }, ++installPlans)
+        return installPlanView
+      case 'core_install_file': {
+        const verified = Boolean(args.sumsPath)
+        installPlanView = { ...installPlanView!, chosen: { sha256: F.FAKE_SHA, verified } }
+        return { file: { name: installPlanView.file!.name, size: 10_394_112, sha256: F.FAKE_SHA, verified }, plan: installPlanView }
+      }
+      case 'core_install_run':
+        return runInstall(String(args.plan))
+      case 'core_install_cancel':
+        installFinish?.({ state: 'cancelled', step: 2 })
+        return null
+      case 'core_install_sudo_answer':
+        // Only which question and which choice: never the value.
+        calls.push({ cmd, args: { id: args.id, choice: args.choice } })
+        void emit('core-install-sudo-prompt-withdrawn', { plan: installPlanView?.id, id: args.id })
+        installSudoAnswered?.(String(args.choice))
+        return null
       case 'core_activate':
         coresList = { ...coresList, active: String(args.id), cores: coresList.cores.map((c) => ({ ...c, active: c.id === args.id })) }
         emitCores()
@@ -1336,7 +1447,8 @@ async function setupScenario(): Promise<void> {
   const setup = q.get('setup')
   if (!setup) return
   await until(() => document.querySelector('[data-testid=core-register]'))
-  const kind = setup === 'local-missing' ? 'local' : setup.startsWith('ssh') ? 'ssh' : setup.startsWith('rdp') ? 'rdp' : setup === 'choose-missing' ? null : 'wss'
+  const kind =
+    setup === 'local-missing' ? 'local' : setup.startsWith('ssh') || (setup.startsWith('install-') && !setup.startsWith('install-rdp')) ? 'ssh' : setup.startsWith('rdp') || setup.startsWith('install-rdp') ? 'rdp' : setup === 'choose-missing' ? null : 'wss'
   if (kind) click(`core-kind-radio-${kind}`)
   await nextTick()
   click('core-register-submit')
@@ -1346,11 +1458,18 @@ async function setupScenario(): Promise<void> {
     click('core-register-submit')
     return
   }
+  if (setup.startsWith('install-')) {
+    await installScenario(setup)
+    return
+  }
   if (setup === 'rdp-link') {
     type('core-rdp-host', 'win11.example.test')
     type('core-rdp-account', 'tester')
     type('core-rdp-name', 'Windows test computer')
     click('core-register-submit')
+    // The quiet check cannot tell over RDP whether the core is there: the core is added without the sign-in to check.
+    await until(() => document.querySelector('[data-testid=core-install][data-reason=rdp_check]'))
+    click('core-install-skip')
     await until(() => document.querySelector('[data-testid=core-register-busy]'))
     // The window's RDP link asks under the new core's id, as rdp_link.rs does.
     const ask = F.rdpLinkQuestions[q.get('rdplink') === 'password' ? 'password' : 'unknown']
@@ -1376,6 +1495,116 @@ async function setupScenario(): Promise<void> {
     type('core-code', 'FAKE-C0DE-0000-0001')
     if (setup !== 'wss-filled') click('core-register-submit')
   }
+}
+
+/** The stage of the installation view, once it shows it. */
+const installAt = (stage: string, extra = '') => until(() => document.querySelector(`[data-testid=core-install][data-stage=${stage}]${extra}`))
+
+/** The installation of a core (`setup=install-…`): the SSH step (or the RDP one) sent, then the steps to the state. */
+async function installScenario(setup: string): Promise<void> {
+  const rdp = setup.startsWith('install-rdp')
+  if (rdp) {
+    type('core-rdp-host', 'win11.example.test')
+    type('core-rdp-account', 'tester')
+  } else type('core-destination', 'deploy@build-01.example.test')
+  click('core-register-submit')
+  if (setup === 'install-probing') {
+    await until(() => document.querySelector('[data-testid=core-register-busy][data-busy=probe]'))
+    return
+  }
+  await until(() => document.querySelector('[data-testid=core-install]'))
+  const primary = () => click('core-install-primary')
+  const choose = async (k: string) => {
+    document.querySelector<HTMLInputElement>(`[data-testid=core-install-radio-${k}]`)?.click()
+    await nextTick()
+  }
+  switch (setup) {
+    case 'install-login':
+    case 'install-unreachable':
+      return void (await installAt('probe'))
+    case 'install-login-asking': {
+      await installAt('probe')
+      primary()
+      await until(() => document.querySelector('[data-testid=core-install-busy][data-busy=login]'))
+      const question: SshLinkQuestion = {
+        id: 501,
+        core: 'install:build-01.example.test',
+        kind: 'password',
+        text: "deploy@build-01.example.test's password:",
+        fingerprint: null,
+        purpose: 'PartnerIT core installation ssh deploy@build-01.example.test',
+        yes_no: false,
+      }
+      linkPrompts = [...linkPrompts, question]
+      void emit('ssh-link-prompt', question)
+      return void (await until(() => document.querySelector('[data-testid=ssh-link-prompt]')))
+    }
+    case 'install-question':
+      return void (await installAt('question'))
+    case 'install-question-missing':
+      await installAt('question')
+      primary()
+      return void (await until(() => document.querySelector('[data-testid=core-install-choice-missing]')))
+    case 'install-question-unknown':
+      await installAt('question')
+      await choose('elevated_login')
+      await until(() => document.querySelector('[data-testid=core-install-admin]'))
+      type('core-install-admin', 'admin')
+      return
+    case 'install-plan':
+    case 'install-file':
+    case 'install-instructions':
+      return void (await installAt(setup === 'install-instructions' ? 'instructions' : 'plan'))
+    case 'install-plan-user':
+      await installAt('plan')
+      click('core-install-change')
+      await installAt('question')
+      await choose('user')
+      primary()
+      return void (await installAt('plan', ' [data-install=user]'))
+    case 'install-file-unverified':
+      await installAt('plan')
+      click('core-install-pick')
+      return void (await until(() => document.querySelector('[data-testid=core-install-unverified]')))
+    case 'install-su':
+      await installAt('question')
+      await choose('elevated_su')
+      primary()
+      await installAt('plan', ' [data-install=elevated_su]')
+      primary()
+      return void (await until(() => document.querySelector('[data-testid=core-install-sudo] [data-testid=prompt-field]')))
+    case 'install-rdp-check':
+      return void (await installAt('probe'))
+    case 'install-rdp-password': {
+      primary()
+      await until(() => document.querySelector('[data-testid=core-install-busy][data-busy=rdp]'))
+      const core = 'install:rdp:win11.example.test'
+      rdpPrompts = [{ ...F.rdpLinkQuestions.password, id: 9101, session: core, purpose: 'PartnerIT link tester@win11.example.test:3389' }]
+      void emit('rdp-prompts', { questions: rdpPrompts }, core)
+      return void (await until(() => document.querySelector('[data-testid=rdp-prompt]')))
+    }
+    case 'install-rdp-question':
+      primary()
+      await installAt('question')
+      await choose('elevated_login')
+      await until(() => document.querySelector('[data-testid=core-install-admin]'))
+      type('core-install-admin', 'LAB\\admin')
+      return
+    case 'install-rdp-plan':
+      primary()
+      return void (await installAt('plan'))
+  }
+  // The runs: from the plan, Install.
+  if (setup === 'install-rdp-consent') primary()
+  await installAt('plan')
+  primary()
+  if (setup === 'install-running') return void (await until(() => document.querySelector('[data-testid=core-install-step][data-state=running]')))
+  if (setup === 'install-sudo') return void (await until(() => document.querySelector('[data-testid=core-install-sudo] [data-testid=prompt-field]')))
+  if (setup === 'install-cancelled') {
+    await until(() => document.querySelector('[data-testid=core-install-step][data-state=running]'))
+    click('core-install-cancel')
+  }
+  await installAt('outcome')
 }
 
 /** The list of cores in the settings and its questions (`dialog=cores`, `core-add`, `core-remove…`, `core-repair`). */

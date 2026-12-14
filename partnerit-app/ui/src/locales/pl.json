@@ -92,7 +92,7 @@
     "agent_cli_missing": "{name} nie jest zainstalowany na komputerze rdzenia PartnerIT: nie znaleziono polecenia {command}.",
     "agent_cli_unknown": "Nieznany agent ({detail}).",
     "agent_directory_invalid": "Katalog roboczy nie istnieje albo nie jest katalogiem: {detail}",
-    "agent_bridge_missing": "Brakuje programu pomocniczego aplikacji, więc nie można uruchamiać agentów: {detail}",
+    "agent_bridge_missing": "Nie można uruchamiać agentów: partnerit-core, który łączy je z PartnerIT (jako partnerit-core mcp-bridge i partnerit-core hook-bridge), nie znajduje się w {detail}. Zainstaluj pakiet partnerit-core w tej samej wersji co to okno.",
     "agent_start_failed": "Nie udało się uruchomić agenta: {detail}",
     "session_failed": "Operacja na sesji się nie udała: {detail}",
     "session_not_paused": "Klawisze trafiają do tej sesji tylko wtedy, gdy wstrzymasz na niej agentów.",
@@ -157,7 +157,34 @@
     "not_current_window": "Z tym rdzeniem jest teraz połączone inne okno PartnerIT, więc tylko ono może go zatrzymać.",
     "web_window_detached": "Okno nie jest połączone z rdzeniem, a przeglądarka tej sesji działa na tym komputerze. Spróbuj ponownie, gdy połączenie wróci.",
     "web_files_local": "Pliki tej sesji zostają na tym komputerze: jej przeglądarka działa tutaj, nie na rdzeniu.",
-    "relay_refused": "Rdzeń nie otworzył połączenia: {reason}."
+    "relay_refused": "Rdzeń nie otworzył połączenia: {reason}.",
+    "install_host_invalid": "Tej nazwy komputera nie da się użyć do sprawdzenia.",
+    "install_user_invalid": "Tej nazwy konta nie da się użyć do sprawdzenia.",
+    "install_port_invalid": "Port musi być liczbą od 1 do 65535.",
+    "install_probe_not_found": "PartnerIT nie ma już wyniku sprawdzenia tego komputera. Wróć i wyślij krok ponownie.",
+    "install_account_invalid": "Tego konta Windows nie da się użyć: użytkownik albo DOMENA\\użytkownik.",
+    "install_version_invalid": "Tej wersji okna nie da się zainstalować w ten sposób.",
+    "install_route_invalid": "Nieznany sposób dostarczenia pliku.",
+    "install_install_invalid": "Nieznany sposób instalacji.",
+    "install_admin_invalid": "Nazwa konta nie może zawierać spacji, {'@'} ani cudzysłowów ani zaczynać się od myślnika.",
+    "install_admin_needed": "Wpisz konto administratora.",
+    "install_not_offered": "Ten sposób instalacji nie jest dostępny dla tego komputera.",
+    "install_transport_invalid": "Przez to połączenie nie da się zainstalować rdzenia.",
+    "install_plan_not_found": "PartnerIT nie ma już tego planu. Wróć i wyślij krok ponownie.",
+    "install_no_file": "W tym planie nie wybiera się pliku.",
+    "install_file_name_mismatch": "Plik musi się nazywać dokładnie {expected}, a wybrany plik to {got}.",
+    "install_file_unreadable": "Nie udało się odczytać wybranego pliku.",
+    "install_sums_unreadable": "Nie udało się odczytać pliku sum kontrolnych albo jest on większy niż 64 KiB.",
+    "install_file_not_in_sums": "Plik sum kontrolnych nie zawiera {name}.",
+    "install_file_checksum_mismatch": "SHA-256 pliku różni się od sumy z pliku sum kontrolnych. Nie instaluj go: pobierz go ponownie.",
+    "install_probe_incomplete": "Sprawdzenie nie odczytało wszystkiego z komputera. Sprawdź ponownie.",
+    "install_running": "Instalacja już trwa.",
+    "install_choice_needed": "Najpierw wybierz sposób instalacji partnerit-core.",
+    "install_nothing_to_run": "Ten plan nie ma nic do wykonania.",
+    "install_file_needed": "Najpierw wybierz plik.",
+    "install_file_unverified": "Potwierdź plik bez potwierdzonej sumy kontrolnej albo wybierz jego plik sum kontrolnych.",
+    "install_not_running": "Instalacja nie trwa.",
+    "windows_probe_incomplete": "Sprawdzenie w sesji Windows nie zostało dokończone."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -258,7 +285,8 @@
       "confirm": "Potwierdzenie",
       "su_password": "Hasło dla su",
       "other": "Pytanie ssh",
-      "code": "Kod jednorazowy"
+      "code": "Kod jednorazowy",
+      "sudo_password": "Hasło dla sudo"
     },
     "session": "Sesja: {session}",
     "fingerprint": "Odcisk klucza",
@@ -279,7 +307,8 @@
       "keyboard_interactive": "Twoja odpowiedź",
       "su_password": "Hasło dla su",
       "code": "Kod jednorazowy",
-      "passwordFor": "Hasło konta {account}"
+      "passwordFor": "Hasło konta {account}",
+      "sudo_password": "Hasło dla sudo"
     },
     "neverStored": "Wpisywane znaki są ukryte. Odpowiedź trafia tylko do ssh i nigdzie nie jest zapisywana.",
     "label": {
@@ -1331,7 +1360,9 @@
       "field": "Hasło konta {account}",
       "neverStored": "Wpisywane znaki są ukryte. Hasło trafia tylko do połączenia RDP: agent go nie widzi i nigdzie nie jest zapisywane.",
       "submit": "Połącz",
-      "windowsSessionPasswordText": "Okno otwiera sesję Windows rdzenia PartnerIT „{core}” przez Pulpit zdalny i loguje się do {target} na to konto. Hasło wpisujesz Ty."
+      "windowsSessionPasswordText": "Okno otwiera sesję Windows rdzenia PartnerIT „{core}” przez Pulpit zdalny i loguje się do {target} na to konto. Hasło wpisujesz Ty.",
+      "installPasswordText": "PartnerIT loguje się do {target}, żeby sprawdzić lub zainstalować tam partnerit-core. Wpisz hasło konta Windows.",
+      "installPurpose": "Sprawdzenie lub instalacja partnerit-core"
     },
     "state": {
       "READY": "Sterują agenci",
@@ -1840,7 +1871,8 @@
         "pair": "Parowanie… Jeśli do tamtego rdzenia jest podłączone okno, zostanie poproszone o potwierdzenie. Może to potrwać do dwóch minut.",
         "add": "Dodawanie rdzenia…",
         "link": "Łączenie z rdzeniem przez SSH… Jeśli ssh poprosi o hasło, kod albo potwierdzenie klucza jumphosta, otworzy się okno z pytaniem.",
-        "rdpLink": "Łączenie z rdzeniem przez RDP… Otworzy się okno z pytaniem o hasło do konta, a za pierwszym razem także o certyfikat komputera."
+        "rdpLink": "Łączenie z rdzeniem przez RDP… Otworzy się okno z pytaniem o hasło do konta, a za pierwszym razem także o certyfikat komputera.",
+        "probe": "Sprawdzanie, czy na {host} jest zainstalowany partnerit-core…"
       },
       "repair": {
         "title": "Ponowne parowanie z „{name}”",
@@ -1923,7 +1955,7 @@
         "ssh_host_key_failed": "Jeśli klucz jumphosta zmienił się z powodu, który znasz, usuń stary klucz z known_hosts poleceniem ssh-keygen -R z nazwą jumphosta i spróbuj ponownie. W przeciwnym razie zapytaj administratora jumphosta, zanim zaakceptujesz nowy klucz.",
         "ssh_unreachable": "Sprawdź sieć, nazwę jumphosta i jego port SSH, a potem spróbuj ponownie.",
         "remote_core_missing": "Zainstaluj partnerit-core na jumphoście albo dodaj jego katalog do PATH logowań nieinteraktywnych: ssh uruchamia polecenie bez powłoki logowania, więc ustawienia zapisane tylko w ~/.profile nie działają.",
-        "ssh_askpass_unavailable": "Uruchom PartnerIT ponownie. Jeśli to się powtórzy, zainstaluj program jeszcze raz: może brakować pomocnika okna do pytań ssh (partnerit-askpass).",
+        "ssh_askpass_unavailable": "Uruchom PartnerIT ponownie. Jeśli to się powtórzy, zainstaluj program jeszcze raz: może brakować partnerit-core, który w trybie askpass przekazuje pytania ssh.",
         "transport_off": "Na jumphoście włącz przełącznik w pliku core.toml rdzenia (ssh = true dla SSH, wss = true dla połączeń przez sieć) i uruchom rdzeń ponownie albo połącz się z nim w inny sposób.",
         "core_link_stopped": "Okno nie łączy się samo z zatrzymanym rdzeniem. Spróbuj ponownie, aby połączyć się z nim od nowa.",
         "rdp_auth_failed": "Sprawdź konto, a także domenę, jeśli ją ma, i spróbuj ponownie: hasło zostanie zapytane od nowa.",
@@ -2055,6 +2087,324 @@
         "display": "sesje graficzne: {n}",
         "holds": "odrzucone polecenia: {n}"
       }
+    },
+    "install": {
+      "back": "Wstecz",
+      "skip": "Dodaj bez instalowania",
+      "busy": {
+        "login": "Logowanie do {host}… Jeśli ssh zapyta o hasło albo o potwierdzenie klucza hosta, otworzy się okno z pytaniem.",
+        "rdp": "Logowanie do Windows na {host}… Okno zapyta o hasło konta, a za pierwszym razem także o certyfikat komputera.",
+        "check": "Ponowne sprawdzanie {host}…",
+        "plan": "Przygotowywanie kroków…",
+        "file": "Sprawdzanie pliku…"
+      },
+      "probe": {
+        "auth": {
+          "title": "Zalogować się do {host}, żeby sprawdzić partnerit-core?",
+          "intro": "PartnerIT nie zalogował się jako {who} Twoimi kluczami SSH ani przez agenta, więc nie wie, czy jest tam partnerit-core {version}. Zaloguj się hasłem, żeby to sprawdzić i w razie potrzeby go zainstalować.",
+          "primary": "Zaloguj i sprawdź"
+        },
+        "hostkey": {
+          "title": "Zalogować się do {host}, żeby sprawdzić partnerit-core?",
+          "intro": "ssh nie zna jeszcze klucza hosta {host}, więc ciche sprawdzenie się nie zalogowało. Zaloguj się, żeby zobaczyć i potwierdzić klucz; potem PartnerIT sprawdzi, czy jest tam partnerit-core {version}.",
+          "primary": "Zaloguj i sprawdź"
+        },
+        "unreachable": {
+          "title": "{host} nie odpowiada przez SSH",
+          "intro": "ssh nie połączył się z {host} na porcie {sshPort}. Sprawdź nazwę i port. Jeśli do komputera prowadzi droga, z której sprawdzenie nie umie skorzystać, dodaj rdzeń mimo to.",
+          "primary": "Sprawdź ponownie"
+        },
+        "shell": {
+          "title": "PartnerIT nie może sprawdzić {host}",
+          "intro": "Logowanie działa, ale powłoka konta nie wykonuje poleceń sprawdzenia. W ten sposób partnerit-core instaluje się tylko na komputerach z Linuksem.",
+          "primary": "Dodaj bez instalowania"
+        },
+        "other": {
+          "title": "Nie udało się sprawdzić {host}",
+          "intro": "Ciche sprawdzenie przerwało się, zanim ustaliło, czy jest tam partnerit-core {version}. Zaloguj się, żeby sprawdzić, albo dodaj rdzeń bez sprawdzania.",
+          "primary": "Zaloguj i sprawdź"
+        },
+        "rdp_check": {
+          "title": "Sprawdzić partnerit-core na {host}?",
+          "intro": "Pulpit zdalny na {host} odpowiada. PartnerIT może raz zalogować się jako {account}, sprawdzić, czy jest tam partnerit-core {version}, i zainstalować go, jeśli go brakuje. Windows zapyta o hasło konta przy tym logowaniu i ponownie przy łączeniu z rdzeniem.",
+          "primary": "Zaloguj i sprawdź"
+        },
+        "rdp_unreachable": {
+          "title": "Pulpit zdalny na {host} nie odpowiada",
+          "intro": "Komputer nie odpowiedział na porcie {port}. Sprawdź nazwę i port oraz czy na komputerze jest włączony pulpit zdalny.",
+          "primary": "Sprawdź ponownie"
+        },
+        "rdp_failed": {
+          "title": "Nie udało się zalogować do {host}",
+          "intro": "Logowanie w celu sprawdzenia partnerit-core się nie powiodło. Spróbuj jeszcze raz albo dodaj rdzeń bez sprawdzania.",
+          "primary": "Zaloguj ponownie"
+        },
+        "rdpHint": "Pulpit zdalny na {host} odpowiada. Komputer z Windows dodaje się opcją „Na komputerze z Windows, przez RDP”.",
+        "code": {
+          "probe_timed_out": "{host} nie odpowiedział na sprawdzenie w wyznaczonym czasie.",
+          "ssh_failed": "ssh nie zalogował się do {host}."
+        }
+      },
+      "question": {
+        "title": "Jak zainstalować partnerit-core na {host}?",
+        "intro": {
+          "no": "Konto {account} nie ma na {host} uprawnień administratora. PartnerIT nie zdecyduje za Ciebie: zainstaluj partnerit-core tylko dla tego konta albo dla wszystkich użytkowników z uprawnieniami administratora.",
+          "unknown": "Na {host} jest sudo, ale {account} nie należy do żadnej grupy administratorów, więc PartnerIT nie wie, czy sudo na to pozwoli. Zainstaluj partnerit-core tylko dla tego konta albo dla wszystkich użytkowników z uprawnieniami administratora."
+        },
+        "introWindows": "Konto Windows {account} nie jest administratorem na {host} albo jego sesja nie ma podwyższonych uprawnień. PartnerIT nie zdecyduje za Ciebie: zainstaluj partnerit-core tylko dla tego konta albo dla wszystkich użytkowników przez konto administratora.",
+        "legend": "Instalacja partnerit-core",
+        "missing": "Wybierz sposób instalacji partnerit-core.",
+        "admin": "Konto administratora na {host}",
+        "adminWindows": "Konto administratora Windows",
+        "adminHint": "PartnerIT zaloguje się do {host} jeszcze raz, na to konto. ssh i sudo mogą zapytać o jego hasło; wtedy PartnerIT zapyta Ciebie.",
+        "adminHintWindows": "Konto z grupy Administratorzy na {host}: użytkownik albo DOMENA\\użytkownik. Windows zapyta o jego hasło przy logowaniu.",
+        "adminMissing": "Wpisz konto administratora.",
+        "adminInvalid": "Nazwa konta nie może zawierać spacji, {'@'} ani cudzysłowów ani zaczynać się od myślnika.",
+        "submit": "Dalej"
+      },
+      "kind": {
+        "ssh": {
+          "system": {
+            "title": "Dla wszystkich użytkowników, z uprawnieniami {account}",
+            "hint": "{account} jest administratorem (root albo sudo): pakiet trafi do /usr, tak jak instaluje go menedżer pakietów."
+          },
+          "user": {
+            "title": "Tylko dla konta {account}",
+            "hint": "Bez uprawnień administratora. Rdzeń trafi do ~/.local/bin konta {account} i tylko to konto będzie mogło się z nim łączyć."
+          },
+          "elevated_sudo": {
+            "title": "Dla wszystkich użytkowników, przez sudo jako {account}",
+            "hint": "sudo zdecyduje, czy {account} może instalować jako root. Może zapytać o hasło konta albo odmówić."
+          },
+          "elevated_login": {
+            "title": "Dla wszystkich użytkowników, po zalogowaniu jako administrator",
+            "hint": "PartnerIT zaloguje się do {host} jeszcze raz, na wskazane przez Ciebie konto administratora. To konto samo jest rootem albo zostaje nim przez sudo."
+          },
+          "elevated_su": {
+            "title": "Dla wszystkich użytkowników, przez su z hasłem roota",
+            "hint": "Przez logowanie konta {account}: su zapyta o hasło roota, a PartnerIT zapyta o nie Ciebie."
+          }
+        },
+        "windows": {
+          "system": {
+            "title": "Dla wszystkich użytkowników, z uprawnieniami {account}",
+            "hint": "Sesja konta {account} ma podwyższone uprawnienia: rdzeń trafi do %ProgramFiles%\\PartnerIT."
+          },
+          "user": {
+            "title": "Tylko dla konta {account}",
+            "hint": "Bez uprawnień administratora. Rdzeń trafi do %LOCALAPPDATA%\\Programs\\PartnerIT konta {account}."
+          },
+          "elevated_login": {
+            "title": "Dla wszystkich użytkowników, po zalogowaniu jako administrator",
+            "hint": "PartnerIT zaloguje się na wskazane przez Ciebie konto administratora Windows. Zadziała to tylko wtedy, gdy sesja tego konta ma podwyższone uprawnienia: wbudowany Administrator albo wyłączone UAC."
+          }
+        }
+      },
+      "facts": {
+        "computer": "Komputer",
+        "rights": "Uprawnienia",
+        "now": "Zainstalowany teraz",
+        "version": "Do zainstalowania",
+        "install": "Dla kogo",
+        "none": "Brak partnerit-core",
+        "installed": "partnerit-core {version}",
+        "installedAt": "partnerit-core {version}, {path}",
+        "unknownVersion": "partnerit-core w nieznanej wersji, {path}",
+        "windows": "Windows, {arch}",
+        "windowsAdmin": "Administrator; sesja bez podwyższonych uprawnień (UAC)",
+        "windowsAdminElevated": "Administrator; sesja z podwyższonymi uprawnieniami",
+        "windowsNoAdmin": "Nie jest administratorem",
+        "admin": {
+          "yes": "Administrator (root albo sudo)",
+          "unknown": "Jest sudo, ale konto nie należy do grupy administratorów",
+          "no": "Brak uprawnień administratora"
+        }
+      },
+      "plan": {
+        "title": "Instalacja partnerit-core na {host}",
+        "titleUpdate": "Aktualizacja partnerit-core na {host}",
+        "intro": "PartnerIT wykona te kroki po wybraniu „Zainstaluj” i będzie pokazywać ich wyniki na bieżąco. Wcześniej nic się nie uruchomi.",
+        "change": "Zmień…",
+        "routes": "Skąd wziąć plik",
+        "recommended": "(zalecane)",
+        "commands": "Polecenia ({n})",
+        "condition": "Tylko jeśli:",
+        "submit": "Zainstaluj"
+      },
+      "route": {
+        "repository": {
+          "title": "Z repozytorium pakietów PartnerIT",
+          "hint": "{host} doda repozytorium projektu dla {manager} i zainstaluje z niego pakiet, więc kolejne aktualizacje przyjdą tą samą drogą."
+        },
+        "release_download": {
+          "title": "{host} pobierze plik wydania",
+          "hint": "Komputer pobierze {name}, sprawdzi go według {sums} i zainstaluje."
+        },
+        "window_download": {
+          "title": "PartnerIT pobierze plik i go prześle",
+          "hint": "Dla komputera bez internetu: ten komputer pobierze {name} i {sums}, sprawdzi je i prześle plik przez to samo logowanie."
+        },
+        "window_file": {
+          "title": "Plik z tego komputera",
+          "hint": "Gdy żaden z komputerów nie ma dostępu do wydania: wybierzesz {name} w oknie wyboru pliku, a PartnerIT go prześle."
+        },
+        "instructions": {
+          "title": "Ręcznie",
+          "hint": "Nic się nie uruchomi."
+        }
+      },
+      "root": {
+        "sudo": "sudo może zapytać o hasło konta {account}. PartnerIT zapyta Cię o nie tylko wtedy i przekaże odpowiedź wyłącznie do sudo.",
+        "su": "su zapyta o hasło roota. PartnerIT zapyta Cię o nie i przekaże je wyłącznie do su.",
+        "admin_login": "PartnerIT zaloguje się do {host} jeszcze raz, jako {admin}. Jeśli ssh albo sudo zapyta o hasło tego konta, PartnerIT zapyta Ciebie.",
+        "user": "Rdzeń trafi do katalogu domowego {account}. Tylko to konto będzie mogło się z nim łączyć; root i inne konta pozostaną bez zmian.",
+        "windowsLogin": "PartnerIT zaloguje się do Windows jako {admin}. Windows zainstaluje rdzeń dla wszystkich tylko wtedy, gdy ta sesja ma podwyższone uprawnienia; w przeciwnym razie instalacja zatrzyma się, zanim cokolwiek skopiuje.",
+        "windowsUser": "Rdzeń trafi do profilu tego konta; inne konta pozostaną bez zmian."
+      },
+      "file": {
+        "legend": "Plik",
+        "hint": "Wybierz {name} na tym komputerze, na przykład z pendrive’a. Nazwa musi się zgadzać co do znaku, bo zawiera wersję.",
+        "pick": "Wybierz plik…",
+        "pickAgain": "Wybierz inny plik…",
+        "pickSums": "Wybierz {name}…",
+        "dialogTitle": "Wybierz {name}",
+        "sumsDialogTitle": "Wybierz {name}",
+        "size": "Rozmiar",
+        "mib": "{n} MiB",
+        "verified": "Jego SHA-256 zgadza się z sumą z {sums}.",
+        "unverified": "Żaden plik sum kontrolnych nie potwierdza tego pliku. Wybierz {sums} z tego samego wydania, żeby go sprawdzić, albo sam porównaj SHA-256 powyżej.",
+        "accept": "Sprawdziłem ten plik sam; zainstaluj go bez potwierdzonej sumy kontrolnej",
+        "acceptNeeded": "Potwierdź plik albo wybierz jego plik sum kontrolnych.",
+        "needed": "Najpierw wybierz {name}."
+      },
+      "instructions": {
+        "title": "Ręczna instalacja partnerit-core na {host}",
+        "reason": {
+          "login_needed": "PartnerIT nie zalogował się do {host}, więc nie wie, czego ten komputer potrzebuje.",
+          "unsupported_system": "PartnerIT publikuje partnerit-core dla Linuksa z dpkg, rpm albo pacmanem oraz dla Windows. Na {host} działa {os}.",
+          "unsupported_architecture": "PartnerIT publikuje partnerit-core tylko dla x86_64 i aarch64, a {host} to {arch}.",
+          "glibc_too_old": "partnerit-core wymaga glibc 2.35 lub nowszego, a na {host} jest glibc {glibc}.",
+          "remote_shell_unsupported": "Logowanie działa, ale powłoka konta nie jest powłoką POSIX, więc PartnerIT nie może wykonać swoich kroków.",
+          "no_file": "Żaden plik wydania partnerit-core {version} nie pasuje do {host}.",
+          "no_route": "PartnerIT nie znalazł sposobu, żeby dostarczyć plik na {host} przy tej instalacji.",
+          "other": "PartnerIT nie zainstaluje sam partnerit-core na {host}."
+        },
+        "byHand": "Zainstaluj go sam z tych plików wydania, a potem dodaj rdzeń:",
+        "file": "Plik wydania",
+        "sums": "Sumy kontrolne",
+        "add": "Dodaj rdzeń",
+        "again": "Sprawdź ponownie"
+      },
+      "run": {
+        "title": "Instalowanie partnerit-core na {host}…",
+        "intro": "Anulowanie kończy logowanie. Menedżer pakietów, który już pracuje na {host}, może jeszcze dokończyć tam swoją transakcję.",
+        "introWindows": "Anulowanie kończy logowanie. Krok w Windows pokazuje swoje wyniki dopiero po zakończeniu.",
+        "progress": "Ukończone kroki: {done} z {total}",
+        "stepNow": "Krok {n} z {total}: {step}",
+        "rc": "kod wyjścia {rc}",
+        "output": "Wyniki poleceń",
+        "dropped": "Pierwsze wiersze ({n}) nie są już pokazywane.",
+        "noOutput": "Na razie brak wyników.",
+        "cancel": "Anuluj instalację"
+      },
+      "state": {
+        "pending": "czeka",
+        "running": "trwa",
+        "done": "gotowe",
+        "failed": "nie powiódł się",
+        "skipped": "pominięty",
+        "stopped": "przerwany"
+      },
+      "step": {
+        "prerequisites": "Instalacja curl i certyfikatów potrzebnych w kolejnych krokach",
+        "keyring": "Przygotowanie bazy kluczy pacmana",
+        "key": "Dodanie klucza podpisu PartnerIT do pacmana",
+        "repository": "Dodanie repozytorium pakietów PartnerIT",
+        "upgrade": "Aktualizacja pakietów systemu",
+        "install": "Instalacja pakietu partnerit-core",
+        "release_file": "Pobranie i sprawdzenie pliku wydania",
+        "release_file_install": "Pobranie, sprawdzenie i instalacja pliku wydania",
+        "download": "Pobranie i sprawdzenie pliku",
+        "pick_file": "Użycie pliku wybranego na tym komputerze",
+        "receive": "Odebranie pliku i sprawdzenie jego SHA-256",
+        "install_file": "Instalacja pliku",
+        "install_file_windows": "Sprawdzenie pliku i rozpakowanie go do folderu instalacji",
+        "install_user": "Instalacja dla tego konta w ~/.local",
+        "check_elevation": "Sprawdzenie, czy sesja Windows ma podwyższone uprawnienia",
+        "verify": "Sprawdzenie zainstalowanego rdzenia",
+        "stop_old_core": "Zatrzymanie starego rdzenia"
+      },
+      "place": {
+        "window": "Na tym komputerze",
+        "remote": "Na {host}, jako {account}",
+        "remote_root": "Na {host}, jako root",
+        "remote_windows": "W sesji Windows konta {account}"
+      },
+      "sudo": {
+        "computer": "Komputer",
+        "account": "Hasło konta",
+        "purpose": "Instalacja partnerit-core {version}",
+        "fieldSudo": "Hasło konta {account}",
+        "fieldSu": "Hasło roota",
+        "neverStored": "Wpisywane znaki są ukryte. Odpowiedź trafi tylko do sudo albo su na tamtym komputerze i nie jest nigdzie zapisywana."
+      },
+      "outcome": {
+        "installed": {
+          "title": "partnerit-core {version} jest zainstalowany na {host}",
+          "intro": "Teraz PartnerIT doda rdzeń i połączy się z nim.",
+          "introAt": "Zainstalowano w {path}. Teraz PartnerIT doda rdzeń i połączy się z nim.",
+          "add": "Dodaj rdzeń"
+        },
+        "failed": {
+          "title": "Instalacja na {host} nie została dokończona"
+        },
+        "cancelled": {
+          "title": "Instalacja na {host} została anulowana",
+          "intro": "Kroki, które się zakończyły, pozostają wykonane na {host}."
+        },
+        "again": "Spróbuj ponownie",
+        "showPlan": "Pokaż plan",
+        "forAccount": "Zainstaluj tylko dla tego konta",
+        "said": "Komputer odpowiedział:",
+        "code": {
+          "ssh_auth_failed": "{host} nie przyjął logowania SSH.",
+          "ssh_host_key_failed": "ssh nie przyjął klucza hosta {host}.",
+          "ssh_unreachable": "ssh nie połączył się z {host}.",
+          "remote_shell_unsupported": "Powłoka konta na {host} nie wykonała kroków.",
+          "ssh_failed": "Logowanie SSH do {host} się nie powiodło.",
+          "sudo_password_wrong": "sudo nie przyjęło hasła.",
+          "sudo_not_allowed": "sudo nie pozwala kontu {account} instalować jako root.",
+          "sudo_needs_tty": "sudo na {host} wymaga terminala, którego instalacja nie ma.",
+          "sudo_failed": "sudo nie wykonało kroków roota.",
+          "su_password_wrong": "su nie przyjęło hasła roota.",
+          "su_failed": "su nie wykonało kroków roota.",
+          "step_failed": "Krok „{step}” się nie powiódł.",
+          "run_interrupted": "Połączenie zerwało się w trakcie kroku „{step}”.",
+          "version_mismatch": "Po instalacji rdzeń na {host} nie podaje wersji {version}.",
+          "core_not_found": "Po instalacji nie znaleziono partnerit-core na {host}.",
+          "core_shadowed": "partnerit-core {version} jest zainstalowany, ale połączenie z {host} uruchomiłoby najpierw inny rdzeń: {path}.",
+          "download_failed": "Ten komputer nie pobrał albo nie sprawdził pliku wydania.",
+          "file_unreadable": "Nie udało się odczytać pliku.",
+          "windows_elevation_needs_consent": "Windows nie podwyższył uprawnień sesji administratora. Przy włączonym UAC robi to tylko okno UAC na ekranie tamtego komputera, a PartnerIT nie odpowiada na nie za Ciebie. Nic nie zostało skopiowane.",
+          "windows_not_administrator": "Konto nie jest administratorem na {host}, więc nie może instalować dla wszystkich użytkowników. Nic nie zostało skopiowane.",
+          "other": "Instalacja się nie powiodła ({code})."
+        },
+        "next": {
+          "sudo_password_wrong": "Spróbuj ponownie i wpisz hasło konta {account}.",
+          "sudo_not_allowed": "Pokaż plan i wybierz inny sposób: tylko dla tego konta albo przez konto administratora.",
+          "sudo_needs_tty": "Pokaż plan i wybierz inny sposób: su z hasłem roota albo konto administratora.",
+          "su_password_wrong": "Spróbuj ponownie i wpisz hasło roota.",
+          "step_failed": "Wyniki poleceń pokazują, co odpowiedział komputer. Usuń przyczynę na {host} i spróbuj ponownie albo wybierz w planie inny sposób.",
+          "download_failed": "Sprawdź połączenie tego komputera z internetem albo wybierz plik sam w planie.",
+          "version_mismatch": "Sprawdź, który pakiet partnerit-core jest zainstalowany na {host}.",
+          "core_shadowed": "Usuń tamten rdzeń albo też go zaktualizuj, a potem spróbuj ponownie.",
+          "windows_elevation_needs_consent": "Zainstaluj tylko dla tego konta albo zainstaluj dla wszystkich z konta, którego sesja ma podwyższone uprawnienia: wbudowanego Administratora albo administratora na komputerze z wyłączonym UAC.",
+          "windows_not_administrator": "Zainstaluj tylko dla tego konta albo wskaż w planie konto administratora."
+        },
+        "shadowed": {
+          "title": "partnerit-core {version} jest zainstalowany na {host}, ale pierwszeństwo ma inny rdzeń"
+        }
+      }
     }
   },
   "coreLink": {
@@ -2138,12 +2488,21 @@
     },
     "label": {
       "jumphost": "Jumphost",
-      "core": "Rdzeń"
+      "core": "Rdzeń",
+      "computer": "Komputer"
     },
     "notice": {
       "touch": "Dotknij klucza sprzętowego.",
       "says": "ssh informuje:"
-    }
+    },
+    "introInstall": "PartnerIT loguje się przez SSH do {destination}, żeby sprawdzić lub zainstalować tam partnerit-core, a ssh czeka na Twoją odpowiedź.",
+    "installKind": {
+      "host_key_unknown": "Nieznany klucz hosta komputera",
+      "host_key_retry": "Nieznany klucz hosta komputera",
+      "password": "Hasło SSH",
+      "keyboard_interactive": "Pytanie komputera"
+    },
+    "hostKeyHelpInstall": "Zaakceptuj tylko wtedy, gdy odcisk zgadza się z tym, który podał Ci administrator komputera. ssh zapisze wtedy klucz w known_hosts."
   },
   "files": {
     "progress": "{sent} z {size}",

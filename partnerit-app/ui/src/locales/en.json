@@ -92,7 +92,7 @@
     "agent_cli_missing": "{name} is not installed on the PartnerIT core's computer: the command {command} was not found.",
     "agent_cli_unknown": "Unknown agent ({detail}).",
     "agent_directory_invalid": "The working directory does not exist or is not a directory: {detail}",
-    "agent_bridge_missing": "A helper program of the application is missing, so agents cannot be started: {detail}",
+    "agent_bridge_missing": "Agents cannot be started: partnerit-core, which connects them to PartnerIT (as partnerit-core mcp-bridge and partnerit-core hook-bridge), is not at {detail}. Install the partnerit-core package of the same version as this window.",
     "agent_start_failed": "The agent could not be started: {detail}",
     "session_failed": "The session action failed: {detail}",
     "session_not_paused": "Keys reach this session only while you have paused the agents on it.",
@@ -157,7 +157,34 @@
     "not_current_window": "Another PartnerIT window is linked to this core now, so only that window can stop it.",
     "web_window_detached": "The window is not linked to the core, and this session’s browser runs on this computer. Try again when the link is back.",
     "web_files_local": "The files of this session stay on this computer: its browser runs here, not on the core.",
-    "relay_refused": "The core did not open the connection: {reason}."
+    "relay_refused": "The core did not open the connection: {reason}.",
+    "install_host_invalid": "The computer’s name cannot be used for the check.",
+    "install_user_invalid": "The account name cannot be used for the check.",
+    "install_port_invalid": "The port must be a number from 1 to 65535.",
+    "install_probe_not_found": "PartnerIT no longer has the check of this computer. Go back and send the step again.",
+    "install_account_invalid": "The Windows account cannot be used: user, or DOMAIN\\user.",
+    "install_version_invalid": "The window’s version cannot be installed this way.",
+    "install_route_invalid": "That way of bringing the file is not known.",
+    "install_install_invalid": "That way of installing is not known.",
+    "install_admin_invalid": "An account name has no spaces, {'@'} or quotes, and does not start with a dash.",
+    "install_admin_needed": "Enter the administrator’s account.",
+    "install_not_offered": "That way of installing is not offered for this computer.",
+    "install_transport_invalid": "This kind of connection cannot install the core.",
+    "install_plan_not_found": "PartnerIT no longer has this plan. Go back and send the step again.",
+    "install_no_file": "This plan has no file to choose.",
+    "install_file_name_mismatch": "The file must be named exactly {expected}; the chosen file is {got}.",
+    "install_file_unreadable": "The chosen file could not be read.",
+    "install_sums_unreadable": "The checksum file could not be read, or it is larger than 64 KiB.",
+    "install_file_not_in_sums": "The checksum file does not list {name}.",
+    "install_file_checksum_mismatch": "The file’s SHA-256 is not the one the checksum file lists. Do not install it: download it again.",
+    "install_probe_incomplete": "The check did not read the computer completely. Check again.",
+    "install_running": "The installation is already running.",
+    "install_choice_needed": "Choose how to install partnerit-core first.",
+    "install_nothing_to_run": "This plan has nothing to run.",
+    "install_file_needed": "Choose the file first.",
+    "install_file_unverified": "Confirm the file without a confirmed checksum, or choose its checksum file.",
+    "install_not_running": "The installation is not running.",
+    "windows_probe_incomplete": "The check in the Windows session did not finish."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -258,7 +285,8 @@
       "confirm": "Confirmation",
       "su_password": "Password for su",
       "other": "Question from ssh",
-      "code": "One-time code"
+      "code": "One-time code",
+      "sudo_password": "Password for sudo"
     },
     "session": "Session: {session}",
     "fingerprint": "Fingerprint of the key",
@@ -279,7 +307,8 @@
       "keyboard_interactive": "Your answer",
       "su_password": "Password for su",
       "code": "One-time code",
-      "passwordFor": "Password for {account}"
+      "passwordFor": "Password for {account}",
+      "sudo_password": "Password for sudo"
     },
     "neverStored": "Typed characters are hidden. The answer goes only to ssh and is never stored.",
     "label": {
@@ -1331,7 +1360,9 @@
       "field": "Password for {account}",
       "neverStored": "Typed characters are hidden. The password goes only to the RDP connection: the agent never sees it, and it is not stored.",
       "submit": "Connect",
-      "windowsSessionPasswordText": "The window opens the Windows session of the PartnerIT core “{core}” over Remote Desktop and signs in to {target} with this account. You type its password."
+      "windowsSessionPasswordText": "The window opens the Windows session of the PartnerIT core “{core}” over Remote Desktop and signs in to {target} with this account. You type its password.",
+      "installPasswordText": "PartnerIT is signing in to {target} to check or install partnerit-core there. Enter the Windows account’s password.",
+      "installPurpose": "Checking or installing partnerit-core"
     },
     "state": {
       "READY": "Agents have control",
@@ -1840,7 +1871,8 @@
         "pair": "Pairing… If a window is attached to that core, it is asked to confirm. This can take up to two minutes.",
         "add": "Adding the core…",
         "link": "Linking the core over SSH… If ssh asks for a password, a code or to confirm the jumphost's key, a dialog opens for it.",
-        "rdpLink": "Linking the core over RDP… A dialog asks for the account's password, and the first time for the computer's certificate."
+        "rdpLink": "Linking the core over RDP… A dialog asks for the account's password, and the first time for the computer's certificate.",
+        "probe": "Checking whether partnerit-core is installed on {host}…"
       },
       "repair": {
         "title": "Pair again with “{name}”",
@@ -1923,7 +1955,7 @@
         "ssh_host_key_failed": "If the jumphost's key changed for a reason you know, remove the old key from known_hosts with ssh-keygen -R and the jumphost's name, then try again. Otherwise ask the jumphost's administrator before you accept a new key.",
         "ssh_unreachable": "Check the network, the jumphost's name and its SSH port, then try again.",
         "remote_core_missing": "Install partnerit-core on the jumphost, or add its directory to the PATH of non-interactive logins: ssh runs the command without a login shell, so settings made only in ~/.profile do not apply.",
-        "ssh_askpass_unavailable": "Restart PartnerIT. If it happens again, install it anew: the window's helper for ssh's questions (partnerit-askpass) may be missing.",
+        "ssh_askpass_unavailable": "Restart PartnerIT. If it happens again, install it anew: partnerit-core, whose askpass mode passes ssh's questions to the window, may be missing.",
         "transport_off": "On the jumphost, turn the switch on in the core's core.toml (ssh = true for SSH, wss = true for the web) and restart the core, or reach the core another way.",
         "core_link_stopped": "The window does not link a stopped core by itself. Try again to link it anew.",
         "rdp_auth_failed": "Check the account, and its domain if it has one, then try again: the password is asked anew.",
@@ -2055,6 +2087,324 @@
         "display": "display sessions: {n}",
         "holds": "commands refused: {n}"
       }
+    },
+    "install": {
+      "back": "Back",
+      "skip": "Add without installing",
+      "busy": {
+        "login": "Logging in to {host}… If ssh asks for a password or to confirm the host key, a dialog opens for it.",
+        "rdp": "Signing in to Windows on {host}… A dialog asks for the account’s password, and the first time for the computer’s certificate.",
+        "check": "Checking {host} again…",
+        "plan": "Preparing the steps…",
+        "file": "Checking the file…"
+      },
+      "probe": {
+        "auth": {
+          "title": "Log in to {host} to check partnerit-core?",
+          "intro": "PartnerIT could not log in as {who} with your SSH keys or agent, so it cannot tell whether partnerit-core {version} is installed there. Log in with a password to check, and to install it if it is missing.",
+          "primary": "Log in and check"
+        },
+        "hostkey": {
+          "title": "Log in to {host} to check partnerit-core?",
+          "intro": "ssh does not know the host key of {host} yet, so the quiet check did not log in. Log in to see and confirm the key, then PartnerIT checks whether partnerit-core {version} is installed.",
+          "primary": "Log in and check"
+        },
+        "unreachable": {
+          "title": "{host} does not answer over SSH",
+          "intro": "ssh could not reach {host} on port {sshPort}. Check the name and the port. If the computer is reached in a way the check cannot use, add the core anyway.",
+          "primary": "Check again"
+        },
+        "shell": {
+          "title": "PartnerIT cannot run its check on {host}",
+          "intro": "The login works, but the account’s shell does not run the check’s commands. partnerit-core is installed this way on Linux computers only.",
+          "primary": "Add without installing"
+        },
+        "other": {
+          "title": "PartnerIT could not check {host}",
+          "intro": "The quiet check stopped before it could tell whether partnerit-core {version} is installed. Log in to check, or add the core without checking.",
+          "primary": "Log in and check"
+        },
+        "rdp_check": {
+          "title": "Check partnerit-core on {host}?",
+          "intro": "Remote Desktop answers on {host}. PartnerIT can sign in once as {account} to see whether partnerit-core {version} is installed, and install it if it is not. Windows asks for the account’s password for this sign-in, and again when the core is linked.",
+          "primary": "Sign in and check"
+        },
+        "rdp_unreachable": {
+          "title": "Remote Desktop does not answer on {host}",
+          "intro": "The computer did not answer on port {port}. Check the name and the port, and that Remote Desktop is allowed on the computer.",
+          "primary": "Check again"
+        },
+        "rdp_failed": {
+          "title": "PartnerIT could not sign in to {host}",
+          "intro": "The sign-in to check partnerit-core did not succeed. Try again, or add the core without checking.",
+          "primary": "Sign in again"
+        },
+        "rdpHint": "Remote Desktop answers on {host}. A Windows computer is added with “On a Windows computer, over RDP”.",
+        "code": {
+          "probe_timed_out": "{host} did not answer the check in time.",
+          "ssh_failed": "ssh could not log in to {host}."
+        }
+      },
+      "question": {
+        "title": "How should partnerit-core be installed on {host}?",
+        "intro": {
+          "no": "The account {account} has no administrator’s rights on {host}. PartnerIT does not choose for you: install partnerit-core for this account only, or for all users with an administrator’s rights.",
+          "unknown": "sudo is installed on {host}, but {account} is in none of the administrators’ groups, so PartnerIT cannot tell whether sudo allows it. Install partnerit-core for this account only, or for all users with an administrator’s rights."
+        },
+        "introWindows": "The Windows account {account} is not an administrator on {host}, or its session is not elevated. PartnerIT does not choose for you: install partnerit-core for this account only, or for all users through an administrator’s account.",
+        "legend": "Install partnerit-core",
+        "missing": "Choose how to install partnerit-core.",
+        "admin": "Administrator’s account on {host}",
+        "adminWindows": "Administrator’s Windows account",
+        "adminHint": "PartnerIT logs in to {host} once more as this account. ssh and sudo may ask for its password; PartnerIT asks you then.",
+        "adminHintWindows": "An account in the Administrators group of {host}: user, or DOMAIN\\user. Windows asks for its password when PartnerIT signs in.",
+        "adminMissing": "Enter the administrator’s account.",
+        "adminInvalid": "An account name has no spaces, {'@'} or quotes, and does not start with a dash.",
+        "submit": "Continue"
+      },
+      "kind": {
+        "ssh": {
+          "system": {
+            "title": "For all users, with the rights of {account}",
+            "hint": "{account} is an administrator (root or sudo): the package goes to /usr, as a package manager installs it."
+          },
+          "user": {
+            "title": "For {account} only",
+            "hint": "No administrator’s rights needed. The core goes to ~/.local/bin of {account}, and only that account can link it."
+          },
+          "elevated_sudo": {
+            "title": "For all users, through sudo as {account}",
+            "hint": "sudo decides whether {account} may install as root. It may ask for the account’s password, or refuse."
+          },
+          "elevated_login": {
+            "title": "For all users, logged in as an administrator",
+            "hint": "PartnerIT logs in to {host} once more as an administrator’s account you name. That account becomes root itself or through sudo."
+          },
+          "elevated_su": {
+            "title": "For all users, through su with root’s password",
+            "hint": "Over the login of {account}: su asks for root’s password, and PartnerIT asks you for it."
+          }
+        },
+        "windows": {
+          "system": {
+            "title": "For all users, with the rights of {account}",
+            "hint": "The session of {account} is elevated: the core goes to %ProgramFiles%\\PartnerIT."
+          },
+          "user": {
+            "title": "For {account} only",
+            "hint": "No administrator’s rights needed. The core goes to %LOCALAPPDATA%\\Programs\\PartnerIT of {account}."
+          },
+          "elevated_login": {
+            "title": "For all users, signed in as an administrator",
+            "hint": "PartnerIT signs in as an administrator’s Windows account you name. It works only when that account’s session is elevated: the built-in Administrator, or with UAC off."
+          }
+        }
+      },
+      "facts": {
+        "computer": "Computer",
+        "rights": "Rights",
+        "now": "Installed now",
+        "version": "To install",
+        "install": "For whom",
+        "none": "No partnerit-core",
+        "installed": "partnerit-core {version}",
+        "installedAt": "partnerit-core {version}, {path}",
+        "unknownVersion": "partnerit-core of an unknown version, {path}",
+        "windows": "Windows, {arch}",
+        "windowsAdmin": "Administrator; the session is not elevated (UAC)",
+        "windowsAdminElevated": "Administrator; the session is elevated",
+        "windowsNoAdmin": "Not an administrator",
+        "admin": {
+          "yes": "Administrator (root or sudo)",
+          "unknown": "sudo is there, but the account is in no administrators’ group",
+          "no": "No administrator’s rights"
+        }
+      },
+      "plan": {
+        "title": "Install partnerit-core on {host}",
+        "titleUpdate": "Update partnerit-core on {host}",
+        "intro": "PartnerIT runs these steps when you choose Install, and shows their output as they run. Nothing runs before that.",
+        "change": "Change…",
+        "routes": "Where the file comes from",
+        "recommended": "(recommended)",
+        "commands": "Commands ({n})",
+        "condition": "Runs only if:",
+        "submit": "Install"
+      },
+      "route": {
+        "repository": {
+          "title": "From the PartnerIT package repository",
+          "hint": "{host} sets up the project’s {manager} repository and installs the package from it, so later updates come the same way."
+        },
+        "release_download": {
+          "title": "{host} downloads the release file",
+          "hint": "The computer downloads {name}, checks it against {sums} and installs it."
+        },
+        "window_download": {
+          "title": "PartnerIT downloads the file and sends it",
+          "hint": "For a computer without internet: this computer downloads {name} and {sums}, checks them and sends the file over the same login."
+        },
+        "window_file": {
+          "title": "A file on this computer",
+          "hint": "For when neither computer reaches the release: you choose {name} in the file dialog, and PartnerIT sends it."
+        },
+        "instructions": {
+          "title": "By hand",
+          "hint": "Nothing runs."
+        }
+      },
+      "root": {
+        "sudo": "sudo may ask for the password of {account}. PartnerIT asks you only then, and passes the answer to sudo alone.",
+        "su": "su asks for root’s password. PartnerIT asks you for it and passes it to su alone.",
+        "admin_login": "PartnerIT logs in to {host} once more as {admin}. If ssh or sudo asks for that account’s password, PartnerIT asks you.",
+        "user": "The core goes to the home of {account}. Only that account can link it; root and other accounts are not changed.",
+        "windowsLogin": "PartnerIT signs in to Windows as {admin}. Windows installs for all users only when that session is elevated; otherwise the run stops before it copies anything.",
+        "windowsUser": "The core goes to the profile of this account; other accounts are not changed."
+      },
+      "file": {
+        "legend": "The file",
+        "hint": "Choose {name} on this computer, for example from a USB drive. The name must match exactly: it carries the version.",
+        "pick": "Choose the file…",
+        "pickAgain": "Choose another file…",
+        "pickSums": "Choose {name}…",
+        "dialogTitle": "Choose {name}",
+        "sumsDialogTitle": "Choose {name}",
+        "size": "Size",
+        "mib": "{n} MiB",
+        "verified": "Its SHA-256 matches the one {sums} lists.",
+        "unverified": "No checksum file confirms this file. Choose {sums} from the same release to check it, or confirm the SHA-256 above yourself.",
+        "accept": "I checked this file myself; install it without a confirmed checksum",
+        "acceptNeeded": "Confirm the file, or choose its checksum file.",
+        "needed": "Choose {name} first."
+      },
+      "instructions": {
+        "title": "Install partnerit-core on {host} by hand",
+        "reason": {
+          "login_needed": "PartnerIT could not log in to {host}, so it cannot tell what the computer needs.",
+          "unsupported_system": "PartnerIT publishes partnerit-core for Linux with dpkg, rpm or pacman, and for Windows. {host} runs {os}.",
+          "unsupported_architecture": "PartnerIT publishes partnerit-core for x86_64 and aarch64 only, and {host} is {arch}.",
+          "glibc_too_old": "partnerit-core needs glibc 2.35 or later, and {host} has glibc {glibc}.",
+          "remote_shell_unsupported": "The login works, but the account’s shell is not a POSIX shell, so PartnerIT cannot run its steps.",
+          "no_file": "No release file of partnerit-core {version} fits {host}.",
+          "no_route": "PartnerIT found no way to bring the file to {host} for this installation.",
+          "other": "PartnerIT cannot install partnerit-core on {host} by itself."
+        },
+        "byHand": "Install it yourself from these files of the release, then add the core:",
+        "file": "Release file",
+        "sums": "Checksums",
+        "add": "Add the core",
+        "again": "Check again"
+      },
+      "run": {
+        "title": "Installing partnerit-core on {host}…",
+        "intro": "Cancel ends the login. A package manager already working on {host} may still finish its transaction there.",
+        "introWindows": "Cancel ends the sign-in. A Windows step shows its output when it ends.",
+        "progress": "{done} of {total} steps finished",
+        "stepNow": "Step {n} of {total}: {step}",
+        "rc": "exit code {rc}",
+        "output": "Output",
+        "dropped": "The first {n} lines are no longer shown.",
+        "noOutput": "No output yet.",
+        "cancel": "Cancel the installation"
+      },
+      "state": {
+        "pending": "waiting",
+        "running": "running",
+        "done": "done",
+        "failed": "failed",
+        "skipped": "skipped",
+        "stopped": "stopped"
+      },
+      "step": {
+        "prerequisites": "Install curl and the certificates the next steps need",
+        "keyring": "Prepare pacman’s keyring",
+        "key": "Add the PartnerIT signing key to pacman",
+        "repository": "Set up the PartnerIT package repository",
+        "upgrade": "Update the system’s packages",
+        "install": "Install the partnerit-core package",
+        "release_file": "Download and check the release file",
+        "release_file_install": "Download, check and install the release file",
+        "download": "Download and check the file",
+        "pick_file": "Use the file chosen on this computer",
+        "receive": "Receive the file and check its SHA-256",
+        "install_file": "Install the file",
+        "install_file_windows": "Check the file and extract it into the installation folder",
+        "install_user": "Install for this account in ~/.local",
+        "check_elevation": "Check that the Windows session is elevated",
+        "verify": "Check the installed core",
+        "stop_old_core": "Stop the old core"
+      },
+      "place": {
+        "window": "On this computer",
+        "remote": "On {host}, as {account}",
+        "remote_root": "On {host}, as root",
+        "remote_windows": "In the Windows session of {account}"
+      },
+      "sudo": {
+        "computer": "Computer",
+        "account": "Password of",
+        "purpose": "Installing partnerit-core {version}",
+        "fieldSudo": "Password of {account}",
+        "fieldSu": "Password of root",
+        "neverStored": "Typed characters are hidden. The answer goes only to sudo or su on that computer and is never stored."
+      },
+      "outcome": {
+        "installed": {
+          "title": "partnerit-core {version} is installed on {host}",
+          "intro": "Next, PartnerIT adds the core and links it.",
+          "introAt": "Installed at {path}. Next, PartnerIT adds the core and links it.",
+          "add": "Add the core"
+        },
+        "failed": {
+          "title": "The installation on {host} did not finish"
+        },
+        "cancelled": {
+          "title": "The installation on {host} was cancelled",
+          "intro": "Steps that finished stay done on {host}."
+        },
+        "again": "Try again",
+        "showPlan": "Show the plan",
+        "forAccount": "Install for this account only",
+        "said": "The computer said:",
+        "code": {
+          "ssh_auth_failed": "{host} did not accept the SSH login.",
+          "ssh_host_key_failed": "ssh did not accept the host key of {host}.",
+          "ssh_unreachable": "ssh could not reach {host}.",
+          "remote_shell_unsupported": "The account’s shell on {host} did not run the steps.",
+          "ssh_failed": "The SSH login to {host} failed.",
+          "sudo_password_wrong": "sudo did not accept the password.",
+          "sudo_not_allowed": "sudo does not allow {account} to install as root.",
+          "sudo_needs_tty": "sudo on {host} requires a terminal, which the installation does not have.",
+          "sudo_failed": "sudo did not run the root steps.",
+          "su_password_wrong": "su did not accept root’s password.",
+          "su_failed": "su did not run the root steps.",
+          "step_failed": "The step “{step}” failed.",
+          "run_interrupted": "The connection ended during the step “{step}”.",
+          "version_mismatch": "After the installation, the core on {host} does not report version {version}.",
+          "core_not_found": "After the installation, no partnerit-core was found on {host}.",
+          "core_shadowed": "partnerit-core {version} is installed, but a link to {host} would run another core first: {path}.",
+          "download_failed": "This computer could not download or check the release file.",
+          "file_unreadable": "The file could not be read.",
+          "windows_elevation_needs_consent": "Windows did not give the administrator’s session elevated rights. With UAC on, only the UAC prompt on that computer’s screen raises them, and PartnerIT does not answer it for you. Nothing was copied.",
+          "windows_not_administrator": "The account is not an administrator on {host}, so it cannot install for all users. Nothing was copied.",
+          "other": "The installation failed ({code})."
+        },
+        "next": {
+          "sudo_password_wrong": "Try again and type the password of {account}.",
+          "sudo_not_allowed": "Show the plan and choose another way: for this account only, or through an administrator’s account.",
+          "sudo_needs_tty": "Show the plan and choose another way: su with root’s password, or an administrator’s account.",
+          "su_password_wrong": "Try again and type root’s password.",
+          "step_failed": "The output shows what the computer said. Fix the cause on {host} and try again, or choose another way in the plan.",
+          "download_failed": "Check this computer’s internet connection, or choose the file yourself in the plan.",
+          "version_mismatch": "Check which partnerit-core package is installed on {host}.",
+          "core_shadowed": "Remove that core or update it too, then try again.",
+          "windows_elevation_needs_consent": "Install for this account only, or install for all users with an account whose session is elevated: the built-in Administrator, or an administrator on a computer with UAC off.",
+          "windows_not_administrator": "Install for this account only, or name an administrator’s account in the plan."
+        },
+        "shadowed": {
+          "title": "partnerit-core {version} is installed on {host}, but another core comes first"
+        }
+      }
     }
   },
   "coreLink": {
@@ -2138,12 +2488,21 @@
     },
     "label": {
       "jumphost": "Jumphost",
-      "core": "Core"
+      "core": "Core",
+      "computer": "Computer"
     },
     "notice": {
       "touch": "Touch your security key.",
       "says": "ssh says:"
-    }
+    },
+    "introInstall": "PartnerIT is logging in to {destination} over SSH to check or install partnerit-core there, and ssh needs your answer.",
+    "installKind": {
+      "host_key_unknown": "The computer's host key is unknown",
+      "host_key_retry": "The computer's host key is unknown",
+      "password": "SSH password",
+      "keyboard_interactive": "Question from the computer"
+    },
+    "hostKeyHelpInstall": "Accept only if the fingerprint is the one the computer's administrator gave you. ssh then keeps the key in your known_hosts."
   },
   "files": {
     "progress": "{sent} of {size}",
