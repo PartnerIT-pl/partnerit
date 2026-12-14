@@ -615,7 +615,7 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
     let emit: Emit = Arc::new(move |name, payload| drop(tx.send((name.to_string(), payload))));
     let ssh = SshLinks::new(emit.clone(), dir.join("a"), dir.join("no-helper"));
     let i = Installs::with(emit, Arc::new(|l: &str| println!("PIT-UAC log: {l}")), ssh, links.clone(), "0.2.2".into());
-    let target = SshTarget { host: host.clone(), user: None, port: None };
+    let target = SshTarget { host: host.clone(), user: None, port: None, options: Vec::new() };
     lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: None, windows: None });
 
     let probed = i.probe_rdp("p1", &account).await.unwrap_or_else(|e| panic!("rdp probe: {} {}", e.code, e.data));
