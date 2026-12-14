@@ -194,8 +194,11 @@ request to switch to bash. Tested against local sshd containers, including a dif
 **Approval gate.** A command held from `tmux_ssh_run`, `_start`, `_keys`, `_send_raw` or from the agent's own shell
 (caught by the pre-tool hook) has its impact measured read-only, on the server in the same session or in the agent's
 working directory. Only your approval lets the repeated call through, once, for exactly that command, conversation and
-session. In the window the approval panel lists the held commands with their origin, measured impact and time left;
-Cancel is the default.
+session. The repeated call is checked against the session as it was measured and sent in one step: an agent's calls
+that type into one SSH, RDP, VNC or web session run one at a time, so a second call waits until the first is checked and
+sent, and a session that changed since the measurement withdraws the approval (`session_changed`). Plain `_keys` and
+`_send_raw` with nothing to hold do not wait, so they can still interrupt a command that hangs. In the window the
+approval panel lists the held commands with their origin, measured impact and time left; Cancel is the default.
 
 **Sessions panel.** Every SSH, RDP, VNC and web session with its host, system, account, holder, lease, background jobs
 and last command (not its output). Per session: Watch (read-only while agents may use it), Pause agents (every tool
