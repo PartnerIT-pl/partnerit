@@ -53,7 +53,7 @@ pub fn emit(ui: &dyn UiPort, store: &IncidentStore) {
 pub struct IncidentRow {
     #[serde(flatten)]
     pub incident: Incident,
-    /// `claude` or `copilot` when the agent's CLI is known: from the route, the hook, or the launch of the window.
+    /// `claude`, `copilot` or `codex` when the agent's CLI is known: from the route, the hook, or the launch of the window.
     pub cli: Option<&'static str>,
 }
 
