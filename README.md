@@ -960,18 +960,22 @@ branch `gh-pages`, but GitHub Pages is not switched on yet (step 5 below), so `d
 the `.rpm` from the GitHub release.
 
 Once published, one small package per system sets the repository up; after that the system's updater keeps `partnerit`
-(the window) and `partnerit-core` (the PartnerIT core alone) current, for x86_64 / amd64 and aarch64 / arm64.
+(the window) and `partnerit-core` (the PartnerIT core alone) current, for x86_64 / amd64 and aarch64 / arm64. The window
+recommends the core: `dnf` and `apt` install it with the window by default. For a window whose cores are all on other
+computers (a jumphost), leave it out with `--setopt=install_weak_deps=False` (dnf) or `--no-install-recommends` (apt). Without
+the core package the window has no askpass helper, so an SSH link to a jumphost works with a key or an `ssh-agent` but
+cannot answer a password question; WSS and RDP links are not affected.
 
 ```bash
 # Fedora, RHEL, Rocky, Alma (dnf)
 sudo dnf install https://partnerit-pl.github.io/partnerit/partnerit-release.rpm
-sudo dnf install partnerit            # or partnerit-core
+sudo dnf install partnerit            # the window and, recommended, the core; or partnerit-core alone
 sudo dnf upgrade                      # later: new versions arrive with the other updates
 
 # Debian, Ubuntu, Raspberry Pi OS (apt)
 curl -fsSLO https://partnerit-pl.github.io/partnerit/partnerit-release.deb
 sudo apt install ./partnerit-release.deb
-sudo apt install partnerit            # or partnerit-core
+sudo apt install partnerit            # the window and, recommended, the core; or partnerit-core alone
 sudo apt upgrade
 ```
 
@@ -1026,16 +1030,16 @@ curl -fsSL https://raw.githubusercontent.com/PartnerIT-pl/partnerit/main/packagi
 sudo pacman-key --finger BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3   # compare with the fingerprint in the section above
 sudo pacman-key --lsign-key BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3
 printf '\n[partnerit]\nSigLevel = Required\nServer = https://github.com/PartnerIT-pl/partnerit/releases/download/arch-$arch\n' | sudo tee -a /etc/pacman.conf
-sudo pacman -Syu partnerit            # the window; or partnerit-core for the PartnerIT core alone
+sudo pacman -Syu partnerit partnerit-core   # the window and the core; partnerit alone for cores on other computers
 
 # 2. The AUR (built on your machine from the release files): partnerit-bin and partnerit-core-bin
-yay -S partnerit-bin                  # or any other AUR helper
+yay -S partnerit-bin partnerit-core-bin   # or any other AUR helper
 ```
 
 `partnerit` installs `/usr/bin/partnerit-app`, the desktop entry (`Name=PartnerIT`, window class `partnerit-app`, the
-class a Hyprland rule matches) and the icons, and depends on `partnerit-core` of the same version, which installs
-`/usr/bin/partnerit-core`, the helpers beside it and `bd` and enables no service (`tigervnc` for display sessions and
-`polkit` for the front listener are optional dependencies). The `-bin` AUR packages provide and conflict with the
+class a Hyprland rule matches) and the icons. `partnerit-core` is an optional dependency of it (pacman installs it only when you name it): it
+installs `/usr/bin/partnerit-core`, the helpers beside it and `bd` and enables no service (`tigervnc` for display
+sessions and `polkit` for the front listener are its optional dependencies). The `-bin` AUR packages provide and conflict with the
 repository packages of the same name, so use one source.
 
 How it is hosted: the packages repackage the release's `.deb` files (nothing is compiled), `scripts/arch.sh` does it in an
@@ -1092,9 +1096,10 @@ Linux also gets Arch Linux packages (`partnerit-<version>-1-x86_64.pkg.tar.zst`,
 `.sig`), repackaged from the `.deb` files by `scripts/arch.sh` (see [Installing on Arch Linux](#installing-on-arch-linux)); the `.deb` and
 `.rpm` of the window carry the desktop entry `packaging/desktop/partnerit.desktop.template` (the release overlay passes it to Tauri).
 Files go to `dist/release/<version>/`. The window's installers carry only the window: Linux gives `.deb`, `.rpm` and
-`.AppImage`, macOS a `.dmg` (not published yet). The PartnerIT core is its own package, which the window needs (the window's `.deb` depends
-on `partnerit-core` of the same version, its `.rpm` on `partnerit-core` with no version, because Tauri's rpm bundler cannot
-state one; the `.AppImage` and the `.dmg` need it installed; a window refuses a core of another version, `version_mismatch`): on Linux
+`.AppImage`, macOS a `.dmg` (not published yet). The PartnerIT core is its own package, which the window recommends and does not require,
+because the window's cores can be on other computers (the window's `.deb` recommends `partnerit-core` of the same version,
+its `.rpm` `partnerit-core` with no version, because Tauri's rpm bundler cannot state one; a window refuses a core of
+another version, `version_mismatch`): on Linux
 `partnerit-core_<version>_amd64.deb` and `partnerit-core-<version>-1.x86_64.rpm` (and `_arm64.deb` and `-1.aarch64.rpm`
 for the Raspberry Pi), built with `cargo-deb` and `cargo-generate-rpm` (`cargo install cargo-deb cargo-generate-rpm
 --locked`; the metadata is in `partnerit-core/Cargo.toml`). It installs `/usr/bin/partnerit-core`, the helpers
