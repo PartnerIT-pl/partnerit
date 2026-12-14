@@ -203,7 +203,22 @@ pub struct AskpassEvent {
     pub outcome: &'static str,
     /// Host key fingerprint, for host-key questions.
     pub fingerprint: Option<String>,
+    /// Only for `rejected`: why the requester was refused, one of [`REJECT_OTHER_USER`], [`REJECT_UNKNOWN_PEER`],
+    /// [`REJECT_OTHER_EXECUTABLE`], [`REJECT_MALFORMED`], [`REJECT_BAD_TOKEN`]. A fixed word, never the token, the
+    /// prompt or any text of the requester.
+    pub reason: Option<&'static str>,
 }
+
+/// The requester runs as another user.
+pub const REJECT_OTHER_USER: &str = "other_user";
+/// The operating system gave no credentials of the requester, so its user could not be checked.
+pub const REJECT_UNKNOWN_PEER: &str = "unknown_peer";
+/// The requester runs another executable than the endpoint's own program.
+pub const REJECT_OTHER_EXECUTABLE: &str = "other_executable";
+/// No request, a request that did not arrive in time or one that is not version 1 JSON.
+pub const REJECT_MALFORMED: &str = "malformed";
+/// The request names a token no launch holds (unknown, wrong or of a launch that ended).
+pub const REJECT_BAD_TOKEN: &str = "bad_token";
 
 /// Receives [`AskpassEvent`]s.
 pub trait AskpassObserver: Send + Sync {
@@ -370,7 +385,7 @@ impl AskpassLaunch {
             let Some(s) = service.upgrade() else { return PromptAnswer::Cancel };
             let req = s.request(&state, kind, &text);
             let (answer, outcome) = s.ask_bounded(&state, req, None::<std::future::Pending<()>>).await;
-            s.observer.event(&AskpassEvent { launch: state.id, session: state.session.clone(), conversation: state.conversation(), kind: Some(kind), outcome, fingerprint: None });
+            s.observer.event(&AskpassEvent { launch: state.id, session: state.session.clone(), conversation: state.conversation(), kind: Some(kind), outcome, fingerprint: None, reason: None });
             answer
         }
     }
@@ -583,8 +598,8 @@ impl AskpassService {
 
     /// A connection closed without an answer: another user, another program, no or a malformed request, an unknown
     /// token. The askpass mode then exits with code 1 and `ssh` treats it as a cancel.
-    fn reject(&self) {
-        self.observer.event(&AskpassEvent { launch: 0, session: String::new(), conversation: None, kind: None, outcome: "rejected", fingerprint: None });
+    fn reject(&self, reason: &'static str) {
+        self.observer.event(&AskpassEvent { launch: 0, session: String::new(), conversation: None, kind: None, outcome: "rejected", fingerprint: None, reason: Some(reason) });
     }
 
     /// Whether the peer process `pid` runs [`AskpassConfig::program`]; a peer that does not is rejected (closed without
@@ -595,7 +610,7 @@ impl AskpassService {
             return true;
         }
         eprintln!("[PartnerIT] askpass: a requester was refused: it does not run {}", self.cfg.program.display());
-        self.reject();
+        self.reject(REJECT_OTHER_EXECUTABLE);
         false
     }
 
@@ -605,7 +620,8 @@ impl AskpassService {
         let uid = unsafe { libc::getuid() };
         let pid = match stream.peer_cred() {
             Ok(c) if c.uid() == uid => c.pid(),
-            _ => return self.reject(),
+            Ok(_) => return self.reject(REJECT_OTHER_USER),
+            Err(_) => return self.reject(REJECT_UNKNOWN_PEER),
         };
         // And the endpoint's own program only.
         if !self.runs_program(pid) {
@@ -621,20 +637,20 @@ impl AskpassService {
         let mut line = String::new();
         match tokio::time::timeout(Duration::from_secs(5), rd.read_line(&mut line)).await {
             Ok(Ok(n)) if n > 0 => {}
-            _ => return self.reject(),
+            _ => return self.reject(REJECT_MALFORMED),
         }
         let req: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap_or(serde_json::Value::Null);
         if req["v"] != 1 {
-            return self.reject();
+            return self.reject(REJECT_MALFORMED);
         }
         let token = req["token"].as_str().unwrap_or("");
         let state = self.inner.lock().unwrap_or_else(|p| p.into_inner()).by_token.get(token).cloned();
-        let Some(st) = state else { return self.reject() };
+        let Some(st) = state else { return self.reject(REJECT_BAD_TOKEN) };
         let kind = classify_prompt(req["kind"].as_str().unwrap_or(""), req["prompt"].as_str().unwrap_or(""));
         let text = req["prompt"].as_str().unwrap_or("").to_string();
         let request = self.request(&st, kind, &text);
         let fp = request.fingerprint.clone();
-        let event = |outcome: &'static str| AskpassEvent { launch: st.id, session: st.session.clone(), conversation: st.conversation(), kind: Some(kind), outcome, fingerprint: fp.clone() };
+        let event = |outcome: &'static str| AskpassEvent { launch: st.id, session: st.session.clone(), conversation: st.conversation(), kind: Some(kind), outcome, fingerprint: fp.clone(), reason: None };
 
         let reply = |ok: bool, answer: Option<&str>| {
             let mut v = serde_json::json!({"v": 1, "ok": ok});

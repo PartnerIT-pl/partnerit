@@ -18,7 +18,7 @@
 //! | `ssh_terminal_dirty` / `ssh_terminal_clean` | `PANEL-BRUDNY` / `PANEL-CZYSTY` | session, reason |
 //! | `ssh_shell` | `POWŁOKA` | session, message |
 //! | `ssh_su` | `SU`, `WYNIK su` | session, account, outcome (never the password) |
-//! | `askpass_prompt` | — | session, prompt kind, outcome, fingerprint (never the answer) |
+//! | `askpass_prompt` | — | session, prompt kind, outcome, fingerprint, reason (only for outcome `rejected`: `other_user`, `unknown_peer`, `other_executable`, `malformed` or `bad_token`; never the answer, the token or the prompt) |
 //! | `lease_acquired` / `lease_released` / `lease_taken_over` | `PRZEJĘCIE`, `ZWOLNIENIE` | (typed events) |
 //! | `ssh_lease_refused` | `ODMOWA sesja zajęta` | session, holder (8 characters) |
 //! | `ssh_session_paused` / `ssh_session_resumed` | `✋ wstrzymaj` / `🤖 wznów` of `ai-sesje` | session, by (the user; no conversation) |
@@ -414,7 +414,7 @@ impl AskpassObserver for AskpassAudit {
         let ctx = Context { user_id: self.user_id.clone(), conversation: ev.conversation.as_deref().and_then(|c| partnerit_audit::ConversationId::native(c).ok()), ..Context::default() };
         let data = json!({
             "session": ev.session, "launch": ev.launch, "kind": ev.kind.map(|k| k.as_str()), "outcome": ev.outcome,
-            "fingerprint": ev.fingerprint,
+            "fingerprint": ev.fingerprint, "reason": ev.reason,
         });
         let _ = self.audit.append(&ctx, Event::Unknown { kind: "askpass_prompt".into(), data });
     }

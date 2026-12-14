@@ -33,17 +33,21 @@ async fn open_raw(sock: &std::path::Path) -> Raw {
 }
 
 #[derive(Default)]
-struct Events(Mutex<Vec<(Option<PromptKind>, &'static str)>>);
+struct Events(Mutex<Vec<(Option<PromptKind>, &'static str, Option<&'static str>)>>);
 
 impl AskpassObserver for Events {
     fn event(&self, ev: &AskpassEvent) {
-        self.0.lock().unwrap().push((ev.kind, ev.outcome));
+        self.0.lock().unwrap().push((ev.kind, ev.outcome, ev.reason));
     }
 }
 
 impl Events {
     fn outcomes(&self) -> Vec<&'static str> {
-        self.0.lock().unwrap().iter().map(|(_, o)| *o).collect()
+        self.0.lock().unwrap().iter().map(|(_, o, _)| *o).collect()
+    }
+
+    fn reasons(&self) -> Vec<Option<&'static str>> {
+        self.0.lock().unwrap().iter().map(|(_, _, r)| *r).collect()
     }
 }
 
@@ -147,6 +151,7 @@ async fn the_askpass_mode_answers_by_kind_and_a_cancel_is_remembered() {
     drop(launch);
     assert_eq!(run_askpass(&env, None, "tester@127.0.0.1's password: ").await.0, 1);
     assert_eq!(ev.outcomes().last(), Some(&"rejected"));
+    assert_eq!(ev.reasons().last(), Some(&Some("bad_token")));
     drop(launch2);
     assert_eq!(svc.launches(), 0);
 }
@@ -201,6 +206,7 @@ async fn a_requester_that_runs_another_executable_is_refused() {
 
     assert!(script.asked.lock().unwrap().is_empty(), "a refused requester never reaches the window");
     assert_eq!(ev.outcomes(), vec!["rejected", "rejected"]);
+    assert_eq!(ev.reasons(), vec![Some("other_executable"), Some("other_executable")]);
     assert!(!launch.cancelled(), "a refused requester is not a cancel of the launch");
 
     // The right program still gets its answer.
@@ -219,6 +225,39 @@ async fn read_reply(s: Raw) -> Option<serde_json::Value> {
     let mut line = String::new();
     let n = tokio::time::timeout(Duration::from_secs(5), BufReader::new(s).read_line(&mut line)).await.expect("reply in time").ok()?;
     (n > 0).then(|| serde_json::from_str(&line).unwrap())
+}
+
+/// Each refusal says why in a fixed word (never the token or the prompt), so the audit log tells them apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_requester_is_recorded_with_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Script::new();
+    let ev = Arc::new(Events::default());
+    // The raw requests come from this test executable, so the endpoint names it as its program.
+    let svc = service_for(dir.path(), std::env::current_exe().unwrap(), script.clone(), ev.clone());
+    let launch = svc.register("ai-test", "p");
+    let token = launch.env()["PARTNERIT_ASKPASS_TOKEN"].clone();
+
+    // An unknown token.
+    let s = raw_request(svc.socket_path(), "0123456789abcdef0123456789abcdef", "x's password: ").await;
+    assert_eq!(read_reply(s).await, None);
+    // A line that is not JSON, a request of another protocol version and a connection closed without a request.
+    let mut s = open_raw(svc.socket_path()).await;
+    s.write_all(b"not json\n").await.unwrap();
+    assert_eq!(read_reply(s).await, None);
+    let mut s = open_raw(svc.socket_path()).await;
+    s.write_all(format!("{}\n", serde_json::json!({"v": 2, "token": token, "prompt": "x"})).as_bytes()).await.unwrap();
+    assert_eq!(read_reply(s).await, None);
+    drop(open_raw(svc.socket_path()).await);
+    common_wait(|| ev.outcomes().len() == 4).await;
+
+    assert_eq!(ev.outcomes(), vec!["rejected"; 4]);
+    assert_eq!(ev.reasons(), vec![Some("bad_token"), Some("malformed"), Some("malformed"), Some("malformed")]);
+    // A question that reached the window carries no reason.
+    script.push(PromptKind::Password, Answer::Text("fake-ssh-password-0001"));
+    let s = raw_request(svc.socket_path(), &token, "tester@h's password: ").await;
+    assert!(read_reply(s).await.is_some());
+    assert_eq!(ev.reasons().last(), Some(&None));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

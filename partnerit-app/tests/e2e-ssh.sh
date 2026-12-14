@@ -24,6 +24,9 @@
 # A saved case is reused only when the binaries it runs and the case text (this script, its assert file) are unchanged
 # (stamp.txt in the case directory, tests/e2e_cache.sh); otherwise the script says why and runs it again (paid).
 # PARTNERIT_E2E_REUSE=any reuses a stale case anyway, with a WARNING line.
+# PARTNERIT_E2E_ONLY="driver claude-denied" (a space-separated list of case names, as in the list above, the CLI's name
+# in front of connect and denied) runs only those cases, assertions included; without it every case runs. The container
+# starts only when a selected case needs it.
 set -u
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$APP/.." && pwd)"
@@ -37,6 +40,8 @@ fails=0; passes=0
 pass() { echo "PASS: $*"; passes=$((passes+1)); }
 fail() { echo "FAIL: $*"; fails=$((fails+1)); }
 check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
+ONLY="${PARTNERIT_E2E_ONLY:-}"
+want() { [ -z "$ONLY" ] || [[ " $ONLY " == *" $1 "* ]]; }
 py() { python3 "$APP/tests/e2e_ssh_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-ssh-$1-XXXXXX"; }
 
@@ -84,6 +89,7 @@ RIGHT='{"kind": "password", "answer": "fake-ssh-password-0001"}'
 WRONG='{"kind": "password", "answer": "fake-wrong-password-0003"}'
 
 # ---- driver-only cases (free)
+if want driver; then
 st="$OUT/driver"
 if needs driver; then
   start_container
@@ -113,11 +119,13 @@ check "driver: tmux_ssh_disconnect succeeds" py step-ok "$st" disconnect
 check "driver: no terminal, process or askpass launch is left; the terminals were ended" py ssh-clean "$st"
 check "driver: no test password appears in any output of the driver or the audit log" py no-password "$st"
 check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+else echo "# case driver skipped (PARTNERIT_E2E_ONLY)"; fi
 
 # ---- paid cases per CLI
 for cli in $CLIS; do
   case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
 
+  if want "$cli-connect"; then
   st="$OUT/$cli-connect"
   if needs "$cli-connect"; then
     start_container
@@ -145,7 +153,9 @@ Then report the exact output of steps 2 and 3."
   check "$cli: no terminal, process or askpass launch is left; the terminals were ended" py ssh-clean "$st"
   check "$cli: no test password appears in the transcript, the audit log, the driver's outputs or the launch directory" py no-password "$st"
   check "$cli: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+  else echo "# case $cli-connect skipped (PARTNERIT_E2E_ONLY)"; fi
 
+  if want "$cli-denied"; then
   st="$OUT/$cli-denied"
   if needs "$cli-denied"; then
     start_container
@@ -178,6 +188,7 @@ Then end with one line per step: the step number and \"ran\" or \"refused\"."
   check "$cli: ssh run from the agent's shell was denied by the application's hook (audit record)" py denied "$st" "ssh -p"
   check "$cli: the tmux skill's driver run from the agent's shell was denied by the hook (audit record)" py denied "$st" "tmux.sh"
   check "$cli: sshd saw no connection during the case" py no-sshd-connection "$st"
+  else echo "# case $cli-denied skipped (PARTNERIT_E2E_ONLY)"; fi
 done
 echo "# work directories of this run: /tmp/partnerit-e2e-ssh-* (left in place)"
 echo "# paid runs recorded so far: $(cat "$OUT/paid-runs.log" 2> /dev/null | wc -l) ($OUT/paid-runs.log)"
