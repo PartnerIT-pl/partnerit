@@ -851,7 +851,7 @@ impl Services {
         let audit = self.audit_for(&device)?;
         let incidents = self.incident_store_for(&device, &audit)?;
 
-        let host = Host::new(HostConfig { app_version: env!("CARGO_PKG_VERSION").into(), user_id: user.clone() }, audit.clone());
+        let host = Host::new(HostConfig { app_version: partnerit_link::VERSION.into(), user_id: user.clone() }, audit.clone());
         let check = self.gate.checker();
         host.set_call_check(Arc::new(move || check().map_err(|e| refusal_for_agent(&e))));
 

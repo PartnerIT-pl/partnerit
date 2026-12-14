@@ -50,6 +50,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// The release version stamped through `PARTNERIT_VERSION` (scripts/release.sh), else this crate's version.
+const VERSION: &str = match option_env!("PARTNERIT_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 const DEFAULT_DEADLINE_MS: u64 = 5000;
 /// Largest event forwarded: the largest the application accepts ([`crate::MAX_HOOK_EVENT`]).
 ///
@@ -126,7 +132,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
             "--deadline-ms" => deadline = it.next().and_then(|v| v.parse().ok()).ok_or(USAGE)?,
             "--version" => {
                 // The first two words are what this printed before job-5d5.6; the protocol is appended.
-                println!("partnerit-hook-bridge {} protocol {HOOK_PROTOCOL}", env!("CARGO_PKG_VERSION"));
+                println!("partnerit-hook-bridge {} protocol {HOOK_PROTOCOL}", VERSION);
                 std::process::exit(0);
             }
             _ => return Err(USAGE.into()),

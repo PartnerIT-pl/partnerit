@@ -16,7 +16,12 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{watch, OnceCell};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version of PartnerIT: the release version stamped through `PARTNERIT_VERSION` (see `partnerit_link::VERSION`, the
+/// same rule), else this crate's version.
+pub const VERSION: &str = match option_env!("PARTNERIT_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 pub const NAME: &str = "partnerit-core";
 
 const METHODS: &[&str] = &[

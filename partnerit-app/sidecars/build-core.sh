@@ -10,6 +10,8 @@
 # Supports Linux, macOS and Windows. On Windows run it from Git Bash (the shell of GitHub's Windows runners, `shell: bash`)
 # with the MSVC toolchain: `sidecars/build-core.sh` builds partnerit-core-x86_64-pc-windows-msvc.exe. Cross-building
 # Windows from Linux is not supported (the MSVC linker and Windows SDK are needed).
+# PARTNERIT_VERSION (scripts/release.sh exports it) is compiled into the core as its version; without it the core reports its
+# Cargo.toml version.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

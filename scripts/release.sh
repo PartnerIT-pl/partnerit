@@ -82,6 +82,12 @@ done
 semver_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
 [[ "$version" =~ $semver_re ]] || usage_error "the version must look like v0.1.0 (a 'v', then MAJOR.MINOR.PATCH, optionally -pre.release): got '$version'"
 
+# The release version is compiled into every binary (the link handshake compares it: version_mismatch; partnerit-core --version
+# prints it): the crates read PARTNERIT_VERSION at compile time (option_env!, tracked by rustc, so cargo rebuilds when it changes)
+# and fall back to their Cargo.toml version without it. Exported here, it reaches every build below (build-core.sh, the helpers,
+# the window through the Tauri CLI) without rewriting a tracked file. No leading "v".
+export PARTNERIT_VERSION="${version#v}"
+
 # Checks a comma separated list against the allowed words and prints it without duplicates.
 normalise_list() { # <what> <allowed words> <list>
   local what="$1" allowed="$2" list="$3" out="" item
@@ -188,6 +194,7 @@ has "$only" app && workflow_only="app"
 has "$only" core && workflow_only="${workflow_only:+$workflow_only,}core"
 
 echo "PartnerIT release $version"
+echo "  stamped    : PARTNERIT_VERSION=$PARTNERIT_VERSION (compiled into the window, the core and the helpers; passed to every build)"
 echo "  components : $only"
 if has "$only" app || has "$only" core; then
   echo "  systems    : $oses (this machine: $host_os; built here: ${local_oses:-none}; built by the workflow: ${remote_oses:-none})"

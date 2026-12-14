@@ -29,6 +29,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// The release version stamped through `PARTNERIT_VERSION` (scripts/release.sh), else this crate's version.
+const VERSION: &str = match option_env!("PARTNERIT_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 /// Time the application has to answer the preamble.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -46,7 +52,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
             Some("--socket") => socket = it.next().map(PathBuf::from),
             Some("--token-file") => token_file = it.next().map(PathBuf::from),
             Some("--version") => {
-                println!("partnerit-mcp-bridge {}", env!("CARGO_PKG_VERSION"));
+                println!("partnerit-mcp-bridge {}", VERSION);
                 std::process::exit(0);
             }
             _ => return Err("usage: partnerit-core mcp-bridge --socket <path> --token-file <path>".into()),

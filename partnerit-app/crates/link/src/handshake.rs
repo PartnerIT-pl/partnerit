@@ -24,7 +24,15 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 /// The version of PartnerIT this crate belongs to. Both ends of a link must have the same one; there is no negotiation.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+///
+/// A release build stamps the release version through the environment variable `PARTNERIT_VERSION` (scripts/release.sh sets
+/// it for every build, without the leading `v`); any other build reports the crate's own version. The window and the core
+/// both read it here (the core through `partnerit-pty`'s `VERSION`, which uses the same rule), so a window refuses a core of
+/// another release (`version_mismatch`). rustc tracks the variable, so cargo rebuilds when it changes.
+pub const VERSION: &str = match option_env!("PARTNERIT_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 /// The longest handshake message either end accepts, in bytes of payload. A longer one ends the handshake before it is
 /// read, so an unauthenticated peer cannot make the core allocate the link's 16 MiB frame limit.
 pub const MAX_HANDSHAKE_MESSAGE: usize = 64 * 1024;

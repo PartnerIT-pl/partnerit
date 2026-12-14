@@ -37,6 +37,9 @@
 # "components" lists what a system can build; the Build step drops the rest of the requested components. scripts/release.sh,
 # sidecars/build-core.sh and sidecars/fetch.sh run in Git Bash with the MSVC toolchain of the runner. The Tauri CLI is pinned
 # to the version whose bundler the NSIS template was copied from: change both together.
+#
+# The release version is compiled into every binary through the environment variable PARTNERIT_VERSION, which
+# scripts/release.sh exports for all its builds (so each build step here gets it by running release.sh).
 name: Release
 
 run-name: Release ${{ inputs.version || github.ref_name }}
