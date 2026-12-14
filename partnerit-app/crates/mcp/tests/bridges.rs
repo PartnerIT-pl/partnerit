@@ -614,6 +614,8 @@ async fn codex_forms_through_the_bridge() {
     assert!(incidents[3..].iter().all(|(_, _, rule)| rule == too_large), "{incidents:?}");
     let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
     assert!(!raw.contains(&token[4..]) && !raw.contains("FAKE-OVERSIZED"));
+}
+
 fn pi_pre(tool: &str, input: Value) -> Value {
     json!({"hook_event_name":"PreToolUse","session_id":"conv-fake-pi","cwd":"/w","tool_name":tool,"tool_input":input,"tool_use_id":"call_0"})
 }

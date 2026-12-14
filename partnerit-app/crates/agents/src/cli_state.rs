@@ -328,7 +328,7 @@ fn pi_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>)
     };
     cmd.args(["auth", "check", "--provider", &provider, "--json", "--no-refresh"]);
     match run_bounded(cmd, STATUS_WAIT) {
-        Ok(out) => pi_check_answer(&out),
+        Ok(out) => pi_check_answer(&out.stdout),
         Err(e) => unknown(format!("`pi auth check` could not be run: {e}")),
     }
 }
@@ -387,7 +387,7 @@ fn pi_list_models_login(mut cmd: Command, user_dir: &Path) -> LoginRead {
     // Removes the links, not what they point to.
     let _ = std::fs::remove_dir_all(&scratch);
     match out {
-        Ok(out) => pi_models_answer(&out),
+        Ok(out) => pi_models_answer(&out.stdout),
         Err(e) => unknown(format!("`pi --list-models` could not be run: {e}")),
     }
 }
@@ -775,6 +775,8 @@ while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$HOME/answer
         script(&home.join(".opencode/bin"), "opencode", "exit 0");
         let s = cli_state(CliKind::OpenCode, &env);
         assert_eq!((s.installed(), s.login, s.outside_path), (false, None, Some(home.join(".opencode/bin/opencode"))));
+    }
+
     /// A fake `pi` that answers as Pi 1.8.0 does: `auth check` reports `ready` (api_key) when `FAKE_PI_KEY` is set in
     /// its environment and writes its arguments to `$HOME/pi-args`; `--list-models` lists one provider row when the
     /// agent directory it is given holds an `auth.json` link, and creates `auth.json` there when it holds nothing (as
@@ -845,6 +847,10 @@ else exit 9; fi"#,
         let shims = t.path().join(".local/share/mise/shims");
         script(&shims, "opencode", "exit 0");
         assert_eq!(find_outside_path(CliKind::OpenCode, t.path()), Some(shims.join("opencode")));
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn pi_without_a_default_provider_lists_models_in_a_scratch_directory_with_links() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
