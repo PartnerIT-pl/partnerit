@@ -95,11 +95,14 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
 pub use partnerit_agents::cli_state::find_program;
 
 /// The variables the state of the CLIs is read with: the launch's environment without the launch's own variables,
-/// plus `COPILOT_HOME` when the core has it (the launch reads the user's Copilot configuration from there).
+/// plus `COPILOT_HOME` and `CODEX_HOME` when the core has them (the launch reads the user's Copilot configuration,
+/// and links the user's Codex login, from there; a launch's own `CODEX_HOME` is its launch directory's).
 pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
     let mut env = agent_env(&get, &BTreeMap::new());
-    if let Some(h) = get("COPILOT_HOME").filter(|h| !h.is_empty()) {
-        env.insert("COPILOT_HOME".into(), h);
+    for k in ["COPILOT_HOME", "CODEX_HOME"] {
+        if let Some(h) = get(k).filter(|h| !h.is_empty()) {
+            env.insert(k.into(), h);
+        }
     }
     env
 }
@@ -229,6 +232,9 @@ const AGENT_ENV: &[&str] = &[
     "COPILOT_GITHUB_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
+    // Codex CLI's login variables (work package C1): `codex exec` is logged in by them without `auth.json`.
+    "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -1241,10 +1247,14 @@ else echo 'Not logged in'; exit 1; fi
         let env = probe_env(|k| match k {
             "HOME" => Some("/home/u".into()),
             "COPILOT_HOME" => Some("/srv/copilot".into()),
+            "CODEX_HOME" => Some("/srv/codex".into()),
+            "CODEX_API_KEY" => Some("fake-key-not-real".into()),
             "SECRET_OF_THE_STARTER" => Some("x".into()),
             _ => None,
         });
         assert_eq!(env.get("COPILOT_HOME").map(String::as_str), Some("/srv/copilot"));
+        assert_eq!(env.get("CODEX_HOME").map(String::as_str), Some("/srv/codex"));
+        assert_eq!(env.get("CODEX_API_KEY").map(String::as_str), Some("fake-key-not-real"));
         assert!(!env.contains_key("SECRET_OF_THE_STARTER"));
     }
 
