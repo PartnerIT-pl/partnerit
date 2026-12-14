@@ -147,6 +147,27 @@ run_case() { # <case> <image> <family> <mode> <route> <install> [extra docker ar
     esac
     grep -q "PIT-LINK found" "$WORK/$case.log" || { echo "  the link's remote command did not find the core"; ok=0; }
     detail="bd $bd; login PATH $path; bare partnerit-core over ssh: exit $bare"
+    if [ "$case" = user ] && [ $rc -eq 0 ] && [ $ok = 1 ]; then
+      # An update over the installed core, as of another version: the recorded version says 0.2.1, a leftover of a
+      # cancelled run lies beside it; the same way again, no question. (The core the link started has ended with the
+      # link, so `stop_old_core` finds none running; the count is printed.)
+      local cores='for p in /proc/[0-9]*; do readlink "$p/exe"; done 2>/dev/null | grep -c partnerit-core'
+      echo "  again: core processes before the update: $(docker exec "$name" sh -c "$cores")"
+      docker exec -u op "$name" sh -c 'echo 0.2.1 > ~/.local/lib/partnerit-core/version; mkdir -p ~/.local/lib/partnerit-core.new/stale'
+      PIT_INSTALL_HOST=127.0.0.1 PIT_INSTALL_PORT=$port PIT_INSTALL_USER=op PIT_INSTALL_SUDO=$PASSWORD PIT_INSTALL_VERSION=$VERSION PIT_INSTALL_ROUTE=$route \
+        PIT_INSTALL_SSH="$WORK/ssh" PIT_INSTALL_INSTALL=user PIT_INSTALL_AGAIN=1 \
+        cargo test --manifest-path "$APP/src-tauri/Cargo.toml" -p partnerit-app core_install::tests::install_on_a_container -- --ignored --nocapture \
+        > "$WORK/$case-again.log" 2>&1 || { echo "  the update failed"; tail -40 "$WORK/$case-again.log"; ok=0; }
+      grep -E "PIT-AGAIN|PIT-RESULT|PIT-LINK" "$WORK/$case-again.log" | sed 's/^/  again: /'
+      echo "  again: core processes after the update: $(docker exec "$name" sh -c "$cores")"
+      pkg=$(docker exec -u op "$name" sh -c 'cat ~/.local/lib/partnerit-core/version' 2>&1)
+      local bds left
+      bds=$(docker exec -u op "$name" sh -c 'find ~/.local/lib -name bd -type f | wc -l' 2>&1)
+      left=$(docker exec -u op "$name" sh -c 'find ~/.local -name "*.new*"' 2>&1)
+      [ "$bds" = 1 ] || { echo "  $bds copies of bd below ~/.local/lib after the update"; ok=0; }
+      [ -z "$left" ] || { echo "  left after the update: $left"; ok=0; }
+      detail="$detail; updated from 0.2.1 to $pkg, one bd, nothing .new left"
+    fi
   else
     got=$(docker exec -u op "$name" sh -c 'partnerit-core --version' 2>&1)
     pkg=$(package_version "$name")

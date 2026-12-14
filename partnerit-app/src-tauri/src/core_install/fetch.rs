@@ -101,7 +101,11 @@ pub struct RunDir(pub PathBuf);
 
 impl RunDir {
     pub fn new() -> std::io::Result<RunDir> {
-        let dir = std::env::temp_dir().join(format!("partnerit-install-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+        // The counter keeps two runs of one process apart when they start within the clock's resolution (the clock
+        // alone collided between parallel tests: `File exists`).
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("partnerit-install-{}-{n}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {

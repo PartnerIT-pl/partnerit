@@ -288,6 +288,8 @@ mod tests {
         assert!(at("PIT_SIZE=25") < at("printf '%s\\n' '@@PIT-aa77 step 1 begin'"), "the size before the receiving step");
         assert!(at("printf '%s\\n' '@@PIT-aa77 step 1 begin'") < at("printf '%s\\n' '@@PIT-aa77 su'"), "the account receives before su");
         assert!(at("printf '%s\\n' '@@PIT-aa77 su'") < at("SHELL=/bin/sh script -qec \"su - root -c 'sh $u/root.sh $u'\" /dev/null <&3 3<&-"));
+        // su's prompt and refusal are read as text: the C locale reaches `script` and `su` from the outer prelude.
+        assert!(at("LC_ALL=C; export LC_ALL") < at("SHELL=/bin/sh script -qec "), "{su}");
         assert!(at("printf %s ") < at("printf '%s\\n' '@@PIT-aa77 su'") && lines[at("printf %s ")].ends_with("| base64 -d > \"$u/root.sh\" || exit 1"));
         assert!(at("exec 3<&-") < at("printf '%s\\n' '@@PIT-aa77 step 3 begin'"));
         assert!(!su.contains("sudo"));

@@ -308,7 +308,8 @@ async fn a_second_login_logs_in_as_the_administrator_and_sudo_asks_for_its_passw
     // This machine's account is not root: the script took the sudo branch (`id -u`).
     let asked: Vec<Value> = lock(&events).iter().filter(|(n, _)| n == "core-install-sudo-prompt").map(|(_, p)| p.clone()).collect();
     assert_eq!((asked.len(), asked[0]["kind"].as_str(), asked[0]["account"].as_str()), (1, Some("sudo"), Some("adm")));
-    assert!(!format!("{argv}{:?}{:?}", lock(&events), lock(&logs)).contains(PASSWORD));
+    let env = std::fs::read_to_string(base.path().join("env")).unwrap();
+    assert!(!format!("{argv}{env}{:?}{:?}", lock(&events), lock(&logs)).contains(PASSWORD), "the password is in the argv, env, events or log");
 }
 
 /// A plan that asks runs nothing.
@@ -472,7 +473,17 @@ async fn install_on_a_container() {
     eprintln!("probe {probe:#}");
     assert_eq!(probe["ssh"]["login"], "ok", "{probe}");
     let probe_id = probe["id"].as_str().unwrap();
-    if install.is_some() {
+    // A second pass over a per-user core of another version (the script changed its recorded version): an update the
+    // same way, without the question.
+    let again = std::env::var("PIT_INSTALL_AGAIN").is_ok_and(|v| v == "1");
+    if again {
+        assert_eq!((probe["core"]["scope"].as_str(), probe["core"]["matches"].as_bool()), (Some("user"), Some(false)), "{probe}");
+        assert_eq!(probe["install"], "user", "{probe}");
+        let p = i.plan(probe_id, "ssh", route.as_deref(), None, Some(&version)).await.unwrap();
+        assert_eq!((p["state"].as_str(), p["install"].as_str()), (Some("ready"), Some("user")), "{p}");
+        assert!(p["steps"].as_array().unwrap().iter().any(|s| s["kind"] == "stop_old_core"), "{p}");
+        println!("PIT-AGAIN update planned: install user, the old core stopped after it");
+    } else if install.is_some() {
         // An account without administrator rights: the window asks and does not pick.
         assert_ne!(probe["admin"], "yes", "{probe}");
         assert!(probe["install"].is_null(), "nothing is taken without asking: {probe}");
