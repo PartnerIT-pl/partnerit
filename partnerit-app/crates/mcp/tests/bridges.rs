@@ -161,8 +161,10 @@ const LOAD_MARGIN: Duration = Duration::from_secs(10);
 
 /// Runs the hook bridge with a payload; returns stdout, the exit code and the time it took.
 async fn hook(cli: &str, event: &str, socket: &Path, key: &Path, payload: &Value, deadline_ms: u64) -> (String, Option<i32>, Duration) {
+    // The helper program is built on first use; the time is the bridge's only, so it starts after the build.
+    let program = program();
     let t = Instant::now();
-    let mut child = Command::new(program())
+    let mut child = Command::new(program)
         .args(["hook-bridge", "--cli", cli, "--event", event, "--deadline-ms", &deadline_ms.to_string()])
         .arg("--socket")
         .arg(socket)
@@ -349,6 +351,8 @@ async fn mcp_bridge_with_the_application_down_exits_with_a_message() {
     let dir = tempfile::tempdir().unwrap();
     let token = dir.path().join("t");
     std::fs::write(&token, "ab".repeat(32)).unwrap();
+    // Built before the clock starts: a cold build of the helper is not the bridge's time.
+    program();
     let t = Instant::now();
     let (code, err) = Bridge::spawn(&dir.path().join("absent.sock"), &token).finish().await;
     assert_eq!(code, Some(1));
