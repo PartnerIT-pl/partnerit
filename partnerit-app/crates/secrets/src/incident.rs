@@ -32,6 +32,9 @@ pub enum Route {
     /// A tool of Codex CLI itself (refused before; after, the output the model sees is replaced through the
     /// post-tool hook's block answer).
     CodexTool,
+    /// A tool of Pi itself (`read`, `bash`, ...; read refused, or result replaced through the generated extension's
+    /// `tool_result` handler).
+    PiTool,
     /// The user's prompt.
     UserPrompt,
 }
@@ -44,6 +47,10 @@ impl From<Route> for SecretRoute {
             Route::ClaudeCodeTool => SecretRoute::ClaudeCodeTool,
             Route::CopilotTool => SecretRoute::CopilotTool,
             Route::CodexTool => SecretRoute::CodexTool,
+            // The audit type has no Pi variant yet (crate `partnerit-audit` is outside the Pi work package, job-oltp.1):
+            // the record says "the agent's own tool", which the audit type keeps for a CLI it does not name. The
+            // incident itself keeps `pi_tool`, and its origin names the CLI.
+            Route::PiTool => SecretRoute::AgentTool,
             Route::UserPrompt => SecretRoute::UserPrompt,
         }
     }

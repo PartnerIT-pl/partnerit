@@ -4,7 +4,7 @@
 //! `credential-handoff.md`, section 5). [`run`] is what `main()` calls for it, before any other start-up of the
 //! program: its watchdog is the first thing that runs after the arguments are read, so the hook deadline holds.
 //!
-//! Usage: `partnerit-core hook-bridge --cli claude|copilot|codex|opencode --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]`
+//! Usage: `partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]`
 //! and `partnerit-core hook-bridge --version`, which prints `partnerit-hook-bridge <version> protocol <n>`: the hook protocol
 //! the bridge speaks ([`HOOK_PROTOCOL`], the one constant of this crate), which the application checks before it
 //! launches an agent (a program replaced on disk while the core runs can speak another).
@@ -50,6 +50,12 @@
 //! `{"decision":"replace","output":…}` for a replaced tool result, and `{"decision":"allow"}` for an allowed tool call
 //! or prompt, because the plugin treats a missing line as a refusal. Other events print nothing. The watchdog and
 //! the fail-closed paths print the same refusal forms.
+//! Pi (job-oltp.1) has no hook configuration of its own: the extension the launch generates
+//! (`crates/agents/templates/pi-extension.ts`) runs this bridge with Claude Code's event names and field names and
+//! reads a format made for it: a pre-tool refusal `{"decision":"deny","reason":R}`, a prompt block
+//! `{"decision":"block","reason":R}`, a replacement `{"decision":"replace","output":<content array>}`, and no output
+//! for an allow. The extension treats anything else, a non-zero exit and its own deadline as a refusal on the gate
+//! events, so the fail-closed rules above hold for Pi too.
 //!
 //! Only JSON built here is printed; no byte of the application's answer is passed through, and the event content
 //! is never written to stderr or to a log.
@@ -96,6 +102,8 @@ enum Cli {
     /// reads one line of JSON with a `decision`; a pre-tool or prompt event without a line is a refusal to it, so an
     /// allowed one gets an explicit `{"decision":"allow"}` ([`allowance`]).
     OpenCode,
+    /// Pi, through the launch's generated extension.
+    Pi,
 }
 
 /// The first line of a Codex post-tool replacement (English, for the model). Codex shows a blocked post-tool answer to
@@ -137,7 +145,7 @@ struct Args {
 }
 
 const USAGE: &str =
-    "usage: partnerit-core hook-bridge --cli claude|copilot|codex|opencode --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]";
+    "usage: partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]";
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let (mut cli, mut event, mut socket, mut key_file, mut deadline) = (None, None, None, None, DEFAULT_DEADLINE_MS);
@@ -151,6 +159,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
                     Some("copilot") => Some(Cli::Copilot),
                     Some("codex") => Some(Cli::Codex),
                     Some("opencode") => Some(Cli::OpenCode),
+                    Some("pi") => Some(Cli::Pi),
                     _ => return Err(USAGE.into()),
                 }
             }
@@ -183,13 +192,14 @@ fn refusal(cli: Cli, kind: Kind, reason: &str) -> Option<String> {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}),
         (Kind::PreTool, Cli::Copilot) => json!({"permissionDecision": "deny", "permissionDecisionReason": reason}),
         (Kind::PreTool, Cli::OpenCode) => json!({"decision": "deny", "reason": reason}),
+        (Kind::PreTool, Cli::Pi) => json!({"decision": "deny", "reason": reason}),
         (Kind::Prompt, _) => json!({"decision": "block", "reason": reason}),
         (Kind::PostTool | Kind::PostToolFailure | Kind::Other, _) => return None,
     };
     Some(v.to_string())
 }
 
-/// What an allowed event prints: nothing for Claude Code and Copilot CLI (silence is consent to them), an explicit
+/// What an allowed event prints: nothing for Claude Code, Copilot CLI, Codex CLI and Pi (silence is consent to them), an explicit
 /// `{"decision":"allow"}` for OpenCode's pre-tool and prompt events, because its plugin refuses on silence (fail
 /// closed inside the plugin, design `agent-clis-opencode.md`, "The guard plugin").
 fn allowance(cli: Cli, kind: Kind) -> Option<String> {
@@ -259,6 +269,7 @@ fn replacement(cli: Cli, output: serde_json::Value) -> String {
         Cli::Codex => json!({"decision": "block", "reason": format!("{CODEX_REPLACED}\n{}", codex_text(&output))}),
         // The plugin sets the tool result (`{output, content, metadata}`) to `output` in `execute.after`.
         Cli::OpenCode => json!({"decision": "replace", "output": output}),
+        Cli::Pi => json!({"decision": "replace", "output": output}),
     }
     .to_string()
 }
@@ -291,6 +302,7 @@ fn cli_name(cli: Cli) -> &'static str {
         Cli::Copilot => "copilot",
         Cli::Codex => "codex",
         Cli::OpenCode => "opencode",
+        Cli::Pi => "pi",
     }
 }
 
@@ -387,11 +399,13 @@ const KEEP_KEYS: &[&str] = &["type", "resultType", "filePath", "file_path", "mim
 /// those under [`KEEP_KEYS`] becomes `text`, a list keeps only its first element (the elements of a list are output,
 /// not structure: a list of a hundred thousand file names would otherwise come back as as many notices, larger than
 /// the output it replaces), and an image block becomes a text block (its data cannot be replaced by text in place).
-/// Copilot CLI: `{"resultType", "textResultForLlm"}`, the form spike 0.4 verified.
+/// Copilot CLI: `{"resultType", "textResultForLlm"}`, the form spike 0.4 verified. Pi: one text block, the content
+/// array its `tool_result` handler takes for every tool (no structure of the output is kept, so no key is printed).
 fn withhold(cli: Cli, output: &Value, text: &str) -> Value {
     match cli {
         // A Codex replacement is text: no structure to keep, nothing of the output printed.
         Cli::Codex => Value::String(text.to_string()),
+        Cli::Pi => json!([{"type": "text", "text": text}]),
         Cli::Copilot => {
             let kind = output.get("resultType").filter(|v| v.is_string()).cloned().unwrap_or(json!("success"));
             json!({"resultType": kind, "textResultForLlm": text})
@@ -487,6 +501,7 @@ fn best_effort(cli: Cli, tool: &str, text: &str) -> Value {
     match cli {
         Cli::Codex => Value::String(text.to_string()),
         Cli::Copilot => json!({"resultType": "success", "textResultForLlm": text}),
+        Cli::Pi => json!([{"type": "text", "text": text}]),
         Cli::Claude if tool.starts_with("mcp__") => json!([{"type": "text", "text": text}]),
         Cli::Claude if tool == "Read" => {
             json!({"type": "text", "file": {"filePath": "", "content": text, "numLines": 1, "startLine": 1, "totalLines": 1}})
@@ -563,9 +578,10 @@ fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) ->
     let mut structure = false;
     if kind == Kind::PostTool {
         let kept = output
-            // Copilot's and OpenCode's withheld forms print no key of the output (fixed frames); Claude Code's keeps
-            // the output's keys, so only a tool's own schema may pass.
-            .filter(|o| matches!(cli, Cli::Copilot | Cli::OpenCode) || structure_is_schema(&tool, o))
+            // Copilot's, OpenCode's and Pi's withheld forms print no key of the output (fixed frames); Claude Code's
+            // keeps the output's keys, so only a tool's own schema may pass. (Codex's form is text; its structure flag is
+            // set below.)
+            .filter(|o| matches!(cli, Cli::Copilot | Cli::OpenCode | Cli::Pi) || structure_is_schema(&tool, o))
             .map(|o| withhold(cli, o, &text))
             .filter(|w| json_len(w) <= MAX_REPLACEMENT);
         // Codex's replacement is the same text block whatever could be read of the event: the form E14 verified, so it

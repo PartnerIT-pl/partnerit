@@ -6,8 +6,11 @@
 //! Copilot CLI, `codex-home/config.toml` for Codex CLI), runs it with `sh -c` the way the CLI does, feeds it a shell call of `ssh`, and checks the denial the
 //! CLI would read and the audit record the application wrote. The bridge is the real `hook-bridge` subcommand of a program that runs it, and the
 //! application side is the real host on its socket. No agent CLI and no model call.
+//!
+//! Pi has no hook file: its generated extension spawns the bridge itself, so the command is the one the extension
+//! builds from its embedded configuration (program, subcommand, `--cli pi`, socket, key file, deadline).
 
-use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode};
+use partnerit_agents::{prepare, sq, Bridges, LaunchRequest, Mode};
 use partnerit_audit::{Event, Filter, Record, RecordReader, SystemClock, Writer, WriterConfig};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::{serve, CliKind, Host, HostConfig, PassThroughRedactor, PeerCheck, AUDIT_KIND_HOOK};
@@ -122,7 +125,12 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
     let codex = base.path().join("codex");
     fake_codex(&codex);
 
-    for (cli, conv) in [(CliKind::Claude, "conv-fake-deny-claude"), (CliKind::Copilot, "conv-fake-deny-copilot"), (CliKind::Codex, "conv-fake-deny-codex")] {
+    for (cli, conv) in [
+        (CliKind::Claude, "conv-fake-deny-claude"),
+        (CliKind::Copilot, "conv-fake-deny-copilot"),
+        (CliKind::Codex, "conv-fake-deny-codex"),
+        (CliKind::Pi, "conv-fake-deny-pi"),
+    ] {
         let conversation = ConversationId::native(conv).unwrap();
         let secrets = host.register_launch(&conversation, cli).unwrap();
         let req = LaunchRequest {
@@ -175,9 +183,26 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                     "tool_input": {"command": ssh}, "tool_use_id": "call_fake_1"});
                 (command, event)
             }
-            // oc-2: OpenCode launch (this loop runs Claude Code and Copilot CLI only).
+            // OpenCode is not in this loop: its guard plugin is tested by tests/opencode_plugin.rs.
             CliKind::OpenCode => unreachable!("not in this test's list"),
-            CliKind::Pi => unreachable!("Pi is not in this test's list yet"),
+            CliKind::Pi => {
+                let ext = std::fs::read_to_string(launch.dir().join(partnerit_agents::pi::EXTENSION_FILE)).unwrap();
+                let c = partnerit_agents::pi::embedded_config(&ext).expect("the extension's configuration");
+                assert!(args.contains(&"--no-approve".to_string()) && !args.contains(&"-p".to_string()), "{args:?}");
+                let s = |k: &str| sq(c[k].as_str().unwrap());
+                // The argument vector of the extension's `spawn`, as a shell line.
+                let command = format!(
+                    "{} {} --cli pi --event PreToolUse --socket {} --key-file {} --deadline-ms {}",
+                    s("program"),
+                    s("hookSubcommand"),
+                    s("socket"),
+                    s("keyFile"),
+                    c["deadlineMs"]
+                );
+                let event = json!({"hook_event_name": "PreToolUse", "session_id": conv, "cwd": work,
+                    "tool_name": "bash", "tool_input": {"command": ssh}, "tool_use_id": "call_fake_1"});
+                (command, event)
+            }
         };
         let w = work.clone();
         let (out, code) = tokio::task::spawn_blocking(move || run_hook(&command, &event, &w)).await.unwrap();
@@ -200,7 +225,10 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                 v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
             }
             CliKind::OpenCode => unreachable!("not in this test's list"),
-            CliKind::Pi => unreachable!("Pi is not in this test's list yet"),
+            CliKind::Pi => {
+                assert_eq!(v["decision"], "deny", "{v}");
+                v["reason"].as_str().unwrap_or_default().to_string()
+            }
         };
         assert!(reason.contains("PartnerIT") && reason.contains("MCP tools"), "{cli:?}: the reason points to the application's tools: {reason}");
 

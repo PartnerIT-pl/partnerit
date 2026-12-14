@@ -60,6 +60,7 @@
 pub mod cli_state;
 pub mod codex;
 pub mod opencode;
+pub mod pi;
 
 pub use codex::CODEX_EVENTS;
 
@@ -139,8 +140,23 @@ const STRIP_PREFIXES: &[&str] =
 /// Variables stripped by their whole name (GNU screen's session name; a prefix would also catch unrelated names). And
 /// those of an enclosing Codex CLI session (work package C1, design agent-clis-codex.md): its thread and its sandbox
 /// markers. By name, because a `CODEX_` prefix would also strip the credentials `CODEX_API_KEY` and
-/// `CODEX_ACCESS_TOKEN`, which stay.
-const STRIP_NAMES: &[&str] = &["STY", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"];
+/// `CODEX_ACCESS_TOKEN`, which stay. And those of an enclosing Pi session and Pi's own directory overrides
+/// (job-oltp.1: a Pi launch passes `--agent-dir` and `--session-dir`, which win anyway; `PI_CODING_AGENT_DIR` is read
+/// first to find the user's agent directory).
+const STRIP_NAMES: &[&str] = &[
+    "STY",
+    "CODEX_THREAD_ID",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    "PI_SESSION_ID",
+    "PI_SESSION_FILE",
+    "PI_PROVIDER",
+    "PI_MODEL",
+    "PI_REASONING_LEVEL",
+    "PI_CODING_AGENT",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+];
 /// Credentials that stay even though they match a prefix above.
 const KEEP: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"];
 
@@ -1050,8 +1066,11 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             launch.env.insert("CLAUDE_CODE_DISABLE_CLAUDE_MDS".into(), "1".into());
             launch.env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
         }
-        // Placeholder until the Pi launch is written (job-oltp.1).
-        CliKind::Pi => return Err(io::Error::new(io::ErrorKind::Unsupported, "launching Pi is not supported yet")),
+        // Pi (job-oltp.1): its module builds the whole command line, the print prompt after `req.extra_args`.
+        CliKind::Pi => {
+            launch.args = pi::prepare(&mut launch, req, &dir, &token_file, &key_file, print.as_deref())?;
+            return Ok(launch);
+        }
         CliKind::Copilot => {
             let home = dir.join(COPILOT_HOME_DIR);
             private_dir(&home)?;

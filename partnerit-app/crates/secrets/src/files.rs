@@ -103,6 +103,11 @@ pub fn credential_file(path: &str) -> Option<CredentialFile> {
     if ends(&[".claude", ".credentials.json"]) || ends(&["gh", "hosts.yml"]) {
         return Some(TOKEN_FILE);
     }
+    // Pi's credential files (job-oltp.1): in the user's agent directory `~/.pi/agent`, and in the agent directory a
+    // PartnerIT launch makes for Pi (`<launch>/pi-agent`), where they are links to the user's files.
+    if matches!(name, "auth.json" | "mcp-auth.json" | "oauth.json") && (ends(&[".pi", "agent", name]) || parent == "pi-agent") {
+        return Some(TOKEN_FILE);
+    }
     None
 }
 
@@ -186,6 +191,10 @@ mod tests {
             ("deploy-key.pem", "file.credential.key-file"),
             ("/home/u/.git-credentials", "file.credential.git-credentials"),
             ("/home/u/.claude/.credentials.json", "file.credential.token-file"),
+            ("/home/u/.pi/agent/auth.json", "file.credential.token-file"),
+            ("~/.pi/agent/mcp-auth.json", "file.credential.token-file"),
+            ("/home/u/.pi/agent/oauth.json", "file.credential.token-file"),
+            ("/run/user/1000/partnerit/launch-x/pi-agent/auth.json", "file.credential.token-file"),
         ] {
             assert_eq!(credential_file(p).map(|c| c.rule), Some(rule), "{p}");
         }
@@ -200,6 +209,8 @@ mod tests {
             "/etc/passwd",
             "/home/u/.aws/config",
             "README.md",
+            "/home/u/.pi/agent/settings.json",
+            "/srv/app/auth.json",
             "",
         ] {
             assert_eq!(credential_file(p), None, "{p}");
@@ -208,7 +219,7 @@ mod tests {
 
     #[test]
     fn shell_reads_of_credential_files() {
-        for c in ["cat ~/.ssh/id_rsa", "sudo cat /etc/shadow", "ls; head -n 3 .env", "grep -i pass ~/.pgpass", "while read l; do :; done < .env", "x=1 tail /home/u/.kube/config | wc -l"] {
+        for c in ["cat ~/.ssh/id_rsa", "sudo cat /etc/shadow", "ls; head -n 3 .env", "grep -i pass ~/.pgpass", "while read l; do :; done < .env", "x=1 tail /home/u/.kube/config | wc -l", "cat ~/.pi/agent/auth.json"] {
             assert!(credential_file_in_command(c).is_some(), "{c}");
         }
         for c in ["ls -la ~/.ssh/id_rsa", "chmod 600 ~/.ssh/id_rsa", "cat notes.txt", "echo .env", "cat README.md > .env", "ssh-add -l"] {

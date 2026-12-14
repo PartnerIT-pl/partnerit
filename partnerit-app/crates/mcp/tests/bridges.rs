@@ -614,6 +614,97 @@ async fn codex_forms_through_the_bridge() {
     assert!(incidents[3..].iter().all(|(_, _, rule)| rule == too_large), "{incidents:?}");
     let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
     assert!(!raw.contains(&token[4..]) && !raw.contains("FAKE-OVERSIZED"));
+fn pi_pre(tool: &str, input: Value) -> Value {
+    json!({"hook_event_name":"PreToolUse","session_id":"conv-fake-pi","cwd":"/w","tool_name":tool,"tool_input":input,"tool_use_id":"call_0"})
+}
+
+fn is_pi_deny(out: &str) -> bool {
+    let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
+    v["decision"] == json!("deny") && v["reason"].is_string() && v.as_object().is_some_and(|m| m.len() == 2)
+}
+
+/// job-oltp.1: Pi's formats through the real bridge, as the launch's generated extension reads them: a pre-tool
+/// refusal `{"decision":"deny","reason"}`, a prompt block, a replacement `{"decision":"replace","output":[…]}`, nothing
+/// for an allow; fail-closed answers in the same formats; an oversized output withheld as one text block.
+#[tokio::test(flavor = "multi_thread")]
+async fn pi_formats_through_the_bridge() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (conv, _, key) = app.launch("conv-fake-pi", CliKind::Pi);
+    let s = app.socket();
+
+    let (out, code, _) = hook("pi", "PreToolUse", &s, &key, &pi_pre("bash", json!({"command":"ssh -V"})), 3000).await;
+    assert!(is_pi_deny(&out) && code == Some(0), "{out}");
+    assert!(out.contains("application's MCP tools"), "{out}");
+    let (out, code, _) = hook("pi", "PreToolUse", &s, &key, &pi_pre("bash", json!({"command":"ls -la"})), 3000).await;
+    assert_eq!((out.as_str(), code), ("", Some(0)));
+    let (out, _, _) = hook("pi", "PreToolUse", &s, &key, &pi_pre("mcp__partnerit__partnerit_status", json!({})), 3000).await;
+    assert_eq!(out, "");
+    // Pi's credential file through its file tool `read`.
+    let (out, _, _) = hook("pi", "PreToolUse", &s, &key, &pi_pre("read", json!({"path":"/home/u/.pi/agent/auth.json"})), 3000).await;
+    assert!(is_pi_deny(&out) && out.contains("file.credential.token-file"), "{out}");
+
+    // Post-tool: the content array with its text redacted, for a shell result.
+    let payload = json!({"hook_event_name":"PostToolUse","tool_name":"bash","tool_use_id":"call_1","tool_input":{"command":"cat notes"},
+        "tool_response":[{"type":"text","text":format!("value {token}\n")}]});
+    let (out, _, _) = hook("pi", "PostToolUse", &s, &key, &payload, 3000).await;
+    let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+    assert_eq!(v, json!({"decision":"replace","output":[{"type":"text","text":"value ghp_[REDACTED:github-token:1]\n"}]}), "{out}");
+    let payload = json!({"hook_event_name":"PostToolUse","tool_name":"bash","tool_response":[{"type":"text","text":"FAKE-CONTENT"}]});
+    let (out, _, _) = hook("pi", "PostToolUse", &s, &key, &payload, 3000).await;
+    assert_eq!(out, "");
+
+    // A prompt with a secret is blocked.
+    let prompt = json!({"hook_event_name":"UserPromptSubmit","session_id":"conv-fake-pi","prompt":format!("use {token}")});
+    let (out, _, _) = hook("pi", "UserPromptSubmit", &s, &key, &prompt, 3000).await;
+    assert!(is_block(&out) && !out.contains(&token[4..]), "{out}");
+    let (out, _, _) = hook("pi", "UserPromptSubmit", &s, &key, &json!({"prompt":"FAKE-CONTENT"}), 3000).await;
+    assert_eq!(out, "");
+
+    // An oversized post-tool event: withheld by the bridge as one text block.
+    let payload = json!({"hook_event_name":"PostToolUse","tool_name":"bash","tool_use_id":"call_big",
+        "tool_response":[{"type":"text","text":oversized_text(&token, 160_000)}]});
+    let (out, _, _) = hook("pi", "PostToolUse", &s, &key, &payload, 8000).await;
+    let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+    assert_eq!(v["decision"], json!("replace"), "{}", &out[..out.len().min(300)]);
+    let blocks = v["output"].as_array().cloned().unwrap_or_default();
+    assert_eq!(blocks.len(), 1, "{v}");
+    assert_eq!(blocks[0]["type"], json!("text"));
+    assert!(blocks[0]["text"].as_str().unwrap_or_default().contains("Output withheld") && !out.contains("FAKE-OVERSIZED"), "{v}");
+
+    // Fail-closed in Pi's formats: the application is not reachable.
+    let down = app.dir.path().join("absent.sock");
+    let (out, code, _) = hook("pi", "PreToolUse", &down, &key, &pi_pre("bash", json!({"command":"ls"})), 800).await;
+    assert!(is_pi_deny(&out) && out.contains("fail-closed") && code == Some(0), "{out}");
+    let (out, _, _) = hook("pi", "UserPromptSubmit", &down, &key, &json!({"prompt":"FAKE-CONTENT"}), 800).await;
+    assert!(is_block(&out) && out.contains("fail-closed"), "{out}");
+    let (out, code, _) = hook("pi", "PostToolUse", &down, &key, &json!({"tool_name":"bash"}), 800).await;
+    assert_eq!((out.as_str(), code), ("", Some(0)));
+
+    // The records name the CLI; the secrets are on Pi's route (the audit type's "agent tool") and the prompt's.
+    let recs = app.records();
+    let hooks: Vec<Value> = recs
+        .iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conv.as_str()))
+        .filter_map(|r| match &r.event {
+            Event::AgentHook { .. } => Some(r.event.data()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((&hooks[0]["decision"], &hooks[0]["programs"], &hooks[0]["call_id"]), (&json!("deny"), &json!(["ssh"]), &json!("call_0")), "{hooks:?}");
+    let routes: Vec<(String, String)> = recs
+        .iter()
+        .filter(|r| matches!(r.event, Event::SecretDetected { .. }))
+        .map(|r| {
+            let d = serde_json::to_value(&r.event).unwrap()["data"].clone();
+            (d["route"].as_str().unwrap_or("").to_string(), d["reached"]["model"].as_str().unwrap_or("").to_string())
+        })
+        .collect();
+    let want: Vec<(String, String)> =
+        [("agent_tool", "no"), ("agent_tool", "no"), ("user_prompt", "no"), ("agent_tool", "no")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    assert_eq!(routes, want);
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(!raw.contains(&token[4..]) && !raw.contains("FAKE-CONTENT"));
 }
 
 /// job-5d5.6: the bridge reports the hook protocol, and it is the application's.

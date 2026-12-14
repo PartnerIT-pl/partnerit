@@ -1,20 +1,21 @@
 //! Secret leak control on the agents' own routes (plan, "Secret leak control"; work package 6.2): the hook events of
-//! Claude Code, Copilot CLI, Codex CLI and OpenCode, with the detector of `partnerit-secrets`. OpenCode (job-oltp) is handled like Claude
-//! Code: a credential-file read (`read`, `grep`, `shell`) is denied, every tool result with a hit is replaced (its
-//! guard plugin replaces the whole result, so `reached.model` is `no` for every tool), and a prompt with a secret is
-//! blocked.
+//! Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, with the detector of `partnerit-secrets`. OpenCode (job-oltp)
+//! is handled like Claude Code: a credential-file read (`read`, `grep`, `shell`) is denied, every tool result with a hit
+//! is replaced (its guard plugin replaces the whole result, so `reached.model` is `no` for every tool), and a prompt
+//! with a secret is blocked.
 //!
-//! | Event | Claude Code | Copilot CLI | Codex CLI |
-//! |---|---|---|---|
-//! | pre-tool | a file tool (`Read`, `Grep`, `NotebookRead`) or a shell command reading a credential file is denied | the same (`view`, `grep`, `rg`, shell) | the same (its shell, `Bash`; it has no file-reading tool of its own) |
-//! | post-tool | a hit replaces the output through `updatedToolOutput`, in the tool's own shape (every tool) | a hit replaces the output through `modifiedResult` for `view` and MCP tools (the shapes spike 0.4 verified); other tools: detected only | a hit replaces the output through a post-tool `block` whose reason the model reads instead (every tool; the bridge prints the redacted output as text, `bridge::hook::CODEX_REPLACED`) |
-//! | post-tool failure | detected only | detected only | (Codex has no such event) |
-//! | prompt | blocked with a request to rephrase | detected only (the plan: Copilot's command hooks cannot change prompts by their documentation) | blocked, as Claude Code (design `agent-clis-codex.md` E6) |
+//! | Event | Claude Code | Copilot CLI | Codex CLI | Pi (through the launch's extension) |
+//! |---|---|---|---|---|
+//! | pre-tool | a file tool (`Read`, `Grep`, `NotebookRead`) or a shell command reading a credential file is denied | the same (`view`, `grep`, `rg`, shell) | the same (its shell, `Bash`; it has no file-reading tool of its own) | the same (`read`, shell) |
+//! | post-tool | a hit replaces the output through `updatedToolOutput`, in the tool's own shape (every tool) | a hit replaces the output through `modifiedResult` for `view` and MCP tools (the shapes spike 0.4 verified); other tools: detected only | a hit replaces the output through a post-tool `block` whose reason the model reads instead (every tool; the bridge prints the redacted output as text, `bridge::hook::CODEX_REPLACED`) | a hit replaces the content array (every tool, error results included) |
+//! | post-tool failure | detected only | detected only | (Codex has no such event) | not sent (the extension sends error results as post-tool) |
+//! | prompt | blocked with a request to rephrase | detected only (the plan: Copilot's command hooks cannot change prompts by their documentation) | blocked, as Claude Code (design `agent-clis-codex.md` E6) | blocked (the extension answers `input` with `handled`) |
 //!
 //! `reached.model` says what the record can stand behind: `no` only where the replacement is a shape the spike
-//! verified (Claude Code `Read` and MCP tools, Copilot CLI `view` and MCP tools, Codex CLI `Bash` and MCP tools),
-//! `unknown` where the output was replaced in a shape not verified (Claude Code `Bash`, `Grep`, ...; Codex's other
-//! tools such as `apply_patch`), `yes` where it was only detected.
+//! verified (Claude Code `Read` and MCP tools, Copilot CLI `view` and MCP tools, Codex CLI `Bash` and MCP tools, Pi
+//! every tool: its `tool_result` handler replaces the content of any tool, and the Pi spike saw it for `bash` and an
+//! MCP tool), `unknown` where the output was replaced in a shape not verified (Claude Code `Bash`, `Grep`, ...; Codex's
+//! other tools such as `apply_patch`), `yes` where it was only detected.
 //!
 //! A post-tool event too large for the application to check (over `MAX_HOOK_EVENT`) is withheld by the bridge itself
 //! and announced without its content; it becomes one incident with the rule [`UNCHECKED_TOO_LARGE`]
@@ -59,13 +60,13 @@ pub fn route(cli: CliKind) -> Route {
         // Code's on this route (reads refused before, every result replaced after), and the incident's origin names
         // the CLI (`opencode`).
         CliKind::OpenCode => Route::ClaudeCodeTool,
-        // Pi's extension sends Claude Code's field names; a route of its own comes with the Pi work package.
-        CliKind::Pi => Route::ClaudeCodeTool,
+        CliKind::Pi => Route::PiTool,
     }
 }
 
-/// The file tools whose path is read (by name, all CLIs), and the input fields that carry the path. OpenCode's
-/// `read` and `grep` take the path in `path` (OpenCode 2.5.1, `packages/core/src/tool/plugin/read.ts`, `grep.ts`).
+/// The file tools whose path is read (by name, all CLIs), and the input fields that carry the path. OpenCode's and
+/// Pi's `read` (and OpenCode's `grep`) take the path in `path` (OpenCode 2.5.1, `packages/core/src/tool/plugin/read.ts`,
+/// `grep.ts`).
 const READ_TOOLS: &[&str] = &["Read", "Grep", "NotebookRead", "view", "grep", "rg", "read"];
 const PATH_FIELDS: &[&str] = &["file_path", "path", "notebook_path"];
 
@@ -166,8 +167,11 @@ impl SecretHooks {
             // ignores a `Read` replacement without `filePath`, `numLines`, … and gives the model the original (seen in
             // the first paid run of tests/e2e-secrets.sh).
             (CliKind::Claude, false) => (Some(red.clone()), if replacement_verified(cli, &tool.tool) { Reach::No } else { Reach::Unknown }),
-            // No replacement for Pi until its bridge output format exists (the model may see the original).
-            (CliKind::Pi, false) => (None, Reach::Unknown),
+            // Pi: the extension sends `event.content` (a content array) as `tool_response` and returns a replacement as
+            // the result's new `content`; the redacted array keeps every block's type. The extension ignores a
+            // replacement that is not an array, so anything else is detected only.
+            (CliKind::Pi, false) if red.is_array() => (Some(red.clone()), Reach::No),
+            (CliKind::Pi, false) => (None, Reach::Yes),
             (CliKind::Copilot, false) if replacement_verified(cli, &tool.tool) => {
                 let r = match red.get("textResultForLlm") {
                     Some(t) => json!({"resultType": red.get("resultType").cloned().unwrap_or(json!("success")), "textResultForLlm": t}),
@@ -213,7 +217,7 @@ impl SecretHooks {
         Incident::from_command(&secret, None, occurrence(who, cli, event, Some("tool_output"), reached))
     }
 
-    /// Prompt: Claude Code's and Codex CLI's are blocked, Copilot CLI's is let through and recorded.
+    /// Prompt: Claude Code's, Codex CLI's, OpenCode's and Pi's are blocked, Copilot CLI's is let through and recorded.
     pub fn prompt(&self, conversation: &ConversationId, who: &Who, cli: CliKind, prompt: &str) -> Outcome {
         let r = self.redact(conversation, prompt);
         if r.hits.is_empty() {
@@ -231,8 +235,8 @@ impl SecretHooks {
             CliKind::Copilot => (Reach::Yes, false),
             // OpenCode's plugin throws in the prompt hook: the prompt never reaches the model (spike job-oltp.1, case C).
             CliKind::OpenCode => (Reach::No, true),
-            // Not yet known for Pi: its bridge format for a prompt block is not written.
-            CliKind::Pi => (Reach::Unknown, false),
+            // Pi: the extension answers the `input` event with `handled`, so the prompt is not sent to the model.
+            CliKind::Pi => (Reach::No, true),
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let mut o = Outcome::default();
@@ -302,8 +306,8 @@ pub struct OversizedNotice {
     pub replacement: String,
 }
 
-/// An MCP tool: Claude Code names them `mcp__<server>__<tool>`; Copilot CLI `<server>-<tool>` (its own tools have no
-/// dash).
+/// An MCP tool: Claude Code, Codex CLI and Pi (with `exposure: "direct"`) name them `mcp__<server>__<tool>`; Copilot CLI
+/// `<server>-<tool>` (its own tools have no dash); OpenCode `<server>_<tool>`.
 fn mcp_tool(cli: CliKind, tool: &str) -> bool {
     match cli {
         // Codex CLI 0.177.4 names them like Claude Code (`mcp__partnerit__partnerit_ping`, design agent-clis-codex.md E11).
@@ -327,7 +331,8 @@ fn opencode_builtin(tool: &str) -> bool {
 
 /// The tools whose replaced output was seen to reach the model replaced: Claude Code `Read` (in its full structure,
 /// Claude Code 2.1.339, tests/e2e-secrets.sh) and MCP tools (spike 0.4), Copilot CLI `view` (1.0.122) and MCP tools
-/// (spike 0.4), Codex CLI `Bash` and MCP tools (0.177.4, design agent-clis-codex.md E14).
+/// (spike 0.4), Codex CLI `Bash` and MCP tools (0.177.4, design agent-clis-codex.md E14), OpenCode every tool, Pi every
+/// tool (its `tool_result` handler replaces any tool's content; the Pi spike, run F, saw it for `bash` and an MCP tool).
 fn replacement_verified(cli: CliKind, tool: &str) -> bool {
     mcp_tool(cli, tool)
         || match cli {
@@ -337,7 +342,7 @@ fn replacement_verified(cli: CliKind, tool: &str) -> bool {
             // Every tool: the plugin replaces the whole result in `execute.after`, and the replaced text is what the
             // model got and what OpenCode's database holds (spike job-oltp.1, case B: no original left in it).
             CliKind::OpenCode => true,
-            CliKind::Pi => false,
+            CliKind::Pi => true,
         }
 }
 
@@ -508,6 +513,43 @@ mod tests {
         // A prompt with a secret is blocked.
         let o = h.prompt(&conv(), &Who::default(), CliKind::OpenCode, &format!("use {t} please"));
         assert!(matches!(&o.decision, Some(Decision::Block { reason }) if !reason.contains(&t)));
+        assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::UserPrompt, Reach::No));
+    }
+
+    #[test]
+    fn pi_credential_reads_are_denied_on_its_route() {
+        let h = SecretHooks::default();
+        for p in [
+            json!({"tool_name": "read", "tool_input": {"path": "/home/u/.pi/agent/auth.json"}}),
+            json!({"tool_name": "read", "tool_input": {"path": "/home/u/.ssh/id_ed25519"}}),
+            json!({"tool_name": "bash", "tool_input": {"command": "cat ~/.pi/agent/auth.json"}}),
+        ] {
+            let o = h.pre_tool(&Who::default(), CliKind::Pi, &tool_use(&p), &p);
+            assert!(matches!(o.decision, Some(Decision::Deny { .. })), "{p}");
+            assert_eq!(o.incidents[0].route, Route::PiTool);
+        }
+        let p = json!({"tool_name": "read", "tool_input": {"path": "/home/u/.pi/agent/settings.json"}});
+        assert!(h.pre_tool(&Who::default(), CliKind::Pi, &tool_use(&p), &p).decision.is_none());
+    }
+
+    #[test]
+    fn pi_output_is_replaced_as_its_content_array() {
+        let h = SecretHooks::default();
+        let t = token();
+        for tool in ["bash", "read", "mcp__partnerit__partnerit_status", "some_extension_tool"] {
+            let p = json!({"tool_name": tool, "tool_use_id": "call_0", "tool_response": [{"type": "text", "text": format!("x {t}")}]});
+            let o = h.post_tool(&conv(), &Who::default(), CliKind::Pi, &tool_use(&p), &p, false);
+            let Some(Decision::Replace { output }) = &o.decision else { panic!("{tool}: {:?}", o.decision) };
+            assert_eq!(output, &json!([{"type": "text", "text": "x ghp_[REDACTED:github-token:1]"}]), "{tool}");
+            assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::PiTool, Reach::No), "{tool}");
+        }
+        // Not a content array: the extension would ignore a replacement, so it is detected only.
+        let p = json!({"tool_name": "bash", "tool_response": format!("x {t}")});
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::Pi, &tool_use(&p), &p, false);
+        assert!(o.decision.is_none());
+        assert_eq!(o.incidents[0].reached.model, Reach::Yes);
+        let o = h.prompt(&conv(), &Who::default(), CliKind::Pi, &format!("use {t} please"));
+        assert!(matches!(&o.decision, Some(Decision::Block { .. })));
         assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::UserPrompt, Reach::No));
     }
 
