@@ -51,7 +51,7 @@ use crate::core_link::PageError;
 use partnerit_link::pairing::PAIRING_TIME_LIMIT;
 use partnerit_link::{HandshakeError, Options, PairingCode, Questions, Secret, Welcomed, WindowEnd, WindowHello, WINDOW_TIME_LIMIT};
 use partnerit_rdp::{
-    Combo, ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions, DriveStatus, FileTrust,
+    Combo, ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Credentials, DriveOptions, DriveStatus, EndReason, FileTrust,
     Key, KnownHostsFile, LogonNotice, Security, Session, SessionError, Target, TextMode, TrustAnswer, TrustQuestion,
 };
 use serde_json::{json, Value};
@@ -152,9 +152,25 @@ fn connect_error(e: &ConnectError) -> HandshakeError {
         ConnectError::LogonHeld { .. } => "rdp_logon_held",
         ConnectError::Cancelled => "rdp_cancelled",
         ConnectError::NlaNotOffered { .. } | ConnectError::NlaRequired(_) => "rdp_nla_unavailable",
+        ConnectError::ServerEnded(r) if r.is_logon_ended() => return logon_ended(),
         ConnectError::Tls(_) | ConnectError::TlsRecordError | ConnectError::ServerEnded(_) | ConnectError::Protocol(_) => "rdp_failed",
     };
     refused(code, e.message())
+}
+
+/// Windows ended the new session right after the sign-in (`EndReason::UserLogoff` while the logon or the worker start
+/// was going on). No automatic retry: another one needs the password again, so the person decides.
+fn logon_ended() -> HandshakeError {
+    refused("rdp_logon_ended", EndReason::logon_ended_message())
+}
+
+/// The error for a session that ended while the logon or the worker start was still going on.
+fn ended_during_logon(e: &EndReason) -> HandshakeError {
+    if e.is_logon_ended() {
+        logon_ended()
+    } else {
+        refused("rdp_failed", e.message())
+    }
 }
 
 /// A logon Windows holds with one of its dialogs: the code the page names it by, and the dialog in the detail.
@@ -650,7 +666,7 @@ impl Connection {
                 _ => {}
             }
             if let Some(e) = self.session.end_reason() {
-                return Err(refused("rdp_failed", e.message()));
+                return Err(ended_during_logon(&e));
             }
             // Windows holds the logon with one of its dialogs, which this connection does not show (job-4lj.129): the
             // wait names it, and a refusal by the account signed in at the computer ends it at once.
@@ -1019,6 +1035,19 @@ pub fn window_command(prompts: &RdpPrompts, command: &str, args: &mut Value) -> 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn user_logoff_during_logon_is_rdp_logon_ended() {
+        let e = ended_during_logon(&EndReason::UserLogoff);
+        assert_eq!(e.code(), "rdp_logon_ended");
+        assert!(e.to_string().contains("Signing in again usually works"));
+        assert_eq!(connect_error(&ConnectError::ServerEnded(EndReason::UserLogoff)).code(), "rdp_logon_ended");
+        // Everything else stays `rdp_failed`, an administrator's logoff included.
+        for r in [EndReason::AdminLogoff, EndReason::ServerDisconnect, EndReason::ConnectionLost("x".into())] {
+            assert_eq!(ended_during_logon(&r).code(), "rdp_failed");
+            assert_eq!(connect_error(&ConnectError::ServerEnded(r)).code(), "rdp_failed");
+        }
+    }
 
     type Sink = Arc<Mutex<Vec<(String, Value)>>>;
 

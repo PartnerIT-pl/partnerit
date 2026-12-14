@@ -293,6 +293,20 @@ impl EndReason {
         }
     }
 
+    /// Whether this end, seen while the logon or the worker start is still going on, is Windows ending the new session
+    /// right after sign-in ("logoff by user"). It happens just after another account's session on the same computer
+    /// ended. `AdminLogoff` is left out on purpose: it is an administrator's deliberate act, and telling the person
+    /// that signing in again usually works would mislead.
+    pub fn is_logon_ended(&self) -> bool {
+        matches!(self, EndReason::UserLogoff)
+    }
+
+    /// The message for [`EndReason::is_logon_ended`]: what happened and that signing in again usually works.
+    pub fn logon_ended_message() -> &'static str {
+        "Windows ended the new session right after signing in. This happens just after another account's session on \
+         that computer ended. Signing in again usually works."
+    }
+
     /// Whether the session on the server probably still exists, so a reconnect lands in it.
     pub fn session_may_survive(&self) -> bool {
         !matches!(
@@ -384,6 +398,14 @@ impl std::error::Error for SessionError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_user_logoff_is_a_logon_that_ended() {
+        assert!(EndReason::UserLogoff.is_logon_ended());
+        assert!(!EndReason::AdminLogoff.is_logon_ended());
+        assert!(!EndReason::ServerDisconnect.is_logon_ended());
+        assert!(EndReason::logon_ended_message().contains("Signing in again usually works"));
+    }
 
     #[test]
     fn server_error_info_texts_map_to_reasons() {
