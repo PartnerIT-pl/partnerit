@@ -955,9 +955,9 @@ The application does not upload the text of a generated knowledge document, only
 
 ## Installing from the package repositories
 
-Status: **in progress** until the first release that carries it (v0.2.0): the repositories are built and tested against
-real `dnf` and `apt` in containers, but the project's signing key does not exist yet and nothing is published. Until then
-install the `.deb`, `.rpm` or `.AppImage` from the GitHub release.
+Status: the APT repository is published since v0.2.1. The DNF repository is **in progress**: its index is built on the
+branch `gh-pages`, but GitHub Pages is not switched on yet (step 5 below), so `dnf` cannot reach it. Until then install
+the `.rpm` from the GitHub release.
 
 Once published, one small package per system sets the repository up; after that the system's updater keeps `partnerit`
 (the window) and `partnerit-core` (the PartnerIT core alone) current, for x86_64 / amd64 and aarch64 / arm64.
@@ -1015,8 +1015,8 @@ are done (2026-12-11); steps 4 and 5 follow with the first release made with the
 
 ## Installing on Arch Linux
 
-Status: **in progress** until the first release that carries it (v0.2.0): the packages, the pacman repository and the AUR
-files are built and tested against real `pacman` and `makepkg` in containers (throwaway key), and nothing is published yet.
+Status: the pacman repository is published since v0.2.1, for x86_64 and aarch64. The AUR packages are **in progress**:
+their files are made and tested with `makepkg`, but they are not on the AUR until the owner's step below.
 
 Two ways, for x86_64 and for aarch64 (Arch Linux ARM):
 
