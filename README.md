@@ -226,8 +226,11 @@ A Windows computer reached over RDP gets the core `.zip` of the window's version
 worker checks and extracts into `%LOCALAPPDATA%\Programs\PartnerIT`, without administrator's rights. An installation
 for all users goes into `%ProgramFiles%\PartnerIT`, raised through the UAC prompt in your own session: the window shows
 you the session and you answer the prompt yourself (Yes, or an administrator's name and password); the window never
-presses a key in it and never sees the password. No, or no answer within five minutes, installs nothing. The UAC page
-of the wizard is in progress.
+presses a key in it and never sees the password. While the session is shown every key goes to Windows (Enter and
+Escape answer No on the consent prompt); Ctrl+F6 leaves it, and only "Cancel the installation" stops the run. No, or no
+answer within five minutes, installs nothing, and a Yes after four and a half minutes installs nothing either (the page
+counts down to it). The UAC page is checked in the page's preview and its backend on a Windows 11 test machine, not yet
+together in a run of the real window.
 
 <!-- Screenshot of the wizard's Windows UAC page: to be added once that page is built. -->
 

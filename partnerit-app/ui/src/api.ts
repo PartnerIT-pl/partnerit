@@ -378,8 +378,12 @@ export const linkApi = {
 
 // ---- installing partnerit-core on another computer (src-tauri/src/core_install/mod.rs, job-uxx7)
 
-/** Who installs: the account's own rights for the whole computer, this account only, or elevated rights. */
-export type InstallKind = 'system' | 'user' | 'elevated_sudo' | 'elevated_login' | 'elevated_su'
+/** Who installs: the account's own rights for the whole computer, this account only, or elevated rights (Windows:
+ *  `elevated_uac`, the UAC prompt in the account's own session that the person answers, job-1q6w). */
+export type InstallKind = 'system' | 'user' | 'elevated_sudo' | 'elevated_login' | 'elevated_su' | 'elevated_uac'
+/** The UAC prompt Windows shows the account: Yes or No for an administrator, an administrator's name and password for a
+ *  standard account. */
+export type InstallUacPrompt = 'consent' | 'credentials'
 /** Where the release file comes from; `instructions`: nothing runs. */
 export type InstallRoute = 'repository' | 'release_download' | 'window_download' | 'window_file' | 'instructions'
 /** The account's administrator rights as the window can see them. */
@@ -493,6 +497,8 @@ export interface InstallPlan {
   instructions: { reason: string; file: InstallReleaseFile | null } | null
   /** How root is reached over SSH: `root`, `sudo`, `admin_login`, `su`. */
   root: 'root' | 'sudo' | 'admin_login' | 'su' | null
+  /** Windows: the UAC prompt `elevated_uac` brings up, when the sign-in told whether the account is an administrator. */
+  uac_prompt?: InstallUacPrompt | null
   register: Record<string, unknown>
 }
 
@@ -535,6 +541,30 @@ export const installApi = {
   cancel: (plan: string) => invoke<void>('core_install_cancel', { plan }),
   /** The answer to `core-install-sudo-prompt`: `text` with the password, which goes to Rust and nowhere else, or `cancel`. */
   sudoAnswer: (id: number, choice: 'text' | 'cancel', value?: string) => invoke<void>('core_install_sudo_answer', { id, choice, value }),
+  // The view of a Windows run's own RDP session while its UAC prompt waits (core_install/view.rs): the frames and input
+  // of a core's RDP view, keyed by the plan; the person always has control.
+  viewOpen: (plan: string, onFrame: Channel<RdpViewMessage>) => invoke<RdpViewOpened>('core_install_view_open', { plan, onFrame }),
+  viewAck: (view: number, count: number) => invoke<void>('core_install_view_ack', { view, count }),
+  viewClose: (plan: string, view: number) => invoke<void>('core_install_view_close', { plan, view }),
+  /** Nothing of the input is logged: it may be an administrator's password typed into the UAC prompt. */
+  viewInput: (plan: string, events: RdpInput[]) => invoke<number>('core_install_view_input', { plan, events }),
+}
+
+/** `core-install-session`: the RDP connection of a Windows run is open (the page may show it), or closed. */
+export type InstallSessionEvent = { plan: string; state: 'open'; width: number; height: number } | { plan: string; state: 'closed' }
+
+/** `core-install-uac`: the UAC prompt of an `elevated_uac` run's step. */
+export interface InstallUacEvent {
+  plan: string
+  step: number
+  state: 'waiting' | 'accepted' | 'declined' | 'timed_out' | 'failed'
+  host: string
+  account: string | null
+  prompt: InstallUacPrompt | null
+  /** How long the window waits for the answer, in seconds. */
+  limit_s: number
+  /** How long after the prompt appeared a Yes still installs, when the window says it (not sent yet). */
+  deadline_s?: number
 }
 
 /**

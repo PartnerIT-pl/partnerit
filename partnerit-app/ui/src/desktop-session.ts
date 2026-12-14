@@ -18,7 +18,7 @@
 // answer, so a drop is not reported back; the input call fails only when the view is not open. What is typed is never
 // kept or logged: it may be a password.
 import { markRaw, reactive } from 'vue'
-import { api, asApiError, Channel, shownCore, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage } from './api'
+import { api, asApiError, Channel, installApi, shownCore, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage, type RdpViewOpened } from './api'
 import { CanvasSurface, PictureDecoder } from './desktop-picture'
 
 export interface DesktopState {
@@ -71,13 +71,29 @@ function remoteCombo(e: KeyboardEvent): string | null {
   return null
 }
 
-/** The protocol of a desktop: the commands of its view. */
-export type DesktopProtocol = 'rdp' | 'vnc' | 'web' | 'display'
-const VIEW = {
+/**
+ * The protocol of a desktop: the commands of its view. `install` is the window's own RDP connection of a core's
+ * installation on Windows (core_install/view.rs, job-1q6w), shown while its UAC prompt waits: an RDP view whose name is
+ * the plan's id and which has no core; the person always has control there.
+ */
+export type DesktopProtocol = 'rdp' | 'vnc' | 'web' | 'display' | 'install'
+interface ViewCommands {
+  open(name: string, onFrame: Channel<RdpViewMessage>, core: string | null): Promise<RdpViewOpened>
+  ack(view: number, count: number, core: string | null): Promise<void>
+  close(view: number, core: string | null, name: string): Promise<void>
+  input(name: string, events: RdpInput[], core: string | null): Promise<number>
+}
+const VIEW: Record<DesktopProtocol, ViewCommands> = {
   rdp: { open: api.rdpViewOpen, ack: api.rdpViewAck, close: api.rdpViewClose, input: api.rdpViewInput },
   vnc: { open: api.vncViewOpen, ack: api.vncViewAck, close: api.vncViewClose, input: api.vncViewInput },
   web: { open: api.webViewOpen, ack: api.webViewAck, close: api.webViewClose, input: api.webViewInput },
   display: { open: api.displayViewOpen, ack: api.displayViewAck, close: api.displayViewClose, input: api.displayViewInput },
+  install: {
+    open: (plan, onFrame) => installApi.viewOpen(plan, onFrame),
+    ack: (view, count) => installApi.viewAck(view, count),
+    close: (view, _core, plan) => installApi.viewClose(plan, view),
+    input: (plan, events) => installApi.viewInput(plan, events),
+  },
 }
 
 /** The longest text of one `text` event of the web view (web_view.rs `MAX_TEXT`). */
@@ -152,7 +168,7 @@ export class DesktopSession {
       channel.onmessage = (m) => this.onMessage(m)
       const opened = await VIEW[this.protocol].open(this.name, channel, this.core)
       if (this.disposed) {
-        void VIEW[this.protocol].close(opened.view, this.core).catch(() => {})
+        void VIEW[this.protocol].close(opened.view, this.core, this.name).catch(() => {})
         return
       }
       this.view = opened.view
@@ -194,7 +210,7 @@ export class DesktopSession {
     this.queue = []
     this.surface?.dispose()
     const view = this.view
-    if (view !== null) await VIEW[this.protocol].close(view, this.core).catch(() => {})
+    if (view !== null) await VIEW[this.protocol].close(view, this.core, this.name).catch(() => {})
   }
 
   // ---- the stream
@@ -318,7 +334,7 @@ export class DesktopSession {
 
   /** A key event: RDP sends the key by its place (`code`); VNC and the web also need the character (`key`). */
   private keyEvent(code: string, key: string, down: boolean): RdpInput {
-    return this.protocol === 'rdp' ? { type: 'key', code, down } : { type: 'key', code, key, down }
+    return this.protocol === 'rdp' || this.protocol === 'install' ? { type: 'key', code, down } : { type: 'key', code, key, down }
   }
 
   /** Releases every key and button the session has as pressed (the view lost the keyboard, or the control). */

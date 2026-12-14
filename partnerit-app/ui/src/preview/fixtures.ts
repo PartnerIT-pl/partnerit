@@ -818,16 +818,30 @@ export function installProbe(scenario: string | null, host: string, user: string
 
 /** `core_install_probe_rdp`: a Windows account without administrator's rights (an administrator for the plan) and no core. */
 export function installRdpProbe(probe: string, account: string, scenario: string | null): InstallRdpProbe {
-  const admin = scenario === 'install-rdp-plan' || scenario === 'install-rdp-consent'
+  const uac = uacScenario(scenario)
+  const admin = scenario === 'install-rdp-plan' || scenario === 'install-rdp-consent' || (uac !== null && uacPrompt(scenario) === 'consent')
   return {
     probe,
     account,
     windows: { admin, elevated: false, uac: true, consent_admin: 5, arch: 'AMD64', cores: [] },
     admin: admin ? 'yes' : 'no',
     core: { installed: null, wanted: INSTALL_VERSION, matches: false, path: null, scope: null },
-    installs: ['user', 'elevated_login'],
-    install: admin ? 'user' : null,
+    installs: uac ? ['elevated_uac', 'user', 'elevated_login'] : ['user', 'elevated_login'],
+    install: admin && !uac ? 'user' : null,
   }
+}
+
+/** The installation through the UAC prompt (`install-rdp-uac-…`, job-1q6w): question (a standard account's
+ *  question), plan (an administrator chose it), consent and credentials (the prompt waits, the session shown), accept
+ *  (consent; a click in the session answers it and the run installs), declined, timeout, unavailable. Null otherwise. */
+export function uacScenario(scenario: string | null): string | null {
+  return scenario?.startsWith('install-rdp-uac-') ? scenario.slice('install-rdp-uac-'.length) : null
+}
+/** Which prompt Windows shows the scenario's account: a standard account's credentials prompt in `question` and
+ *  `credentials`, an administrator's consent prompt otherwise. */
+export function uacPrompt(scenario: string | null): 'consent' | 'credentials' {
+  const u = uacScenario(scenario)
+  return u === 'question' || u === 'credentials' ? 'credentials' : 'consent'
 }
 
 const LINUX_FILE: InstallReleaseFile = {
@@ -897,6 +911,14 @@ function windowsSteps(install: InstallKind, route: InstallRoute): InstallStep[] 
       ? { kind: 'download', place: 'window', condition: null, commands: [`download ${f.url}`, `download ${f.sums_url}`, `check the SHA-256 of ${f.name} against ${f.sums_name}`] }
       : { kind: 'pick_file', place: 'window', condition: null, commands: [`the file ${f.name} chosen on this computer`] },
   ]
+  if (install === 'elevated_uac') {
+    steps.push({
+      kind: 'uac_install', place: 'remote_windows', condition: null,
+      commands: [`$zip = Join-Path $drive '${f.name}'`, "$i = New-Object Diagnostics.ProcessStartInfo 'powershell.exe' -Property @{ Verb = 'runas'; UseShellExecute = $true; Arguments = '-NoProfile -EncodedCommand ...' }", '$p = [Diagnostics.Process]::Start($i)', '$p.WaitForExit()', "'partnerit-install: ok'"],
+    })
+    steps.push({ kind: 'verify', place: 'remote_windows', condition: null, commands: [`& (Join-Path ${dir} 'partnerit-core.exe') --version`] })
+    return steps.map((s, i) => ({ ...s, id: i + 1 }))
+  }
   if (install !== 'user') steps.push({ kind: 'check_elevation', place: 'remote_windows', condition: null, commands: ["if (-not (@(whoami /groups /fo csv /nh | ConvertFrom-Csv -Header n,t,s,a | ForEach-Object { $_.s }) -contains 'S-1-16-12288')) { 'partnerit-install: failed not_elevated'; exit 1 }"] })
   steps.push({ kind: 'install_file', place: 'remote_windows', condition: null, commands: [`$zip = Join-Path $drive '${f.name}'`, `if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '${FAKE_SHA.toUpperCase()}') { 'partnerit-install: failed checksum'; exit 1 }`, `Expand-Archive $zip -DestinationPath ${dir} -Force`, "'partnerit-install: ok'"] })
   steps.push({ kind: 'verify', place: 'remote_windows', condition: null, commands: [`& (Join-Path ${dir} 'partnerit-core.exe') --version`] })
@@ -907,6 +929,7 @@ function windowsSteps(install: InstallKind, route: InstallRoute): InstallStep[] 
 export function installPlan(scenario: string, probe: InstallProbe, args: { transport?: string; route?: string; install?: string; admin?: string }, n: number): InstallPlan {
   const rdp = args.transport === 'rdp'
   const sys = probe.ssh.system
+  const uac = uacScenario(scenario)
   const base = {
     id: `i${n}`,
     probe: probe.id,
@@ -917,10 +940,11 @@ export function installPlan(scenario: string, probe: InstallProbe, args: { trans
     instructions: null,
     root: null as InstallPlan['root'],
     register: rdp ? { host: probe.host, account: 'tester' } : probe.register,
+    uac_prompt: (rdp ? (uac ? uacPrompt(scenario) : scenario === 'install-rdp-question' ? 'credentials' : 'consent') : null) as InstallPlan['uac_prompt'],
   }
   if (!rdp && scenario === 'install-instructions')
     return { ...base, state: 'instructions', question: null, install: null, installs: [], route: 'instructions', routes: [], steps: [], file: fileView(LINUX_FILE, 'deb', null), instructions: { reason: 'glibc_too_old', file: LINUX_FILE } }
-  const installs: InstallKind[] = rdp ? ['user', 'elevated_login'] : probe.installs
+  const installs: InstallKind[] = rdp ? (uac ? ['elevated_uac', 'user', 'elevated_login'] : ['user', 'elevated_login']) : probe.installs
   const rdpDefault: InstallKind | null = scenario === 'install-rdp-plan' ? 'user' : scenario === 'install-rdp-consent' ? 'elevated_login' : null
   const install = (args.install as InstallKind | undefined) ?? (rdp ? rdpDefault : probe.install)
   const file = rdp ? fileView(WINDOWS_FILE, 'zip', null) : fileView(LINUX_FILE, 'deb', null)

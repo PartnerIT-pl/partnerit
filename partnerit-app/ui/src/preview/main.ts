@@ -456,6 +456,40 @@ let installPlanView: InstallPlan | null = null
 let installPlans = 0
 let installFinish: ((o: InstallOutcome) => void) | null = null
 let installSudoAnswered: ((choice: string) => void) | null = null
+/** The UAC prompt of a run (`install-rdp-uac-accept`): answered by the person's first click in the shown session. */
+let installUacAnswered: (() => void) | null = null
+
+/** A run through the UAC prompt (`install-rdp-uac-…`): the session opens, the prompt waits in it, then the scenario's end. */
+function runUacInstall(plan: string, uac: string, at: number, step: (id: number, state: string, rc?: number | null) => Promise<void>, finish: (o: InstallOutcome) => void, installed: InstallOutcome): void {
+  const session = (state: 'open' | 'closed') => emit('core-install-session', state === 'open' ? { plan, state, width: 1280, height: 800 } : { plan, state })
+  const tell = (state: string) =>
+    emit('core-install-uac', { plan, step: at, state, host: installProbeView?.host ?? '', account: 'tester', prompt: F.uacPrompt(q.get('setup')), limit_s: 300 })
+  const end = async (state: string, code: string, detail: string) => {
+    await tell(state)
+    await emit('core-install-output', { plan, step: at, line: `partnerit-install: failed ${code.replace('windows_', '').replace('timeout', 'expired')}` })
+    await step(at, 'failed', 1)
+    await session('closed')
+    finish({ state: 'failed', code, step: at, detail, version: null })
+  }
+  void (async () => {
+    await session('open')
+    await step(at, 'running')
+    await tell('waiting')
+    if (uac === 'declined') return end('declined', 'windows_uac_declined', 'the UAC prompt was answered No or closed: nothing was installed')
+    if (uac === 'timeout') return end('timed_out', 'windows_uac_timeout', 'nobody answered the UAC prompt in time; it may stay open in the disconnected Windows session, and a Yes there now installs nothing')
+    if (uac === 'unavailable') return end('failed', 'windows_uac_unavailable', 'Windows did not start the elevated installation: The operation was canceled by the user policy.')
+    installUacAnswered = async () => {
+      installUacAnswered = null
+      await tell('accepted')
+      await new Promise((r) => setTimeout(r, 300))
+      await step(at, 'done', 0)
+      await step(at + 1, 'running')
+      await step(at + 1, 'done', 0)
+      await session('closed')
+      finish(installed.state === 'installed' ? { ...installed, path: 'C:\\Program Files\\PartnerIT\\partnerit-core.exe' } : installed)
+    }
+  })()
+}
 
 /** A run of the plan as the window reports it: the steps' events and output, then its outcome, by scenario. */
 function runInstall(plan: string): Promise<InstallOutcome> {
@@ -478,9 +512,11 @@ function runInstall(plan: string): Promise<InstallOutcome> {
     }
     const installed: InstallOutcome = { state: 'installed', version: F.INSTALL_VERSION, core_reports: F.INSTALL_VERSION, path: installPlanView?.install === 'user' ? '/home/deploy/.local/bin/partnerit-core' : '/usr/bin/partnerit-core' }
     void (async () => {
-      const stopAt = s === 'install-running' || s === 'install-failed' ? 3 : ['install-sudo', 'install-su', 'install-cancelled', 'install-rdp-consent'].includes(s) ? 2 : steps.length + 1
+      const uac = F.uacScenario(s)
+      const stopAt = s === 'install-running' || s === 'install-failed' ? 3 : ['install-sudo', 'install-su', 'install-cancelled', 'install-rdp-consent'].includes(s) || uac ? 2 : steps.length + 1
       for (const st of steps) if (st.id < stopAt) await doStep(st.id, st.kind)
       const at = steps.find((x) => x.id === stopAt)
+      if (uac && at) return runUacInstall(plan, uac, at.id, step, (o) => installFinish?.(o), installed)
       if (s === 'install-running' || s === 'install-cancelled') {
         if (at) {
           await step(at.id, 'running')
@@ -558,7 +594,7 @@ mockIPC(
     // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
     if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer' && cmd !== 'core_install_sudo_answer')
       // A pairing code is a credential: the call is noted without its arguments.
-      calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd.startsWith('display_view_') || cmd === 'core_register_wss' ? {} : args })
+      calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd.startsWith('display_view_') || cmd.startsWith('core_install_view_') || cmd === 'core_register_wss' ? {} : args })
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return kbAnswer.value
@@ -654,6 +690,26 @@ mockIPC(
       case 'core_install_cancel':
         installFinish?.({ state: 'cancelled', step: 2 })
         return null
+      case 'core_install_view_open': {
+        if (!installPlanView || args.plan !== installPlanView.id) throw { code: 'install_session_not_shown', data: {} }
+        const channel = args.onFrame as { onmessage: (m: unknown) => void }
+        const look = F.uacPrompt(q.get('setup')) === 'credentials' ? 'uac-credentials' : 'uac-consent'
+        const view = D.openView(installPlanView.id, { width: 1280, height: 800 }, installProbeView?.host ?? '', (m) => channel.onmessage(m), look)
+        return { view, width: 1280, height: 800, control: 'user' }
+      }
+      case 'core_install_view_ack':
+        D.ack(Number(args.view), Number(args.count))
+        return null
+      case 'core_install_view_close':
+        D.closeView(Number(args.view))
+        return null
+      case 'core_install_view_input': {
+        const events = args.events as RdpInput[]
+        const n = D.input(events)
+        // `install-rdp-uac-accept`: the person's click in the session answers the prompt (the window never does).
+        if (q.get('setup') === 'install-rdp-uac-accept' && events.some((e) => e.type === 'button' && e.down)) installUacAnswered?.()
+        return n
+      }
       case 'core_install_sudo_answer':
         // Only which question and which choice: never the value.
         calls.push({ cmd, args: { id: args.id, choice: args.choice } })
@@ -1593,6 +1649,20 @@ async function installScenario(setup: string): Promise<void> {
     case 'install-rdp-plan':
       primary()
       return void (await installAt('plan'))
+  }
+  // Through the UAC prompt: the sign-in, the question, the UAC prompt's way chosen, the plan, then the run.
+  const uac = F.uacScenario(setup)
+  if (uac) {
+    primary()
+    await installAt('question')
+    if (uac === 'question') return
+    await choose('elevated_uac')
+    primary()
+    await installAt('plan', ' [data-install=elevated_uac]')
+    if (uac === 'plan') return
+    primary()
+    if (uac === 'consent' || uac === 'credentials' || uac === 'accept') return void (await until(() => document.querySelector('[data-testid=core-install-uac][data-view=running]')))
+    return void (await installAt('outcome'))
   }
   // The runs: from the plan, Install.
   if (setup === 'install-rdp-consent') primary()

@@ -770,6 +770,78 @@
   font-size: var(--text-md);
 }
 
+/* The UAC prompt of a Windows run (CoreInstallSession.vue): set apart like sudo's question, its heading with the time
+   left beside it, what to do, the session at its own size, and the keys under it. */
+.install-uac {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--mark-width) solid var(--accent);
+}
+
+.install-uac-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+}
+
+.install-uac-title {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.install-uac-time {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.install-uac-time[data-tone='warning'] {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.install-uac-how,
+.install-uac-keys {
+  margin: 0;
+}
+
+.install-uac-keys {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* The session is drawn at its own size (never scaled, so the prompt's text stays sharp); the stage shows its middle,
+   where Windows puts the prompt, and scrolls to the rest. Its height is in pixels like the desktop's: the prompt is
+   about 565 pixels high. A desktop smaller than the stage sits in its middle. Its width is the column's, never the
+   desktop's: a zero width that grows to the column keeps the 1280-pixel desktop out of the column's own sizing. */
+.install-uac-stage {
+  position: relative;
+  display: flow-root;
+  box-sizing: border-box;
+  inline-size: 0;
+  min-inline-size: 100%;
+  max-block-size: min(640px, 75vh);
+  min-block-size: 12rem;
+  padding: var(--space-2);
+  overflow: auto;
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overscroll-behavior: contain;
+}
+
+.install-uac-stage > .desktop-frame {
+  margin-inline: auto;
+}
+
 .install-detail {
   margin: 0;
   font-size: var(--text-sm);

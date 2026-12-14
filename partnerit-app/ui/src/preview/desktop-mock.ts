@@ -13,6 +13,8 @@ const HEADER = 16
 const WINDOW = 3
 
 type Sink = (m: ArrayBuffer | { type: string; [k: string]: unknown }) => void
+/** What the fake desktop shows; `uac-…`: the secure desktop of a UAC prompt (a core's installation, job-1q6w). */
+export type Look = 'windows' | 'x11' | 'web' | 'uac-consent' | 'uac-credentials'
 
 interface Stream {
   view: number
@@ -25,7 +27,7 @@ interface Stream {
   width: number
   height: number
   host: string
-  look: 'windows' | 'x11' | 'web'
+  look: Look
 }
 
 const streams = new Map<number, Stream>()
@@ -134,13 +136,83 @@ function paintWeb(c: HTMLCanvasElement, host: string): HTMLCanvasElement {
   return c
 }
 
+/** Draws Windows' UAC prompt over the dimmed desktop, about 456 by 565 pixels in its middle, as Windows does: Yes and
+ *  No for an administrator (No has the focus), an administrator's name and password for a standard account. */
+function paintUac(c: HTMLCanvasElement, credentials: boolean): HTMLCanvasElement {
+  const g = c.getContext('2d')!
+  const { width, height } = c
+  g.fillStyle = 'rgba(0, 0, 0, 0.55)'
+  g.fillRect(0, 0, width, height)
+  const w = Math.min(456, width - 16), h = Math.min(565, height - 16)
+  const x = Math.round((width - w) / 2), y = Math.round((height - h) / 2)
+  g.fillStyle = '#f3f3f3'
+  g.fillRect(x, y, w, h)
+  g.strokeStyle = '#6b6b6b'
+  g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
+  g.fillStyle = '#1b1d21'
+  g.font = '13px sans-serif'
+  g.fillText('User Account Control', x + 24, y + 30)
+  g.font = '600 20px sans-serif'
+  ;['Do you want to allow this app to', 'make changes to your device?'].forEach((l, i) => g.fillText(l, x + 24, y + 72 + i * 28))
+  g.fillStyle = '#2f6fb3'
+  g.fillRect(x + 24, y + 140, 32, 32)
+  g.fillStyle = '#1b1d21'
+  g.font = '600 15px sans-serif'
+  g.fillText('Windows PowerShell', x + 68, y + 162)
+  g.font = '13px sans-serif'
+  g.fillText('Verified publisher: Microsoft Windows', x + 24, y + 200)
+  g.fillStyle = '#1d5fa6'
+  g.fillText('Show more details', x + 24, y + 228)
+  g.fillStyle = '#1b1d21'
+  let by = y + h - 64
+  if (credentials) {
+    g.fillText('To continue, enter an admin user name and password.', x + 24, y + 270)
+    for (const [i, label] of ['User name', 'Password'].entries()) {
+      const fy = y + 290 + i * 48
+      g.fillStyle = '#ffffff'
+      g.fillRect(x + 24, fy, w - 48, 34)
+      g.strokeStyle = i === 1 ? '#1d5fa6' : '#8a8a8a'
+      g.lineWidth = i === 1 ? 2 : 1
+      g.strokeRect(x + 24.5, fy + 0.5, w - 49, 33)
+      g.lineWidth = 1
+      g.fillStyle = '#6b6b6b'
+      g.fillText(label, x + 34, fy + 22)
+    }
+    g.fillStyle = '#1b1d21'
+    g.fillText('More choices', x + 24, y + 410)
+  }
+  by = Math.max(by, y + 440)
+  const bw = Math.round((w - 60) / 2)
+  for (const [i, label] of ['Yes', 'No'].entries()) {
+    const bx = x + 24 + i * (bw + 12)
+    g.fillStyle = i === 0 ? '#1d5fa6' : '#e1e1e1'
+    g.fillRect(bx, by, bw, 36)
+    g.fillStyle = i === 0 ? '#ffffff' : '#1b1d21'
+    g.font = '14px sans-serif'
+    g.fillText(label, bx + bw / 2 - g.measureText(label).width / 2, by + 23)
+    // No has the keyboard's focus in the consent prompt.
+    if (i === 1 && !credentials) {
+      g.strokeStyle = '#1b1d21'
+      g.lineWidth = 2
+      g.strokeRect(bx - 3, by - 3, bw + 6, 42)
+      g.lineWidth = 1
+    }
+  }
+  return c
+}
+
 /** Draws the fake desktop of a session. */
-function paint(width: number, height: number, host: string, look: 'windows' | 'x11' | 'web' = 'windows'): HTMLCanvasElement {
+function paint(width: number, height: number, host: string, look: Look = 'windows'): HTMLCanvasElement {
   const c = document.createElement('canvas')
   c.width = width
   c.height = height
   if (look === 'x11') return paintX(c, host)
   if (look === 'web') return paintWeb(c, host)
+  if (look === 'uac-consent' || look === 'uac-credentials') {
+    const under = paint(width, height, host, 'windows')
+    c.getContext('2d')!.drawImage(under, 0, 0)
+    return paintUac(c, look === 'uac-credentials')
+  }
   const g = c.getContext('2d')!
   g.fillStyle = '#245a8c'
   g.fillRect(0, 0, width, height)
@@ -226,7 +298,7 @@ function pump(s: Stream): void {
 }
 
 /** `rdp_view_open` and `vnc_view_open`: starts a stream of the session's desktop to `sink`. */
-export function openView(name: string, size: { width: number; height: number }, host: string, sink: Sink, look: 'windows' | 'x11' | 'web' = 'windows'): number {
+export function openView(name: string, size: { width: number; height: number }, host: string, sink: Sink, look: Look = 'windows'): number {
   const view = nextView++
   const s: Stream = { view, name, sink, queue: [], inFlight: 0, seq: 0, width: size.width, height: size.height, host, look }
   streams.set(view, s)

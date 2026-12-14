@@ -807,6 +807,16 @@ const VIEWS = [
   ['install-rdp-consent', 'screen=core-setup&setup=install-rdp-consent'],
   ['install-add-plan', 'dialog=core-add&cores=many&setup=install-plan'],
   ['install-add-sudo', 'dialog=core-add&cores=many&setup=install-sudo'],
+  // Through the UAC prompt (job-1q6w): a standard account's question, the plan an administrator chose, the prompt waiting
+  // in the shown session (consent, credentials, and in the settings' dialog), and the three ends without an installation.
+  ['install-rdp-uac-question', 'screen=core-setup&setup=install-rdp-uac-question'],
+  ['install-rdp-uac-plan', 'screen=core-setup&setup=install-rdp-uac-plan'],
+  ['install-rdp-uac-consent', 'screen=core-setup&setup=install-rdp-uac-consent'],
+  ['install-rdp-uac-credentials', 'screen=core-setup&setup=install-rdp-uac-credentials'],
+  ['install-rdp-uac-declined', 'screen=core-setup&setup=install-rdp-uac-declined'],
+  ['install-rdp-uac-timeout', 'screen=core-setup&setup=install-rdp-uac-timeout'],
+  ['install-rdp-uac-unavailable', 'screen=core-setup&setup=install-rdp-uac-unavailable'],
+  ['install-add-uac', 'dialog=core-add&cores=many&setup=install-rdp-uac-consent'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],
@@ -826,7 +836,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
+const CRAMPED = new Set(['install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -2249,6 +2259,76 @@ async function keyChecks(mode, extra) {
     ok((await evaluate(inView('core-install-primary'))) === 'ok', 'a small window: Install in the dialog scrolls into view when it has the keyboard', await evaluate(inView('core-install-primary')))
     await open(`screen=core-setup&setup=install-running${extra}`)
     ok((await evaluate(inView('core-install-cancel'))) === 'ok', 'a small window: Cancel of a run is in view', await evaluate(inView('core-install-cancel')))
+  })
+
+  // The UAC prompt of a Windows installation (job-1q6w): the question offers the UAC prompt's way first and marks it
+  // recommended, but chooses nothing. In the run the session takes the keyboard when it appears; every key goes to it,
+  // Escape and Tab too, and Escape neither cancels the run nor closes the settings' dialog; Ctrl+F6 leaves it for the
+  // run's progress line, and Tab comes back through Cancel. A click in the session answers the prompt (the window
+  // presses nothing): the session goes and the run installs. No in the prompt ends with Try again first and "Install for
+  // this account only" beside it, which plans that; Windows refusing the elevation offers this account first.
+  await group(mode, 'the UAC prompt of a Windows installation', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    const seen = (kind) => evaluate(`window.__preview.desktopInput['${kind}'] ?? 0`)
+    await open(`screen=core-setup&setup=install-rdp-uac-question${extra}`)
+    await sleep(200)
+    ok((await evaluate(`[...document.querySelectorAll('[data-testid=core-install-choices] input')].map((r) => r.value).join(',')`)) === 'elevated_uac,user,elevated_login', 'the UAC prompt\'s way is offered first', await evaluate(`[...document.querySelectorAll('[data-testid=core-install-choices] input')].map((r) => r.value).join(',')`))
+    ok(await evaluate(`![...document.querySelectorAll('[data-testid=core-install-choices] input')].some((r) => r.checked)`), 'and nothing is chosen in advance', 'a radio is checked')
+    ok(await evaluate(`/password/i.test(document.getElementById('core-install-kind-elevated_uac-hint')?.textContent ?? '') && /RDP|Remote Desktop/.test(document.getElementById('core-install-kind-elevated_uac-hint')?.textContent ?? '')`), "a standard account's hint says an administrator types the name and password, without an RDP right", await evaluate(`document.getElementById('core-install-kind-elevated_uac-hint')?.textContent`))
+
+    await open(`screen=core-setup&setup=install-rdp-uac-consent${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-install-uac][data-view=running]')`, 4000)
+    await sleep(400)
+    ok((await active()) === 'core-install-uac-canvas', 'the session takes the keyboard when it appears', await active())
+    const left = Number(await evaluate(`document.querySelector('[data-testid=core-install-uac-time]')?.dataset.left`))
+    ok(left > 240 && left <= 270, 'the time left counts to the deadline of a Yes (270 s), not to the window\'s wait', String(left))
+    const keysBefore = await seen('key')
+    await key('Escape')
+    await key('Tab')
+    await sleep(200)
+    ok((await seen('key')) >= keysBefore + 4 && (await active()) === 'core-install-uac-canvas', 'Escape and Tab go to the session, and the keyboard stays there', `${await seen('key')} key events, ${await active()}`)
+    ok((await count('core_install_cancel')) === 0 && (await shown('core-install-uac')), 'Escape does not cancel the installation', `${await count('core_install_cancel')} cancel calls`)
+    await key('F6', CTRL)
+    ok((await active()) === 'core-install-progress', 'Ctrl+F6 leaves the session for the run\'s progress line', await active())
+    await key('Tab')
+    ok((await active()) === 'core-install-cancel', 'Tab goes on to Cancel', await active())
+    await key('Tab')
+    ok((await active()) === 'core-install-uac-canvas', 'and Tab comes back to the session', await active())
+
+    // In the settings' dialog in a small window: Escape in the session or outside it keeps the dialog and the run.
+    await setup({ width: 800, height: 600 })
+    await open(`dialog=core-add&cores=many&setup=install-rdp-uac-consent${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-install-uac][data-view=running]')`, 4000)
+    await sleep(400)
+    await key('Escape')
+    await key('F6', CTRL)
+    await key('Escape')
+    await sleep(200)
+    ok((await shown('core-add-dialog')) && (await shown('core-install-uac')) && (await count('core_install_cancel')) === 0, 'in the dialog Escape closes nothing and cancels nothing', `${await shown('core-add-dialog')} ${await count('core_install_cancel')}`)
+    await setup({})
+
+    await open(`screen=core-setup&setup=install-rdp-uac-accept${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-install-uac][data-view=running]')`, 4000)
+    await sleep(400)
+    const mid = await evaluate(`(() => { const r = document.querySelector('[data-testid=core-install-uac-stage]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })()`)
+    await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mid[0], y: mid[1] })
+    await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: mid[0], y: mid[1], button: 'left', clickCount: 1 })
+    await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: mid[0], y: mid[1], button: 'left', clickCount: 1 })
+    await waitFor(`document.querySelector('[data-testid=core-install][data-outcome=installed]')`, 4000)
+    await sleep(200)
+    ok(!(await shown('core-install-uac')) && (await active()) === 'core-install-title', 'a click in the session answers the prompt: the session goes and the outcome has the keyboard', await active())
+
+    await open(`screen=core-setup&setup=install-rdp-uac-declined${extra}`)
+    await sleep(300)
+    ok((await evaluate(`document.querySelector('[data-testid=core-install-failure]')?.dataset.code`)) === 'windows_uac_declined' && (await shown('core-install-for-account')) && !(await shown('core-install-uac')), 'No in the prompt: the outcome says so, the session is gone, and this account only is offered', await active())
+    await evaluate(`document.querySelector('[data-testid=core-install-for-account]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-install][data-stage=plan] [data-install=user]')`, 3000)
+    ok((await calls('core_install_plan')).includes('"install":"user"'), 'Enter on it plans the installation for this account only', await calls('core_install_plan'))
+
+    await open(`screen=core-setup&setup=install-rdp-uac-unavailable${extra}`)
+    await sleep(300)
+    ok((await evaluate(`document.querySelector('[data-testid=core-install-failure]')?.dataset.code`)) === 'windows_uac_unavailable' && /account/i.test(await evaluate(`document.querySelector('[data-testid=core-install-primary]')?.textContent ?? ''`)), 'Windows refusing the elevation offers this account only first', await evaluate(`document.querySelector('[data-testid=core-install-primary]')?.textContent`))
   })
 
   // The forwarding of an SSH core (job-4lj.111): "Forwarding…" opens the dialog with the keyboard on the X11 choice in

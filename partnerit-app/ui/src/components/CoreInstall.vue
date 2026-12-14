@@ -16,7 +16,9 @@
 //                suggested, and the explicit acceptance of a file no checksum file confirms;
 //   instructions nothing can run: why, and the release file for an installation by hand;
 //   running      the steps' states and their output as it comes, Cancel; a password sudo or su asks for is asked here,
-//                in the view of the run that caused it (PasswordQuestion.vue), never stored;
+//                in the view of the run that caused it (PasswordQuestion.vue), never stored; on Windows through the
+//                UAC prompt (`elevated_uac`), the run's own session while the prompt waits, with the keyboard in it and
+//                the time left (CoreInstallSession.vue), hidden again once the prompt is answered;
 //   outcome      installed (then the core is added), failed with what to do next, or cancelled.
 //
 // Forms (forms/forms): radio groups in a fieldset with a legend; changing a choice submits nothing (the route's choice
@@ -49,6 +51,7 @@ import { pickOneFile } from '../dialogs'
 import LoadingState from './ui/LoadingState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import PasswordQuestion from './PasswordQuestion.vue'
+import CoreInstallSession from './CoreInstallSession.vue'
 
 type Stage = 'probe' | 'question' | 'plan' | 'instructions' | 'running' | 'outcome'
 /** Why the check stopped. */
@@ -449,10 +452,35 @@ watch(
   },
 )
 
+// ---- the UAC prompt of a Windows run (`elevated_uac`)
+
+/** The run's session is shown while its UAC prompt waits for the person's answer. */
+const uacWaiting = computed(() => stage.value === 'running' && installRun.uac?.state === 'waiting')
+const uacPrompt = computed(() => installRun.uac?.prompt ?? plan.value?.uac_prompt ?? null)
+// When the prompt was answered the session goes; the keyboard, if it was there, comes back to the run's progress line.
+watch(
+  () => installRun.uac?.state,
+  async (now, before) => {
+    if (before !== 'waiting' || now === 'waiting') return
+    const hadKeyboard = Boolean(document.activeElement?.closest('[data-testid=core-install-uac]'))
+    if (now === 'accepted') said.value = t('cores.install.uac.accepted')
+    await nextTick()
+    if (hadKeyboard && stage.value === 'running') progressLine.value?.focus()
+  },
+)
+const leaveSession = () => progressLine.value?.focus()
+
 // ---- words
 
 const installLabel = (k: InstallKind) => t(`cores.install.kind.${props.transport === 'rdp' ? 'windows' : 'ssh'}.${k}.title`, { account: accountName.value, admin: adminAccount.value.trim() || '…' })
-const installHint = (k: InstallKind) => t(`cores.install.kind.${props.transport === 'rdp' ? 'windows' : 'ssh'}.${k}.hint`, { account: accountName.value, host: host.value })
+const installHint = (k: InstallKind) => {
+  const n = { account: accountName.value, host: host.value }
+  // The UAC prompt's way says which prompt Windows shows this account, when the sign-in told.
+  if (k === 'elevated_uac' && uacPrompt.value) return t(`cores.install.kind.windows.elevated_uac.hint_${uacPrompt.value}`, n)
+  return t(`cores.install.kind.${props.transport === 'rdp' ? 'windows' : 'ssh'}.${k}.hint`, n)
+}
+/** The UAC prompt's way is offered first when Windows has it: the recommended one, still not chosen in advance. */
+const recommendedInstall = computed<InstallKind | null>(() => (offered.value[0] === 'elevated_uac' ? 'elevated_uac' : null))
 const routeLabel = (r: InstallRoute) => t(`cores.install.route.${r}.title`, { host: host.value })
 const routeHint = (r: InstallRoute) =>
   t(`cores.install.route.${r}.hint`, { host: host.value, name: plan.value?.file?.name ?? '', sums: plan.value?.file?.sums_name ?? '', manager: system.value?.package_manager ?? '' })
@@ -488,6 +516,7 @@ const rootNote = computed(() => {
   if (!p || p.state !== 'ready') return null
   if (props.transport === 'rdp') {
     if (p.install === 'elevated_login') return t('cores.install.root.windowsLogin', { admin: p.admin ?? '' })
+    if (p.install === 'elevated_uac') return t(`cores.install.root.windowsUac.${uacPrompt.value ?? 'unknown'}`, { account: accountName.value, host: host.value })
     if (p.install === 'user') return t('cores.install.root.windowsUser')
     return null
   }
@@ -534,7 +563,8 @@ const intro = computed(() => {
     case 'probe':
       return t(`cores.install.probe.${reason.value}.intro`, n)
     case 'question':
-      return t(props.transport === 'rdp' ? 'cores.install.question.introWindows' : `cores.install.question.intro.${admin.value === 'unknown' ? 'unknown' : 'no'}`, n)
+      if (props.transport === 'rdp') return t(offered.value.includes('elevated_uac') ? 'cores.install.question.introWindowsUac' : 'cores.install.question.introWindows', n)
+      return t(`cores.install.question.intro.${admin.value === 'unknown' ? 'unknown' : 'no'}`, n)
     case 'plan':
       return t('cores.install.plan.intro', n)
     case 'instructions': {
@@ -548,7 +578,8 @@ const intro = computed(() => {
       })
     }
     case 'running':
-      return t(props.transport === 'rdp' ? 'cores.install.run.introWindows' : 'cores.install.run.intro', n)
+      if (props.transport === 'rdp') return t(plan.value?.install === 'elevated_uac' ? 'cores.install.run.introWindowsUac' : 'cores.install.run.introWindows', n)
+      return t('cores.install.run.intro', n)
     case 'outcome': {
       const o = outcome.value
       if (!o) return ''
@@ -570,13 +601,16 @@ const failure = computed(() => {
   if (te(`cores.install.outcome.code.${o.code}`)) text = t(`cores.install.outcome.code.${o.code}`, { ...n, step: step ? stepTitle(step) : '' })
   else if (te(`cores.link.${o.code}`)) text = t(`cores.link.${o.code}`)
   else text = t('cores.install.outcome.code.other', { code: o.code })
-  const next = te(`cores.install.outcome.next.${o.code}`) ? t(`cores.install.outcome.next.${o.code}`, n) : null
+  const nextKey = o.code === 'windows_uac_declined' ? `${o.code}.${uacPrompt.value ?? 'unknown'}` : o.code
+  const next = te(`cores.install.outcome.next.${nextKey}`) ? t(`cores.install.outcome.next.${nextKey}`, n) : null
   // `core_shadowed` names the other core in its detail; elsewhere the detail is the last thing the computer said.
   const detail = o.code === 'core_shadowed' ? null : o.detail
   return { text, next, detail }
 })
 const userOffered = computed(() => plan.value?.installs.includes('user') ?? false)
-const elevationRefused = computed(() => outcomeCode.value === 'windows_elevation_needs_consent' || outcomeCode.value === 'windows_not_administrator')
+const elevationRefused = computed(() => ['windows_elevation_needs_consent', 'windows_not_administrator', 'windows_uac_unavailable'].includes(outcomeCode.value ?? ''))
+/** The UAC prompt was answered No or not in time: Try again stays first, this account only beside it. */
+const uacUnanswered = computed(() => outcomeCode.value === 'windows_uac_declined' || outcomeCode.value === 'windows_uac_timeout')
 
 const busyText = computed(() => (busy.value && busy.value !== 'run' ? t(`cores.install.busy.${busy.value}`, { host: host.value, who: who.value }) : ''))
 
@@ -687,7 +721,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
               @change="choiceErrors = {}"
             />
             <Icon :name="k === 'user' ? 'user' : 'shield'" />
-            <span class="core-kind-title">{{ installLabel(k) }}</span>
+            <span class="core-kind-title">{{ k === recommendedInstall ? `${installLabel(k)} ${t('cores.install.plan.recommended')}` : installLabel(k) }}</span>
             <span :id="`core-install-kind-${k}-hint`" class="core-kind-hint">{{ installHint(k) }}</span>
           </label>
         </div>
@@ -840,6 +874,16 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
           id-base="core-install-sudo"
         />
       </section>
+      <CoreInstallSession
+        v-if="uacWaiting && installRun.uac && plan"
+        :key="`${installRun.uac.step}-${installRun.uac.since}`"
+        :plan="plan.id"
+        :uac="installRun.uac"
+        :session="installRun.session"
+        :heading-tag="headingTag === 'h1' ? 'h2' : 'h3'"
+        @leave="leaveSession"
+        @say="(text) => (said = text)"
+      />
       <template v-if="stage === 'outcome' && failure">
         <p class="message" data-tone="danger" data-testid="core-install-failure" :data-code="outcomeCode">
           <Icon name="alert" /><span>{{ failure.text }}</span>
@@ -900,6 +944,9 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
       </button>
       <button v-if="stage === 'instructions'" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-recheck" @click="check(false)">
         {{ t('cores.install.instructions.again') }}
+      </button>
+      <button v-if="stage === 'outcome' && uacUnanswered && userOffered" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-for-account" @click="installForAccount">
+        {{ t('cores.install.outcome.forAccount') }}
       </button>
       <button v-if="stage === 'outcome' && outcome?.state === 'failed'" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-show-plan" @click="toStage('plan')">
         {{ t('cores.install.outcome.showPlan') }}

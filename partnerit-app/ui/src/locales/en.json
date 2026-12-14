@@ -184,7 +184,9 @@
     "install_file_needed": "Choose the file first.",
     "install_file_unverified": "Confirm the file without a confirmed checksum, or choose its checksum file.",
     "install_not_running": "The installation is not running.",
-    "windows_probe_incomplete": "The check in the Windows session did not finish."
+    "windows_probe_incomplete": "The check in the Windows session did not finish.",
+    "install_session_not_shown": "The Windows session of this installation is not open, so it cannot be shown.",
+    "install_view_bad_input": "The session did not accept that key or mouse event."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -2160,7 +2162,8 @@
         "adminHintWindows": "An account in the Administrators group of {host}: user, or DOMAIN\\user. Windows asks for its password when PartnerIT signs in.",
         "adminMissing": "Enter the administrator’s account.",
         "adminInvalid": "An account name has no spaces, {'@'} or quotes, and does not start with a dash.",
-        "submit": "Continue"
+        "submit": "Continue",
+        "introWindowsUac": "The Windows account {account} is not an administrator on {host}, or its session is not elevated. PartnerIT does not choose for you: install partnerit-core for this account only, or for all users, either through the UAC prompt, which you answer in the session, or through an administrator’s account."
       },
       "kind": {
         "ssh": {
@@ -2197,6 +2200,12 @@
           "elevated_login": {
             "title": "For all users, signed in as an administrator",
             "hint": "PartnerIT signs in as an administrator’s Windows account you name. It works only when that account’s session is elevated: the built-in Administrator, or with UAC off."
+          },
+          "elevated_uac": {
+            "title": "For all users, through the UAC prompt",
+            "hint": "Windows asks in a UAC prompt in the session of {account}. PartnerIT shows you that session and you answer the prompt yourself: Yes for an administrator, or an administrator’s name and password. The core goes to %ProgramFiles%\\PartnerIT.",
+            "hint_consent": "{account} is an administrator: Windows asks in a UAC prompt in this account’s session, and you confirm with Yes there. PartnerIT shows you the session and never answers for you. The core goes to %ProgramFiles%\\PartnerIT.",
+            "hint_credentials": "Windows asks in a UAC prompt in the session of {account} for an administrator’s name and password, which the administrator types into the prompt. That account needs no Remote Desktop right, and the password goes to Windows only, never to PartnerIT. The core goes to %ProgramFiles%\\PartnerIT."
           }
         }
       },
@@ -2259,7 +2268,12 @@
         "admin_login": "PartnerIT logs in to {host} once more as {admin}. If ssh or sudo asks for that account’s password, PartnerIT asks you.",
         "user": "The core goes to the home of {account}. Only that account can link it; root and other accounts are not changed.",
         "windowsLogin": "PartnerIT signs in to Windows as {admin}. Windows installs for all users only when that session is elevated; otherwise the run stops before it copies anything.",
-        "windowsUser": "The core goes to the profile of this account; other accounts are not changed."
+        "windowsUser": "The core goes to the profile of this account; other accounts are not changed.",
+        "windowsUac": {
+          "consent": "During the run Windows asks in a UAC prompt in the session of {account}. PartnerIT shows you that session, and the installation goes on only after your Yes; PartnerIT never presses a key in the prompt.",
+          "credentials": "During the run Windows asks in a UAC prompt for an administrator’s name and password. PartnerIT shows you the session of {account}; what is typed into the prompt goes to Windows only.",
+          "unknown": "During the run Windows shows a UAC prompt in the session of {account}. PartnerIT shows you that session and you answer the prompt there; PartnerIT never presses a key in it."
+        }
       },
       "file": {
         "legend": "The file",
@@ -2305,7 +2319,8 @@
         "output": "Output",
         "dropped": "The first {n} lines are no longer shown.",
         "noOutput": "No output yet.",
-        "cancel": "Cancel the installation"
+        "cancel": "Cancel the installation",
+        "introWindowsUac": "When Windows asks in the UAC prompt, its session appears here and you answer the prompt in it. Cancel ends the sign-in."
       },
       "state": {
         "pending": "waiting",
@@ -2332,7 +2347,8 @@
         "install_user": "Install for this account in ~/.local",
         "check_elevation": "Check that the Windows session is elevated",
         "verify": "Check the installed core",
-        "stop_old_core": "Stop the old core"
+        "stop_old_core": "Stop the old core",
+        "uac_install": "Install for all users after your answer to the UAC prompt"
       },
       "place": {
         "window": "On this computer",
@@ -2387,7 +2403,10 @@
           "file_unreadable": "The file could not be read.",
           "windows_elevation_needs_consent": "Windows did not give the administrator’s session elevated rights. With UAC on, only the UAC prompt on that computer’s screen raises them, and PartnerIT does not answer it for you. Nothing was copied.",
           "windows_not_administrator": "The account is not an administrator on {host}, so it cannot install for all users. Nothing was copied.",
-          "other": "The installation failed ({code})."
+          "other": "The installation failed ({code}).",
+          "windows_uac_declined": "The UAC prompt was answered No or closed. Nothing was installed.",
+          "windows_uac_timeout": "Nobody answered the UAC prompt in time. Nothing was installed. The prompt may still be open in the Windows session; a Yes there now installs nothing.",
+          "windows_uac_unavailable": "Windows did not start the elevated installation. Nothing was installed."
         },
         "next": {
           "sudo_password_wrong": "Try again and type the password of {account}.",
@@ -2399,11 +2418,36 @@
           "version_mismatch": "Check which partnerit-core package is installed on {host}.",
           "core_shadowed": "Remove that core or update it too, then try again.",
           "windows_elevation_needs_consent": "Install for this account only, or install for all users with an account whose session is elevated: the built-in Administrator, or an administrator on a computer with UAC off.",
-          "windows_not_administrator": "Install for this account only, or name an administrator’s account in the plan."
+          "windows_not_administrator": "Install for this account only, or name an administrator’s account in the plan.",
+          "windows_uac_declined": {
+            "consent": "Try again and click Yes in the prompt, or install for this account only.",
+            "credentials": "Try again with an administrator at hand to type their name and password, or install for this account only.",
+            "unknown": "Try again and answer Yes in the prompt, or install for this account only."
+          },
+          "windows_uac_timeout": "Try again and answer the prompt before the time runs out, or install for this account only.",
+          "windows_uac_unavailable": "Install for this account only, or ask an administrator of {host} whether a policy prevents the UAC prompt. What Windows said is above."
         },
         "shadowed": {
           "title": "partnerit-core {version} is installed on {host}, but another core comes first"
         }
+      },
+      "uac": {
+        "title": "Answer the UAC prompt on {host}",
+        "left": "{time} left to answer",
+        "timeUp": "Time is up: a Yes now installs nothing.",
+        "lastMinute": "One minute left to answer the UAC prompt.",
+        "how": {
+          "consent": "Windows asks whether to allow the installation for all users. Click Yes to install. The prompt starts with No selected, so Enter or Escape there answer No. If the time runs out, nothing is installed.",
+          "credentials": "Windows asks for an administrator’s name and password. An administrator of {host} types them into the prompt and clicks Yes; the password goes to Windows only, and PartnerIT does not keep it. Escape there answers No. If the time runs out, nothing is installed.",
+          "unknown": "Windows asks for consent: click Yes, or an administrator types their name and password and clicks Yes. Enter or Escape there may answer No. If the time runs out, nothing is installed."
+        },
+        "canvas": "Windows session of {account} on {host}: the keyboard and the mouse go to the session",
+        "notOpen": "The Windows session of this installation is not open now, so PartnerIT cannot show the prompt.",
+        "ended": "The view of the session ended.",
+        "showAgain": "Show the session again",
+        "opening": "Opening the session on {host}…",
+        "keys": "Every key goes to the session, Tab and Escape too. Ctrl+F6 leaves the session; only “Cancel the installation” stops the installation.",
+        "accepted": "The UAC prompt was accepted. Installing for all users."
       }
     }
   },
