@@ -547,9 +547,6 @@ Section "$(coreSectionName)" SecCore
   !insertmacro CheckIfAppIsRunning "$INSTDIR\partnerit-core.exe" "PartnerIT core"
 
   File "$%PARTNERIT_CORE_STAGE%\partnerit-core.exe"
-  File "$%PARTNERIT_CORE_STAGE%\partnerit-askpass.exe"
-  File "$%PARTNERIT_CORE_STAGE%\partnerit-mcp-bridge.exe"
-  File "$%PARTNERIT_CORE_STAGE%\partnerit-hook-bridge.exe"
   SetOutPath "$INSTDIR\sidecars\bin\x86_64-pc-windows-msvc"
   File "$%PARTNERIT_CORE_STAGE%\sidecars\bin\x86_64-pc-windows-msvc\bd.exe"
   SetOutPath $INSTDIR
@@ -667,6 +664,8 @@ Section Uninstall
   ; PartnerIT: the files of the core component (no error when it was not installed)
   !insertmacro CheckIfAppIsRunning "$INSTDIR\partnerit-core.exe" "PartnerIT core"
   Delete "$INSTDIR\partnerit-core.exe"
+  ; The helper programs of earlier versions (askpass and the two bridges became modes of partnerit-core.exe): an upgrade
+  ; leaves none of them behind.
   Delete "$INSTDIR\partnerit-askpass.exe"
   Delete "$INSTDIR\partnerit-mcp-bridge.exe"
   Delete "$INSTDIR\partnerit-hook-bridge.exe"

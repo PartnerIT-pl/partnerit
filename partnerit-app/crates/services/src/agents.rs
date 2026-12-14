@@ -36,7 +36,7 @@ use crate::pty_host::Manager;
 use crate::error::ApiError;
 use crate::gate::Gate;
 use partnerit_agents::cli_state::{cli_state, CliState, Login};
-use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode, PreparedLaunch};
+use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, PreparedLaunch};
 use partnerit_core_client::{Client, Output, RunSpec};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::{CliKind, EndedBy, GuardState, Host, HostEvent, LaunchEnd};
@@ -172,19 +172,6 @@ pub async fn one_cli_state(cli: CliKind, env: BTreeMap<String, String>) -> Resul
     tokio::task::spawn_blocking(move || cli_state(cli, &env))
         .await
         .map_err(|e| ApiError::with("agent_start_failed", json!({ "detail": e.to_string() })))
-}
-
-/// The helpers next to the application's executable, where the bundle puts them (the MCP and hook bridges). Never from
-/// `PATH`: the host's peer check accepts only these files.
-pub fn bridges(exe: Option<&Path>) -> (PathBuf, PathBuf) {
-    let dir = exe.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/nonexistent"));
-    bridges_in(&dir)
-}
-
-/// The MCP and hook bridges in `dir` (the directory of the program's executable), with `.exe` on Windows.
-pub fn bridges_in(dir: &Path) -> (PathBuf, PathBuf) {
-    let exe = std::env::consts::EXE_SUFFIX;
-    (dir.join(format!("partnerit-mcp-bridge{exe}")), dir.join(format!("partnerit-hook-bridge{exe}")))
 }
 
 /// The working directory the user chose: empty means the home directory, `~` and `~/…` are under it; the result must
@@ -449,8 +436,8 @@ pub struct Agents {
     client: Client,
     socket: PathBuf,
     runtime_dir: PathBuf,
-    /// Where the helpers are (`partnerit-mcp-bridge`, `partnerit-hook-bridge`): next to the program's executable.
-    helper_dir: PathBuf,
+    /// The program's own executable: the launch files run it as `mcp-bridge` and `hook-bridge`.
+    program: PathBuf,
     guard_wait: Duration,
     launches: Mutex<BTreeMap<u64, Arc<Launch>>>,
     next: AtomicU64,
@@ -479,7 +466,7 @@ impl Agents {
         client: Client,
         socket: PathBuf,
         runtime_dir: PathBuf,
-        helper_dir: PathBuf,
+        program: PathBuf,
         started: Arc<Mutex<Vec<ProcessId>>>,
         guard_wait: Duration,
         test_conversation: Option<TestConversation>,
@@ -490,7 +477,7 @@ impl Agents {
             client,
             socket,
             runtime_dir,
-            helper_dir,
+            program,
             guard_wait,
             launches: Mutex::new(BTreeMap::new()),
             next: AtomicU64::new(1),
@@ -650,11 +637,8 @@ impl Agents {
         // The CLI must be installed and logged in under the core's account: a CLI that is not would stop at its own
         // login prompt in the terminal.
         let program = launchable(&one_cli_state(cli, probe_env(|k| std::env::var(k).ok())).await?)?;
-        let (mcp_bridge, hook_bridge) = bridges_in(&self.helper_dir);
-        for b in [&mcp_bridge, &hook_bridge] {
-            if !b.is_file() {
-                return Err(ApiError::with("agent_bridge_missing", json!({ "detail": b.display().to_string() })));
-            }
+        if !self.program.is_file() {
+            return Err(ApiError::with("agent_bridge_missing", json!({ "detail": self.program.display().to_string() })));
         }
         let conversation = new_conversation()?;
         let failed = |e: String| ApiError::with("agent_start_failed", json!({ "detail": e }));
@@ -681,7 +665,7 @@ impl Agents {
                 mode: Mode::Interactive,
                 model: extra.model,
                 runtime_dir: self.launches_dir(),
-                helpers: Helpers { mcp_bridge, hook_bridge, socket: self.socket.clone() },
+                bridges: Bridges { program: self.program.clone(), socket: self.socket.clone() },
                 copilot_config: home.as_deref().map(partnerit_agents::default_copilot_config),
                 // The window runs the CLI with the user's own configuration (owner's decision, 2026-12-10, job-k55).
                 claude_user_settings: None,
@@ -991,13 +975,6 @@ mod tests {
         assert_eq!(find_program("claude", None), None);
         let relative = std::env::join_paths(["bin"]).unwrap();
         assert_eq!(find_program("claude", Some(&relative)), None, "relative PATH entries are skipped");
-    }
-
-    #[test]
-    fn the_bridges_are_looked_for_next_to_the_executable_only() {
-        let (m, h) = bridges(Some(Path::new("/opt/app/partnerit-app")));
-        assert_eq!((m, h), (PathBuf::from("/opt/app/partnerit-mcp-bridge"), PathBuf::from("/opt/app/partnerit-hook-bridge")));
-        assert!(!bridges(None).0.is_file());
     }
 
     #[test]

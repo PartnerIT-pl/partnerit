@@ -36,12 +36,17 @@
 //! Whether each CLI is installed and logged in under the core's account is read by [`cli_state`]; a launch of a CLI
 //! that is not logged in is refused before anything is prepared.
 //!
-//! Before anything is written, [`prepare`] checks that `partnerit-hook-bridge` speaks the application's hook protocol
-//! ([`check_hook_bridge`]): a helper of another build is refused with an error naming both versions.
+//! The launch files name the program's own executable plus a subcommand (`<program> mcp-bridge …` in the MCP
+//! configuration, `<program> hook-bridge …` in the hook commands; [`Bridges`]), not separate helper programs.
+//!
+//! Before anything is written, [`prepare`] checks that the hook bridge speaks the application's hook protocol
+//! ([`check_hook_bridge`]): the program's executable of another build (replaced on disk while the core runs) is
+//! refused with an error naming both versions.
 
 pub mod cli_state;
 
 use partnerit_identity::ConversationId;
+use partnerit_mcp::bridge::{HOOK_SUBCOMMAND, MCP_SUBCOMMAND};
 use partnerit_mcp::{CliKind, LaunchSecrets};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -68,7 +73,7 @@ pub const MCP_SERVER_NAME: &str = "partnerit";
 
 /// Hook timeout the CLIs are configured with, in seconds. The bridge's own deadline is well below it.
 pub const HOOK_TIMEOUT_S: u64 = 30;
-/// Deadline of `partnerit-hook-bridge`, in milliseconds.
+/// Deadline of the hook bridge, in milliseconds.
 pub const HOOK_DEADLINE_MS: u64 = 5000;
 
 /// Shell commands denied by rule in the CLI as an extra layer; the pre-tool hook is what actually decides (the rules
@@ -131,13 +136,13 @@ pub enum Mode {
     Interactive,
 }
 
-/// The helper executables and the application socket.
+/// The program that runs the bridges, and the application socket.
 #[derive(Debug, Clone)]
-pub struct Helpers {
-    /// Absolute path of `partnerit-mcp-bridge`.
-    pub mcp_bridge: PathBuf,
-    /// Absolute path of `partnerit-hook-bridge`.
-    pub hook_bridge: PathBuf,
+pub struct Bridges {
+    /// Absolute path of the program's own executable (`partnerit-core`): the launch files run it with the subcommand
+    /// `mcp-bridge` or `hook-bridge` ([`partnerit_mcp::bridge`]). One executable path plus arguments, as every CLI
+    /// takes a command.
+    pub program: PathBuf,
     /// The application socket.
     pub socket: PathBuf,
 }
@@ -159,8 +164,8 @@ pub struct LaunchRequest {
     pub model: Option<String>,
     /// Parent of the launch directories (created with mode 0700 if missing), e.g. `$XDG_RUNTIME_DIR/partnerit`.
     pub runtime_dir: PathBuf,
-    /// The helpers and the socket.
-    pub helpers: Helpers,
+    /// The bridges and the socket.
+    pub bridges: Bridges,
     /// The user's home directory.
     pub home: PathBuf,
     /// Where the user's Copilot `config.json` is read from; see [`default_copilot_config`]. Its directory is the user's
@@ -298,14 +303,14 @@ pub fn sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Agent launching is Unix-only for now. The helpers reach the core on Windows too (named pipes), but the launch's
+/// Agent launching is Unix-only for now. The bridges reach the core on Windows too (named pipes), but the launch's
 /// files are written for Unix: hook commands in `sh` quoting and links to the user's own CLI files.
 #[cfg(unix)]
 fn ensure_supported() -> io::Result<()> {
     Ok(())
 }
 
-/// On Windows a launch stops here with a clear error instead of preparing files the helpers could not use.
+/// On Windows a launch stops here with a clear error instead of preparing files the bridges could not use.
 #[cfg(not(unix))]
 fn ensure_supported() -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "launching an agent is not supported on Windows yet"))
@@ -378,13 +383,13 @@ fn new_launch_dir(parent: &Path, conversation: &ConversationId) -> io::Result<Pa
 }
 
 /// The hook command for one event.
-fn hook_command(cli: CliKind, event: &str, helpers: &Helpers, key_file: &Path) -> String {
+fn hook_command(cli: CliKind, event: &str, bridges: &Bridges, key_file: &Path) -> String {
     format!(
-        "{} --cli {} --event {} --socket {} --key-file {} --deadline-ms {HOOK_DEADLINE_MS}",
-        sq(&helpers.hook_bridge.to_string_lossy()),
+        "{} {HOOK_SUBCOMMAND} --cli {} --event {} --socket {} --key-file {} --deadline-ms {HOOK_DEADLINE_MS}",
+        sq(&bridges.program.to_string_lossy()),
         cli.as_str(),
         event,
-        sq(&helpers.socket.to_string_lossy()),
+        sq(&bridges.socket.to_string_lossy()),
         sq(&key_file.to_string_lossy()),
     )
 }
@@ -444,7 +449,7 @@ pub const COPILOT_EVENTS: &[&str] = &[
 /// again the user's own hooks. Managed (policy) settings outrank `--settings`, so an administrator's
 /// `disableAllHooks` still wins; the launch then shows as not guarded.
 pub fn claude_settings(
-    helpers: &Helpers,
+    bridges: &Bridges,
     key_file: &Path,
     home: &Path,
     disabled_plugins: &[String],
@@ -453,7 +458,7 @@ pub fn claude_settings(
 ) -> Value {
     let mut hooks = serde_json::Map::new();
     for ev in CLAUDE_EVENTS {
-        let mut entry = json!({"type": "command", "command": hook_command(CliKind::Claude, ev, helpers, key_file), "timeout": HOOK_TIMEOUT_S});
+        let mut entry = json!({"type": "command", "command": hook_command(CliKind::Claude, ev, bridges, key_file), "timeout": HOOK_TIMEOUT_S});
         if *ev != "Stop" {
             entry["onFailure"] = json!("block");
         }
@@ -587,22 +592,22 @@ impl ClaudeUserChoices {
 
 /// The `hooks/partnerit.json` of a Copilot CLI launch. Copilot fails closed on a crashed hook but lets the call run on a
 /// timeout; the bridge's own deadline covers that.
-pub fn copilot_hooks(helpers: &Helpers, key_file: &Path) -> Value {
+pub fn copilot_hooks(bridges: &Bridges, key_file: &Path) -> Value {
     let mut hooks = serde_json::Map::new();
     for ev in COPILOT_EVENTS {
         hooks.insert(
             ev.to_string(),
-            json!([{"type": "command", "bash": hook_command(CliKind::Copilot, ev, helpers, key_file), "timeoutSec": HOOK_TIMEOUT_S}]),
+            json!([{"type": "command", "bash": hook_command(CliKind::Copilot, ev, bridges, key_file), "timeoutSec": HOOK_TIMEOUT_S}]),
         );
     }
     json!({"version": 1, "hooks": hooks})
 }
 
-fn mcp_config(cli: CliKind, helpers: &Helpers, token_file: &Path) -> Value {
-    let args = json!(["--socket", helpers.socket, "--token-file", token_file]);
+fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
+    let args = json!([MCP_SUBCOMMAND, "--socket", bridges.socket, "--token-file", token_file]);
     let server = match cli {
-        CliKind::Claude => json!({"type": "stdio", "command": helpers.mcp_bridge, "args": args}),
-        CliKind::Copilot => json!({"type": "local", "command": helpers.mcp_bridge, "args": args, "tools": ["*"]}),
+        CliKind::Claude => json!({"type": "stdio", "command": bridges.program, "args": args}),
+        CliKind::Copilot => json!({"type": "local", "command": bridges.program, "args": args, "tools": ["*"]}),
     };
     json!({"mcpServers": {MCP_SERVER_NAME: server}})
 }
@@ -786,22 +791,24 @@ pub fn copilot_prompt_submitted(launch_dir: &Path) -> bool {
     sessions.flatten().any(|s| s.path().join("events.jsonl").is_file())
 }
 
-/// Longest wait for a helper's `--version` line.
+/// Longest wait for the program's `--version` line.
 const VERSION_WAIT: Duration = Duration::from_secs(5);
 
-/// Checks that `partnerit-hook-bridge` at `path` speaks the application's hook protocol ([`partnerit_mcp::HOOK_PROTOCOL`]): it runs
-/// `<path> --version` (bounded in time) and reads the `protocol <n>` part of the line. A bridge of another build would
+/// Checks that the hook bridge of the program at `path` speaks the application's hook protocol
+/// ([`partnerit_mcp::HOOK_PROTOCOL`]): it runs `<path> hook-bridge --version` (bounded in time) and reads the
+/// `protocol <n>` part of the line. The bridge is a subcommand of the program that runs this check, so the two agree
+/// unless the executable was replaced on disk while the core runs (a package update); a bridge of another build would
 /// launch an agent whose every tool call is refused with an unclear message (an older bridge fails closed on an
 /// answer it does not know), so the launch is refused instead, with an error that names both versions.
 ///
-/// `partnerit-mcp-bridge` is not checked: it presents the token and then copies bytes; the MCP protocol is spoken by the CLI
+/// The MCP bridge is not checked: it presents the token and then copies bytes; the MCP protocol is spoken by the CLI
 /// and the application, and its own preamble has not changed since work package 1.3.
 pub fn check_hook_bridge(path: &Path) -> io::Result<()> {
     let app = format!("protocol {} (application version {})", partnerit_mcp::HOOK_PROTOCOL, env!("CARGO_PKG_VERSION"));
-    let fix = "The helper and the application come from different builds: reinstall the application, or rebuild it so \
-               that its helpers are built with it, then start the agent again.";
-    let line = helper_version_line(path).map_err(|e| {
-        io::Error::other(format!("the hook helper {} could not report its version ({e}); this application speaks hook {app}. {fix}", path.display()))
+    let fix = "The program on disk and the running application come from different builds: restart the application (or \
+               reinstall it) so that both are the same build, then start the agent again.";
+    let line = program_version_line(path).map_err(|e| {
+        io::Error::other(format!("the hook bridge of {} could not report its version ({e}); this application speaks hook {app}. {fix}", path.display()))
     })?;
     let mut words = line.split_whitespace();
     let found = words.by_ref().position(|w| w == "protocol").and_then(|_| words.next()).and_then(|n| n.parse::<u32>().ok());
@@ -809,12 +816,12 @@ pub fn check_hook_bridge(path: &Path) -> io::Result<()> {
         Some(n) if n == partnerit_mcp::HOOK_PROTOCOL => Ok(()),
         Some(n) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("the hook helper {} speaks hook protocol {n} ({line}), but this application speaks hook {app}. {fix}", path.display()),
+            format!("the hook bridge of {} speaks hook protocol {n} ({line}), but this application speaks hook {app}. {fix}", path.display()),
         )),
         None => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "the hook helper {} reports no hook protocol ({}): it is older than this application, which speaks hook {app}. {fix}",
+                "the hook bridge of {} reports no hook protocol ({}): it is older than this application, which speaks hook {app}. {fix}",
                 path.display(),
                 if line.is_empty() { "its version line is empty".to_string() } else { line.clone() }
             ),
@@ -822,11 +829,11 @@ pub fn check_hook_bridge(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The first line `<path> --version` prints, waiting at most [`VERSION_WAIT`].
-fn helper_version_line(path: &Path) -> io::Result<String> {
+/// The first line `<path> hook-bridge --version` prints, waiting at most [`VERSION_WAIT`].
+fn program_version_line(path: &Path) -> io::Result<String> {
     use std::io::Read;
     let mut child = std::process::Command::new(path)
-        .arg("--version")
+        .args([HOOK_SUBCOMMAND, "--version"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -856,11 +863,11 @@ fn helper_version_line(path: &Path) -> io::Result<String> {
 
 /// Creates the launch directory and returns the launch. The credentials are written into it (mode 0600).
 ///
-/// First checks that the hook helper speaks this application's hook protocol ([`check_hook_bridge`]); a mismatch is
+/// First checks that the hook bridge speaks this application's hook protocol ([`check_hook_bridge`]); a mismatch is
 /// an error and nothing is created.
 pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<PreparedLaunch> {
     ensure_supported()?;
-    check_hook_bridge(&req.helpers.hook_bridge)?;
+    check_hook_bridge(&req.bridges.program)?;
     // The CLI runs in the project directory, so every generated path must be absolute.
     let dir = new_launch_dir(&std::path::absolute(&req.runtime_dir)?, &req.conversation)?;
     let mut launch = PreparedLaunch {
@@ -878,7 +885,7 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
     let key_file = dir.join("hook.key");
     write_private(&token_file, secrets.mcp_token().as_bytes())?;
     write_private(&key_file, secrets.hook_key().as_bytes())?;
-    let mcp = serde_json::to_vec_pretty(&mcp_config(req.cli, &req.helpers, &token_file))?;
+    let mcp = serde_json::to_vec_pretty(&mcp_config(req.cli, &req.bridges, &token_file))?;
     write_private(&dir.join("mcp.json"), &mcp)?;
 
     let print = match &req.mode {
@@ -937,7 +944,7 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
                     "your Claude Code settings turn off all hooks (disableAllHooks), the application's guard hooks included, so the launch is not guarded".into(),
                 );
             }
-            let settings = claude_settings(&req.helpers, &key_file, &req.home, &plugins, &mcp_off, force_hooks);
+            let settings = claude_settings(&req.bridges, &key_file, &req.home, &plugins, &mcp_off, force_hooks);
             write_private(&dir.join("settings.json"), &serde_json::to_vec_pretty(&settings)?)?;
             if let Some(p) = &print {
                 // The prompt goes right after `-p`: the rule options below take several values each.
@@ -997,7 +1004,7 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             let home = dir.join(COPILOT_HOME_DIR);
             private_dir(&home)?;
             private_dir(&home.join("hooks"))?;
-            write_private(&home.join("hooks/partnerit.json"), &serde_json::to_vec_pretty(&copilot_hooks(&req.helpers, &key_file))?)?;
+            write_private(&home.join("hooks/partnerit.json"), &serde_json::to_vec_pretty(&copilot_hooks(&req.bridges, &key_file))?)?;
             write_private(&home.join("copilot-instructions.md"), INSTRUCTIONS.as_bytes())?;
             let src = req.copilot_config.clone().unwrap_or_else(|| default_copilot_config(&req.home));
             let mut user_config_json: Option<Vec<u8>> = None;

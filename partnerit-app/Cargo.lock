@@ -3904,15 +3904,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "partnerit-hook-bridge"
-version = "0.1.0"
-dependencies = [
- "partnerit-pipe",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "partnerit-i18n"
 version = "0.1.0"
 dependencies = [
@@ -4018,14 +4009,6 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
-]
-
-[[package]]
-name = "partnerit-mcp-bridge"
-version = "0.1.0"
-dependencies = [
- "partnerit-pipe",
- "serde_json",
 ]
 
 [[package]]

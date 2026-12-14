@@ -5,8 +5,9 @@ enables and starts nothing: no service runs after the installation.
 
 ## What is installed
 
-- `/usr/bin/partnerit-core`: the one program (the core, `stdio`, the front listener, `pair`, `config`), and the helpers
-  it starts beside it: `partnerit-askpass`, `partnerit-mcp-bridge` and `partnerit-hook-bridge`.
+- `/usr/bin/partnerit-core`: the one program (the core, `stdio`, the front listener, `pair`, `config`). It also
+  answers `ssh`'s questions in its own askpass mode and runs the agents' MCP and hook bridges as the subcommands
+  `mcp-bridge` and `hook-bridge`: there are no helper programs beside it.
 - `/usr/lib/partnerit-core/sidecars/bin/<target>/bd`: the pinned `bd` of the knowledge base and the task lists.
 - `/etc/partnerit-core/core.toml`: the system configuration. SSH links are on and WSS links are off.
 - `partnerit-core-front.service`, `partnerit-core@.service`, a polkit rule and a `sysusers.d` file for the front

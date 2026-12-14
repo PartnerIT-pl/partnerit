@@ -1,4 +1,5 @@
-//! The MCP server and the hook endpoint through the real helper executables (`partnerit-mcp-bridge`, `partnerit-hook-bridge`).
+//! The MCP server and the hook endpoint through the real bridges (`mcp-bridge` and `hook-bridge`, subcommands of the
+//! program; here the example `bridge_program`, which runs them as `partnerit-core` does).
 //! No agent CLI is involved.
 // Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
 #![cfg(unix)]
@@ -15,11 +16,12 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-/// Builds the helpers once and returns their paths. They go into a target directory of this test's own (a sub-directory of the
-/// shared one): in the shared directory another build of the same helpers (the window's end-to-end script, another test run)
-/// rewrote the executables while this test was starting them, and the test failed on an executable that was being replaced.
-fn helpers() -> &'static (PathBuf, PathBuf) {
-    static H: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+/// Builds the example `bridge_program` once and returns its path: the program whose subcommands are the bridges. It goes
+/// into a target directory of this test's own (a sub-directory of the shared one): in the shared directory another build
+/// of the same program (the window's end-to-end script, another test run) rewrote the executable while this test was
+/// starting it, and the test failed on an executable that was being replaced.
+fn program() -> &'static PathBuf {
+    static H: OnceLock<PathBuf> = OnceLock::new();
     H.get_or_init(|| {
         let shared = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
@@ -27,16 +29,15 @@ fn helpers() -> &'static (PathBuf, PathBuf) {
         let own = shared.join("partnerit-mcp-bridges-test");
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let ok = std::process::Command::new(cargo)
-            .args(["build", "--quiet", "-p", "partnerit-mcp-bridge", "-p", "partnerit-hook-bridge"])
+            .args(["build", "--quiet", "-p", "partnerit-mcp", "--example", "bridge_program"])
             .arg("--target-dir")
             .arg(&own)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .status()
-            .expect("cargo build of the helpers")
+            .expect("cargo build of the bridge program")
             .success();
-        assert!(ok, "building the helpers failed");
-        let d = own.join("debug");
-        (d.join("partnerit-mcp-bridge"), d.join("partnerit-hook-bridge"))
+        assert!(ok, "building the bridge program failed");
+        own.join("debug/examples/bridge_program")
     })
 }
 
@@ -91,7 +92,8 @@ struct Bridge {
 
 impl Bridge {
     fn spawn(socket: &Path, token_file: &Path) -> Bridge {
-        let mut child = Command::new(&helpers().0)
+        let mut child = Command::new(program())
+            .arg("mcp-bridge")
             .arg("--socket")
             .arg(socket)
             .arg("--token-file")
@@ -160,8 +162,8 @@ const LOAD_MARGIN: Duration = Duration::from_secs(10);
 /// Runs the hook bridge with a payload; returns stdout, the exit code and the time it took.
 async fn hook(cli: &str, event: &str, socket: &Path, key: &Path, payload: &Value, deadline_ms: u64) -> (String, Option<i32>, Duration) {
     let t = Instant::now();
-    let mut child = Command::new(&helpers().1)
-        .args(["--cli", cli, "--event", event, "--deadline-ms", &deadline_ms.to_string()])
+    let mut child = Command::new(program())
+        .args(["hook-bridge", "--cli", cli, "--event", event, "--deadline-ms", &deadline_ms.to_string()])
         .arg("--socket")
         .arg(socket)
         .arg("--key-file")
@@ -325,15 +327,15 @@ async fn used_or_wrong_tokens_are_refused_and_never_reach_a_tool() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unexpected_peer_executable_is_refused() {
-    let app = App::start(PeerCheck { mcp_exe: Some(PathBuf::from("/bin/true")), hook_exe: Some(PathBuf::from("/bin/true")) });
+    let app = App::start(PeerCheck { program: Some(PathBuf::from("/bin/true")) });
     let (_, token, key) = app.launch("conv-fake-mcp-4", CliKind::Claude);
     let (code, err) = Bridge::spawn(&app.socket(), &token).finish().await;
     assert_eq!(code, Some(1));
     assert!(err.contains("unexpected peer executable"), "{err}");
     let (out, _, _) = hook("claude", "PreToolUse", &app.socket(), &key, &claude_pre("ls"), 3000).await;
     assert!(is_claude_deny(&out), "{out}");
-    // With the right executables the same launch works.
-    let app2 = App::start(PeerCheck { mcp_exe: Some(helpers().0.clone()), hook_exe: Some(helpers().1.clone()) });
+    // With the right executable the same launch works.
+    let app2 = App::start(PeerCheck { program: Some(program().clone()) });
     let (_, token, key) = app2.launch("conv-fake-mcp-5", CliKind::Claude);
     let mut b = Bridge::spawn(&app2.socket(), &token);
     b.handshake().await;
@@ -523,10 +525,10 @@ async fn secret_hooks_through_the_bridge() {
 /// job-5d5.6: the bridge reports the hook protocol, and it is the application's.
 #[test]
 fn the_hook_bridge_reports_the_applications_hook_protocol() {
-    let out = std::process::Command::new(&helpers().1).arg("--version").output().unwrap();
+    let out = std::process::Command::new(program()).args(["hook-bridge", "--version"]).output().unwrap();
     let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
     assert!(out.status.success(), "{line}");
-    assert!(line.starts_with("partnerit-hook-bridge "), "the old first words stay: {line}");
+    assert!(line.starts_with("partnerit-hook-bridge "), "the first words stay: {line}");
     // `partnerit_agents::check_hook_bridge` reads the number after `protocol` (tested there with stand-ins).
     assert!(line.ends_with(&format!(" protocol {}", partnerit_mcp::HOOK_PROTOCOL)), "{line}");
 }
@@ -1261,8 +1263,8 @@ async fn the_hook_watchdog_fires_with_stdin_held_open() {
         [("claude", "PreToolUse", claude_pre("ls")), ("copilot", "preToolUse", copilot_pre("ls")), ("claude", "UserPromptSubmit", json!({"prompt":"x"}))]
     {
         let t = Instant::now();
-        let mut child = Command::new(&helpers().1)
-            .args(["--cli", cli, "--event", event, "--deadline-ms", &bound.to_string()])
+        let mut child = Command::new(program())
+            .args(["hook-bridge", "--cli", cli, "--event", event, "--deadline-ms", &bound.to_string()])
             .arg("--socket")
             .arg(app.socket())
             .arg("--key-file")

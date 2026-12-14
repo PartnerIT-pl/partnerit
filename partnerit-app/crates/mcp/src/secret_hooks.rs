@@ -251,7 +251,7 @@ pub const UNCHECKED_TOO_LARGE: &str = "hook.unchecked.too-large";
 /// The incident's secret type for [`UNCHECKED_TOO_LARGE`].
 pub const UNCHECKED_KIND: &str = "unchecked";
 
-/// What `partnerit-hook-bridge` reports about a post-tool event it did not forward (hook protocol 3). None of the output.
+/// What `partnerit-core hook-bridge` reports about a post-tool event it did not forward (hook protocol 3). None of the output.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct OversizedNotice {

@@ -28,38 +28,34 @@ fn fresh_dir() -> tempfile::TempDir {
 }
 
 impl Core {
-    /// A core on a fresh directory ([`fresh_dir`]), the test's own program directory as its helper directory.
+    /// A core on a fresh directory ([`fresh_dir`]).
     pub fn start(hooks: TestHooks) -> Core {
-        Self::start_with(hooks, PathBuf::from("/nonexistent"))
-    }
-
-    pub fn start_with(hooks: TestHooks, helper_dir: PathBuf) -> Core {
-        Self::start_in(fresh_dir(), hooks, helper_dir, None)
+        Self::start_in(fresh_dir(), hooks, None)
     }
 
     /// A core in the server mode of `login`, on a fresh directory.
     pub fn start_server(login: LoginSettings) -> Core {
-        Self::start_in(fresh_dir(), Default::default(), PathBuf::from("/nonexistent"), Some(login))
+        Self::start_in(fresh_dir(), Default::default(), Some(login))
     }
 
     /// A core on a fresh directory that accepts links over the given transports only.
     pub fn start_switched(switches: partnerit_core::config::Switches) -> Core {
-        Self::start_full(fresh_dir(), Default::default(), PathBuf::from("/nonexistent"), None, switches)
+        Self::start_full(fresh_dir(), Default::default(), None, switches)
     }
 
     /// A core on `dir` (a directory an earlier core of the test used keeps its data).
-    pub fn start_in(dir: tempfile::TempDir, hooks: TestHooks, helper_dir: PathBuf, login: Option<LoginSettings>) -> Core {
-        Self::start_full(dir, hooks, helper_dir, login, Default::default())
+    pub fn start_in(dir: tempfile::TempDir, hooks: TestHooks, login: Option<LoginSettings>) -> Core {
+        Self::start_full(dir, hooks, login, Default::default())
     }
 
-    fn start_full(dir: tempfile::TempDir, hooks: TestHooks, helper_dir: PathBuf, login: Option<LoginSettings>, switches: partnerit_core::config::Switches) -> Core {
+    fn start_full(dir: tempfile::TempDir, hooks: TestHooks, login: Option<LoginSettings>, switches: partnerit_core::config::Switches) -> Core {
         let data = dir.path().join("data");
         let settings = Settings {
             state_dir: dir.path().join("s"),
             data_dir: data.clone(),
-            helper_dir,
-            // The core's own program, built by cargo for the integration tests: in askpass mode it answers `ssh`.
-            askpass_program: PathBuf::from(env!("CARGO_BIN_EXE_partnerit-core")),
+            // The core's own program, built by cargo for the integration tests: in askpass mode it answers `ssh`, and its
+            // subcommands are the agents' bridges.
+            program: PathBuf::from(env!("CARGO_BIN_EXE_partnerit-core")),
             resource_dir: None,
             env: vec![("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()), ("LANG".into(), "C.UTF-8".into()), ("TERM".into(), "xterm-256color".into())],
             hooks,

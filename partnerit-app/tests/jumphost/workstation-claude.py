@@ -12,9 +12,9 @@
 # Deliberate difference from the product (plan, "Core on a jumphost", decision 1): the core runs the agent CLI on the
 # jumphost, next to it. The test cannot: Claude Code is signed in only on this workstation, and no credential may be
 # copied into a container. So the CLI runs here with the core's own arguments, and each command the core gave it (the
-# MCP server `partnerit-mcp-bridge --socket … --token-file …` and every hook `partnerit-hook-bridge …`) runs unchanged on
-# the jumphost through the given ssh command. The core's peer check (the helper's executable) and the one-time token are
-# therefore met by the real helpers on the core's computer; only the CLI's process is elsewhere.
+# MCP server `partnerit-core mcp-bridge --socket … --token-file …` and every hook `partnerit-core hook-bridge …`) runs unchanged on
+# the jumphost through the given ssh command. The core's peer check (the core's own executable) and the one-time token are
+# therefore met by the real bridges on the core's computer; only the CLI's process is elsewhere.
 #
 # What else changes, and why:
 # - The core starts an interactive launch with the first prompt as its last argument (`test_agent_start`); a test

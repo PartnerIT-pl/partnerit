@@ -1,9 +1,13 @@
-//! `partnerit-mcp-bridge`: the program an agent CLI starts as its stdio MCP server.
+//! `partnerit-core mcp-bridge`: the command an agent CLI starts as its stdio MCP server.
+//!
+//! It was the separate helper program `partnerit-mcp-bridge`; it is now a subcommand of the one program (design
+//! `credential-handoff.md`, section 5), so no helper file has to be built, shipped or found. [`run`] is what
+//! `main()` calls for it, before any other start-up of the program.
 //!
 //! It connects to the application socket, presents the launch's one-time token and then copies bytes both ways
 //! between its stdin/stdout and the socket. It holds no logic of its own: the MCP server is in the application.
 //!
-//! Usage: `partnerit-mcp-bridge --socket <path> --token-file <path>`
+//! Usage: `partnerit-core mcp-bridge --socket <path> --token-file <path>`
 //!
 //! The token file is read and then removed, so the token does not stay on disk after the CLI connected (the
 //! application accepts it only once anyway). When the application is unreachable or refuses the token, the bridge
@@ -21,8 +25,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::time::Duration;
 
 /// Time the application has to answer the preamble.
@@ -33,10 +37,10 @@ struct Args {
     token_file: PathBuf,
 }
 
-fn parse_args() -> Result<Args, String> {
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let mut socket = None;
     let mut token_file = None;
-    let mut it = std::env::args_os().skip(1);
+    let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--socket") => socket = it.next().map(PathBuf::from),
@@ -45,7 +49,7 @@ fn parse_args() -> Result<Args, String> {
                 println!("partnerit-mcp-bridge {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
-            _ => return Err("usage: partnerit-mcp-bridge --socket <path> --token-file <path>".into()),
+            _ => return Err("usage: partnerit-core mcp-bridge --socket <path> --token-file <path>".into()),
         }
     }
     Ok(Args {
@@ -54,9 +58,9 @@ fn parse_args() -> Result<Args, String> {
     })
 }
 
-fn fail(msg: &str) -> ExitCode {
-    eprintln!("partnerit-mcp-bridge: {msg}");
-    ExitCode::from(1)
+fn fail(msg: &str) -> i32 {
+    eprintln!("PartnerIT MCP bridge: {msg}");
+    1
 }
 
 /// What the agent is told when its MCP connection was restarted after the launch's one-time token was used.
@@ -149,8 +153,9 @@ fn input_ended(_c: &Conn) {
     std::process::exit(0);
 }
 
-fn main() -> ExitCode {
-    let args = match parse_args() {
+/// Runs the bridge with the arguments after the subcommand and returns the exit code of the process.
+pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
+    let args = match parse_args(args) {
         Ok(a) => a,
         Err(e) => return fail(&e),
     };
@@ -206,9 +211,9 @@ fn main() -> ExitCode {
         if answer.get("reconnect") == Some(&serde_json::Value::Bool(true)) {
             // The CLI restarted this bridge (`/mcp` reconnect) after the launch's token was used. The token stays
             // single-use, so the session cannot continue; stay up and tell the agent what to ask of the user.
-            eprintln!("partnerit-mcp-bridge: the PartnerIT application refused this session: {why}");
+            eprintln!("PartnerIT MCP bridge: the PartnerIT application refused this session: {why}");
             refuse_requests();
-            return ExitCode::from(1);
+            return 1;
         }
         return fail(&format!("the PartnerIT application refused this session: {why}"));
     }
@@ -236,5 +241,5 @@ fn main() -> ExitCode {
             Err(_) => break,
         }
     }
-    ExitCode::SUCCESS
+    0
 }

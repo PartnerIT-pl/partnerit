@@ -2,10 +2,10 @@
 //!
 //! Wire format. The helper opens a connection and sends one preamble line (JSON, at most [`MAX_PREAMBLE`] bytes):
 //!
-//! - `partnerit-mcp-bridge`: `{"v":1,"role":"mcp","token":"<hex>"}`. The server answers `{"ok":true}` and the rest of the
+//! - `partnerit-core mcp-bridge`: `{"v":1,"role":"mcp","token":"<hex>"}`. The server answers `{"ok":true}` and the rest of the
 //!   connection is the MCP stream (newline-delimited JSON-RPC, as on stdio), bound to the launch of the token; or it
 //!   answers `{"ok":false,"error":"..."}` and closes.
-//! - `partnerit-hook-bridge`: `{"v":1,"role":"hook","key":"<hex>","cli":"claude","event":"PreToolUse","len":N}` followed by
+//! - `partnerit-core hook-bridge`: `{"v":1,"role":"hook","key":"<hex>","cli":"claude","event":"PreToolUse","len":N}` followed by
 //!   exactly `N` bytes of the event JSON. The server answers one line `{"v":1,"decision":"allow|deny|block|replace",
 //!   "reason":"...","output":...}` and closes; `output` only with `replace` (a post-tool event whose output is
 //!   replaced, work package 6.2). With `"oversized":true` in the preamble (hook protocol 3, job-5d5.6) the `N` bytes
@@ -45,17 +45,16 @@ use tokio::task::JoinSet;
 
 /// Longest preamble line.
 pub const MAX_PREAMBLE: usize = 4096;
-/// Largest hook event accepted. Equal to the bridge's `MAX_EVENT`; a larger post-tool event is withheld by the bridge
+/// Largest hook event accepted. The hook bridge's `MAX_EVENT` is this constant; a larger post-tool event is withheld by the bridge
 /// and announced with a notice (preamble `"oversized": true`, [`crate::Host::handle_oversized`]).
 pub const MAX_HOOK_EVENT: usize = 4 * 1024 * 1024;
-/// Version of the hook protocol between `partnerit-hook-bridge` and the application: the set of messages each side sends and
+/// Version of the hook protocol between `partnerit-core hook-bridge` and the application: the set of messages each side sends and
 /// understands. The `v` field of the wire lines stays 1 (the line format is unchanged); this number grows whenever a
 /// message is added, and a launch refuses a bridge that reports another one (`partnerit_agents::prepare`), because an
 /// older bridge fails closed on an answer it does not know and every tool call of the agent would be refused.
 ///
 /// 1: `allow`, `deny`, `block` (work package 1.3). 2: `replace` answers (6.2). 3: the oversized post-tool notice
-/// (job-5d5.6). The bridge has its own copy of the number (it does not depend on this crate); `tests/bridges.rs`
-/// checks that the two agree.
+/// (job-5d5.6). The bridge is a module of this crate ([`crate::bridge::hook`]) and prints this very constant.
 pub const HOOK_PROTOCOL: u32 = 3;
 /// Time a peer has to send its preamble and hook event.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -65,10 +64,9 @@ pub const SOCKET_NAME: &str = "app.sock";
 /// What the server checks about a peer besides its user id.
 #[derive(Debug, Clone, Default)]
 pub struct PeerCheck {
-    /// When set, an MCP peer must run this executable.
-    pub mcp_exe: Option<PathBuf>,
-    /// When set, a hook peer must run this executable.
-    pub hook_exe: Option<PathBuf>,
+    /// When set, an MCP peer and a hook peer must run this executable: the program's own, whose subcommands
+    /// `mcp-bridge` and `hook-bridge` ([`crate::bridge`]) the launch files name.
+    pub program: Option<PathBuf>,
 }
 
 /// What the server knows of a connected peer before it reads anything.
@@ -296,7 +294,7 @@ where
     }
     match pre.role.as_str() {
         "mcp" => {
-            if !exe_matches(&check.mcp_exe, peer.pid) {
+            if !exe_matches(&check.program, peer.pid) {
                 host.record_refused("mcp", "the peer is not the expected MCP bridge executable");
                 reply(&mut write, json!({"ok": false, "error": "refused: unexpected peer executable"})).await;
                 return;
@@ -360,7 +358,7 @@ async fn hook<R: AsyncRead + Unpin>(
             Decision::Allow
         }
     };
-    if !exe_matches(&check.hook_exe, pid) {
+    if !exe_matches(&check.program, pid) {
         host.record_refused("hook", "the peer is not the expected hook bridge executable");
         return refuse("the hook was not delivered by the application's hook bridge");
     }

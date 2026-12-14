@@ -235,13 +235,12 @@ pub struct ServicesConfig {
     pub runtime_dir: PathBuf,
     /// Where the bundle keeps its resources (the bundled `bd`), when known.
     pub resource_dir: Option<PathBuf>,
-    /// Where the helpers are (`partnerit-mcp-bridge`, `partnerit-hook-bridge`): the directory of the program's
-    /// executable ([`helper_dir`]).
-    pub helper_dir: PathBuf,
-    /// The program `ssh` runs in askpass mode for the password endpoint, and the only executable the endpoint answers
-    /// (`partnerit_ssh::AskpassConfig::program`): the core's own executable (`partnerit_ssh::askpass_mode::own_exe`).
-    /// It replaces the separate helper `partnerit-askpass`.
-    pub askpass_program: PathBuf,
+    /// The program's own executable (`partnerit_ssh::askpass_mode::own_exe`), read once at start: the program `ssh`
+    /// runs in askpass mode for the password endpoint, and the only executable that endpoint answers
+    /// (`partnerit_ssh::AskpassConfig::program`); also the program the agents' launch files run with the subcommands
+    /// `mcp-bridge` and `hook-bridge`, and the only executable the agents' socket answers (`partnerit_mcp::PeerCheck`).
+    /// It replaces the separate helpers `partnerit-askpass`, `partnerit-mcp-bridge` and `partnerit-hook-bridge`.
+    pub program: PathBuf,
     /// The core these services run in, named in `data.context.core` of every audit record ([`crate::core_identity`]).
     pub core: CoreContext,
     /// The standalone work mode: no login, no server, no synchronisation.
@@ -256,8 +255,7 @@ pub struct Services {
     me: Weak<Services>,
     manager: Arc<Manager>,
     resource_dir: Option<PathBuf>,
-    helper_dir: PathBuf,
-    askpass_program: PathBuf,
+    program: PathBuf,
     core: CoreContext,
     hooks: TestHooks,
     gate: Arc<Gate>,
@@ -326,11 +324,6 @@ pub fn runtime_dir(iso: Isolation, user: &str) -> PathBuf {
     }
 }
 
-/// The directory of this program's executable, where the helpers are (the bridges of the agent launches).
-pub fn helper_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("/nonexistent"))
-}
-
 /// The stores whose change lists the feeder reads (each absent when it could not be opened).
 struct FeedStores {
     beads: Option<partnerit_beads::Beads>,
@@ -390,7 +383,7 @@ fn end_code(reason: partnerit_auth::EndReason) -> &'static str {
 impl Services {
     /// `data_dir` is the directory of the work mode in force (`settings::data_dir_for`).
     pub fn new(config: ServicesConfig) -> Arc<Services> {
-        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, helper_dir, askpass_program, core, standalone, hooks } = config;
+        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, program, core, standalone, hooks } = config;
         let operator = {
             let ui = ui.clone();
             Operator::new(Arc::new(move || ui.attached()), Arc::new(partnerit_secrets::AuditRedactor))
@@ -401,8 +394,7 @@ impl Services {
             me: me.clone(),
             manager,
             resource_dir,
-            helper_dir,
-            askpass_program,
+            program,
             core,
             hooks,
             gate,
@@ -875,7 +867,7 @@ impl Services {
         prompts.set_operator(self.operator.clone());
         let askpass_dir = self.runtime_dir.join("askpass");
         let askpass = AskpassService::start(
-            AskpassConfig { dir: askpass_dir.clone(), program: self.askpass_program.clone(), ask_timeout: ASK_TIMEOUT },
+            AskpassConfig { dir: askpass_dir.clone(), program: self.program.clone(), ask_timeout: ASK_TIMEOUT },
             prompts.clone(),
             Arc::new(AskpassAudit::new(audit.clone(), user.clone())),
         )
@@ -1025,17 +1017,15 @@ impl Services {
         };
         let kb_watcher = kb.as_ref().map(|kb| crate::kb_view::watch(self.ui.clone(), kb));
 
-        // The MCP socket of the agents, in its own 0700 directory. Only the helpers next to this executable may connect
-        // (the peer check, as in the test driver); a missing helper makes every agent start fail with a clear error.
+        // The MCP socket of the agents, in its own 0700 directory. Only this program's own executable, run as the
+        // bridge subcommands, may connect (the peer check, as in the test driver); a program that cannot be found
+        // makes every agent start fail with a clear error.
         create_private_dir(&self.runtime_dir).map_err(|e| format!("{}: {e}", self.runtime_dir.display()))?;
-        let (mcp_exe, hook_exe) = crate::agents::bridges_in(&self.helper_dir);
-        for b in [&mcp_exe, &hook_exe] {
-            if !b.is_file() {
-                eprintln!("[PartnerIT] the helper {} is missing; agents cannot be started", b.display());
-            }
+        if !self.program.is_file() {
+            eprintln!("[PartnerIT] the program {} is missing; agents cannot be started", self.program.display());
         }
         let mcp_dir = self.runtime_dir.join("mcp");
-        let server = partnerit_mcp::serve(host.clone(), &mcp_dir, PeerCheck { mcp_exe: Some(mcp_exe), hook_exe: Some(hook_exe) })
+        let server = partnerit_mcp::serve(host.clone(), &mcp_dir, PeerCheck { program: Some(self.program.clone()) })
             .map_err(|e| format!("the MCP socket in {}: {e}", mcp_dir.display()))?;
         let mut guard_wait = crate::agents::GUARD_WAIT;
         if let Some(adjust) = &self.hooks.adjust_guard_wait {
@@ -1047,7 +1037,7 @@ impl Services {
             core.client.clone(),
             server.socket_path().to_path_buf(),
             self.runtime_dir.clone(),
-            self.helper_dir.clone(),
+            self.program.clone(),
             self.started_agents.clone(),
             guard_wait,
             self.hooks.test_conversation.clone(),
@@ -1625,8 +1615,7 @@ mod tests {
             data_dir: dir.join("data"),
             runtime_dir: dir.join("run"),
             resource_dir: None,
-            helper_dir: dir.join("bin"),
-            askpass_program: dir.join("bin/partnerit-core"),
+            program: dir.join("bin/partnerit-core"),
             core: test_core(),
             standalone: true,
             hooks: Default::default(),

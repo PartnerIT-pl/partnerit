@@ -187,8 +187,8 @@ files under `%LOCALAPPDATA%\PartnerIT\core`, a named pipe with a random name tha
 start detached from the starter's console and job, `stop` through the core's stop event, and a job object that ends
 the core's programs with it. The Windows core serves the RDP link of its session and, with its WSS switch set, the
 connections its front listener hands it. There is no `stdio` (no SSH transport) on Windows. The Windows package carries
-only the core: the helpers it starts for agents (`partnerit-askpass`, `partnerit-mcp-bridge`, `partnerit-hook-bridge`)
-and the pinned `bd` are Unix-only and have no Windows build yet.
+only the core: it has no helper files (askpass and the agents' MCP and hook bridges are its modes and subcommands); the
+pinned `bd` is Unix-only and has no Windows build yet.
 
 The terminal protocol of [PROTOCOL.md](PROTOCOL.md) is served inside the program, over an in-memory stream, for the
 services; there is no separate pseudo-terminal process. Windows runs on ConPTY (`partnerit-app/crates/pty/src/pty/windows.rs`);

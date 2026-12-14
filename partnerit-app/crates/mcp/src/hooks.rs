@@ -1,6 +1,6 @@
 //! Hook events of the agent CLIs and the first version of the hook policy.
 //!
-//! `partnerit-hook-bridge` forwards each hook event to the application with the CLI kind and the event name taken from its
+//! `partnerit-core hook-bridge` forwards each hook event to the application with the CLI kind and the event name taken from its
 //! own command line (Copilot payloads do not carry the event name). The application answers with a neutral
 //! decision; the bridge prints it in the format of the calling CLI.
 //!

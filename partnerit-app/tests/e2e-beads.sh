@@ -38,11 +38,11 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name";
 py() { python3 "$APP/tests/e2e_beads_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-beads-$1-XXXXXX"; }
 
-"$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge \
+"$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
-e2e_cache_init --bin "$DRIVER" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_beads_assert.py"
+e2e_cache_init --bin "$DRIVER" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_beads_assert.py"
 
 # ---- driver-only case (free)
 st="$OUT/driver"

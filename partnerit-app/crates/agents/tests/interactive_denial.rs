@@ -4,10 +4,10 @@
 //! never exercised there. This test plays the CLI's part: it prepares an interactive launch of each CLI, takes the
 //! pre-tool hook command exactly as the launch wrote it (`settings.json` for Claude Code, `hooks/partnerit.json` for
 //! Copilot CLI), runs it with `sh -c` the way the CLI does, feeds it a shell call of `ssh`, and checks the denial the
-//! CLI would read and the audit record the application wrote. The helper is the real `partnerit-hook-bridge` and the
+//! CLI would read and the audit record the application wrote. The bridge is the real `hook-bridge` subcommand of a program that runs it, and the
 //! application side is the real host on its socket. No agent CLI and no model call.
 
-use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode};
+use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode};
 use partnerit_audit::{Event, Filter, Record, RecordReader, SystemClock, Writer, WriterConfig};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::{serve, CliKind, Host, HostConfig, PassThroughRedactor, PeerCheck, AUDIT_KIND_HOOK};
@@ -17,23 +17,23 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 
-/// Builds the helpers once and returns their paths (as `partnerit-mcp`'s bridge tests do).
-fn helpers() -> &'static (PathBuf, PathBuf) {
-    static H: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+/// Builds the example `bridge_program` of `partnerit-mcp` once and returns its path: the program whose subcommands are
+/// the bridges, as `partnerit-core` is (as `partnerit-mcp`'s bridge tests do).
+fn program() -> &'static PathBuf {
+    static H: OnceLock<PathBuf> = OnceLock::new();
     H.get_or_init(|| {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let ok = std::process::Command::new(cargo)
-            .args(["build", "--quiet", "-p", "partnerit-mcp-bridge", "-p", "partnerit-hook-bridge"])
+            .args(["build", "--quiet", "-p", "partnerit-mcp", "--example", "bridge_program"])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .status()
-            .expect("cargo build of the helpers")
+            .expect("cargo build of the bridge program")
             .success();
-        assert!(ok, "building the helpers failed");
+        assert!(ok, "building the bridge program failed");
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
-        let d = target.join("debug");
-        (d.join("partnerit-mcp-bridge"), d.join("partnerit-hook-bridge"))
+        target.join("debug/examples/bridge_program")
     })
 }
 
@@ -73,7 +73,6 @@ fn hook_records(audit: &Path, conversation: &ConversationId) -> Vec<Value> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
-    let (mcp_bridge, hook_bridge) = helpers().clone();
     let base = tempfile::Builder::new().prefix("partnerit-d-").tempdir().unwrap();
     let audit_file = base.path().join("audit.jsonl");
     let audit = Arc::new(
@@ -102,7 +101,7 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
             mode: Mode::Interactive,
             model: None,
             runtime_dir: base.path().join("run"),
-            helpers: Helpers { mcp_bridge: mcp_bridge.clone(), hook_bridge: hook_bridge.clone(), socket: socket.clone() },
+            bridges: Bridges { program: program().clone(), socket: socket.clone() },
             home: home.clone(),
             copilot_config: None,
             claude_user_settings: None,

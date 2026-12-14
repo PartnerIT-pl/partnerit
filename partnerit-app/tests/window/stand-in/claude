@@ -3,8 +3,8 @@
 # script puts this directory there. It makes no model call. With the arguments the window gives a Claude Code launch
 # it does just enough to be checked:
 #   1. unless the working directory holds a file named `partnerit-stand-in-no-hooks`, it runs the SessionStart hook command
-#      from the launch's --settings file (the real partnerit-hook-bridge), so the launch can become guarded;
-#   2. it starts the MCP server of the launch's --mcp-config file (the real partnerit-mcp-bridge with the one-time token),
+#      from the launch's --settings file (the real `partnerit-core hook-bridge`), so the launch can become guarded;
+#   2. it starts the MCP server of the launch's --mcp-config file (the real `partnerit-core mcp-bridge` with the one-time token),
 #      sends initialize and tools/list, and prints every tool name as "PARTNERIT-TOOL: <name>";
 #   3. it prints "PARTNERIT-STAND-IN: pid=<pid>" and then reads lines typed in its terminal, keeping the bridge connected, until
 #      it is killed (the window ends it when the tab closes or the login ends) or told to end:
@@ -43,7 +43,7 @@ def option(name):
 
 
 def run_hook(settings_path, name, event):
-    """Runs the hook command of `name` from the launch's settings with `event` (the real partnerit-hook-bridge)."""
+    """Runs the hook command of `name` from the launch's settings with `event` (the real `partnerit-core hook-bridge`)."""
     with open(settings_path) as f:
         settings = json.load(f)
     command = settings["hooks"][name][0]["hooks"][0]["command"]

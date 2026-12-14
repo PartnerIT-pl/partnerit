@@ -33,7 +33,7 @@
 #
 # Windows builds the window as one NSIS installer (PartnerIT_<v>_x64-setup.exe) with the optional component "PartnerIT core on
 # this computer" (packaging/windows/installer.nsi, which is the NSIS template of the bundler of the pinned Tauri CLI with that
-# component added), and the core as a .zip with the program, its helpers and bd, for a jumphost. The matrix entry's
+# component added), and the core as a .zip with the program and bd, for a jumphost. The matrix entry's
 # "components" lists what a system can build; the Build step drops the rest of the requested components. scripts/release.sh,
 # sidecars/build-core.sh and sidecars/fetch.sh run in Git Bash with the MSVC toolchain of the runner. The Tauri CLI is pinned
 # to the version whose bundler the NSIS template was copied from: change both together.

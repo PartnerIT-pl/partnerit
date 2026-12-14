@@ -2,7 +2,7 @@
 #
 # Repackages the core's release .deb (cargo-deb, scripts/release.sh) into a .pkg.tar.zst: nothing is compiled here.
 # scripts/arch.sh runs makepkg on this file in an archlinux container; it sets PARTNERIT_PKGVER and puts the .deb and the
-# LICENSE next to this file. It installs exactly what the .deb holds: /usr/bin/partnerit-core and its helpers, the pinned
+# LICENSE next to this file. It installs exactly what the .deb holds: /usr/bin/partnerit-core (the one program: askpass and the agents' bridges are its modes), the pinned
 # bd below /usr/lib/partnerit-core, the system configuration /etc/partnerit-core/core.toml (kept on upgrade), the jumphost
 # notes, and the front listener's units, polkit rule and sysusers file (not enabled). The window's package needs this
 # package and carries no core of its own.

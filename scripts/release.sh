@@ -10,11 +10,11 @@
 #                         the same job as the .deb files, aarch64 by the workflow job arch-aarch64)   macos: .dmg
 #                         windows: one NSIS installer (packaging/windows/installer.nsi) with the optional component
 #                         "PartnerIT core on this computer", selected by default (no .msi: see build_app)
-#                 core    the partnerit-core package: the one program, the helpers it starts (askpass, MCP bridge, hook bridge), the
-#                         pinned bd, the default system configuration (WSS off) and the jumphost notes; it enables no service
+#                 core    the partnerit-core package: the one program (it also answers ssh's questions and runs the agents' MCP and
+#                         hook bridges as subcommands), the pinned bd, the default system configuration (WSS off) and the jumphost notes; it enables no service
 #                         linux: .deb, .rpm and Arch .pkg.tar.zst (/usr/bin/partnerit-core, /usr/lib/partnerit-core/...)
 #                         macos: a .tar.gz laid out as a tree to extract below / (usr/local, etc)   windows: a .zip with the program,
-#                         the helpers and the pinned bd, for a jumphost (the layout of the installer's core component)
+#                         and the pinned bd, for a jumphost (the layout of the installer's core component)
 #                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (--os does not apply) and its compose
 #                         file partnerit-server-compose-<version>.yml
 #   --os        operating systems to build for (default: linux,linux-arm64,windows,macos). linux is Linux x86_64 and
@@ -245,24 +245,23 @@ build_core_binary() { # <triple>
   core_built="$1"
 }
 
-# The helpers the core starts beside itself (askpass, MCP bridge, hook bridge) and the pinned bd of the host's system; the
-# Windows installer and the core's packages and archives carry them. Done once per run (the window and the core both need them).
+# The pinned bd of the host's system; the Windows installer and the core's packages and archives carry it. The core has
+# no helper programs: askpass and the MCP and hook bridges are modes and subcommands of the one program. Done once per run
+# (the window and the core both need it).
 extras_built=""
 build_core_extras() { # <triple>
   [ "$extras_built" != "$1" ] || return 0
-  step_in "$PA" env -u CARGO_TARGET_DIR "${LIMITED[@]}" cargo build --release --locked -p partnerit-mcp-bridge -p partnerit-hook-bridge || return 1
   step "${LIMITED[@]}" "$PA/sidecars/fetch.sh" || return 1
   extras_built="$1"
 }
 
-# The Windows core's files in <dir>: partnerit-core.exe and its helpers side by side, bd in sidecars/bin/<triple>/. This is the
+# The Windows core's files in <dir>: partnerit-core.exe, bd in sidecars/bin/<triple>/. This is the
 # folder layout the window and the core search (sidecar.rs: next to the window's executable; the beads crate: <exe dir>/sidecars/bin/<triple>/bd.exe),
 # so the installer's core component and the core's .zip put the same tree into a folder.
 stage_windows_core() { # <triple> <dir>
-  local triple="$1" dir="$2" h
+  local triple="$1" dir="$2"
   mkdir -p "$dir/sidecars/bin/$triple" || return 1
   cp "$PA/sidecars/bin/partnerit-core-$triple.exe" "$dir/partnerit-core.exe" || return 1
-  for h in $CORE_HELPERS; do cp "$PA/target/release/$h.exe" "$dir/" || return 1; done
   cp "$PA/sidecars/bin/$triple/bd.exe" "$dir/sidecars/bin/$triple/bd.exe" || return 1
 }
 
@@ -302,7 +301,7 @@ build_app() { # <os>
   overlay="${WORK:-<tmp>}/tauri-release.json"
   # Windows (owner's decision, 2026-12-14): one NSIS installer with the optional component "PartnerIT core on this
   # computer", selected by default, the counterpart of the Linux packages that only recommend the core. The component's
-  # files (the core, the helpers, bd) are staged here and named to makensis by PARTNERIT_CORE_STAGE; the template that
+  # files (the core and bd) are staged here and named to makensis by PARTNERIT_CORE_STAGE; the template that
   # offers the component is packaging/windows/installer.nsi. The product name is the one a person sees (installer file,
   # Start menu, folder); the executable keeps its name. Windows tools read the paths in the overlay and the staging
   # folder, so they are written in Windows form (cygpath: Git Bash on the runner).
@@ -311,7 +310,7 @@ build_app() { # <os>
     [ "$triple" = x86_64-pc-windows-msvc ] || { echo "  the Windows installer is built for x86_64-pc-windows-msvc only (this machine: $triple)" >&2; return 1; }
     build_core_extras "$triple" || return 1
     local core_stage="${WORK:-<tmp>}/windows-core" stage_w
-    echo "  + stage partnerit-core.exe, the helpers and bd in $core_stage (the installer's core component)"
+    echo "  + stage partnerit-core.exe and bd in $core_stage (the installer's core component)"
     if [ "$dry" = 0 ]; then
       stage_windows_core "$triple" "$core_stage" || return 1
       stage_w="$(cygpath -w "$core_stage")"; root_m="$(cygpath -m "$ROOT")"; cfg_arg="$(cygpath -m "$overlay")"
@@ -367,8 +366,7 @@ EOF
 }
 
 # The partnerit-core package: .deb and .rpm on Linux, an archive on the other systems. Besides the program it carries the
-# helpers the core starts beside itself (askpass, MCP bridge, hook bridge) and the pinned bd; on Linux and macOS also the
-# default system configuration and the jumphost notes.
+# pinned bd; on Linux and macOS also the default system configuration and the jumphost notes.
 build_core() { # <os>
   local os triple="$host_triple"
   os="$(os_family "$1")"
@@ -378,30 +376,24 @@ build_core() { # <os>
   if [ "$os" = linux ]; then build_core_packages; else build_core_archive "$triple"; fi
 }
 
-CORE_HELPERS="partnerit-mcp-bridge partnerit-hook-bridge"
-
-# Copies the helpers (stripped) and the pinned bd of the host's target into <dir>/release, where the package metadata of
-# partnerit-core/Cargo.toml names them: release/<helper> and release/bd-stage/bin/<triple>/bd (laid out below the private directory by the glob).
+# Copies the pinned bd of the host's target into <dir>/release, where the package metadata of partnerit-core/Cargo.toml
+# names it: release/bd-stage/bin/<triple>/bd (laid out below the private directory by the glob).
 stage_core_extras() { # <dir>
-  local dir="$1/release" h
-  echo "  + stage the helpers and bd in $dir"
+  local dir="$1/release"
+  echo "  + stage bd in $dir"
   [ "$dry" = 0 ] || return 0
   mkdir -p "$dir/bd-stage/bin/$host_triple" || return 1
-  for h in $CORE_HELPERS; do
-    cp "$PA/target/release/$h" "$dir/" || return 1
-    strip -s "$dir/$h" 2>/dev/null || true
-  done
   cp "$PA/sidecars/bin/$host_triple/bd" "$dir/bd-stage/bin/$host_triple/bd" || return 1
 }
 
 build_core_archive() { # <triple>
-  local triple="$1" stage ext="" root name h
+  local triple="$1" stage ext="" root name
   case "$triple" in *-windows-*) ext=".exe" ;; esac
   name="partnerit-core-$version-$triple"
   if [ -n "$ext" ]; then
-    echo "  + archive $name.zip (partnerit-core.exe and its helpers, sidecars/bin/$triple/bd.exe, LICENSE: extract into %LOCALAPPDATA%\\Programs\\PartnerIT)"
+    echo "  + archive $name.zip (partnerit-core.exe, sidecars/bin/$triple/bd.exe, LICENSE: extract into %LOCALAPPDATA%\\Programs\\PartnerIT)"
   else
-    echo "  + archive $name.tar.gz (usr/local/bin: partnerit-core and its helpers; usr/local/lib/partnerit-core: bd; etc/partnerit-core/core.toml; LICENSE)"
+    echo "  + archive $name.tar.gz (usr/local/bin: partnerit-core; usr/local/lib/partnerit-core: bd; etc/partnerit-core/core.toml; LICENSE)"
   fi
   [ "$dry" = 0 ] || return 0
   stage="$WORK/core-$triple/$name"
@@ -431,7 +423,6 @@ PYZIP
     root="$stage/usr/local"
     mkdir -p "$root/bin" "$root/lib/partnerit-core/sidecars/bin/$triple" "$stage/etc/partnerit-core" || return 1
     cp "$PA/sidecars/bin/partnerit-core-$triple" "$root/bin/partnerit-core" || return 1
-    for h in $CORE_HELPERS; do cp "$PA/target/release/$h" "$root/bin/" || return 1; done
     cp "$PA/sidecars/bin/$triple/bd" "$root/lib/partnerit-core/sidecars/bin/$triple/bd" || return 1
     cp "$ROOT/partnerit-core/packaging/core.toml" "$stage/etc/partnerit-core/core.toml" && cp "$ROOT/LICENSE" "$stage/" || return 1
     tar -C "$WORK/core-$triple" -czf "$OUT/$name.tar.gz" "$name" || return 1

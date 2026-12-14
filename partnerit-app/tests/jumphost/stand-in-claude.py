@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # A stand-in for Claude Code on the jumphost of tests/e2e-jumphost.sh: it makes no model call and needs no credential.
 # The core starts it as an agent launch (`test_agent_start`, cli claude) when it is found first on the account's PATH, so
-# it is an agent of the core with a real launch: the launch's SessionStart hook (the real partnerit-hook-bridge), the
-# MCP server of the launch (the real partnerit-mcp-bridge with the one-time token) and the launch's conversation.
+# it is an agent of the core with a real launch: the launch's SessionStart hook (the real `partnerit-core hook-bridge`), the
+# MCP server of the launch (the real `partnerit-core mcp-bridge` with the one-time token) and the launch's conversation.
 #
 # Its "model" is the test script: tool calls are asked through a spool directory (~/standin), so a test can have an
 # agent that works while no window is attached:

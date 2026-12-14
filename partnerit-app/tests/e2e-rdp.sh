@@ -45,11 +45,11 @@ workdir() { mktemp -d "/tmp/partnerit-e2e-rdp-$1-XXXXXX"; }
 source "$APP/tests/lib/signals.sh"   # SIGINT, SIGTERM and SIGHUP clean up at once, also during a build (job-4lj.130)
 cleanup() { :; }   # replaced below, once the things to clean up exist; the handler calls whatever `cleanup` is then
 signals_install cleanup
-fg_run "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver -p partnerit-mcp-bridge -p partnerit-hook-bridge \
+fg_run "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partnerit-test-driver \
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
-e2e_cache_init --bin "$DRIVER" "$APP/target/debug/partnerit-mcp-bridge" "$APP/target/debug/partnerit-hook-bridge" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_rdp_assert.py"
+e2e_cache_init --bin "$DRIVER" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_rdp_assert.py"
 
 # ---- the container (started only when a case needs it)
 NAME="partnerit-e2e-xrdp-$$"

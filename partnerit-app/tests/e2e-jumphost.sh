@@ -316,12 +316,12 @@ bed_up() {
 }
 
 # ---- the programs
-# build_programs: the core, the helpers of its agent launches and the headless window client from the working tree (a
+# build_programs: the core and the headless window client from the working tree (a
 # heavy build, one at a time on this workstation); sets CORE_PROGRAM (the core as a release has it: no test-driver
-# feature), WINDOW_PROGRAM and the two bridges to copies of the built executables.
+# feature) and WINDOW_PROGRAM to copies of the built executables.
 build_programs() {
   echo "# building partnerit-core and partnerit-test-window"
-  fg_run in_dir "$APP" "${HEAVY[@]}" cargo build -q -p partnerit-core -p partnerit-mcp-bridge -p partnerit-hook-bridge \
+  fg_run in_dir "$APP" "${HEAVY[@]}" cargo build -q -p partnerit-core \
     -p partnerit-test-window --features partnerit-test-window/test-driver \
     --message-format=json >"$WORK/cargo-build.json" 2>"$WORK/cargo-build.log" \
     || { echo "FAIL: the build of partnerit-core and partnerit-test-window"; tail -20 "$WORK/cargo-build.log"; return 1; }
@@ -329,13 +329,11 @@ build_programs() {
   # The copies matter: a second build (build_td_core) replaces target/debug/partnerit-core.
   mkdir -p "$WORK/programs"
   local name
-  for name in partnerit-core partnerit-test-window partnerit-mcp-bridge partnerit-hook-bridge; do
+  for name in partnerit-core partnerit-test-window; do
     cp "$(built "$name")" "$WORK/programs/$name" 2>/dev/null || { echo "FAIL: the built program $name was not found"; return 1; }
   done
   CORE_PROGRAM=$WORK/programs/partnerit-core
   WINDOW_PROGRAM=$WORK/programs/partnerit-test-window
-  MCP_BRIDGE_PROGRAM=$WORK/programs/partnerit-mcp-bridge
-  HOOK_BRIDGE_PROGRAM=$WORK/programs/partnerit-hook-bridge
   [ -x "$CORE_PROGRAM" ] && [ -x "$WINDOW_PROGRAM" ] || { echo "FAIL: the built programs were not found"; return 1; }
 }
 
@@ -359,11 +357,9 @@ install_programs() {
   docker cp "$CORE_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-core" >/dev/null || return 1
   docker cp "$WINDOW_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-test-window" >/dev/null || return 1
   docker cp "$WINDOW_PROGRAM" "$C_CLIENT:$CLIENT_BIN/partnerit-test-window" >/dev/null || return 1
-  # The helpers of the core's agent launches are found in the program's own directory.
-  docker cp "$MCP_BRIDGE_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-mcp-bridge" >/dev/null || return 1
-  docker cp "$HOOK_BRIDGE_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-hook-bridge" >/dev/null || return 1
-  jh_exec chown root:root "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" "$CORE_BIN/partnerit-mcp-bridge" "$CORE_BIN/partnerit-hook-bridge" || return 1
-  jh_exec chmod 755 "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" "$CORE_BIN/partnerit-mcp-bridge" "$CORE_BIN/partnerit-hook-bridge" || return 1
+  # The core's agent launches run the core itself as the bridges (`partnerit-core mcp-bridge`, `hook-bridge`).
+  jh_exec chown root:root "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" || return 1
+  jh_exec chmod 755 "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" || return 1
   client_exec chmod 755 "$CLIENT_BIN/partnerit-test-window" || return 1
   # The containers run Debian stable; a program built against a newer glibc does not start there.
   for p in "jh_exec $CORE_BIN/partnerit-core --version" "client_exec $CLIENT_BIN/partnerit-test-window --help"; do

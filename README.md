@@ -26,7 +26,6 @@ the knowledge base.
 (cd partnerit-server && npm run preview:pages -- code operatorA)  # sign-in details
 cd partnerit-app && sidecars/fetch.sh && ../scripts/run-limited.sh sidecars/build-core.sh && (cd ui && npm install && npm run build)
 ../scripts/run-limited.sh -m 6G cargo build -p partnerit-app --features custom-protocol
-../scripts/run-limited.sh cargo build -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge
 target/debug/partnerit-app   # "Multi-user (server)", http://127.0.0.1:38493
 ```
 
@@ -184,7 +183,7 @@ CLIs.
 <summary><b>SSH, approvals, sessions and the audit view</b>: what is built and tested</summary>
 
 **`tmux_ssh_*`.** `ssh` runs in a terminal of the application's pseudo-terminals; the questions of `ssh` and `su`
-(password, code, host key) go to the window's password dialog through `partnerit-askpass`. One conversation holds a
+(password, code, host key) go to the window's password dialog: `ssh` runs `partnerit-core` itself in its askpass mode (`SSH_ASKPASS`), which asks the core's endpoint. One conversation holds a
 session at a time (others get a twin session or wait); destructive or risky commands are held for approval; commands
 with secrets are refused before they are sent; every call is audited. The terminal protocol is tested on bash, zsh
 (including two-line and right-hand prompts), dash, mksh, ksh93 and BusyBox ash; fish and tcsh are refused with a
@@ -529,7 +528,7 @@ partnerit-core --version
 partnerit-core config show           # every effective setting and where it comes from
 ```
 
-The package installs `/usr/bin/partnerit-core`, its helpers, `bd`, `/etc/partnerit-core/core.toml` (SSH links on, WSS
+The package installs `/usr/bin/partnerit-core`, `bd`, `/etc/partnerit-core/core.toml` (SSH links on, WSS
 links off) and the front listener's units, disabled: it enables and starts nothing, and the operator accounts need no
 `sudo`. Install `tigervnc-standalone-server` (Debian, Ubuntu) or `tigervnc-server` (Fedora) for display sessions. The
 agent CLIs you want to use are installed and logged in on the jumphost, under each operator's account.
@@ -755,7 +754,9 @@ Windows core, over RDP. A core on a jumphost makes every connection to the manag
 operator who reaches only the jumphost can work. The window can list several cores and link them at once.
 
 An agent is an ordinary CLI (Claude Code or GitHub Copilot CLI) started in one of the core's terminals. It reaches the
-application's tools through the core's MCP server, and the hooks and instructions generated for that launch. Every
+application's tools through the core's MCP server, and the hooks and instructions generated for that launch. The CLI starts
+`partnerit-core mcp-bridge` as its MCP server and `partnerit-core hook-bridge` as its hook command: the same program as the
+core, so the core's socket answers only that executable. Every
 tool call is recorded in the audit log. A command that could destroy data is held at the approval gate until you
 approve it in the window.
 
@@ -776,7 +777,7 @@ cd partnerit-app
 sidecars/fetch.sh                         # bd, downloaded and checked against sidecars/manifest.json
 sidecars/build-core.sh                    # the PartnerIT core; the window's build needs it
 (cd ui && npm install && npm run build)   # the page; the window embeds ui/dist
-cargo build --workspace                   # window, libraries in crates/, helper programs in helpers/
+cargo build --workspace                   # window, the core, libraries in crates/
 cargo test --workspace
 (cd ui && npm run check:i18n)             # the English and Polish catalogues have the same keys
 cargo run -p partnerit-picture --example fixtures -- /tmp/picture.bin
@@ -992,8 +993,8 @@ Once published, one small package per system sets the repository up; after that 
 (the window) and `partnerit-core` (the PartnerIT core alone) current, for x86_64 / amd64 and aarch64 / arm64. The window
 recommends the core: `dnf` and `apt` install it with the window by default. For a window whose cores are all on other
 computers (a jumphost), leave it out with `--setopt=install_weak_deps=False` (dnf) or `--no-install-recommends` (apt). Without
-the core package the window has no askpass helper, so an SSH link to a jumphost works with a key or an `ssh-agent` but
-cannot answer a password question; WSS and RDP links are not affected.
+the core package the window has no program to run in askpass mode (the window's own askpass mode is in progress), so an SSH
+link to a jumphost works with a key or an `ssh-agent` but cannot answer a password question; WSS and RDP links are not affected.
 
 ```bash
 # Fedora, RHEL, Rocky, Alma (dnf)
@@ -1067,7 +1068,7 @@ yay -S partnerit-bin partnerit-core-bin   # or any other AUR helper
 
 `partnerit` installs `/usr/bin/partnerit-app`, the desktop entry (`Name=PartnerIT`, window class `partnerit-app`, the
 class a Hyprland rule matches) and the icons. `partnerit-core` is an optional dependency of it (pacman installs it only when you name it): it
-installs `/usr/bin/partnerit-core`, the helpers beside it and `bd` and enables no service (`tigervnc` for display
+installs `/usr/bin/partnerit-core` and `bd` and enables no service (`tigervnc` for display
 sessions and `polkit` for the front listener are its optional dependencies). The `-bin` AUR packages provide and conflict with the
 repository packages of the same name, so use one source.
 
@@ -1110,7 +1111,7 @@ cores can be on other computers, for example a jumphost):
 | Folder | Files | Installed |
 |---|---|---|
 | `%LOCALAPPDATA%\Programs\PartnerIT` | `partnerit-app.exe`, `uninstall.exe` | always |
-| the same folder | `partnerit-core.exe`, `partnerit-askpass.exe`, `partnerit-mcp-bridge.exe`, `partnerit-hook-bridge.exe` | with the core component |
+| the same folder | `partnerit-core.exe` | with the core component |
 | `...\PartnerIT\sidecars\bin\x86_64-pc-windows-msvc` | `bd.exe` (the pinned `bd`) | with the core component |
 
 Untick the component when the window only connects to cores on other computers: the window still starts, finds no local
@@ -1122,7 +1123,7 @@ installation (`PartnerIT_<version>_x64-setup.exe /S /NOCORE`); `/D=<folder>` set
 needs its own dialog sequence, which could not be tried before a Windows run.
 
 For a Windows jumphost, or a computer that only needs the core, use `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`
-from the release: it holds one folder with the same tree (`partnerit-core.exe`, the three helpers, `sidecars\bin\x86_64-pc-windows-msvc\bd.exe`,
+from the release: it holds one folder with the same tree (`partnerit-core.exe`, `sidecars\bin\x86_64-pc-windows-msvc\bd.exe`,
 `LICENSE`). Extract its contents into `%LOCALAPPDATA%\Programs\PartnerIT`, where a window linking the core over RDP looks for it.
 Launching an agent on a Windows core is not implemented yet.
 
@@ -1163,8 +1164,8 @@ its `.rpm` `partnerit-core` with no version, because Tauri's rpm bundler cannot 
 another version, `version_mismatch`): on Linux
 `partnerit-core_<version>_amd64.deb` and `partnerit-core-<version>-1.x86_64.rpm` (and `_arm64.deb` and `-1.aarch64.rpm`
 for the Raspberry Pi), built with `cargo-deb` and `cargo-generate-rpm` (`cargo install cargo-deb cargo-generate-rpm
---locked`; the metadata is in `partnerit-core/Cargo.toml`). It installs `/usr/bin/partnerit-core`, the helpers
-`partnerit-askpass`, `partnerit-mcp-bridge` and `partnerit-hook-bridge` beside it, the pinned `bd` in
+--locked`; the metadata is in `partnerit-core/Cargo.toml`). It installs `/usr/bin/partnerit-core` (one program: `ssh`'s password questions and the agents' MCP and hook bridges are its askpass mode and its
+`mcp-bridge` and `hook-bridge` subcommands, so there are no helper files), the pinned `bd` in
 `/usr/lib/partnerit-core/sidecars/bin/<target>/`, `/etc/partnerit-core/core.toml` (SSH on, WSS off; kept when you edit
 it) and the jumphost notes (`/usr/share/doc/partnerit-core/jumphost.md`: lingering for operator accounts, the front
 listener), and the front listener's units, which stay disabled: installing the package enables and starts no service.

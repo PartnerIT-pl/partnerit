@@ -1,12 +1,12 @@
 //! `gate-cases`: the approval gate without an agent CLI. SSH calls go through the host's tool calls (the same checks
-//! and audit records as an agent's), the local hook through the real `partnerit-hook-bridge` with a launch's hook key. The
+//! and audit records as an agent's), the local hook through the real hook bridge (the driver's own `hook-bridge` subcommand) with a launch's hook key. The
 //! approval panel is the scripted one (`partnerit_approvals::script`). Test code only.
 //!
 //! The container must have `/tmp/partnerit-gate/{a,b,d,f,g,h,cA,cB}/build` and `/tmp/partnerit-gate/e` (created by the e2e script), and
 //! the work directory a `build` directory; what is left of them afterwards is checked by the script, not here.
 
 use super::ssh::Ssh;
-use super::{helpers_dir, new_conversation, start_app_with, usage, write_summary, App, Opts, R};
+use super::{new_conversation, own_program, start_app_with, usage, write_summary, App, Opts, R};
 use partnerit_approvals::script::Rule;
 use partnerit_approvals::PanelDecision::{Approve, Cancel};
 use partnerit_identity::ConversationId;
@@ -56,8 +56,8 @@ async fn hook(socket: &Path, key_file: &Path, command: &str, cwd: &Path) -> R<St
         "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command, "description": "test"},
         "tool_use_id": "toolu_gate_case", "cwd": cwd,
     });
-    let mut child = tokio::process::Command::new(helpers_dir().join("partnerit-hook-bridge"))
-        .args(["--cli", "claude", "--event", "PreToolUse", "--socket"])
+    let mut child = tokio::process::Command::new(own_program())
+        .args(["hook-bridge", "--cli", "claude", "--event", "PreToolUse", "--socket"])
         .arg(socket)
         .arg("--key-file")
         .arg(key_file)

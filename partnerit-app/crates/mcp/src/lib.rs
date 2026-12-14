@@ -3,15 +3,15 @@
 //! Processes and what authenticates what:
 //!
 //! ```text
-//!  agent CLI ──stdio──> partnerit-mcp-bridge ──┐                      ┌── Registry (tools of all crates)
-//!      │                                ├─ Unix socket ──> Host ┼── LaunchTable (token, hook key, guard state)
-//!      └──hook command─> partnerit-hook-bridge ┘  (0700 dir, 0600)    └── audit log (partnerit-audit)
+//!  agent CLI ──stdio──> partnerit-core mcp-bridge ──┐                  ┌── Registry (tools of all crates)
+//!      │                                           ├─ Unix socket ──> Host ┼── LaunchTable (token, hook key, guard state)
+//!      └──hook command─> partnerit-core hook-bridge ┘  (0700 dir, 0600)    └── audit log (partnerit-audit)
 //! ```
 //!
-//! - The socket accepts only peers of the same user (`SO_PEERCRED`), optionally only the expected helper executable.
-//! - `partnerit-mcp-bridge` presents the launch's one-time MCP token; the connection is bound to that launch's
+//! - The socket accepts only peers of the same user (`SO_PEERCRED`), optionally only the expected program's executable (the bridges are subcommands of the core, [`bridge`]).
+//! - `partnerit-core mcp-bridge` presents the launch's one-time MCP token; the connection is bound to that launch's
 //!   conversation. The agent never names itself.
-//! - `partnerit-hook-bridge` presents the launch's hook key with every event and prints the application's decision in the
+//! - `partnerit-core hook-bridge` presents the launch's hook key with every event and prints the application's decision in the
 //!   format of the calling CLI; it fails closed by itself when the application is unreachable.
 //! - A launch is guarded when its session-start hook reported in and the MCP `initialize` arrived on a connection
 //!   that presented its token ([`GuardState`]).
@@ -21,6 +21,7 @@
 //! unknown tool or parameter name yields a tool error naming the expected one instead of a protocol error.
 
 pub mod approvals;
+pub mod bridge;
 pub mod hooks;
 pub mod host;
 pub mod images;

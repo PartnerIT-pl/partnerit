@@ -5,8 +5,8 @@
 # .deb and the LICENSE next to this file. The package installs /usr/bin/partnerit-app,
 # /usr/lib/partnerit (the GStreamer asset plugin), the desktop entry and the icons, exactly as the .deb does.
 # The partnerit-core package is optional (owner's decision, 2026-12-14): the window carries no core, and its core can be
-# on another computer. That package owns /usr/bin/partnerit-core and the askpass helper the window uses for an SSH link
-# that asks for a password.
+# on another computer. That package owns /usr/bin/partnerit-core, which the window runs in its askpass mode for an SSH
+# link that asks for a password (until the window answers by itself).
 # The AUR variant that downloads the release is packaging/aur/partnerit-bin.
 pkgname=partnerit
 pkgver=${PARTNERIT_PKGVER:?scripts/arch.sh sets PARTNERIT_PKGVER}
@@ -17,7 +17,7 @@ url='https://github.com/PartnerIT-pl/partnerit'
 license=('AGPL-3.0-only')
 # The libraries the window links (ldd), named by the packages that carry them. The .deb depends on libwebkit2gtk-4.1-0 and libgtk-3-0.
 depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'glib2' 'dbus' 'zlib' 'gcc-libs' 'glibc')
-optdepends=('partnerit-core: the PartnerIT core on this computer, and the askpass helper for SSH links that ask for a password')
+optdepends=('partnerit-core: the PartnerIT core on this computer, whose program the window runs in askpass mode for SSH links that ask for a password')
 # The files are already stripped or are not ours to strip (the pinned bd), and an aarch64 package is built on an x86_64 machine.
 options=('!strip' '!debug')
 source=('LICENSE')

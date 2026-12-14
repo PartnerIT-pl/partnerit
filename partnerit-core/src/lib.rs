@@ -95,12 +95,11 @@ pub struct Settings {
     pub state_dir: PathBuf,
     /// Where the core keeps its data: the instance id, `authorized_windows`, the audit log, the stores.
     pub data_dir: PathBuf,
-    /// Where the helper programs are (the MCP bridges): the program's own directory.
-    pub helper_dir: PathBuf,
-    /// The program `ssh` runs as `SSH_ASKPASS`, in askpass mode: the core's own executable
-    /// (`partnerit_ssh::askpass_mode::own_exe`), which replaced the helper `partnerit-askpass`. The password endpoint
-    /// answers only requesters that run it.
-    pub askpass_program: PathBuf,
+    /// The core's own executable (`partnerit_ssh::askpass_mode::own_exe`): the program `ssh` runs as `SSH_ASKPASS` in
+    /// askpass mode and the program the agents' launch files run as `mcp-bridge` and `hook-bridge`. The password
+    /// endpoint and the agents' socket answer only requesters that run it. It replaced the helpers
+    /// `partnerit-askpass`, `partnerit-mcp-bridge` and `partnerit-hook-bridge`.
+    pub program: PathBuf,
     pub resource_dir: Option<PathBuf>,
     /// The environment of the programs in the core's terminals.
     pub env: Vec<(OsString, OsString)>,
@@ -147,7 +146,7 @@ impl Program {
     /// only with a valid ticket (restored from the cache, renewed, or from the next login), and a core without one
     /// starts and waits for the login.
     pub async fn start(settings: Settings) -> io::Result<Program> {
-        let Settings { state_dir, data_dir, helper_dir, askpass_program, resource_dir, env, hooks, login, switches, wss_tls, display, web_local, work_mode } = settings;
+        let Settings { state_dir, data_dir, program, resource_dir, env, hooks, login, switches, wss_tls, display, web_local, work_mode } = settings;
         #[cfg(feature = "test-driver")]
         let hooks = with_test_hooks(hooks, &data_dir);
         create_private_dir(&state_dir)?;
@@ -170,8 +169,7 @@ impl Program {
             data_dir: work_mode::services_data_dir(&data_dir, standalone),
             runtime_dir: state_dir.join("run"),
             resource_dir,
-            helper_dir,
-            askpass_program,
+            program,
             core: core.clone(),
             standalone,
             hooks,

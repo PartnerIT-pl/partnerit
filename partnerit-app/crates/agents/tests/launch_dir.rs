@@ -2,7 +2,7 @@
 // Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
 #![cfg(unix)]
 
-use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode, CLAUDE_EVENTS, COPILOT_EVENTS, INSTRUCTIONS};
+use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, CLAUDE_EVENTS, COPILOT_EVENTS, INSTRUCTIONS};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::{CliKind, LaunchTable};
 use serde_json::Value;
@@ -34,7 +34,7 @@ struct Fx {
     base: tempfile::TempDir,
     home: PathBuf,
     table: LaunchTable,
-    /// Stand-ins for the helpers: `partnerit-hook-bridge --version` reports the application's hook protocol.
+    /// The directory of the stand-in program: `partnerit-core hook-bridge --version` reports the application's hook protocol.
     helpers: PathBuf,
 }
 
@@ -68,8 +68,7 @@ impl Fx {
         std::fs::write(home.join(".copilot/config.json"), "{\"loggedInUsers\":[{\"host\":\"https://github.com\",\"login\":\"fake-user\"}]}").unwrap();
         let helpers = base.path().join("opt-partnerit");
         std::fs::create_dir_all(&helpers).unwrap();
-        stand_in(&helpers.join("partnerit-hook-bridge"), &format!("partnerit-hook-bridge 0.0.0-fake protocol {}", partnerit_mcp::HOOK_PROTOCOL));
-        stand_in(&helpers.join("partnerit-mcp-bridge"), "partnerit-mcp-bridge 0.0.0-fake");
+        stand_in(&helpers.join("partnerit-core"), &format!("partnerit-hook-bridge 0.0.0-fake protocol {}", partnerit_mcp::HOOK_PROTOCOL));
         Fx { base, home, table: LaunchTable::default(), helpers }
     }
 
@@ -82,11 +81,7 @@ impl Fx {
             mode,
             model: Some("haiku".into()),
             runtime_dir: self.base.path().join("run/partnerit"),
-            helpers: Helpers {
-                mcp_bridge: self.helpers.join("partnerit-mcp-bridge"),
-                hook_bridge: self.helpers.join("partnerit-hook-bridge"),
-                socket: self.base.path().join("run/sock/app.sock"),
-            },
+            bridges: Bridges { program: self.helpers.join("partnerit-core"), socket: self.base.path().join("run/sock/app.sock") },
             home: self.home.clone(),
             copilot_config: None,
             claude_user_settings: None,
@@ -126,15 +121,16 @@ fn claude_launch_directory() {
     assert_eq!(std::fs::read_to_string(d.join("instructions.md")).unwrap(), *INSTRUCTIONS);
 
     let mcp = read_json(&d.join("mcp.json"));
-    assert_eq!(mcp["mcpServers"]["partnerit"]["command"], fx.helpers.join("partnerit-mcp-bridge").to_string_lossy().as_ref());
-    assert_eq!(mcp["mcpServers"]["partnerit"]["args"][3], d.join("mcp.token").to_string_lossy().as_ref());
+    assert_eq!(mcp["mcpServers"]["partnerit"]["command"], fx.helpers.join("partnerit-core").to_string_lossy().as_ref());
+    assert_eq!(mcp["mcpServers"]["partnerit"]["args"][0], "mcp-bridge", "the bridge is a subcommand of the one program");
+    assert_eq!(mcp["mcpServers"]["partnerit"]["args"][4], d.join("mcp.token").to_string_lossy().as_ref());
 
     let s = read_json(&d.join("settings.json"));
     assert_eq!(s["claudeMdExcludes"][0], fx.home.join(".claude/CLAUDE.md").to_string_lossy().as_ref());
     for ev in CLAUDE_EVENTS {
         let e = &s["hooks"][ev][0]["hooks"][0];
         let cmd = e["command"].as_str().unwrap();
-        assert!(cmd.starts_with(&format!("{} --cli claude --event ", fx.helpers.join("partnerit-hook-bridge").display())) && cmd.contains(ev), "{cmd}");
+        assert!(cmd.starts_with(&format!("{} hook-bridge --cli claude --event ", fx.helpers.join("partnerit-core").display())) && cmd.contains(ev), "{cmd}");
         assert!(cmd.contains("--key-file") && !cmd.contains(secrets.hook_key()), "the key itself is not on the command line");
         assert_eq!(e["timeout"], 30);
         assert_eq!(e["onFailure"].as_str(), if *ev == "Stop" { None } else { Some("block") }, "{ev}");
@@ -290,14 +286,14 @@ fn a_relative_runtime_directory_gives_absolute_paths() {
     assert!(s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().contains(&format!("--key-file {}", l.dir().join("hook.key").display())));
 }
 
-/// job-5d5.6: a hook helper of another build is refused at launch with an error that names both versions and says
+/// job-5d5.6: a hook bridge of another build is refused at launch with an error that names both versions and says
 /// how to fix it, and nothing is created.
 #[test]
-fn a_hook_helper_of_another_build_is_refused_before_anything_is_created() {
+fn a_hook_bridge_of_another_build_is_refused_before_anything_is_created() {
     let fx = Fx::new();
     let req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-4");
     let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
-    let bridge = fx.helpers.join("partnerit-hook-bridge");
+    let bridge = fx.helpers.join("partnerit-core");
     let ours = partnerit_mcp::HOOK_PROTOCOL;
     let cases = [
         // A bridge of the previous build: the line `--version` printed before the protocol was reported.
@@ -311,13 +307,13 @@ fn a_hook_helper_of_another_build_is_refused_before_anything_is_created() {
         let m = e.to_string();
         assert!(m.contains(what) && m.contains(&line), "{m}");
         assert!(m.contains(&format!("speaks hook protocol {ours} (application version {})", env!("CARGO_PKG_VERSION"))), "{m}");
-        assert!(m.contains("reinstall the application, or rebuild it"), "{m}");
+        assert!(m.contains("restart the application (or reinstall it)"), "{m}");
         assert!(!req.runtime_dir.exists() || std::fs::read_dir(&req.runtime_dir).unwrap().next().is_none(), "no launch directory for {line}");
     }
-    // A helper that cannot be run is refused the same way.
+    // A program that cannot be run is refused the same way.
     std::fs::remove_file(&bridge).unwrap();
-    let m = prepare(&req, &secrets).expect_err("missing helper").to_string();
-    assert!(m.contains("could not report its version") && m.contains("reinstall the application"), "{m}");
+    let m = prepare(&req, &secrets).expect_err("missing program").to_string();
+    assert!(m.contains("could not report its version") && m.contains("restart the application"), "{m}");
     // The matching protocol launches.
     stand_in(&bridge, &format!("partnerit-hook-bridge 0.1.0 protocol {ours}"));
     assert!(prepare(&req, &secrets).is_ok());

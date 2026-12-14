@@ -3,7 +3,7 @@
 #
 # A saved case (OUT/<case>/) is reused only when it was made by the same build and the same case definition. With
 # each case's outputs the script stores stamp.txt: one line per input, "<kind>:<name> <sha256>":
-#   bin:<file>  a binary the case runs (the test driver, the core sidecar, the helper bridges, the window)
+#   bin:<file>  a binary the case runs (the test driver, the core sidecar, the window)
 #   def:<file>  the case's own text: the script itself and the assert files it uses, without comment-only lines
 # On reuse the stamp is compared with the current inputs. A mismatch, or a saved case without a stamp (made before
 # stamps existed), says why and runs the case again; the old outputs are moved aside by fresh_state, never deleted.

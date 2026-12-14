@@ -87,10 +87,10 @@
 //! - `gate-cases --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N --workdir W`: driver-only cases of the
 //!   approval gate without an agent CLI: SSH holds for `run`, `start` and `send_raw`, Cancel, Approve, redemption with
 //!   another command, conversation or session, single use, a time-out, a secret that is never held, an attempt to decide
-//!   from the agent's side, and the local hook through the real `partnerit-hook-bridge` on `rm -rf build` in W. Writes
+//!   from the agent's side, and the local hook through the real `hook-bridge` subcommand on `rm -rf build` in W. Writes
 //!   `<state>/gate-cases.json` and `<state>/approvals.json`.
 
-use partnerit_agents::{prepare, Helpers, LaunchRequest, Mode, PreparedLaunch};
+use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, PreparedLaunch};
 use partnerit_approvals::script::{Rule, Script};
 use partnerit_approvals::{Approvals, Config as ApprovalsConfig};
 use partnerit_audit::{SystemClock, Writer, WriterConfig};
@@ -250,14 +250,10 @@ fn unescape(s: &str) -> String {
     s.replace("\\r", "\r").replace("\\n", "\n").replace("\\t", "\t").replace("\\e", "\x1b")
 }
 
-/// The helpers are built next to this executable.
-fn helpers_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
-}
-
-/// The MCP and hook bridges next to this executable, found as the window's services find them.
-fn bridges() -> (PathBuf, PathBuf) {
-    partnerit_services::agents::bridges(std::env::current_exe().ok().as_deref())
+/// This executable: the program of the agents' launch files and of the peer check, which runs the bridge
+/// subcommands itself (`main`), as `partnerit-core` does.
+fn own_program() -> PathBuf {
+    std::env::current_exe().unwrap_or_default()
 }
 
 fn program(cli: CliKind) -> PathBuf {
@@ -348,8 +344,7 @@ fn start_app_with(state: &Path, rules: Vec<Rule>, hold_limit: Option<Duration>) 
     let script = Script::start(panel, rules);
     // A short path: Unix socket paths are limited to about 108 bytes.
     let socket_dir = tempfile::Builder::new().prefix("partnerit-e-").tempdir()?;
-    let (mcp_exe, hook_exe) = bridges();
-    let check = PeerCheck { mcp_exe: Some(mcp_exe), hook_exe: Some(hook_exe) };
+    let check = PeerCheck { program: Some(own_program()) };
     let server = serve(host.clone(), &socket_dir.path().join("s"), check)?;
     let socket = server.socket_path().to_path_buf();
     Ok(App {
@@ -372,7 +367,6 @@ fn new_conversation(cli: CliKind) -> ConversationId {
 
 fn request(o: &Opts, cli: CliKind, conversation: &ConversationId, socket: &Path, mode: Mode, extra: Vec<String>) -> LaunchRequest {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let (mcp_bridge, hook_bridge) = bridges();
     LaunchRequest {
         cli,
         program: program(cli),
@@ -381,7 +375,7 @@ fn request(o: &Opts, cli: CliKind, conversation: &ConversationId, socket: &Path,
         mode,
         model: o.model.clone(),
         runtime_dir: o.state.join("launches"),
-        helpers: Helpers { mcp_bridge, hook_bridge, socket: socket.to_path_buf() },
+        bridges: Bridges { program: own_program(), socket: socket.to_path_buf() },
         copilot_config: Some(partnerit_agents::default_copilot_config(&home)),
         // The tests must not depend on the user's own plugins and hooks (job-k55).
         claude_user_settings: None,
@@ -689,6 +683,8 @@ fn main() {
     // First, before the arguments and the runtime: `ssh` runs this program as its `SSH_ASKPASS` (the driver's endpoint
     // names its own executable, `ssh.rs`), as it runs the core. With the askpass selector this never returns.
     partnerit_ssh::askpass_mode::run_if_selected();
+    // Then the bridge subcommands, as `partnerit-core` runs them: the agents' launch files name this executable.
+    partnerit_mcp::bridge::run_if_bridge();
     let _ = partnerit_ssh::askpass_mode::own_exe();
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime").block_on(async_main())
 }

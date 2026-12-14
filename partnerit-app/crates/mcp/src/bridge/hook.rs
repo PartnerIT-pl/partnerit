@@ -1,8 +1,13 @@
-//! `partnerit-hook-bridge`: the command the agent CLIs' hooks run.
+//! `partnerit-core hook-bridge`: the command the agent CLIs' hooks run.
 //!
-//! Usage: `partnerit-hook-bridge --cli claude|copilot --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]`
-//! and `partnerit-hook-bridge --version`, which prints `partnerit-hook-bridge <version> protocol <n>`: the hook protocol the bridge
-//! speaks ([`HOOK_PROTOCOL`]), which the application checks before it launches an agent.
+//! It was the separate helper program `partnerit-hook-bridge`; it is now a subcommand of the one program (design
+//! `credential-handoff.md`, section 5). [`run`] is what `main()` calls for it, before any other start-up of the
+//! program: its watchdog is the first thing that runs after the arguments are read, so the hook deadline holds.
+//!
+//! Usage: `partnerit-core hook-bridge --cli claude|copilot --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]`
+//! and `partnerit-core hook-bridge --version`, which prints `partnerit-hook-bridge <version> protocol <n>`: the hook protocol
+//! the bridge speaks ([`HOOK_PROTOCOL`], the one constant of this crate), which the application checks before it
+//! launches an agent (a program replaced on disk while the core runs can speak another).
 //!
 //! It reads the hook event from stdin, forwards it to the application with the launch's hook key, and prints the
 //! application's decision in the format of the calling CLI. The CLI kind and the event name come from the command
@@ -37,6 +42,7 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -45,12 +51,12 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const DEFAULT_DEADLINE_MS: u64 = 5000;
-/// Largest event forwarded (the application refuses larger ones too: `partnerit_mcp::MAX_HOOK_EVENT`).
+/// Largest event forwarded: the largest the application accepts ([`crate::MAX_HOOK_EVENT`]).
 ///
 /// Not raised in job-5d5.6: every event seen in the spike and the end-to-end runs was far below it, a cap is needed
 /// whatever its value (so the withholding path exists either way), and the application's work and memory per event
 /// grow with it. The answer limit [`MAX_ANSWER`] is derived from it.
-const MAX_EVENT: usize = 4 * 1024 * 1024;
+const MAX_EVENT: usize = crate::MAX_HOOK_EVENT;
 /// Largest oversized post-tool event read whole and parsed to build the replacement in the tool's structure. Beyond
 /// it the rest of the event is counted and dropped, and the replacement is a best-effort form.
 const HARD_CAP: usize = 32 * 1024 * 1024;
@@ -58,9 +64,7 @@ const HARD_CAP: usize = 32 * 1024 * 1024;
 /// is still larger after [`withhold`] is a large structure of its own (a map with thousands of keys, say), whose keys
 /// would be output too, so it becomes the best-effort form instead.
 const MAX_REPLACEMENT: u64 = 16 * 1024;
-/// The hook protocol this bridge speaks. Must equal `partnerit_mcp::HOOK_PROTOCOL` (a separate copy: the bridge does not
-/// depend on that crate; `crates/mcp/tests/bridges.rs` checks that they agree). 3: the oversized post-tool notice.
-const HOOK_PROTOCOL: u32 = 3;
+use crate::HOOK_PROTOCOL;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cli {
@@ -101,11 +105,12 @@ struct Args {
 }
 
 const USAGE: &str =
-    "usage: partnerit-hook-bridge --cli claude|copilot --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]";
+    "usage: partnerit-core hook-bridge --cli claude|copilot --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]";
 
-fn parse_args() -> Result<Args, String> {
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let (mut cli, mut event, mut socket, mut key_file, mut deadline) = (None, None, None, None, DEFAULT_DEADLINE_MS);
-    let mut it = std::env::args().skip(1);
+    let args = args.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, _>>().map_err(|_| USAGE.to_string())?;
+    let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--cli" => {
@@ -163,7 +168,7 @@ fn finish(output: Option<String>, diagnostic: Option<&str>) -> ! {
     if !*done {
         *done = true;
         if let Some(d) = diagnostic {
-            eprintln!("partnerit-hook-bridge: {d}");
+            eprintln!("PartnerIT hook bridge: {d}");
         }
         if let Some(o) = output {
             let mut out = std::io::stdout().lock();
@@ -482,13 +487,14 @@ fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) ->
     }
 }
 
-fn main() {
-    let args = match parse_args() {
+/// Runs the bridge with the arguments after the subcommand. Never returns: every path prints at most once and exits.
+pub fn run(args: impl IntoIterator<Item = OsString>) -> ! {
+    let args = match parse_args(args) {
         Ok(a) => a,
         Err(e) => {
             // Without the CLI kind the refusal format is unknown: exit non-zero, which both CLIs treat as a failed
             // hook (Copilot denies; Claude Code blocks with `onFailure: "block"`).
-            eprintln!("partnerit-hook-bridge: {e}");
+            eprintln!("PartnerIT hook bridge: {e}");
             std::process::exit(2);
         }
     };

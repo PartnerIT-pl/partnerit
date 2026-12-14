@@ -1,10 +1,10 @@
 //! The register of agent launches: the credentials of each launch and its guard state.
 //!
 //! Each launch has two credentials, both random 256-bit values written as hex:
-//! - the **MCP token**, presented by `partnerit-mcp-bridge` when the CLI starts its MCP server. It works for one
+//! - the **MCP token**, presented by `partnerit-core mcp-bridge` when the CLI starts its MCP server. It works for one
 //!   connection: the first connection that presents it consumes it, every later one is refused. Each CLI starts its
 //!   MCP server once per launch (seen in every run of the hooks spike);
-//! - the **hook key**, presented by `partnerit-hook-bridge` on every hook event of the launch. Hooks run as a new process
+//! - the **hook key**, presented by `partnerit-core hook-bridge` on every hook event of the launch. Hooks run as a new process
 //!   per event, so this key is valid for the whole launch and stops working when the launch ends.
 //!
 //! Only SHA-256 digests of the credentials are kept here. The values themselves are handed once to the caller of
