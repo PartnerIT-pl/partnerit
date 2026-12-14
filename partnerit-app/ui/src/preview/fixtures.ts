@@ -246,7 +246,7 @@ export const questions: Record<string, Question> = {
   su: { id: 14, kind: 'su_password', text: 'Password:', session: 'ssh-1', purpose: 'su - root to restart demo-app', fingerprint: null, yes_no: false, host_key: false },
   hostkey: {
     id: 15, kind: 'host_key_unknown', text: "The authenticity of host 'db-01.example.test (192.0.2.15)' can't be established.\nAre you sure you want to continue connecting (yes/no)?",
-    session: 'ssh-2', purpose: 'connect to db-01.example.test:2222', fingerprint: 'SHA256:FAKEfingerprintFAKEfingerprintFAKE0000000', yes_no: true, host_key: true,
+    session: 'ssh-3', purpose: 'connect to db-01.example.test:2222', fingerprint: 'SHA256:FAKEfingerprintFAKEfingerprintFAKE0000000', yes_no: true, host_key: true,
   },
 }
 

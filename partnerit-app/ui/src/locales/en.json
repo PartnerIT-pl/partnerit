@@ -285,7 +285,8 @@
     "label": {
       "session": "Session",
       "account": "Account",
-      "purpose": "For"
+      "purpose": "For",
+      "conversation": "Conversation"
     },
     "asks": {
       "ssh": "ssh asks:",
@@ -294,7 +295,25 @@
     },
     "suHelp": "su runs in this session. Enter the password of the account that su switches to.",
     "again": "Asked again after your answer. If the last answer was mistyped, enter it once more.",
-    "details": "What the question is about"
+    "details": "What the question is about",
+    "place": {
+      "agent": "{who} in this tab is waiting for this answer (session {session}).",
+      "session": "The session {session}, shown in this tab, is waiting for this answer."
+    },
+    "tab": {
+      "short": "Question",
+      "tip": "ssh asks a question here",
+      "noticeShort": "Key",
+      "noticeTip": "ssh waits for a touch of the security key",
+      "announce": "{who}: {kind}. The question is shown in its tab."
+    },
+    "toast": {
+      "title": "{who} is waiting for your answer",
+      "text": "{kind}, session {session}",
+      "show": "Show the question",
+      "showTab": "Show the tab"
+    },
+    "noticeFrom": "{who}, session {session}"
   },
   "approvals": {
     "entry": "Approvals",

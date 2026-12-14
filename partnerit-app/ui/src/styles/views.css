@@ -1509,6 +1509,90 @@
   overflow: auto;
 }
 
+/* The terminal and what lies over it: the question its ssh asks (TabQuestion.vue). */
+.term-stage {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+/* A question of ssh on its own tab: a non-modal dialog over the top of the terminal, out of the top layer, so it is
+   shown and hidden with the tab. Bounded by the terminal's area: its details scroll (ScrollArea) when the window or the
+   text size leaves little room; the field and the buttons stay in view. The start edge carries the accent, as the
+   tab's mark does, so the question and the tab read as one thing. */
+.tab-question {
+  position: absolute;
+  inset-block-start: var(--space-3);
+  inset-inline: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  inline-size: min(34rem, calc(100% - 2 * var(--space-3)));
+  max-block-size: calc(100% - 2 * var(--space-3));
+  margin: 0 auto;
+  padding: 0;
+  border: var(--border-width) solid var(--border-strong);
+  border-inline-start: var(--mark-width) solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 0.25rem 0.75rem var(--shadow);
+  overflow: hidden;
+}
+
+/* A question of ssh (PasswordQuestion.vue): its heading stays where it is and only what is under it scrolls, so in a
+   terminal area too short for the whole question (a small window, large text) the heading and the line that names who
+   asks stay in view. Spaced as the dialog body it replaces. */
+.prompt-question {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.prompt-question > .prompt-head {
+  flex: none;
+  padding: var(--space-4) var(--space-5) 0;
+}
+
+.prompt-question > .modal-body {
+  padding-block-start: var(--space-3);
+}
+
+/* The line under the question's heading: whose ssh asks on this tab. */
+.prompt-heading {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.prompt-asker {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* The terminal waits under the question: it is inert, and dimmed a little so the question reads as what is current. */
+.term-host[inert] {
+  opacity: 0.55;
+}
+
+@media (forced-colors: active) {
+  .tab-question {
+    border-color: CanvasText;
+  }
+
+  .term-host[inert] {
+    opacity: 1;
+  }
+}
+
 /* The line under a terminal: starting, an error of the start (which can be several sentences from the application,
    so it wraps and is never clipped), or how the terminal ended. */
 .term-status {

@@ -9,6 +9,9 @@ import { useI18n } from 'vue-i18n'
 import { api } from '../../api'
 import { dismiss, pauseTimers, toasts } from '../../notify'
 import { services } from '../../services'
+import { showView } from '../../panels'
+import { askerName, lookedAt, tabOfAsker } from '../../ssh-questions'
+import { activate, type Tab } from '../../workspace'
 import Icon from './Icon.vue'
 
 const { t } = useI18n()
@@ -16,6 +19,13 @@ const empty = computed(() => !toasts.length && !services.prompts.notices.length)
 
 function dismissNotice(id: number, core?: string): void {
   void api.promptNoticeDismiss(id, core).catch(() => {})
+}
+
+/** Shows the tab of the session whose ssh waits for the key (the notice stays until ssh stops waiting). */
+function showTab(tab: Tab): void {
+  showView(null)
+  activate(tab.key)
+  requestAnimationFrame(() => tab.session.focus())
 }
 
 function run(id: number, action: () => void): void {
@@ -47,7 +57,13 @@ function onFocusOut(e: FocusEvent): void {
         <div>
           <p class="toast-title">{{ t('prompt.notice') }}</p>
           <p class="prompt-text">{{ n.text }}</p>
-          <p class="muted">{{ t('prompt.session', { session: n.session }) }} · {{ n.purpose }}</p>
+          <!-- Who waits for the key: the tab of the session that caused it, when one is open (ssh-questions.ts). -->
+          <p class="muted" data-testid="prompt-notice-from">
+            {{ tabOfAsker(n) ? t('prompt.noticeFrom', { who: askerName(t, tabOfAsker(n)!), session: n.session }) : t('prompt.session', { session: n.session }) }} · {{ n.purpose }}
+          </p>
+          <div v-if="tabOfAsker(n) && !lookedAt(tabOfAsker(n)!)" class="actions">
+            <button type="button" class="btn btn-sm" data-testid="prompt-notice-show" @click="showTab(tabOfAsker(n)!)">{{ t('prompt.toast.showTab') }}</button>
+          </div>
         </div>
         <button type="button" class="btn btn-quiet btn-sm btn-icon" :aria-label="t('prompt.dismiss')" @click="dismissNotice(n.id, n.core)">
           <Icon name="x" />

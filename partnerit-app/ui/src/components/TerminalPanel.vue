@@ -13,6 +13,9 @@ import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
 import PathText from './ui/PathText.vue'
+import TabQuestion from './TabQuestion.vue'
+import { currentQuestion, currentTab } from '../ssh-questions'
+import { itemKey } from '../cores'
 
 const props = defineProps<{ tab: Tab; active: boolean }>()
 const { t, te } = useI18n()
@@ -55,6 +58,8 @@ const endedText = computed(() => (ended.value ? agentEndText(t, t(`agent.cli.${e
 const viewed = computed(() => (props.tab.view ? sessionOf(props.tab.view, 'ssh', session.core) : undefined))
 const paused = computed(() => Boolean(viewed.value?.paused))
 const problem = ref<string | null>(null)
+// The question of ssh that this tab's session caused, when it is the one shown (ssh-questions.ts): over the terminal.
+const asked = computed(() => (currentTab.value === props.tab ? currentQuestion.value : null))
 // An agent launch the core refused for its CLI: what to do on the core's computer, under the refusal.
 const cliFix = computed(() => {
   const e = session.state.status === 'error' ? session.state.error : null
@@ -199,7 +204,11 @@ watch(
       </template>
     </div>
     <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="view-problem"><Icon name="alert" />{{ problem }}</p>
-    <div ref="host" class="term-host" :class="{ fixed: tab.view }" data-testid="term-host"></div>
+    <!-- The terminal, and over its top the question its ssh asks (TabQuestion.vue); the terminal waits meanwhile. -->
+    <div class="term-stage">
+      <div ref="host" class="term-host" :class="{ fixed: tab.view }" :inert="asked ? true : undefined" data-testid="term-host"></div>
+      <TabQuestion v-if="asked" :key="itemKey(asked.core, asked.id)" :question="asked" :tab="tab" />
+    </div>
     <LinkState v-if="session.state.status !== 'ended'" variant="mark" :core="session.core" />
     <div v-if="session.state.status === 'starting'" class="term-status">
       <LoadingState :label="tab.agent ? t('agent.starting') : t('terminal.starting')" :text="tab.agent ? t('agent.starting') : t('terminal.starting')" />

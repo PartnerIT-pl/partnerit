@@ -48,6 +48,7 @@ import { kb } from '../kb'
 import { view } from '../panels'
 import { registry } from '../registry'
 import KbView from './KbView.vue'
+import { askingOf } from '../ssh-questions'
 
 const { t } = useI18n()
 const tablist = ref<HTMLElement | null>(null)
@@ -104,7 +105,9 @@ const tagOf = (tab: AnyTab) => coreTag(t, tabCore(tab))
  *  waiting for the first message, the number of launch warnings (a tab shows one mark, the tooltip all of them). */
 function tip(tab: AnyTab): string {
   const n = warningsOf(tab)
+  const asking = askingOf(tab)
   const marks =
+    (asking ? `\n${t(asking === 'question' ? 'prompt.tab.tip' : 'prompt.tab.noticeTip')}` : '') +
     (guardOf(tab) === 'not_guarded' ? `\n${t('agent.guard.notGuarded')}` : '') +
     (tabLinkDown(tab) && !endedTab(tab) ? `\n${t('coreLink.tabTip')}` : '') +
     (waitingOf(tab) ? `\n${t('agent.guard.waitingBadge')}` : '') +
@@ -278,6 +281,8 @@ onBeforeUnmount(() => {
 watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.length, services.ended.length], settleSoon)
 // So does the mark of a desktop the user takes control of.
 watch(() => strip.value.map((tab) => controlled(tab)).join(), settleSoon)
+// And the mark of a tab whose ssh asks a question.
+watch(() => strip.value.map((tab) => askingOf(tab)).join(), settleSoon)
 
 const holds = computed(() => services.holds.length)
 /** The key of a hold's notification: hold ids are each core's own. */
@@ -466,7 +471,8 @@ watch(
           :data-ended="endedTab(tab)"
           :data-link-down="tabLinkDown(tab) || undefined"
           :data-core="tabCore(tab) ?? undefined"
-          :data-flagged="guardOf(tab) === 'not_guarded' || tabLinkDown(tab) || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
+          :data-asking="askingOf(tab) ?? undefined"
+          :data-flagged="Boolean(askingOf(tab)) || guardOf(tab) === 'not_guarded' || tabLinkDown(tab) || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
           :data-testid="`tab-${tab.key}`"
           :title="tip(tab)"
           @auxclick="onTabAux($event, tab)"
@@ -487,8 +493,17 @@ watch(
             <!-- A web tab whose browser runs on this computer: a word, never colour alone. -->
             <span v-if="localBrowser(tab)" class="tab-local" :data-testid="`tab-local-${tab.key}`"><span class="visually-hidden">, {{ t('web.local.tabLabel') }}</span><span aria-hidden="true">{{ t('web.local.tab') }}</span></span>
             <span v-if="tagOf(tab)" class="tab-core" data-testid="tab-core"><span class="visually-hidden">, {{ t('cores.tag.line', { core: tagOf(tab) }) }}</span><span aria-hidden="true">{{ tagOf(tab) }}</span></span>
+            <!-- Its ssh asks a question, or waits for a security key: the first mark, since the person has to go there
+                 (ssh-questions.ts; the question itself is on the tab, TabQuestion.vue). -->
             <span
-              v-if="guardOf(tab) === 'not_guarded'"
+              v-if="askingOf(tab)"
+              class="badge tab-flag tab-flag-asking"
+              data-tone="info"
+              :data-testid="`tab-asking-${tab.key}`"
+              :data-asking="askingOf(tab)"
+            ><Icon :name="askingOf(tab) === 'question' ? 'lock' : 'key'" /><span class="tab-flag-label">{{ t(askingOf(tab) === 'question' ? 'prompt.tab.short' : 'prompt.tab.noticeShort') }}</span></span>
+            <span
+              v-else-if="guardOf(tab) === 'not_guarded'"
               class="badge tab-flag"
               data-tone="danger"
               :data-testid="`tab-unguarded-${tab.key}`"

@@ -44,6 +44,7 @@ import { pickFiles } from '../dialogs'
 import { cancelTransfer, doneShare, newTransfer, putFile, transferOf } from '../files'
 import { services } from '../services'
 import { linkAsking } from '../ssh-link'
+import { sshQuestionInView } from '../ssh-questions'
 import { errorText, formatSize } from '../text'
 import { openDesktopTab } from '../workspace'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -56,7 +57,7 @@ const { t, te } = useI18n()
 // doing in the page waits in the page's tab.
 const queue = computed(() => services.webPrompts.filter((q) => !services.askInPage.includes(itemKey(q.core, q.id))))
 const current = computed(() =>
-  linkAsking() || services.prompts.questions.length || services.rdpPrompts.length || services.vncPrompts.length ? null : (queue.value[0] ?? null),
+  linkAsking() || sshQuestionInView.value || services.rdpPrompts.length || services.vncPrompts.length ? null : (queue.value[0] ?? null),
 )
 const waiting = computed(() => Math.max(0, queue.value.length - 1))
 const field = ref<HTMLInputElement | null>(null)

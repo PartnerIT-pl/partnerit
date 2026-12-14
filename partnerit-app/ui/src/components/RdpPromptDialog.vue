@@ -26,6 +26,7 @@ import { useI18n } from 'vue-i18n'
 import { api, asApiError, type RdpChoice, type RdpQuestion } from '../api'
 import { services } from '../services'
 import { linkAsking } from '../ssh-link'
+import { sshQuestionInView } from '../ssh-questions'
 import { errorText } from '../text'
 import Icon, { type IconName } from './ui/Icon.vue'
 import { coreLabel, coreRow, coreTag, itemKey } from '../cores'
@@ -34,8 +35,9 @@ import { windowsSession, windowsSessionOffered } from '../windows-session'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
-// A question of ssh for the core's link or an SSH question goes first; the RDP question waits until none is open.
-const current = computed(() => (linkAsking() || services.prompts.questions.length ? null : (services.rdpPrompts[0] ?? null)))
+// A question of ssh for the core's link or an SSH question on screen goes first; the RDP question waits until none is
+// shown (an SSH question waiting on a tab the person is not looking at holds nothing back: ssh-questions.ts).
+const current = computed(() => (linkAsking() || sshQuestionInView.value ? null : (services.rdpPrompts[0] ?? null)))
 const waiting = computed(() => Math.max(0, services.rdpPrompts.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)

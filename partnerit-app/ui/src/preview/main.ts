@@ -33,6 +33,11 @@
 //   view=audit|incidents|kb  (kb-mock.ts lists the parameters of the Systems view and of the question about a new host)
 //   incfilter=all         with view=incidents: the filter set to every incident, so the decided ones show
 //   dialog=password|passphrase|code|su|hostkey|agent|shortcuts|disconnect|again (a password asked again after an answer)
+//   asker=agent|view      with dialog=password|passphrase|code|su|hostkey|again (or toast=notice): who caused the question
+//                         of ssh. agent: the Claude Code conversation (its tab is tab 2); view: the session ssh-2 (its
+//                         view is tab 4). Without it the question has no open tab and the workspace dialog shows it
+//                         (ssh-questions.ts). With another tab=… shown, the tab is marked and a notification offers it
+//   asker=conversation    the question names an agent conversation whose tab is not open: the workspace dialog
 //   dialog=settings|mode-confirm|mode-restarting  the settings, the question before a change of the work mode, and
 //                         what is shown after the confirmation (also with screen=login)
 //   menu=account
@@ -169,7 +174,7 @@ import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
-import type { AgentEnded, AgentView, AppState, AuditFilter, CoreRow, HoldView, Incident, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
+import type { AgentEnded, AgentView, AppState, AuditFilter, CoreRow, HoldView, Incident, PromptsView, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
 import { services } from '../services'
 import { setShownCore, shownCore } from '../api'
 import { itemKey } from '../cores'
@@ -420,7 +425,14 @@ const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppStat
   })
 /** The Systems view and the question about a new host: their commands and parameters are in kb-mock.ts. */
 const kbMock = kbPreview(q, standalone)
-let prompts = F.prompts(dialog === 'again' ? 'password' : dialog && dialog in F.questions ? dialog : null)
+/** Who caused a question of ssh (`asker=`): the conversation of the Claude Code tab, the session viewed in tab 4, or an
+ * agent conversation with no open tab. */
+function placed(v: PromptsView, asker: string | null = q.get('asker')): PromptsView {
+  const by = () =>
+    asker === 'agent' ? { conversation: 'conv-demo-0001' } : asker === 'view' ? { session: 'ssh-2' } : asker === 'conversation' ? { conversation: 'conv-demo-0042f9c1-7d1e' } : {}
+  return { questions: v.questions.map((x) => ({ ...x, ...by() })), notices: v.notices.map((n) => ({ ...n, ...by() })) }
+}
+let prompts = placed(F.prompts(dialog === 'again' ? 'password' : dialog && dialog in F.questions ? dialog : null))
 
 /** What the page asked for, for the keyboard checks of the screenshot script (never a typed value). */
 const calls: { cmd: string; args: Record<string, unknown> }[] = []
@@ -1306,7 +1318,7 @@ async function workspaceScenario(): Promise<void> {
   }
   if (toast === 'sync') void emit('sync', F.sync('offline'))
   if (toast === 'notice') {
-    prompts = F.notices
+    prompts = placed(F.notices)
     void emit('ssh-prompts', prompts, askCore ?? undefined)
   }
 }
@@ -1445,9 +1457,9 @@ async function scenario(): Promise<void> {
       holds = [{ ...F.hold, id: `hold-demo-${calls.length}` }, ...(n > 1 ? [{ ...F.hold2, id: `hold-demo-${calls.length}-b` }] : [])]
       void emit('approvals', holds, askCore ?? undefined)
     },
-    ask: (kind: string, again = 0) => {
+    ask: (kind: string, again = 0, asker: string | null = null) => {
       askAgain = again
-      prompts = F.prompts(kind)
+      prompts = placed(F.prompts(kind), asker)
       void emit('ssh-prompts', prompts, askCore ?? undefined)
     },
     /** ssh asks while the window links the SSH core (a key of F.linkQuestions); each call is a new question. */

@@ -500,6 +500,14 @@ const VIEWS = [
   ['prompt-code', 'dialog=code'],
   ['prompt-su', 'dialog=su'],
   ['prompt-hostkey', 'dialog=hostkey'],
+  // A question of ssh on the tab of the session that caused it (ssh-questions.ts): the Claude Code conversation's tab
+  // shown; another tab shown (the asking tab is marked, a notification offers the question); the view of the session;
+  // a conversation with no open tab (the workspace dialog names it); a security key the agent's ssh waits for.
+  ['prompt-tab-agent', 'tab=2&dialog=password&asker=agent'],
+  ['prompt-tab-away', 'tab=1&dialog=password&asker=agent'],
+  ['prompt-tab-view', 'tab=4&dialog=hostkey&asker=view'],
+  ['prompt-conversation', 'dialog=password&asker=conversation'],
+  ['toast-notice-agent', 'tab=1&toast=notice&asker=agent'],
   // RDP (work package 2.3): the questions of a connection, the desktop view in its three states, the panel's rows, the
   // hand-over and the disconnect, and a command held from an RDP session.
   ['rdp-cert-unknown', 'dialog=rdp-unknown'],
@@ -790,7 +798,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kb-facts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
+const CRAMPED = new Set(['prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1314,6 +1322,48 @@ async function keyChecks(mode, extra) {
     await waitFor(`!document.querySelector('[data-testid=prompt-dialog]')`)
     await waitFor(`window.__said > 0`, 3000)
     ok(true, 'the hold is announced once the dialog is closed')
+  })
+
+  // A question of ssh on the tab of the session that caused it (ssh-questions.ts): it holds the keyboard of that tab
+  // only, Escape is Cancel and the keyboard goes back to the terminal; on another tab it takes nothing and covers
+  // nothing, the asking tab is marked and the notification's button brings the question with the keyboard.
+  await group(mode, 'the question on its tab', async (ok) => {
+    await open(`tab=2${extra}`)
+    await evaluate(`document.querySelector('[data-testid=panel-2] .xterm-helper-textarea')?.focus()`)
+    await evaluate(`window.__preview.ask('password', 0, 'agent')`)
+    await waitFor(`document.querySelector('[data-testid=prompt-field]') === document.activeElement`)
+    ok(await evaluate(`Boolean(document.querySelector('[data-testid=panel-2] [data-testid=prompt-dialog][data-place=tab]'))`), 'the question of the Claude Code conversation is on its tab', 'elsewhere')
+    ok(!(await evaluate(`Boolean(document.querySelector('dialog:modal'))`)), 'it is not modal: the rest of the window stays usable', 'a modal dialog is open')
+    ok(await evaluate(`document.querySelector('[data-testid=panel-2] [data-testid=term-host]').inert`), 'the terminal under it waits (inert)', 'not inert')
+    ok((await evaluate(`document.querySelector('[data-testid=prompt-asker]')?.textContent ?? ''`)).includes('Claude Code'), 'it names the agent that caused it', await evaluate(`document.querySelector('[data-testid=prompt-asker]')?.textContent`))
+    ok(await shown('tab-asking-2'), 'its tab is marked', 'no mark')
+    await key('Escape')
+    await waitFor(`!document.querySelector('[data-testid=prompt-dialog]')`)
+    const answers = await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'prompt_answer').map((c) => c.args.choice))`)
+    ok(answers === '["cancel"]', 'Escape answers it with Cancel', answers)
+    await sleep(200)
+    ok(await evaluate(`Boolean(document.activeElement?.closest('[data-testid=panel-2] .xterm'))`), 'the keyboard goes back to the terminal of the tab', await active())
+
+    await open(`tab=1${extra}`)
+    await evaluate(`document.querySelector('[data-testid=panel-1] .xterm-helper-textarea')?.focus()`)
+    await evaluate(`window.__preview.ask('password', 0, 'agent')`)
+    await waitFor(`document.querySelector('[data-testid=tab-asking-2]')`)
+    await sleep(300)
+    ok(await evaluate(`Boolean(document.activeElement?.closest('[data-testid=panel-1] .xterm'))`), 'a question on another tab does not take the keyboard', await active())
+    ok(!(await shown('prompt-dialog')), 'and covers nothing on the tab being looked at', 'shown')
+    ok(await shown('toast-prompt'), 'a notification says who waits for an answer', 'no notification')
+    await evaluate(`document.querySelector('[data-testid=toast-prompt-show]').click()`)
+    await waitFor(`document.querySelector('[data-testid=prompt-field]') === document.activeElement`)
+    ok(await evaluate(`document.querySelector('[data-testid=tab-2] [role=tab]').getAttribute('aria-selected') === 'true'`), 'its button shows the asking tab, with the keyboard in the question', 'another tab')
+    ok(!(await shown('toast-prompt')), 'and the notification goes', 'still shown')
+    await evaluate(`window.__preview.withdraw()`)
+    await waitFor(`!document.querySelector('[data-testid=prompt-dialog]')`)
+    ok(!(await shown('tab-asking-2')), 'a withdrawn question takes the mark away', 'still marked')
+
+    // A question that is already waiting while the agent's tab starts goes to that tab once it has started.
+    await open(`tab=2&dialog=password&asker=agent${extra}`)
+    await waitFor(`document.querySelector('[data-testid=panel-2] [data-testid=prompt-dialog][data-place=tab]')`)
+    ok(!(await evaluate(`Boolean(document.querySelector('dialog:modal'))`)), 'a question asked before its tab started is shown on the tab, not in the workspace dialog', 'a modal dialog is open')
   })
 
   // RDP (work package 2.3): the questions of a connection. A certificate has exactly two buttons and Reject has the

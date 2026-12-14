@@ -285,7 +285,8 @@
     "label": {
       "session": "Sesja",
       "account": "Konto",
-      "purpose": "Po co"
+      "purpose": "Po co",
+      "conversation": "Rozmowa"
     },
     "asks": {
       "ssh": "ssh pyta:",
@@ -294,7 +295,25 @@
     },
     "suHelp": "su działa w tej sesji. Podaj hasło konta, na które przełącza su.",
     "again": "Pytanie wróciło po Twojej odpowiedzi. Jeśli poprzednia była błędna, wpisz ją jeszcze raz.",
-    "details": "Czego dotyczy pytanie"
+    "details": "Czego dotyczy pytanie",
+    "place": {
+      "agent": "{who} w tej karcie czeka na tę odpowiedź (sesja {session}).",
+      "session": "Sesja {session}, pokazana w tej karcie, czeka na tę odpowiedź."
+    },
+    "tab": {
+      "short": "Pytanie",
+      "tip": "ssh zadaje tu pytanie",
+      "noticeShort": "Klucz",
+      "noticeTip": "ssh czeka na dotknięcie klucza bezpieczeństwa",
+      "announce": "{who}: {kind}. Pytanie jest w karcie, której dotyczy."
+    },
+    "toast": {
+      "title": "{who} czeka na Twoją odpowiedź",
+      "text": "{kind}, sesja {session}",
+      "show": "Pokaż pytanie",
+      "showTab": "Pokaż kartę"
+    },
+    "noticeFrom": "{who}, sesja {session}"
   },
   "approvals": {
     "entry": "Zatwierdzenia",

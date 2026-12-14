@@ -243,8 +243,16 @@ export class TerminalSession {
     }
   }
 
+  /**
+   * Set while a question of the tab's ssh is shown over the terminal (TabQuestion.vue): what would give the keyboard to
+   * the terminal gives it to the question instead, since the terminal waits for that answer.
+   */
+  keyboardTo: (() => HTMLElement | null) | null = null
+
   focus(): void {
-    this.term.focus()
+    const question = this.keyboardTo?.()
+    if (question) question.focus()
+    else this.term.focus()
   }
 
   /** Fits to the host when it is visible (a hidden tab has no size). */

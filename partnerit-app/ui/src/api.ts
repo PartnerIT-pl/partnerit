@@ -426,6 +426,8 @@ export interface Question {
   text: string
   session: string
   purpose: string
+  /** The agent conversation whose call made `ssh` or `su` ask; null when no agent did (ssh-questions.ts). */
+  conversation?: string | null
   fingerprint: string | null
   /** Answered with buttons, not with a text field. */
   yes_no: boolean
@@ -438,6 +440,8 @@ export interface PromptNotice {
   text: string
   session: string
   purpose: string
+  /** As in `Question`. */
+  conversation?: string | null
 }
 
 export interface PromptsView {
