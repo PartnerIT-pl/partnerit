@@ -35,7 +35,7 @@
 use crate::pty_host::Manager;
 use crate::error::ApiError;
 use crate::gate::Gate;
-use partnerit_agents::cli_state::{cli_state, CliState, Login};
+use partnerit_agents::cli_state::{cli_state, CliState, Login, OPENCODE_FREE_ONLY};
 use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, PreparedLaunch};
 use partnerit_core_client::{Client, Output, RunSpec};
 use partnerit_identity::ConversationId;
@@ -152,14 +152,16 @@ impl AgentCli {
 /// - `agent_cli_missing` `{name, command, outside_path}` when the CLI is not on the core's search path
 ///   (`outside_path` names where it was found outside it, or is `null`);
 /// - `agent_cli_not_logged_in` `{name, command, login_command}` when it is installed but not logged in under the
-///   core's account. A state that could not be read (`unknown`) does not refuse the launch.
+///   core's account. A state that could not be read (`unknown`) does not refuse the launch. OpenCode is the
+///   exception: without a connection it still runs on OpenCode's free models ([`OPENCODE_FREE_ONLY`]; owner's
+///   decision 2026-12-15 on the OpenCode design's open question 3), so it is launched.
 pub fn launchable(s: &CliState) -> Result<PathBuf, ApiError> {
     let (command, name) = cli_names(s.cli);
     let Some(program) = s.program.clone() else {
         let outside = s.outside_path.as_ref().map(|p| p.display().to_string());
         return Err(ApiError::with("agent_cli_missing", json!({ "name": name, "command": command, "outside_path": outside })));
     };
-    if s.login == Some(Login::NotLoggedIn) {
+    if s.login == Some(Login::NotLoggedIn) && s.cli != CliKind::OpenCode {
         return Err(ApiError::with(
             "agent_cli_not_logged_in",
             json!({ "name": name, "command": command, "login_command": s.login_command() }),
@@ -1304,6 +1306,23 @@ exit 0
         let env = probe_env(|k| (k == "PI_CODING_AGENT_DIR").then(|| "/srv/pi".into()));
         assert_eq!(env.get("PI_CODING_AGENT_DIR").map(String::as_str), Some("/srv/pi"));
         assert!(!probe_env(|_| None).contains_key("PI_CODING_AGENT_DIR"));
+    }
+
+    /// OpenCode without a connection is launched (free models only); the other CLIs are refused when not logged in.
+    #[test]
+    fn opencode_without_a_connection_is_launched_on_its_free_models() {
+        let state = |cli| CliState {
+            cli,
+            program: Some(PathBuf::from("/fake/bin").join(cli.as_str())),
+            outside_path: None,
+            login: Some(Login::NotLoggedIn),
+            method: None,
+            detail: (cli == CliKind::OpenCode).then(|| OPENCODE_FREE_ONLY.to_string()),
+        };
+        assert_eq!(launchable(&state(CliKind::OpenCode)).unwrap(), PathBuf::from("/fake/bin/opencode"));
+        for cli in CliKind::ALL.into_iter().filter(|c| *c != CliKind::OpenCode) {
+            assert_eq!(launchable(&state(cli)).unwrap_err().code, "agent_cli_not_logged_in", "{cli}");
+        }
     }
 
     #[test]
