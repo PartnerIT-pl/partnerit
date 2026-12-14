@@ -183,7 +183,10 @@ CLIs.
 <summary><b>SSH, approvals, sessions and the audit view</b>: what is built and tested</summary>
 
 **`tmux_ssh_*`.** `ssh` runs in a terminal of the application's pseudo-terminals; the questions of `ssh` and `su`
-(password, code, host key) go to the window's password dialog: `ssh` runs `partnerit-core` itself in its askpass mode (`SSH_ASKPASS`), which asks the core's endpoint. One conversation holds a
+(password, code, host key) go to the window: `ssh` runs `partnerit-core` itself in its askpass mode (`SSH_ASKPASS`), which asks the core's endpoint.
+The question appears on the tab of the session that caused it (the agent's tab, or the tab that shows that SSH session),
+over its terminal, and names who asks; when that tab is not in view, the tab is marked and a notification offers "Show
+the question", and nothing else is covered. A question with no tab appears in a dialog for the whole window. One conversation holds a
 session at a time (others get a twin session or wait); destructive or risky commands are held for approval; commands
 with secrets are refused before they are sent; every call is audited. The terminal protocol is tested on bash, zsh
 (including two-line and right-hand prompts), dash, mksh, ksh93 and BusyBox ash; fish and tcsh are refused with a

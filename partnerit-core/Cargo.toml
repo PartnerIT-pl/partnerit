@@ -102,7 +102,8 @@ libc = "0.2"
 # the release and puts `bd` into `target/release` first). A package carries the one program (askpass and the agents'
 # MCP and hook bridges are its modes and subcommands, no helper files), the pinned `bd` in the private directory the
 # core looks in (`bundle_resource_dir` in src/lib.rs), the default system configuration (WSS off) and the jumphost notes.
-# It enables no service. The window's packages need this package at the same version and carry no core of their own.
+# It enables no service. The window's packages recommend this package at the same version (the window's cores can be on
+# other computers) and carry no core of their own.
 # Both packages need only glibc (no `$auto`).
 [package.metadata.deb]
 name = "partnerit-core"
