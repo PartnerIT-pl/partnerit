@@ -37,19 +37,19 @@ preview account. In the window choose "Multi-user (server)" and the address `htt
 
 ## Status
 
-PartnerIT is in pre-release: v0.1.1 is published on GitHub Releases (Linux packages for x86_64, a macOS disk image
-for Apple silicon and the server's container image), and it can be built from source. On Linux, SSH work, approvals, secret redaction and the
+PartnerIT is in pre-release: v0.2.0 is published on GitHub Releases (Linux packages for x86_64 and arm64, the PartnerIT
+core for Windows as a `.zip`, and the server's container image), and it can be built from source. On Linux, SSH work, approvals, secret redaction and the
 audit log work in the window, with the server or without it. Remote desktops (RDP, VNC) and the built-in browser are
 in progress: built and tested against local test containers, never run against a real Windows or macOS server or a
-real web panel. There is no Windows build of the window to install yet. The PartnerIT core runs on Windows (tested on a
+real web panel. The release's Windows file is the core alone: there is no Windows build of the window to install yet. The PartnerIT core runs on Windows (tested on a
 Windows 11 virtual machine): it starts on demand, listens on a named pipe only the account can open, runs its terminals
 on ConPTY, and its SSH password prompt works over a named pipe too. The agents' connection to the core is built on
 named pipes there as well, but launching an agent on Windows is not implemented yet and is refused with that reason. The window built on Windows links its local core or starts it, and the core's SSH
 sessions work: on the test machine the core connected to an SSH server, ran a command and the audit log recorded it.
 A window on another computer can link a core on Windows over RDP, with nothing installed there beyond the core (in
 progress: the window's link code is tested against the Windows 11 virtual machine; the page's form that registers an
-RDP core is checked in the page's preview only). Packaging the window for Windows is in progress. The macOS image
-has not been tested on a Mac.
+RDP core is checked in the page's preview only). Packaging the window for Windows is in progress. macOS builds are not published yet: the window and the core have not
+been tested on a Mac.
 
 ## What it does
 
@@ -1440,7 +1440,7 @@ scripts/release.sh v0.1.0 --publish                     # everything, then publi
 | Option | Meaning |
 |---|---|
 | `--only app,core,server` | what to build; default all three |
-| `--os linux,linux-arm64,windows,macos` | for which systems; default all four. `linux` is x86_64, `linux-arm64` is aarch64 (Raspberry Pi 4/5) |
+| `--os linux,linux-arm64,windows,macos` | for which systems; default all four. `linux` is x86_64, `linux-arm64` is aarch64 (Raspberry Pi 4/5). v0.2.0 is published for `linux`, `linux-arm64` and `windows` only (`windows` is the core alone); macOS builds are not published yet because they are untested |
 | `--publish` | tag, GitHub release with the files and `SHA256SUMS`, the image on GHCR, and the DNF and APT repositories (see [Installing from the package repositories](#installing-from-the-package-repositories)) |
 | `--dry-run` | print what would be done |
 
@@ -1448,7 +1448,7 @@ Linux also gets Arch Linux packages (`partnerit-<version>-1-x86_64.pkg.tar.zst`,
 `.sig`), repackaged from the `.deb` files by `scripts/arch.sh` (see [Installing on Arch Linux](#installing-on-arch-linux)); the `.deb` and
 `.rpm` of the window carry the desktop entry `packaging/desktop/partnerit.desktop.template` (the release overlay passes it to Tauri).
 Files go to `dist/release/<version>/`. The window's installers carry only the window: Linux gives `.deb`, `.rpm` and
-`.AppImage`, macOS a `.dmg`. The PartnerIT core is its own package, which the window needs (the `.deb` and `.rpm` of the
+`.AppImage`, macOS a `.dmg` (not published yet). The PartnerIT core is its own package, which the window needs (the `.deb` and `.rpm` of the
 window depend on `partnerit-core` of the same version; the `.AppImage` and the `.dmg` need it installed): on Linux
 `partnerit-core_<version>_amd64.deb` and `partnerit-core-<version>-1.x86_64.rpm` (and `_arm64.deb` and `-1.aarch64.rpm`
 for the Raspberry Pi), built with `cargo-deb` and `cargo-generate-rpm` (`cargo install cargo-deb cargo-generate-rpm
@@ -1457,7 +1457,7 @@ for the Raspberry Pi), built with `cargo-deb` and `cargo-generate-rpm` (`cargo i
 `/usr/lib/partnerit-core/sidecars/bin/<target>/`, `/etc/partnerit-core/core.toml` (SSH on, WSS off; kept when you edit
 it) and the jumphost notes (`/usr/share/doc/partnerit-core/jumphost.md`: lingering for operator accounts, the front
 listener), and the front listener's units, which stay disabled: installing the package enables and starts no service.
-On macOS the core is an archive laid out as a tree (`usr/local/bin`, `usr/local/lib/partnerit-core`, `etc`): extract it
+On macOS (not published yet; untested) the core is an archive laid out as a tree (`usr/local/bin`, `usr/local/lib/partnerit-core`, `etc`): extract it
 below `/` (`sudo tar -xzf partnerit-core-<version>-<target>.tar.gz -C / --strip-components=1`). Build the window and the
 core together (`--only app,core`); a window built alone depends on a package that is not in the release.
 **Raspberry Pi (Linux aarch64)**: `--os linux-arm64` builds the window (`.deb`, `.rpm`, `.AppImage`) and the core (`.deb`,
@@ -1473,7 +1473,7 @@ which the script starts and waits for (the commit must be on `origin/main`). The
 --version '^2' --locked`) is needed for the window. The window is **in progress for Windows**: the script reports it as
 blocked there (launching an agent is not implemented on Windows and the `bd` sidecar is not packaged for Windows), and the Windows
 job of the workflow builds the PartnerIT core alone, as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip` (the program only: the helpers and `bd` follow with the Windows window).
-macOS installers are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
+macOS installers (not published yet) are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
 `origin/main` or the version is not greater than the last tag.
 **Signed packages and repositories**: with `--publish` the script signs the `.rpm` files it built with the project's GPG key
 (`PARTNERIT_GPG_PRIVATE_KEY` and `PARTNERIT_GPG_PASSPHRASE` in the environment; the workflow signs the ones it builds from
