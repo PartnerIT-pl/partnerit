@@ -89,6 +89,7 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
         CliKind::Copilot => ("copilot", "GitHub Copilot CLI"),
         CliKind::Codex => ("codex", "Codex CLI"),
         CliKind::OpenCode => ("opencode", "OpenCode"),
+        CliKind::Pi => ("pi", "Pi"),
     }
 }
 
@@ -667,7 +668,7 @@ impl Agents {
                 // one value each. Copilot CLI takes it with `-i` (start interactive and run this prompt). Codex CLI
                 // takes it as its positional argument too (`codex [PROMPT]`).
                 match cli {
-                    CliKind::Claude | CliKind::Codex => extra_args.push(p),
+                    CliKind::Claude | CliKind::Codex | CliKind::Pi => extra_args.push(p),
                     CliKind::Copilot => extra_args.extend(["-i".to_string(), p]),
                     // OpenCode's TUI takes the first prompt with `--prompt` (design `agent-clis-opencode.md`).
                     CliKind::OpenCode => extra_args.extend(["--prompt".to_string(), p]),

@@ -395,6 +395,7 @@ fn stream_args(cli: CliKind) -> Vec<String> {
         // OpenCode's print launch carries `--format json` itself (the launch's command line, design of the OpenCode
         // integration); a second one here could make the CLI reject a repeated option. `require_stream` checks it.
         CliKind::OpenCode => Vec::new(),
+        CliKind::Pi => ["--mode", "json"].map(String::from).to_vec(),
     }
 }
 

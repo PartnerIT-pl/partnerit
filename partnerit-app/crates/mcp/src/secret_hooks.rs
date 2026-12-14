@@ -59,6 +59,8 @@ pub fn route(cli: CliKind) -> Route {
         // Code's on this route (reads refused before, every result replaced after), and the incident's origin names
         // the CLI (`opencode`).
         CliKind::OpenCode => Route::ClaudeCodeTool,
+        // Pi's extension sends Claude Code's field names; a route of its own comes with the Pi work package.
+        CliKind::Pi => Route::ClaudeCodeTool,
     }
 }
 
@@ -164,6 +166,8 @@ impl SecretHooks {
             // ignores a `Read` replacement without `filePath`, `numLines`, … and gives the model the original (seen in
             // the first paid run of tests/e2e-secrets.sh).
             (CliKind::Claude, false) => (Some(red.clone()), if replacement_verified(cli, &tool.tool) { Reach::No } else { Reach::Unknown }),
+            // No replacement for Pi until its bridge output format exists (the model may see the original).
+            (CliKind::Pi, false) => (None, Reach::Unknown),
             (CliKind::Copilot, false) if replacement_verified(cli, &tool.tool) => {
                 let r = match red.get("textResultForLlm") {
                     Some(t) => json!({"resultType": red.get("resultType").cloned().unwrap_or(json!("success")), "textResultForLlm": t}),
@@ -227,6 +231,8 @@ impl SecretHooks {
             CliKind::Copilot => (Reach::Yes, false),
             // OpenCode's plugin throws in the prompt hook: the prompt never reaches the model (spike job-oltp.1, case C).
             CliKind::OpenCode => (Reach::No, true),
+            // Not yet known for Pi: its bridge format for a prompt block is not written.
+            CliKind::Pi => (Reach::Unknown, false),
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let mut o = Outcome::default();
@@ -306,6 +312,7 @@ fn mcp_tool(cli: CliKind, tool: &str) -> bool {
         // OpenCode names them `<server>_<tool>` (`partnerit_partnerit_status`); its own tools with an underscore are
         // the ones below (OpenCode 2.5.1 tools page and `packages/core/src/tool/plugin/`).
         CliKind::OpenCode => tool.contains('_') && !opencode_builtin(tool),
+        CliKind::Pi => tool.starts_with("mcp__"),
     }
 }
 
@@ -330,6 +337,7 @@ fn replacement_verified(cli: CliKind, tool: &str) -> bool {
             // Every tool: the plugin replaces the whole result in `execute.after`, and the replaced text is what the
             // model got and what OpenCode's database holds (spike job-oltp.1, case B: no original left in it).
             CliKind::OpenCode => true,
+            CliKind::Pi => false,
         }
 }
 

@@ -633,8 +633,9 @@ pub fn copilot_hooks(bridges: &Bridges, key_file: &Path) -> Value {
 fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
     let args = json!([MCP_SUBCOMMAND, "--socket", bridges.socket, "--token-file", token_file]);
     let server = match cli {
-        // Codex reads its servers from the launch's own `config.toml`; this file only records the same server.
-        CliKind::Claude | CliKind::Codex => json!({"type": "stdio", "command": bridges.program, "args": args}),
+        // Codex reads its servers from the launch's own `config.toml`; this file only records the same server. Pi does not
+        // read this file (its extension registers the server); the Claude form is written for it.
+        CliKind::Claude | CliKind::Codex | CliKind::Pi => json!({"type": "stdio", "command": bridges.program, "args": args}),
         CliKind::Copilot => json!({"type": "local", "command": bridges.program, "args": args, "tools": ["*"]}),
         // OpenCode reads its MCP server from the inline configuration ([`opencode::inline_config`]), not from this
         // file; the file carries the same definition, so every launch directory names its MCP server the same way.
@@ -1049,6 +1050,8 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             launch.env.insert("CLAUDE_CODE_DISABLE_CLAUDE_MDS".into(), "1".into());
             launch.env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
         }
+        // Placeholder until the Pi launch is written (job-oltp.1).
+        CliKind::Pi => return Err(io::Error::new(io::ErrorKind::Unsupported, "launching Pi is not supported yet")),
         CliKind::Copilot => {
             let home = dir.join(COPILOT_HOME_DIR);
             private_dir(&home)?;

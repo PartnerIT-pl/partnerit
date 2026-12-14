@@ -28,29 +28,33 @@ pub enum CliKind {
     Codex,
     /// OpenCode (`opencode`), guarded by a server plugin that calls the hook bridge (design `agent-clis-opencode.md`).
     OpenCode,
+    /// Pi (`pi`, earendil-works/pi-coding-agent).
+    Pi,
 }
 
 impl CliKind {
     /// Every kind, in the order the page lists them (the CLIs whose state the core reads).
-    pub const ALL: [CliKind; 4] = [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode];
+    pub const ALL: [CliKind; 5] = [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode, CliKind::Pi];
 
-    /// `claude`, `copilot`, `codex` or `opencode`.
+    /// `claude`, `copilot`, `codex`, `opencode` or `pi`.
     pub fn as_str(self) -> &'static str {
         match self {
             CliKind::Claude => "claude",
             CliKind::Copilot => "copilot",
             CliKind::Codex => "codex",
             CliKind::OpenCode => "opencode",
+            CliKind::Pi => "pi",
         }
     }
 
-    /// Parses `claude`, `copilot`, `codex` or `opencode`.
+    /// Parses `claude`, `copilot`, `codex`, `opencode` or `pi`.
     pub fn parse(s: &str) -> Option<CliKind> {
         match s {
             "claude" => Some(CliKind::Claude),
             "copilot" => Some(CliKind::Copilot),
             "codex" => Some(CliKind::Codex),
             "opencode" => Some(CliKind::OpenCode),
+            "pi" => Some(CliKind::Pi),
             _ => None,
         }
     }

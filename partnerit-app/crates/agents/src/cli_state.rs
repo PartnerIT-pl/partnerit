@@ -107,6 +107,7 @@ pub fn login_command(cli: CliKind) -> &'static str {
         // The device-code login needs no browser on the core's computer (a jumphost; design agent-clis-codex.md).
         CliKind::Codex => "codex login --device-auth",
         CliKind::OpenCode => "opencode auth login",
+        CliKind::Pi => "pi auth login",
     }
 }
 
@@ -175,7 +176,7 @@ pub fn find_outside_path(cli: CliKind, home: &Path) -> Option<PathBuf> {
     let joined = std::env::join_paths(places_outside_path(home)).ok()?;
     find_program(name, Some(&joined)).or_else(|| match cli {
         CliKind::Claude => claude_native_version(home),
-        CliKind::Copilot | CliKind::Codex => None,
+        CliKind::Copilot | CliKind::Codex | CliKind::Pi => None,
         // OpenCode's curl installer puts it in `~/.opencode/bin`; mise's shims are another usual place.
         CliKind::OpenCode => {
             let joined = std::env::join_paths([home.join(".opencode/bin"), home.join(".local/share/mise/shims")]).ok()?;
@@ -205,6 +206,8 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
         CliKind::Copilot => copilot_login(env, home.as_deref()),
         CliKind::Codex => codex_login(&program, env, home.as_deref()),
         CliKind::OpenCode => opencode_login(&program, env, home.as_deref()),
+        // Placeholder until the Pi login read is written (job-oltp.1).
+        CliKind::Pi => (Login::Unknown, None, Some("the login state of Pi is not read yet".to_string())),
     };
     CliState { cli, program: Some(program), outside_path: None, login: Some(login), method, detail }
 }
