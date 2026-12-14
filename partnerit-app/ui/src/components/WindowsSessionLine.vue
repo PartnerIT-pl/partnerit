@@ -40,7 +40,7 @@ const note = ref<HTMLElement | null>(null)
 const computer = computed(() => view.host ?? coreRow(props.core)?.host ?? props.core)
 
 /** Logon errors whose advice for the RDP link holds for this connection too. */
-const ADVISED = new Set(['rdp_auth_failed', 'rdp_certificate_changed', 'rdp_logon_held'])
+const ADVISED = new Set(['rdp_auth_failed', 'rdp_certificate_changed', 'rdp_logon_held', 'rdp_logon_ended'])
 
 const noteText = computed(() => {
   if (view.state === 'opening' && view.held) return t(`windowsSession.logonHeld.${view.held}`, { computer: computer.value })

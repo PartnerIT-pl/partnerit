@@ -539,6 +539,13 @@ export const installApi = {
   file: (plan: string, path: string, sumsPath?: string) => invoke<{ file: InstallChosenFile; plan: InstallPlan }>('core_install_file', { plan, path, sumsPath }),
   run: (plan: string, acceptUnverified = false) => invoke<InstallOutcome>('core_install_run', { plan, acceptUnverified }),
   cancel: (plan: string) => invoke<void>('core_install_cancel', { plan }),
+  /**
+   * The wizard of `probe` ends without adding the core (cancelled, gone back, its dialog or page closed): its running
+   * plan is cancelled and the RDP connection it kept for its next step (job-ds8r) is closed. Answers how many such
+   * connections were closed; safe to call more than once. Never before `core_register_rdp` of the same wizard: the
+   * new core's link takes the kept connection, so the password is not asked again.
+   */
+  close: (probe: string) => invoke<number>('core_install_close', { probe }),
   /** The answer to `core-install-sudo-prompt`: `text` with the password, which goes to Rust and nowhere else, or `cancel`. */
   sudoAnswer: (id: number, choice: 'text' | 'cancel', value?: string) => invoke<void>('core_install_sudo_answer', { id, choice, value }),
   // The view of a Windows run's own RDP session while its UAC prompt waits (core_install/view.rs): the frames and input
@@ -1528,7 +1535,7 @@ export const windowsSessionApi = {
    * Opens the core's Windows session; resolves once it is open (an open one is kept as it is). Errors:
    * `windows_session_not_needed`, `windows_session_wss_only`, `windows_session_opening`,
    * `windows_session_rdp_unreachable` (`{host, port, detail}`), and the codes of an RDP logon (`rdp_auth_failed`,
-   * `rdp_cancelled`, `rdp_logon_held`, ...).
+   * `rdp_cancelled`, `rdp_logon_held`, `rdp_logon_ended`, ...).
    */
   open: (core: string) => invoke<WindowsSessionState>('windows_session_open', { coreId: core }),
   /** Ends the core's connection: `closed` says whether one was open. */

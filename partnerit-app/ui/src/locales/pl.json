@@ -1747,7 +1747,8 @@
       "rdp_cancelled": "Logowanie do Windows zostało anulowane.",
       "rdp_nla_unavailable": "Komputer z Windows nie oferuje uwierzytelniania na poziomie sieci (NLA), którego wymaga okno.",
       "rdp_failed": "Połączenie RDP z komputerem z Windows nie powiodło się.",
-      "rdp_worker_unavailable": "Okno nie zdołało uruchomić rdzenia PartnerIT w sesji Windows tego konta."
+      "rdp_worker_unavailable": "Okno nie zdołało uruchomić rdzenia PartnerIT w sesji Windows tego konta.",
+      "rdp_logon_ended": "Windows zakończył nową sesję zaraz po zalogowaniu. Zdarza się to tuż po tym, jak na komputerze skończyła się sesja innego konta."
     },
     "indicator": {
       "label": "Rdzeń",
@@ -1964,7 +1965,8 @@
         "rdp_unreachable": "Sprawdź, czy komputer jest włączony, czy ma włączony Pulpit zdalny i czy jego port jest osiągalny, a potem spróbuj ponownie.",
         "rdp_certificate_changed": "Jeśli certyfikat komputera wymieniono z powodu, który znasz, spróbuj ponownie i zaufaj nowemu. W przeciwnym razie najpierw zapytaj administratora tego komputera.",
         "rdp_worker_unavailable": "Zainstaluj partnerit-core na komputerze z Windows dla tego konta, a potem spróbuj ponownie.",
-        "rdp_logon_held": "Poproś osobę zalogowaną przy komputerze, żeby się wylogowała albo zwolniła sesję, a potem spróbuj ponownie."
+        "rdp_logon_held": "Poproś osobę zalogowaną przy komputerze, żeby się wylogowała albo zwolniła sesję, a potem spróbuj ponownie.",
+        "rdp_logon_ended": "Zwykle wystarczy zalogować się ponownie."
       },
       "takenTitle": "Ten rdzeń jest używany w innym oknie",
       "takeBack": "Używaj rdzenia tutaj",
@@ -2425,7 +2427,8 @@
             "unknown": "Spróbuj ponownie i odpowiedz Tak w oknie albo zainstaluj tylko dla tego konta."
           },
           "windows_uac_timeout": "Spróbuj ponownie i odpowiedz w oknie, zanim minie czas, albo zainstaluj tylko dla tego konta.",
-          "windows_uac_unavailable": "Zainstaluj tylko dla tego konta albo zapytaj administratora komputera {host}, czy okna UAC nie blokują zasady. Komunikat Windows jest powyżej."
+          "windows_uac_unavailable": "Zainstaluj tylko dla tego konta albo zapytaj administratora komputera {host}, czy okna UAC nie blokują zasady. Komunikat Windows jest powyżej.",
+          "rdp_logon_ended": "Spróbuj ponownie: kolejne logowanie zwykle się udaje."
         },
         "shadowed": {
           "title": "partnerit-core {version} jest zainstalowany na {host}, ale pierwszeństwo ma inny rdzeń"

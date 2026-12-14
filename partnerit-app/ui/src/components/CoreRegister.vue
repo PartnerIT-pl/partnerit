@@ -25,6 +25,9 @@
 // core is added at once, as before; otherwise CoreInstall.vue takes the step's place and leads to installing
 // partnerit-core there (owner's request, 2026-12-14). Its Back comes back to the step with what was typed; its "add"
 // goes on with the adding as before. A destination the check cannot take (probe.rs `valid_host`) is added unchecked.
+// Over RDP the window kept the check's connection (job-ds8r): the core is registered with exactly the computer, port and
+// account of the check, so its first link takes that connection and Windows does not ask for the password again; the
+// kept connection is closed (`core_install_close`) only when the registration fails, never before it.
 //
 // "On this computer" asks the window to look for the local core again (`cores_detect`); when it is found the window
 // links it and this screen goes by itself.
@@ -350,7 +353,8 @@ async function sendSsh(): Promise<void> {
   await addSsh()
 }
 
-async function addSsh(): Promise<void> {
+/** Adds the SSH core; answers whether it was added. */
+async function addSsh(): Promise<boolean> {
   problem.value = null
   // The window links the new core at once when it becomes the active one (app_state.rs `register_ssh`).
   busy.value = props.activate || !cores.view?.active ? 'link' : 'add'
@@ -366,8 +370,10 @@ async function addSsh(): Promise<void> {
       connectAtStart: ssh.connectAtStart,
     })
     emit('done', view)
+    return true
   } catch (e) {
     await refused(asApiError(e), 'ssh')
+    return false
   } finally {
     busy.value = null
     clearSshLinkNotice()
@@ -387,22 +393,28 @@ async function sendRdp(): Promise<void> {
   await addRdp()
 }
 
-async function addRdp(): Promise<void> {
+/**
+ * Adds the RDP core; answers whether it was added. `checked`: the computer, port and account the installation view
+ * checked, given as they were, so that the link finds the connection the check kept (job-ds8r).
+ */
+async function addRdp(checked?: { host: string; port: number; account: string }): Promise<boolean> {
   problem.value = null
   // The window links the new core at once when it becomes the active one (app_state.rs `register_rdp`).
   busy.value = props.activate || !cores.view?.active ? 'rdpLink' : 'add'
   try {
     const view = await coresApi.registerRdp({
       name: rdp.name.trim() || undefined,
-      host: rdp.host.trim(),
-      port: Number(rdp.port.trim()),
-      account: rdp.account.trim(),
+      host: checked?.host ?? rdp.host.trim(),
+      port: checked?.port ?? Number(rdp.port.trim()),
+      account: checked?.account ?? rdp.account.trim(),
       activate: props.activate,
       connectAtStart: rdp.connectAtStart,
     })
     emit('done', view)
+    return true
   } catch (e) {
     await refused(asApiError(e), 'rdp')
+    return false
   } finally {
     busy.value = null
   }
@@ -439,13 +451,19 @@ function submit(): void {
   else void sendSsh()
 }
 
-/** The installation view's "add": back to the step, which adds the core as before. */
-async function installedAdd(): Promise<void> {
-  const transport = installing.value?.transport
+/**
+ * The installation view's "add": back to the step, which adds the core as before. `probe`: the check whose kept RDP
+ * connection the new core's link takes; it is closed only when the core was not added (job-ds8r).
+ */
+async function installedAdd(probe: string | null): Promise<void> {
+  const was = installing.value
   installing.value = null
   await nextTick()
-  if (transport === 'rdp') await addRdp()
-  else await addSsh()
+  const added =
+    was?.transport === 'rdp' && was.account
+      ? await addRdp({ host: was.target.host, port: was.target.rdpPort ?? Number(rdp.port.trim()), account: was.account })
+      : await addSsh()
+  if (!added && probe) void installApi.close(probe).catch(() => undefined)
 }
 
 /** The installation view's Back: the step again, with what was typed and the keyboard on its heading. */

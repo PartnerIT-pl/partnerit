@@ -21,6 +21,12 @@
 //                the time left (CoreInstallSession.vue), hidden again once the prompt is answered;
 //   outcome      installed (then the core is added), failed with what to do next, or cancelled.
 //
+// One RDP sign-in per wizard (job-ds8r): the window keeps the RDP connection of the check for the run, and after a run
+// for the new core's first link, so the password is asked once. "add" hands the probe to CoreRegister.vue, whose
+// registration (same computer, port and account as the check) takes the kept connection; this view then closes
+// nothing. Every other end of the wizard — Back, "Add without installing", its dialog or the page closed — closes what
+// the probe kept (`core_install_close`) once, before the core is added without the check.
+//
 // Forms (forms/forms): radio groups in a fieldset with a legend; changing a choice submits nothing (the route's choice
 // only shows the steps of that route); the primary action is the form's submit button, so Enter works from any field;
 // a failed submit puts the keyboard on what needs the person. A new stage puts the keyboard on its heading. Steps are an
@@ -71,7 +77,8 @@ const props = withDefaults(
   }>(),
   { account: undefined, headingTag: 'h1', titleId: 'core-install-title' },
 )
-const emit = defineEmits<{ add: []; back: [] }>()
+/** `add`: the probe whose kept RDP connection the registration may take (null: nothing is kept for it any more). */
+const emit = defineEmits<{ add: [probe: string | null]; back: [] }>()
 const { t, te } = useI18n()
 
 const probed = ref<InstallProbe>(props.probe)
@@ -119,12 +126,42 @@ const version = computed(() => plan.value?.version ?? core.value.wanted)
 const admin = computed<InstallAdmin | null>(() => plan.value?.question?.admin ?? rdpProbed.value?.admin ?? probed.value.admin)
 const system = computed(() => probed.value.ssh.system)
 
+// ---- what the probe kept (job-ds8r)
+
+/** Probes already closed, or handed to the registration: each is closed at most once. */
+const ended = new Set<string>()
+/** The wizard of `id` ends without adding the core: its kept RDP connection (and a run still going) is closed. */
+function closeProbe(id: string): Promise<void> {
+  if (ended.has(id)) return Promise.resolve()
+  ended.add(id)
+  return installApi.close(id).then(
+    () => undefined,
+    () => undefined,
+  )
+}
+/** The core is added after the check: the registration takes the connection the probe kept, so nothing is closed. */
+function addChecked(): void {
+  ended.add(probed.value.id)
+  emit('add', probed.value.id)
+}
+/** The core is added without the check: what the probe kept is closed first. */
+async function addUnchecked(): Promise<void> {
+  await closeProbe(probed.value.id)
+  emit('add', null)
+}
+// The window's page goes (reloaded, the window closed): the wizard ends with it.
+const onPageHide = () => void closeProbe(probed.value.id)
+
 let unlisten: (() => void) | null = null
 onMounted(async () => {
+  window.addEventListener('pagehide', onPageHide)
   unlisten = await listenInstall()
   decide()
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', onPageHide)
+  // Back, the dialog closed, the step left: unless the core was handed to the registration.
+  void closeProbe(probed.value.id)
   unlisten?.()
   forgetRun()
 })
@@ -140,7 +177,7 @@ function decide(): void {
     return
   }
   if (p.core.matches) {
-    emit('add')
+    addChecked()
     return
   }
   const code = p.ssh.code
@@ -175,7 +212,10 @@ async function check(interactive: boolean): Promise<void> {
   busy.value = interactive ? 'login' : 'check'
   try {
     const { host: h, ...rest } = props.target
+    const before = probed.value.id
     probed.value = await installApi.probe(h, { ...rest, interactive })
+    // The check made again is a new probe: what the one before kept is not used any more.
+    if (probed.value.id !== before) void closeProbe(before)
     rdpProbed.value = null
     plan.value = null
     busy.value = null
@@ -195,7 +235,7 @@ async function checkRdp(): Promise<void> {
     rdpProbed.value = await installApi.probeRdp(probed.value.id, props.account)
     busy.value = null
     if (rdpProbed.value.core.matches) {
-      emit('add')
+      addChecked()
       return
     }
     await makePlan({})
@@ -551,7 +591,13 @@ const title = computed(() => {
 /** The reason a check failed, as the link's words say it (or the error's). */
 const checkError = computed(() => {
   const p = probed.value
-  if (reason.value === 'rdp_failed') return reasonError.value ? errorText(reasonError.value) : ''
+  if (reason.value === 'rdp_failed') {
+    const e = reasonError.value
+    if (!e) return ''
+    // Windows ended the session right after the sign-in (another account's session had just ended there): the
+    // primary action, Sign in again, is what usually works.
+    return e.code === 'rdp_logon_ended' ? `${errorText(e)} ${t('cores.failed.advice.rdp_logon_ended')}` : errorText(e)
+  }
   const code = p.ssh.code ?? 'ssh_failed'
   if (te(`cores.install.probe.code.${code}`)) return t(`cores.install.probe.code.${code}`, { host: host.value })
   return errorText({ code, data: { detail: p.ssh.detail ?? '' } })
@@ -622,7 +668,7 @@ function primary(): void {
       if (reason.value === 'auth' || reason.value === 'hostkey' || reason.value === 'other') void check(true)
       else if (reason.value === 'rdp_check' || reason.value === 'rdp_failed') void checkRdp()
       else if (reason.value === 'unreachable' || reason.value === 'rdp_unreachable') void check(false)
-      else emit('add')
+      else void addUnchecked()
       return
     case 'question':
       void sendChoice()
@@ -631,10 +677,10 @@ function primary(): void {
       void startRun()
       return
     case 'instructions':
-      emit('add')
+      addChecked()
       return
     case 'outcome':
-      if (outcome.value?.state === 'installed') emit('add')
+      if (outcome.value?.state === 'installed') addChecked()
       else if (elevationRefused.value && userOffered.value) void installForAccount()
       else if (outcome.value?.state === 'failed') void startRun()
       else void toStage('plan')
@@ -939,7 +985,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
       <button v-if="hasBack" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-back" @click="emit('back')">
         <Icon name="arrowLeft" />{{ t('cores.install.back') }}
       </button>
-      <button v-if="canSkip" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-skip" @click="emit('add')">
+      <button v-if="canSkip" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-skip" @click="addUnchecked">
         {{ t('cores.install.skip') }}
       </button>
       <button v-if="stage === 'instructions'" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-recheck" @click="check(false)">

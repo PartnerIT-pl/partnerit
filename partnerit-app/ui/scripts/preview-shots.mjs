@@ -2261,6 +2261,61 @@ async function keyChecks(mode, extra) {
     ok((await evaluate(inView('core-install-cancel'))) === 'ok', 'a small window: Cancel of a run is in view', await evaluate(inView('core-install-cancel')))
   })
 
+  // One RDP sign-in per wizard (job-ds8r): the window keeps the check's RDP connection. Back, the settings' dialog closed
+  // and "Add without installing" each close what the check kept (`core_install_close`) once, the last before the core
+  // is added. After an installation for the account, "Add the core" is offered at once and registers with the check's
+  // computer, port and account before anything is closed, so the link takes the kept connection. Windows ending the
+  // first sign-in's session at once (`rdp_logon_ended`, job-a7bf) is said with its advice, and Enter signs in again.
+  await group(mode, 'installing a core over RDP: one sign-in, closed when the wizard ends', async (ok) => {
+    const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
+    const order = () => evaluate(`window.__preview.calls.map((c) => c.cmd).filter((c) => c === 'core_install_close' || c === 'core_register_rdp').join(',')`)
+    const probeId = async () => JSON.parse(await calls('core_install_probe_rdp'))[0]?.probe
+
+    await open(`screen=core-setup&setup=install-rdp-plan${extra}`)
+    await sleep(200)
+    const p1 = await probeId()
+    ok((await count('core_install_close')) === 0, 'the plan after the sign-in closes nothing', await calls('core_install_close'))
+    await evaluate(`document.querySelector('[data-testid=core-install-back]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-register][data-step=rdp]')`, 3000)
+    await sleep(200)
+    ok(Boolean(p1) && (await calls('core_install_close')) === JSON.stringify([{ probe: p1 }]), 'Back closes what the check kept, once, with its probe', `${p1} ${await calls('core_install_close')}`)
+
+    await open(`dialog=core-add&cores=many&setup=install-rdp-plan${extra}`)
+    await sleep(200)
+    const p2 = await probeId()
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('core-add-dialog')) && (await calls('core_install_close')) === JSON.stringify([{ probe: p2 }]), 'closing the settings\' dialog closes it once', `${await shown('core-add-dialog')} ${await calls('core_install_close')}`)
+
+    await open(`screen=core-setup&setup=install-rdp-check${extra}`)
+    await sleep(200)
+    await evaluate(`document.querySelector('[data-testid=core-install-skip]').focus()`)
+    await key('Enter')
+    await sleep(400)
+    ok((await order()) === 'core_install_close,core_register_rdp', '"Add without installing" closes it once, before the core is added', await order())
+
+    await open(`screen=core-setup&setup=install-rdp-done${extra}`)
+    await sleep(200)
+    ok((await evaluate(`document.querySelector('[data-testid=core-install]')?.dataset.outcome`)) === 'installed' && (await active()) === 'core-install-title' && (await shown('core-install-primary')) && !(await evaluate(`document.querySelector('[data-testid=core-install-primary]').disabled`)), 'installed for the account: "Add the core" is offered at once', await evaluate(`document.querySelector('[data-testid=core-install-primary]')?.textContent`))
+    await evaluate(`document.querySelector('[data-testid=core-install-primary]').focus()`)
+    await key('Enter')
+    await sleep(400)
+    const reg = JSON.parse(await calls('core_register_rdp'))[0]?.core
+    ok(reg?.host === 'win11.example.test' && reg?.port === 3389 && reg?.account === 'tester', 'it registers with the check\'s computer, port and account', JSON.stringify(reg))
+    ok((await order()).startsWith('core_register_rdp'), 'the registration comes before any close', await order())
+
+    await open(`screen=core-setup&setup=install-rdp-logon-ended${extra}`)
+    await sleep(200)
+    const said = await evaluate(`document.querySelector('[data-testid=core-install-check-error]')?.textContent ?? ''`)
+    ok((await active()) === 'core-install-title' && /ended/.test(said) && /again/.test(said), 'Windows ending the session is said, with the advice to sign in again', said)
+    ok(/again/i.test(await evaluate(`document.querySelector('[data-testid=core-install-primary]')?.textContent ?? ''`)), 'the primary action signs in again', await evaluate(`document.querySelector('[data-testid=core-install-primary]')?.textContent`))
+    await evaluate(`document.querySelector('[data-testid=core-install-primary]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-install][data-stage=question]')`, 3000)
+    ok((await count('core_install_probe_rdp')) === 2, 'Enter signs in again, and the check goes on', String(await count('core_install_probe_rdp')))
+  })
+
   // The UAC prompt of a Windows installation (job-1q6w): the question offers the UAC prompt's way first and marks it
   // recommended, but chooses nothing. In the run the session takes the keyboard when it appears; every key goes to it,
   // Escape and Tab too, and Escape neither cancels the run nor closes the settings' dialog; Ctrl+F6 leaves it for the

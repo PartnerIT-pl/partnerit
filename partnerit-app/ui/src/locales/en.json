@@ -1747,7 +1747,8 @@
       "rdp_cancelled": "The sign-in to Windows was cancelled.",
       "rdp_nla_unavailable": "The Windows computer does not offer Network Level Authentication, which the window requires.",
       "rdp_failed": "The RDP connection to the Windows computer failed.",
-      "rdp_worker_unavailable": "The window could not start the PartnerIT core in the account's Windows session."
+      "rdp_worker_unavailable": "The window could not start the PartnerIT core in the account's Windows session.",
+      "rdp_logon_ended": "Windows ended the new session right after the sign-in. This happens just after another account's session on the computer has ended."
     },
     "indicator": {
       "label": "Core",
@@ -1964,7 +1965,8 @@
         "rdp_unreachable": "Check that the computer is on, that Remote Desktop is enabled there and that its port can be reached, then try again.",
         "rdp_certificate_changed": "If the computer's certificate was replaced for a reason you know, try again and trust the new one. Otherwise ask the computer's administrator first.",
         "rdp_worker_unavailable": "Install partnerit-core on the Windows computer for this account, then try again.",
-        "rdp_logon_held": "Ask the person signed in at the computer to sign out or to let the session go, then try again."
+        "rdp_logon_held": "Ask the person signed in at the computer to sign out or to let the session go, then try again.",
+        "rdp_logon_ended": "Signing in again usually works."
       },
       "takenTitle": "This core is in use in another window",
       "takeBack": "Use the core here",
@@ -2425,7 +2427,8 @@
             "unknown": "Try again and answer Yes in the prompt, or install for this account only."
           },
           "windows_uac_timeout": "Try again and answer the prompt before the time runs out, or install for this account only.",
-          "windows_uac_unavailable": "Install for this account only, or ask an administrator of {host} whether a policy prevents the UAC prompt. What Windows said is above."
+          "windows_uac_unavailable": "Install for this account only, or ask an administrator of {host} whether a policy prevents the UAC prompt. What Windows said is above.",
+          "rdp_logon_ended": "Try again: the next sign-in usually works."
         },
         "shadowed": {
           "title": "partnerit-core {version} is installed on {host}, but another core comes first"

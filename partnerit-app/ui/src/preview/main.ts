@@ -174,7 +174,9 @@
 //                         running, sudo, su (the password question in the run), done, failed, shadowed, cancelled.
 //                         RDP (tester on win11.example.test): rdp-check, rdp-password (the sign-in's password question),
 //                         rdp-question (an account without rights; an administrator's account typed), rdp-plan,
-//                         rdp-consent (an administrator's session that UAC does not elevate). Without such a scenario the
+//                         rdp-consent (an administrator's session that UAC does not elevate), rdp-done (installed for
+//                         the account, "Add the core" offered), rdp-logon-ended (Windows ends the first sign-in's
+//                         session at once; Sign in again works). Without such a scenario the
 //                         quiet check finds the right core and the core is added as before
 //   dialog=core-stop      with cores=many or rdp: the question before "End all and stop" of the WSS core;
 //                         stop=refused: the core refuses it (another window is linked to it); stop=done: it is
@@ -455,6 +457,9 @@ let installProbeView: InstallProbe | null = null
 let installPlanView: InstallPlan | null = null
 let installPlans = 0
 let installFinish: ((o: InstallOutcome) => void) | null = null
+/** The probes whose wizard was closed (`core_install_close`), and whether the first RDP sign-in ended at once. */
+const installClosed = new Set<string>()
+let installLogonEnded = false
 let installSudoAnswered: ((choice: string) => void) | null = null
 /** The UAC prompt of a run (`install-rdp-uac-accept`): answered by the person's first click in the shown session. */
 let installUacAnswered: (() => void) | null = null
@@ -510,7 +515,15 @@ function runInstall(plan: string): Promise<InstallOutcome> {
       void emit('core-install-finished', { plan, outcome: o })
       resolve(o)
     }
-    const installed: InstallOutcome = { state: 'installed', version: F.INSTALL_VERSION, core_reports: F.INSTALL_VERSION, path: installPlanView?.install === 'user' ? '/home/deploy/.local/bin/partnerit-core' : '/usr/bin/partnerit-core' }
+    const path =
+      installPlanView?.transport === 'rdp'
+        ? installPlanView.install === 'user'
+          ? 'C:\\Users\\tester\\AppData\\Local\\Programs\\PartnerIT\\partnerit-core.exe'
+          : 'C:\\Program Files\\PartnerIT\\partnerit-core.exe'
+        : installPlanView?.install === 'user'
+          ? '/home/deploy/.local/bin/partnerit-core'
+          : '/usr/bin/partnerit-core'
+    const installed: InstallOutcome = { state: 'installed', version: F.INSTALL_VERSION, core_reports: F.INSTALL_VERSION, path }
     void (async () => {
       const uac = F.uacScenario(s)
       const stopAt = s === 'install-running' || s === 'install-failed' ? 3 : ['install-sudo', 'install-su', 'install-cancelled', 'install-rdp-consent'].includes(s) || uac ? 2 : steps.length + 1
@@ -676,6 +689,11 @@ mockIPC(
       }
       case 'core_install_probe_rdp':
         if (q.get('setup') === 'install-rdp-password') return new Promise(() => {})
+        // `install-rdp-logon-ended`: Windows ends the first sign-in's session at once; the next one works.
+        if (q.get('setup') === 'install-rdp-logon-ended' && !installLogonEnded) {
+          installLogonEnded = true
+          throw { code: 'rdp_logon_ended', data: { detail: 'the session ended right after the logon' } }
+        }
         return F.installRdpProbe(String(args.probe), String(args.account), q.get('setup'))
       case 'core_install_plan':
         installPlanView = F.installPlan(q.get('setup') ?? '', installProbeView!, args as { transport?: string; route?: string; install?: string; admin?: string }, ++installPlans)
@@ -690,6 +708,9 @@ mockIPC(
       case 'core_install_cancel':
         installFinish?.({ state: 'cancelled', step: 2 })
         return null
+      case 'core_install_close':
+        // How many kept RDP connections were closed: the probe's one the first time, none after (it is idempotent).
+        return installClosed.has(String(args.probe)) ? 0 : (installClosed.add(String(args.probe)), 1)
       case 'core_install_view_open': {
         if (!installPlanView || args.plan !== installPlanView.id) throw { code: 'install_session_not_shown', data: {} }
         const channel = args.onFrame as { onmessage: (m: unknown) => void }
@@ -1649,6 +1670,9 @@ async function installScenario(setup: string): Promise<void> {
     case 'install-rdp-plan':
       primary()
       return void (await installAt('plan'))
+    case 'install-rdp-logon-ended':
+      primary()
+      return void (await installAt('probe', '[data-reason=rdp_failed]'))
   }
   // Through the UAC prompt: the sign-in, the question, the UAC prompt's way chosen, the plan, then the run.
   const uac = F.uacScenario(setup)
@@ -1665,7 +1689,7 @@ async function installScenario(setup: string): Promise<void> {
     return void (await installAt('outcome'))
   }
   // The runs: from the plan, Install.
-  if (setup === 'install-rdp-consent') primary()
+  if (setup === 'install-rdp-consent' || setup === 'install-rdp-done') primary()
   await installAt('plan')
   primary()
   if (setup === 'install-running') return void (await until(() => document.querySelector('[data-testid=core-install-step][data-state=running]')))

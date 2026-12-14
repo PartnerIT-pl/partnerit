@@ -819,7 +819,7 @@ export function installProbe(scenario: string | null, host: string, user: string
 /** `core_install_probe_rdp`: a Windows account without administrator's rights (an administrator for the plan) and no core. */
 export function installRdpProbe(probe: string, account: string, scenario: string | null): InstallRdpProbe {
   const uac = uacScenario(scenario)
-  const admin = scenario === 'install-rdp-plan' || scenario === 'install-rdp-consent' || (uac !== null && uacPrompt(scenario) === 'consent')
+  const admin = scenario === 'install-rdp-plan' || scenario === 'install-rdp-done' || scenario === 'install-rdp-consent' || (uac !== null && uacPrompt(scenario) === 'consent')
   return {
     probe,
     account,
@@ -945,7 +945,7 @@ export function installPlan(scenario: string, probe: InstallProbe, args: { trans
   if (!rdp && scenario === 'install-instructions')
     return { ...base, state: 'instructions', question: null, install: null, installs: [], route: 'instructions', routes: [], steps: [], file: fileView(LINUX_FILE, 'deb', null), instructions: { reason: 'glibc_too_old', file: LINUX_FILE } }
   const installs: InstallKind[] = rdp ? (uac ? ['elevated_uac', 'user', 'elevated_login'] : ['user', 'elevated_login']) : probe.installs
-  const rdpDefault: InstallKind | null = scenario === 'install-rdp-plan' ? 'user' : scenario === 'install-rdp-consent' ? 'elevated_login' : null
+  const rdpDefault: InstallKind | null = scenario === 'install-rdp-plan' || scenario === 'install-rdp-done' ? 'user' : scenario === 'install-rdp-consent' ? 'elevated_login' : null
   const install = (args.install as InstallKind | undefined) ?? (rdp ? rdpDefault : probe.install)
   const file = rdp ? fileView(WINDOWS_FILE, 'zip', null) : fileView(LINUX_FILE, 'deb', null)
   if (!install) {
