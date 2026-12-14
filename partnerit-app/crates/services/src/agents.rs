@@ -35,7 +35,7 @@
 use crate::pty_host::Manager;
 use crate::error::ApiError;
 use crate::gate::Gate;
-use partnerit_agents::cli_state::{cli_state, CliState, Login, OPENCODE_FREE_ONLY};
+use partnerit_agents::cli_state::{cli_state, CliState, Login};
 use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, PreparedLaunch};
 use partnerit_core_client::{Client, Output, RunSpec};
 use partnerit_identity::ConversationId;
@@ -153,8 +153,9 @@ impl AgentCli {
 ///   (`outside_path` names where it was found outside it, or is `null`);
 /// - `agent_cli_not_logged_in` `{name, command, login_command}` when it is installed but not logged in under the
 ///   core's account. A state that could not be read (`unknown`) does not refuse the launch. OpenCode is the
-///   exception: without a connection it still runs on OpenCode's free models ([`OPENCODE_FREE_ONLY`]; owner's
-///   decision 2026-12-15 on the OpenCode design's open question 3), so it is launched.
+///   exception: without a connection it still runs on OpenCode's free models
+///   ([`partnerit_agents::cli_state::OPENCODE_FREE_ONLY`]; owner's decision 2026-12-15 on the OpenCode design's open
+///   question 3), so it is launched.
 pub fn launchable(s: &CliState) -> Result<PathBuf, ApiError> {
     let (command, name) = cli_names(s.cli);
     let Some(program) = s.program.clone() else {
@@ -1317,7 +1318,7 @@ exit 0
             outside_path: None,
             login: Some(Login::NotLoggedIn),
             method: None,
-            detail: (cli == CliKind::OpenCode).then(|| OPENCODE_FREE_ONLY.to_string()),
+            detail: (cli == CliKind::OpenCode).then(|| partnerit_agents::cli_state::OPENCODE_FREE_ONLY.to_string()),
         };
         assert_eq!(launchable(&state(CliKind::OpenCode)).unwrap(), PathBuf::from("/fake/bin/opencode"));
         for cli in CliKind::ALL.into_iter().filter(|c| *c != CliKind::OpenCode) {

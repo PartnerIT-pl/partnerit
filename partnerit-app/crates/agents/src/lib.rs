@@ -43,9 +43,12 @@
 //! - **OpenCode**: a launch configuration directory (`OPENCODE_CONFIG_DIR`) with the instructions as `AGENTS.md`, an
 //!   inline configuration (`OPENCODE_CONFIG_CONTENT`) with a generated guard plugin, the MCP server, the project's
 //!   servers and plugins turned off and the shell deny rules, and `--standalone`; see [`opencode`].
+//! - **Pi** (checked with Pi 1.8.0): no hook or MCP configuration file; one extension generated per launch and loaded
+//!   with `-e` registers the application's MCP server and runs the hook bridge (`--cli pi`); an agent directory and a
+//!   session directory of the launch, `--no-approve`, and links to the user's credential files; see [`pi`].
 //!
 //! The user's configuration directories are only read; nothing is written under `~/.claude`, `~/.copilot`, `~/.codex`,
-//! `~/.agents` or `~/.config`. The directory is removed when the [`PreparedLaunch`] is dropped.
+//! `~/.pi`, `~/.agents` or `~/.config`. The directory is removed when the [`PreparedLaunch`] is dropped.
 //!
 //! Whether each CLI is installed and logged in under the core's account is read by [`cli_state`]; a launch of a CLI
 //! that is not logged in is refused before anything is prepared.
