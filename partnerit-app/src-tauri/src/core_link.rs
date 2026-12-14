@@ -474,7 +474,7 @@ impl Shared {
     #[cfg(test)]
     pub fn for_test(emit: Emit, key: WindowKeyPair, dialer: Dialer) -> Arc<Shared> {
         let dir = std::env::temp_dir().join(format!("pit-test-{}", std::process::id()));
-        let ssh = SshLinks::new(emit.clone(), dir.join("ssh"), PathBuf::from("/nonexistent"));
+        let ssh = SshLinks::new(emit.clone(), dir.join("ssh"), None);
         let rdp = crate::rdp_link::RdpLinks::new(emit.clone(), dir.join(crate::rdp_link::KNOWN_CERTIFICATES));
         Shared::with(emit, key, Places::Dirs { state_dir: dir.join("s"), data_dir: dir.join("d") }, Vec::new(), None, dialer, ssh, rdp)
     }

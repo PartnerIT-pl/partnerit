@@ -179,6 +179,15 @@ fn single_instance(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 }
 
 fn main() {
+    // `ssh` of the window's own SSH link runs this executable as `SSH_ASKPASS` (`ssh_link.rs`): with the askpass
+    // selector set it answers the one question and exits here, before logging, Tokio and the Tauri builder, and above
+    // all before the single-instance plugin, which would otherwise hand the question to the running window and exit.
+    // The answer goes to the inherited stdout handle; on Windows the release window is a GUI-subsystem program, which
+    // works with `ssh.exe` as long as nothing attaches or allocates a console (docs/spikes/askpass.md, "Windows spike
+    // for credential hand-off", B2).
+    partnerit_ssh::askpass_mode::run_if_selected();
+    // The executable the endpoint names to `ssh` and expects of its requesters, read once at start (`own_exe`).
+    let _ = partnerit_ssh::askpass_mode::own_exe();
     let builder = single_instance(tauri::Builder::default()).plugin(tauri_plugin_dialog::init()).manage(Arc::new(terminals::Subscriptions::default())).manage(Arc::new(views::Views::default())).manage(Arc::new(files::Transfers::default()));
     // The commands of the window, and the self-test build's test-only ones; the list is kept on one line because the
     // release check looks for the cfg line just before every line that names the module.

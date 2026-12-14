@@ -8,9 +8,9 @@
 //!   to the window's own askpass endpoint (`partnerit_ssh::AskpassService`) and from there to the page ([`Prompts`]);
 //!   the answer travels only from the page's dialog through [`Prompts::answer`], the endpoint's socket and the program
 //!   in askpass mode into `ssh`. The window stores none, and the page's events carry the question's text (which is
-//!   public) and never an answer. The program in askpass mode is, for now, the core's executable found as the window
-//!   finds the core ([`SshLinks::askpass_program`]); the separate helper `partnerit-askpass` is gone, and the window's
-//!   own askpass mode comes with work package WP3 of `credential-handoff.md`.
+//!   public) and never an answer. The program in askpass mode is the window's own executable
+//!   ([`SshLinks::askpass_program`], `main()` checks the selector first), so a window on a computer without the core
+//!   package still answers a password, a passphrase or the host key.
 //! - **Pairing.** The first link of a core that does not know the window's key pairs in the same SSH login:
 //!   `partnerit-core stdio --pair-for <window key>` sends the core's pairing code before the link and the window pairs
 //!   in that handshake (`partnerit_link::process`), so the person answers `ssh`'s questions once. A link after a break
@@ -124,8 +124,9 @@ impl PromptResponder for Prompts {
 pub struct SshLinks {
     prompts: Arc<Prompts>,
     dir: PathBuf,
-    /// The program `ssh` runs in askpass mode ([`SshLinks::askpass_program`]).
-    askpass_program: PathBuf,
+    /// The program `ssh` runs in askpass mode ([`SshLinks::askpass_program`]); `None` when the system cannot tell the
+    /// window's executable, and then every link that needs the endpoint is refused.
+    askpass_program: Option<PathBuf>,
     /// The system `ssh`.
     program: OsString,
     service: OnceCell<Arc<AskpassService>>,
@@ -133,8 +134,8 @@ pub struct SshLinks {
 
 impl SshLinks {
     /// `dir` is a short path for the endpoint's socket; `askpass_program` the program `ssh` runs in askpass mode.
-    pub fn new(emit: Emit, dir: PathBuf, askpass_program: PathBuf) -> Arc<SshLinks> {
-        Arc::new(SshLinks { prompts: Prompts::new(emit), dir, askpass_program, program: "ssh".into(), service: OnceCell::new() })
+    pub fn new(emit: Emit, dir: PathBuf, askpass_program: impl Into<Option<PathBuf>>) -> Arc<SshLinks> {
+        Arc::new(SshLinks { prompts: Prompts::new(emit), dir, askpass_program: askpass_program.into(), program: "ssh".into(), service: OnceCell::new() })
     }
 
     /// The same with another program in place of `ssh` (a test's stand-in).
@@ -144,12 +145,11 @@ impl SshLinks {
         Arc::new(SshLinks { program: program.into(), ..this })
     }
 
-    /// The program `ssh` runs in askpass mode. Until the window has its own askpass mode (work package WP3 of
-    /// `credential-handoff.md`) it is the core's executable, found where the window finds the core
-    /// (`crate::sidecar::locate`): the separate helper `partnerit-askpass` it replaced was found beside that core too,
-    /// so a window without a core on its computer still cannot answer a password, as before.
-    pub fn askpass_program() -> PathBuf {
-        crate::sidecar::locate().unwrap_or_else(|_| PathBuf::from("/nonexistent").join(crate::sidecar::file_name()))
+    /// The program `ssh` runs in askpass mode: the window's own executable, read once at start
+    /// (`partnerit_ssh::askpass_mode::own_exe`, called first thing in `main()`). The endpoint answers only requesters
+    /// that run this same executable. No core is needed on the window's computer (design `credential-handoff.md`, WP3).
+    pub fn askpass_program() -> Option<PathBuf> {
+        partnerit_ssh::askpass_mode::own_exe().map(std::path::Path::to_path_buf)
     }
 
     pub fn prompts(&self) -> &Arc<Prompts> {
@@ -159,7 +159,8 @@ impl SshLinks {
     async fn service(&self) -> Result<&Arc<AskpassService>, HandshakeError> {
         self.service
             .get_or_try_init(|| async {
-                let cfg = AskpassConfig { dir: self.dir.clone(), program: self.askpass_program.clone(), ask_timeout: ASK_TIME_LIMIT };
+                let program = self.askpass_program.clone().ok_or_else(|| std::io::Error::other("the window's own executable is unknown"))?;
+                let cfg = AskpassConfig { dir: self.dir.clone(), program, ask_timeout: ASK_TIME_LIMIT };
                 AskpassService::start(cfg, self.prompts.clone(), Arc::new(NoAskpassObserver))
             })
             .await
@@ -304,20 +305,35 @@ mod tests {
         found.unwrap_or_else(|| panic!("no {name} in {}: build it first (sidecars/build-core.sh for the core, the sidecars' build scripts for the helpers)", dir.display()))
     }
 
+    /// The window's own executable, the askpass program of its links. `CARGO_BIN_EXE_partnerit-app` is set only for
+    /// integration tests, not for the unit tests of the bin target, so it is found where Cargo puts it: in the profile
+    /// directory (`target/debug`), the first ancestor of this test binary that holds it (the test binary is in
+    /// `target/debug/deps`, or deeper in Cargo's newer build-directory layout). `cargo test -p partnerit-app` builds it
+    /// in the same run because the crate has an integration test (`tests/askpass_mode.rs`); a run of the unit tests
+    /// alone (`--bin`) may find none or an old one, so the test refuses a missing one with the way to build it.
+    fn window_program() -> PathBuf {
+        let test_exe = std::env::current_exe().unwrap();
+        let name = format!("partnerit-app{}", std::env::consts::EXE_SUFFIX);
+        let found = test_exe.ancestors().skip(1).map(|dir| dir.join(&name)).find(|p| p.is_file());
+        found.unwrap_or_else(|| panic!("no window binary above {}: run `cargo test -p partnerit-app` (it builds the bin for its integration test)", test_exe.display()))
+    }
+
     /// The whole of the window's side against a real core: every login asks its question through the askpass endpoint
     /// (the answer reaches `ssh`, no event carries it); the first link starts the core, pairs in its own login and reads
     /// the welcome, so the person is asked once; a link after a break is refused for an unpaired key and reaches the
     /// same core for a paired one.
     #[tokio::test]
     async fn the_first_link_pairs_over_the_login_and_a_link_after_a_break_does_not() {
-        // The core's executable is also the askpass program (see `SshLinks::askpass_program`).
+        // The core runs only at the remote end; the askpass program is the window's own executable (see
+        // `SshLinks::askpass_program`), so no core is needed on the window's side to answer the password.
         let core = sidecar("partnerit-core");
+        let window = window_program();
         let base = tempfile::Builder::new().prefix("pit-sl-").tempdir_in("/tmp").unwrap();
         let (state, data) = (base.path().join("s"), base.path().join("d"));
         let stand_in = fake_ssh(base.path(), &core, &state, &data);
         let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
         let sink = events.clone();
-        let links = SshLinks::new(Arc::new(move |name, payload| lock(&sink).push((name.to_string(), payload))), base.path().join("a"), core.clone()).with_program(stand_in.to_str().unwrap());
+        let links = SshLinks::new(Arc::new(move |name, payload| lock(&sink).push((name.to_string(), payload))), base.path().join("a"), window).with_program(stand_in.to_str().unwrap());
         // The person: answers a question when it is shown.
         let person = links.prompts().clone();
         let answering = tokio::spawn(async move {
