@@ -453,6 +453,8 @@ mod tests {
         // A credential file read through Codex's shell is denied before it runs.
         let p = json!({"tool_name": "Bash", "tool_input": {"command": "cat ~/.ssh/id_ed25519"}});
         assert!(matches!(h.pre_tool(&Who::default(), CliKind::Codex, &tool_use(&p), &p).decision, Some(Decision::Deny { .. })));
+    }
+
     /// OpenCode (job-oltp): its plugin sends Claude-shaped payloads; `read` takes the path in `path`, the result is
     /// `{output, content, metadata}`, and every replacement reaches the model replaced.
     #[test]
