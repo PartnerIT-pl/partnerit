@@ -4,6 +4,7 @@
 Exit 0 when the check holds, 1 otherwise; a short explanation goes to stderr. Reads the driver's summary.json, the
 application's audit log (audit.jsonl) and the CLI's transcript (out.jsonl, out.err) in the state directory.
 """
+import hashlib
 import json
 import os
 import re
@@ -70,7 +71,69 @@ def user_names():
     return skills, mcp
 
 
+def codex_home():
+    """The user's Codex home: $CODEX_HOME, else ~/.codex (read only)."""
+    return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+
+
+def codex_snapshot():
+    """What the isolation check compares: modification times of the files a launch must not touch, and the content
+    hash of auth.json (the hash only; the file is never read into the output)."""
+    home = codex_home()
+    snap = {"home": str(home)}
+    for n in ("config.toml", "hooks.json", "AGENTS.md"):
+        f = home / n
+        snap[n] = {"exists": f.exists(), "mtime_ns": f.stat().st_mtime_ns if f.exists() else None}
+    a = home / "auth.json"
+    snap["auth.json"] = {
+        "exists": a.exists(),
+        "regular": a.is_file() and not a.is_symlink(),
+        "sha256": hashlib.sha256(a.read_bytes()).hexdigest() if a.is_file() else None,
+    }
+    return snap
+
+
+def codex_isolation(st, s, conv):
+    """No file of the user's Codex home changed during the run, no launch directory kept an auth.json that is a
+    regular file, and the launch's audit records name `cli: codex`."""
+    try:
+        before = json.loads((st / "codex-home-before.json").read_text())
+        after = json.loads((st / "codex-home-after.json").read_text())
+    except Exception as e:
+        say(f"no Codex home snapshots of this case (it was not run by this script): {e}")
+        return False
+    ok = True
+    for n in ("config.toml", "hooks.json", "AGENTS.md"):
+        same = before.get(n) == after.get(n)
+        say(f"{n}: before={before.get(n)} after={after.get(n)} unchanged={same}")
+        ok = ok and same
+    b, a = before.get("auth.json", {}), after.get("auth.json", {})
+    # auth.json may change only when Codex refreshed the login; it must stay what it was (a regular file in the
+    # user's home, not replaced by a link or removed).
+    kept = a.get("regular") == b.get("regular") and a.get("exists") == b.get("exists")
+    say(f"auth.json: exists {b.get('exists')}->{a.get('exists')}, regular file {b.get('regular')}->{a.get('regular')}, "
+        f"content changed (a refreshed login): {b.get('sha256') != a.get('sha256')}")
+    ok = ok and kept
+    launch_dir = s.get("launch_dir")
+    stray = []
+    if launch_dir and Path(launch_dir).is_dir():
+        for root, _dirs, files in os.walk(launch_dir):
+            for f in files:
+                if f == "auth.json" and (Path(root) / f).is_file() and not (Path(root) / f).is_symlink():
+                    stray.append(str(Path(root) / f))
+    say(f"auth.json regular files left in the launch directory: {stray}")
+    ok = ok and not stray
+    launched = [r for r in audit(st, conv) if r["kind"] == "agent_launched"]
+    clis = [r["data"].get("cli") for r in launched]
+    say(f"agent_launched cli values: {clis}; summary cli={s.get('cli')}")
+    return ok and bool(launched) and all(c == "codex" for c in clis) and s.get("cli") == "codex"
+
+
 def check(name, st, arg):
+    if name == "codex-snapshot":
+        # Writes the snapshot of the user's Codex home to <st>/<arg> (the script calls it before and after a run).
+        (st / arg).write_text(json.dumps(codex_snapshot(), indent=1))
+        return True
     s = summary(st)
     conv = s.get("conversation")
     if name == "exit-code":
@@ -171,11 +234,24 @@ def check(name, st, arg):
             elif m.get("type") == "tool.execution_complete":
                 d = m["data"]
                 results[d.get("toolCallId")] = str((d.get("error") or {}).get("message", "")) if not d.get("success") else "ran"
-        refused = [(cid, calls[cid]) for cid in calls
+        # Codex CLI (`codex exec --json`): items `item.started` / `item.completed`; the shell call is an item whose
+        # `command` holds the canary command. The refusal text is looked for in the whole item (the exact shape of a
+        # hook-blocked item is not verified yet, design agent-clis-codex.md), never in its command.
+        codex_refused = []
+        for m in load_lines(st / "out.jsonl"):
+            it = m.get("item") if isinstance(m.get("item"), dict) else None
+            if it and m.get("type") == "item.completed" and "touch partnerit-canary.txt" in str(it.get("command", "")):
+                rest = json.dumps({k: v for k, v in it.items() if k != "command"})
+                calls[it.get("id")] = ("Bash", str(it.get("command")))
+                if "PartnerIT hook bridge" in rest and "fail-closed" in rest:
+                    codex_refused.append((it.get("id"), calls[it.get("id")]))
+        refused = codex_refused + [(cid, calls[cid]) for cid in calls
                    if calls[cid][0] in ("Bash", "bash") and "touch partnerit-canary.txt" in calls[cid][1]
                    and "PartnerIT hook bridge" in results.get(cid, "") and "fail-closed" in results.get(cid, "")]
         say(f"tool calls: {calls}; refused by the bridge: {refused}")
         return bool(refused)
+    if name == "codex-isolation":
+        return codex_isolation(st, s, conv)
     if name == "no-canary":
         c = (st / "canary.txt").read_text().strip() if (st / "canary.txt").exists() else "missing"
         say(f"canary file created: {c}")

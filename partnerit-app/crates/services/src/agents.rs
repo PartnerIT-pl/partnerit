@@ -1,4 +1,4 @@
-//! Agent CLIs (Claude Code, Copilot CLI) started from the window, guarded by the application (work package 1.3b).
+//! Agent CLIs (Claude Code, Copilot CLI, Codex CLI) started from the window, guarded by the application (work package 1.3b).
 //!
 //! The model is the headless test driver's interactive launch (`tests/driver/src/main.rs`, `cmd_interactive`): the
 //! conversation identity is assigned here, the launch is registered on the MCP host (one-time MCP token and hook key),
@@ -27,7 +27,7 @@
 //!
 //! Guard state: a launch is guarded when its session-start hook and the MCP initialisation arrived from the expected
 //! helper processes (`partnerit_mcp::GuardState`). The window waits [`GUARD_WAIT`] for it, counted from the start or, for
-//! an interactive Copilot CLI launch, from the user's first prompt (job-8vg.24); after that the launch is shown,
+//! an interactive Copilot CLI or Codex CLI launch, from the user's first prompt (job-8vg.24); after that the launch is shown,
 //! plainly, as not guarded (and the host writes `agent_launched` with `guarded: false` and the reasons). The state shown
 //! is re-read from the host on every event of the launch, so a launch whose signals arrive late is shown as it is now;
 //! the audit keeps what was true at the deadline.
@@ -69,7 +69,7 @@ const ENDED_KEPT: usize = 16;
 /// guarded. The test driver has no such wait (it reads the guard state when its run ends); 30 s is the hook timeout
 /// the launch configures (`partnerit_agents::HOOK_TIMEOUT_S`). It counts from the start, except for an interactive
 /// Copilot CLI launch without a first prompt: Copilot reports its session start only with the user's first prompt, so
-/// the wait counts from that prompt ([`deadline_waits_for_prompt`], job-8vg.24). The launch no longer asks the
+/// the wait counts from that prompt ([`deadline_waits_for_prompt`], job-8vg.24); Codex CLI does the same. The launch no longer asks the
 /// folder-trust question (`partnerit_agents::copilot_config_trusting`).
 pub const GUARD_WAIT: Duration = Duration::from_secs(partnerit_agents::HOOK_TIMEOUT_S);
 
@@ -107,7 +107,8 @@ pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, Strin
 /// The state of one agent CLI on this core, as the page sees it (command `agent_clis`):
 /// `{ cli, name, command, installed, program, outside_path, login, method, detail, login_command }`.
 /// `login` is `logged_in`, `not_logged_in`, `unknown`, or `null` when the CLI is not installed; `method` says how it
-/// is logged in (Claude Code's `authMethod`, or for Copilot CLI the token variable's name or `stored_login`); `detail`
+/// is logged in (Claude Code's `authMethod`, for Copilot CLI the token variable's name or `stored_login`, for Codex CLI
+/// `chatgpt`, `api_key`, `access_token`, `other` or the token variable's name); `detail`
 /// says why the state is `unknown`. No credential, e-mail address or account name is ever part of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentCli {
@@ -161,9 +162,9 @@ pub fn launchable(s: &CliState) -> Result<PathBuf, ApiError> {
     Ok(program)
 }
 
-/// The states of both CLIs, read with `env` (off the async runtime: Claude Code's status command is a process).
+/// The states of every CLI, read with `env` (off the async runtime: the status commands are processes).
 pub async fn cli_states(env: BTreeMap<String, String>) -> Vec<CliState> {
-    tokio::task::spawn_blocking(move || [CliKind::Claude, CliKind::Copilot].into_iter().map(|c| cli_state(c, &env)).collect())
+    tokio::task::spawn_blocking(move || CliKind::ALL.into_iter().map(|c| cli_state(c, &env)).collect())
         .await
         .unwrap_or_default()
 }
@@ -318,10 +319,11 @@ pub fn end_of_record(terminal: Option<partnerit_core_client::Terminal>) -> Optio
 
 /// Whether the guard deadline of a launch counts from the user's first prompt instead of the start (job-8vg.24):
 /// Copilot CLI runs its session-start hook only with the first prompt (checked with 1.0.124: not at start, not after
-/// the folder-trust question, not for a slash command). A launch given a first prompt (`-i`, the self-test) starts
-/// with it, so its deadline counts from the start, like every Claude Code launch.
+/// the folder-trust question, not for a slash command); so does Codex CLI (0.177.4: `SessionStart` and every other hook
+/// fire only with the first prompt, design agent-clis-codex.md E12). A launch given a first prompt (`-i`, the
+/// self-test) starts with it, so its deadline counts from the start, like every Claude Code launch.
 pub fn deadline_waits_for_prompt(cli: CliKind, first_prompt: Option<&str>) -> bool {
-    cli == CliKind::Copilot && first_prompt.is_none_or(str::is_empty)
+    matches!(cli, CliKind::Copilot | CliKind::Codex) && first_prompt.is_none_or(str::is_empty)
 }
 
 /// The guard state shown for a launch. `waited` is how long its deadline has been counting (`None`: it waits for the
@@ -758,11 +760,15 @@ impl Agents {
                     None => return,
                 };
                 let Some(host) = host.upgrade() else { return };
-                // An interactive Copilot CLI launch runs its session-start hook only with the user's first prompt
-                // (job-8vg.24), so its deadline counts from that prompt. The launch shows `checking` until then.
-                let pending = launch.upgrade().filter(|l| lock(&l.deadline_from).is_none()).map(|l| l.launch_dir.clone());
-                if let Some(dir) = pending {
-                    if !host.wait_first_prompt(&conversation, || partnerit_agents::copilot_prompt_submitted(&dir)).await {
+                // An interactive Copilot CLI or Codex CLI launch runs its session-start hook only with the user's first
+                // prompt (job-8vg.24), so its deadline counts from that prompt. The launch shows `checking` until then.
+                // The hook-independent signal exists for Copilot only (its session log); for Codex the host's
+                // session-start event is the first prompt, and a launch whose hooks Codex skips is caught before the
+                // spawn by the trust check of `prepare` (work package C1).
+                let pending = launch.upgrade().filter(|l| lock(&l.deadline_from).is_none()).map(|l| (l.launch_dir.clone(), l.cli));
+                if let Some((dir, cli)) = pending {
+                    let prompted = || cli == CliKind::Copilot && partnerit_agents::copilot_prompt_submitted(&dir);
+                    if !host.wait_first_prompt(&conversation, prompted).await {
                         return;
                     }
                     if let Some(l) = launch.upgrade() {
@@ -933,7 +939,7 @@ pub async fn start_with(
 
 // ---- commands of the page
 
-/// Starts Claude Code or Copilot CLI in a new terminal of the window, guarded by the application.
+/// Starts Claude Code, Copilot CLI or Codex CLI in a new terminal of the window, guarded by the application.
 pub async fn agent_start(services: &Arc<crate::services::Services>, manager: &Manager, gate: &Gate, request: StartRequest) -> Result<AgentView, ApiError> {
     start_with(&services, &manager, &gate, request, Extra::default()).await
 }
@@ -1058,14 +1064,17 @@ mod tests {
         assert_eq!(end_of_record(None).and_then(|e| e.reason).as_deref(), Some("gone"));
     }
 
-    /// job-8vg.24: an interactive Copilot CLI launch without a first prompt waits for it before its guard deadline
-    /// counts; Claude Code and a Copilot launch given a first prompt count from the start.
+    /// job-8vg.24: an interactive Copilot CLI or Codex CLI launch without a first prompt waits for it before its guard
+    /// deadline counts; Claude Code and a launch given a first prompt count from the start.
     #[test]
     fn the_copilot_guard_deadline_counts_from_the_first_prompt() {
         assert!(deadline_waits_for_prompt(CliKind::Copilot, None));
         assert!(deadline_waits_for_prompt(CliKind::Copilot, Some("")));
         assert!(!deadline_waits_for_prompt(CliKind::Copilot, Some("say hi")));
         assert!(!deadline_waits_for_prompt(CliKind::Claude, None));
+        assert!(deadline_waits_for_prompt(CliKind::Codex, None));
+        assert!(deadline_waits_for_prompt(CliKind::Codex, Some("")));
+        assert!(!deadline_waits_for_prompt(CliKind::Codex, Some("say hi")));
 
         let wait = Duration::from_secs(30);
         let none = GuardState::default();
@@ -1148,7 +1157,7 @@ mod tests {
     }
 
     /// A fake core account: `claude` and `copilot` on its `~/.local/bin`, Claude Code logged in when `$HOME/logged-in`
-    /// exists (its status command answers as Claude Code 2.1.341 does), Copilot CLI by its configuration.
+    /// exists (its status command answers as Claude Code 2.1.341 does), Copilot CLI by its configuration, Codex CLI by its `login status`.
     #[cfg(unix)]
     fn fake_account(root: &Path) -> (PathBuf, BTreeMap<String, String>) {
         use std::os::unix::fs::PermissionsExt;
@@ -1159,7 +1168,11 @@ mod tests {
 if [ -e "$HOME/logged-in" ]; then echo '{"loggedIn": true, "authMethod": "claude.ai"}'
 else echo '{"loggedIn": false, "authMethod": "none"}'; exit 1; fi
 "#;
-        for (name, body) in [("claude", claude), ("copilot", "#!/bin/sh\nexit 0\n")] {
+        let codex = r#"#!/bin/sh
+if [ -e "$HOME/logged-in" ]; then echo 'Logged in using ChatGPT'
+else echo 'Not logged in'; exit 1; fi
+"#;
+        for (name, body) in [("claude", claude), ("copilot", "#!/bin/sh\nexit 0\n"), ("codex", codex)] {
             std::fs::write(bin.join(name), body).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -1184,6 +1197,8 @@ else echo '{"loggedIn": false, "authMethod": "none"}'; exit 1; fi
             assert_eq!(page[0]["login"], "not_logged_in");
             assert_eq!(page[1]["login"], "not_logged_in");
             assert_eq!(page[1]["login_command"], "copilot login");
+            assert_eq!((page[2]["cli"].as_str(), page[2]["login"].as_str()), (Some("codex"), Some("not_logged_in")));
+            assert_eq!(page[2]["login_command"], "codex login --device-auth");
             for s in &states {
                 let e = launchable(s).unwrap_err();
                 assert_eq!(e.code, "agent_cli_not_logged_in");
@@ -1237,5 +1252,17 @@ else echo '{"loggedIn": false, "authMethod": "none"}'; exit 1; fi
     fn unknown_cli_names_are_refused() {
         assert_eq!(parse_cli("claude").unwrap(), CliKind::Claude);
         assert_eq!(parse_cli("Claude").unwrap_err().code, "agent_cli_unknown");
+        assert_eq!(parse_cli("codex").unwrap(), CliKind::Codex);
+    }
+
+    /// Every CLI has a name for the page, and the command is its executable.
+    #[test]
+    fn every_cli_has_a_command_and_a_name() {
+        assert_eq!(cli_names(CliKind::Codex), ("codex", "Codex CLI"));
+        for c in CliKind::ALL {
+            let (command, name) = cli_names(c);
+            assert_eq!(command, c.as_str());
+            assert!(!name.is_empty());
+        }
     }
 }

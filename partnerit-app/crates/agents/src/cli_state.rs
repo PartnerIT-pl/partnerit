@@ -4,7 +4,7 @@
 //! launch of a CLI that is not logged in is refused with that reason instead of starting a CLI that would stop at its
 //! own login prompt. Every state is read without a model call and without reading the content of a credential:
 //!
-//! - **Installed**: the first executable called `claude` or `copilot` in the `PATH` the launch gets (the core's own
+//! - **Installed**: the first executable called `claude`, `copilot` or `codex` in the `PATH` the launch gets (the core's own
 //!   search path: the account's `~/.local/bin` first, then the system's directories). When it is not there, the usual
 //!   install places outside that path are looked at only to say where the CLI was found ([`CliState::outside_path`]):
 //!   a launch never uses a program outside the search path, because its interpreter and helpers are looked up on the
@@ -15,6 +15,12 @@
 //!   `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, a cloud provider, a key helper in the settings). The presence of
 //!   `~/.claude/.credentials.json` is not used: a logged-out CLI may keep the file with no login in it, and its content
 //!   is a credential.
+//! - **Codex CLI**: `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` set (only whether the variable is set is read; `codex
+//!   login status` does not report them, but `codex exec` accepts them), else its own `codex login status`
+//!   (Codex 0.177.4: local, about 0.05 s, works offline, reads `$CODEX_HOME`, default `~/.codex`; exit 0 and
+//!   `Logged in using ChatGPT` or `API key configured - <masked key>`, exit 1 and `Not logged in`). Only the first
+//!   words of the answer lines pick the method; the line itself is never kept, because the API-key answer carries a masked
+//!   fragment of the key. Whether an interactive launch accepts `CODEX_API_KEY` is unverified (design E18).
 //! - **Copilot CLI** has no status command. It is logged in when one of its token variables is set
 //!   (`COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`; only whether the variable is set is read), or when its
 //!   `config.json` (`$COPILOT_HOME`, else `~/.copilot`) names a logged-in account (`loggedInUsers` or
@@ -30,11 +36,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Longest wait for `claude auth status`.
+/// Longest wait for `claude auth status` and `codex login status`.
 pub const STATUS_WAIT: Duration = Duration::from_secs(10);
 
 /// The token variables of Copilot CLI, in its order of precedence (`copilot help environment`, 1.0.124).
 pub const COPILOT_TOKEN_VARS: &[&str] = &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+
+/// The environment variables with which `codex exec` is logged in although `codex login status` says nothing of them
+/// (Codex 0.177.4).
+pub const CODEX_TOKEN_VARS: &[&str] = &["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
 
 /// Whether a CLI is logged in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,8 +193,7 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
     let (login, method, detail) = match cli {
         CliKind::Claude => claude_login(&program, env, home.as_deref()),
         CliKind::Copilot => copilot_login(env, home.as_deref()),
-        // Placeholder until work package C2 reads `codex login status` (design agent-clis-codex.md).
-        CliKind::Codex => (Login::Unknown, None, Some("the Codex CLI login state is not read yet".into())),
+        CliKind::Codex => codex_login(&program, env, home.as_deref()),
     };
     CliState { cli, program: Some(program), outside_path: None, login: Some(login), method, detail }
 }
@@ -200,11 +209,56 @@ fn claude_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Pa
         cmd.current_dir(h);
     }
     let out = match run_bounded(cmd, STATUS_WAIT) {
-        Ok(o) => o,
+        Ok(o) => o.stdout,
         Err(e) => return unknown(format!("`claude auth status` could not be run: {e}")),
     };
     // The answer is JSON whatever the exit code (1 when logged out).
     claude_status_answer(&out)
+}
+
+/// Codex CLI: a token variable, else `codex login status` run with exactly the launch's environment.
+fn codex_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    if let Some(var) = CODEX_TOKEN_VARS.iter().find(|k| env.get(**k).is_some_and(|v| !v.trim().is_empty())) {
+        return (Login::LoggedIn, Some((*var).to_string()), None);
+    }
+    let unknown = |d: String| (Login::Unknown, None, Some(d));
+    let mut cmd = Command::new(program);
+    cmd.args(["login", "status"]).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(h) = home.filter(|h| h.is_dir()) {
+        cmd.current_dir(h);
+    }
+    let out = match run_bounded(cmd, STATUS_WAIT) {
+        Ok(o) => o,
+        Err(e) => return unknown(format!("`codex login status` could not be run: {e}")),
+    };
+    codex_status_answer(out.code, &out.stdout, &out.stderr)
+}
+
+/// Reads the answer of `codex login status` (stdout and stderr, exit code). Only the first words of a line pick
+/// the method; the line is never returned, because the API-key answer carries a masked fragment of the key, and the
+/// detail of an unknown state does not quote the output either.
+pub fn codex_status_answer(code: Option<i32>, stdout: &str, stderr: &str) -> LoginRead {
+    // Codex may print warnings (for example about its helper binaries) before the answer, on either stream: the answer
+    // is the first line that starts like one.
+    let lines: Vec<&str> = stdout.lines().chain(stderr.lines()).map(str::trim).collect();
+    let starts = |p: &str| lines.iter().any(|l| l.starts_with(p));
+    match code {
+        Some(0) => {
+            let method = if starts("Logged in using ChatGPT") {
+                "chatgpt"
+            } else if starts("API key configured") {
+                "api_key"
+            } else if lines.iter().any(|l| l.to_ascii_lowercase().contains("access token")) {
+                "access_token"
+            } else {
+                "other"
+            };
+            (Login::LoggedIn, Some(method.into()), None)
+        }
+        Some(1) if starts("Not logged in") => (Login::NotLoggedIn, None, None),
+        Some(c) => (Login::Unknown, None, Some(format!("`codex login status` ended with code {c} and an answer of an unknown shape"))),
+        None => (Login::Unknown, None, Some("`codex login status` was ended by a signal".into())),
+    }
 }
 
 /// Reads `loggedIn` and `authMethod` from the answer of `claude auth status --json`; nothing else is kept.
@@ -262,22 +316,35 @@ pub fn copilot_config_has_login(config: &[u8]) -> Option<bool> {
     Some(users || last)
 }
 
-/// Runs `cmd` (its standard output piped) and returns at most 64 KiB of the output, waiting at most `wait`.
-fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<String> {
-    let mut child = cmd.spawn()?;
-    let mut stdout = child.stdout.take();
-    // Read in a thread, so a long answer cannot block the child on a full pipe.
-    let reader = std::thread::spawn(move || {
+/// What a bounded command wrote and how it ended.
+struct Bounded {
+    code: Option<i32>,
+    stdout: String,
+    /// Empty unless the command's standard error was piped.
+    stderr: String,
+}
+
+/// Reads at most 64 KiB of `r` in a thread, so a long answer cannot block the child on a full pipe.
+fn read_capped<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
         let mut out = String::new();
-        if let Some(o) = stdout.as_mut() {
+        if let Some(mut o) = r {
             let _ = o.by_ref().take(64 * 1024).read_to_string(&mut out);
         }
         out
-    });
+    })
+}
+
+/// Runs `cmd` (its standard output and, when piped, standard error captured) and returns at most 64 KiB of each and
+/// the exit code, waiting at most `wait`.
+fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<Bounded> {
+    let mut child = cmd.spawn()?;
+    let stdout = read_capped(child.stdout.take());
+    let stderr = read_capped(child.stderr.take());
     let started = Instant::now();
-    loop {
-        if child.try_wait()?.is_some() {
-            break;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
         }
         if started.elapsed() >= wait {
             let _ = child.kill();
@@ -285,8 +352,8 @@ fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<String> {
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer in {} s", wait.as_secs())));
         }
         std::thread::sleep(Duration::from_millis(10));
-    }
-    Ok(reader.join().unwrap_or_default())
+    };
+    Ok(Bounded { code: status.code(), stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
 }
 
 #[cfg(test)]
@@ -448,5 +515,116 @@ fi"#,
         env.insert("ANTHROPIC_API_KEY".into(), "fake-key-not-real".into());
         let s = cli_state(CliKind::Claude, &env);
         assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("api_key")), "{s:?}");
+    }
+
+    /// A fake `codex` that answers `login status` like Codex 0.177.4 does, by the content of `$HOME/mode`.
+    #[cfg(unix)]
+    fn fake_codex(bin: &Path) {
+        script(
+            bin,
+            "codex",
+            r#"[ "$1 $2" = "login status" ] || exit 9
+read -r mode < "$HOME/mode"
+case "$mode" in
+  chatgpt) echo 'Logged in using ChatGPT';;
+  key) echo 'API key configured - sk-fake-***-0000';;
+  token) echo 'Using an access token';;
+  odd) echo 'Something new';;
+  out) echo 'Not logged in'; exit 1;;
+  err) echo 'Not logged in' >&2; exit 1;;
+  warn) echo 'WARNING: proceeding, even though we could not create PATH aliases' >&2; echo 'Not logged in'; exit 1;;
+  broken) echo 'Error loading configuration: CODEX_HOME points to x'; exit 1;;
+esac"#,
+        );
+    }
+
+    #[cfg(unix)]
+    fn codex_state(mode: &str) -> CliState {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        fake_codex(&bin);
+        std::fs::write(home.join("mode"), mode).unwrap();
+        cli_state(CliKind::Codex, &env_of(&home, &bin))
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn codex_login_status_answers_are_mapped_and_the_line_is_never_kept() {
+        let s = codex_state("chatgpt");
+        assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::LoggedIn), Some("chatgpt"), None));
+        let s = codex_state("key");
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("api_key")));
+        // No part of the masked key line is kept.
+        let dbg = format!("{s:?}");
+        assert!(!dbg.contains("sk-fake") && !dbg.contains("0000") && !dbg.contains("configured"), "{dbg}");
+        let s = codex_state("token");
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("access_token")));
+        let s = codex_state("odd");
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("other")));
+        for mode in ["out", "err", "warn"] {
+            let s = codex_state(mode);
+            assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::NotLoggedIn), None, None), "{mode}");
+        }
+        let s = codex_state("broken");
+        assert_eq!(s.login, Some(Login::Unknown));
+        assert!(!s.detail.unwrap().contains("CODEX_HOME"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn codex_token_variables_log_in_without_running_the_cli_and_only_the_name_is_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        // Not logged in if it were asked.
+        script(&bin, "codex", "echo 'Not logged in'; exit 1");
+        let mut env = env_of(t.path(), &bin);
+        assert_eq!(cli_state(CliKind::Codex, &env).login, Some(Login::NotLoggedIn));
+        env.insert("CODEX_API_KEY".into(), "  ".into());
+        assert_eq!(cli_state(CliKind::Codex, &env).login, Some(Login::NotLoggedIn));
+        env.insert("CODEX_API_KEY".into(), "fake-key-not-real".into());
+        let s = cli_state(CliKind::Codex, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("CODEX_API_KEY")));
+        assert!(!format!("{s:?}").contains("fake-key-not-real"));
+        env.remove("CODEX_API_KEY");
+        env.insert("CODEX_ACCESS_TOKEN".into(), "fake-token-not-real".into());
+        let s = cli_state(CliKind::Codex, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("CODEX_ACCESS_TOKEN")));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_codex_status_that_hangs_is_cut_off_and_unknown() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        let program = script(&bin, "codex", "sleep 30");
+        let mut cmd = Command::new(program);
+        cmd.args(["login", "status"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let started = Instant::now();
+        let e = run_bounded(cmd, Duration::from_millis(200)).err().expect("timeout");
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // `cli_state` maps the error to Unknown (the wait there is STATUS_WAIT).
+        assert_eq!(codex_status_answer(None, "", "").0, Login::Unknown);
+    }
+
+    /// The installed Codex itself with an empty temporary `CODEX_HOME`: not logged in. Skipped where Codex is not
+    /// installed (free, local, offline; `~/.codex` is never touched).
+    #[test]
+    #[cfg(unix)]
+    fn the_installed_codex_reports_an_empty_home_as_logged_out() {
+        let Some(program) = find_program("codex", std::env::var_os("PATH").as_deref()) else { return };
+        let t = tempfile::tempdir().unwrap();
+        let codex_home = t.path().join("codex-home");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        // The installed CLI may be a wrapper (a version manager's shim, node) that needs the real `HOME` and search
+        // path; only `CODEX_HOME` is the temporary one, so the user's own Codex home is not read.
+        let real_home = std::env::var("HOME").unwrap_or_default();
+        let mut env = env_of(Path::new(&real_home), program.parent().unwrap());
+        env.insert("PATH".into(), std::env::var("PATH").unwrap_or_default());
+        env.insert("CODEX_HOME".into(), codex_home.display().to_string());
+        let s = cli_state(CliKind::Codex, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::NotLoggedIn), None), "{s:?}");
     }
 }

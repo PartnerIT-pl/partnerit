@@ -29,6 +29,9 @@ pub enum CliKind {
 }
 
 impl CliKind {
+    /// Every kind, in the order the page lists them.
+    pub const ALL: [CliKind; 3] = [CliKind::Claude, CliKind::Copilot, CliKind::Codex];
+
     /// `claude`, `copilot` or `codex`.
     pub fn as_str(self) -> &'static str {
         match self {

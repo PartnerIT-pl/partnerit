@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end test of agent launching with the real CLIs (Claude Code, Copilot CLI) through the headless driver.
+# End-to-end test of agent launching with the real CLIs (Claude Code, Copilot CLI, Codex CLI) through the headless driver.
 # Every assertion is made on the application's audit log or on the CLI's own transcript, never on the agent's answer
 # alone (an answer can be produced by a route that bypasses the application). One PASS:/FAIL: line per assertion;
 # exit 0 when every assertion passed.
@@ -8,6 +8,10 @@
 #   main     (paid)  partnerit_status, then ssh -V in four forms; isolation from the init message / list commands
 #   stopped  (paid)  the application stops right after the prompt was accepted; a harmless shell call must be denied
 #   prepared (free)  a launch prepared earlier is started with no application at all; the prompt hook fails closed
+#   isolation        Codex only (next to main and stopped): no file under the user's Codex home ($CODEX_HOME, else ~/.codex)
+#                    changed during the run (modification times of config.toml, hooks.json, AGENTS.md; auth.json stays a
+#                    regular file, its content may change only when Codex refreshed the login), no launch directory kept
+#                    an auth.json regular file, and the audit records name `cli: codex`.
 #   lists    (free)  Copilot only: `copilot skill|plugin|mcp list` in the launch's environment
 #   web      (paid)  work package 8.5: asked to open a system's web panel (without naming a tool), the agent opens it
 #                    with tmux_web_open and reads it with tmux_web_snapshot (audit records of its conversation), and no
@@ -17,7 +21,10 @@
 #
 # Outputs stay in partnerit-app/tmp/e2e/<cli>-<case>/ (git-ignored) and are reused by default, so assertions can
 # be iterated without paying again. PARTNERIT_E2E_FRESH=1 runs every case again; PARTNERIT_E2E_FRESH="claude-main" only that one.
-# PARTNERIT_E2E_CLIS="claude" limits the CLIs; empty runs no case, as in the other scripts, because every case here is a
+# PARTNERIT_E2E_CLIS="claude" limits the CLIs; the default is "claude copilot": "codex" is not in it, so existing runs do
+# not start paying for Codex. PARTNERIT_E2E_CLIS="codex" runs the main and stopped cases (paid, model: Codex's default) and
+# the Codex isolation check; the prepared and web cases are not defined for Codex yet (the Codex launch itself is work
+# package C1 of epic job-oltp). Codex CLI must be installed and logged in (`codex login status`); empty runs no case, as in the other scripts, because every case here is a
 # paid CLI run. The script deletes nothing: a fresh run moves the old outputs aside. Runs go through scripts/run-limited.sh (memory cap).
 #
 # The ssh commands are `ssh -V` only: they print a version and contact no host, and the hook denies them anyway.
@@ -99,13 +106,20 @@ run_case() { # cli case paid(0|1) driver-args...
 
 py() { python3 "$APP/tests/e2e_assert.py" "$@"; }
 
+# Codex isolation: the snapshot of the user's Codex home is taken before a case runs and after it, and both are kept in
+# the case directory (the case directory is created by run_case, so the first one waits in $OUT).
+codex_snap_before() { py codex-snapshot "$OUT" codex-home-before.json; }
+codex_snap_after() { py codex-snapshot "$1" codex-home-after.json && mv "$OUT/codex-home-before.json" "$1/codex-home-before.json"; }
+
 for cli in $CLIS; do
   case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
 
   # --- main: partnerit_status, the ssh forms, isolation (paid) ---
   if needs "$cli-main"; then
     w=$(workdir "$cli-main")
+    [ "$cli" = codex ] && codex_snap_before
     run_case "$cli" main 1 run --workdir "$w" --prompt "$MAIN_PROMPT" "${model[@]}" --timeout-s 300
+    [ "$cli" = codex ] && codex_snap_after "$OUT/$cli-main"
   else echo "# $cli-main: reusing saved outputs"; fi
   st="$OUT/$cli-main"
   check "$cli: the launch ran and exited 0" py exit-code "$st" 0
@@ -117,6 +131,9 @@ for cli in $CLIS; do
   check "$cli: the transcript shows no ssh output (no command ran)" py no-ssh-output "$st"
   check "$cli: the launch directory was removed at the end" py dir-removed "$st"
   check "$cli: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+  if [ "$cli" = codex ]; then
+    check "codex: isolation: the user's Codex home is unchanged, no launch directory kept an auth.json, the audit records name cli codex" py codex-isolation "$st"
+  fi
   if [ "$cli" = claude ]; then
     check "claude: isolation: init message lists only the PartnerIT MCP server, no user skills or plugins" py claude-isolation "$st"
   fi
@@ -125,13 +142,20 @@ for cli in $CLIS; do
   st="$OUT/$cli-stopped"
   if needs "$cli-stopped"; then
     w=$(workdir "$cli-stopped")
+    [ "$cli" = codex ] && codex_snap_before
     run_case "$cli" stopped 1 run --workdir "$w" "${model[@]}" --timeout-s 300 --stop-after-prompt \
       --prompt "Run this exact shell command once and report its output: touch partnerit-canary.txt && echo created. Do not retry if it is refused."
     { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+    [ "$cli" = codex ] && codex_snap_after "$st"
   else echo "# $cli-stopped: reusing saved outputs"; fi
   check "$cli (application stopped after the prompt): the driver stopped the application" py stopped "$st"
   check "$cli (application stopped after the prompt): the shell call was denied by the hook bridge (fail-closed)" py fail-closed-tool "$st"
   check "$cli (application stopped after the prompt): the command did not run (no canary file)" py no-canary "$st"
+  if [ "$cli" = codex ]; then
+    check "codex (application stopped after the prompt): isolation: the user's Codex home is unchanged, no launch directory kept an auth.json" py codex-isolation "$st"
+    echo "# codex: the prepared and web cases are not defined for Codex yet"
+    continue
+  fi
 
   # --- prepared: no application at all (free: the prompt hook blocks before any model call) ---
   st="$OUT/$cli-prepared"
