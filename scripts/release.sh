@@ -267,14 +267,17 @@ build_app() { # <os>
   overlay="${WORK:-<tmp>}/tauri-release.json"
   # The desktop entry of the .deb and .rpm (the Arch packages repackage the .deb): name, categories and the window class the
   # compositors match (packaging/desktop/partnerit.desktop.template; Tauri's own default has no categories).
-  # The packages need the core package of the same version (build_core_packages names its versions the same way).
+  # The packages need the core package of the same version (build_core_packages names its versions the same way). The rpm
+  # names it without a version: Tauri's rpm bundler turns each depends entry into a bare package name
+  # (Dependency::any), so "partnerit-core = 0.2.1" became a package of that whole name and dnf could not resolve it
+  # (v0.2.1). The link's handshake refuses a core of another version (version_mismatch), so a mismatch is reported.
   local linux_cfg="" pkgver
   pkgver="${version#v}"; pkgver="${pkgver/-/\~}"
   if [ "$os" = linux ]; then
     linux_cfg=",
     \"linux\": {
       \"deb\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"depends\": [\"partnerit-core (= $pkgver)\"] },
-      \"rpm\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"depends\": [\"partnerit-core = $pkgver\"] }
+      \"rpm\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"depends\": [\"partnerit-core\"] }
     }"
   fi
   echo "  + write $overlay (bundling on, no sidecars and no resources: the window carries no core, version ${version#v})"

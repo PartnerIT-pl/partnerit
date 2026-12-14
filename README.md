@@ -1092,8 +1092,9 @@ Linux also gets Arch Linux packages (`partnerit-<version>-1-x86_64.pkg.tar.zst`,
 `.sig`), repackaged from the `.deb` files by `scripts/arch.sh` (see [Installing on Arch Linux](#installing-on-arch-linux)); the `.deb` and
 `.rpm` of the window carry the desktop entry `packaging/desktop/partnerit.desktop.template` (the release overlay passes it to Tauri).
 Files go to `dist/release/<version>/`. The window's installers carry only the window: Linux gives `.deb`, `.rpm` and
-`.AppImage`, macOS a `.dmg` (not published yet). The PartnerIT core is its own package, which the window needs (the `.deb` and `.rpm` of the
-window depend on `partnerit-core` of the same version; the `.AppImage` and the `.dmg` need it installed): on Linux
+`.AppImage`, macOS a `.dmg` (not published yet). The PartnerIT core is its own package, which the window needs (the window's `.deb` depends
+on `partnerit-core` of the same version, its `.rpm` on `partnerit-core` with no version, because Tauri's rpm bundler cannot
+state one; the `.AppImage` and the `.dmg` need it installed; a window refuses a core of another version, `version_mismatch`): on Linux
 `partnerit-core_<version>_amd64.deb` and `partnerit-core-<version>-1.x86_64.rpm` (and `_arm64.deb` and `-1.aarch64.rpm`
 for the Raspberry Pi), built with `cargo-deb` and `cargo-generate-rpm` (`cargo install cargo-deb cargo-generate-rpm
 --locked`; the metadata is in `partnerit-core/Cargo.toml`). It installs `/usr/bin/partnerit-core`, the helpers
