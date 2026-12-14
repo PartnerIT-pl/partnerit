@@ -4,7 +4,6 @@
 Exit 0 when the check holds, 1 otherwise; a short explanation goes to stderr. Reads the driver's summary.json, the
 application's audit log (audit.jsonl) and the CLI's transcript (out.jsonl, out.err) in the state directory.
 """
-import hashlib
 import json
 import os
 import re
@@ -77,8 +76,9 @@ def codex_home():
 
 
 def codex_snapshot():
-    """What the isolation check compares: modification times of the files a launch must not touch, and the content
-    hash of auth.json (the hash only; the file is never read into the output)."""
+    """What the isolation check compares: modification times of the files a launch must not touch, and whether
+    auth.json exists, is a regular file and when it changed. auth.json is never read: not even a hash of a
+    credential file is kept in the test outputs."""
     home = codex_home()
     snap = {"home": str(home)}
     for n in ("config.toml", "hooks.json", "AGENTS.md"):
@@ -88,7 +88,7 @@ def codex_snapshot():
     snap["auth.json"] = {
         "exists": a.exists(),
         "regular": a.is_file() and not a.is_symlink(),
-        "sha256": hashlib.sha256(a.read_bytes()).hexdigest() if a.is_file() else None,
+        "mtime_ns": a.stat().st_mtime_ns if a.exists() else None,
     }
     return snap
 
@@ -112,7 +112,7 @@ def codex_isolation(st, s, conv):
     # user's home, not replaced by a link or removed).
     kept = a.get("regular") == b.get("regular") and a.get("exists") == b.get("exists")
     say(f"auth.json: exists {b.get('exists')}->{a.get('exists')}, regular file {b.get('regular')}->{a.get('regular')}, "
-        f"content changed (a refreshed login): {b.get('sha256') != a.get('sha256')}")
+        f"modified (a refreshed login): {b.get('mtime_ns') != a.get('mtime_ns')}")
     ok = ok and kept
     launch_dir = s.get("launch_dir")
     stray = []
