@@ -114,7 +114,7 @@ fn opencode_print_launch() {
     // `--session`.
     assert_eq!(
         l.args(),
-        ["run", "--standalone", "--format", "json", "--auto", "--agent", "partnerit", "-m", "opencode/fake-free", "say hi"]
+        ["run", "--standalone", "--format", "json", "--auto", "--agent", "partnerit", "-m", "opencode/fake-free", "--", "say hi"]
     );
     assert_eq!(l.workdir(), fx.workdir());
 
@@ -221,7 +221,7 @@ fn opencode_print_takes_the_output_format_once() {
     let req = fx.request(Mode::Print { prompt: "-x hi".into() }, None, &["--format", "json"]);
     let secrets = fx.table.register(&req.conversation, CliKind::OpenCode).unwrap();
     let l = prepare(&req, &secrets).unwrap();
-    assert_eq!(l.args(), ["run", "--standalone", "--auto", "--agent", "partnerit", "--format", "json", "-x hi"]);
+    assert_eq!(l.args(), ["run", "--standalone", "--auto", "--agent", "partnerit", "--format", "json", "--", "-x hi"]);
     assert!(inline(&l).get("model").is_none());
 }
 

@@ -476,8 +476,10 @@ pub(crate) fn prepare(
                 args.extend(["-m".into(), m.clone()]);
             }
             args.extend(req.extra_args.iter().cloned());
-            // The prompt is the positional message, last.
-            args.push(prompt.to_string());
+            // The prompt is the positional message, last, after `--`: opencode 2.5.1 takes a prompt starting with `-` for
+            // an option and prints its usage (checked 2026-12-15 with an unknown model, no model call); with `--` the
+            // same prompt reaches the model resolution.
+            args.extend(["--".into(), prompt.to_string()]);
         }
         None => {
             args.push("--standalone".into());
