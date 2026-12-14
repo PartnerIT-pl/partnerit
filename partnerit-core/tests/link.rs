@@ -396,7 +396,9 @@ fn end_all_and_stop_ends_the_work_stops_the_core_and_tells_the_window() {
     let socket = core.socket();
     let window = rt::block_on(async {
         let (_, window, _q) = link(&socket, &key).await.unwrap();
-        let opened = call(&window, "terminal_open", json!({"request": {"argv": ["sh", "-c", "sleep 60"], "cols": 80, "rows": 24}})).await;
+        // A long-running program of the platform's own shell: Windows has no `sh`.
+        let argv = if cfg!(windows) { json!(["cmd.exe", "/d", "/c", "ping -n 61 127.0.0.1 > nul"]) } else { json!(["sh", "-c", "sleep 60"]) };
+        let opened = call(&window, "terminal_open", json!({"request": {"argv": argv, "cols": 80, "rows": 24}})).await;
         assert!(opened["id"].is_string());
         let answer = call(&window, "core_end_all_and_stop", json!(null)).await;
         assert_eq!(answer["stopping"], true, "{answer}");
