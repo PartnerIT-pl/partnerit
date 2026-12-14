@@ -48,7 +48,7 @@ named pipes there as well, but launching an agent on Windows is not implemented 
 sessions work: on the test machine the core connected to an SSH server, ran a command and the audit log recorded it.
 A window on another computer can link a core on Windows over RDP, with nothing installed there beyond the core (in
 progress: the window's link code is tested against the Windows 11 virtual machine; the page's form that registers an
-RDP core is checked in the page's preview only). The window's Windows installer is **in progress**: the release workflow builds it, and installing it on a clean machine has not been tested yet. macOS builds are not published yet: the window and the core have not
+RDP core is checked in the page's preview only). The window's Windows installer is built by the release workflow and was tested on a clean Windows 11 on 2026-12-14 (its Polish texts not yet). macOS builds are not published yet: the window and the core have not
 been tested on a Mac.
 
 ## What it does
@@ -1068,8 +1068,8 @@ v0.1.1 asset. Run it with `scripts/run-limited.sh bash scripts/e2e-arch.sh`.
 
 ## Installing on Windows
 
-Status: **in progress**. The release workflow builds the installer, but installing it on a clean Windows machine has not been
-tested yet, and releases up to v0.2.2 carry only the core as a `.zip`. Windows on x86_64 only (the pinned `bd` has no
+Status: tested on a clean Windows 11 on 2026-12-14 (installing with and without the core, starting the window, uninstalling,
+the core `.zip`); the Polish installer texts are not yet checked. Releases up to v0.2.2 carry only the core as a `.zip`. Windows on x86_64 only (the pinned `bd` has no
 Windows on ARM build).
 
 The window is one installer, `PartnerIT_<version>_x64-setup.exe` (NSIS, English or Polish by the system language), made for the
@@ -1087,8 +1087,9 @@ cores can be on other computers, for example a jumphost):
 Untick the component when the window only connects to cores on other computers: the window still starts, finds no local
 core and opens the core wizard. The window looks for the core beside its own executable first, so the files above need no
 registration. The uninstaller (Settings, Apps, or `uninstall.exe`) removes all the files in the table; it does not remove the core's
-data (its audit log and settings), which are outside the install folder. A silent installation (`/S`) installs the core too; `/D=<folder>` sets
-the folder. The installer has no `.msi`: Tauri's WiX installer has no feature selection page, so an optional core there
+data (its audit log and settings), which are outside the install folder, and it removes the installer's registry key
+`HKCU\Software\PartnerIT`. A silent installation (`/S`) installs the core too; `/NOCORE` leaves it out, in a silent or an interactive
+installation (`PartnerIT_<version>_x64-setup.exe /S /NOCORE`); `/D=<folder>` sets the folder. The installer has no `.msi`: Tauri's WiX installer has no feature selection page, so an optional core there
 needs its own dialog sequence, which could not be tried before a Windows run.
 
 For a Windows jumphost, or a computer that only needs the core, use `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`
@@ -1149,7 +1150,7 @@ Status: in progress until the first workflow run and a test of the `.deb` on a r
 32-bit systems do not carry reliably. The Linux x86_64 build runs on `ubuntu-22.04`, the same old Ubuntu as the arm64 one, so the
 `.deb`, `.rpm` and `.AppImage` need glibc 2.35 or newer (a build on Ubuntu 24.04 would need 2.39). The commit must be on
 `origin/main` for the workflow to build it. The Tauri CLI (`cargo install tauri-cli
---version '^2' --locked`) is needed for the window only when you build it here (`--local` or a build without `--publish`). The Windows job of the workflow (Git Bash, MSVC toolchain, `windows-latest`) builds the window as one NSIS installer with the optional core component (see [Installing on Windows](#installing-on-windows); the template is `packaging/windows/installer.nsi`, a copy of the bundler's own with the component added, so the Tauri CLI is pinned to 2.13.0 in the workflow and the template changes together with it) and the core as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip` (the program, its helpers and `bd`). **In progress** until the installer is tested on a clean machine.
+--version '^2' --locked`) is needed for the window only when you build it here (`--local` or a build without `--publish`). The Windows job of the workflow (Git Bash, MSVC toolchain, `windows-latest`) builds the window as one NSIS installer with the optional core component (see [Installing on Windows](#installing-on-windows); the template is `packaging/windows/installer.nsi`, a copy of the bundler's own with the component added, so the Tauri CLI is pinned to 2.13.0 in the workflow and the template changes together with it) and the core as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip` (the program, its helpers and `bd`). The installer was tested on a clean Windows 11 on 2026-12-14.
 macOS installers (not published yet) are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
 `origin/main` or the version is not greater than the last tag.
 **Signed packages and repositories**: the workflow signs the `.rpm` files and the Arch packages it builds, on every Linux

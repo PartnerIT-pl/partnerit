@@ -101,6 +101,7 @@ ${StrLoc}
 Var PassiveMode    ; /P
 Var UpdateMode     ; /UPDATE
 Var NoShortcutMode ; /NS
+Var NoCoreMode     ; /NOCORE (PartnerIT: leaves out the core component)
 
 ; Start menu folder picked in the start menu page,
 ; also used by the uninstaller to find the shortcut to delete
@@ -345,6 +346,14 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  ; PartnerIT: /NOCORE unticks the core component, for silent and interactive installs alike. SecCore is defined
+  ; further down, after its section, so the work is in a function declared there.
+  ${GetOptions} $CMDLINE "/NOCORE" $NoCoreMode
+  ${IfNot} ${Errors}
+    StrCpy $NoCoreMode 1
+    Call DeselectCore
+  ${EndIf}
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
   !endif
@@ -550,6 +559,12 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "$(coreSectionDescription)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
+; PartnerIT: clears the selected flag of the core section (a plain section has no other flag set); a section that is
+; not selected is skipped by a silent install as well.
+Function DeselectCore
+  SectionSetFlags ${SecCore} 0
+FunctionEnd
+
 ; PartnerIT: sections with a name are listed on the components page: the window's own files (-Install) and the WebView2
 ; section of webview2.nsh come before the core component and must stay required and unlisted. An empty text hides a
 ; section; it still runs.
@@ -730,6 +745,17 @@ Section Uninstall
     SetShellVarContext current
     RmDir /r "$APPDATA\${BUNDLEID}"
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+  ${EndIf}
+
+  ; PartnerIT: remove the install-folder key written by the installer, also without /DELETEAPPDATA. An update keeps
+  ; it, because the old uninstaller runs before the new installer. The core's data folder and the WebView data stay
+  ; (deliberate); the stock template removes those only with /DELETEAPPDATA.
+  ${If} $UpdateMode <> 1
+    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty HKCU "${MANUKEY}"
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
