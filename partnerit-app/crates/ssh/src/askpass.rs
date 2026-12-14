@@ -1,6 +1,7 @@
-//! The application side of the password window: the socket `partnerit-askpass` talks to, the classification of `ssh`'s
+//! The application side of the password window: the socket the askpass mode ([`crate::askpass_mode`]) talks to, the
+//! classification of `ssh`'s
 //! questions, the memory of a cancel per `ssh` launch, and the interface to whoever answers ([`PromptResponder`]: the
-//! window later, a scripted answer in the test driver now).
+//! window, or a scripted answer in the test driver).
 //!
 //! Port of the findings of the password-window spike (`docs/spikes/askpass.md`) and of job-8vg.12:
 //! - questions are classified by their text: the host-key question arrives with an empty `SSH_ASKPASS_PROMPT`, like a
@@ -9,16 +10,19 @@
 //!   `ssh` launch: later questions of that launch are cancelled at once without asking the human, and the owner of the
 //!   launch is told ([`AskpassLaunch::cancelled`]) so it can end `ssh`;
 //! - the host key is answered with exactly `yes` or `no` (a wrong answer makes `ssh` ask forever);
-//! - a question still waiting for the human is dropped when its `ssh` launch ends or the helper goes away
+//! - a question still waiting for the human is dropped when its `ssh` launch ends or its askpass process goes away
 //!   ([`PromptResponder::dismissed`]).
 //!
 //! Transport: on Linux and macOS a Unix socket in a directory the application creates with mode 0700, the socket 0600;
 //! a peer must have the same user id (`SO_PEERCRED`). On Windows a named pipe with a random name that only this user
 //! can open, whose clients must run as this user (`partnerit_pipe`). Either way the peer presents the token of a
-//! registered launch, and the protocol is the same. None of this protects against a hostile program of the same user
-//! (plan, "Protection limits").
+//! registered launch, and the protocol is the same. Added with the askpass mode (design `credential-handoff.md`): the
+//! peer must also run [`AskpassConfig::program`], the executable `ssh` is told to run, which a program serving the
+//! endpoint sets to its own ([`crate::askpass_mode::own_exe`]); the check is the MCP server's
+//! ([`partnerit_mcp::runs_executable`]). None of this protects against a hostile program of the same user (plan,
+//! "Protection limits").
 //!
-//! The answer exists only in memory ([`Secret`]), on the socket and in the helper. It is never logged, never in an
+//! The answer exists only in memory ([`Secret`]), on the socket and in the program in askpass mode. It is never logged, never in an
 //! event, never in a tool result.
 
 use std::collections::{BTreeMap, HashMap};
@@ -36,6 +40,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 
+use crate::askpass_mode;
 pub use partnerit_credentials::Secret;
 
 /// What `ssh` (or `su`) asks.
@@ -89,7 +94,7 @@ impl PromptKind {
     }
 }
 
-/// Classifies a question by its text, with the helper's hint (`secret`, `confirm`, `none`) as the second source. The
+/// Classifies a question by its text, with the requester's hint (`secret`, `confirm`, `none`) as the second source. The
 /// texts are OpenSSH's English ones (not localised in the tested builds); a question that matches nothing is
 /// [`PromptKind::Other`], which the window treats as a secret.
 pub fn classify_prompt(hint: &str, text: &str) -> PromptKind {
@@ -137,6 +142,10 @@ pub struct PromptRequest {
     pub text: String,
     /// The host key's fingerprint, for host-key questions.
     pub fingerprint: Option<String>,
+    /// The conversation whose call made `ssh` or `su` ask ([`AskpassLaunch::set_conversation`]), when known: with the
+    /// session it names who caused the question, so the window can show it where that conversation works (owner's
+    /// decision 1 of `credential-handoff.md`). An identifier, never user text.
+    pub conversation: Option<String>,
 }
 
 /// The human's answer.
@@ -159,7 +168,7 @@ pub trait PromptResponder: Send + Sync {
     /// Asks the human. The future is dropped when the question goes away first (then [`PromptResponder::dismissed`]
     /// is called).
     fn ask(&self, req: PromptRequest) -> PromptFuture;
-    /// The question `id` went away before it was answered (its `ssh` ended, the helper gave up): close the window.
+    /// The question `id` went away before it was answered (its `ssh` ended, its askpass process gave up): close the window.
     fn dismissed(&self, _id: u64) {}
     /// Information only (`SSH_ASKPASS_PROMPT=none`, for example "touch your security key"): show it without blocking.
     fn notice(&self, _req: &PromptRequest) {}
@@ -214,8 +223,11 @@ pub struct AskpassConfig {
     /// Directory for the socket; created with mode 0700 if missing. Keep the path short (Unix socket paths are limited
     /// to about 100 bytes). On Windows the pipe is no file; the directory is still the service's private directory.
     pub dir: PathBuf,
-    /// The `partnerit-askpass` executable.
-    pub helper: PathBuf,
+    /// The executable `ssh` runs as `SSH_ASKPASS`, in askpass mode ([`crate::askpass_mode`]); the endpoint answers only
+    /// requesters that run this executable. A program serving the endpoint passes its own
+    /// ([`crate::askpass_mode::own_exe`]); a test passes a program that calls
+    /// [`crate::askpass_mode::run_if_selected`] first.
+    pub program: PathBuf,
     /// Longest wait for the human on one question.
     pub ask_timeout: Duration,
 }
@@ -300,12 +312,14 @@ impl AskpassLaunch {
     pub fn env(&self) -> BTreeMap<String, String> {
         let Some(s) = self.service.upgrade() else { return BTreeMap::new() };
         let mut e = BTreeMap::new();
-        e.insert("SSH_ASKPASS".into(), s.cfg.helper.to_string_lossy().into_owned());
+        e.insert("SSH_ASKPASS".into(), s.cfg.program.to_string_lossy().into_owned());
         e.insert("SSH_ASKPASS_REQUIRE".into(), "force".into());
-        e.insert("PARTNERIT_ASKPASS_SOCK".into(), s.socket.to_string_lossy().into_owned());
-        e.insert("PARTNERIT_ASKPASS_TOKEN".into(), self.token.clone());
-        // The helper waits a little longer than the application, so the application's own limit decides.
-        e.insert("PARTNERIT_ASKPASS_TIMEOUT".into(), (s.cfg.ask_timeout.as_secs() + 15).to_string());
+        // The program `SSH_ASKPASS` names runs in askpass mode because of this variable, never because of its argument.
+        e.insert(askpass_mode::SELECTOR.into(), "1".into());
+        e.insert(askpass_mode::SOCK_VAR.into(), s.socket.to_string_lossy().into_owned());
+        e.insert(askpass_mode::TOKEN_VAR.into(), self.token.clone());
+        // The askpass mode waits a little longer than the endpoint, so the endpoint's own limit decides.
+        e.insert(askpass_mode::TIMEOUT_VAR.into(), (s.cfg.ask_timeout.as_secs() + 15).to_string());
         e
     }
 
@@ -390,7 +404,7 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
-/// Longest request line accepted from the helper.
+/// Longest request line accepted from a requester.
 const MAX_REQUEST: u64 = 64 * 1024;
 
 impl AskpassService {
@@ -414,8 +428,11 @@ impl AskpassService {
         let h = tokio::spawn(async move {
             loop {
                 // The listener admits only clients that run as this user (the counterpart of `SO_PEERCRED`).
-                let Ok((pipe, _pid)) = listener.accept().await else { continue };
+                let Ok((pipe, pid)) = listener.accept().await else { continue };
                 let Some(svc) = weak.upgrade() else { return };
+                if !svc.runs_program(i32::try_from(pid).ok()) {
+                    continue;
+                }
                 let (rd, wr) = tokio::io::split(pipe);
                 tokio::spawn(async move { svc.serve(rd, wr).await });
             }
@@ -483,9 +500,9 @@ impl AskpassService {
         Ok(&self.cfg.dir)
     }
 
-    /// The `partnerit-askpass` executable `ssh` is given (added in work package 1.6c, for the check in `connect`).
-    pub fn helper_path(&self) -> &Path {
-        &self.cfg.helper
+    /// The executable `ssh` is given as `SSH_ASKPASS` ([`AskpassConfig::program`]).
+    pub fn program_path(&self) -> &Path {
+        &self.cfg.program
     }
 
     /// Registers one `ssh` launch; pass [`AskpassLaunch::env`] to it.
@@ -520,10 +537,11 @@ impl AskpassService {
             kind,
             text: text.to_string(),
             fingerprint: if kind.is_host_key() { fingerprint(text) } else { None },
+            conversation: st.conversation(),
         }
     }
 
-    /// Asks the responder, bounded by the timeout, the end of the launch and `gone` (the helper went away).
+    /// Asks the responder, bounded by the timeout, the end of the launch and `gone` (the requester went away).
     async fn ask_bounded<G: Future<Output = ()>>(&self, st: &LaunchState, req: PromptRequest, gone: Option<G>) -> (PromptAnswer, &'static str) {
         let id = req.id;
         let mut closed = st.closed.subscribe();
@@ -563,25 +581,41 @@ impl AskpassService {
         }
     }
 
-    /// A connection closed without an answer: another user, no or a malformed request, an unknown token. The helper
-    /// then exits with code 1 and `ssh` treats it as a cancel.
+    /// A connection closed without an answer: another user, another program, no or a malformed request, an unknown
+    /// token. The askpass mode then exits with code 1 and `ssh` treats it as a cancel.
     fn reject(&self) {
         self.observer.event(&AskpassEvent { launch: 0, session: String::new(), conversation: None, kind: None, outcome: "rejected", fingerprint: None });
+    }
+
+    /// Whether the peer process `pid` runs [`AskpassConfig::program`]; a peer that does not is rejected (closed without
+    /// an answer) and the reason goes to the log, without the question. Added with the askpass mode: the requester
+    /// must be the endpoint's own program, as the MCP server checks its bridges.
+    fn runs_program(&self, pid: Option<i32>) -> bool {
+        if partnerit_mcp::runs_executable(&self.cfg.program, pid) {
+            return true;
+        }
+        eprintln!("[PartnerIT] askpass: a requester was refused: it does not run {}", self.cfg.program.display());
+        self.reject();
+        false
     }
 
     #[cfg(unix)]
     async fn serve_unix(self: Arc<Self>, stream: UnixStream) {
         // Same user only.
         let uid = unsafe { libc::getuid() };
-        match stream.peer_cred() {
-            Ok(c) if c.uid() == uid => {}
+        let pid = match stream.peer_cred() {
+            Ok(c) if c.uid() == uid => c.pid(),
             _ => return self.reject(),
+        };
+        // And the endpoint's own program only.
+        if !self.runs_program(pid) {
+            return;
         }
         let (rd, wr) = stream.into_split();
         self.serve(rd, wr).await
     }
 
-    /// One question of a helper whose user was checked.
+    /// One question of a requester whose user and program were checked.
     async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(self: Arc<Self>, rd: R, mut wr: W) {
         let mut rd = BufReader::new(rd.take(MAX_REQUEST));
         let mut line = String::new();
@@ -624,7 +658,7 @@ impl AskpassService {
             let _ = wr.write_all(reply(false, None).as_bytes()).await;
             return;
         }
-        // The helper closing its end (its ssh was killed) drops the question.
+        // The requester closing its end (its ssh was killed) drops the question.
         let gone = async move {
             let mut b = [0u8; 1];
             loop {
@@ -646,7 +680,7 @@ impl AskpassService {
             (_, PromptAnswer::Text(s)) => reply(true, Some(s.expose())),
             (_, PromptAnswer::Cancel) => {
                 // A cancel, or no answer in time, ends the launch's questions; a question dismissed because the
-                // launch or the helper went away does not need remembering.
+                // launch or the requester went away does not need remembering.
                 if matches!(outcome, "cancelled" | "timed_out" | "no_operator_window") {
                     st.cancelled.send_replace(true);
                 }

@@ -7,7 +7,7 @@
 //!   a local shell: when `ssh` ends, the terminal ends, so a command can never fall through to the local machine (the
 //!   original refused that case with `require_ready`'s "not in SSH" check). The askpass variables go in the terminal's
 //!   environment (`RunSpec`), not on the typed command line.
-//! - The human answers `ssh`'s questions in the application's window through `partnerit-askpass` ([`crate::askpass`]), never
+//! - The human answers `ssh`'s questions in the application's window through the askpass mode ([`crate::askpass`]), never
 //!   in the terminal; with no window the original fell back to the terminal (`tmux attach`).
 //! - Sessions live in memory and are keyed by a fixed id; the name (`ai-<host>`) is what agents use and changes once,
 //!   after login, as in the original.
@@ -466,6 +466,8 @@ pub struct SshManager {
     /// Added in work package 3.2: the SSH tunnels of other layers ([`SshManager::open_forward`]). Not sessions: no tool
     /// of this crate lists or uses them.
     forwards: Mutex<Vec<Arc<forward::ForwardInner>>>,
+    /// The system `ssh` passed [`SshManager::ensure_ssh_client`].
+    ssh_client_ok: AtomicBool,
 }
 
 /// The future a [`ConnectHook`] returns.
@@ -608,7 +610,31 @@ impl SshManager {
             markers: Mutex::new(HashMap::new()),
             connect_hook: std::sync::OnceLock::new(),
             forwards: Mutex::new(Vec::new()),
+            ssh_client_ok: AtomicBool::new(false),
         })
+    }
+
+    /// Refuses when the system `ssh` is missing or not an OpenSSH client 8.4 or later ([`crate::client`]; codes
+    /// `ssh_client_missing`, `ssh_client_unsupported`). A success is remembered for the life of the manager; a failure
+    /// is checked again on the next call, so installing OpenSSH needs no restart.
+    pub(crate) async fn ensure_ssh_client(&self) -> Result<(), Fail> {
+        if self.ssh_client_ok.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let (program, env) = (self.settings.program.clone(), self.settings.env.clone());
+        let checked = tokio::task::spawn_blocking(move || crate::client::check(&program, &env))
+            .await
+            .unwrap_or_else(|e| Err(crate::client::ClientError::Unsupported { found: format!("the check of ssh -V failed: {e}") }));
+        match checked {
+            Ok(_) => {
+                self.ssh_client_ok.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("[PartnerIT] {}: {}", e.code(), e.message());
+                Err(Fail::new(code::USAGE, e.code(), e.message()))
+            }
+        }
     }
 
     /// Attaches the layer whose [`ConnectHook`] adds `knowledge` to a successful connect's result (work package 4.2).
@@ -956,16 +982,9 @@ impl SshManager {
                 return Err(Fail::usage(format!("bad session name: '{}' (required: ai-<host-or-task>)", shown(n))));
             }
         }
-        // Added in work package 1.6c: without the password helper `ssh` could not ask the window anything and would
-        // fail later with an unclear message; say so before anything starts. No fallback to a helper from `PATH`.
-        let helper = self.askpass.helper_path();
-        if !helper.is_file() {
-            return Err(Fail::new(
-                code::USAGE,
-                "askpass_helper_missing",
-                format!("The application's password helper is missing ({}), so SSH sessions cannot be opened. Tell the user: the installation is incomplete.", helper.display()),
-            ));
-        }
+        // Work package 1.6c checked here that the password helper existed. The askpass mode is this program itself, so
+        // the check is now that the system `ssh` can use it (OpenSSH 8.4 or later), before anything starts.
+        self.ensure_ssh_client().await?;
         let wait = wait.unwrap_or(self.settings.connect_wait);
         let guard = self.connect_lock.lock().await;
         // The target already has a session: find it by target, not by name (`@ai_cel`).

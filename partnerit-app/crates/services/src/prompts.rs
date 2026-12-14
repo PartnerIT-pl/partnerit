@@ -6,7 +6,7 @@
 //! gave it, the session, what the launch is for and the host key's fingerprint. Never an answer.
 //!
 //! The typed answer goes page → the `prompt_answer` command → [`Typed`] (the library's [`Secret`] from the moment it
-//! is deserialised) → the waiting question's channel → the askpass endpoint → `partnerit-askpass` → `ssh`. It is not in an
+//! is deserialised) → the waiting question's channel → the askpass endpoint → the core in askpass mode → `ssh`. It is not in an
 //! event, a log line, the audit log or a tool result. A host-key or confirmation question takes only yes or no; a typed
 //! answer to it is refused here (the library would also turn it into `no`).
 
@@ -33,6 +33,10 @@ pub struct QuestionView {
     pub session: String,
     /// What the launch is for, for example `ssh tester@127.0.0.1 port 22`.
     pub purpose: String,
+    /// The conversation whose call made `ssh` or `su` ask, when known (an identifier, as in the audit records and the
+    /// agent launches' `conversation`): with `session` it tells the window where the question belongs (owner's decision
+    /// 1 of `credential-handoff.md`).
+    pub conversation: Option<String>,
     pub fingerprint: Option<String>,
     /// Answered with buttons (accept / refuse), not with a text field.
     pub yes_no: bool,
@@ -46,6 +50,8 @@ pub struct NoticeView {
     pub text: String,
     pub session: String,
     pub purpose: String,
+    /// As in [`QuestionView::conversation`].
+    pub conversation: Option<String>,
 }
 
 /// The whole queue, as the page gets it.
@@ -223,6 +229,7 @@ fn view_of(req: &PromptRequest) -> QuestionView {
         text: req.text.clone(),
         session: req.session.clone(),
         purpose: req.purpose.clone(),
+        conversation: req.conversation.clone(),
         fingerprint: req.fingerprint.clone(),
         yes_no: req.kind.is_yes_no(),
         host_key: req.kind.is_host_key(),
@@ -269,7 +276,7 @@ impl PromptResponder for WindowPrompts {
             if inner.closed {
                 return;
             }
-            inner.notices.push(NoticeView { id: req.id, text: req.text.clone(), session: req.session.clone(), purpose: req.purpose.clone() });
+            inner.notices.push(NoticeView { id: req.id, text: req.text.clone(), session: req.session.clone(), purpose: req.purpose.clone(), conversation: req.conversation.clone() });
             let extra = inner.notices.len().saturating_sub(MAX_NOTICES);
             inner.notices.drain(..extra);
         }
@@ -292,6 +299,7 @@ mod tests {
             kind,
             text: text.into(),
             fingerprint: if kind.is_host_key() { Some("SHA256:fake".into()) } else { None },
+            conversation: Some("conv-prompts-test".into()),
         }
     }
 

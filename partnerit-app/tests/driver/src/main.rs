@@ -685,8 +685,15 @@ async fn cmd_interactive(o: Opts) -> R<()> {
     )
 }
 
-#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() {
+fn main() {
+    // First, before the arguments and the runtime: `ssh` runs this program as its `SSH_ASKPASS` (the driver's endpoint
+    // names its own executable, `ssh.rs`), as it runs the core. With the askpass selector this never returns.
+    partnerit_ssh::askpass_mode::run_if_selected();
+    let _ = partnerit_ssh::askpass_mode::own_exe();
+    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime").block_on(async_main())
+}
+
+async fn async_main() {
     // The services' runtime is the driver's: the in-process terminals (`pty.rs`) run their tasks on it.
     partnerit_services::rt::set(tokio::runtime::Handle::current());
     let o = parse();

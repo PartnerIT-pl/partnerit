@@ -174,7 +174,7 @@ pub async fn one_cli_state(cli: CliKind, env: BTreeMap<String, String>) -> Resul
         .map_err(|e| ApiError::with("agent_start_failed", json!({ "detail": e.to_string() })))
 }
 
-/// The helpers next to the application's executable, where the bundle puts them (like `partnerit-askpass`). Never from
+/// The helpers next to the application's executable, where the bundle puts them (the MCP and hook bridges). Never from
 /// `PATH`: the host's peer check accepts only these files.
 pub fn bridges(exe: Option<&Path>) -> (PathBuf, PathBuf) {
     let dir = exe.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/nonexistent"));

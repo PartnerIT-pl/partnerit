@@ -235,9 +235,13 @@ pub struct ServicesConfig {
     pub runtime_dir: PathBuf,
     /// Where the bundle keeps its resources (the bundled `bd`), when known.
     pub resource_dir: Option<PathBuf>,
-    /// Where the helpers are (`partnerit-askpass`, `partnerit-mcp-bridge`, `partnerit-hook-bridge`): the directory of the
-    /// program's executable ([`helper_dir`]).
+    /// Where the helpers are (`partnerit-mcp-bridge`, `partnerit-hook-bridge`): the directory of the program's
+    /// executable ([`helper_dir`]).
     pub helper_dir: PathBuf,
+    /// The program `ssh` runs in askpass mode for the password endpoint, and the only executable the endpoint answers
+    /// (`partnerit_ssh::AskpassConfig::program`): the core's own executable (`partnerit_ssh::askpass_mode::own_exe`).
+    /// It replaces the separate helper `partnerit-askpass`.
+    pub askpass_program: PathBuf,
     /// The core these services run in, named in `data.context.core` of every audit record ([`crate::core_identity`]).
     pub core: CoreContext,
     /// The standalone work mode: no login, no server, no synchronisation.
@@ -253,6 +257,7 @@ pub struct Services {
     manager: Arc<Manager>,
     resource_dir: Option<PathBuf>,
     helper_dir: PathBuf,
+    askpass_program: PathBuf,
     core: CoreContext,
     hooks: TestHooks,
     gate: Arc<Gate>,
@@ -321,17 +326,7 @@ pub fn runtime_dir(iso: Isolation, user: &str) -> PathBuf {
     }
 }
 
-/// The password helper next to the application's executable, where the bundle puts it (Tauri's `externalBin` lands
-/// beside the main binary; the self-test build puts it there with cargo). Never a helper from `PATH`: when it is
-/// missing, `tmux_ssh_connect` fails and says so.
-pub fn askpass_helper(exe: Option<&Path>) -> PathBuf {
-    exe.and_then(Path::parent).map(|d| d.join(ASKPASS_NAME)).unwrap_or_else(|| PathBuf::from("/nonexistent").join(ASKPASS_NAME))
-}
-
-/// The file name of the password helper.
-const ASKPASS_NAME: &str = if cfg!(windows) { "partnerit-askpass.exe" } else { "partnerit-askpass" };
-
-/// The directory of this program's executable, where the helpers are (see [`askpass_helper`]).
+/// The directory of this program's executable, where the helpers are (the bridges of the agent launches).
 pub fn helper_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("/nonexistent"))
 }
@@ -395,7 +390,7 @@ fn end_code(reason: partnerit_auth::EndReason) -> &'static str {
 impl Services {
     /// `data_dir` is the directory of the work mode in force (`settings::data_dir_for`).
     pub fn new(config: ServicesConfig) -> Arc<Services> {
-        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, helper_dir, core, standalone, hooks } = config;
+        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, helper_dir, askpass_program, core, standalone, hooks } = config;
         let operator = {
             let ui = ui.clone();
             Operator::new(Arc::new(move || ui.attached()), Arc::new(partnerit_secrets::AuditRedactor))
@@ -407,6 +402,7 @@ impl Services {
             manager,
             resource_dir,
             helper_dir,
+            askpass_program,
             core,
             hooks,
             gate,
@@ -878,12 +874,8 @@ impl Services {
         let prompts = Arc::new(WindowPrompts::new(move |view| emit_prompts(&*ui, view)));
         prompts.set_operator(self.operator.clone());
         let askpass_dir = self.runtime_dir.join("askpass");
-        let helper = self.helper_dir.join(ASKPASS_NAME);
-        if !helper.is_file() {
-            eprintln!("[PartnerIT] the password helper is missing at {}; SSH connections will be refused", helper.display());
-        }
         let askpass = AskpassService::start(
-            AskpassConfig { dir: askpass_dir.clone(), helper, ask_timeout: ASK_TIMEOUT },
+            AskpassConfig { dir: askpass_dir.clone(), program: self.askpass_program.clone(), ask_timeout: ASK_TIMEOUT },
             prompts.clone(),
             Arc::new(AskpassAudit::new(audit.clone(), user.clone())),
         )
@@ -1634,6 +1626,7 @@ mod tests {
             runtime_dir: dir.join("run"),
             resource_dir: None,
             helper_dir: dir.join("bin"),
+            askpass_program: dir.join("bin/partnerit-core"),
             core: test_core(),
             standalone: true,
             hooks: Default::default(),
@@ -1793,12 +1786,6 @@ mod tests {
         std::fs::rename(dir.path().join("audit/dev-1.jsonl"), dir.path().join("audit/dev-2.jsonl")).unwrap();
         let failure = open_audit(dir.path(), "dev-2", &test_core()).err().expect("the file belongs to dev-1");
         assert_eq!(failure.code, tools_status::AUDIT_UNWRITABLE);
-    }
-
-    #[test]
-    fn the_helper_is_looked_for_next_to_the_executable_only() {
-        assert_eq!(askpass_helper(Some(Path::new("/opt/app/partnerit-app"))), PathBuf::from("/opt/app/partnerit-askpass"));
-        assert!(!askpass_helper(None).is_file());
     }
 
     #[test]

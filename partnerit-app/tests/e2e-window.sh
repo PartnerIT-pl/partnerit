@@ -221,9 +221,9 @@ if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   echo "# building the window (release, feature ui-selftest, target $TARGET)"
   fg_run in_dir "$APP" env CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-app --features ui-selftest >"$WORK/cargo-build.log" 2>&1 \
     || { echo "FAIL: the window did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
-  # The helpers go next to the executable, where the window looks for them (the password helper and the two bridges of
-  # the agent launches).
-  fg_run in_dir "$APP" env CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" cargo build --release -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge >>"$WORK/cargo-build.log" 2>&1 \
+  # The helpers go next to the executable, where the window looks for them (the two bridges of the agent launches; the
+  # core next to the window answers `ssh`'s questions in its own askpass mode).
+  fg_run in_dir "$APP" env CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" cargo build --release -p partnerit-mcp-bridge -p partnerit-hook-bridge >>"$WORK/cargo-build.log" 2>&1 \
     || { echo "FAIL: the helpers did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
   # The self-test's core: the window's build copied the plain core of sidecars/bin next to it; the self-test's tool
   # calls need the core's test driver (src/test_driver.rs, the feature test-driver). It is built into the self-test's
@@ -256,7 +256,7 @@ else
   fi
 fi
 [ -x "$BIN" ] || { echo "FAIL: $BIN does not exist"; exit 1; }
-for h in partnerit-askpass partnerit-mcp-bridge partnerit-hook-bridge; do
+for h in partnerit-mcp-bridge partnerit-hook-bridge; do
   [ -x "$TARGET/release/$h" ] || { echo "FAIL: $TARGET/release/$h does not exist"; exit 1; }
 done
 # The marker is the test conversation's id, which the core keeps as data. The command name `test_tool_call` is not a
@@ -830,7 +830,7 @@ audit_lines() { local f; f=$(audit_file); if [ -n "$f" ]; then grep -c . "$f" ||
 # A saved paid case is reused only for the same build and case definition (job-f5w; the page's selftest code is in BIN).
 E2E_DONE=run.json
 source "$APP/tests/e2e_cache.sh"
-e2e_cache_init --bin "$BIN" "$TARGET/release/partnerit-askpass" "$TARGET/release/partnerit-mcp-bridge" "$TARGET/release/partnerit-hook-bridge" \
+e2e_cache_init --bin "$BIN" "$TARGET/release/partnerit-mcp-bridge" "$TARGET/release/partnerit-hook-bridge" \
   "$APP/sidecars/bin/partnerit-core-$(rustc -vV | sed -n 's/^host: //p')" \
   --def "${BASH_SOURCE[0]}" "$APP/tests/window/agent_assert.py" "$APP/tests/window/report.mjs"
 

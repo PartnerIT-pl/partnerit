@@ -548,13 +548,18 @@ mod tests {
         use partnerit_core_client::{EnvPolicy, InProcessTransport};
         use partnerit_ssh::askpass::{AskpassConfig, AskpassService};
         let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        // The askpass helper in `target/debug` (the test executable is in a build directory of its own), built when stale.
+        // The program `ssh` runs in askpass mode: the example `askpass_program` of partnerit-ssh in `target/debug`
+        // (a test executable cannot run in askpass mode itself), built when stale. The core uses its own executable.
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let st = Command::new(cargo).args(["build", "-q", "-p", "partnerit-askpass"]).current_dir(&app_dir).status().expect("cargo build partnerit-askpass");
-        assert!(st.success(), "building partnerit-askpass failed");
+        let st = Command::new(cargo)
+            .args(["build", "-q", "-p", "partnerit-ssh", "--example", "askpass_program"])
+            .current_dir(&app_dir)
+            .status()
+            .expect("cargo build --example askpass_program");
+        assert!(st.success(), "building the example askpass_program failed");
         let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| app_dir.join("target"));
-        let helper = target.join("debug/partnerit-askpass");
-        assert!(helper.is_file(), "{} missing", helper.display());
+        let program = target.join("debug/examples/askpass_program");
+        assert!(program.is_file(), "{} missing", program.display());
         // In /tmp: the askpass socket's path is limited to about 100 bytes.
         let dir = tempfile::Builder::new().prefix("partnerit-test-").tempdir_in("/tmp").unwrap();
         let home = dir.path().join("home");
@@ -599,7 +604,7 @@ mod tests {
             })
         };
         let askpass = AskpassService::start(
-            AskpassConfig { dir: dir.path().join("ap"), helper, ask_timeout: Duration::from_secs(60) },
+            AskpassConfig { dir: dir.path().join("ap"), program, ask_timeout: Duration::from_secs(60) },
             prompts,
             Arc::new(partnerit_ssh::audit::AskpassAudit::new(audit.clone(), Some("user-test".into()))),
         )
@@ -738,7 +743,7 @@ mod tests {
         assert!(ended[0].contains("the user logged out") && !ended[0].contains("tunnel ended"), "the end of the login is the reason, not a dying tunnel: {}", ended[0]);
         assert!(audit_text.contains("ssh_forward_closed") && audit_text.lines().filter(|l| l.contains("ssh_forward_closed")).all(|l| l.contains("the user logged out")));
 
-        // Nothing of this test is left: no ssh or askpass helper process names its state directory.
+        // Nothing of this test is left: no ssh or askpass process names its state directory.
         let SshSide { mgr, client, pty, askpass, dir: ssh_dir, .. } = ssh;
         drop(mgr);
         assert_eq!(askpass.launches(), 0, "askpass launches left");

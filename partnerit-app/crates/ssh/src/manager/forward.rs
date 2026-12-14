@@ -322,14 +322,7 @@ impl SshManager {
         if remote_port == 0 {
             return Err(Fail::usage("port out of range 1-65535: 0"));
         }
-        let helper = self.askpass.helper_path();
-        if !helper.is_file() {
-            return Err(Fail::new(
-                code::USAGE,
-                "askpass_helper_missing",
-                format!("The application's password helper is missing ({}), so SSH tunnels cannot be opened. Tell the user: the installation is incomplete.", helper.display()),
-            ));
-        }
+        self.ensure_ssh_client().await?;
         let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(unix)]
         let local = unix_local_end(&self.askpass, id)?;

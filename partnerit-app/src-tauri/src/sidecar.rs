@@ -50,19 +50,6 @@ pub fn locate() -> Result<PathBuf, ApiError> {
     locate_from(&exe, &installed_places(), std::env::var_os("PATH"))
 }
 
-/// A program the core package installs beside the core (for example `partnerit-askpass`): next to the window's
-/// executable, else in the directory of the core.
-pub fn helper(name: &str) -> PathBuf {
-    let next_to_exe = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name)));
-    if let Some(p) = next_to_exe.as_ref().filter(|p| p.is_file()) {
-        return p.clone();
-    }
-    match locate().ok().and_then(|core| core.parent().map(|d| d.join(name))) {
-        Some(p) if p.is_file() => p,
-        _ => next_to_exe.unwrap_or_else(|| PathBuf::from("/nonexistent").join(name)),
-    }
-}
-
 /// The testable part.
 fn locate_from(exe: &Path, installed: &[PathBuf], path: Option<OsString>) -> Result<PathBuf, ApiError> {
     let next_to_exe = exe.parent().map(|d| d.join(file_name()));

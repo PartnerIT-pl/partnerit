@@ -250,7 +250,7 @@ build_core_binary() { # <triple>
 extras_built=""
 build_core_extras() { # <triple>
   [ "$extras_built" != "$1" ] || return 0
-  step_in "$PA" env -u CARGO_TARGET_DIR "${LIMITED[@]}" cargo build --release --locked -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge || return 1
+  step_in "$PA" env -u CARGO_TARGET_DIR "${LIMITED[@]}" cargo build --release --locked -p partnerit-mcp-bridge -p partnerit-hook-bridge || return 1
   step "${LIMITED[@]}" "$PA/sidecars/fetch.sh" || return 1
   extras_built="$1"
 }
@@ -378,7 +378,7 @@ build_core() { # <os>
   if [ "$os" = linux ]; then build_core_packages; else build_core_archive "$triple"; fi
 }
 
-CORE_HELPERS="partnerit-askpass partnerit-mcp-bridge partnerit-hook-bridge"
+CORE_HELPERS="partnerit-mcp-bridge partnerit-hook-bridge"
 
 # Copies the helpers (stripped) and the pinned bd of the host's target into <dir>/release, where the package metadata of
 # partnerit-core/Cargo.toml names them: release/<helper> and release/bd-stage/bin/<triple>/bd (laid out below the private directory by the glob).

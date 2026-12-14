@@ -55,7 +55,7 @@
 #                       forwarded display; on a server without the SECURITY extension untrusted forwarding brings no
 #                       display (the welcome's `x11` is false) and trusted works; the account's core keeps no DISPLAY.
 #   ssh-password (9.7)  from the client, over the system `ssh` by the operator's (visibly fake) password, through the
-#                       real askpass helper `partnerit-askpass` and the window client's askpass endpoint: the first
+#                       window client in askpass mode and its askpass endpoint: the first
 #                       pairing asks the password once (one SSH login), a link after a break and a first link of a
 #                       paired key ask it once each and do not pair; the password is in no report, no file and no
 #                       journal on the jumphost or the client.
@@ -318,10 +318,10 @@ bed_up() {
 # ---- the programs
 # build_programs: the core, the helpers of its agent launches and the headless window client from the working tree (a
 # heavy build, one at a time on this workstation); sets CORE_PROGRAM (the core as a release has it: no test-driver
-# feature), WINDOW_PROGRAM, ASKPASS_PROGRAM and the two bridges to copies of the built executables.
+# feature), WINDOW_PROGRAM and the two bridges to copies of the built executables.
 build_programs() {
   echo "# building partnerit-core and partnerit-test-window"
-  fg_run in_dir "$APP" "${HEAVY[@]}" cargo build -q -p partnerit-core -p partnerit-askpass -p partnerit-mcp-bridge -p partnerit-hook-bridge \
+  fg_run in_dir "$APP" "${HEAVY[@]}" cargo build -q -p partnerit-core -p partnerit-mcp-bridge -p partnerit-hook-bridge \
     -p partnerit-test-window --features partnerit-test-window/test-driver \
     --message-format=json >"$WORK/cargo-build.json" 2>"$WORK/cargo-build.log" \
     || { echo "FAIL: the build of partnerit-core and partnerit-test-window"; tail -20 "$WORK/cargo-build.log"; return 1; }
@@ -329,15 +329,14 @@ build_programs() {
   # The copies matter: a second build (build_td_core) replaces target/debug/partnerit-core.
   mkdir -p "$WORK/programs"
   local name
-  for name in partnerit-core partnerit-test-window partnerit-askpass partnerit-mcp-bridge partnerit-hook-bridge; do
+  for name in partnerit-core partnerit-test-window partnerit-mcp-bridge partnerit-hook-bridge; do
     cp "$(built "$name")" "$WORK/programs/$name" 2>/dev/null || { echo "FAIL: the built program $name was not found"; return 1; }
   done
   CORE_PROGRAM=$WORK/programs/partnerit-core
   WINDOW_PROGRAM=$WORK/programs/partnerit-test-window
-  ASKPASS_PROGRAM=$WORK/programs/partnerit-askpass
   MCP_BRIDGE_PROGRAM=$WORK/programs/partnerit-mcp-bridge
   HOOK_BRIDGE_PROGRAM=$WORK/programs/partnerit-hook-bridge
-  [ -x "$CORE_PROGRAM" ] && [ -x "$WINDOW_PROGRAM" ] && [ -x "$ASKPASS_PROGRAM" ] || { echo "FAIL: the built programs were not found"; return 1; }
+  [ -x "$CORE_PROGRAM" ] && [ -x "$WINDOW_PROGRAM" ] || { echo "FAIL: the built programs were not found"; return 1; }
 }
 
 # build_td_core: the core with its test-driver feature (partnerit-core/src/test_driver.rs: `test_tool_call`,
@@ -360,14 +359,12 @@ install_programs() {
   docker cp "$CORE_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-core" >/dev/null || return 1
   docker cp "$WINDOW_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-test-window" >/dev/null || return 1
   docker cp "$WINDOW_PROGRAM" "$C_CLIENT:$CLIENT_BIN/partnerit-test-window" >/dev/null || return 1
-  docker cp "$ASKPASS_PROGRAM" "$C_CLIENT:$CLIENT_BIN/partnerit-askpass" >/dev/null || return 1
   # The helpers of the core's agent launches are found in the program's own directory.
   docker cp "$MCP_BRIDGE_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-mcp-bridge" >/dev/null || return 1
   docker cp "$HOOK_BRIDGE_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-hook-bridge" >/dev/null || return 1
-  docker cp "$ASKPASS_PROGRAM" "$C_CORE:$CORE_BIN/partnerit-askpass" >/dev/null || return 1
-  jh_exec chown root:root "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" "$CORE_BIN/partnerit-mcp-bridge" "$CORE_BIN/partnerit-hook-bridge" "$CORE_BIN/partnerit-askpass" || return 1
-  jh_exec chmod 755 "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" "$CORE_BIN/partnerit-mcp-bridge" "$CORE_BIN/partnerit-hook-bridge" "$CORE_BIN/partnerit-askpass" || return 1
-  client_exec chmod 755 "$CLIENT_BIN/partnerit-test-window" "$CLIENT_BIN/partnerit-askpass" || return 1
+  jh_exec chown root:root "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" "$CORE_BIN/partnerit-mcp-bridge" "$CORE_BIN/partnerit-hook-bridge" || return 1
+  jh_exec chmod 755 "$CORE_BIN/partnerit-core" "$CORE_BIN/partnerit-test-window" "$CORE_BIN/partnerit-mcp-bridge" "$CORE_BIN/partnerit-hook-bridge" || return 1
+  client_exec chmod 755 "$CLIENT_BIN/partnerit-test-window" || return 1
   # The containers run Debian stable; a program built against a newer glibc does not start there.
   for p in "jh_exec $CORE_BIN/partnerit-core --version" "client_exec $CLIENT_BIN/partnerit-test-window --help"; do
     # shellcheck disable=SC2086
@@ -727,7 +724,7 @@ case_x11() {
 # The operator's password in the jumphost image (tests/jumphost/Dockerfile.core): a visibly fake test value.
 SSH_PASSWORD=fake-operator-password-0003
 # window_ssh_password <key> [options…]: the client links the jumphost's core over the system `ssh` by the operator's
-# password. `ssh` asks through the real askpass helper; the window client answers a password question from its
+# password. `ssh` asks through the window client in askpass mode; the window client answers a password question from its
 # environment (the variable is passed by name, so the value is on no command line).
 window_ssh_password() {
   local key=$1; shift
@@ -735,7 +732,7 @@ window_ssh_password() {
     "$CLIENT_BIN/partnerit-test-window" --key "$key" ssh --destination "operator@$IP_CORE_FRONT" \
     --option PreferredAuthentications=password --option PubkeyAuthentication=no --option NumberOfPasswordPrompts=1 \
     --option StrictHostKeyChecking=accept-new --option UserKnownHostsFile=/home/window/known_hosts-pw \
-    --askpass "$CLIENT_BIN/partnerit-askpass" --askpass-answer password:PARTNERIT_TEST_SSH_PASSWORD "$@"
+    --askpass --askpass-answer password:PARTNERIT_TEST_SSH_PASSWORD "$@"
 }
 # asked <json>: the kinds of the questions `ssh` asked through the askpass endpoint, space-separated.
 asked() { python3 -c 'import json,sys; print(" ".join(q["kind"] for q in json.loads(sys.argv[1]).get("askpass", [])))' "$1" 2>/dev/null; }

@@ -20,8 +20,8 @@ path = "src/main.rs"
 [features]
 # Test-only: the `test_tool_call` command (src/test_driver.rs), a direct tool call without an agent. It turns on
 # `partnerit-mcp/test-driver`; partnerit-app/scripts/check-release-has-no-test-driver.sh fails when a default-feature
-# build has it. It turns on `partnerit-services/test-driver` (the web tools' `web_relay_asked` records). It also links `partnerit-ssh` for the type of the self-test's SSH isolation hook (src/test_driver.rs).
-test-driver = ["partnerit-mcp/test-driver", "partnerit-services/test-driver", "dep:partnerit-ssh", "dep:partnerit-systems"]
+# build has it. It turns on `partnerit-services/test-driver` (the web tools' `web_relay_asked` records).
+test-driver = ["partnerit-mcp/test-driver", "partnerit-services/test-driver", "dep:partnerit-systems"]
 
 [[test]]
 name = "ssh_audit"
@@ -52,8 +52,9 @@ partnerit-identity = { path = "../partnerit-app/crates/identity" }
 partnerit-audit = { path = "../partnerit-app/crates/audit" }
 # The login of the server mode (src/login.rs): the core is the OAuth client of its device.
 partnerit-auth = { path = "../partnerit-app/crates/auth" }
-# Test-only (feature `test-driver`): the SSH settings type of the self-test's isolation hook (src/test_driver.rs).
-partnerit-ssh = { path = "../partnerit-app/crates/ssh", optional = true }
+# The askpass mode `main()` checks first (`askpass_mode`); also the SSH settings type of the self-test's isolation hook
+# (src/test_driver.rs, feature `test-driver`).
+partnerit-ssh = { path = "../partnerit-app/crates/ssh" }
 # Test-only (feature `test-driver`): the evidence of a host the self-test has the registry record (`test_observe_host`).
 partnerit-systems = { path = "../partnerit-app/crates/systems", optional = true }
 # The server's address: the one destination of `relay.open`.
@@ -119,7 +120,6 @@ recommends = "tigervnc-standalone-server, polkitd"
 maintainer-scripts = "packaging/debian/"
 assets = [
     ["target/release/partnerit-core", "usr/bin/", "755"],
-    ["target/release/partnerit-askpass", "usr/bin/", "755"],
     ["target/release/partnerit-mcp-bridge", "usr/bin/", "755"],
     ["target/release/partnerit-hook-bridge", "usr/bin/", "755"],
     ["target/release/bd-stage/**/bd", "usr/lib/partnerit-core/sidecars/bin/", "755"],
@@ -143,7 +143,6 @@ auto-req = "no"
 post_install_script = "systemd-sysusers partnerit-core-front.conf || :; [ -d /run/systemd/system ] && systemctl daemon-reload || :"
 assets = [
     { source = "target/release/partnerit-core", dest = "/usr/bin/partnerit-core", mode = "755" },
-    { source = "target/release/partnerit-askpass", dest = "/usr/bin/partnerit-askpass", mode = "755" },
     { source = "target/release/partnerit-mcp-bridge", dest = "/usr/bin/partnerit-mcp-bridge", mode = "755" },
     { source = "target/release/partnerit-hook-bridge", dest = "/usr/bin/partnerit-hook-bridge", mode = "755" },
     { source = "target/release/bd-stage/**/bd", dest = "/usr/lib/partnerit-core/sidecars/", mode = "755" },

@@ -249,6 +249,14 @@ fn same_user(peer_uid: u32, me: u32) -> bool {
 
 fn exe_matches(expected: &Option<PathBuf>, pid: Option<i32>) -> bool {
     let Some(expected) = expected else { return true };
+    runs_executable(expected, pid)
+}
+
+/// Whether the process `pid` runs the executable `expected` (both paths canonicalised; `false` when the process's
+/// executable cannot be read). The peer check of this server, shared with the askpass endpoint of `partnerit-ssh`,
+/// whose requester must run the endpoint's own program. A hindrance against a confused agent, not a security
+/// boundary (plan, "Protection limits").
+pub fn runs_executable(expected: &Path, pid: Option<i32>) -> bool {
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     peer_exe(pid).is_some_and(|actual| canon(&actual) == canon(expected))
 }

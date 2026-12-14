@@ -3711,14 +3711,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "partnerit-askpass"
-version = "0.1.0"
-dependencies = [
- "partnerit-pipe",
- "serde_json",
-]
-
-[[package]]
 name = "partnerit-audit"
 version = "0.1.0"
 dependencies = [

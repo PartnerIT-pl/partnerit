@@ -238,6 +238,12 @@ fn top_level() -> i32 {
 }
 
 fn main() {
+    // First, before the arguments, logging and any runtime: `ssh` runs this program as its `SSH_ASKPASS`, with the
+    // askpass selector in the environment and the question as the one argument (design `credential-handoff.md`). With
+    // the selector this never returns.
+    partnerit_ssh::askpass_mode::run_if_selected();
+    // The executable this core started from, read once now: the program `ssh` is told to run in askpass mode.
+    let _ = partnerit_ssh::askpass_mode::own_exe();
     match std::env::args_os().nth(1).and_then(|a| a.into_string().ok()).as_deref() {
         Some("serve") => std::process::exit(serve_main()),
         Some("start") => std::process::exit(start_main()),
@@ -692,6 +698,7 @@ fn serve_main() -> i32 {
         state_dir: places.state_dir.clone(),
         data_dir: places.data_dir.clone(),
         helper_dir: partnerit_services::services::helper_dir(),
+        askpass_program: partnerit_ssh::askpass_mode::own_exe().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/nonexistent/partnerit-core")),
         resource_dir: std::env::current_exe().ok().and_then(|exe| partnerit_core::bundle_resource_dir(&exe)),
         env,
         hooks: test_hooks(&args),

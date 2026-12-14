@@ -71,7 +71,12 @@ impl Ssh {
         let pty = Pty::start(dir.path()).await?;
         let client = pty.client();
         let askpass = AskpassService::start(
-            AskpassConfig { dir: dir.path().join("ap"), helper: partnerit_services::services::askpass_helper(std::env::current_exe().ok().as_deref()), ask_timeout: Duration::from_secs(60) },
+            // `ssh` runs the driver itself in askpass mode (`main`), as it runs the core.
+            AskpassConfig {
+                dir: dir.path().join("ap"),
+                program: partnerit_ssh::askpass_mode::own_exe().map(Path::to_path_buf).ok_or("the driver's own executable is unknown")?,
+                ask_timeout: Duration::from_secs(60),
+            },
             script.clone(),
             Arc::new(AskpassAudit::new(app.audit.clone(), Some("user-test-driver".into()))),
         )?;

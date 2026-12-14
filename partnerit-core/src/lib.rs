@@ -95,8 +95,12 @@ pub struct Settings {
     pub state_dir: PathBuf,
     /// Where the core keeps its data: the instance id, `authorized_windows`, the audit log, the stores.
     pub data_dir: PathBuf,
-    /// Where the helper programs are (`partnerit-askpass`, the MCP bridges): the program's own directory.
+    /// Where the helper programs are (the MCP bridges): the program's own directory.
     pub helper_dir: PathBuf,
+    /// The program `ssh` runs as `SSH_ASKPASS`, in askpass mode: the core's own executable
+    /// (`partnerit_ssh::askpass_mode::own_exe`), which replaced the helper `partnerit-askpass`. The password endpoint
+    /// answers only requesters that run it.
+    pub askpass_program: PathBuf,
     pub resource_dir: Option<PathBuf>,
     /// The environment of the programs in the core's terminals.
     pub env: Vec<(OsString, OsString)>,
@@ -143,7 +147,7 @@ impl Program {
     /// only with a valid ticket (restored from the cache, renewed, or from the next login), and a core without one
     /// starts and waits for the login.
     pub async fn start(settings: Settings) -> io::Result<Program> {
-        let Settings { state_dir, data_dir, helper_dir, resource_dir, env, hooks, login, switches, wss_tls, display, web_local, work_mode } = settings;
+        let Settings { state_dir, data_dir, helper_dir, askpass_program, resource_dir, env, hooks, login, switches, wss_tls, display, web_local, work_mode } = settings;
         #[cfg(feature = "test-driver")]
         let hooks = with_test_hooks(hooks, &data_dir);
         create_private_dir(&state_dir)?;
@@ -167,6 +171,7 @@ impl Program {
             runtime_dir: state_dir.join("run"),
             resource_dir,
             helper_dir,
+            askpass_program,
             core: core.clone(),
             standalone,
             hooks,

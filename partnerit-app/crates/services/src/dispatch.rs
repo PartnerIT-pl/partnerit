@@ -655,6 +655,7 @@ mod tests {
             runtime_dir: dir.join("run"),
             resource_dir: None,
             helper_dir: dir.join("bin"),
+            askpass_program: dir.join("bin/partnerit-core"),
             core: crate::services::test_core(),
             standalone: true,
             hooks: Default::default(),

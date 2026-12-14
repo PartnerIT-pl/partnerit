@@ -58,6 +58,8 @@ impl Core {
             state_dir: dir.path().join("s"),
             data_dir: data.clone(),
             helper_dir,
+            // The core's own program, built by cargo for the integration tests: in askpass mode it answers `ssh`.
+            askpass_program: PathBuf::from(env!("CARGO_BIN_EXE_partnerit-core")),
             resource_dir: None,
             env: vec![("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()), ("LANG".into(), "C.UTF-8".into()), ("TERM".into(), "xterm-256color".into())],
             hooks,

@@ -1,4 +1,4 @@
-//! The blocking client of the helper programs (`partnerit-askpass`, `partnerit-mcp-bridge`, `partnerit-hook-bridge`).
+//! The blocking client of the helper programs (the askpass mode of `partnerit-ssh`, `partnerit-mcp-bridge`, `partnerit-hook-bridge`).
 //!
 //! The handle is opened for overlapped I/O although every call blocks: a pipe handle opened for synchronous I/O
 //! serialises its calls, so a read waiting in one thread would hold back a write from another (the MCP bridge copies

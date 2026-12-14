@@ -43,7 +43,7 @@ Links:
   Both WSS links take --connect <address>: connect to that address (an IP) instead of <jumphost>, which then names
   only the server name, for a jumphost without a DNS name.
   ssh --destination <[user@]host> [--option <Key=Value>]... [--forward-agent] [--x11 off|untrusted|trusted] [--no-pairing]
-      [--askpass <partnerit-askpass> [--askpass-answer <kind>:<variable>]...]
+      [--askpass [--askpass-answer <kind>:<variable>]...]
         Link over the system `ssh`: `ssh -T <options> <destination> partnerit-core stdio`, where the core of the
         account attaches or starts. The first link of a key the core does not accept pairs in the same SSH login
         (`partnerit-core stdio --pair-for <key>` sends the code); --no-pairing links as the window does after a
@@ -51,7 +51,7 @@ Links:
         the window's setting of the core does: untrusted (`-X` with the explicit trust options) or trusted (`-Y`); the
         report says whether a display arrived at the core (`link.x11`). Without --askpass the login is by key: pass IdentityFile, BatchMode and the host-key options with
         --option; its questions are never answered, so a login that needs one fails. With --askpass `ssh` asks its
-        questions through that helper and an askpass endpoint of this program, as the window's own SSH links do;
+        questions through this program in askpass mode and an askpass endpoint of this program, as the core does;
         every question is reported (`askpass`: its kind and public text, never an answer). --askpass-answer
         answers every question of <kind> (password, passphrase, …) with the value of the environment variable
         <variable> (never from the command line); a question without an answer is cancelled.
@@ -122,9 +122,9 @@ enum Link {
     Ssh { ssh: Ssh, pairing: bool, askpass: Option<Askpass> },
 }
 
-/// The askpass endpoint of an SSH link: the helper `ssh` runs, and the scripted answers (kind, environment variable).
+/// The askpass endpoint of an SSH link: the scripted answers (kind, environment variable). `ssh` runs this program
+/// itself in askpass mode (`main`).
 struct Askpass {
-    helper: PathBuf,
     answers: Vec<(String, String)>,
 }
 
@@ -206,7 +206,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
     let (mut destination, mut options, mut forward_agent, mut pairing) = (None, Vec::new(), false, true);
     let mut x11 = X11Mode::Off;
     let mut shell = None;
-    let (mut askpass_helper, mut askpass_answers) = (None, Vec::new());
+    let (mut askpass, mut askpass_answers) = (false, Vec::new());
     let (mut steps, mut rules) = (Vec::new(), Vec::new());
     let (mut target_destination, mut target_options) = (None, Vec::new());
     let mut web_local = None;
@@ -228,7 +228,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
                 }
             }
             "--no-pairing" => pairing = false,
-            "--askpass" => askpass_helper = Some(PathBuf::from(value(&mut it, &a)?)),
+            "--askpass" => askpass = true,
             "--askpass-answer" => {
                 let v = value(&mut it, &a)?;
                 let (kind, variable) = v.split_once(':').ok_or("--askpass-answer needs <kind>:<variable>")?;
@@ -308,7 +308,7 @@ fn parse(args: Vec<String>) -> Result<Script, String> {
         Some("wss-pair") => Link::WssPair { target: target(host, account)?, code: code.ok_or("--code is required")?, pin: pin.ok_or("--pin is required")? },
         Some("wss") => Link::Wss { target: target(host, account)?, pin: pin.ok_or("--pin is required")? },
         Some("ssh") => {
-            let askpass = askpass_helper.map(|helper| Askpass { helper, answers: askpass_answers });
+            let askpass = askpass.then_some(Askpass { answers: askpass_answers });
             Link::Ssh { ssh: Ssh { destination: destination.ok_or("--destination is required")?, options, forward_agent, x11 }, pairing, askpass }
         }
         _ => return Err("name the link: local, wss-pair, wss or ssh".into()),
@@ -554,7 +554,8 @@ async fn open(script: &Script, key: &WindowKeyPair) -> Result<(Value, WindowEnd,
             let env = match askpass {
                 None => Default::default(),
                 Some(a) => {
-                    let cfg = partnerit_ssh::AskpassConfig { dir: askpass_dir(), helper: a.helper.clone(), ask_timeout: Duration::from_secs(60) };
+                    let program = partnerit_ssh::askpass_mode::own_exe().ok_or_else(|| json!({"code": "askpass_unavailable", "message": "this program's executable is unknown"}))?;
+                    let cfg = partnerit_ssh::AskpassConfig { dir: askpass_dir(), program: program.to_path_buf(), ask_timeout: Duration::from_secs(60) };
                     let responder = Arc::new(ScriptedAskpass { answers: a.answers.clone() });
                     let service = partnerit_ssh::AskpassService::start(cfg, responder, Arc::new(partnerit_ssh::askpass::NoAskpassObserver))
                         .map_err(|e| json!({"code": "askpass_unavailable", "message": e.to_string()}))?;
@@ -726,6 +727,10 @@ async fn run(mut script: Script) -> (bool, Value) {
 }
 
 fn main() {
+    // First: `ssh` runs this program as its `SSH_ASKPASS` (`--askpass`), with the askpass selector in the environment,
+    // as the core runs itself. With the selector this never returns.
+    partnerit_ssh::askpass_mode::run_if_selected();
+    let _ = partnerit_ssh::askpass_mode::own_exe();
     let script = match parse(std::env::args().skip(1).collect()) {
         Ok(s) => s,
         Err(e) if e.is_empty() => {

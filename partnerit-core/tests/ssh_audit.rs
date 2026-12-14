@@ -82,17 +82,6 @@ impl Drop for Sshd {
     }
 }
 
-/// Builds `partnerit-askpass` (cheap when fresh) and returns its directory: the core's helper directory.
-fn helper_dir() -> PathBuf {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let st = Command::new(cargo).args(["build", "-q", "-p", "partnerit-askpass"]).current_dir(app_dir()).status().expect("cargo build partnerit-askpass");
-    assert!(st.success(), "building partnerit-askpass failed");
-    let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| app_dir().join("target"));
-    let dir = target.join("debug");
-    assert!(dir.join("partnerit-askpass").is_file());
-    dir
-}
-
 /// `ssh` of the test: nothing of the account's SSH configuration, keys, agent or known hosts; password only, once.
 fn isolate(home: &Path) -> Arc<dyn Fn(&mut SshSettings) + Send + Sync> {
     let home = home.to_path_buf();
@@ -132,7 +121,7 @@ fn a_listed_window_runs_an_ssh_command_and_the_audit_record_names_the_core() {
     let Some(sshd) = Sshd::start() else { return };
     let home = tempfile::Builder::new().prefix("pc-home-").tempdir_in("/tmp").unwrap();
     let hooks = TestHooks { adjust_ssh: Some(isolate(home.path())), ..Default::default() };
-    let core = Core::start_with(hooks, helper_dir());
+    let core = Core::start(hooks);
     let key = WindowKeyPair::generate().unwrap();
     core.list(&key.public());
     let socket = core.socket();
@@ -209,7 +198,7 @@ fn without_a_window_every_step_that_needs_the_person_is_refused_at_once_and_list
     let Some(sshd) = Sshd::start() else { return };
     let home = tempfile::Builder::new().prefix("pc-home-").tempdir_in("/tmp").unwrap();
     let hooks = TestHooks { adjust_ssh: Some(isolate(home.path())), ..Default::default() };
-    let core = Core::start_with(hooks, helper_dir());
+    let core = Core::start(hooks);
     let key = WindowKeyPair::generate().unwrap();
     core.list(&key.public());
     let socket = core.socket();

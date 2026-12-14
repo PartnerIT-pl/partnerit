@@ -1038,6 +1038,7 @@ pub(crate) mod tests {
                     state_dir: dir.path().join("s"),
                     data_dir: dir.path().join("data"),
                     helper_dir: PathBuf::from("/nonexistent"),
+                    askpass_program: PathBuf::from("/nonexistent"),
                     resource_dir: None,
                     env: vec![("PATH".into(), "/usr/bin:/bin".into())],
                     hooks: Default::default(),

@@ -459,7 +459,7 @@ impl Shared {
             Some(t) => (t.places(), t.serve_args()),
             None => (Places::Account, Vec::new()),
         };
-        let ssh = SshLinks::new(emit.clone(), ssh_askpass_dir(), SshLinks::helper());
+        let ssh = SshLinks::new(emit.clone(), ssh_askpass_dir(), SshLinks::askpass_program());
         let rdp = crate::rdp_link::RdpLinks::new(emit.clone(), config_dir.join(crate::rdp_link::KNOWN_CERTIFICATES));
         Ok(Shared::with(emit, key, places, serve_args, test_core, cores::tcp_dialer(), ssh, rdp))
     }

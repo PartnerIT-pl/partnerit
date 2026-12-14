@@ -1,6 +1,7 @@
 //! Shared fixture of the SSH tests: the pseudo-terminal library served in the test's own process (as in
 //! `partnerit-term-proto`'s tests), the test sshd container (`tests/sshd`, bound to 127.0.0.1, named `partnerit-test-sshd-...`, removed at the end), the
-//! `partnerit-askpass` helper, and a scripted answerer in place of the window.
+//! askpass program (the example `askpass_program`, a program with the askpass mode as the core has it), and a scripted
+//! answerer in place of the window.
 //!
 //! The passwords are the container's visibly fake test values. `ssh` runs with `-F /dev/null` and a private
 //! known-hosts file: it reads the account's real `~/.ssh` whatever `$HOME` says.
@@ -34,15 +35,20 @@ pub fn app_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
-/// Builds `partnerit-askpass` (cheap when fresh) and returns its path.
-pub fn helper() -> PathBuf {
+/// Builds the example `askpass_program` (cheap when fresh) and returns its path: the program `ssh` runs in askpass mode
+/// for the endpoints of these tests. A test executable cannot be it: its `main()` is the test harness's.
+pub fn askpass_program() -> PathBuf {
     static H: OnceLock<PathBuf> = OnceLock::new();
     H.get_or_init(|| {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let st = Command::new(cargo).args(["build", "-q", "-p", "partnerit-askpass"]).current_dir(app_dir()).status().expect("cargo build partnerit-askpass");
-        assert!(st.success(), "building partnerit-askpass failed");
+        let st = Command::new(cargo)
+            .args(["build", "-q", "-p", "partnerit-ssh", "--example", "askpass_program"])
+            .current_dir(app_dir())
+            .status()
+            .expect("cargo build --example askpass_program");
+        assert!(st.success(), "building the example askpass_program failed");
         let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| app_dir().join("target"));
-        let p = target.join("debug").join(format!("partnerit-askpass{}", std::env::consts::EXE_SUFFIX));
+        let p = target.join("debug").join("examples").join(format!("askpass_program{}", std::env::consts::EXE_SUFFIX));
         assert!(p.is_file(), "{} missing", p.display());
         p
     })
@@ -148,6 +154,8 @@ impl Drop for Sshd {
 pub struct Script {
     answers: Mutex<BTreeMap<&'static str, VecDeque<Answer>>>,
     pub asked: Mutex<Vec<(PromptKind, String)>>,
+    /// The conversation each question named (`PromptRequest::conversation`), in the order asked.
+    pub conversations: Mutex<Vec<Option<String>>>,
     pub dismissed: Mutex<Vec<u64>>,
 }
 
@@ -180,6 +188,7 @@ impl Script {
 impl PromptResponder for Script {
     fn ask(&self, req: PromptRequest) -> PromptFuture {
         self.asked.lock().unwrap().push((req.kind, req.text.clone()));
+        self.conversations.lock().unwrap().push(req.conversation.clone());
         let a = self.answers.lock().unwrap().get_mut(req.kind.as_str()).and_then(|q| q.pop_front()).unwrap_or(Answer::Cancel);
         Box::pin(async move {
             match a {
@@ -236,7 +245,7 @@ impl Fx {
             Writer::open(&audit_path, WriterConfig { device_id: "partnerit-test-device".into() }, Arc::new(partnerit_mcp::PassThroughRedactor), Arc::new(SystemClock)).unwrap(),
         );
         let askpass = AskpassService::start(
-            AskpassConfig { dir: dir.path().join("ap"), helper: helper(), ask_timeout: Duration::from_secs(30) },
+            AskpassConfig { dir: dir.path().join("ap"), program: askpass_program(), ask_timeout: Duration::from_secs(30) },
             script.clone(),
             Arc::new(AskpassAudit::new(audit.clone(), Some("partnerit-test-user".into()))),
         )
@@ -295,7 +304,7 @@ impl Fx {
 
 impl Fx {
     /// [`Fx::finish`] with the checks of the login cases: besides no terminal and no launch, the
-    /// askpass socket is removed, no process of this test is left (an `ssh` or `partnerit-askpass` whose command line or
+    /// askpass socket is removed, no process of this test is left (an `ssh` or askpass program whose command line or
     /// environment names the test's state directory), and none of `secrets` is in any file of the state directory
     /// (audit log, the core's logs and state, `known_hosts`).
     pub async fn finish_checked(mut self, secrets: &[&str]) {
@@ -358,7 +367,7 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Processes of this user whose command line or environment contains `dir` (pid, command name). Only processes of
-/// this test name its private state directory: its `ssh` (`UserKnownHostsFile=<dir>/home/...`), its `partnerit-askpass`
+/// this test name its private state directory: its `ssh` (`UserKnownHostsFile=<dir>/home/...`), its askpass program
 /// (`PARTNERIT_ASKPASS_SOCK=<dir>/ap/...`).
 pub fn processes_naming(dir: &Path) -> Vec<(u32, String)> {
     let needle = dir.to_string_lossy().into_owned();

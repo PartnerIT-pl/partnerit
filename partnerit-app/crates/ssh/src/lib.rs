@@ -1,8 +1,10 @@
 //! SSH sessions in the application's terminals: port of the `tmux` skill's SSH part (`skills/tmux/tmux.sh`) on top of
 //! terminals of the bundled core ([`partnerit_term_proto`]).
 //!
-//! - [`askpass`]: the application's endpoint for `ssh`'s questions (password, host key, ...) and the `partnerit-askpass`
-//!   helper protocol; the human answers in the window, never the agent.
+//! - [`askpass`]: the application's endpoint for `ssh`'s questions (password, host key, ...); the human answers in the
+//!   window, never the agent.
+//! - [`askpass_mode`]: the askpass mode of a PartnerIT program, which `ssh` runs as `SSH_ASKPASS` to reach the endpoint.
+//! - [`client`]: the check that the system `ssh` is an OpenSSH client recent enough for the askpass mode.
 //! - [`manager`]: sessions, connect, `su`, leases, the session operations.
 //! - [`guard`]: the checks before anything is sent (destructive commands, secrets, `exit` of the login shell).
 //! - [`audit`]: what goes into the audit log.
@@ -12,7 +14,9 @@
 //! - [`tools`]: the `tmux_ssh_*` MCP tools.
 
 pub mod askpass;
+pub mod askpass_mode;
 pub mod audit;
+pub mod client;
 mod evidence;
 pub mod guard;
 pub mod manager;
