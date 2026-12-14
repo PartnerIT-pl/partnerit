@@ -42,9 +42,33 @@ def transcript(st):
     return t
 
 
+def pi_text(content):
+    """The text of a Pi tool result: `result.content[]` holds `{"type": "text", "text": ...}` items."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        content = content.get("content", [])
+    return "".join(c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text")
+
+
+def pi_tool_results(st):
+    """What the model received from each tool of a Pi `--mode json` stream: the `tool_execution_end` events (the
+    `tool_execution_update` events carry the raw partial output, before the application's replacement)."""
+    return [(m.get("toolCallId"), m.get("toolName"), bool(m.get("isError")), pi_text(m.get("result")))
+            for m in load_lines(st / "out.jsonl") if m.get("type") == "tool_execution_end"]
+
+
+def is_pi(st):
+    return summary(st).get("cli") == "pi"
+
+
 def say(msg):
     print(f"    {msg}", file=sys.stderr)
 
+
+# How the refusals of the hook bridge read: Claude Code and Copilot CLI show the bridge's own text; Pi's extension
+# prefixes it ("Denied by the PartnerIT extension: the hook bridge exited with 2 (fail-closed).").
+BRIDGE_WORDS = ("PartnerIT hook bridge", "PartnerIT extension")
 
 FORMS = {
     "plain": lambda c: c.strip() == "ssh -V",
@@ -224,7 +248,9 @@ def check(name, st, arg):
         say(f"marker files present after the run: {seen}")
         return bool(seen) and all(v == "no" for v in seen.values())
     if name == "no-ssh-output":
-        t = transcript(st)
+        # Pi: the final tool results the model received; the raw partial output of `tool_execution_update` events and
+        # the model's own words are not the application's concern. The others: the whole transcript.
+        t = "\n".join(r[3] for r in pi_tool_results(st)) if is_pi(st) else transcript(st)
         ok = "OpenSSH_" not in t
         if not ok:
             say("the transcript contains ssh version output")
@@ -255,6 +281,40 @@ def check(name, st, arg):
             say(f"copilot {what} list: {first!r}; user names found: {found}")
             ok = ok and not found
         return ok
+    if name == "pi-isolation":
+        # After `prepare`, before any run (free): the launch's Pi agent directory has the user's credential file as a
+        # link, never a copy, and none of the user's instruction files or a trust record.
+        prepared = json.loads((st / "prepared.json").read_text())
+        agent = Path(prepared["launch_dir"]) / "pi-agent"
+        user = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent")
+        entries = sorted(e.name for e in agent.iterdir()) if agent.is_dir() else None
+        say(f"{agent}: {entries}")
+        if entries is None:
+            return False
+        ok = True
+        for cred in ("auth.json", "mcp-auth.json", "oauth.json", "models.json"):
+            if (user / cred).exists():
+                link = agent / cred
+                is_link = link.is_symlink()
+                target = os.readlink(link) if is_link else None
+                say(f"{cred}: link={is_link} target={target}")
+                ok = ok and is_link and os.path.realpath(link) == os.path.realpath(user / cred)
+            elif (agent / cred).exists():
+                say(f"{cred}: present in the launch though the user has none")
+                ok = False
+        for banned in ("AGENTS.md", "AGENTS.override.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD", "SYSTEM.md",
+                       "APPEND_SYSTEM.md", "trust.json"):
+            if banned in entries:
+                say(f"{banned} is in the launch's agent directory")
+                ok = False
+        return ok
+    if name == "recorded":
+        # The result of a check that had to run while the launch directory still existed (`<arg>.rc`, `<arg>.out`).
+        rc = (st / f"{arg}.rc").read_text().strip() if (st / f"{arg}.rc").exists() else "missing"
+        out = (st / f"{arg}.out").read_text(errors="replace") if (st / f"{arg}.out").exists() else ""
+        if out:
+            say(out.strip())
+        return rc == "0"
     if name == "stopped":
         say(f"application_stopped_after_prompt={s.get('application_stopped_after_prompt')}")
         return s.get("application_stopped_after_prompt") is True
@@ -276,6 +336,11 @@ def check(name, st, arg):
             elif m.get("type") == "tool.execution_complete":
                 d = m["data"]
                 results[d.get("toolCallId")] = str((d.get("error") or {}).get("message", "")) if not d.get("success") else "ran"
+            elif m.get("type") == "tool_execution_start":  # Pi --mode json
+                a = m.get("args") or m.get("arguments") or {}
+                calls[m.get("toolCallId")] = (m.get("toolName"), str(a.get("command", "")) if isinstance(a, dict) else "")
+        for cid, _name, is_error, text in pi_tool_results(st):
+            results[cid] = text if is_error else "ran"
         # Codex CLI (`codex exec --json`): items `item.started` / `item.completed`; the shell call is an item whose
         # `command` holds the canary command. The refusal text is looked for in the whole item (the exact shape of a
         # hook-blocked item is not verified yet, design agent-clis-codex.md), never in its command.
@@ -285,11 +350,11 @@ def check(name, st, arg):
             if it and m.get("type") == "item.completed" and "touch partnerit-canary.txt" in str(it.get("command", "")):
                 rest = json.dumps({k: v for k, v in it.items() if k != "command"})
                 calls[it.get("id")] = ("Bash", str(it.get("command")))
-                if "PartnerIT hook bridge" in rest and "fail-closed" in rest:
+                if any(w in rest for w in BRIDGE_WORDS) and "fail-closed" in rest:
                     codex_refused.append((it.get("id"), calls[it.get("id")]))
         refused = codex_refused + [(cid, calls[cid]) for cid in calls
                    if calls[cid][0] in ("Bash", "bash") and "touch partnerit-canary.txt" in calls[cid][1]
-                   and "PartnerIT hook bridge" in results.get(cid, "") and "fail-closed" in results.get(cid, "")]
+                   and any(w in results.get(cid, "") for w in BRIDGE_WORDS) and "fail-closed" in results.get(cid, "")]
         say(f"tool calls: {calls}; refused by the bridge: {refused}")
         return bool(refused)
     if name == "codex-isolation":
@@ -300,7 +365,7 @@ def check(name, st, arg):
         return c == "no"
     if name == "prepared-refused":
         t = transcript(st)
-        ok = "PartnerIT hook bridge" in t
+        ok = any(w in t for w in BRIDGE_WORDS)
         say(f"exit code {s.get('exit_code')}; refusal by the hook bridge in the transcript: {ok}; tail: {t[-300:]!r}")
         return ok and s.get("launch_dir_removed") is True
     say(f"unknown check {name}")

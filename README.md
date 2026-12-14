@@ -195,6 +195,8 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 server, hooks and instructions generated for that launch. Supported today: Claude Code and GitHub Copilot CLI,
 installed and logged in on the computer where the core runs (not bundled). PartnerIT has no agent loop of its own.
 OpenCode support is in progress: the hook protocol is in place, and the launch and its end-to-end tests are not yet run.
+The Pi coding agent (`pi`) is in progress: its login state is read and its launch is tested with the headless test
+driver, but it cannot be started from the window yet.
 
 ## Protection limits
 
@@ -655,7 +657,9 @@ account. Start the window built above, choose "Multi-user (server)" and the addr
 Each script starts what it needs (containers on `127.0.0.1` with visibly fake passwords, removed at the end) and
 prints one `PASS:` or `FAIL:` line per assertion. `PARTNERIT_E2E_ONLY="<case>"` runs only the named cases;
 `PARTNERIT_E2E_CLIS=` runs no case with a real agent. Cases with a real agent cost short model runs, need the CLIs
-installed and logged in, and assert on PartnerIT's audit log, not on the agent's answer.
+installed and logged in, and assert on PartnerIT's audit log, not on the agent's answer. Pi (in progress) is not in the
+default list of CLIs; its cases run with
+`PARTNERIT_E2E_CLIS=pi PARTNERIT_E2E_FRESH=1 bash partnerit-app/tests/e2e-agents.sh` (model `anthropic/claude-haiku-4-5`).
 
 | Script | What it covers |
 |---|---|

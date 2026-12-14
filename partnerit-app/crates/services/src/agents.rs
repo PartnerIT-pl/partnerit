@@ -97,11 +97,12 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
 pub use partnerit_agents::cli_state::find_program;
 
 /// The variables the state of the CLIs is read with: the launch's environment without the launch's own variables,
-/// plus `COPILOT_HOME` and `CODEX_HOME` when the core has them (the launch reads the user's Copilot configuration,
-/// and links the user's Codex login, from there; a launch's own `CODEX_HOME` is its launch directory's).
+/// plus `COPILOT_HOME`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` when the core has them (the launches read the user's
+/// Copilot and Pi configuration, and link the user's Codex login, from there; a launch's own `CODEX_HOME` is its launch
+/// directory's).
 pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
     let mut env = agent_env(&get, &BTreeMap::new());
-    for k in ["COPILOT_HOME", "CODEX_HOME"] {
+    for k in ["COPILOT_HOME", "CODEX_HOME", "PI_CODING_AGENT_DIR"] {
         if let Some(h) = get(k).filter(|h| !h.is_empty()) {
             env.insert(k.into(), h);
         }
@@ -325,6 +326,20 @@ pub fn end_of_record(terminal: Option<partnerit_core_client::Terminal>) -> Optio
 }
 
 // ---- what the page sees
+
+/// The arguments that give an interactive launch its first prompt; the launch puts them last, after options that take
+/// one value each. Claude Code takes the prompt as its positional argument. Copilot CLI takes it with `-i` (start
+/// interactive and run this prompt). Codex CLI takes it as its positional argument too (`codex [PROMPT]`). OpenCode's
+/// TUI takes it with `--prompt` (design `agent-clis-opencode.md`). Pi takes a positional message; `--` goes first, so
+/// a prompt that starts with `-` or `@` is not read as an option or a file.
+pub fn first_prompt_args(cli: CliKind, prompt: String) -> Vec<String> {
+    match cli {
+        CliKind::Claude | CliKind::Codex => vec![prompt],
+        CliKind::Copilot => vec!["-i".to_string(), prompt],
+        CliKind::OpenCode => vec!["--prompt".to_string(), prompt],
+        CliKind::Pi => vec!["--".to_string(), prompt],
+    }
+}
 
 /// Whether the guard deadline of a launch counts from the user's first prompt instead of the start (job-8vg.24):
 /// Copilot CLI runs its session-start hook only with the first prompt (checked with 1.0.124: not at start, not after
@@ -662,18 +677,7 @@ impl Agents {
         // From here on, every failure ends the launch again (its credentials must not outlive it).
         let mut display_warning = None;
         let result = async {
-            let mut extra_args = Vec::new();
-            if let Some(p) = extra.prompt.filter(|p| !p.is_empty()) {
-                // Claude Code takes the first prompt as its positional argument; it comes last, after options that take
-                // one value each. Copilot CLI takes it with `-i` (start interactive and run this prompt). Codex CLI
-                // takes it as its positional argument too (`codex [PROMPT]`).
-                match cli {
-                    CliKind::Claude | CliKind::Codex | CliKind::Pi => extra_args.push(p),
-                    CliKind::Copilot => extra_args.extend(["-i".to_string(), p]),
-                    // OpenCode's TUI takes the first prompt with `--prompt` (design `agent-clis-opencode.md`).
-                    CliKind::OpenCode => extra_args.extend(["--prompt".to_string(), p]),
-                }
-            }
+            let extra_args = extra.prompt.filter(|p| !p.is_empty()).map(|p| first_prompt_args(cli, p)).unwrap_or_default();
             let request = LaunchRequest {
                 cli,
                 program,
@@ -1170,8 +1174,10 @@ mod tests {
         assert_eq!(e, json!({"terminal": "t1", "conversation": "c1", "cli": "claude", "reason": "exited", "exit_code": 3, "signal": null}));
     }
 
-    /// A fake core account: `claude` and `copilot` on its `~/.local/bin`, Claude Code logged in when `$HOME/logged-in`
-    /// exists (its status command answers as Claude Code 2.1.341 does), Copilot CLI by its configuration, Codex CLI by its `login status`.
+    /// A fake core account: `claude`, `copilot`, `codex` and `pi` on its `~/.local/bin`, Claude Code logged in when
+    /// `$HOME/logged-in` exists (its status command answers as Claude Code 2.1.341 does), Copilot CLI by its
+    /// configuration, Codex CLI by its `login status`, Pi when `$HOME/.pi/agent/auth.json` exists (its `--list-models`
+    /// lists a row then). OpenCode is not installed.
     #[cfg(unix)]
     fn fake_account(root: &Path) -> (PathBuf, BTreeMap<String, String>) {
         use std::os::unix::fs::PermissionsExt;
@@ -1186,7 +1192,12 @@ else echo '{"loggedIn": false, "authMethod": "none"}'; exit 1; fi
 if [ -e "$HOME/logged-in" ]; then echo 'Logged in using ChatGPT'
 else echo 'Not logged in'; exit 1; fi
 "#;
-        for (name, body) in [("claude", claude), ("copilot", "#!/bin/sh\nexit 0\n"), ("codex", codex)] {
+        let pi = r#"#!/bin/sh
+echo "provider  model  context"
+[ -L "$3/auth.json" ] && echo "anthropic  claude-fake  200K"
+exit 0
+"#;
+        for (name, body) in [("claude", claude), ("copilot", "#!/bin/sh\nexit 0\n"), ("codex", codex), ("pi", pi)] {
             std::fs::write(bin.join(name), body).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -1204,12 +1215,11 @@ else echo 'Not logged in'; exit 1; fi
         let t = tempfile::tempdir().unwrap();
         let (home, env) = fake_account(t.path());
         crate::rt::block_on(async {
-            // Every CLI kind is probed; the fake account has Claude Code and Copilot CLI only (OpenCode's state is
-            // package oc-2's).
+            // Every CLI kind is probed; the fake account has every CLI but OpenCode, which is left out here.
             let all = cli_states(env.clone()).await;
             assert_eq!(all.iter().map(|s| s.cli).collect::<Vec<_>>(), CliKind::ALL);
-            let two = |v: Vec<CliState>| v.into_iter().filter(|s| matches!(s.cli, CliKind::Claude | CliKind::Copilot)).collect::<Vec<_>>();
-            let states = two(all);
+            let installed = |v: Vec<CliState>| v.into_iter().filter(|s| s.cli != CliKind::OpenCode).collect::<Vec<_>>();
+            let states = installed(all);
             let page: Vec<serde_json::Value> = states.iter().map(|s| serde_json::to_value(AgentCli::of(s)).unwrap()).collect();
             assert_eq!(page[0]["cli"], "claude");
             assert_eq!(page[0]["installed"], true);
@@ -1218,6 +1228,9 @@ else echo 'Not logged in'; exit 1; fi
             assert_eq!(page[1]["login_command"], "copilot login");
             assert_eq!((page[2]["cli"].as_str(), page[2]["login"].as_str()), (Some("codex"), Some("not_logged_in")));
             assert_eq!(page[2]["login_command"], "codex login --device-auth");
+            assert_eq!(page[3]["cli"], "pi");
+            assert_eq!(page[3]["login"], "not_logged_in");
+            assert_eq!(page[3]["login_command"], "pi auth login");
             for s in &states {
                 let e = launchable(s).unwrap_err();
                 assert_eq!(e.code, "agent_cli_not_logged_in");
@@ -1226,10 +1239,12 @@ else echo 'Not logged in'; exit 1; fi
             }
 
             std::fs::write(home.join("logged-in"), "").unwrap();
+            std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
+            std::fs::write(home.join(".pi/agent/auth.json"), "{}").unwrap();
             std::fs::create_dir_all(home.join(".copilot")).unwrap();
             std::fs::write(home.join(".copilot/config.json"), r#"{"loggedInUsers": [{"host": "https://github.com", "login": "fake-user"}]}"#)
                 .unwrap();
-            for s in two(cli_states(env.clone()).await) {
+            for s in installed(cli_states(env.clone()).await) {
                 assert_eq!(launchable(&s).unwrap(), home.join(".local/bin").join(s.cli.as_str()));
                 assert!(!serde_json::to_string(&AgentCli::of(&s)).unwrap().contains("fake-user"));
             }
@@ -1269,6 +1284,26 @@ else echo 'Not logged in'; exit 1; fi
         assert_eq!(env.get("CODEX_HOME").map(String::as_str), Some("/srv/codex"));
         assert_eq!(env.get("CODEX_API_KEY").map(String::as_str), Some("fake-key-not-real"));
         assert!(!env.contains_key("SECRET_OF_THE_STARTER"));
+    }
+
+    /// The first prompt of an interactive launch: Pi's goes after `--`, so a prompt that looks like an option stays
+    /// one value; its guard deadline does not wait for a prompt.
+    #[test]
+    fn the_first_prompt_of_each_cli_goes_in_its_own_form() {
+        assert_eq!(first_prompt_args(CliKind::Claude, "say hi".into()), ["say hi"]);
+        assert_eq!(first_prompt_args(CliKind::Copilot, "say hi".into()), ["-i", "say hi"]);
+        assert_eq!(first_prompt_args(CliKind::Pi, "--help".into()), ["--", "--help"]);
+        assert_eq!(first_prompt_args(CliKind::Codex, "say hi".into()), ["say hi"]);
+        assert_eq!(first_prompt_args(CliKind::OpenCode, "say hi".into()), ["--prompt", "say hi"]);
+        assert!(!deadline_waits_for_prompt(CliKind::Pi, None));
+        assert!(!deadline_waits_for_prompt(CliKind::Pi, Some("")));
+    }
+
+    #[test]
+    fn the_probe_gets_the_pi_agent_directory_of_the_core() {
+        let env = probe_env(|k| (k == "PI_CODING_AGENT_DIR").then(|| "/srv/pi".into()));
+        assert_eq!(env.get("PI_CODING_AGENT_DIR").map(String::as_str), Some("/srv/pi"));
+        assert!(!probe_env(|_| None).contains_key("PI_CODING_AGENT_DIR"));
     }
 
     #[test]

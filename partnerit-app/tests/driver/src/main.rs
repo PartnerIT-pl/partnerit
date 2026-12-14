@@ -5,7 +5,7 @@
 //!
 //! Subcommands (all take `--state <dir>`; the audit log is `<dir>/audit.jsonl`, the summary `<dir>/summary.json`):
 //!
-//! - `run --cli C --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt] [--test-note T]`:
+//! - `run --cli C (claude, copilot or pi) --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt] [--test-note T]`:
 //!   starts the application side, launches the CLI with `-p`, waits for it, ends the launch. With
 //!   `--stop-after-prompt` the application stops serving (socket removed, connections dropped) shortly after the
 //!   prompt hook was answered, so the CLI's next tool call meets an absent application. `--test-note` (Claude Code only)
@@ -155,7 +155,7 @@ struct Opts {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases|web-cases> --state DIR [options]; see the source header");
+    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases|web-cases> --state DIR [--cli claude|copilot|pi] [options]; see the source header");
     std::process::exit(2)
 }
 

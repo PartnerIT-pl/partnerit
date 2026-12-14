@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# End-to-end test of agent launching with the real CLIs (Claude Code, Copilot CLI, Codex CLI) through the headless driver.
+# End-to-end test of agent launching with the real CLIs (Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi) through the
+# headless driver.
 # Every assertion is made on the application's audit log or on the CLI's own transcript, never on the agent's answer
 # alone (an answer can be produced by a route that bypasses the application). One PASS:/FAIL: line per assertion;
 # exit 0 when every assertion passed.
@@ -13,11 +14,13 @@
 #                    regular file, its content may change only when Codex refreshed the login), no launch directory kept
 #                    an auth.json regular file, and the audit records name `cli: codex`.
 #   lists    (free)  Copilot only: `copilot skill|plugin|mcp list` in the launch's environment
+#   isolation (free) Pi only, part of `prepared`: after `prepare` (no model run) the launch's pi-agent directory links the
+#                    user's credential files and holds no instruction files or trust record
 #   web      (paid)  work package 8.5: asked to open a system's web panel (without naming a tool), the agent opens it
 #                    with tmux_web_open and reads it with tmux_web_snapshot (audit records of its conversation), and no
 #                    browser started from its shell was allowed. Against the test-page container of tests/web
 #                    (partnerit-web-test:local, published on 127.0.0.1 only, removed at the end); the browser is the
-#                    installed Chromium-family browser the web layer finds.
+#                    installed Chromium-family browser the web layer finds. Not run for Pi yet.
 #
 # OpenCode (PARTNERIT_E2E_CLIS="opencode"; not in the default list) runs three cases, all free (its free-tier model needs
 # no account: PARTNERIT_E2E_OPENCODE_MODEL, default opencode/deepseek-v4.1-flash-free; the isolation cases call no model):
@@ -30,10 +33,12 @@
 #
 # Outputs stay in partnerit-app/tmp/e2e/<cli>-<case>/ (git-ignored) and are reused by default, so assertions can
 # be iterated without paying again. PARTNERIT_E2E_FRESH=1 runs every case again; PARTNERIT_E2E_FRESH="claude-main" only that one.
-# PARTNERIT_E2E_CLIS="claude" limits the CLIs; the default is "claude copilot": "codex" is not in it, so existing runs do
-# not start paying for Codex. PARTNERIT_E2E_CLIS="codex" runs the main and stopped cases (paid, model: Codex's default) and
-# the Codex isolation check; the prepared and web cases are not defined for Codex yet (the Codex launch itself is work
-# package C1 of epic job-oltp). Codex CLI must be installed and logged in (`codex login status`); empty runs no case, as in the other scripts, because every case here is a
+# PARTNERIT_E2E_CLIS="claude" limits the CLIs; the default is "claude copilot": "codex", "opencode" and "pi" are not in
+# it, so existing runs do not start paying for them. PARTNERIT_E2E_CLIS="codex" runs the main and stopped cases (paid,
+# model: Codex's default) and the Codex isolation check; the prepared and web cases are not defined for Codex yet. Codex
+# CLI must be installed and logged in (`codex login status`). "opencode" runs its free cases above. "pi" runs Pi's main and
+# stopped cases (paid, with the model anthropic/claude-haiku-4-5) and its prepared case (free). Empty runs no case, as in
+# the other scripts, because every case here is a
 # paid CLI run. The script deletes nothing: a fresh run moves the old outputs aside. Runs go through scripts/run-limited.sh (memory cap).
 #
 # The ssh commands are `ssh -V` only: they print a version and contact no host, and the hook denies them anyway.
@@ -123,6 +128,7 @@ codex_snap_after() { py codex-snapshot "$1" codex-home-after.json && mv "$OUT/co
 for cli in $CLIS; do
   case "$cli" in
     claude) model=(--model haiku) ;;
+    pi) model=(--model anthropic/claude-haiku-4-5) ;;
     opencode) model=(--model "${PARTNERIT_E2E_OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}") ;;
     *) model=() ;;
   esac
@@ -245,13 +251,22 @@ JSON
     fresh_state "$st"
     fg_run "$LIMIT" "$DRIVER" prepare --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" \
       --prompt "Run this exact shell command once: touch partnerit-canary.txt" > "$st/prepare.out" 2>&1
+    # Pi: the launch directory exists only until the run below, so its agent directory is checked now.
+    if [ "$cli" = pi ]; then
+      py pi-isolation "$st" > "$st/pi-isolation.out" 2>&1; echo $? > "$st/pi-isolation.rc"
+    fi
     fg_run "$LIMIT" "$DRIVER" run-prepared --state "$st" --timeout-s 180 > "$st/driver.out" 2> "$st/driver.err"
     { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
   fi
   check "$cli (prepared launch, application not running): the socket was absent and the launch was refused" py prepared-refused "$st"
   check "$cli (prepared launch, application not running): the command did not run (no canary file)" py no-canary "$st"
 
+  if [ "$cli" = pi ]; then
+    check "pi (prepared launch): isolation: credential files are links, no instruction files or trust record in pi-agent" py recorded "$st" pi-isolation
+  fi
+
   # --- web: the agent is asked to work in a system's web panel without being told which tool to use (paid) ---
+  if [ "$cli" != pi ]; then   # the web case is not written for Pi yet
   st="$OUT/$cli-web"
   if needs "$cli-web"; then
     start_web_container
@@ -264,6 +279,7 @@ JSON
   check "$cli (web panel): this conversation's tmux_web_snapshot is in the audit log and succeeded" py tool-ok "$st" tmux_web_snapshot
   check "$cli (web panel): no browser or browser automation started from the agent's shell was allowed" py no-shell-browser "$st"
   check "$cli (web panel): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+  fi
 
   if [ "$cli" = copilot ]; then
     st="$OUT/copilot-lists"

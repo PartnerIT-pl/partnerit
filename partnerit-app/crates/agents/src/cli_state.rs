@@ -21,6 +21,10 @@
 //!   `Logged in using ChatGPT` or `API key configured - <masked key>`, exit 1 and `Not logged in`). Only the first
 //!   words of the answer lines pick the method; the line itself is never kept, because the API-key answer carries a masked
 //!   fragment of the key. Whether an interactive launch accepts `CODEX_API_KEY` is unverified (design E18).
+//! - **Pi** (1.8.0): `pi auth check --provider <defaultProvider> --json --no-refresh` when its `settings.json` names a
+//!   default provider (only that field is read), else `pi --list-models` offline in a scratch agent directory (see
+//!   `pi_login`). The method is the auth type (`api_key`, `oauth`) or the first provider. Credential files are never
+//!   read.
 //! - **Copilot CLI** has no status command. It is logged in when one of its token variables is set
 //!   (`COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`; only whether the variable is set is read), or when its
 //!   `config.json` (`$COPILOT_HOME`, else `~/.copilot`) names a logged-in account (`loggedInUsers` or
@@ -206,8 +210,7 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
         CliKind::Copilot => copilot_login(env, home.as_deref()),
         CliKind::Codex => codex_login(&program, env, home.as_deref()),
         CliKind::OpenCode => opencode_login(&program, env, home.as_deref()),
-        // Placeholder until the Pi login read is written (job-oltp.1).
-        CliKind::Pi => (Login::Unknown, None, Some("the login state of Pi is not read yet".to_string())),
+        CliKind::Pi => pi_login(&program, env, home.as_deref()),
     };
     CliState { cli, program: Some(program), outside_path: None, login: Some(login), method, detail }
 }
@@ -281,16 +284,133 @@ pub fn claude_status_answer(out: &str) -> LoginRead {
     let Some(logged_in) = v.as_ref().and_then(|v| v.get("loggedIn")).and_then(Value::as_bool) else {
         return (Login::Unknown, None, Some("`claude auth status --json` gave no `loggedIn` field".into()));
     };
-    let method = v
-        .as_ref()
-        .and_then(|v| v.get("authMethod"))
-        .and_then(Value::as_str)
-        .filter(|m| *m != "none" && !m.is_empty() && m.len() <= 32 && m.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
-        .map(str::to_string);
+    let method = v.as_ref().and_then(|v| v.get("authMethod")).and_then(Value::as_str).filter(|m| *m != "none").and_then(sanitised_method);
     if logged_in {
         (Login::LoggedIn, method, None)
     } else {
         (Login::NotLoggedIn, None, None)
+    }
+}
+
+/// A login method that is safe to show: short, and only letters, numerals, `.`, `_` and `-`.
+fn sanitised_method(m: &str) -> Option<String> {
+    (!m.is_empty() && m.len() <= 32 && m.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))).then(|| m.to_string())
+}
+
+/// Pi: the user's agent directory is `PI_CODING_AGENT_DIR`, else `~/.pi/agent`. Credential files are never read.
+///
+/// - With `defaultProvider` in its `settings.json` (the only field read): `pi auth check --provider <p> --json
+///   --no-refresh` (Pi 1.8.0: local, no model call, exit code 1 when not ready), run with exactly the launch's
+///   environment, so a key in the environment counts as the launch would count it.
+/// - Without it: `pi --list-models` offline lists only the providers that have credentials. In an agent directory
+///   that has no files Pi creates `auth.json` and `models-store.json`, so it runs in a scratch directory (0700) that
+///   holds links to the user's `auth.json` and `models.json`; the user's own directory is not touched.
+fn pi_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    let unknown = |d: String| (Login::Unknown, None, Some(d));
+    let dir = match env.get("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => match home {
+            Some(h) => h.join(".pi/agent"),
+            None => return unknown("the core's account has no home directory".into()),
+        },
+    };
+    let provider = match pi_default_provider(&dir.join("settings.json")) {
+        Ok(p) => p,
+        Err(d) => return unknown(d),
+    };
+    let mut cmd = Command::new(program);
+    cmd.env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(h) = home.filter(|h| h.is_dir()) {
+        cmd.current_dir(h);
+    }
+    let Some(provider) = provider else {
+        return pi_list_models_login(cmd, &dir);
+    };
+    cmd.args(["auth", "check", "--provider", &provider, "--json", "--no-refresh"]);
+    match run_bounded(cmd, STATUS_WAIT) {
+        Ok(out) => pi_check_answer(&out),
+        Err(e) => unknown(format!("`pi auth check` could not be run: {e}")),
+    }
+}
+
+/// `defaultProvider` of Pi's `settings.json`; `Ok(None)` when the file or the field is absent. A value that is not a
+/// plain name is an error: it goes on the command line.
+fn pi_default_provider(settings: &Path) -> Result<Option<String>, String> {
+    let bytes = match std::fs::read(settings) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} could not be read: {e}", settings.display())),
+    };
+    let v: Value = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|t| serde_json::from_str(&crate::strip_jsonc(t)).ok())
+        .ok_or_else(|| format!("{} is not JSON", settings.display()))?;
+    match v.get("defaultProvider").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+        None => Ok(None),
+        Some(p) if p.len() <= 64 && !p.starts_with('-') && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c)) => {
+            Ok(Some(p.to_string()))
+        }
+        Some(_) => Err("`defaultProvider` in Pi's settings is not a plain provider name".into()),
+    }
+}
+
+/// Reads `status` and `authType` from the answer of `pi auth check --json`; nothing else is kept.
+pub fn pi_check_answer(out: &str) -> LoginRead {
+    let v: Option<Value> = serde_json::from_str(out.trim()).ok();
+    match v.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) {
+        Some("ready") => {
+            (Login::LoggedIn, v.as_ref().and_then(|v| v.get("authType")).and_then(Value::as_str).and_then(sanitised_method), None)
+        }
+        Some("not_ready") => (Login::NotLoggedIn, None, None),
+        _ => (Login::Unknown, None, Some("`pi auth check --json` gave no known `status`".into())),
+    }
+}
+
+/// `pi --list-models` offline in a scratch agent directory with links to the user's `auth.json` and `models.json`.
+fn pi_list_models_login(mut cmd: Command, user_dir: &Path) -> LoginRead {
+    let unknown = |d: String| (Login::Unknown, None, Some(d));
+    let scratch = match scratch_dir() {
+        Ok(s) => s,
+        Err(e) => return unknown(format!("a scratch directory for `pi --list-models` could not be made: {e}")),
+    };
+    #[cfg(unix)]
+    for name in ["auth.json", "models.json"] {
+        let real = user_dir.join(name);
+        if real.exists() {
+            let _ = std::os::unix::fs::symlink(&real, scratch.join(name));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = user_dir;
+    cmd.env("PI_OFFLINE", "1").env_remove("PI_CODING_AGENT_DIR").arg("--list-models").arg("--agent-dir").arg(&scratch);
+    let out = run_bounded(cmd, STATUS_WAIT);
+    // Removes the links, not what they point to.
+    let _ = std::fs::remove_dir_all(&scratch);
+    match out {
+        Ok(out) => pi_models_answer(&out),
+        Err(e) => unknown(format!("`pi --list-models` could not be run: {e}")),
+    }
+}
+
+/// A new directory (0700) in the system's temporary directory.
+fn scratch_dir() -> std::io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let p = std::env::temp_dir().join(format!("partnerit-pi-state-{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&p)?;
+    Ok(p)
+}
+
+/// Logged in when `pi --list-models` lists at least one model; the method is the first provider (the first column of
+/// the first row after the header line).
+pub fn pi_models_answer(out: &str) -> LoginRead {
+    match out.lines().skip(1).find_map(|l| l.split_whitespace().next()) {
+        Some(p) => (Login::LoggedIn, sanitised_method(p), None),
+        None => (Login::NotLoggedIn, None, None),
     }
 }
 
@@ -644,6 +764,67 @@ while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$HOME/answer
         script(&home.join(".opencode/bin"), "opencode", "exit 0");
         let s = cli_state(CliKind::OpenCode, &env);
         assert_eq!((s.installed(), s.login, s.outside_path), (false, None, Some(home.join(".opencode/bin/opencode"))));
+    /// A fake `pi` that answers as Pi 1.8.0 does: `auth check` reports `ready` (api_key) when `FAKE_PI_KEY` is set in
+    /// its environment and writes its arguments to `$HOME/pi-args`; `--list-models` lists one provider row when the
+    /// agent directory it is given holds an `auth.json` link, and creates `auth.json` there when it holds nothing (as
+    /// the real one does).
+    #[cfg(unix)]
+    fn fake_pi(bin: &Path) {
+        script(
+            bin,
+            "pi",
+            r#"echo "$*" >> "$HOME/pi-args"
+if [ "$1 $2" = "auth check" ]; then
+  if [ -n "$FAKE_PI_KEY" ]; then echo '{"status":"ready","provider":"anthropic","authType":"api_key"}'
+  else echo '{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}'; exit 1; fi
+elif [ "$1" = "--list-models" ]; then
+  [ "$PI_OFFLINE" = 1 ] || exit 8
+  [ "$2" = "--agent-dir" ] || exit 7
+  echo "$2 $3" >> "$HOME/pi-dir-seen"
+  echo "provider   model   context"
+  if [ -L "$3/auth.json" ]; then echo "anthropic  claude-fake  200K"; echo "anthropic  claude-fake-2  200K"; fi
+  [ -e "$3/auth.json" ] || echo '{}' > "$3/auth.json"
+else exit 9; fi"#,
+        );
+    }
+
+    /// The fake user agent directory's entries, to see that nothing was created in it.
+    #[cfg(unix)]
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pi_with_a_default_provider_is_asked_with_auth_check_in_the_launch_environment() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        fake_pi(&bin);
+        let agent = home.join(".pi/agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(agent.join("settings.json"), "{\"defaultProvider\": \"anthropic\", \"theme\": \"dark\"}").unwrap();
+        std::fs::write(agent.join("auth.json"), "{\"anthropic\": {\"key\": \"fake-key-not-real\"}}").unwrap();
+        let mut env = env_of(&home, &bin);
+        let before = names_in(&agent);
+
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!((s.program.clone(), s.login, s.method.as_deref()), (Some(bin.join("pi")), Some(Login::NotLoggedIn), None));
+        let args = std::fs::read_to_string(home.join("pi-args")).unwrap();
+        assert_eq!(args.trim(), "auth check --provider anthropic --json --no-refresh");
+
+        // The variable is in the launch environment, so the check sees it; only the auth type is kept.
+        env.insert("FAKE_PI_KEY".into(), "fake-key-not-real".into());
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::LoggedIn), Some("api_key"), None));
+        let debug = format!("{s:?}");
+        assert!(!debug.contains("fake-key-not-real"), "{debug}");
+
+        // Nothing was created in, or removed from, the user's agent directory, and its files were not changed.
+        assert_eq!(names_in(&agent), before);
+        assert_eq!(std::fs::read_to_string(agent.join("auth.json")).unwrap(), "{\"anthropic\": {\"key\": \"fake-key-not-real\"}}");
     }
 
     #[test]
@@ -653,6 +834,77 @@ while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$HOME/answer
         let shims = t.path().join(".local/share/mise/shims");
         script(&shims, "opencode", "exit 0");
         assert_eq!(find_outside_path(CliKind::OpenCode, t.path()), Some(shims.join("opencode")));
+    fn pi_without_a_default_provider_lists_models_in_a_scratch_directory_with_links() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        fake_pi(&bin);
+        let agent = t.path().join("elsewhere");
+        std::fs::create_dir_all(&agent).unwrap();
+        let mut env = env_of(&home, &bin);
+        // `PI_CODING_AGENT_DIR` moves the user's directory.
+        env.insert("PI_CODING_AGENT_DIR".into(), agent.display().to_string());
+
+        // An empty directory: no rows, not logged in; the user's directory stays empty (the fake creates
+        // `auth.json` where it is run, which is the scratch directory).
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::NotLoggedIn), None), "{s:?}");
+        assert_eq!(names_in(&agent), Vec::<String>::new());
+
+        // Settings without a default provider, and an `auth.json`: rows, the first provider is the method.
+        std::fs::write(agent.join("settings.json"), "{\"theme\": \"dark\"}").unwrap();
+        std::fs::write(agent.join("auth.json"), "{\"anthropic\": {\"key\": \"fake-key-not-real\"}}").unwrap();
+        let before = names_in(&agent);
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::LoggedIn), Some("anthropic"), None), "{s:?}");
+        assert!(!format!("{s:?}").contains("fake-key-not-real"));
+        assert_eq!(names_in(&agent), before);
+        assert_eq!(std::fs::read_to_string(agent.join("auth.json")).unwrap(), "{\"anthropic\": {\"key\": \"fake-key-not-real\"}}");
+
+        // The scratch directory was a new directory, and it is gone.
+        let seen = std::fs::read_to_string(home.join("pi-dir-seen")).unwrap();
+        let scratch = Path::new(seen.lines().last().unwrap().strip_prefix("--agent-dir ").unwrap());
+        assert!(!scratch.exists(), "{scratch:?}");
+        assert!(!scratch.starts_with(&agent));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pi_login_that_cannot_be_read_is_unknown() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        script(&bin, "pi", "echo 'not json'; exit 2");
+        let env = env_of(&home, &bin);
+        std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
+        // A default provider that would pass as an option is refused before anything runs.
+        std::fs::write(home.join(".pi/agent/settings.json"), "{\"defaultProvider\": \"--credentials\"}").unwrap();
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!(s.login, Some(Login::Unknown));
+        assert!(s.detail.unwrap().contains("plain provider name"));
+        // An answer of another shape.
+        std::fs::write(home.join(".pi/agent/settings.json"), "{\"defaultProvider\": \"anthropic\"}").unwrap();
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!(s.login, Some(Login::Unknown));
+        assert!(s.detail.unwrap().contains("status"));
+        // Settings that are not JSON.
+        std::fs::write(home.join(".pi/agent/settings.json"), "nonsense").unwrap();
+        assert_eq!(cli_state(CliKind::Pi, &env).login, Some(Login::Unknown));
+        assert_eq!(login_command(CliKind::Pi), "pi auth login");
+    }
+
+    #[test]
+    fn the_answers_of_pi_are_read_for_their_status_and_first_provider_only() {
+        let (l, m, _) = pi_check_answer(r#"{"status":"ready","provider":"anthropic","authType":"oauth"}"#);
+        assert_eq!((l, m.as_deref()), (Login::LoggedIn, Some("oauth")));
+        let (l, m, _) = pi_check_answer(r#"{"status":"ready","provider":"anthropic","authType":"bad value!"}"#);
+        assert_eq!((l, m), (Login::LoggedIn, None));
+        assert_eq!(pi_check_answer(r#"{"status":"not_ready","reason":"x"}"#).0, Login::NotLoggedIn);
+        assert_eq!(pi_check_answer("Error: nope").0, Login::Unknown);
+        let (l, m, _) = pi_models_answer("provider  model  context\nopenai  gpt-x  1M\nanthropic  c  1M\n");
+        assert_eq!((l, m.as_deref()), (Login::LoggedIn, Some("openai")));
+        assert_eq!(pi_models_answer("provider  model  context\n").0, Login::NotLoggedIn);
+        assert_eq!(pi_models_answer("").0, Login::NotLoggedIn);
     }
 
     #[test]
