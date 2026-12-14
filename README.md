@@ -985,9 +985,8 @@ The application does not upload the text of a generated knowledge document, only
 
 ## Installing from the package repositories
 
-Status: the APT repository is published since v0.2.1. The DNF repository is **in progress**: its index is built on the
-branch `gh-pages`, but GitHub Pages is not switched on yet (step 5 below), so `dnf` cannot reach it. Until then install
-the `.rpm` from the GitHub release.
+Status: the APT and DNF repositories are published: APT since v0.2.1, DNF (served by GitHub Pages) since v0.2.2, the
+first version whose window package `dnf` can resolve.
 
 Once published, one small package per system sets the repository up; after that the system's updater keeps `partnerit`
 (the window) and `partnerit-core` (the PartnerIT core alone) current, for x86_64 / amd64 and aarch64 / arm64. The window
