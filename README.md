@@ -544,6 +544,16 @@ behind the VPN.
 sudo systemctl enable --now partnerit-core-front.service
 ```
 
+On Windows the front is the service `PartnerITFront`. An administrator registers it in an elevated prompt; it serves the
+members of an existing local group, and adds the firewall rule "PartnerIT front listener" for TCP 7443. Each served
+account sets `wss = true` in `%APPDATA%\PartnerIT\core\core.toml` and runs its core once. `partnerit-core front
+uninstall` removes the service, the rule and the program.
+
+```powershell
+partnerit-core front install --group "PartnerIT users"   # an existing local group, by name or SID; --listen <address>
+Set-Service PartnerITFront -StartupType Automatic; Start-Service PartnerITFront
+```
+
 Status: the SSH and WSS links, pairing, starting on demand, lingering and the front are tested on a systemd jumphost
 container (`tests/e2e-jumphost.sh`) with the window's headless test client. Not yet tried: a window run against a
 real jumphost, a company certificate for WSS, and the packages from a published repository.
@@ -698,407 +708,33 @@ Hand text to the agent where you can: `tmux_rdp_exec` output and web page snapsh
 
 ## Architecture
 
-```
-partnerit-app  (Tauri 2: Rust + Vue 3)
-├── window: the interface of the cores it links: terminals (xterm.js), RDP/VNC/web view, sessions panel, approval panel,
-│   incidents, systems; it runs no session, agent or service itself and reaches everything over the link. It holds
-│   the window key, the list of cores, the login view's proxy, the RDP client of an RDP link and the browser of a local web session
-├── Rust libraries of the workspace, linked into `partnerit-core`: identity and leases · terminal protocol · command patterns
-│   and classification · gate · audit · SSH / RDP (IronRDP) / VNC / web · MCP server · knowledge base · Beads · secrets ·
-│   synchronisation · agent launches
-└── the window carries no core: the local core is the installed `partnerit-core` package (same version)
+PartnerIT has three parts:
 
-partnerit-core package  (/usr/bin/partnerit-core and the programs it starts beside itself, installed as one package)
-├── helper programs: mcp-bridge · askpass · hook-bridge
-├── `bd` (Beads, pinned by version and checksum, in /usr/lib/partnerit-core/sidecars/bin/<target>/)
-├── the system configuration /etc/partnerit-core/core.toml (SSH on, WSS off) and the jumphost notes
-└── the front listener's units, installed disabled: the package enables and starts no service
+- **The window** (`partnerit-app`, Tauri 2 with a Vue 3 interface) is the interface only: terminals, remote desktop
+  views, the sessions, approval and incident panels, and the systems. It runs no session, agent or service itself and
+  reaches everything over a link to a core.
+- **The core** (`partnerit-core`, a separate package) is one Rust program per account, started on demand. It holds the
+  pseudo-terminals, the SSH, RDP, VNC and web sessions, the MCP server, the approval gate, the audit log, the leases,
+  secret detection and the knowledge base.
+- **The server** (`partnerit-server`, Nuxt 4 with PostgreSQL) is optional. It is the sign-in (OAuth 2.0), users and
+  roles, the intake of what the windows upload, and the manager views.
 
-partnerit-core  (Rust, one program: `partnerit-core serve`, one per account, started on demand)
-├── pseudo-terminals · screen models (in the same process, over an in-process stream)
-├── the services of partnerit-app/crates/services
-└── the link to a window: one private Unix socket (a named pipe on Windows), window keys paired into authorized_windows
+The core runs on this computer, or on another computer, the jumphost. A window on the same computer links the local core
+over a private socket (a named pipe on Windows). A window links a core on another computer over SSH or WSS, or, for a
+Windows core, over RDP. A core on a jumphost makes every connection to the managed systems from the jumphost, so an
+operator who reaches only the jumphost can work. The window can list several cores and link them at once.
 
-partnerit-server  (Nuxt 4 + Drizzle + PostgreSQL)
-└── OAuth 2.0 authorization server · users and roles · synchronisation intake · manager views
-```
+An agent is an ordinary CLI (Claude Code or GitHub Copilot CLI) started in one of the core's terminals. It reaches the
+application's tools through the core's MCP server, and the hooks and instructions generated for that launch. Every
+tool call is recorded in the audit log. A command that could destroy data is held at the approval gate until you
+approve it in the window.
 
-An agent is an ordinary CLI in one of the application's terminals; it sees the application's tools the same way it
-sees its built-in ones. The pseudo-terminals are the project's own (the library `partnerit-app/crates/pty`, terminal
-protocol in [`partnerit-core/PROTOCOL.md`](partnerit-core/PROTOCOL.md)). The services reach them in their own process
-over an in-process stream, and every program of the terminals ends when that process ends.
+Credentials go only from the window to `ssh`, the RDP client or the VNC client. When that client runs in a core on a
+jumphost, they travel only over the encrypted, authenticated link between the window and the core, straight into the
+client, and are not stored there. They do not pass through the agent or the model.
 
-`partnerit-core serve` ([`partnerit-core/`](partnerit-core/README.md)) is the one program that does the work: the
-pseudo-terminals, the services and the link to a window
-([`partnerit-app/crates/link/PROTOCOL.md`](partnerit-app/crates/link/PROTOCOL.md)) in one process. The link listens on
-a private socket and accepts only a window that proves it holds a key listed in `authorized_windows` in the core's data
-directory; over it the window calls every command of the services by name, follows their events, attaches to terminals,
-opens desktop views and answers their questions. Every audit record of a core names it in `data.context.core`
-(instance, host, account).
-
-No core runs until something needs it, and one core runs per account. The core holds a lock under the account's home
-(`~/.local/state/partnerit-core/core.lock`) that names its socket; whoever needs the core reads the socket from it or
-starts the core detached, so it outlives whoever started it. `partnerit-core start` does that from a shell and prints the
-core's pid and socket; `partnerit-core stop` stops it. The socket is in `/run/user/<uid>/partnerit-core/` when that
-directory exists, else under `~/.local/state/partnerit-core/`, and the data in `~/.local/share/partnerit-core/` (or the directory the `data` setting names); tests
-and development builds give `--state-dir` and `--data-dir` instead. The core's settings (the SSH and WSS switches, the server, the data
-directory, the search path `path` and others) come from the command line, `PARTNERIT_CORE_*` variables (read only by a `serve` started by hand), and the
-files `~/.config/partnerit-core/core.toml` and `/etc/partnerit-core/core.toml`, whose `lock = true` makes a system setting binding; a
-core started on demand reads the files alone, and `partnerit-core config show` prints each value with its source. WSS is never on by
-default. Every program the core starts ends with the core,
-also when the core is killed (the terminals' hangup, `PR_SET_PDEATHSIG` on each program, and a sweep of what is left at
-the next start). The welcome tells the window whether the core outlives the account's logout (`outlives_logout`).
-
-On Windows the lock is `%LOCALAPPDATA%\PartnerIT\core\core.lock`. It names the core's named pipe, which gets a new
-name with 128 random bits at every start and opens only to the account and only on that computer; a window and the
-helper programs also check that the pipe's server runs as the account. The runtime files are in
-`%LOCALAPPDATA%\PartnerIT\core\runtime`, the data in `%LOCALAPPDATA%\PartnerIT\core` (or the directory the `data`
-setting names), and the configuration files are `%APPDATA%\PartnerIT\core\core.toml` and
-`%ProgramData%\PartnerIT\core\core.toml`. A core started on demand has no window and its log goes to `core.log` next
-to the lock. `partnerit-core stop` sets the core's stop event; a job object ends every program the core started when
-the core ends in any way, also when it is killed. A core on Windows has no SSH transport (no `partnerit-core stdio`):
-a window on the same computer links it over its pipe, and a window on another computer over RDP or over WSS through
-the Windows front listener (see below).
-
-**The RDP link** (work package 9.12b). The window logs on to the Windows account's session with its own RDP client
-(NLA; the server certificate and the password are asked in the window's RDP question dialog, under the core's name, and
-the password goes only into the RDP client). The connection shows no picture and registers a dynamic virtual channel,
-`PartnerIT::Link`; the account's core opens that channel in its own session whenever an RDP client is connected and
-serves the link over it, with the transport `rdp` known to the core itself. When no core runs in the session, or the
-core does not know the window's key yet, the window starts the RDP tools' PowerShell worker in the same connection
-(Win+R, on the connection's redirected drive) and has it run `partnerit-core pair --for <window key>` (the first link:
-the core is started when needed and gives its pairing code, so the window pairs inside the connection and the person
-types no code) or `partnerit-core start` (after a break). The worker looks for `partnerit-core.exe` in
-`%LOCALAPPDATA%\Programs\PartnerIT\`, then `%ProgramFiles%\PartnerIT\`, then on `PATH`. When the link ends the window
-disconnects the RDP connection: the Windows session stays, disconnected and not logged off, the core and its agents
-keep running, and the next RDP link resumes the window session. Every RDP connection needs the password again (the
-server requires NLA). Nothing is installed for the whole computer and nothing needs elevation. When another Windows
-account is signed in at the computer, Windows holds the logon with a dialog of its own and tells the RDP client so; the
-connection shows no picture, so the window names that reason when it stops waiting ("Another account is signed in on
-the Windows computer", with Windows' dialog in the technical details), and stops at once when that account refuses to
-let its session go. This is untested against a real second account: the test virtual machine has one account. Status: in progress; the
-page's form that registers an RDP core says, before it is sent, that linking takes over the account's Windows session. The
-notice is static: Windows tells the RDP client nothing when it moves a signed-in console session to the new connection
-(checked on the test virtual machine), so the window cannot warn at that moment. The form is checked in the page's
-preview, not yet in a window run against a Windows core.
-
-WSS links reach a jumphost's cores through one port, the *front listener* (`partnerit-core front`, the system service
-`partnerit-core-front.service`), which the core's Linux package installs disabled; it is the only service of PartnerIT.
-It listens on `[::]:7443`, reads each TLS ClientHello without consuming a byte of it, takes the account from the server
-name `<account>.<jumphost>` (the window sets that name itself, so no DNS entry is needed), and hands the untouched
-connection to that account's core over a Unix socket (`/run/partnerit-core-front/handoff.sock`, the descriptor passed
-with `SCM_RIGHTS`). It runs as its own user `partnerit-front`, sees no plaintext and holds no key: the account's core
-terminates TLS and checks the window key. It serves only the accounts of the group named in the system file (root
-never); an unknown account and one outside the group get the same `unrecognized_name` alert. It limits connections per
-source and per account, and closes hellos that are slow (5 s) or malformed. Every account core links itself to the
-front's socket when that exists; when none of the account is linked, the front starts the template unit
-`partnerit-core@<account>.service`, which the package's polkit rule lets its user start and nothing else, and holds the
-connection up to 30 s until that core links. To switch WSS on, an administrator sets the group and the cores' switch
-and enables the service:
-
-```toml
-# /etc/partnerit-core/core.toml (owned by root, not writable by others)
-wss = true
-[front]
-group = "partnerit"     # the accounts the front serves; listen = "[::]:7443" is the default
-```
-
-```sh
-sudo systemctl enable --now partnerit-core-front.service
-```
-
-The account's core terminates TLS itself. Its certificate comes from its own certificate authority, made at the first
-start of a core whose WSS switch is set (`~/.local/share/partnerit-core/wss/`, the key readable by the account alone),
-which issues a certificate for whatever server name the window asks for. A company certificate may replace it:
-`tls_cert` names the chain file (PEM, the core's certificate first, the authority windows pin last) and `tls_key` its
-key. Inside TLS the link runs over a WebSocket, and the window key's signature covers the TLS exporter value of that
-connection, so a signature or a pairing made through a man in the middle fails. A window pairs over WSS with the code
-that `partnerit-core pair` prints on the jumphost (run by the person, or by an administrator with
-`sudo -u <account> partnerit-core pair`), typed into the window; the window pins the core's authority from that pairing
-and afterwards trusts no other certificate for that core. Behind a TLS-terminating proxy set `behind_proxy = true`: the
-exporter binding is then dropped, which is weaker (a signature is bound to the core's challenge alone, and the proxy
-sees the link). A core whose switch is off closes a handed connection before TLS.
-
-Keep the port behind the VPN: the front and the TLS code are reachable before authentication. Status: in progress. The
-front, its limits, the hand-off, the start of an account's core and the core's side of a WSS link work and are tested
-with `cargo test`; the window's WSS client (pinned authority, pairing with a typed code) exists in the window side of
-`crates/link`. Together they are tested end to end on a systemd jumphost container (`tests/e2e-jumphost.sh`, cases `wss`
-and `wss-accounts`): the package's units and polkit rule, the front starting an account's core, pairing, linking with
-the pinned authority, the refusals, and two accounts behind one front. The window's list of cores pairs with a WSS core
-with the typed code, pins its authority and links it (see "Cores" under "How to use it"); the registration form for a WSS core is in the window
-(checked in the page's preview, not yet in a window run against a jumphost over WSS).
-
-**The front listener on Windows** (work package 9.8c) is a Windows service, `PartnerITFront`, which reaches every
-edition, Home included. An administrator registers it in an elevated prompt:
-
-```powershell
-partnerit-core front install --group "PartnerIT users"   # an existing local group, by name or SID; --listen <address>
-Set-Service PartnerITFront -StartupType Automatic; Start-Service PartnerITFront
-```
-
-`front install` copies the program to `%ProgramFiles%\PartnerIT\front` (only administrators can write there),
-registers the service disabled, run as its own virtual account `NT SERVICE\PartnerITFront` (no password, no
-privileges; not LocalSystem, since it parses what anyone who reaches the port sends), and adds the inbound firewall rule
-"PartnerIT front listener" for TCP 7443, bound to that program. `partnerit-core front uninstall` removes the service,
-the rule, the program and the log (`%ProgramData%\PartnerIT\front\front.log`). The front listens on `0.0.0.0:7443`
-(IPv4), reads the ClientHello without consuming it, serves only local user accounts that are members of the
-group as Windows lists the account's local groups (nested groups included), and hands the untouched socket to the
-account's core with `WSADuplicateSocketW` over a named pipe it owns (`\\.\pipe\partnerit-core-front`); the core checks
-that the pipe's owner is the front's account. Each account switches WSS on for itself (`wss = true` in
-`%APPDATA%\PartnerIT\core\core.toml`) and runs its core once: a core whose switch is set grants the front the right to
-put a socket into its process, and registers the account's on-demand task `PartnerIT-core-<account>`, which only the
-front may run besides the account; a core whose switch is off grants nothing and deletes the task. When no core of the
-account runs, the front runs that task, which starts the core in the account's interactive session, so its GUI
-programs can be shown; while the account is not logged on the task starts nothing, and after 10 s the window is told
-`no_interactive_session`. The welcome says whether the core runs in an interactive session (`interactive_session`).
-The window shows the front's refusals with their reasons: `front_account_not_served` (an unknown account, or one outside
-the group), `front_no_core` (the core's WSS switch is off, or it has not run with the switch set) and
-`no_interactive_session`. Status: in progress; checked by hand on the win11 test VM (Windows 11 Pro) with the headless
-window client, and with the window's own code by the `win11_wss` checks (a signed-out account gets
-`no_interactive_session` after 10 s; see the Windows rows under "Building and testing"); not tested: Windows Home,
-IPv6, domain accounts, two accounts at once, and a reboot with the service set to start automatically.
-
-A window's key gets into `authorized_windows` by pairing. Each window installation has one Ed25519 window key, made at
-first use, whose secret half stays in the workstation's key store. `partnerit-core pair` prints a
-one-time code (16 characters, valid 10 minutes, five attempts); the window proves it knows the code and the core proves
-it back, without the code crossing the link. A window on the same computer pairs by itself: it reads its own code
-from the core's private runtime directory. Every pairing the window does without a person (the local one, the SSH
-link's `stdio --pair-for`, the RDP connection's `pair --for`) uses a one-time code of its own, never the one
-`partnerit-core pair` showed you, so typing that code into a WSS window at the same moment still works. While a paired window is attached, a new pairing must also be confirmed in that
-window. `partnerit-core windows list` shows the paired keys and `partnerit-core windows revoke <key>` removes one (the
-core closes that window's link within seconds); a window that removes a core from its list revokes its own key there
-over the link (`core_window_unpair`). Every pairing and revocation is an
-audit record (`window_key_paired`, `window_key_revoked`) and is shown to the next window that attaches. Pairing keeps
-an agent of the account from attaching to the core as the window by mistake; it is not a boundary against a hostile
-program of the same account, which can read the code file too (see the protection limits).
-
-A core with no window attached keeps working: agents and sessions go on, and nothing waits for a person. A step that
-needs one is refused at once with `no_operator_window` ("no operator window is connected; this step needs the
-person"): the password, one-time code and host-key questions of `ssh` and `su`, the RDP certificate and password, the
-VNC password, the web's site, certificate, password and sign-in questions, `tmux_web_ask_user`, and a command the
-approval gate would hold, which is refused with its measured impact instead of held. Questions and holds still open
-when the window detaches are refused then. The connect results, the `tmux_*_sessions` tools and every refusal carry
-`operator_window` (`attached` or `none`), and the agents' instructions tell them to finish what needs no person,
-record the rest as an issue and not retry. Every refusal is an audit record (`operator_step_refused`) and an entry in
-the core's list of refused steps (kind, session, time and a summary without secrets), which the next window reads with
-the core's command `core_refused_steps`; the window reads it at every link and passes it to the page. The core's command
-`core_end_all` ends every session, display session and agent launch of the core and cancels its held approvals
-(`core_ended_all`); the login and the services stay. The window shows that list in a band over the workspace once the link is back, and offers "End all and stop…" on a core's row (it
-ends everything and stops the core; plain `core_end_all` has no button).
-
-One window works a core at a time, and a broken link ends nothing. The core keeps a *window session* for the attached
-window and gives it a fresh resume token with every link, kept in memory on both sides. When the link breaks (network,
-sleep, VPN), the window links the core again after 1, 2, 4, 8, 16 and then every 30 seconds with that token: the
-session is resumed, the page keeps its workspace meanwhile, terminals keep their last picture and are attached again
-with their history (up to 10000 rows), desktop views are opened again, and the page is told when it missed events and
-which steps the core refused meanwhile. A wrong or used token opens a new session. Linking again never pairs, so a key
-revoked meanwhile stays revoked. A second window with a paired key takes the core over: the core tells the first window
-before it ends that link, and the first window shows that another window has the core (also when it was on the login
-screen), naming that window and how it is linked when the core says so, and does not link again by itself until the person uses the core there again. The values
-that belong to a link (the desktop values of a local window) are given to programs only while that link is the current
-one. Every link is an audit record: `core_link_opened`, `core_link_resumed`, `core_link_taken_over` and
-`core_link_closed`. While a broken link is linked again, a band over the workspace counts down to the next try and
-offers "Link now", terminals and desktop views are marked as showing their last picture, and the steps the core refused
-while no window was attached are listed once the link is back; on the login screen the same state is a warning above
-the form, with the countdown and "Link now".
-
-Programs with a graphical interface follow the window's current link. On a local link they open on the person's own
-desktop: the core gives the person's terminals and the agents the `DISPLAY` (or `WAYLAND_DISPLAY`), `XAUTHORITY` and
-session bus the window sent when it linked. On any other link the core gives them a *display session*: a desktop the core
-owns, one per agent conversation and one for the person's terminals. On Linux it is TigerVNC's `Xvnc`, started with the
-first program that needs it (about 50 ms), on a Unix socket in the core's private runtime directory with no TCP port,
-with its own cookie and the display number it picks itself; the program gets `DISPLAY` and `XAUTHORITY` of it, with no
-window manager. The core's own VNC client reads it, and the window opens it as a desktop view (`view.open` with
-`kind: "display"`, the list in the event `display_sessions`). A conversation's display session ends when the agent
-launch ends; all of them end with "end all", the end of the login and the core's stop. On Linux an `Xvnc` is tied to the
-core's life (it is asked to end with the thread that started it, `PR_SET_PDEATHSIG`), so a core that is killed or panics
-does not leave it running; the next start still removes the directories such a core left. Display sessions are on by default; the core's `display` setting (`--no-display`,
-`PARTNERIT_CORE_DISPLAY=0` or `display = false` in a `core.toml`) switches them off.
-Without `Xvnc` (Debian and Ubuntu: `tigervnc-standalone-server`, Fedora and RHEL: `tigervnc-server`, Arch: `tigervnc`; the
-`.deb` and `.rpm` of `partnerit-core` recommend it) programs start without a desktop, and an agent launch says why in its warnings. The X socket of a display
-(`/tmp/.X11-unix/X<n>`) is visible to other accounts of a shared computer; only the cookie keeps them out.
-
-*On Windows* the display session is the account's own interactive desktop, captured inside the core: Desktop
-Duplication for the picture, `SendInput` for the mouse and keys, the Win32 clipboard for text, served as RFB on a named
-pipe that only the account can open, that refuses network clients and that only the core's own process may read (no RFB
-port, no third-party VNC server). Programs need nothing to appear on it: every program the core starts opens there.
-The account has one desktop, so the person's display session and the display session of one conversation show the same
-desktop; a second conversation gets `display_desktop_held` until the first closes its display session or ends. On an
-RDP link the window shows the display session, not the RDP picture (the RDP connection suppresses its picture). When the
-RDP connection ends, or the session is locked, the desktop is gone: the `tmux_display_*` tools and the window's view
-answer `display_session_disconnected`, the list says `disconnected`, the programs keep running, and the picture and input
-come back by themselves after the next link logs on again. The desktop has the size of the RDP connection;
-`display_resize` is refused. A core that does not run in an interactive session (session 0) refuses display sessions
-with the reason: log on at the computer, or on Windows Pro link the core over RDP.
-
-*On Windows over a WSS link* the core runs in the account's console session (the account logged on at the computer;
-Windows Home has only this one), and its display sessions show the console's desktop. While that session is locked
-(Win+L's lock screen and its password prompt) or taken over by another connection, the tools answer
-`display_session_disconnected` (its text for the agent names the ways back: unlock the session at the computer, open it
-from the window's Remote Desktop connection for a WSS core, reconnect the link for an RDP core), and the display comes
-back by itself when the session is unlocked at the computer. On
-Windows Pro the window can also bring it back: `windows_session_open` logs on to the account's session over RDP
-(port 3389 of the WSS jumphost, the target's account) with the window's own RDP client, asks for the certificate and
-the password in the window's RDP questions (the password goes only into the RDP client), shows no picture, and keeps
-that connection while the core has display sessions (it disconnects after two reads in a row without one, two
-minutes without an answer from the core, `windows_session_close`, or when someone logs on at the computer). Its state
-is the event `windows-session` (every change carries the `host` and `port` the session is opened at) and
-`windows_session_state`; `windows_session_cancel` ends an opening that waits for the person's answer (the open call then
-answers `rdp_cancelled`). The certificate and password questions say they are for the Windows session of the account at
-that address, not for a link. It is offered only while a display session of a WSS core
-waits for its session (`windows_session_not_needed` otherwise). When the RDP port does not answer (Windows Home, or
-Remote Desktop off or blocked) the window says so with what to do instead (`windows_session_rdp_unreachable`). The
-RDP logon moves the account's one session from the console to that connection, and the computer's screen shows the
-lock screen. Nothing logs the account on by itself.
-
-In the window, the line under the bar of a disconnected display session of a WSS core says to sign in at the computer
-or to open the session from here, with **Open the session over Remote Desktop**. A short question comes first: while
-the window holds the session, the computer's own screen shows the lock screen and nobody can work at that computer. The
-certificate and password questions follow, also in a display session's separate window. The line then says the session
-is opening on the computer the window connects to, with **Cancel** (`windows_session_cancel`: the opening ends as a
-cancelled sign-in, which is not reported as an error); while another account is signed in at the computer, Windows holds the
-logon with a dialog this connection does not show, and the window keeps the session "opening" with that dialog named
-(`held`), opens it when the dialog is over, and refuses with the text of a held logon when the signed-in account refuses
-or the dialog still holds the logon after 60 seconds. Meanwhile the line says, in the warning tone and still with
-**Cancel**, that another account is signed in at the computer and what helps: an answer at that computer (when Windows asks
-the signed-in account to let the session go), that account signing out (when Windows asks in this connection's hidden
-picture), or waiting up to a minute; the refusal adds the advice to have that account sign out and try again (not tested
-against a real second account); once it is open the picture comes back, and a line says the window holds the session, with **Close the
-connection**. When the connection closes by itself, a line says why (no display session needs it, the core did not
-answer, the core was removed, someone signed in at the computer). A refusal is said in the same place; for a
-Remote Desktop port that does not answer, the line says what to do instead.
-
-Status: in progress. Checked on the win11 test VM (Windows 11 Pro) over an RDP link (the check `win11_rdp_display`)
-and over a WSS link (the check `win11_wss_display`), see "Building and testing". The window's commands for opening the
-session over RDP are tested against the VM without a page; the page's part is checked in its preview with a simulated
-core, not yet against the VM. Not checked: Windows Home
-(reasoned: the same console session and capture, no RDP server, so only the person at the computer can unlock it), a
-computer without a monitor, several monitors, programs that run elevated.
-
-*X11 forwarding (SSH links only, a convenience).* A core registered over SSH may forward the X server of the computer
-the window runs on: a program the person starts in a terminal of that core opens its window on the person's own X server
-instead of in a display session. The setting is per core and off by default; it is *untrusted* (`ssh -X` with
-`ForwardX11Trusted=no` and `ForwardX11Timeout=0` given explicitly, because Debian's `ssh_config` makes a bare `-X` trusted
-and the default 20-minute timeout of an untrusted cookie would break a long-lived link) or *trusted* (`ssh -Y`, which lets
-programs on the jumphost read what the person types and what is on their screen: the window warns about it). Untrusted
-forwarding needs the SECURITY extension in the person's X server; an X server without it (Xvnc, for one) brings no display,
-and the window says so, so the person can choose trusted forwarding or a display session. `partnerit-core stdio --x11`
-hands the `DISPLAY` that `sshd` set up for the login (and the cookie file's path when the login has one, never the cookie)
-to the core, which gives it only to the terminals the person opens from that link and only while that link is the current
-one; agent launches and the tools' `ssh` never get it, and a terminal opened from a link that a newer one has replaced
-gets none (display numbers are reused, so a stale `DISPLAY` could reach the next link's screen). The jumphost needs
-`xauth` and `X11Forwarding yes` in its `sshd`. Changing a registered core's forwarding (`core_set_forwarding`) applies at
-its next link, also the window's reconnect after a break. In the interface the choice (off, untrusted, trusted, with the
-warning for trusted) is part of the SSH registration and of the dialog "Forwarding…" on the core's row in the settings;
-after a change the row says it applies at the next link and offers "Link again now". The row says whether the link that
-is up forwards X11 or brought no display, and a link that brought none shows a warning band in the workspace with why
-and a way to the settings. Status: the logic and the commands work and are tested; the interface was checked in the
-page's preview, not yet in a window run against a jumphost. Tested with a test X server (Xvfb with `-auth` and `-noreset`) in
-`tests/e2e-jumphost.sh`, case `x11`. A Windows workstation needs its own X server (VcXsrv or X410); not verified.
-
-Where a display session is shown: the sessions panel lists the core's display sessions after its other sessions (whose
-programs they are, the display and its size, how many programs agents started in it, whether it runs or its Windows
-session is disconnected or locked, and where it is shown now), and **Show** opens one in a tab, or in a separate window
-when you chose that for its programs before. The tab is named by the programs ("Programs of Claude Code, tab 2", "Your
-programs"); what you type goes to the programs at once, and Ctrl+F6 moves the keyboard on. **Open in a window** moves the
-session to a separate window of its own (a second kind of window that mounts one desktop view, `display-<n>`): the
-programs at their own size under one bar that names them and the core, with no desktop around them, and **Move to a tab**
-brings it back. The choice is remembered per program (by the program's file name, `display-places.json` in the window's
-settings directory). The core's `display_resize {name, width, height}` sets a display's size (RandR through `xrandr` on
-Linux, from `x11-xserver-utils`), so a window can have the size of its program. The core also sizes a display by itself:
-once a second it reads the top-level windows of the display (`xwininfo -root -tree`, from `x11-utils`), and a bounding
-box that stays the same for two looks becomes the display's size, kept between 320x200 and 2560x1600; a display with no
-window keeps its size, and a size set with `display_resize` ends the automatic sizing of that display. Status: in progress. The tab, the window
-and the rows were checked in the page's preview with a simulated core, not yet with a real `Xvnc` in the running window.
-A tab and a row are named by the programs started in the session ("gedit, firefox"; the row also says whose programs
-they are), and by their owner while no program is named;
-the sizing by itself was checked against `Xvnc` with a GTK program on this workstation's tests, not in the running window with real Tauri display windows. A disconnected Windows session of a WSS core
-can be opened from the display session's line (see "On Windows over a WSS link" above).
-The page tells the window when the person closes a display tab (`display_tab_closed {name, coreId}`), so
-`display_places` forgets it. A separate window is titled "`<program>` – `<core name>` – PartnerIT" (the local core has no name:
-"`<program>` – PartnerIT"). The core's list of display sessions names each program it started (`programs: [{terminal,
-program}]`, the executable's file name); the first program's name is the key of the remembered choice. The window offers
-the system dialogs for choosing files (`tauri-plugin-dialog`, `pickFiles()` and `pickSavePath()` in `ui/src/dialogs.ts`,
-allowed for the main window only); the web session's file chooser and saving a kept download use them.
-
-An agent sees and operates its conversation's display session only through the `tmux_display_*` tools:
-`tmux_display_open`, `tmux_display_run`, `tmux_display_screenshot`, `tmux_display_click`, `tmux_display_type`,
-`tmux_display_key` and `tmux_display_close`. `tmux_display_run` starts a program from a command line in a terminal of
-the core that you see (what the program prints is shown there, never returned to the agent) with the display's
-variables; the command is checked like typed text: a secret is refused, a destructive or risky command is held for your
-approval. The screenshot has the red coordinate grid of the RDP and VNC tools, a click gives the label of the element
-and a label such as Delete is held for your approval like a command, typed text and keys are checked like those of the
-VNC tools, and a password a program asks for is typed by you in the window's view, never by the agent. Each call keeps
-the conversation's lease on the session and writes the audit records `display_opened`, `display_program_started` and
-`display_closed` besides its tool-call record. The agent's own shell may not drive the display (`xdotool`, `xwd`,
-`import`, `scrot`, `xclip`, a second X server) or touch its socket and cookie: the hook refuses those commands.
-
-With `--server <url>` the core works in the server mode and is the OAuth client of its own device: it registers as
-`<host> (<account>)` at its first login, answers the window's `auth.begin` with the authorization URL (PKCE), and
-exchanges the code when the window hands it the redirect its login view caught (`auth.complete`). The first user who
-logs in owns the core; a login by another user is refused. The core keeps the ticket in its data directory and renews it
-in the background, also with no window attached. Its login gate lets a terminal or a tool call start only with a valid
-ticket: an expired ticket that cannot be renewed refuses new work and ends nothing, while a revoked device, a disabled
-user and `auth.logout` end everything the core runs. `--refresh-token key-store` keeps the refresh token in the
-workstation's key store (the window's local core); the default `window` keeps it in memory and hands every rotation
-to the attached window, which keeps the copy in the workstation's key store and gives it back after a restart, so
-nothing is stored on a jumphost. The login view's connection to the server runs through the core: the view's proxy in
-the window (`RelayProxy` of `crates/link`) accepts requests for the server's authority only and opens
-`relay.open {target: "server"}` for each, which reaches the configured server's host and port and nothing else. The `auth.*` commands are served only on the window's link, never to an agent's MCP call.
-For single sign-on a core that is not signed in answers `auth.challenge` (its device and a PKCE challenge; the
-verifier stays in the core), a signed-in core answers `auth.delegate` (it renews its own ticket, then passes the
-window's signed request to `POST /api/auth/device/delegate` and answers the one-time code), and the first core redeems
-the code with `auth.complete_delegated` (`crates/link/PROTOCOL.md`, section 5.6).
-
-Status: in progress. The core runs on Linux, started on demand, in the standalone mode and, with `--server`, in the
-server mode with its own login and single sign-on by delegation, and the window works as its client with its login
-view, linking several cores at once and keeping a copy of each remote core's refresh token; the window's dialog that confirms a
-pairing and its list of cores are checked in the page's preview, not yet in a window run against a remote core. On
-Windows the core runs on its named pipe and serves the RDP link of its session and WSS links through the Windows front
-listener (see above).
-
-The services live in one library without a window, `partnerit-app/crates/services` (`partnerit-services`): the MCP
-host and its tools, the approval gate, the audit log, the leases, secret detection, the SSH, RDP, VNC and web sessions,
-the knowledge base, Beads, the registry of hosts and systems, the synchronisation, the agent launches and the
-pseudo-terminals they use. They reach a person only through one interface, `UiPort` (events, open questions including
-password answers, the approval panel), and send terminal bytes and desktop pictures to a stream sink handed in when a
-view opens. `partnerit-core` implements that interface on the link.
-
-The window is only the interface. At start it loads its window key, looks for the local core and chooses its active
-core from its list of cores. The local core it attaches to or starts detached, pairs with by itself at the first link
-and sends its desktop's values (display, Wayland, D-Bus) in the hello; a registered WSS core it links with the
-authority it pinned at pairing, and a registered SSH core through the system `ssh` (`partnerit-core stdio` on the other
-end copies the link between its standard streams and the account's core, which it attaches to or starts; the window
-kills its own `ssh` when the link ends, and pairs in that same SSH login the first time: `partnerit-core stdio
---pair-for <window key>` sends the core's pairing code before the link, so the person answers `ssh`'s password or
-passphrase question once). Each
-command of the page goes to the core by name (`ui.call`) and the core's events reach the page under their own names; when
-the link broke and came back, events sent meanwhile are not replayed: the page reads the core's state again (the lists,
-the questions, and the hosts the core recorded that still wait for a system), and a row of the list of cores carries its
-core's single sign-on state (`delegation`) while the page can read every linked core's agents and sessions apart;
-a terminal is a byte stream of the link whose flow follows what the page has written; a desktop view (RDP, VNC, web or
-a display session) is a frame stream of the link: the core's pictures reach the page unchanged, at most three updates are
-unacknowledged, the pictures in flight stay within about one round trip of the link, a key picture of the whole desktop
-replaces those still waiting, and the page's mouse and keyboard go back on the same stream. The core keeps each view's
-previous picture (`crates/picture`; the web view decodes the browser's lossless screencast for it) and sends what
-changed: a copy inside the page's picture for a scroll, blocks the page keeps in a cache it mirrors, a palette through
-zlib for areas of few colours (text whose bands have more than 256 colours, as subpixel text has, gets a palette of its
-256 most frequent ones), and JPEG only for 16-pixel tiles of a photo or for a region that keeps changing (a video, sent
-as JPEG alone until it is still); numbered messages let the page notice a loss and
-ask for a key picture. The link measures its round trip and throughput and chooses each view's level, the JPEG quality
-from 65 up to 85 on a fast link and down to 45 on a slow one, predicting a level's size from the share of JPEG in the
-view's recent updates; the measurement reaches the window as the event `link_quality`, with the lowest level any view
-is at (`picture_level`, 0 the best of 5) and whether it is a coarse one (`coarse`, level 3 or 4). Commands, events and terminal output are compressed with zstd when both ends offer it, pictures
-never; a question of the core (a password, a host key, an approval, a pairing) is shown in the window, and a typed
-answer travels only in the link's answer frame. The window links none of the services: its program carries the link,
-its key and its own settings only. Status: in progress; the window links a broken link again by itself and resumes its
-window session, and the page has its own views of a lost link, a takeover, a pairing confirmation and the refused steps;
-they are checked in the page's preview, not yet in a window run against a remote core.
-
-The guards are a port of proven shell drivers and approval hooks. A test on a shared corpus keeps the command patterns
-consistent with the original; where the port is deliberately stricter, the difference is listed with its reason. It
-catches destructive commands in any order and form of their options (`rm -r -f /x`, `rm /x -rf`, `rm --recursive /x`),
-with quoted operands and under other names of the same program (`ip6tables`, `mke2fs`, `rd /s` under `cmd /c`).
+The guards are a port of working shell drivers and approval hooks. They protect against mistakes, not against a hostile
+agent with its own shell (see [Protection limits](#protection-limits)).
 
 ## Building and testing
 
