@@ -43,7 +43,12 @@ serde_json = { version = "1", features = ["raw_value"] }
 base64 = "0.23"
 # The terminal streams' window of unacknowledged chunks, the desktop views' tasks and the waits of the link (Tauri's
 # runtime is tokio). `net`: the TCP connection of a WSS link.
-tokio = { version = "1", features = ["sync", "time", "macros", "net"] }
+tokio = { version = "1", features = ["sync", "time", "macros", "net", "process", "io-util", "fs", "rt"] }
+# Installing the core on another computer (src/core_install): the window downloads the release file and its checksum
+# file when the computer is offline. The TLS stack of `partnerit-auth` (rustls with aws-lc-rs, the system's roots).
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+sha2 = "0.11"
 # Validation of the server address (the same version that partnerit-auth uses).
 url = "=2.5.9"
 # The self-test's TOTP code of the test account (RFC 6238); only with `ui-selftest` (the versions in the lock file).

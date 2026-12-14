@@ -667,6 +667,15 @@ impl Connection {
     /// worker is told to stop after it.
     async fn run_job(&self, job: Job, key: &str) -> Result<Outcome, HandshakeError> {
         let command = job_command(job, key).ok_or_else(|| refused("rdp_failed", "the window key cannot be passed to the worker"))?;
+        self.start_worker().await?;
+        let result = self.job(&command, JOB_WAIT).await;
+        let _ = self.share.stop();
+        let (rc, output) = result?;
+        Ok(job_outcome(job, rc, &output))
+    }
+
+    /// Waits for the drive and starts the worker in the session.
+    async fn start_worker(&self) -> Result<(), HandshakeError> {
         self.wait_drive().await?;
         let settle = TYPING_SETTLE.saturating_sub(self.connected.elapsed());
         tokio::time::sleep(settle).await;
@@ -690,23 +699,48 @@ impl Connection {
         if !started {
             return Err(refused("rdp_worker_unavailable", "the PowerShell worker did not start in the session"));
         }
-        let result = async {
-            let id = self.share.submit(&command).map_err(io)?;
-            let deadline = Instant::now() + JOB_WAIT;
-            loop {
-                if let Some((rc, output)) = self.share.take_result(&id) {
-                    return Ok((rc, Secret::new(output)));
-                }
-                if Instant::now() >= deadline {
-                    return Err(refused("core_not_started", "the worker's job did not end in time"));
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok(())
+    }
+
+    /// Runs one job on the started worker and returns its exit code and output once it ended, within `wait`.
+    async fn job(&self, command: &str, wait: Duration) -> Result<(i32, Secret), HandshakeError> {
+        let io = |e: std::io::Error| refused("rdp_worker_unavailable", format!("the worker's files could not be written: {e}"));
+        let id = self.share.submit(command).map_err(io)?;
+        let deadline = Instant::now() + wait;
+        loop {
+            if let Some((rc, output)) = self.share.take_result(&id) {
+                return Ok((rc, Secret::new(output)));
             }
+            if Instant::now() >= deadline {
+                return Err(refused("core_not_started", "the worker's job did not end in time"));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        .await;
-        let _ = self.share.stop();
-        let (rc, output) = result?;
-        Ok(job_outcome(job, rc, &output))
+    }
+}
+
+/// A logon with the worker started in the session, for the core's installation (`core_install`): the connection's
+/// drive is the window's private directory (`\\tsclient\ai` in the session), so a file put there reaches the session,
+/// and jobs run one after another. The output of a job arrives when the job ends (the worker writes it then).
+pub(crate) struct WorkerSession {
+    connection: Connection,
+}
+
+impl WorkerSession {
+    /// The window's side of the session's `\\tsclient\ai`.
+    pub(crate) fn drive(&self) -> &std::path::Path {
+        &self.connection.dir
+    }
+
+    /// Runs one PowerShell job (its lines joined with CRLF) and returns its exit code and output.
+    pub(crate) async fn run(&self, command: &str, wait: Duration) -> Result<(i32, Secret), HandshakeError> {
+        self.connection.job(command, wait).await
+    }
+
+    /// Tells the worker to stop, disconnects (the Windows session stays) and removes the drive's directory.
+    pub(crate) async fn close(self) {
+        let _ = self.connection.share.stop();
+        self.connection.close().await;
     }
 }
 
@@ -771,6 +805,19 @@ impl RdpLinks {
     /// (`windows_session.rs`). The errors are those of a link's logon; an unreachable port is `rdp_unreachable`.
     pub async fn open_session(&self, core: &str, target: &RdpTarget) -> Result<Session, HandshakeError> {
         self.logon(core, target, &logon_options(), target.session_purpose()).await.map_err(|e| connect_error(&e))
+    }
+
+    /// A logon to the Windows session of `target` with the worker started, for installing the core there
+    /// (`core_install`). The certificate and the password are asked under `session` as for a link.
+    pub(crate) async fn worker_session(&self, session: &str, target: &RdpTarget) -> Result<WorkerSession, HandshakeError> {
+        let connection = Connection::open(self, session, target).await?;
+        match connection.start_worker().await {
+            Ok(()) => Ok(WorkerSession { connection }),
+            Err(e) => {
+                connection.close().await;
+                Err(e)
+            }
+        }
     }
 
     /// The link to the core `core` (its id on the list of cores) in the Windows session of `target`: one RDP connection

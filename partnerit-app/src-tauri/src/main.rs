@@ -7,6 +7,7 @@
 //! are the window's own (`app_state.rs`, `desktop_theme.rs`, `selftest.rs`).
 
 mod app_state;
+mod core_install;
 mod core_link;
 mod cores;
 mod desktop_theme;
@@ -128,6 +129,12 @@ macro_rules! commands {
             cores::core_unregister,
             cores::core_activate,
             cores::core_link_retry,
+            core_install::core_install_probe,
+            core_install::core_install_plan,
+            core_install::core_install_file,
+            core_install::core_install_run,
+            core_install::core_install_cancel,
+            core_install::core_install_sudo_answer,
             windows_session::windows_session_open,
             windows_session::windows_session_close,
             windows_session::windows_session_cancel,
@@ -212,6 +219,9 @@ fn main() {
             let shared = core_link::Shared::new(emit.clone(), iso, test_core(iso, selftest_dir.as_deref(), &user), &config_dir)
                 .map_err(|e| format!("the window key could not be read or made: {e}"))?;
             app.manage(shared.ssh().clone());
+            // Installing the core on another computer from the core wizard: its SSH logins use the window's askpass
+            // endpoint, its RDP logons the RDP links' questions.
+            app.manage(core_install::Installs::new(emit.clone(), shared.ssh().clone(), shared.rdp().clone(), app.package_info().version.to_string()));
             // The RDP connections that open the Windows sessions of WSS-linked cores use the RDP links' questions.
             app.manage(windows_session::WindowsSessions::new(shared.rdp().clone(), emit));
             let links = links::Links::new(shared);

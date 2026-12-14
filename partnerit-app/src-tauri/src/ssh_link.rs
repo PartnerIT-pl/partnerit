@@ -139,7 +139,7 @@ impl SshLinks {
 
     /// The same with another program in place of `ssh` (a test's stand-in).
     #[cfg(test)]
-    fn with_program(self: Arc<Self>, program: &str) -> Arc<SshLinks> {
+    pub(crate) fn with_program(self: Arc<Self>, program: &str) -> Arc<SshLinks> {
         let this = Arc::try_unwrap(self).ok().expect("one owner");
         Arc::new(SshLinks { program: program.into(), ..this })
     }
@@ -164,6 +164,18 @@ impl SshLinks {
             })
             .await
             .map_err(|e| HandshakeError::Refused { code: "ssh_askpass_unavailable".into(), message: format!("the window's endpoint for ssh's questions could not start: {e}") })
+    }
+
+    /// The system `ssh` (a test's stand-in in the tests).
+    pub(crate) fn program(&self) -> &std::ffi::OsStr {
+        &self.program
+    }
+
+    /// An askpass launch for another login of the window than a link's (the core's installation, `core_install`): its
+    /// questions reach the page as `ssh-link-prompt` under `session`, as a link's do. The launch must live as long as
+    /// the `ssh` that uses its environment.
+    pub(crate) async fn askpass_launch(&self, session: &str, purpose: &str) -> Result<partnerit_ssh::askpass::AskpassLaunch, HandshakeError> {
+        Ok(self.service().await?.register(session, purpose))
     }
 
     /// The link to the core `core` (its id on the list of cores) on the jumphost over the system `ssh`; `again` is a

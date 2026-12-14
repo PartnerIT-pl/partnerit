@@ -449,6 +449,36 @@ link (`window_key_revoked` in its audit log); a core that cannot be reached is r
 key then stays accepted there until `partnerit-core windows revoke` runs on it. With no core at all the window says so
 instead of starting. Status: in progress; see the row "Several cores" under "Features" for what is checked and what is not.
 
+**Installing the core on another computer.** Status: in progress. The window's side is built and tested
+(`partnerit-app/src-tauri/src/core_install`), the wizard's screens are not, so it cannot be used from the window yet.
+When you add a remote core, the window first probes the computer without asking anything: whether its SSH and RDP ports
+answer (SSH as your `~/.ssh/config` resolves the host), then an SSH login with your keys, agent and config only
+(`BatchMode`) that reads the system, the architecture, the package manager, glibc, whether `partnerit-core` is there,
+how root is reached (root, or `sudo` with or without a password) and whether the computer reaches github.com. When the
+login needs a password, the window asks first and then logs in with it. It then shows a plan: numbered steps with the
+exact commands, run only after you confirm, with their output shown as it comes and a Cancel button. The plan takes
+the first route that fits:
+
+1. the project's package repository (apt, dnf, pacman, set up as in the sections below) and `partnerit-core` of the
+   window's own version, or that version's release file when the repository no longer has it;
+2. the release file of the window's version downloaded by the computer and checked against `SHA256SUMS-<system>`;
+3. a computer without internet: the window downloads the file and the checksum file, checks them and sends the file
+   over the same SSH login, and the computer installs it with `dpkg -i`, `rpm -Uvh` or `pacman -U`;
+4. neither side online: you pick the file (and, if you have it, the checksum file) in the system's file dialog, which
+   suggests the exact file name; a file whose name or version differs is refused, and a file without a checksum shows
+   its SHA-256 and needs your confirmation;
+5. a system with no published build (not x86_64 or aarch64, glibc older than 2.35, no dpkg, rpm or pacman, no `sudo`):
+   instructions only.
+
+A Windows computer over RDP gets the core `.zip` of the window's version (downloaded by the window, or the one you
+pick), which the RDP link's PowerShell worker checks and extracts into `%LOCALAPPDATA%\Programs\PartnerIT`, without
+administrator's rights; its output appears when each step ends. Then the wizard pairs as it does today. Root steps
+run through one `sudo`; the window asks for the password only when sudo asks for it, and sends it over the SSH session
+to `sudo -S`. It is never put in a command line, the environment, a file, a log, an event or an audit record. Cancel
+ends the SSH login. A package manager already running on the computer may still finish its transaction there.
+`partnerit-app/tests/e2e-core-install.sh` installs a published version into fresh Debian, Fedora and Arch containers
+and into an offline Debian container.
+
 **Logging in.** "Log in" opens the login view: a separate window with the server's own page, where you type the
 password and the TOTP code; the core never sees them. The view keeps nothing after it closes (no cookie, no storage)
 and reaches the server only through the core: its network goes to a proxy in the window, which forwards only to the
