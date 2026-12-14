@@ -29,6 +29,9 @@ pub enum Route {
     ClaudeCodeTool,
     /// A tool of Copilot CLI itself (refused before, detected after).
     CopilotTool,
+    /// A tool of Codex CLI itself (refused before; after, the output the model sees is replaced through the
+    /// post-tool hook's block answer).
+    CodexTool,
     /// The user's prompt.
     UserPrompt,
 }
@@ -40,6 +43,7 @@ impl From<Route> for SecretRoute {
             Route::Command => SecretRoute::Command,
             Route::ClaudeCodeTool => SecretRoute::ClaudeCodeTool,
             Route::CopilotTool => SecretRoute::CopilotTool,
+            Route::CodexTool => SecretRoute::CodexTool,
             Route::UserPrompt => SecretRoute::UserPrompt,
         }
     }

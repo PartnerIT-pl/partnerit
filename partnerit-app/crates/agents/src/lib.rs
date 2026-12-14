@@ -606,7 +606,8 @@ pub fn copilot_hooks(bridges: &Bridges, key_file: &Path) -> Value {
 fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
     let args = json!([MCP_SUBCOMMAND, "--socket", bridges.socket, "--token-file", token_file]);
     let server = match cli {
-        CliKind::Claude => json!({"type": "stdio", "command": bridges.program, "args": args}),
+        // Codex reads its servers from the launch's own `config.toml`; this file only records the same server.
+        CliKind::Claude | CliKind::Codex => json!({"type": "stdio", "command": bridges.program, "args": args}),
         CliKind::Copilot => json!({"type": "local", "command": bridges.program, "args": args, "tools": ["*"]}),
     };
     json!({"mcpServers": {MCP_SERVER_NAME: server}})
@@ -894,6 +895,10 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
     };
     let mut a: Vec<String> = Vec::new();
     match req.cli {
+        // Placeholder until work package C1 (design agent-clis-codex.md): dropping `launch` removes the directory.
+        CliKind::Codex => {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "launching Codex CLI is not supported yet"));
+        }
         CliKind::Claude => {
             write_private(&dir.join("instructions.md"), INSTRUCTIONS.as_bytes())?;
             // A plugin the project enables would bring its own hooks, agents and skills (job-2k5); the launch turns

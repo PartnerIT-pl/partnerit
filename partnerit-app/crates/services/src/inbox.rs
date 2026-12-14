@@ -75,12 +75,14 @@ fn cli_of(i: &Incident, launch_cli: impl Fn(&str) -> Option<&'static str>) -> Op
     match i.route {
         Route::ClaudeCodeTool => return Some("claude"),
         Route::CopilotTool => return Some("copilot"),
+        Route::CodexTool => return Some("codex"),
         _ => {}
     }
     if let Origin::Hook { cli, .. } = &i.location.origin {
         match cli.as_str() {
             "claude" => return Some("claude"),
             "copilot" => return Some("copilot"),
+            "codex" => return Some("codex"),
             _ => {}
         }
     }

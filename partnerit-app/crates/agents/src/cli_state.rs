@@ -90,6 +90,8 @@ pub fn login_command(cli: CliKind) -> &'static str {
     match cli {
         CliKind::Claude => "claude auth login",
         CliKind::Copilot => "copilot login",
+        // The device-code login needs no browser on the core's computer (a jumphost; design agent-clis-codex.md).
+        CliKind::Codex => "codex login --device-auth",
     }
 }
 
@@ -158,7 +160,7 @@ pub fn find_outside_path(cli: CliKind, home: &Path) -> Option<PathBuf> {
     let joined = std::env::join_paths(places_outside_path(home)).ok()?;
     find_program(name, Some(&joined)).or_else(|| match cli {
         CliKind::Claude => claude_native_version(home),
-        CliKind::Copilot => None,
+        CliKind::Copilot | CliKind::Codex => None,
     })
 }
 
@@ -181,6 +183,8 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
     let (login, method, detail) = match cli {
         CliKind::Claude => claude_login(&program, env, home.as_deref()),
         CliKind::Copilot => copilot_login(env, home.as_deref()),
+        // Placeholder until work package C2 reads `codex login status` (design agent-clis-codex.md).
+        CliKind::Codex => (Login::Unknown, None, Some("the Codex CLI login state is not read yet".into())),
     };
     CliState { cli, program: Some(program), outside_path: None, login: Some(login), method, detail }
 }

@@ -130,6 +130,8 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                     "toolArgs": {"command": ssh, "description": "Check the uptime"}, "toolCallId": "call_fake_1"});
                 (h["hooks"]["preToolUse"][0]["bash"].as_str().unwrap().to_string(), event)
             }
+            // Not in this test's list of CLIs until work package C1 (design agent-clis-codex.md) prepares Codex launches.
+            CliKind::Codex => unreachable!("Codex launches are not prepared yet"),
         };
         let w = work.clone();
         let (out, code) = tokio::task::spawn_blocking(move || run_hook(&command, &event, &w)).await.unwrap();
@@ -145,6 +147,7 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                 assert_eq!(v["permissionDecision"], "deny", "{v}");
                 v["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
             }
+            CliKind::Codex => unreachable!("Codex launches are not prepared yet"),
         };
         assert!(reason.contains("PartnerIT") && reason.contains("MCP tools"), "{cli:?}: the reason points to the application's tools: {reason}");
 

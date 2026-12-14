@@ -390,6 +390,8 @@ fn stream_args(cli: CliKind) -> Vec<String> {
     match cli {
         CliKind::Claude => ["--output-format", "stream-json", "--verbose", "--include-hook-events"].map(String::from).to_vec(),
         CliKind::Copilot => ["--output-format", "json"].map(String::from).to_vec(),
+        // `codex exec --json`: JSONL events (`thread.started`, `item.*`, `turn.completed`).
+        CliKind::Codex => vec!["--json".to_string()],
     }
 }
 

@@ -87,6 +87,7 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
     match cli {
         CliKind::Claude => ("claude", "Claude Code"),
         CliKind::Copilot => ("copilot", "GitHub Copilot CLI"),
+        CliKind::Codex => ("codex", "Codex CLI"),
     }
 }
 
@@ -651,9 +652,10 @@ impl Agents {
             let mut extra_args = Vec::new();
             if let Some(p) = extra.prompt.filter(|p| !p.is_empty()) {
                 // Claude Code takes the first prompt as its positional argument; it comes last, after options that take
-                // one value each. Copilot CLI takes it with `-i` (start interactive and run this prompt).
+                // one value each. Copilot CLI takes it with `-i` (start interactive and run this prompt). Codex CLI
+                // takes it as its positional argument too (`codex [PROMPT]`).
                 match cli {
-                    CliKind::Claude => extra_args.push(p),
+                    CliKind::Claude | CliKind::Codex => extra_args.push(p),
                     CliKind::Copilot => extra_args.extend(["-i".to_string(), p]),
                 }
             }

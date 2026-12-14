@@ -49,6 +49,7 @@ pub fn route(cli: CliKind) -> Route {
     match cli {
         CliKind::Claude => Route::ClaudeCodeTool,
         CliKind::Copilot => Route::CopilotTool,
+        CliKind::Codex => Route::CodexTool,
     }
 }
 
@@ -161,6 +162,9 @@ impl SecretHooks {
                 (Some(r), Reach::No)
             }
             (CliKind::Copilot, false) => (None, Reach::Yes),
+            // Placeholder until the bridge prints Codex's replacement form (design agent-clis-codex.md, work package
+            // C1): detected and recorded, not replaced.
+            (CliKind::Codex, false) => (None, Reach::Yes),
         };
         // The CLI may keep the original in its own session files: unknown for the disk.
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
@@ -203,6 +207,8 @@ impl SecretHooks {
         let (model, decision) = match cli {
             CliKind::Claude => (Reach::No, true),
             CliKind::Copilot => (Reach::Yes, false),
+            // Placeholder until work package C1 (Codex blocks a prompt with the Claude Code form; design E6).
+            CliKind::Codex => (Reach::Yes, false),
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let mut o = Outcome::default();
@@ -276,7 +282,8 @@ pub struct OversizedNotice {
 /// dash).
 fn mcp_tool(cli: CliKind, tool: &str) -> bool {
     match cli {
-        CliKind::Claude => tool.starts_with("mcp__"),
+        // Codex CLI 0.177.4 names them like Claude Code (`mcp__partnerit__partnerit_ping`, design agent-clis-codex.md E11).
+        CliKind::Claude | CliKind::Codex => tool.starts_with("mcp__"),
         CliKind::Copilot => tool.contains('-'),
     }
 }
@@ -289,6 +296,8 @@ fn replacement_verified(cli: CliKind, tool: &str) -> bool {
         || match cli {
             CliKind::Claude => tool == "Read",
             CliKind::Copilot => tool == "view",
+            // Placeholder until work package C1 sets `Bash` (design E14).
+            CliKind::Codex => false,
         }
 }
 

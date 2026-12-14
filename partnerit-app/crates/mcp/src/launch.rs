@@ -24,22 +24,26 @@ pub enum CliKind {
     Claude,
     /// GitHub Copilot CLI (`copilot`).
     Copilot,
+    /// OpenAI Codex CLI (`codex`).
+    Codex,
 }
 
 impl CliKind {
-    /// `claude` or `copilot`.
+    /// `claude`, `copilot` or `codex`.
     pub fn as_str(self) -> &'static str {
         match self {
             CliKind::Claude => "claude",
             CliKind::Copilot => "copilot",
+            CliKind::Codex => "codex",
         }
     }
 
-    /// Parses `claude` or `copilot`.
+    /// Parses `claude`, `copilot` or `codex`.
     pub fn parse(s: &str) -> Option<CliKind> {
         match s {
             "claude" => Some(CliKind::Claude),
             "copilot" => Some(CliKind::Copilot),
+            "codex" => Some(CliKind::Codex),
             _ => None,
         }
     }

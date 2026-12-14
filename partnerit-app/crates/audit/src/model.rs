@@ -85,6 +85,8 @@ pub enum SecretRoute {
     ClaudeCodeTool,
     /// A tool of Copilot CLI itself (`view`, `bash`, ...).
     CopilotTool,
+    /// A tool of Codex CLI itself (`Bash`, `apply_patch`, ...).
+    CodexTool,
     /// User prompt.
     UserPrompt,
     /// Free text that was about to be written to this log.
