@@ -2,6 +2,7 @@
 //! each with the exact commands that run (`core_install`). Pure: no process, no network.
 
 use super::probe::System;
+use partnerit_link::process::CORE_SEARCH;
 use serde::Serialize;
 
 /// Where the release files are published: one GitHub release per version (`README.md`, "Releases").
@@ -54,6 +55,60 @@ impl Route {
             _ => return None,
         })
     }
+}
+
+/// Whose rights install the core, and so where it goes. The routes above say where the file comes from; this says
+/// who installs it. The window never picks an elevated one by itself: when the account has no administrator rights,
+/// the plan asks ([`Question`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Install {
+    /// For the whole computer with the account's own rights: Linux, the account is root or in `sudo`, `wheel` or
+    /// `admin` (the package into `/usr`); Windows, the account's session is elevated (`%ProgramFiles%\PartnerIT`).
+    System,
+    /// For this account only, without root: Linux `~/.local/bin/partnerit-core` and the package's private files in
+    /// `~/.local/lib/partnerit-core` (the core finds its `bd` there by itself); Windows
+    /// `%LOCALAPPDATA%\Programs\PartnerIT`.
+    User,
+    /// For the whole computer through sudo as this account, which is in none of the administrators' groups: sudo
+    /// decides (it may refuse).
+    ElevatedSudo,
+    /// For the whole computer through a second login as an administrator's account the person names: over SSH that
+    /// account becomes root itself or through sudo; over RDP that account's Windows session, which must be elevated.
+    ElevatedLogin,
+    /// For the whole computer through `su -` with root's password, over the account's own login.
+    ElevatedSu,
+}
+
+impl Install {
+    pub fn parse(s: &str) -> Option<Install> {
+        Some(match s {
+            "system" => Install::System,
+            "user" => Install::User,
+            "elevated_sudo" => Install::ElevatedSudo,
+            "elevated_login" => Install::ElevatedLogin,
+            "elevated_su" => Install::ElevatedSu,
+            _ => return None,
+        })
+    }
+
+    /// Whether the installation is the whole computer's.
+    pub fn system_wide(self) -> bool {
+        self != Install::User
+    }
+}
+
+/// What the person has to decide before the plan has steps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Question {
+    /// `elevation`: the account has no administrator rights (`admin` `no`), or none the window can see (`unknown`:
+    /// sudo is there, the account is in none of the administrators' groups). Install with elevated rights (one of the
+    /// `elevated_*` installs, which asks for an administrator's login or root's password), or for this account only
+    /// (`user`)?
+    pub kind: &'static str,
+    pub admin: &'static str,
+    /// The installs the person may choose, in the order the page offers them.
+    pub installs: Vec<Install>,
 }
 
 /// The package format of the computer.
@@ -131,7 +186,9 @@ pub enum Place {
 pub struct Step {
     pub id: usize,
     /// What the step does, a key the page translates: `prerequisites`, `keyring`, `key`, `repository`, `upgrade`,
-    /// `install`, `release_file`, `download`, `pick_file`, `receive`, `install_file`, `verify`, `stop_old_core`.
+    /// `install`, `release_file`, `download`, `pick_file`, `receive`, `install_file`, `install_user` (the package
+    /// extracted into the account's home), `check_elevation` (Windows: the session is elevated), `verify`,
+    /// `stop_old_core`.
     pub kind: &'static str,
     pub place: Place,
     /// A shell test (or, for a window step, a sentence): the step runs only when it holds, else it is `skipped`.
@@ -143,18 +200,62 @@ pub struct Step {
 /// Why a plan runs nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Instructions {
-    /// `login_needed`, `unsupported_system`, `unsupported_architecture`, `glibc_too_old`, `no_root`,
-    /// `remote_shell_unsupported`, `no_file`.
+    /// `login_needed`, `unsupported_system`, `unsupported_architecture`, `glibc_too_old`, `remote_shell_unsupported`,
+    /// `no_file`, `no_route` (the chosen install has no way to bring the file: a per-user installation on a computer
+    /// without a downloader and a window without internet still has the person's own file, so this is rare).
     pub reason: &'static str,
     /// What the person could install by hand: the release file and its checksum file, when one exists.
     pub file: Option<ReleaseFile>,
 }
 
-/// What the planner knows about the target: a probed Linux computer over SSH, or a Windows account over RDP.
+/// What a logon to a Windows account told (`windows.rs`, the RDP probe).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct WindowsFacts {
+    /// The account is in the local Administrators group (`S-1-5-32-544`, also when UAC filters it out of the token).
+    pub admin: bool,
+    /// The session's token is elevated (high integrity, `S-1-16-12288`): the built-in Administrator, UAC off, or an
+    /// already elevated session.
+    pub elevated: bool,
+    /// UAC (`EnableLUA`), and how it asks an administrator (`ConsentPromptBehaviorAdmin`: 0 elevates without asking).
+    pub uac: Option<bool>,
+    pub consent_admin: Option<u32>,
+    /// `PROCESSOR_ARCHITECTURE`.
+    pub arch: String,
+    /// The cores at the installation's places, in the order the RDP worker searches them (per-user first).
+    pub cores: Vec<WindowsCore>,
+}
+
+/// A core at one of the installation's places on Windows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WindowsCore {
+    /// `user` (`%LOCALAPPDATA%\Programs\PartnerIT`) or `system` (`%ProgramFiles%\PartnerIT`).
+    pub scope: String,
+    pub path: String,
+    /// The version the core wizard recorded next to it (`version`), when it installed it.
+    pub recorded: Option<String>,
+    /// What `--version` printed.
+    pub reports: Option<String>,
+}
+
+impl WindowsFacts {
+    /// The core the RDP worker runs (the first found), and its version.
+    pub fn found(&self) -> Option<&WindowsCore> {
+        self.cores.first()
+    }
+}
+
+impl WindowsCore {
+    pub fn version(&self) -> Option<&str> {
+        self.recorded.as_deref().or_else(|| self.reports.as_deref().and_then(|r| r.strip_prefix("partnerit-core ")))
+    }
+}
+
+/// What the planner knows about the target: a probed Linux computer over SSH, or a Windows account over RDP (what its
+/// logon told, when the RDP probe ran).
 #[derive(Clone, Debug)]
 pub enum Target<'a> {
     Ssh(&'a System),
-    Windows,
+    Windows(Option<&'a WindowsFacts>),
 }
 
 /// The result of planning: the route, the steps, the file and what else could be chosen.
@@ -166,6 +267,18 @@ pub struct Steps {
     pub steps: Vec<Step>,
     pub file: Option<ReleaseFile>,
     pub instructions: Option<Instructions>,
+    /// Who installs; `None` while the question is open (or when nothing can be installed).
+    pub install: Option<Install>,
+    /// The installs the person may choose.
+    pub installs: Vec<Install>,
+    /// What the person must decide first; while it is open the plan has no steps and cannot run.
+    pub question: Option<Question>,
+}
+
+impl Steps {
+    fn instructions(i: Instructions) -> Steps {
+        Steps { route: Route::Instructions, routes: vec![], steps: vec![], file: i.file.clone(), instructions: Some(i), install: None, installs: vec![], question: None }
+    }
 }
 
 /// What the planner was told besides the target.
@@ -173,6 +286,8 @@ pub struct Steps {
 pub struct Inputs {
     /// The route the person chose; `None`: the window's recommendation.
     pub route: Option<Route>,
+    /// Who installs, as the person chose; `None`: the account's own rights when it has them, else the question.
+    pub install: Option<Install>,
     /// Whether the window reached the release (it fetched the checksum file).
     pub window_online: bool,
     /// The SHA-256 the window will check the file against (from the checksum file, or computed from the person's
@@ -224,10 +339,111 @@ fn blocker(s: &System, version: &str) -> Option<Instructions> {
         // No glibc at all (musl): the builds do not run there.
         return Some(Instructions { reason: "unsupported_system", file: file(format) });
     }
-    if s.privilege == "no_sudo" {
-        return Some(Instructions { reason: "no_root", file: file(format) });
-    }
+    // An account without root is no longer a reason to stop (part 1 said `no_root`): the plan asks how to install.
     None
+}
+
+/// The installs a probed computer offers and the one taken without asking (`None`: the plan asks); nothing when
+/// nothing can be installed there.
+pub fn offered(s: &System) -> (Vec<Install>, Option<Install>) {
+    match format_of(s) {
+        Some(format) if blocker(s, "0.0.0").is_none() => installs_for(s, format),
+        _ => (vec![], None),
+    }
+}
+
+/// The installs `s` offers, in the order the page offers them, and the one taken without asking (`None`: ask).
+///
+/// The account's own rights install for the whole computer as before. Without them the window asks; a core already
+/// installed for the account alone is updated the same way without asking (the person chose that way before).
+fn installs_for(s: &System, format: Format) -> (Vec<Install>, Option<Install>) {
+    let user = user_extract(s, format).is_some();
+    let su = s.has("su") && s.has("script");
+    let mut v = Vec::new();
+    let default = match s.admin() {
+        "yes" => {
+            v.push(Install::System);
+            if user {
+                v.push(Install::User);
+            }
+            Some(Install::System)
+        }
+        admin => {
+            if user {
+                v.push(Install::User);
+            }
+            if admin == "unknown" {
+                v.push(Install::ElevatedSudo);
+            }
+            v.push(Install::ElevatedLogin);
+            if su {
+                v.push(Install::ElevatedSu);
+            }
+            None
+        }
+    };
+    let default = match s.core_scope.as_deref() {
+        Some("user") if user => Some(Install::User),
+        _ => default,
+    };
+    (v, default)
+}
+
+/// The commands that extract the release package `name` (in the current directory) into `./x` without root, with
+/// the tools `s` has; `None` when it has none for `format`.
+fn user_extract(s: &System, format: Format) -> Option<Vec<String>> {
+    // `@NAME@` is the release file's name (letters, digits, `.`, `-`, `_`), put in by `install_user`.
+    let f = "'./@NAME@'";
+    let cmds: Vec<String> = match format {
+        Format::Deb if s.has("dpkg-deb") => vec![format!("dpkg-deb -x {f} x")],
+        // libarchive reads the `ar` of a `.deb` and the archive inside it.
+        Format::Deb if s.has("bsdtar") => vec!["mkdir x".into(), format!("bsdtar -xOf {f} 'data.tar.*' | bsdtar -xf - -C x")],
+        Format::Rpm if s.has("rpm2cpio") && s.has("cpio") => vec!["mkdir x".into(), format!("rpm2cpio {f} | (cd x && cpio -idm --quiet)")],
+        Format::Rpm if s.has("bsdtar") => vec!["mkdir x".into(), format!("bsdtar -xf {f} -C x")],
+        // rpm 4.15 and later (Fedora has no cpio by default): the payload as a tar on standard output.
+        Format::Rpm if s.has("rpm2archive") && s.has("tar") => vec!["mkdir x".into(), format!("rpm2archive - < {f} | tar -xzf - -C x")],
+        Format::Arch if s.has("bsdtar") => vec!["mkdir x".into(), format!("bsdtar -xf {f} -C x")],
+        Format::Arch if s.has("tar") && s.has("zstd") => vec!["mkdir x".into(), format!("zstd -dc {f} | tar -xf - -C x")],
+        _ => return None,
+    };
+    Some(cmds)
+}
+
+/// The steps of a per-user installation after the file is in the current directory: extracted, the programs into
+/// `~/.local/bin` and the package's private files (the pinned `bd`) into `~/.local/lib/partnerit-core`, the layout an
+/// installed core finds them in by itself (`partnerit_core::bundle_resource_dir`: `<prefix>/bin/partnerit-core` uses
+/// `<prefix>/lib/partnerit-core`), and the version recorded there, because nothing else on the computer says it.
+/// Each file is copied beside its place and renamed over it, so a running core keeps its own file.
+fn install_user(b: &mut Builder, s: &System, format: Format, name: &str, version: &str) {
+    let mut c: Vec<String> = user_extract(s, format).expect("offered only with a tool").into_iter().map(|l| l.replace("@NAME@", name)).collect();
+    c.extend([
+        "[ -x x/usr/bin/partnerit-core ] || { echo 'the package holds no usr/bin/partnerit-core'; exit 1; }".to_string(),
+        "mkdir -p \"$HOME/.local/bin\" \"$HOME/.local/lib\"".into(),
+        "rm -rf \"$HOME/.local/lib/partnerit-core.new\"".into(),
+        "cp -R x/usr/lib/partnerit-core \"$HOME/.local/lib/partnerit-core.new\"".into(),
+        format!("printf '%s\\n' {} > \"$HOME/.local/lib/partnerit-core.new/version\"", sq(version)),
+        "rm -rf \"$HOME/.local/lib/partnerit-core\"".into(),
+        "mv \"$HOME/.local/lib/partnerit-core.new\" \"$HOME/.local/lib/partnerit-core\"".into(),
+        "for f in x/usr/bin/*; do n=${f##*/}; cp \"$f\" \"$HOME/.local/bin/.$n.new\"; chmod 755 \"$HOME/.local/bin/.$n.new\"; mv -f \"$HOME/.local/bin/.$n.new\" \"$HOME/.local/bin/$n\"; done".into(),
+    ]);
+    b.push("install_user", Place::Remote, None, c);
+}
+
+/// The routes of a per-user installation for `s`, recommended first: the computer's download (it needs no root),
+/// the window's download, the person's file. No repository: a package manager installs for the whole computer.
+fn user_routes_for(s: &System, inputs: &Inputs) -> Vec<Route> {
+    let mut r = Vec::new();
+    if s.internet == Some(true) && (s.has("curl") || s.has("wget")) && s.has("sha256sum") {
+        r.push(Route::ReleaseDownload);
+    }
+    if inputs.window_online {
+        r.push(Route::WindowDownload);
+    }
+    r.push(Route::WindowFile);
+    if s.internet != Some(true) && (s.has("curl") || s.has("wget")) && s.has("sha256sum") {
+        r.push(Route::ReleaseDownload);
+    }
+    r
 }
 
 /// The routes possible for `s`, recommended first.
@@ -378,13 +594,37 @@ fn repository(b: &mut Builder, s: &System, file: &ReleaseFile, version: &str) {
     release_file_step(b, s, file, "release_file", Some(not_installed(file.format, version)));
 }
 
-/// The steps after the installation, as the account: the old core of another version stops (so the next link starts
-/// the new one), the program answers, and the installed package's version is read (`package <version>`).
-fn finish(b: &mut Builder, s: &System, format: Format, version: &str) {
-    if s.core.is_some() && s.core_package.as_deref() != Some(version) {
-        b.push("stop_old_core", Place::Remote, None, vec!["partnerit-core stop || true".into()]);
+/// The steps after the installation, as the account that logged in: the old core of another version stops (so the
+/// next link starts the new one), then the check: which core the link's own search finds (`found`), the one this
+/// installation put in place (`expected`), that it answers, and its version (`package`: the package database's for
+/// the whole computer, the recorded one for the account). A link runs what `found` names; when it is not `expected`
+/// the run says `core_shadowed`.
+///
+/// Differs from part 1 (bare `partnerit-core` on the login's `PATH`) on purpose: a per-user core is in `~/.local/bin`,
+/// which that `PATH` usually lacks, and the check must see what the link sees.
+fn finish(b: &mut Builder, s: &System, format: Format, version: &str, install: Install) {
+    // A second login as an administrator stops nothing: the old core is the person's, not that account's.
+    if s.core.is_some() && s.core_version() != Some(version) && install != Install::ElevatedLogin {
+        b.push("stop_old_core", Place::Remote, None, vec![CORE_SEARCH.to_string(), "[ -z \"$c\" ] || \"$c\" stop || true".into()]);
     }
-    b.push("verify", Place::Remote, None, vec!["partnerit-core --version".into(), format!("printf 'package %s\\n' \"$({})\"", package_query(format))]);
+    let (expected, recorded) = match install {
+        Install::User => ("\"$HOME/.local/bin/partnerit-core\"".to_string(), "cat \"$HOME/.local/lib/partnerit-core/version\"".to_string()),
+        _ => ("/usr/bin/partnerit-core".to_string(), package_query(format).to_string()),
+    };
+    b.push(
+        "verify",
+        Place::Remote,
+        None,
+        vec![
+            CORE_SEARCH.to_string(),
+            "printf 'found %s\\n' \"$c\"".into(),
+            format!("printf 'expected %s\\n' {expected}"),
+            // `-ef`: the same file (`/bin` and `/usr/bin` are one directory on many systems).
+            format!("if [ -n \"$c\" ] && [ \"$c\" -ef {expected} ]; then printf 'same yes\\n'; else printf 'same no\\n'; fi"),
+            format!("{expected} --version"),
+            format!("printf 'package %s\\n' \"$({recorded})\""),
+        ],
+    );
 }
 
 /// The window's steps that bring the file: the download (with the checksum file) or the person's file.
@@ -395,39 +635,67 @@ fn window_steps(b: &mut Builder, route: Route, file: &ReleaseFile) {
     }
 }
 
+/// The line that checks the file `name` in the current directory against `sha`.
+fn check_sha(sha: &str, name: &str) -> String {
+    format!("printf '%s  %s\\n' {} {} | sha256sum -c -", sq(sha), sq(name))
+}
+
 /// The plan for `target`, the window's `version`.
 pub fn plan(target: Target<'_>, version: &str, inputs: &Inputs) -> Steps {
     let mut b = Builder { steps: Vec::new() };
     let s = match target {
-        Target::Windows => return windows(version, inputs),
+        Target::Windows(facts) => return windows(version, inputs, facts),
         Target::Ssh(s) => s,
     };
     if let Some(i) = blocker(s, version) {
-        return Steps { route: Route::Instructions, routes: vec![], steps: vec![], file: i.file.clone(), instructions: Some(i) };
+        return Steps::instructions(i);
     }
     // The blocker checked both: a format and a file.
     let format = format_of(s).expect("checked");
     let file = ReleaseFile::linux(format, version, &s.arch).expect("checked");
-    let routes = routes_for(s, inputs);
+    let (installs, default) = installs_for(s, format);
+    let Some(install) = inputs.install.filter(|i| installs.contains(i)).or(default) else {
+        // No rights of its own: the person decides (never the window).
+        let question = Question { kind: "elevation", admin: s.admin(), installs: installs.clone() };
+        return Steps { route: Route::Instructions, routes: vec![], steps: vec![], file: Some(file), instructions: None, install: None, installs, question: Some(question) };
+    };
+    let routes = if install == Install::User { user_routes_for(s, inputs) } else { routes_for(s, inputs) };
     let route = inputs.route.filter(|r| routes.contains(r)).unwrap_or(routes[0]);
-    match route {
-        Route::Repository => repository(&mut b, s, &file, version),
-        Route::ReleaseDownload => {
+    let sha = inputs.sha256.clone().unwrap_or_else(|| "<sha256>".into());
+    match (install, route) {
+        (Install::User, Route::ReleaseDownload) => {
+            b.push("release_file", Place::Remote, None, vec![fetch(s, &file.url), fetch(s, &file.sums_url), check_sums(&file.name, &file.sums_name)]);
+            install_user(&mut b, s, format, &file.name, version);
+        }
+        (Install::User, Route::WindowDownload | Route::WindowFile) => {
+            window_steps(&mut b, route, &file);
+            b.push("receive", Place::Remote, None, vec![format!("cat <&3 > {}", sq(&file.name)), check_sha(&sha, &file.name)]);
+            install_user(&mut b, s, format, &file.name, version);
+        }
+        (_, Route::Repository) => repository(&mut b, s, &file, version),
+        (_, Route::ReleaseDownload) => {
             prerequisites(&mut b, s);
             release_file_step(&mut b, s, &file, "release_file", None);
         }
-        Route::WindowDownload | Route::WindowFile => {
+        (Install::ElevatedSu, Route::WindowDownload | Route::WindowFile) => {
             window_steps(&mut b, route, &file);
-            let sha = inputs.sha256.clone().unwrap_or_else(|| "<sha256>".into());
+            // Under `su` the session's input stays open after the file (`su` reads root's password from it later,
+            // through `script`'s terminal), so the account reads exactly the file's size (`PIT_SIZE`, set by the run),
+            // into its own temporary folder; root checks the copy it takes from there again.
+            b.push("receive", Place::Remote, None, vec![format!("head -c \"$PIT_SIZE\" <&3 > {}", sq(&file.name)), check_sha(&sha, &file.name)]);
+            b.push("install_file", Place::RemoteRoot, None, vec![check_sha(&sha, &file.name), install_file(s, format, &file.name, false)]);
+        }
+        (_, Route::WindowDownload | Route::WindowFile) => {
+            window_steps(&mut b, route, &file);
             // The file arrives on the standard input of this SSH session (descriptor 3 of the script) once the
             // computer said it is ready; nothing else follows it there.
-            b.push("receive", Place::RemoteRoot, None, vec![format!("cat <&3 > {}", sq(&file.name)), format!("printf '%s  %s\\n' {} {} | sha256sum -c -", sq(&sha), sq(&file.name))]);
+            b.push("receive", Place::RemoteRoot, None, vec![format!("cat <&3 > {}", sq(&file.name)), check_sha(&sha, &file.name)]);
             b.push("install_file", Place::RemoteRoot, None, vec![install_file(s, format, &file.name, false)]);
         }
-        Route::Instructions => {}
+        (_, Route::Instructions) => {}
     }
-    finish(&mut b, s, format, version);
-    Steps { route, routes, steps: b.steps, file: Some(file), instructions: None }
+    finish(&mut b, s, format, version, install);
+    Steps { route, routes, steps: b.steps, file: Some(file), instructions: None, install: Some(install), installs, question: None }
 }
 
 /// The plan for a Windows account over RDP: the window brings the `.zip` (downloaded or the person's), the worker
@@ -436,8 +704,32 @@ pub fn plan(target: Target<'_>, version: &str, inputs: &Inputs) -> Steps {
 /// Differs from the brief's first order (the computer downloading by itself) on purpose: the RDP probe cannot tell
 /// whether the computer reaches the internet before the logon, and the window's file over the connection's drive works
 /// for an online and an offline computer alike, in one logon.
-fn windows(version: &str, inputs: &Inputs) -> Steps {
+///
+/// Who installs (job-uxx7, part 2): per account (`user`, as in part 1) needs no rights. For the whole computer
+/// (`%ProgramFiles%\PartnerIT`, which the RDP worker also searches) the session must be elevated: `system` when the
+/// account's own session is (its logon told), `elevated_login` through a logon as an administrator's account the
+/// person names. With UAC on, an administrator's RDP session is not elevated (its token is filtered) and only the UAC
+/// prompt on the session's secure desktop would raise it, which a person must answer while looking at it; the worker's
+/// session has no picture, and the window never answers that prompt blindly. So such a run stops at its first job
+/// (`check_elevation`) with `windows_elevation_needs_consent`, before anything is copied. Why not
+/// `Start-Process -Credential` or a scheduled task with the administrator's password: the worker's jobs are files on
+/// the connection's drive, so the password would be written to disk, and a scheduled task keeps it in the system's
+/// store; and `-Credential` alone gives the same filtered token. The administrator's password goes only into the RDP
+/// client, as every RDP logon's does.
+fn windows(version: &str, inputs: &Inputs, facts: Option<&WindowsFacts>) -> Steps {
     let file = ReleaseFile::windows(version);
+    let (installs, default) = match facts {
+        // Without the logon's facts: the per-account installation of part 1, which needs no rights.
+        None => (vec![Install::User, Install::ElevatedLogin], Some(Install::User)),
+        Some(f) if f.elevated => (vec![Install::User, Install::System], Some(if f.found().is_some_and(|c| c.scope == "system") { Install::System } else { Install::User })),
+        Some(f) if f.admin => (vec![Install::User, Install::ElevatedLogin], Some(Install::User)),
+        // No administrator: the person decides, unless a per-account core is there to update.
+        Some(f) => (vec![Install::User, Install::ElevatedLogin], f.found().filter(|c| c.scope == "user").map(|_| Install::User)),
+    };
+    let Some(install) = inputs.install.filter(|i| installs.contains(i)).or(default) else {
+        let question = Question { kind: "elevation", admin: "no", installs: installs.clone() };
+        return Steps { route: Route::Instructions, routes: vec![], steps: vec![], file: Some(file), instructions: None, install: None, installs, question: Some(question) };
+    };
     let mut routes = Vec::new();
     if inputs.window_online {
         routes.push(Route::WindowDownload);
@@ -446,10 +738,104 @@ fn windows(version: &str, inputs: &Inputs) -> Steps {
     let route = inputs.route.filter(|r| routes.contains(r)).unwrap_or(routes[0]);
     let mut b = Builder { steps: Vec::new() };
     window_steps(&mut b, route, &file);
+    if install.system_wide() {
+        b.push("check_elevation", Place::RemoteWindows, None, windows_check_elevation());
+    }
+    let dir = if install.system_wide() { WINDOWS_SYSTEM_DIR } else { WINDOWS_USER_DIR };
     let sha = inputs.sha256.clone().unwrap_or_else(|| "<sha256>".into()).to_ascii_uppercase();
-    b.push("install_file", Place::RemoteWindows, None, windows_install(&file, &sha));
-    b.push("verify", Place::RemoteWindows, None, vec!["& (Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT\\partnerit-core.exe') --version".into()]);
-    Steps { route, routes, steps: b.steps, file: Some(file), instructions: None }
+    b.push("install_file", Place::RemoteWindows, None, windows_install(&file, &sha, dir, version));
+    b.push("verify", Place::RemoteWindows, None, windows_verify(dir));
+    Steps { route, routes, steps: b.steps, file: Some(file), instructions: None, install: Some(install), installs, question: None }
+}
+
+/// The installation's folders on Windows, as PowerShell expressions: per account (the Windows installer's per-user
+/// folder) and for the whole computer (its all-users folder). The RDP worker searches them in this order
+/// (`rdp_link.rs`, `job_command`).
+pub const WINDOWS_USER_DIR: &str = "(Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT')";
+pub const WINDOWS_SYSTEM_DIR: &str = "(Join-Path $env:ProgramFiles 'PartnerIT')";
+
+/// The PowerShell expression of the session's group SIDs (`whoami /groups`, read by position: its column names and
+/// texts are in the system's language, the SIDs are not).
+const WINDOWS_SIDS: &str = "@(whoami /groups /fo csv /nh | ConvertFrom-Csv -Header n,t,s,a | ForEach-Object { $_.s })";
+
+/// The job that stops a system-wide installation unless the session is elevated (high or system integrity).
+fn windows_check_elevation() -> Vec<String> {
+    vec![
+        format!("$__pitSids = {WINDOWS_SIDS}"),
+        "if ($__pitSids -contains 'S-1-16-12288' -or $__pitSids -contains 'S-1-16-16384') { 'partnerit-install: ok' } elseif ($__pitSids -contains 'S-1-5-32-544') { 'partnerit-install: failed not_elevated' } else { 'partnerit-install: failed not_administrator' }".into(),
+    ]
+}
+
+/// The job that tells what the RDP worker would run (the first core at the installation's places, `found`), the one
+/// this installation put in place (`expected`), and that it answers.
+fn windows_verify(dir: &str) -> Vec<String> {
+    vec![
+        format!("$__pitFound = @({WINDOWS_USER_DIR}, {WINDOWS_SYSTEM_DIR}) | ForEach-Object {{ Join-Path $_ 'partnerit-core.exe' }} | Where-Object {{ Test-Path -LiteralPath $_ }} | Select-Object -First 1"),
+        format!("$__pitExe = Join-Path {dir} 'partnerit-core.exe'"),
+        "'found ' + $__pitFound".into(),
+        "'expected ' + $__pitExe".into(),
+        "& $__pitExe --version".into(),
+    ]
+}
+
+/// The job of the RDP probe: what the account's logon is (administrator, elevated, UAC) and the cores at the
+/// installation's places, one marked `key=value` per line. Reads only.
+pub fn windows_probe() -> Vec<String> {
+    vec![
+        format!("$__pitSids = {WINDOWS_SIDS}"),
+        "'partnerit-probe: admin=' + ($__pitSids -contains 'S-1-5-32-544')".into(),
+        "'partnerit-probe: elevated=' + ($__pitSids -contains 'S-1-16-12288' -or $__pitSids -contains 'S-1-16-16384')".into(),
+        "$__pitUac = Get-ItemProperty -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' -ErrorAction SilentlyContinue".into(),
+        "if ($__pitUac) { 'partnerit-probe: uac=' + $__pitUac.EnableLUA; 'partnerit-probe: consent_admin=' + $__pitUac.ConsentPromptBehaviorAdmin }".into(),
+        "'partnerit-probe: arch=' + $env:PROCESSOR_ARCHITECTURE".into(),
+        "foreach ($__pitScope in 'user', 'system') {".into(),
+        format!("  $__pitDir = if ($__pitScope -eq 'user') {{ {WINDOWS_USER_DIR} }} else {{ {WINDOWS_SYSTEM_DIR} }}"),
+        "  $__pitExe = Join-Path $__pitDir 'partnerit-core.exe'".into(),
+        "  if (Test-Path -LiteralPath $__pitExe) {".into(),
+        "    'partnerit-probe: core=' + $__pitScope + '|' + $__pitExe".into(),
+        "    $__pitVer = Join-Path $__pitDir 'version'".into(),
+        "    if (Test-Path -LiteralPath $__pitVer) { 'partnerit-probe: recorded=' + $__pitScope + '|' + (Get-Content -LiteralPath $__pitVer -TotalCount 1) }".into(),
+        "    'partnerit-probe: reports=' + $__pitScope + '|' + ((& $__pitExe --version 2>&1) | Select-Object -First 1)".into(),
+        "  }".into(),
+        "}".into(),
+        "'partnerit-probe: end=1'".into(),
+    ]
+}
+
+/// The facts of the RDP probe's output; `None` when the job did not run to its end.
+pub fn parse_windows_probe(out: &str) -> Option<WindowsFacts> {
+    let mut f = WindowsFacts::default();
+    let mut end = false;
+    for l in out.lines() {
+        let Some((k, v)) = l.trim().strip_prefix("partnerit-probe: ").and_then(|r| r.split_once('=')) else { continue };
+        let scoped = || v.split_once('|').filter(|(s, _)| matches!(*s, "user" | "system"));
+        match k {
+            "admin" => f.admin = v.eq_ignore_ascii_case("true"),
+            "elevated" => f.elevated = v.eq_ignore_ascii_case("true"),
+            "uac" => f.uac = v.parse::<u32>().ok().map(|n| n != 0),
+            "consent_admin" => f.consent_admin = v.parse().ok(),
+            "arch" => f.arch = v.to_string(),
+            "core" => {
+                if let Some((s, p)) = scoped() {
+                    f.cores.push(WindowsCore { scope: s.into(), path: p.into(), recorded: None, reports: None });
+                }
+            }
+            "recorded" | "reports" => {
+                if let Some((s, val)) = scoped() {
+                    if let Some(c) = f.cores.iter_mut().find(|c| c.scope == s) {
+                        if k == "recorded" {
+                            c.recorded = Some(val.trim().to_string()).filter(|v| valid_version(v));
+                        } else {
+                            c.reports = Some(val.trim().to_string()).filter(|v| v.starts_with("partnerit-core "));
+                        }
+                    }
+                }
+            }
+            "end" => end = true,
+            _ => {}
+        }
+    }
+    end.then_some(f)
 }
 
 /// A word quoted for PowerShell (single quotes, doubled inside).
@@ -458,13 +844,14 @@ pub fn ps_quote(s: &str) -> String {
 }
 
 /// The PowerShell lines that install the `.zip` from the connection's drive: copied to a temporary folder, checked,
-/// a running core stopped, extracted into `%LOCALAPPDATA%\Programs\PartnerIT` (the folder of the Windows installer,
-/// `packaging/windows/installer.nsi`), the temporary folder removed. The last line says how it went, marked.
-fn windows_install(file: &ReleaseFile, sha_upper: &str) -> Vec<String> {
+/// a running core stopped, extracted into `dir` (one of the installation's folders, `packaging/windows/installer.nsi`),
+/// the version recorded there (`version`: every binary up to v0.2.2 reports `0.1.0`, and nothing else on Windows says
+/// which release a `.zip` was), the temporary folder removed. The last line says how it went, marked.
+fn windows_install(file: &ReleaseFile, sha_upper: &str, dir: &str, version: &str) -> Vec<String> {
     let name = ps_quote(&file.name);
     let folder = ps_quote(&format!("{}\\*", file.zip_folder()));
     vec![
-        "$__pitDir = Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT'".into(),
+        format!("$__pitDir = {dir}"),
         "$__pitTmp = Join-Path $env:TEMP ('partnerit-install-' + [guid]::NewGuid())".into(),
         "try {".into(),
         "  New-Item -ItemType Directory -Path $__pitTmp -ErrorAction Stop | Out-Null".into(),
@@ -476,6 +863,7 @@ fn windows_install(file: &ReleaseFile, sha_upper: &str) -> Vec<String> {
         "  Expand-Archive -LiteralPath $__pitZip -DestinationPath $__pitTmp -Force -ErrorAction Stop".into(),
         "  New-Item -ItemType Directory -Force -Path $__pitDir -ErrorAction Stop | Out-Null".into(),
         format!("  Copy-Item -Path (Join-Path $__pitTmp {folder}) -Destination $__pitDir -Recurse -Force -ErrorAction Stop"),
+        format!("  Set-Content -LiteralPath (Join-Path $__pitDir 'version') -Value {} -Encoding ascii -ErrorAction Stop", ps_quote(version)),
         "  'partnerit-install: ok'".into(),
         "} catch { 'partnerit-install: failed ' + $_.Exception.Message } finally { Remove-Item -LiteralPath $__pitTmp -Recurse -Force -ErrorAction SilentlyContinue }".into(),
     ]
@@ -500,6 +888,9 @@ mod tests {
             internet: Some(true),
             core: None,
             core_package: None,
+            core_path: None,
+            core_scope: None,
+            core_recorded: None,
         }
     }
 
@@ -619,7 +1010,7 @@ mod tests {
         let arm32 = System { arch: "armv7l".into(), ..system(Some("apt"), &["curl"]) };
         assert_eq!(plan(Target::Ssh(&arm32), "0.2.2", &Inputs::default()).instructions.unwrap().reason, "unsupported_architecture");
         let nosudo = System { privilege: "no_sudo".into(), ..system(Some("apt"), &["curl"]) };
-        assert_eq!(plan(Target::Ssh(&nosudo), "0.2.2", &Inputs::default()).instructions.unwrap().reason, "no_root");
+        assert_eq!(plan(Target::Ssh(&nosudo), "0.2.2", &Inputs::default()).question.unwrap().kind, "elevation", "no root: a question, not instructions");
         let mac = System { kernel: "Darwin".into(), ..system(None, &["curl"]) };
         assert_eq!(plan(Target::Ssh(&mac), "0.2.2", &Inputs::default()).route, Route::Instructions);
     }
@@ -642,7 +1033,7 @@ mod tests {
 
     #[test]
     fn windows_gets_the_zip_through_the_drive_into_the_per_account_folder() {
-        let p = plan(Target::Windows, "0.2.2", &Inputs { window_online: true, sha256: Some("1f".repeat(32)), ..Inputs::default() });
+        let p = plan(Target::Windows(None), "0.2.2", &Inputs { window_online: true, sha256: Some("1f".repeat(32)), ..Inputs::default() });
         assert_eq!(p.route, Route::WindowDownload);
         assert_eq!(kinds(&p), ["download", "install_file", "verify"]);
         let c = all(&p);
@@ -650,6 +1041,158 @@ mod tests {
         assert!(c.contains(&"1F".repeat(32)), "Get-FileHash gives upper-case hex");
         assert!(c.contains("'partnerit-core-v0.2.2-x86_64-pc-windows-msvc\\*'"));
         assert!(c.contains("Programs\\PartnerIT"));
-        assert_eq!(plan(Target::Windows, "0.2.2", &Inputs::default()).route, Route::WindowFile);
+        assert_eq!(plan(Target::Windows(None), "0.2.2", &Inputs::default()).route, Route::WindowFile);
+        assert!(c.contains("Set-Content -LiteralPath (Join-Path $__pitDir 'version') -Value '0.2.2'"), "the version is recorded beside the core");
+        assert_eq!(p.install, Some(Install::User), "without the logon's facts: per account, as in part 1");
+    }
+
+    fn with(s: System, f: impl FnOnce(&mut System)) -> System {
+        let mut s = s;
+        f(&mut s);
+        s
+    }
+
+    /// No administrator rights: the plan asks and has no steps; it never picks an elevated way by itself.
+    #[test]
+    fn an_account_without_rights_gets_the_question_not_a_route() {
+        let s = with(system(Some("apt"), &["dpkg", "dpkg-deb", "curl", "sha256sum", "su", "script"]), |s| s.privilege = "no_sudo".into());
+        let p = plan(Target::Ssh(&s), "0.2.2", &Inputs::default());
+        let q = p.question.clone().expect("a question");
+        assert_eq!((q.kind, q.admin), ("elevation", "no"));
+        assert_eq!(q.installs, [Install::User, Install::ElevatedLogin, Install::ElevatedSu]);
+        assert!(p.steps.is_empty() && p.install.is_none() && p.instructions.is_none());
+        // sudo is there but the account is in no administrators' group: sudo as this account is one more choice.
+        let unknown = with(s.clone(), |s| s.privilege = "sudo_unknown".into());
+        let q = plan(Target::Ssh(&unknown), "0.2.2", &Inputs::default()).question.unwrap();
+        assert_eq!((q.admin, q.installs.as_slice()), ("unknown", [Install::User, Install::ElevatedSudo, Install::ElevatedLogin, Install::ElevatedSu].as_slice()));
+        // No `su` or no `script`: no `su` choice; no extraction tool: no per-user choice.
+        let bare = with(system(Some("apt"), &["dpkg", "curl"]), |s| s.privilege = "no_sudo".into());
+        assert_eq!(plan(Target::Ssh(&bare), "0.2.2", &Inputs::default()).question.unwrap().installs, [Install::ElevatedLogin]);
+        // An install that is not offered is not taken: the question stays.
+        assert!(plan(Target::Ssh(&bare), "0.2.2", &Inputs { install: Some(Install::User), ..Inputs::default() }).question.is_some());
+        // An administrator is not asked.
+        let admin = system(Some("apt"), &["dpkg", "dpkg-deb", "curl"]);
+        let p = plan(Target::Ssh(&admin), "0.2.2", &Inputs::default());
+        assert_eq!((p.install, p.question.is_none()), (Some(Install::System), true));
+        assert_eq!(p.installs, [Install::System, Install::User]);
+    }
+
+    /// A per-user installation on each family: the package extracted without root with the tools the computer has,
+    /// the programs into `~/.local/bin`, the private files into `~/.local/lib/partnerit-core`, the version recorded; no
+    /// step runs as root; the check looks where the link looks.
+    #[test]
+    fn a_per_user_installation_extracts_the_package_into_the_home() {
+        let user = Inputs { install: Some(Install::User), window_online: true, sha256: Some("ab".repeat(32)), ..Inputs::default() };
+        let cases: [(System, &str, &str); 5] = [
+            (system(Some("apt"), &["dpkg", "dpkg-deb", "sha256sum"]), "dpkg-deb -x './partnerit-core_0.2.2_amd64.deb' x", "window_download"),
+            (system(Some("dnf"), &["rpm", "rpm2cpio", "cpio", "curl", "sha256sum"]), "rpm2cpio './partnerit-core-0.2.2-1.x86_64.rpm' | (cd x && cpio -idm --quiet)", "release_download"),
+            (system(Some("dnf"), &["rpm", "rpm2archive", "tar", "curl", "sha256sum"]), "rpm2archive - < './partnerit-core-0.2.2-1.x86_64.rpm' | tar -xzf - -C x", "release_download"),
+            (system(Some("pacman"), &["bsdtar", "curl", "sha256sum"]), "bsdtar -xf './partnerit-core-0.2.2-1-x86_64.pkg.tar.zst' -C x", "release_download"),
+            (system(Some("pacman"), &["tar", "zstd", "wget", "sha256sum"]), "zstd -dc './partnerit-core-0.2.2-1-x86_64.pkg.tar.zst' | tar -xf - -C x", "release_download"),
+        ];
+        for (s, extract, route) in cases {
+            let s = with(s, |s| s.privilege = "no_sudo".into());
+            let p = plan(Target::Ssh(&s), "0.2.2", &user);
+            assert_eq!((p.install, serde_json::to_value(p.route).unwrap()), (Some(Install::User), serde_json::json!(route)), "{extract}");
+            assert!(p.steps.iter().all(|st| st.place != Place::RemoteRoot), "nothing as root: {:?}", kinds(&p));
+            let c = all(&p);
+            assert!(c.contains(extract), "{c}");
+            assert!(c.contains("cp -R x/usr/lib/partnerit-core \"$HOME/.local/lib/partnerit-core.new\""), "{c}");
+            assert!(c.contains("printf '%s\\n' '0.2.2' > \"$HOME/.local/lib/partnerit-core.new/version\""));
+            assert!(c.contains("mv -f \"$HOME/.local/bin/.$n.new\" \"$HOME/.local/bin/$n\""));
+            assert!(!c.contains("apt-get") && !c.contains("dnf ") && !c.contains("pacman "), "no package manager: {c}");
+            let verify = p.steps.last().unwrap();
+            assert_eq!(verify.kind, "verify");
+            assert!(verify.commands[0] == CORE_SEARCH && verify.commands.iter().any(|l| l.contains("\"$HOME/.local/bin/partnerit-core\" --version")));
+            assert!(verify.commands.iter().any(|l| l.contains("cat \"$HOME/.local/lib/partnerit-core/version\"")));
+        }
+        // Without a downloader the computer's own download is not offered; the window's is.
+        let s = with(system(Some("apt"), &["dpkg", "dpkg-deb", "sha256sum"]), |s| s.privilege = "no_sudo".into());
+        let p = plan(Target::Ssh(&s), "0.2.2", &user);
+        assert_eq!(p.routes, [Route::WindowDownload, Route::WindowFile]);
+        assert_eq!(kinds(&p), ["download", "receive", "install_user", "verify"]);
+        assert_eq!(p.steps[1].place, Place::Remote, "the account receives the file itself");
+        assert!(p.steps[1].commands[0].starts_with("cat <&3 > "));
+    }
+
+    /// A core installed for the account alone is updated the same way without asking, also for an administrator.
+    #[test]
+    fn a_per_user_core_is_updated_per_user() {
+        let s = with(system(Some("apt"), &["dpkg", "dpkg-deb", "curl", "sha256sum"]), |s| {
+            s.privilege = "no_sudo".into();
+            s.core = Some("partnerit-core 0.1.0".into());
+            s.core_path = Some("/home/op/.local/bin/partnerit-core".into());
+            s.core_scope = Some("user".into());
+            s.core_recorded = Some("0.2.1".into());
+            s.core_package = Some("9.9.9".into());
+        });
+        assert_eq!(s.core_version(), Some("0.2.1"), "the recorded version, not the package's: the package is another file");
+        let p = plan(Target::Ssh(&s), "0.2.2", &Inputs::default());
+        assert_eq!((p.install, p.question.is_none()), (Some(Install::User), true));
+        assert_eq!(&kinds(&p)[kinds(&p).len() - 2..], ["stop_old_core", "verify"]);
+        assert!(p.steps[p.steps.len() - 2].commands[1].contains("\"$c\" stop"), "the old core found as the link finds it");
+        let admin = with(s, |s| s.privilege = "sudo_password".into());
+        assert_eq!(plan(Target::Ssh(&admin), "0.2.2", &Inputs::default()).install, Some(Install::User));
+    }
+
+    /// The elevated installs: the same root steps as the account's own rights; `su` receives the file as the account by
+    /// its size and root checks it again; a second login stops no old core (it is the person's).
+    #[test]
+    fn the_elevated_installs_run_the_system_steps() {
+        let s = with(system(Some("apt"), &["dpkg", "curl", "sha256sum", "su", "script"]), |s| {
+            s.privilege = "no_sudo".into();
+            s.internet = Some(false);
+            s.core = Some("partnerit-core 0.1.0".into());
+            s.core_package = Some("0.2.1".into());
+        });
+        let su = plan(Target::Ssh(&s), "0.2.2", &Inputs { install: Some(Install::ElevatedSu), window_online: true, sha256: Some("cd".repeat(32)), ..Inputs::default() });
+        assert_eq!(kinds(&su), ["download", "receive", "install_file", "stop_old_core", "verify"]);
+        assert_eq!((su.steps[1].place, su.steps[2].place), (Place::Remote, Place::RemoteRoot));
+        assert_eq!(su.steps[1].commands[0], "head -c \"$PIT_SIZE\" <&3 > 'partnerit-core_0.2.2_amd64.deb'");
+        assert_eq!(su.steps[2].commands[0], check_sha(&"cd".repeat(32), "partnerit-core_0.2.2_amd64.deb"), "root checks its copy");
+        assert!(su.steps[4].commands.iter().any(|l| l == "/usr/bin/partnerit-core --version"));
+        let login = plan(Target::Ssh(&s), "0.2.2", &Inputs { install: Some(Install::ElevatedLogin), window_online: true, ..Inputs::default() });
+        assert_eq!(kinds(&login), ["download", "receive", "install_file", "verify"], "no stop of the person's core");
+        assert_eq!(login.steps[1].place, Place::RemoteRoot);
+        let online = with(s.clone(), |s| s.internet = Some(true));
+        let repo = plan(Target::Ssh(&online), "0.2.2", &Inputs { install: Some(Install::ElevatedSu), ..Inputs::default() });
+        assert_eq!(repo.route, Route::Repository);
+        assert!(repo.steps.iter().filter(|st| st.kind != "verify" && st.kind != "stop_old_core").all(|st| st.place == Place::RemoteRoot));
+    }
+
+    #[test]
+    fn windows_asks_a_non_administrator_and_installs_for_all_users_only_elevated() {
+        let core = |scope: &str| WindowsCore { scope: scope.into(), path: format!("C:\\{scope}\\partnerit-core.exe"), recorded: Some("0.2.1".into()), reports: None };
+        let standard = WindowsFacts { admin: false, ..WindowsFacts::default() };
+        let p = plan(Target::Windows(Some(&standard)), "0.2.2", &Inputs::default());
+        assert_eq!(p.question.unwrap().installs, [Install::User, Install::ElevatedLogin]);
+        assert!(p.steps.is_empty());
+        let with_user_core = WindowsFacts { cores: vec![core("user")], ..standard.clone() };
+        assert_eq!(plan(Target::Windows(Some(&with_user_core)), "0.2.2", &Inputs::default()).install, Some(Install::User), "the per-account core is updated per account");
+        let login = plan(Target::Windows(Some(&standard)), "0.2.2", &Inputs { install: Some(Install::ElevatedLogin), window_online: true, ..Inputs::default() });
+        assert_eq!(kinds(&login), ["download", "check_elevation", "install_file", "verify"]);
+        let c = all(&login);
+        assert!(c.contains("$__pitDir = (Join-Path $env:ProgramFiles 'PartnerIT')"), "{c}");
+        assert!(c.contains("'S-1-16-12288'") && c.contains("whoami /groups /fo csv /nh"), "elevation is read from the SIDs");
+        let elevated = WindowsFacts { admin: true, elevated: true, cores: vec![core("system")], ..WindowsFacts::default() };
+        let p = plan(Target::Windows(Some(&elevated)), "0.2.2", &Inputs::default());
+        assert_eq!((p.install, p.installs.as_slice()), (Some(Install::System), [Install::User, Install::System].as_slice()));
+        let filtered = WindowsFacts { admin: true, elevated: false, ..WindowsFacts::default() };
+        assert_eq!(plan(Target::Windows(Some(&filtered)), "0.2.2", &Inputs::default()).install, Some(Install::User));
+    }
+
+    #[test]
+    fn the_windows_probe_output_becomes_the_facts() {
+        let out = "noise\npartnerit-probe: admin=True\npartnerit-probe: elevated=False\npartnerit-probe: uac=1\npartnerit-probe: consent_admin=5\npartnerit-probe: arch=AMD64\n\
+                   partnerit-probe: core=user|C:\\Users\\op\\AppData\\Local\\Programs\\PartnerIT\\partnerit-core.exe\npartnerit-probe: recorded=user|0.2.1\npartnerit-probe: reports=user|partnerit-core 0.1.0\n\
+                   partnerit-probe: core=system|C:\\Program Files\\PartnerIT\\partnerit-core.exe\npartnerit-probe: reports=system|partnerit-core 0.1.0\npartnerit-probe: end=1\n";
+        let f = parse_windows_probe(out).unwrap();
+        assert!(f.admin && !f.elevated);
+        assert_eq!((f.uac, f.consent_admin, f.arch.as_str()), (Some(true), Some(5), "AMD64"));
+        assert_eq!(f.cores.len(), 2);
+        assert_eq!((f.found().unwrap().scope.as_str(), f.found().unwrap().version()), ("user", Some("0.2.1")), "the worker runs the per-account core first");
+        assert_eq!(f.cores[1].version(), Some("0.1.0"));
+        assert!(parse_windows_probe("partnerit-probe: admin=True\n").is_none(), "cut off");
+        assert!(windows_probe().iter().all(|l| !l.contains("Password")), "the probe reads only");
     }
 }

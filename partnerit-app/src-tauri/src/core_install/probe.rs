@@ -2,7 +2,7 @@
 //! system it runs, whether the core is there and how root is reached. Asks nothing unless told to.
 
 use super::script::{marker_free_line, wrap};
-use partnerit_link::process::diagnose;
+use partnerit_link::process::{diagnose, CORE_SEARCH};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -135,10 +135,18 @@ pub struct System {
     pub privilege: String,
     /// Whether the computer reached `https://github.com` within 6 s; `None`: it has nothing to try with.
     pub internet: Option<bool>,
-    /// What `partnerit-core --version` printed (`partnerit-core 0.2.2`), when the core is on the login's path.
+    /// What the found core's `--version` printed (`partnerit-core 0.2.2`).
     pub core: Option<String>,
     /// The version of the installed `partnerit-core` package (dpkg, rpm or pacman), the version the release stamped.
     pub core_package: Option<String>,
+    /// The core a link would run: what the link's own search found (`partnerit_link::process::CORE_SEARCH`: the
+    /// login's `PATH`, then `~/.local/bin`, `/usr/local/bin`, `/usr/bin`).
+    pub core_path: Option<String>,
+    /// Where that core is: `user` (below the account's home: the per-user installation), `system` (below `/usr`), `other`.
+    pub core_scope: Option<String>,
+    /// The version the core wizard recorded next to a per-user installation (`<prefix>/lib/partnerit-core/version` for
+    /// `<prefix>/bin/partnerit-core`): such a core has no package that would say it.
+    pub core_recorded: Option<String>,
 }
 
 impl System {
@@ -146,9 +154,25 @@ impl System {
         self.tools.iter().any(|t| t == tool)
     }
 
-    /// The version of the installed core: its package's, else what the program says.
+    /// The version of the core a link would run: a system core's package version; a per-user core's recorded version;
+    /// else what the program says (every binary up to v0.2.2 says the workspace's `0.1.0`).
     pub fn core_version(&self) -> Option<&str> {
-        self.core_package.as_deref().or_else(|| self.core.as_deref().and_then(|c| c.strip_prefix("partnerit-core ")))
+        let reports = || self.core.as_deref().and_then(|c| c.strip_prefix("partnerit-core "));
+        match self.core_scope.as_deref() {
+            // The package's version describes `/usr/bin/partnerit-core` only, not a core found elsewhere.
+            Some("system") | None => self.core_package.as_deref().or(self.core_recorded.as_deref()).or_else(reports),
+            Some(_) => self.core_recorded.as_deref().or_else(reports),
+        }
+    }
+
+    /// Whether the account has administrator rights: `yes` (root, or a member of `sudo`, `wheel` or `admin` with sudo),
+    /// `unknown` (sudo is there, the account is in none of those groups: sudo may still allow it), `no`.
+    pub fn admin(&self) -> &'static str {
+        match self.privilege.as_str() {
+            "root" | "sudo_nopasswd" | "sudo_password" => "yes",
+            "sudo_unknown" => "unknown",
+            _ => "no",
+        }
     }
 }
 
@@ -157,15 +181,33 @@ impl System {
 /// `sudo -n true` runs only for an account in the `sudo`, `wheel` or `admin` group: for an account sudo does not
 /// know, sudo reports the attempt (a log line and, on many systems, a mail to root), which a quiet probe must not
 /// cause. Such an account is `sudo_unknown`, and the installation finds out when sudo is asked.
-pub const PROBE_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
+///
+/// The core is looked for as the link looks for it (`partnerit_link::process::CORE_SEARCH`), so the probe reports the
+/// core a link would run.
+pub fn probe_script() -> String {
+    PROBE_SCRIPT.replace("@CORE_SEARCH@", CORE_SEARCH)
+}
+
+const PROBE_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
 printf 'pit=1\n'
 printf 'kernel=%s\n' "$(uname -s 2>/dev/null)"
 printf 'arch=%s\n' "$(uname -m 2>/dev/null)"
 [ -r /etc/os-release ] && grep -E '^(ID|ID_LIKE|VERSION_ID|PRETTY_NAME)=' /etc/os-release | sed 's/^/os./'
-for c in apt-get dnf yum pacman zypper apk dpkg rpm curl wget sudo bash sha256sum timeout; do
+for c in apt-get dnf yum pacman zypper apk dpkg rpm curl wget sudo su script bash sha256sum timeout head base64 mktemp dpkg-deb rpm2cpio rpm2archive cpio bsdtar tar zstd; do
   command -v "$c" >/dev/null 2>&1 && printf 'has=%s\n' "$c"
 done
-v=$(partnerit-core --version 2>/dev/null) && printf 'core=%s\n' "$v"
+@CORE_SEARCH@
+if [ -n "$c" ]; then
+  printf 'core_path=%s\n' "$c"
+  case $c in
+    "$HOME"/*) printf 'core_scope=user\n' ;;
+    /usr/*) printf 'core_scope=system\n' ;;
+    *) printf 'core_scope=other\n' ;;
+  esac
+  v=$("$c" --version 2>/dev/null) && printf 'core=%s\n' "$v"
+  f=${c%/*}/../lib/partnerit-core/version
+  [ -r "$f" ] && printf 'core_recorded=%s\n' "$(head -n 1 "$f")"
+fi
 p=$(dpkg-query -W -f='${Version}' partnerit-core 2>/dev/null)
 [ -n "$p" ] || p=$(rpm -q --qf '%{VERSION}' partnerit-core 2>/dev/null) || p=
 [ -n "$p" ] || p=$(pacman -Q partnerit-core 2>/dev/null | sed 's/^partnerit-core //; s/-[0-9]*$//')
@@ -245,6 +287,9 @@ pub fn parse_system(out: &str) -> Option<System> {
         },
         core: one("core").filter(|c| c.starts_with("partnerit-core ")),
         core_package: one("core_package").filter(|p| !p.contains(' ')),
+        core_path: one("core_path"),
+        core_scope: one("core_scope").filter(|s| matches!(s.as_str(), "user" | "system" | "other")),
+        core_recorded: one("core_recorded").filter(|v| super::plan::valid_version(v)),
         tools,
     })
 }
@@ -288,7 +333,7 @@ pub async fn resolve(program: &OsStr, target: &SshTarget) -> Resolved {
 /// is `BatchMode` and asks nothing (the person's keys, agent and `~/.ssh/config` only).
 pub async fn login(program: &OsStr, target: &SshTarget, env: Option<&BTreeMap<String, String>>) -> SshProbe {
     let mut c = Command::new(program);
-    c.args(target.args(env.is_none(), &wrap(PROBE_SCRIPT))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    c.args(target.args(env.is_none(), &wrap(&probe_script()))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     if let Some(env) = env {
         c.envs(env);
     }
@@ -381,15 +426,37 @@ mod tests {
         assert!(parse_system("'sh' is not recognized as an internal or external command").is_none());
     }
 
+    /// The probe finds the core where the link finds it: a per-user core that the login's `PATH` lacks, with the
+    /// version recorded beside it; and reports its scope.
+    #[test]
+    fn the_probe_finds_a_per_user_core_outside_the_path_and_its_recorded_version() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if ["/usr/local/bin/partnerit-core", "/usr/bin/partnerit-core"].iter().any(|p| std::path::Path::new(p).exists()) {
+            return; // A workstation with a system core: the search would find that one after the PATH.
+        }
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(home.path().join(".local/lib/partnerit-core")).unwrap();
+        std::fs::write(bin.join("partnerit-core"), "#!/bin/sh\n[ \"$1\" = --version ] && echo 'partnerit-core 0.1.0'\n").unwrap();
+        std::fs::set_permissions(bin.join("partnerit-core"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(home.path().join(".local/lib/partnerit-core/version"), "0.2.2\n").unwrap();
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(probe_script()).env("HOME", home.path()).env("PATH", "/usr/bin:/bin").output().unwrap();
+        let s = parse_system(&String::from_utf8_lossy(&out.stdout)).expect("the script ran to its end");
+        assert_eq!(s.core_path.as_deref(), Some(bin.join("partnerit-core").to_str().unwrap()));
+        assert_eq!((s.core_scope.as_deref(), s.core_recorded.as_deref(), s.core.as_deref()), (Some("user"), Some("0.2.2"), Some("partnerit-core 0.1.0")));
+        assert_eq!(s.core_version(), Some("0.2.2"), "the recorded version, not what the binary says");
+    }
+
     /// The probe's script runs in this machine's `sh` and reports this machine (a real run, not a parse).
     #[test]
     fn the_probe_script_runs_in_a_posix_shell() {
-        let out = std::process::Command::new("sh").arg("-c").arg(PROBE_SCRIPT).output().unwrap();
+        let out = std::process::Command::new("sh").arg("-c").arg(probe_script()).output().unwrap();
         let s = parse_system(&String::from_utf8_lossy(&out.stdout)).expect("the script ran to its end");
         assert_eq!(s.kernel, std::process::Command::new("uname").arg("-s").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap());
         assert!(!s.privilege.is_empty());
         // And once more through the wrapping the login uses, as the remote login shell would run it.
-        let out = std::process::Command::new("sh").arg("-c").arg(wrap(PROBE_SCRIPT)).output().unwrap();
+        let out = std::process::Command::new("sh").arg("-c").arg(wrap(&probe_script())).output().unwrap();
         assert!(parse_system(&String::from_utf8_lossy(&out.stdout)).is_some());
     }
 }

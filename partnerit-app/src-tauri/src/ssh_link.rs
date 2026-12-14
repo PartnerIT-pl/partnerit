@@ -270,8 +270,14 @@ mod tests {
     /// A stand-in for `ssh`: asks one question through the askpass program the way `ssh` does (and ends when the answer
     /// is wrong), then runs the core's end of the link in place of the remote command (the last argument). The remote
     /// command of a real `ssh` runs on another host without `ssh`'s environment; here it would inherit the askpass
-    /// selector and refuse to run, so the stand-in drops it first.
+    /// selector and refuse to run, so the stand-in drops it first. The remote command itself runs (`sh` finds the core,
+    /// `partnerit_link::process::Remote::command`): the core it finds is a wrapper that adds the test's directories.
     fn fake_ssh(dir: &std::path::Path, core: &std::path::Path, state: &std::path::Path, data: &std::path::Path) -> PathBuf {
+        let bin = dir.join("remote-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let wrapper = bin.join("partnerit-core");
+        std::fs::write(&wrapper, format!("#!/bin/sh\n[ \"$1\" = stdio ] || exit 126\nexec '{}' \"$@\" --state-dir '{}' --data-dir '{}'\n", core.display(), state.display(), data.display())).unwrap();
+        std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let script = format!(
             "#!/bin/sh\n\
              for a; do last=$a; done\n\
@@ -279,13 +285,8 @@ mod tests {
              answer=$(\"$SSH_ASKPASS\" \"op@jump's password: \") || exit 5\n\
              [ \"$answer\" = fake-password-0001 ] || exit 6\n\
              unset PARTNERIT_ASKPASS_MODE\n\
-             case \"$last\" in\n\
-               'partnerit-core stdio'|'partnerit-core stdio --pair-for '*) exec '{core}' ${{last#partnerit-core }} --state-dir '{state}' --data-dir '{data}' ;;\n\
-             esac\n\
-             exit 127\n",
-            core = core.display(),
-            state = state.display(),
-            data = data.display(),
+             PATH='{bin}':$PATH exec sh -c \"$last\"\n",
+            bin = bin.display(),
         );
         let path = dir.join("ssh");
         std::fs::write(&path, script).unwrap();

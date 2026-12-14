@@ -1,6 +1,7 @@
 //! The window's side of the SSH transport: the link to a core on another computer over the system `ssh`.
 //!
-//! The window runs `ssh -T [options] <destination> partnerit-core stdio` ([`Ssh::command`]) and runs the handshake over
+//! The window runs `ssh -T [options] <destination> partnerit-core stdio` ([`Ssh::command`]; the remote command finds
+//! the core on the login's `PATH` or at the installation's places first, [`Remote::command`]) and runs the handshake over
 //! the process's standard streams; on the other end `partnerit-core stdio` attaches to the account's core or starts it
 //! and states the transport `ssh` ([`crate::stdio`]). `sshd` authenticates the account and encrypts; the window key
 //! authenticates the window. The window checks the jumphost through `ssh` (its host keys), and `ssh` asks its questions
@@ -47,6 +48,20 @@ const STDERR_KEEP: usize = 4096;
 /// How long the window waits for an `ssh` that failed to exit, to read its status.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
+/// The POSIX `sh` lines that find `partnerit-core` on the jumphost and leave its path in `c` (empty when it is not
+/// found): the login's `PATH` first, then the places an installation puts it when that `PATH` lacks them: the per-user
+/// installation of the core wizard (`~/.local/bin`, which the `PATH` of a non-interactive login usually lacks) and the
+/// system's (`/usr/local/bin` of the release `.tar.gz`, `/usr/bin` of the packages). The link's command and the core
+/// wizard's probe and checks use the same lines, so what the probe finds is what the link runs.
+///
+/// One line with no `'`, `\`, `!` or line end: it goes inside the single quotes of `sh -c '...'`, which every login
+/// shell (sh, bash, zsh, fish, csh) passes to `sh` unchanged. It ends with status 0 whatever it found, so it also runs
+/// under `set -e` (the steps of the core wizard).
+pub const CORE_SEARCH: &str = r#"c=$(command -v partnerit-core 2>/dev/null) || c=; [ -n "$c" ] || for p in "$HOME/.local/bin/partnerit-core" /usr/local/bin/partnerit-core /usr/bin/partnerit-core; do if [ -x "$p" ]; then c=$p; break; fi; done"#;
+
+/// Where [`CORE_SEARCH`] looks besides the login's `PATH`, as the messages name it.
+pub const CORE_PLACES: &str = "~/.local/bin, /usr/local/bin or /usr/bin";
+
 /// What the window runs on the jumphost: `partnerit-core stdio`, with the flags below.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
@@ -58,8 +73,9 @@ pub struct Remote {
 }
 
 impl Remote {
-    fn command(&self) -> String {
-        let mut c = String::from("partnerit-core stdio");
+    /// The flags after `stdio`.
+    fn flags(&self) -> String {
+        let mut c = String::new();
         if self.x11 {
             c.push_str(" --x11");
         }
@@ -69,6 +85,20 @@ impl Remote {
             c.push_str(&key.to_text());
         }
         c
+    }
+
+    /// The remote command: `sh` finds the core ([`CORE_SEARCH`]) and runs `<its path> stdio <flags>`, or ends with 127
+    /// and `partnerit-core: not found ...` on its error output, which [`diagnose`] names `remote_core_missing`.
+    ///
+    /// Differs from the bare `partnerit-core stdio` of before on purpose (job-uxx7): a core the wizard installed for the
+    /// account alone is in `~/.local/bin`, which the `PATH` of a non-interactive login usually lacks. The core runs by
+    /// its absolute path and the login's `PATH` stays as it was, because the core passes `PATH` on to the programs of
+    /// its terminals.
+    pub fn command(&self) -> String {
+        format!(
+            "sh -c '{CORE_SEARCH}; [ -n \"$c\" ] || {{ echo \"partnerit-core: not found on the PATH of this login, in {CORE_PLACES}\" >&2; exit 127; }}; exec \"$c\" stdio{}'",
+            self.flags()
+        )
     }
 }
 
@@ -222,7 +252,7 @@ pub fn diagnose(said: &str, status: Option<ExitStatus>) -> Option<HandshakeError
     }
     let code = status.and_then(|s| s.code());
     if lower.contains("command not found") || lower.contains("partnerit-core: not found") || code == Some(127) {
-        return refused("remote_core_missing", "partnerit-core is not installed on the jumphost, or not on the path of its non-interactive logins");
+        return refused("remote_core_missing", &format!("partnerit-core was not found on the jumphost: not on the PATH of its non-interactive logins, nor in {CORE_PLACES}"));
     }
     // 255 is `ssh`'s own failure: no route, a refused connection, a timeout, a dropped connection.
     let unreachable = ["connection refused", "connection timed out", "could not resolve", "no route to host", "connection closed", "connection reset"];
@@ -316,14 +346,97 @@ mod tests {
         a.into_iter().map(|s| s.to_string_lossy().into_owned()).collect()
     }
 
+    /// Whether the remote command `cmd` runs the found core's `stdio` with exactly `flags`.
+    fn runs(cmd: &str, flags: &str) -> bool {
+        cmd.starts_with("sh -c '") && cmd.ends_with(&format!("exec \"$c\" stdio{flags}'"))
+    }
+
+    /// The remote command run by a login shell (`bash -c`, as `sshd` runs it) with `home` as `HOME` and `path` as
+    /// `PATH`: what it printed and its exit code.
+    #[cfg(unix)]
+    fn login_runs(cmd: &str, home: &std::path::Path, path: &str) -> (String, String, Option<i32>) {
+        // By its path: the child's `PATH` is the login's, which has no `bash`.
+        let shell = if std::path::Path::new("/bin/bash").exists() { "/bin/bash" } else { "/bin/sh" };
+        let o = std::process::Command::new(shell).arg("-c").arg(cmd).env_clear().env("HOME", home).env("PATH", path).stdin(Stdio::null()).output().unwrap();
+        (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned(), o.status.code())
+    }
+
+    /// The real remote command in a real shell: the core on the login's `PATH` wins, then `~/.local/bin` (which that
+    /// `PATH` lacks); the found core gets `stdio` and the flags as its arguments and the login's `PATH` unchanged; a core
+    /// found nowhere ends with 127 and a message that names the places, which the diagnosis reads as
+    /// `remote_core_missing`.
+    #[cfg(unix)]
+    #[test]
+    fn the_remote_command_finds_the_core_on_the_path_then_in_the_user_s_bin() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let stub = |dir: &std::path::Path, said: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            let p = dir.join("partnerit-core");
+            std::fs::write(&p, format!("#!/bin/sh\necho \"{said} $* PATH=$PATH\"\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let cmd = Remote { pair_for: None, x11: true }.command();
+        // The login's PATH: a directory with `sh` alone (the search needs only the shell's built-ins), so a core the
+        // workstation may have on its own PATH does not count.
+        let sys = home.path().join("sys");
+        std::fs::create_dir_all(&sys).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", sys.join("sh")).unwrap();
+        let system = sys.display().to_string();
+        // The system's places come after `~/.local/bin`: a workstation with the core there would find it.
+        let installed = ["/usr/local/bin/partnerit-core", "/usr/bin/partnerit-core"].iter().any(|p| std::path::Path::new(p).exists());
+        let (_, err, rc) = login_runs(&cmd, home.path(), &system);
+        if !installed {
+            assert_eq!(rc, Some(127), "{err}");
+            assert!(err.contains("partnerit-core: not found") && err.contains("~/.local/bin"), "{err}");
+            let e = diagnose(&err, None).unwrap();
+            assert_eq!(e.code(), "remote_core_missing");
+            assert!(e.to_string().contains("~/.local/bin"), "{e}");
+        }
+        stub(&home.path().join(".local/bin"), "user-level");
+        let (out, err, rc) = login_runs(&cmd, home.path(), &system);
+        assert_eq!(rc, Some(0), "{err}");
+        assert_eq!(out.trim(), format!("user-level stdio --x11 PATH={system}"), "found in ~/.local/bin, the login's PATH unchanged");
+        let on_path = home.path().join("on-path");
+        stub(&on_path, "on-path");
+        let path = format!("{}:{system}", on_path.display());
+        let (out, _, rc) = login_runs(&cmd, home.path(), &path);
+        assert_eq!(rc, Some(0));
+        assert_eq!(out.trim(), format!("on-path stdio --x11 PATH={path}"), "the login's PATH comes first");
+        // A home with a space and a quote in its name changes nothing.
+        let odd = home.path().join("it's a home");
+        stub(&odd.join(".local/bin"), "odd");
+        let (out, _, _) = login_runs(&cmd, &odd, &path);
+        assert!(out.starts_with("on-path"), "{out}");
+        let (out, _, rc) = login_runs(&cmd, &odd, &system);
+        assert_eq!((out.split(' ').next(), rc), (Some("odd"), Some(0)), "{out}");
+    }
+
+    #[test]
+    fn the_remote_command_is_one_line_a_login_shell_passes_to_sh_unchanged() {
+        let key = crate::key::WindowKeyPair::generate().unwrap().public();
+        let cmd = Remote { pair_for: Some(key), x11: true }.command();
+        let inner = cmd.strip_prefix("sh -c '").and_then(|c| c.strip_suffix('\'')).unwrap();
+        assert!(!inner.contains(['\'', '\\', '!', '\n', '\r']), "{inner}");
+        assert!(inner.contains(CORE_SEARCH));
+        // The search finding nothing does not end a script that runs under `set -e`.
+        #[cfg(unix)]
+        {
+            let o = std::process::Command::new("/bin/sh").arg("-c").arg(format!("set -e; HOME=/nonexistent; PATH=/nonexistent; {CORE_SEARCH}; echo \"after [$c]\"")).output().unwrap();
+            let out = String::from_utf8_lossy(&o.stdout);
+            assert!(o.status.success() && out.starts_with("after ["), "{out}");
+        }
+    }
+
     #[test]
     fn the_command_is_ssh_t_with_the_options_then_the_destination_and_the_remote_command() {
         let args = strings(ssh(false).args(stdio(None, false)));
         assert_eq!(args[0], "-T");
-        assert_eq!(&args[args.len() - 3..], ["--", "op@jump.example", "partnerit-core stdio"]);
+        assert_eq!(&args[args.len() - 3..args.len() - 1], ["--", "op@jump.example"]);
+        assert!(runs(args.last().unwrap(), ""), "{}", args.last().unwrap());
         let key = crate::key::WindowKeyPair::generate().unwrap().public();
         let pairing = strings(ssh(false).args(stdio(Some(key.clone()), false)));
-        assert_eq!(pairing.last().unwrap(), &format!("partnerit-core stdio --pair-for {}", key.to_text()));
+        assert!(runs(pairing.last().unwrap(), &format!(" --pair-for {}", key.to_text())));
         assert!(key.to_text().chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "the key is safe for the remote shell");
         let opts: Vec<&str> = args.windows(2).filter(|w| w[0] == "-o").map(|w| w[1].as_str()).collect();
         assert_eq!(&opts[opts.len() - 2..], ["Port=2222", "ProxyJump=bastion"], "the person's options follow the window's own");
@@ -350,13 +463,13 @@ mod tests {
         };
         let off = opts(X11Mode::Off);
         assert!(off.contains(&"ForwardX11=no".to_string()) && !off.iter().any(|a| a.starts_with("ForwardX11Trusted")));
-        assert_eq!(off.last().unwrap(), "partnerit-core stdio", "no --x11 when nothing is forwarded");
+        assert!(runs(off.last().unwrap(), ""), "no --x11 when nothing is forwarded");
         let untrusted = opts(X11Mode::Untrusted);
         for want in ["ForwardX11=yes", "ForwardX11Trusted=no", "ForwardX11Timeout=0"] {
             assert!(untrusted.contains(&want.to_string()), "{want}");
         }
         assert!(!untrusted.contains(&"ForwardX11=no".to_string()) && !untrusted.contains(&"ForwardX11Trusted=yes".to_string()));
-        assert_eq!(untrusted.last().unwrap(), "partnerit-core stdio --x11");
+        assert!(runs(untrusted.last().unwrap(), " --x11"));
         let trusted = opts(X11Mode::Trusted);
         assert!(trusted.contains(&"ForwardX11=yes".to_string()) && trusted.contains(&"ForwardX11Trusted=yes".to_string()));
         assert!(!trusted.iter().any(|a| a == "ForwardX11Trusted=no" || a == "ForwardX11Timeout=0"));
@@ -369,7 +482,7 @@ mod tests {
         assert!(first(&args, "ForwardX11=").unwrap() < first(&args, "ForwardX11Trusted=").unwrap());
         let key = crate::key::WindowKeyPair::generate().unwrap().public();
         let both = strings(ssh(false).args(stdio(Some(key.clone()), true)));
-        assert_eq!(both.last().unwrap(), &format!("partnerit-core stdio --x11 --pair-for {}", key.to_text()));
+        assert!(runs(both.last().unwrap(), &format!(" --x11 --pair-for {}", key.to_text())));
     }
 
     #[cfg(unix)]

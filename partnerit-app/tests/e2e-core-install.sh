@@ -5,7 +5,8 @@
 #
 # The containers (named partnerit-install-<run>-<case>, <run> being the process id; SSH published on 127.0.0.1 only;
 # removed at the end and after a failure): each is a fresh image with sshd and sudo added, and the account `op` with
-# the test's key and the visibly fake password below, which sudo asks for (key login, sudo with a password).
+# the test's key and the visibly fake password below. In the part 1 cases `op` is in the sudo/wheel group, so sudo asks
+# for that password (key login, sudo with a password):
 #   debian    debian:12        online   route repository (apt, the partnerit-release package)
 #   fedora    fedora:latest    online   route repository (dnf)
 #   arch      archlinux:latest online   route repository (pacman.conf entry and key, pacman -Syu)
@@ -16,6 +17,17 @@
 #                                       it answers the host's connection (the bridge's subnet is on-link) and reaches
 #                                       nothing else: the probe's internet check must say no.
 #   release   fedora:latest    online   route release_download (the computer downloads the .rpm and its checksums)
+# In the part 2 cases `op` is in no administrators' group: the plan asks (the test checks the question), and the test
+# answers it:
+#   user         debian:12        install user, route window_download (Debian has no curl): dpkg-deb -x into
+#                                 ~/.local; then the login's PATH lacks ~/.local/bin (bare `partnerit-core` fails), and
+#                                 the probe and the link's own remote command find the core there.
+#   user-fedora  fedora:latest    install user, route release_download (curl; rpm2cpio or rpm2archive)
+#   user-arch    archlinux:latest install user, route release_download (curl; bsdtar)
+#   admin        debian:12        install elevated_login: a second login as the account `pitadmin` (sudo group, its own
+#                                 visibly fake password for sudo), route repository
+#   su           debian:12        install elevated_su: `su -` with root's visibly fake password over op's own login,
+#                                 route window_download (the file received by op, root's copy checked again)
 #
 # Usage: scripts/run-limited.sh bash partnerit-app/tests/e2e-core-install.sh
 #   PARTNERIT_E2E_ONLY="debian offline"   run only these cases
@@ -26,10 +38,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 APP="$(cd "$HERE/.." && pwd)"
 RUN=$$
 VERSION="${PIT_INSTALL_VERSION:-0.2.2}"
-# Visibly fake: the test account's password, which sudo asks for in the containers.
+# Visibly fake: the test accounts' passwords (op's, which sudo asks for in the part 1 cases; pitadmin's for its sudo;
+# root's for su).
 PASSWORD="fake-sudo-pw-0001"
+ADMIN_PASSWORD="fake-adm-pw-0002"
+ROOT_PASSWORD="fake-root-pw-0003"
 WORK="$(mktemp -d /tmp/pit-install-XXXXXX)"
-CASES="${PARTNERIT_E2E_ONLY:-debian fedora arch offline release}"
+CASES="${PARTNERIT_E2E_ONLY:-debian fedora arch offline release user user-fedora user-arch admin su}"
 FAILED=0
 
 cleanup() {
@@ -50,28 +65,34 @@ printf '#!/bin/sh\nexec ssh -F %s "$@"\n' "$WORK/ssh_config" > "$WORK/ssh"
 chmod +x "$WORK/ssh"
 PUB="$(cat "$WORK/key.pub")"
 
-# The set-up inside a container: sshd, sudo, the account; then sshd in the foreground.
-setup() { # <family>
-  local family=$1
+# The set-up inside a container: sshd, sudo, the accounts; then sshd in the foreground.
+#   <mode> sudo: op in the sudo/wheel group; nosudo: op in no administrators' group; admin: nosudo and the account pitadmin
+#   in that group (key login); su: nosudo and root's password set.
+setup() { # <family> <mode>
+  local family=$1 mode=$2 group
+  case $family in debian) group=sudo ;; *) group=wheel ;; esac
   cat <<EOF
 set -e
 case $family in
-  debian) export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq openssh-server sudo iproute2 >/dev/null; mkdir -p /run/sshd; useradd -m -s /bin/bash -G sudo op ;;
-  fedora) dnf install -y -q openssh-server sudo iproute >/dev/null; useradd -m -G wheel op ;;
-  arch) pacman -Sy --noconfirm --needed openssh sudo iproute2 >/dev/null; useradd -m -G wheel op; echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/wheel ;;
+  debian) export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq openssh-server sudo iproute2 >/dev/null; mkdir -p /run/sshd ;;
+  fedora) dnf install -y -q openssh-server sudo iproute >/dev/null ;;
+  arch) pacman -Sy --noconfirm --needed openssh sudo iproute2 >/dev/null; echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/wheel ;;
 esac
+key() { mkdir -p /home/\$1/.ssh; echo '$PUB' > /home/\$1/.ssh/authorized_keys; chown -R \$1 /home/\$1/.ssh; chmod 700 /home/\$1/.ssh; chmod 600 /home/\$1/.ssh/authorized_keys; }
+if [ $mode = sudo ]; then useradd -m -s /bin/bash -G $group op; else useradd -m -s /bin/bash op; fi
 echo 'op:$PASSWORD' | chpasswd
-mkdir -p /home/op/.ssh; echo '$PUB' > /home/op/.ssh/authorized_keys
-chown -R op /home/op/.ssh; chmod 700 /home/op/.ssh; chmod 600 /home/op/.ssh/authorized_keys
+key op
+if [ $mode = admin ]; then useradd -m -s /bin/bash -G $group pitadmin; echo 'pitadmin:$ADMIN_PASSWORD' | chpasswd; key pitadmin; fi
+if [ $mode = su ]; then echo 'root:$ROOT_PASSWORD' | chpasswd; fi
 ssh-keygen -A
 touch /ready
 exec /usr/sbin/sshd -D -e
 EOF
 }
 
-start() { # <case> <image> <family> [extra docker args]
-  local name="partnerit-install-$RUN-$1" image=$2 family=$3; shift 3
-  docker run -d --name "$name" -p 127.0.0.1::22 "$@" "$image" sh -c "$(setup "$family")" >/dev/null || return 1
+start() { # <case> <image> <family> <mode> [extra docker args]
+  local name="partnerit-install-$RUN-$1" image=$2 family=$3 mode=$4; shift 4
+  docker run -d --name "$name" -p 127.0.0.1::22 "$@" "$image" sh -c "$(setup "$family" "$mode")" >/dev/null || return 1
   for _ in $(seq 1 300); do
     docker exec "$name" test -e /ready 2>/dev/null && break
     sleep 1
@@ -81,32 +102,62 @@ start() { # <case> <image> <family> [extra docker args]
   docker port "$name" 22/tcp | head -1 | sed 's/.*://'
 }
 
-run_case() { # <case> <image> <family> <route> [extra docker args]
-  local case=$1 image=$2 family=$3 route=$4; shift 4
+# The package database's version of partnerit-core in the container.
+package_version() { # <container>
+  docker exec "$1" sh -c "dpkg-query -W -f='\${Version}' partnerit-core 2>/dev/null || rpm -q --qf '%{VERSION}' partnerit-core 2>/dev/null || pacman -Q partnerit-core 2>/dev/null | sed 's/^partnerit-core //; s/-[0-9]*\$//'"
+}
+
+run_case() { # <case> <image> <family> <mode> <route> <install> [extra docker args]
+  local case=$1 image=$2 family=$3 mode=$4 route=$5 install=$6; shift 6
   local name="partnerit-install-$RUN-$case" port
-  echo "== $case ($image, route $route)"
-  port=$(start "$case" "$image" "$family" "$@") || { echo "FAIL: $case: the container did not start"; FAILED=1; return; }
+  echo "== $case ($image, install ${install:-own rights}, route $route)"
+  port=$(start "$case" "$image" "$family" "$mode" "$@") || { echo "FAIL: $case: the container did not start"; FAILED=1; return; }
   if [ "$case" = offline ]; then
     docker exec "$name" ip route del default || { echo "FAIL: $case: the default route could not be removed"; FAILED=1; return; }
     if docker exec "$name" bash -c 'timeout 5 bash -c "exec 3<>/dev/tcp/140.82.121.3/443"' 2>/dev/null; then
       echo "FAIL: $case: the container still reaches the internet"; FAILED=1; return
     fi
   fi
+  local admin=
+  [ "$install" = elevated_login ] && admin=pitadmin
   PIT_INSTALL_HOST=127.0.0.1 PIT_INSTALL_PORT=$port PIT_INSTALL_USER=op PIT_INSTALL_SUDO=$PASSWORD PIT_INSTALL_VERSION=$VERSION \
-    PIT_INSTALL_ROUTE=$route PIT_INSTALL_SSH="$WORK/ssh" \
+    PIT_INSTALL_ROUTE=$route PIT_INSTALL_SSH="$WORK/ssh" PIT_INSTALL_INSTALL=$install PIT_INSTALL_ADMIN=$admin \
+    PIT_INSTALL_ADMIN_SUDO=$ADMIN_PASSWORD PIT_INSTALL_ROOT=$ROOT_PASSWORD \
     cargo test --manifest-path "$APP/src-tauri/Cargo.toml" -p partnerit-app core_install::tests::install_on_a_container -- --ignored --nocapture \
     > "$WORK/$case.log" 2>&1
   local rc=$?
-  # The program must answer; the version is the package's (every binary up to v0.2.2 reports the workspace's 0.1.0,
-  # the release stamps its version into the packages only).
-  local got pkg
-  got=$(docker exec -u op "$name" sh -c 'partnerit-core --version' 2>&1)
-  pkg=$(docker exec "$name" sh -c "dpkg-query -W -f='\${Version}' partnerit-core 2>/dev/null || rpm -q --qf '%{VERSION}' partnerit-core 2>/dev/null || pacman -Q partnerit-core 2>/dev/null | sed 's/^partnerit-core //; s/-[0-9]*\$//'")
-  grep -E "PIT-RESULT|^outcome|panicked" "$WORK/$case.log" | head -5
-  if [ $rc -eq 0 ] && [ "$pkg" = "$VERSION" ] && [ "${got#partnerit-core }" != "$got" ]; then
-    echo "PASS: $case: route $route, package $pkg, the program says: $got"
+  grep -E "PIT-RESULT|PIT-LINK|PIT-QUESTION|PIT-ASKED|^outcome|panicked" "$WORK/$case.log" | head -8
+  local ok=1 got pkg detail
+  if [ "$install" = user ]; then
+    # The core in op's home, its bd and recorded version beside it. Where the login's PATH lacks ~/.local/bin (Debian,
+    # Arch) a bare `partnerit-core` must fail and the link must still find the core; Fedora's ~/.bashrc puts
+    # ~/.local/bin on the PATH of non-interactive logins too, so there the bare command works as well.
+    got=$(docker exec -u op "$name" sh -c '~/.local/bin/partnerit-core --version' 2>&1)
+    pkg=$(docker exec -u op "$name" sh -c 'cat ~/.local/lib/partnerit-core/version' 2>&1)
+    local bd bare path
+    bd=$(docker exec -u op "$name" sh -c 'find ~/.local/lib/partnerit-core/sidecars -name bd -type f -perm -u+x' 2>&1)
+    path=$("$WORK/ssh" -p "$port" op@127.0.0.1 'echo $PATH' 2>&1)
+    "$WORK/ssh" -p "$port" op@127.0.0.1 'partnerit-core --version' >/dev/null 2>&1
+    bare=$?
+    ! docker exec "$name" test -e /usr/bin/partnerit-core || { echo "  a system-wide core is installed too"; ok=0; }
+    [ -n "$bd" ] || { echo "  no executable bd below ~/.local/lib/partnerit-core/sidecars"; ok=0; }
+    case ":$path:" in
+      *:/home/op/.local/bin:*) ;;
+      *) [ "$bare" = 127 ] || { echo "  bare partnerit-core over ssh ended with $bare, not 127 (the login's PATH: $path)"; ok=0; } ;;
+    esac
+    grep -q "PIT-LINK found" "$WORK/$case.log" || { echo "  the link's remote command did not find the core"; ok=0; }
+    detail="bd $bd; login PATH $path; bare partnerit-core over ssh: exit $bare"
   else
-    echo "FAIL: $case: test exit $rc, package '$pkg', the program says: $got"
+    got=$(docker exec -u op "$name" sh -c 'partnerit-core --version' 2>&1)
+    pkg=$(package_version "$name")
+    detail="package $pkg"
+  fi
+  # The program must answer; the version is the package's or the recorded one (every binary up to v0.2.2 reports the
+  # workspace's 0.1.0, the release stamps its version into the packages only).
+  if [ $rc -eq 0 ] && [ $ok = 1 ] && [ "$pkg" = "$VERSION" ] && [ "${got#partnerit-core }" != "$got" ]; then
+    echo "PASS: $case: install ${install:-own rights}, route $route, version $pkg, the program says: $got ($detail)"
+  else
+    echo "FAIL: $case: test exit $rc, version '$pkg', the program says: $got ($detail)"
     tail -60 "$WORK/$case.log"
     FAILED=1
   fi
@@ -115,11 +166,16 @@ run_case() { # <case> <image> <family> <route> [extra docker args]
 
 for c in $CASES; do
   case $c in
-    debian) run_case debian debian:12 debian repository ;;
-    fedora) run_case fedora fedora:latest fedora repository ;;
-    arch) run_case arch archlinux:latest arch repository ;;
-    offline) run_case offline debian:12 debian window_download --cap-add NET_ADMIN ;;
-    release) run_case release fedora:latest fedora release_download ;;
+    debian) run_case debian debian:12 debian sudo repository "" ;;
+    fedora) run_case fedora fedora:latest fedora sudo repository "" ;;
+    arch) run_case arch archlinux:latest arch sudo repository "" ;;
+    offline) run_case offline debian:12 debian sudo window_download "" --cap-add NET_ADMIN ;;
+    release) run_case release fedora:latest fedora sudo release_download "" ;;
+    user) run_case user debian:12 debian nosudo window_download user ;;
+    user-fedora) run_case user-fedora fedora:latest fedora nosudo release_download user ;;
+    user-arch) run_case user-arch archlinux:latest arch nosudo release_download user ;;
+    admin) run_case admin debian:12 debian admin repository elevated_login ;;
+    su) run_case su debian:12 debian su window_download elevated_su ;;
     *) echo "FAIL: unknown case $c"; FAILED=1 ;;
   esac
 done

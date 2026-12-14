@@ -586,7 +586,7 @@ case_ssh() {
   out=$(client_exec pgrep -af 'ssh -T')
   check "ssh: the window's ssh has agent forwarding off" bash -c '[[ "$1" == *"ForwardAgent=no"* && "$1" != *"ForwardAgent=yes"* && "$1" != *" -A "* ]]' _ "$out" || show "$out"
   check "ssh: the window's ssh forwards nothing else (X11, ports, control master)" bash -c '[[ "$1" == *"ForwardX11=no"* && "$1" == *"ClearAllForwardings=yes"* && "$1" == *"ControlPath=none"* ]]' _ "$out"
-  check "ssh: the window's ssh runs partnerit-core stdio" bash -c '[[ "$1" == *"partnerit-core stdio"* ]]' _ "$out"
+  check "ssh: the window's ssh runs partnerit-core stdio (found by the remote command's search)" bash -c '[[ "$1" == *"command -v partnerit-core"* && "$1" == *" stdio'"'"'"* ]]' _ "$out"
   wait "$held"
 
   # A key that lives on the jumphost: a terminal of the core logs in to the SSH target with it. The target's sshd
@@ -690,7 +690,7 @@ case_x11() {
 
   # The command the window ran: the explicit trust options (and no -Y).
   args=$(window_x11 90 x1.key untrusted --no-pairing --run true --hold 5 >/dev/null 2>&1 & for _ in $(seq 20); do client_exec pgrep -af 'ssh -T' && break; sleep 0.5; done; wait)
-  check "x11 untrusted: ssh runs with ForwardX11=yes, ForwardX11Trusted=no and ForwardX11Timeout=0" bash -c '[[ "$1" == *"ForwardX11=yes"* && "$1" == *"ForwardX11Trusted=no"* && "$1" == *"ForwardX11Timeout=0"* && "$1" == *"partnerit-core stdio --x11"* && "$1" != *"ForwardX11Trusted=yes"* ]]' _ "$args" || show "$args"
+  check "x11 untrusted: ssh runs with ForwardX11=yes, ForwardX11Trusted=no and ForwardX11Timeout=0" bash -c '[[ "$1" == *"ForwardX11=yes"* && "$1" == *"ForwardX11Trusted=no"* && "$1" == *"ForwardX11Timeout=0"* && "$1" == *"stdio --x11"* && "$1" != *"ForwardX11Trusted=yes"* ]]' _ "$args" || show "$args"
 
   # Trusted (-Y).
   out=$(x11_program 90 x1.key trusted trusted-probe --no-pairing)

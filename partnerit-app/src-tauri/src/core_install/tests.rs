@@ -69,7 +69,7 @@ fn installs(dir: &Path, steps: Vec<Step>, privilege: &str, route: Route, file: O
     let i = Installs::with(emit, Arc::new(move |line: &str| lock(&l).push(line.to_string())), ssh, rdp, "0.2.2".into());
     let target = SshTarget { host: "db1.test".into(), user: Some("op".into()), port: Some(2222) };
     let system = System { kernel: "Linux".into(), arch: "x86_64".into(), privilege: privilege.into(), ..System::default() };
-    lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: Some(system) });
+    lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: Some(system), windows: None });
     let chosen = file.map(|path| {
         let (sha256, _) = fetch::hash_file(&path).unwrap();
         Chosen { path, sha256, verified: true }
@@ -78,8 +78,9 @@ fn installs(dir: &Path, steps: Vec<Step>, privilege: &str, route: Route, file: O
         probe: "p1".into(),
         transport: "ssh",
         account: None,
+        admin: None,
         version: "0.2.2".into(),
-        steps: Steps { route, routes: vec![route], steps, file: None, instructions: None },
+        steps: Steps { route, routes: vec![route], steps, file: None, instructions: None, install: Some(Install::System), installs: vec![Install::System], question: None },
         listed: None,
         chosen,
         running: None,
@@ -126,7 +127,7 @@ async fn the_password_goes_only_to_sudo_and_the_file_after_it() {
     let answering = person(&i, &events, PASSWORD);
     let outcome = i.run("i1", false).await.unwrap();
     answering.abort();
-    assert_eq!(outcome, json!({ "state": "installed", "version": "0.2.2", "core_reports": "0.1.0" }), "{:?}", lock(&events));
+    assert_eq!(outcome, json!({ "state": "installed", "version": "0.2.2", "core_reports": "0.1.0", "path": null }), "{:?}", lock(&events));
     let out = outputs(&events);
     assert!(out.iter().any(|l| l == "as-root"), "{out:?}");
     assert!(out.iter().any(|l| l == "stdin-was-empty"), "no command read the session's input: {out:?}");
@@ -205,6 +206,198 @@ async fn cancel_ends_the_run() {
     refusing.abort();
 }
 
+const ROOT_PASSWORD: &str = "fake-root-pw-0003";
+
+/// Stand-ins for `script` (runs its command, as `script -qec <command> /dev/null`) and `su` (prints its prompt on the
+/// terminal, here standard output, without a line end, reads one line, and runs `-c`'s command as `sh -c` when the line
+/// is root's password; else `su: Authentication failure`, as util-linux says it).
+fn su_stand_ins(dir: &Path) {
+    let bin = dir.join("bin");
+    script(&bin, "script", "#!/bin/sh\n[ \"$1\" = -qec ] || exit 2\nexec sh -c \"$2\"\n");
+    script(
+        &bin,
+        "su",
+        &format!("#!/bin/sh\n[ \"$1 $2 $3\" = '- root -c' ] || exit 2\nprintf 'Password: '\nIFS= read -r pw || exit 1\necho\n[ \"$pw\" = {ROOT_PASSWORD} ] || {{ echo 'su: Authentication failure'; exit 1; }}\nexec sh -c \"$4\"\n"),
+    );
+}
+
+/// The person answers each question by its kind: `sudo` with `sudo`, `su` with `su`; and records what was asked.
+fn person_by_kind(i: &Arc<Installs>, events: &Events, sudo: &'static str, su: &'static str) -> tokio::task::JoinHandle<()> {
+    let (i, events) = (i.clone(), events.clone());
+    tokio::spawn(async move {
+        let mut seen = 0;
+        loop {
+            let asked: Vec<(u64, String)> = lock(&events).iter().filter(|(n, _)| n == "core-install-sudo-prompt").map(|(_, p)| (p["id"].as_u64().unwrap(), p["kind"].as_str().unwrap_or_default().to_string())).collect();
+            for (id, kind) in asked.into_iter().skip(seen) {
+                seen += 1;
+                let _ = i.sudo_answer(id, "text", Some(Secret::new(if kind == "su" { su } else { sudo })));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+}
+
+/// `su -` with root's password over the account's own login: the account receives the file by its size (the input
+/// stays open for `su`), `su` asks once and gets root's password at its prompt, root works on its own copy; the
+/// password is in no argument, variable, event or log line, and no command before `su` read it.
+#[tokio::test]
+async fn su_gets_root_s_password_at_its_prompt_and_nothing_else_does() {
+    let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+    let file = base.path().join("partnerit-core_0.2.2_amd64.deb");
+    std::fs::write(&file, b"0123456789-a-fake-package").unwrap();
+    let steps = vec![
+        step(1, "pick_file", Place::Window, &["the file"]),
+        step(2, "receive", Place::Remote, &["head -c \"$PIT_SIZE\" <&3 > partnerit-core_0.2.2_amd64.deb", "wc -c < partnerit-core_0.2.2_amd64.deb"]),
+        step(3, "install_file", Place::RemoteRoot, &["echo as-root", "ls", "cat; echo stdin-was-empty", "wc -c < partnerit-core_0.2.2_amd64.deb"]),
+        step(4, "verify", Place::Remote, &["partnerit-core --version", "printf 'package %s\\n' \"$(dpkg-query -W partnerit-core)\""]),
+    ];
+    let (i, events, logs) = installs(base.path(), steps, "no_sudo", Route::WindowFile, Some(file));
+    su_stand_ins(base.path());
+    lock(&i.plans).get_mut("i1").unwrap().steps.install = Some(Install::ElevatedSu);
+    let answering = person_by_kind(&i, &events, "fake-not-asked-0004", ROOT_PASSWORD);
+    let outcome = tokio::time::timeout(Duration::from_secs(30), i.run("i1", false)).await.unwrap().unwrap();
+    answering.abort();
+    assert_eq!(outcome["state"], "installed", "{outcome} {:?}", lock(&events));
+    let out = outputs(&events);
+    assert!(out.iter().filter(|l| l.trim() == "25").count() == 2, "the account received the whole file, root has the same copy: {out:?}");
+    assert!(out.iter().any(|l| l == "as-root") && out.iter().any(|l| l == "stdin-was-empty"), "{out:?}");
+    assert!(out.iter().any(|l| l == "partnerit-core_0.2.2_amd64.deb") && !out.iter().any(|l| l == "root.sh"), "root's folder holds the file only: {out:?}");
+    let asked: Vec<Value> = lock(&events).iter().filter(|(n, _)| n == "core-install-sudo-prompt").map(|(_, p)| p.clone()).collect();
+    assert_eq!(asked.len(), 1, "su asked once: {asked:?}");
+    assert_eq!((asked[0]["kind"].as_str(), asked[0]["account"].as_str()), (Some("su"), Some("root")));
+    for (what, text) in [
+        ("argv", std::fs::read_to_string(base.path().join("argv")).unwrap()),
+        ("env", std::fs::read_to_string(base.path().join("env")).unwrap()),
+        ("events", format!("{:?}", lock(&events))),
+        ("log", lock(&logs).join("\n")),
+    ] {
+        assert!(!text.contains(ROOT_PASSWORD), "root's password is in the {what}");
+    }
+
+    // A wrong password: `su` refuses, the window does not answer again, nothing ran as root.
+    let file = base.path().join("partnerit-core_0.2.2_amd64.deb");
+    let (i, events, _) = installs(base.path(), vec![step(1, "pick_file", Place::Window, &["f"]), step(2, "install_file", Place::RemoteRoot, &["echo never"])], "no_sudo", Route::WindowFile, Some(file));
+    lock(&i.plans).get_mut("i1").unwrap().steps.install = Some(Install::ElevatedSu);
+    let answering = person_by_kind(&i, &events, "x", "fake-wrong-root-0005");
+    let outcome = tokio::time::timeout(Duration::from_secs(30), i.run("i1", false)).await.unwrap().unwrap();
+    answering.abort();
+    assert_eq!(outcome["code"], "su_password_wrong", "{outcome}");
+    assert!(outcome["detail"].as_str().unwrap_or_default().contains("Authentication failure"), "{outcome}");
+    assert!(!outputs(&events).iter().any(|l| l == "never"));
+}
+
+/// A second login as an administrator's account: `ssh` logs in as that account (`-l`), and sudo's question names it.
+#[tokio::test]
+async fn a_second_login_logs_in_as_the_administrator_and_sudo_asks_for_its_password() {
+    let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+    let steps = vec![step(1, "install", Place::RemoteRoot, &["echo as-root"]), step(2, "verify", Place::Remote, &["partnerit-core --version", "printf 'package %s\\n' \"$(dpkg-query -W partnerit-core)\""])];
+    let (i, events, logs) = installs(base.path(), steps, "no_sudo", Route::Repository, None);
+    {
+        let mut plans = lock(&i.plans);
+        let p = plans.get_mut("i1").unwrap();
+        p.steps.install = Some(Install::ElevatedLogin);
+        p.admin = Some("adm".into());
+    }
+    let answering = person(&i, &events, PASSWORD);
+    let outcome = i.run("i1", false).await.unwrap();
+    answering.abort();
+    assert_eq!(outcome["state"], "installed", "{outcome}");
+    let argv = std::fs::read_to_string(base.path().join("argv")).unwrap();
+    let args: Vec<&str> = argv.lines().collect();
+    assert!(args.windows(2).any(|w| w == ["-l", "adm"]) && !args.windows(2).any(|w| w == ["-l", "op"]), "{argv}");
+    // This machine's account is not root: the script took the sudo branch (`id -u`).
+    let asked: Vec<Value> = lock(&events).iter().filter(|(n, _)| n == "core-install-sudo-prompt").map(|(_, p)| p.clone()).collect();
+    assert_eq!((asked.len(), asked[0]["kind"].as_str(), asked[0]["account"].as_str()), (1, Some("sudo"), Some("adm")));
+    assert!(!format!("{argv}{:?}{:?}", lock(&events), lock(&logs)).contains(PASSWORD));
+}
+
+/// A plan that asks runs nothing.
+#[tokio::test]
+async fn a_plan_with_an_open_question_does_not_run() {
+    let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+    let (i, _, _) = installs(base.path(), vec![], "no_sudo", Route::Repository, None);
+    let s = System { kernel: "Linux".into(), arch: "x86_64".into(), package_manager: Some("apt".into()), tools: vec!["dpkg".into(), "dpkg-deb".into()], glibc: Some("2.36".into()), privilege: "no_sudo".into(), internet: Some(true), ..System::default() };
+    let steps = plan::plan(Target::Ssh(&s), "0.2.2", &Inputs::default());
+    assert!(steps.question.is_some());
+    lock(&i.plans).get_mut("i1").unwrap().steps = steps;
+    let e = i.run("i1", false).await.unwrap_err();
+    assert_eq!(e.code, "install_choice_needed");
+    assert_eq!(e.data["installs"], json!(["user", "elevated_login"]));
+    // The page's arguments are checked before anything runs.
+    lock(&i.probes).get_mut("p1").unwrap().system = Some(s);
+    assert_eq!(i.plan_as("p1", "ssh", None, None, Some("elevated_login"), None, None).await.unwrap_err().code, "install_admin_needed");
+    assert_eq!(i.plan_as("p1", "ssh", None, None, Some("elevated_login"), Some("-oProxyCommand=x"), None).await.unwrap_err().code, "install_admin_invalid");
+    assert_eq!(i.plan_as("p1", "ssh", None, None, Some("root_please"), None, None).await.unwrap_err().code, "install_install_invalid");
+}
+
+struct PrintSink;
+
+impl Sink for PrintSink {
+    fn step(&self, id: usize, state: &str, rc: Option<i32>) {
+        println!("PIT-WIN11 step {id} {state} {rc:?}");
+    }
+    fn output(&self, id: usize, line: &str) {
+        println!("PIT-WIN11 [{id}] {line}");
+    }
+    fn ask_root(&self, _: &'static str) -> Pin<Box<dyn Future<Output = Option<Secret>> + Send>> {
+        Box::pin(async { None })
+    }
+}
+
+/// What this project left on the VM's C: and how much is free (read only; the owner's rule: clean C: first, leave
+/// nothing unneeded).
+const WIN11_INVENTORY: &str = "'free GB ' + [math]::Round((Get-PSDrive C).Free / 1GB, 1)\r\n\
+    foreach ($p in 'C:\\build', (Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT'), (Join-Path $env:LOCALAPPDATA 'PartnerIT'), (Join-Path $env:ProgramFiles 'PartnerIT')) { if (Test-Path -LiteralPath $p) { 'present ' + $p + ' ' + [math]::Round(((Get-ChildItem -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum) / 1MB, 1) + ' MB' } }\r\n\
+    Get-ChildItem -LiteralPath $env:TEMP, (Join-Path $env:USERPROFILE 'Downloads') -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*partnerit*' -or $_.Name -like 'pit-*' } | ForEach-Object { 'present ' + $_.FullName }";
+
+/// The win11 VM (the owner's RDP test machine, account `User`, the owner's test password): the RDP probe reads the
+/// logon's facts with `whoami`'s SIDs and the UAC policy; when the logon is not elevated (an administrator under UAC,
+/// or a standard account), an installation for all users stops at its first job, before anything is copied, with the
+/// code that says why. The positive path (an elevated logon) needs UAC off or the built-in Administrator, which only the
+/// owner may set up on the VM; this test then only prints the facts and installs nothing.
+/// PARTNERIT_RDP_WIN_HOST=<address> cargo test -p partnerit-app core_install::tests::win11_ -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "needs the win11 VM"]
+async fn win11_the_probe_reads_the_logon_and_an_unelevated_install_stops_before_copying() {
+    let host = std::env::var("PARTNERIT_RDP_WIN_HOST").expect("PARTNERIT_RDP_WIN_HOST");
+    let (links, dir) = crate::rdp_link::tests::win11_links();
+    let target = RdpTarget { host, port: 3389, account: "User".into() };
+    let inventory = |when: &'static str| {
+        let (links, target) = (links.clone(), target.clone());
+        async move {
+            let ws = links.worker_session("core-install-win11", &target).await.unwrap_or_else(|e| panic!("logon: {} {e}", e.code()));
+            let job = ws.run(WIN11_INVENTORY, Duration::from_secs(120)).await;
+            ws.close().await;
+            for l in job.unwrap().1.expose().lines().filter(|l| !l.trim().is_empty()) {
+                println!("PIT-WIN11 {when}: {l}");
+            }
+        }
+    };
+    inventory("before").await;
+    let facts = windows::probe(&links, "core-install-win11", &target).await.unwrap_or_else(|e| panic!("probe: {e:?}"));
+    println!("PIT-WIN11 facts {}", serde_json::to_string(&facts).unwrap());
+    let offered = plan::plan(Target::Windows(Some(&facts)), "0.2.2", &Inputs::default());
+    println!("PIT-WIN11 offered {:?} default {:?} question {:?}", offered.installs, offered.install, offered.question.as_ref().map(|q| q.admin));
+    if facts.elevated {
+        println!("PIT-WIN11 the logon is elevated: nothing is installed by this test");
+    } else {
+        let name = "partnerit-core-v0.2.2-x86_64-pc-windows-msvc.zip";
+        let file = dir.join(name);
+        std::fs::write(&file, b"not a zip: the run must stop before it is opened").unwrap();
+        let sha = super::fetch::hash_file(&file).unwrap().0;
+        let steps = plan::plan(Target::Windows(Some(&facts)), "0.2.2", &Inputs { install: Some(Install::ElevatedLogin), sha256: Some(sha), ..Inputs::default() });
+        assert_eq!(steps.install, Some(Install::ElevatedLogin), "offered to a logon that is not elevated: {:?}", steps.installs);
+        let (_tx, cancel) = watch::channel(false);
+        let outcome = windows::run(&links, "core-install-win11", &target, &steps.steps, &file, "0.2.2", Arc::new(PrintSink), cancel).await;
+        let outcome = serde_json::to_value(&outcome).unwrap();
+        println!("PIT-WIN11 outcome {outcome}");
+        let expected = if facts.admin { "windows_elevation_needs_consent" } else { "windows_not_administrator" };
+        assert_eq!(outcome["code"], expected, "{outcome}");
+        assert_eq!(steps.steps.iter().find(|s| s.id == outcome["step"].as_u64().unwrap() as usize).map(|s| s.kind), Some("check_elevation"));
+    }
+    inventory("after").await;
+}
+
 /// The person's file: its name must be the release's, its hash is checked against the checksum file they picked;
 /// without one the run needs their acceptance.
 #[tokio::test]
@@ -247,7 +440,14 @@ async fn install_on_a_container() {
     let password = std::env::var("PIT_INSTALL_SUDO").expect("PIT_INSTALL_SUDO");
     let version = std::env::var("PIT_INSTALL_VERSION").unwrap_or_else(|_| "0.2.2".into());
     let route = std::env::var("PIT_INSTALL_ROUTE").ok();
-    let leaked: &'static str = Box::leak(password.clone().into_boxed_str());
+    // Who installs (part 2): empty for the account's own rights; `user`, `elevated_login` (with the administrator's
+    // account and its sudo password), `elevated_su` (with root's password).
+    let install = std::env::var("PIT_INSTALL_INSTALL").ok().filter(|v| !v.is_empty());
+    let admin = std::env::var("PIT_INSTALL_ADMIN").ok().filter(|v| !v.is_empty());
+    let admin_sudo = std::env::var("PIT_INSTALL_ADMIN_SUDO").unwrap_or_default();
+    let root_password = std::env::var("PIT_INSTALL_ROOT").unwrap_or_default();
+    let leaked: &'static str = Box::leak(if admin.is_some() { admin_sudo.clone() } else { password.clone() }.into_boxed_str());
+    let leaked_root: &'static str = Box::leak(root_password.clone().into_boxed_str());
     let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
     let events: Events = Arc::default();
     let sink = events.clone();
@@ -271,17 +471,58 @@ async fn install_on_a_container() {
     let probe = i.probe(&host, Some(&user), Some(port), Some(1), false).await.unwrap();
     eprintln!("probe {probe:#}");
     assert_eq!(probe["ssh"]["login"], "ok", "{probe}");
-    let plan = i.plan(probe["id"].as_str().unwrap(), "ssh", route.as_deref(), None, Some(&version)).await.unwrap();
+    let probe_id = probe["id"].as_str().unwrap();
+    if install.is_some() {
+        // An account without administrator rights: the window asks and does not pick.
+        assert_ne!(probe["admin"], "yes", "{probe}");
+        assert!(probe["install"].is_null(), "nothing is taken without asking: {probe}");
+        let asked = i.plan(probe_id, "ssh", route.as_deref(), None, Some(&version)).await.unwrap();
+        assert_eq!((asked["state"].as_str(), asked["question"]["kind"].as_str()), (Some("question"), Some("elevation")), "{asked}");
+        assert!(asked["steps"].as_array().unwrap().is_empty());
+        assert_eq!(i.run(asked["id"].as_str().unwrap(), false).await.unwrap_err().code, "install_choice_needed");
+        println!("PIT-QUESTION admin={} installs={}", asked["question"]["admin"], asked["question"]["installs"]);
+    }
+    let plan = i.plan_as(probe_id, "ssh", route.as_deref(), None, install.as_deref(), admin.as_deref(), Some(&version)).await.unwrap();
     eprintln!("plan {plan:#}");
     if let Some(r) = &route {
         assert_eq!(plan["route"], r.as_str(), "the chosen route is offered");
     }
-    let answering = person(&i, &events, leaked);
+    let answering = person_by_kind(&i, &events, leaked, leaked_root);
     let outcome = i.run(plan["id"].as_str().unwrap(), false).await.unwrap();
     answering.abort();
     eprintln!("outcome {outcome}");
     assert_eq!((outcome["state"].as_str(), outcome["version"].as_str()), (Some("installed"), Some(version.as_str())), "{outcome}");
-    assert!(!format!("{:?}{:?}", lock(&events), lock(&logs)).contains(&password), "the password is in no event or log line");
+    let everything = format!("{:?}{:?}", lock(&events), lock(&logs));
+    for (what, secret) in [("op's password", &password), ("adm's password", &admin_sudo), ("root's password", &root_password)] {
+        assert!(secret.is_empty() || !everything.contains(secret.as_str()), "{what} is in an event or a log line");
+    }
+    let asked: Vec<String> = lock(&events).iter().filter(|(n, _)| n == "core-install-sudo-prompt").map(|(_, p)| format!("{}:{}", p["kind"].as_str().unwrap_or("?"), p["account"].as_str().unwrap_or("?"))).collect();
+    println!("PIT-ASKED {}", asked.join(" "));
+    if install.as_deref() == Some("user") {
+        // The probe finds the per-user core where the link would, with its recorded version.
+        let again = i.probe(&host, Some(&user), Some(port), Some(1), false).await.unwrap();
+        assert_eq!(again["core"]["scope"], "user", "{again}");
+        assert!(again["core"]["path"].as_str().unwrap_or_default().ends_with("/.local/bin/partnerit-core"), "{again}");
+        assert_eq!((again["core"]["installed"].as_str(), again["core"]["matches"].as_bool()), (Some(version.as_str()), Some(true)), "{again}");
+        // The link's own remote command over the real `ssh`: it finds the core outside the login's PATH and runs
+        // `stdio`, whose first message (the pairing offer) or refusal comes from the core itself.
+        let program = std::env::var("PIT_INSTALL_SSH").unwrap_or_else(|_| "ssh".into());
+        let link = partnerit_link::process::Ssh { destination: format!("{user}@{host}"), options: vec![format!("Port={port}"), "BatchMode=yes".into()], forward_agent: false, x11: partnerit_link::process::X11Mode::Off };
+        let spawn = move |remote: partnerit_link::process::Remote| link.command(std::ffi::OsStr::new(&program), remote);
+        let key = partnerit_link::WindowKeyPair::generate().unwrap();
+        let hello = partnerit_link::WindowHello { id: "e2e-core-install", key: &key, resume: None, desktop: None };
+        match tokio::time::timeout(Duration::from_secs(60), partnerit_link::process::link(&spawn, &hello, false, partnerit_link::Options::default())).await {
+            Ok(Ok((welcomed, end, _))) => {
+                println!("PIT-LINK found: linked, paired {}", welcomed.paired);
+                drop(end);
+            }
+            Ok(Err(e)) => {
+                assert!(!matches!(e.code(), "remote_core_missing" | "ssh_auth_failed" | "ssh_unreachable" | "ssh_host_key_failed"), "the link did not reach the core: {e}");
+                println!("PIT-LINK found: the core answered and refused: {} ({e})", e.code());
+            }
+            Err(_) => panic!("the link did not end within a minute"),
+        }
+    }
     let states: Vec<String> = lock(&events)
         .iter()
         .filter(|(n, p)| n == "core-install-step" && p["state"] != "running")

@@ -427,7 +427,8 @@ its list of cores. Remote cores are registered in the window: over WSS with the
 jumphost, the core's account and the one-time code that `partnerit-core pair` prints there (the window pins the core's
 certificate authority from that pairing; after `untrusted_certificate` register the same core again to pair anew), or
 over SSH with the destination and `ssh_config` options (the window runs the system `ssh -T <destination>
-partnerit-core stdio`; `partnerit-core` must be on the path of the account's non-interactive logins on the jumphost, and
+partnerit-core stdio` through `sh`, looking for `partnerit-core` on the path of the account's non-interactive logins on
+the jumphost, then in `~/.local/bin`, `/usr/local/bin` and `/usr/bin`, and
 the first link pairs by itself in that same SSH login, so you type no code and answer `ssh`'s password or passphrase
 question once; agent forwarding and X11 forwarding are per-core settings, both off
 unless you turn them on in the registration; "Forwarding…" on the core's row in the settings changes them for a
@@ -472,17 +473,36 @@ the first route that fits:
 4. neither side online: you pick the file (and, if you have it, the checksum file) in the system's file dialog, which
    suggests the exact file name; a file whose name or version differs is refused, and a file without a checksum shows
    its SHA-256 and needs your confirmation;
-5. a system with no published build (not x86_64 or aarch64, glibc older than 2.35, no dpkg, rpm or pacman, no `sudo`):
+5. a system with no published build (not x86_64 or aarch64, glibc older than 2.35, no dpkg, rpm or pacman):
    instructions only.
+
+When the account you log in with has no administrator rights (it is not root and not in the `sudo`, `wheel` or `admin`
+group), the window does not choose for you: it asks whether to install with elevated rights. Yes: for the whole
+computer, through a second SSH login as an administrator's account you name (it becomes root itself or through
+`sudo`, which asks for that account's password), through `su -` with root's password over your own login (offered
+when the computer has `su` and `script`), or through `sudo` as your own account when sudo is there but the window
+cannot tell whether it allows you. No: for your account only, without root: the release package is extracted in your
+home (`dpkg-deb -x`, `rpm2cpio`/`rpm2archive` or `bsdtar`), the programs go to `~/.local/bin` and the core's own files
+(its `bd`) to `~/.local/lib/partnerit-core`, where the core finds them by itself, with the installed version recorded
+in `~/.local/lib/partnerit-core/version`. A core installed that way is updated the same way when its version differs
+from the window's. The window finds the core of an SSH link on the `PATH` of the account's non-interactive logins,
+then in `~/.local/bin`, `/usr/local/bin` and `/usr/bin`, so `~/.local/bin` need not be on that `PATH`.
 
 A Windows computer over RDP gets the core `.zip` of the window's version (downloaded by the window, or the one you
 pick), which the RDP link's PowerShell worker checks and extracts into `%LOCALAPPDATA%\Programs\PartnerIT`, without
-administrator's rights; its output appears when each step ends. Then the wizard pairs as it does today. Root steps
-run through one `sudo`; the window asks for the password only when sudo asks for it, and sends it over the SSH session
-to `sudo -S`. It is never put in a command line, the environment, a file, a log, an event or an audit record. Cancel
+administrator's rights; its output appears when each step ends. Before that the window can log on once to read whether
+the account is an administrator and its session elevated; for an account that is not, it asks the same question. An
+installation for all users goes into `%ProgramFiles%\PartnerIT` through a logon as an administrator's account, and
+only when that session is elevated (the built-in Administrator, or UAC off): with UAC on, Windows raises an
+administrator's session only through the UAC prompt on its screen, which the window does not answer for you, so such
+a run stops before it copies anything and says so. The RDP worker runs a per-user core before the one in Program Files.
+Then the wizard pairs as it does today. Root steps run through one `sudo` (or `su`); the window asks for the password
+only when sudo or su asks for it, and sends it over the SSH session to `sudo -S` (or to `su` through `script`'s
+terminal). It is never put in a command line, the environment, a file, a log, an event or an audit record. Cancel
 ends the SSH login. A package manager already running on the computer may still finish its transaction there.
 `partnerit-app/tests/e2e-core-install.sh` installs a published version into fresh Debian, Fedora and Arch containers
-and into an offline Debian container.
+and into an offline Debian container, for an account without administrator rights into its home (Debian, Fedora,
+Arch), and system-wide through a second login and through `su -`.
 
 **Logging in.** "Log in" opens the login view: a separate window with the server's own page, where you type the
 password and the TOTP code; the core never sees them. The view keeps nothing after it closes (no cookie, no storage)
@@ -554,7 +574,8 @@ SSH login that started it unless an administrator enables lingering for the acco
 **Transports.** A core on Linux is reached over SSH, which is on by default, or over WSS, which is off until an
 administrator switches it on (see "The front listener" under "Architecture"). The window chooses among what a core
 offers: register it in Settings → PartnerIT cores. An SSH core needs only a login to the jumphost and `partnerit-core` on
-the path of the account's non-interactive logins; the window runs `ssh -T <destination> partnerit-core stdio`, which
+the path of the account's non-interactive logins or in `~/.local/bin`, `/usr/local/bin` or `/usr/bin`; the window runs
+`ssh -T <destination>` with a short `sh -c` command that finds the core there and runs `partnerit-core stdio`, which
 attaches to the account's core or starts it. Switch SSH links off for the whole computer with `ssh = false` in
 `/etc/partnerit-core/core.toml`.
 

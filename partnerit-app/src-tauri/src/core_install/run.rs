@@ -17,7 +17,7 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::watch;
 
@@ -37,12 +37,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Outcome {
     /// The package of the wanted version is installed and the program answers `--version` (`core_reports`: what it
-    /// said; up to v0.2.2 every release's binaries say `0.1.0`).
-    Installed { version: String, core_reports: Option<String> },
+    /// said; up to v0.2.2 every release's binaries say `0.1.0`). `path`: the core a link runs (what the link's own
+    /// search finds), the one installed.
+    Installed { version: String, core_reports: Option<String>, path: Option<String> },
     /// `code`: `ssh_auth_failed`, `ssh_host_key_failed`, `ssh_unreachable`, `remote_shell_unsupported`, `ssh_failed`,
-    /// `sudo_password_wrong`, `sudo_not_allowed`, `sudo_needs_tty`, `sudo_failed`, `step_failed` (with the step and its
-    /// exit code), `run_interrupted`, `version_mismatch` (with the version found), `core_not_found`,
-    /// `download_failed`, `file_unreadable`, `rdp_*` and the RDP link's codes.
+    /// `sudo_password_wrong`, `sudo_not_allowed`, `sudo_needs_tty`, `sudo_failed`, `su_password_wrong`, `su_failed`,
+    /// `step_failed` (with the step and its exit code), `run_interrupted`, `version_mismatch` (with the version
+    /// found), `core_not_found`, `core_shadowed` (installed, but a link would run another core: `detail` names it,
+    /// `version` is the installed one), `download_failed`, `file_unreadable`, `windows_elevation_needs_consent`,
+    /// `windows_not_administrator`, `rdp_*` and the RDP link's codes.
     Failed { code: String, step: Option<usize>, detail: Option<String>, version: Option<String> },
     /// The person cancelled (the run, or the sudo question).
     Cancelled { step: Option<usize> },
@@ -68,8 +71,9 @@ pub trait Sink: Send + Sync {
     fn step(&self, id: usize, state: &str, rc: Option<i32>);
     /// A line of a step's output (`0`: output outside any step, such as `ssh`'s own messages).
     fn output(&self, id: usize, line: &str);
-    /// sudo asks for the account's password: the person's answer, or `None` when they cancelled.
-    fn ask_sudo(&self) -> Pin<Box<dyn Future<Output = Option<Secret>> + Send>>;
+    /// The computer asks for a password to become root: `kind` `sudo` (the logged-in account's own password) or `su`
+    /// (root's). The person's answer, or `None` when they cancelled.
+    fn ask_root(&self, kind: &'static str) -> Pin<Box<dyn Future<Output = Option<Secret>> + Send>>;
 }
 
 /// What a run needs.
@@ -98,6 +102,12 @@ fn scrub(line: &str, password: Option<&Secret>) -> String {
 #[derive(Default)]
 struct State {
     user: bool,
+    /// The `su` marker came: `su`'s prompt may follow.
+    su: bool,
+    /// The window answered `su` (once only).
+    su_answered: bool,
+    /// What the terminal said between the `su` and the `root` markers (why `su` refused), bounded.
+    su_said: String,
     root: bool,
     current: Option<usize>,
     ended: BTreeMap<usize, i32>,
@@ -105,6 +115,30 @@ struct State {
     stderr: Vec<u8>,
     /// Why the window ended the run itself.
     stop: Option<&'static str>,
+}
+
+/// What `su` prints when root's password was wrong (util-linux, shadow; the script sets `LC_ALL=C`).
+fn su_refusal(said: &str) -> &'static str {
+    let l = said.to_ascii_lowercase();
+    if l.contains("authentication failure") || l.contains("incorrect password") || l.contains("sorry") {
+        "su_password_wrong"
+    } else {
+        "su_failed"
+    }
+}
+
+/// Where `su`'s prompt ends in `pending` (`Password:`, `password for root:`, with LC_ALL=C), or `None`.
+fn su_prompt_end(pending: &[u8]) -> Option<usize> {
+    let text = pending.to_ascii_lowercase();
+    // Only the last, unfinished line: a prompt has no line end yet.
+    let start = text.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
+    let at = find(&text[start..], b"password")? + start;
+    let colon = text[at..].iter().position(|b| *b == b':')? + at;
+    let mut end = colon + 1;
+    while text.get(end) == Some(&b' ') {
+        end += 1;
+    }
+    (end == text.len()).then_some(end)
 }
 
 /// sudo's own refusals, read from its messages (the script sets `LC_ALL=C`).
@@ -125,7 +159,17 @@ fn sudo_refusal(said: &str) -> Option<&'static str> {
 pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receiver<bool>) -> Outcome {
     let markers = Markers::new();
     let remote = spec.steps.iter().filter(|s| matches!(s.place, Place::Remote | Place::RemoteRoot)).cloned().collect::<Vec<_>>();
-    let script = compose(&markers, &remote, spec.root);
+    // Under `su` the input stays open after the file (`su` reads root's password from it later), so the computer reads
+    // the file by its size.
+    let su = spec.root == Root::Su;
+    let size = match (&spec.file, su) {
+        (Some(f), true) => match tokio::fs::metadata(f).await {
+            Ok(m) => Some(m.len()),
+            Err(e) => return Outcome::failed("file_unreadable", None, Some(e.to_string())),
+        },
+        _ => None,
+    };
+    let script = compose(&markers, &remote, spec.root, size);
     let mut c = Command::new(spec.program);
     c.args(spec.target.args(spec.env.is_none(), &wrap(&script))).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     if let Some(env) = &spec.env {
@@ -148,18 +192,12 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
         let kinds = kinds.clone();
         let stop_tx = stop_tx.clone();
         tokio::spawn(async move {
-            let mut r = BufReader::new(stdout);
-            let mut buf = Vec::new();
-            loop {
-                buf.clear();
-                match r.read_until(b'\n', &mut buf).await {
-                    Ok(0) | Err(_) => return,
-                    Ok(_) => {}
-                }
-                let line = String::from_utf8_lossy(&buf);
+            let handle = |buf: &[u8]| {
+                let line = String::from_utf8_lossy(buf);
                 let line = line.trim_end_matches(['\n', '\r']);
                 match markers.parse(line) {
                     Some(Marker::User) => lock(&state).user = true,
+                    Some(Marker::Su) => lock(&state).su = true,
                     Some(Marker::Root) => lock(&state).root = true,
                     Some(Marker::Begin(n)) => {
                         lock(&state).current = Some(n);
@@ -187,7 +225,9 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
                                 Ok::<(), &str>(())
                             }
                             .await;
-                            *guard = None;
+                            if !su || sent.is_err() {
+                                *guard = None;
+                            }
                             if let Err(e) = sent {
                                 let current = lock(&state).current.unwrap_or(0);
                                 sink.output(current, e);
@@ -204,9 +244,59 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
                                 lock(&state).verify.push(l.clone());
                             }
                         }
+                        {
+                            let mut s = lock(&state);
+                            if s.su && !s.root && s.su_said.len() < 2000 {
+                                s.su_said.push_str(&l);
+                                s.su_said.push('\n');
+                            }
+                        }
                         sink.output(current.unwrap_or(0), &l);
                     }
                 }
+            };
+            let mut r = stdout;
+            let mut pending: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = match r.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                pending.extend_from_slice(&chunk[..n]);
+                while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = pending.drain(..=end).collect();
+                    handle(&line);
+                }
+                // `su`'s prompt has no line end: an unfinished line that asks for a password, between the `su` and the
+                // `root` markers, answered once. A later prompt (in a package's output, or `su` asking again) gets
+                // nothing.
+                let asks = su && {
+                    let s = lock(&state);
+                    s.su && !s.root && !s.su_answered
+                };
+                if let Some(end) = asks.then(|| su_prompt_end(&pending)).flatten() {
+                    pending.drain(..end);
+                    lock(&state).su_answered = true;
+                    match sink.ask_root("su").await {
+                        Some(p) => {
+                            let mut guard = stdin.lock().await;
+                            if let Some(w) = guard.as_mut() {
+                                let line = Secret::new(format!("{}\n", p.expose()));
+                                let _ = w.write_all(line.expose().as_bytes()).await;
+                                let _ = w.flush().await;
+                            }
+                            *lock(&password) = Some(p);
+                        }
+                        None => {
+                            lock(&state).stop = Some("cancelled");
+                            let _ = stop_tx.send(true);
+                        }
+                    }
+                }
+            }
+            if !pending.is_empty() {
+                handle(&pending);
             }
         })
     };
@@ -236,7 +326,7 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
                             let _ = stop_tx.send(true);
                             break;
                         }
-                        match sink.ask_sudo().await {
+                        match sink.ask_root("sudo").await {
                             Some(p) => {
                                 let mut guard = stdin.lock().await;
                                 if let Some(w) = guard.as_mut() {
@@ -311,20 +401,32 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
         };
         return Outcome::failed(&code, None, last);
     }
-    if remote.iter().any(|st| st.place == Place::RemoteRoot) && !s.root {
-        return Outcome::failed(sudo_refusal(&said).unwrap_or("sudo_failed"), None, last);
-    }
+    // A failed step first: under `su` and in a per-user installation the receiving step runs before any root step.
     if let Some((n, rc)) = s.ended.iter().find(|(_, rc)| **rc != 0) {
         return Outcome::failed("step_failed", Some(*n), Some(format!("exit code {rc}")));
+    }
+    if remote.iter().any(|st| st.place == Place::RemoteRoot) && !s.root {
+        if su {
+            // `su` speaks on the terminal (standard output), not on the error output.
+            let why = s.su_said.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(|l| marker_free_line(l)).or(last);
+            return Outcome::failed(if s.su { su_refusal(&s.su_said) } else { "su_failed" }, None, why);
+        }
+        return Outcome::failed(sudo_refusal(&said).unwrap_or("sudo_failed"), None, last);
     }
     if let Some(n) = s.current {
         return Outcome::failed("run_interrupted", Some(n), last);
     }
-    let reports = s.verify.iter().rev().find_map(|l| l.trim().strip_prefix("partnerit-core ")).map(str::to_string);
-    let package = s.verify.iter().rev().find_map(|l| l.trim().strip_prefix("package ")).map(str::to_string);
+    let said_in_verify = |key: &str| s.verify.iter().rev().find_map(|l| l.trim().strip_prefix(key)).map(str::to_string);
+    let reports = said_in_verify("partnerit-core ");
+    let package = said_in_verify("package ");
+    let found = said_in_verify("found ").filter(|f| !f.is_empty());
+    let same = said_in_verify("same ");
     match (package, reports) {
         (_, None) => Outcome::failed("core_not_found", None, last),
-        (Some(v), Some(r)) if v == spec.version => Outcome::Installed { version: v, core_reports: Some(r) },
+        // Installed, but the link's search finds another core first (a per-user core before the system's, or the
+        // other way round): a link would run that one.
+        (Some(v), Some(_)) if v == spec.version && same.as_deref() == Some("no") => Outcome::Failed { code: "core_shadowed".into(), step: None, detail: found, version: Some(v) },
+        (Some(v), Some(r)) if v == spec.version => Outcome::Installed { version: v, core_reports: Some(r), path: found },
         (v, r) => Outcome::Failed { code: "version_mismatch".into(), step: None, detail: r.map(|r| format!("partnerit-core {r}")), version: v },
     }
 }

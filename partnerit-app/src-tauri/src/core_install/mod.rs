@@ -4,17 +4,25 @@
 //! 1. **Probe** ([`Installs::probe`]): which ports answer (SSH as the person's `~/.ssh/config` resolves it, RDP), then
 //!    over SSH a login that asks nothing (`BatchMode`: keys, agent, config), or, when the person agrees, a login whose
 //!    questions go to the page as `ssh-link-prompt` (the window's askpass endpoint, `ssh_link.rs`). The login runs a
-//!    read-only script (`probe.rs`): system, architecture, package manager, glibc, the core, how root is reached and
-//!    whether the computer reaches the internet. RDP: only whether the port answers.
-//! 2. **Plan** ([`Installs::plan`]): the route and its visible steps with their exact commands (`plan.rs`):
+//!    read-only script (`probe.rs`): system, architecture, package manager, glibc, the core (found as the link finds it:
+//!    the login's `PATH`, then `~/.local/bin`, `/usr/local/bin`, `/usr/bin`; its scope and recorded version), how root
+//!    is reached (`admin`: yes, unknown, no) and whether the computer reaches the internet. RDP: whether the port
+//!    answers; [`Installs::probe_rdp`] then logs on once with the person's account and reads whether it is an
+//!    administrator, whether the session is elevated, and the cores in the per-account and all-users folders.
+//! 2. **Plan** ([`Installs::plan`]): first who installs (`Install`): with the account's own rights, for the account
+//!    only (`~/.local`, no root), or for the whole computer through elevated rights (sudo as the account, a second
+//!    login as an administrator's account, `su -` with root's password; Windows: a logon as an administrator into
+//!    `%ProgramFiles%`). An account without administrator rights gets a question (`state: "question"`) instead of a
+//!    route: the page asks the person and plans again with the answer. Then the route and its visible steps with
+//!    their exact commands (`plan.rs`):
 //!    the project's repository (apt, dnf, pacman), the release file downloaded by the computer, the release file
 //!    downloaded by the window and sent over the same SSH login, the person's own file (picked in the system's file
 //!    dialog) sent the same way, or instructions only. Windows over RDP: the window's or the person's `.zip`, extracted
-//!    into the per-account folder by the session's PowerShell worker. The page cannot change a command: a run takes
+//!    into the per-account or the all-users folder by the session's PowerShell worker. The page cannot change a command: a run takes
 //!    only a plan's id.
 //! 3. **Run** ([`Installs::run`]): one SSH login (or one RDP logon); the steps' output streams to the page; the sudo
-//!    password is asked only when sudo asks (`core-install-sudo-prompt`), goes from the page's answer into the
-//!    session's standard input at sudo's own prompt and nowhere else: not into an argument, the environment, a file,
+//!    (or root's) password is asked only when sudo or su asks (`core-install-sudo-prompt`), goes from the page's
+//!    answer into the session's standard input at that program's own prompt and nowhere else: not into an argument, the environment, a file,
 //!    an event, a log or an audit record; nothing keeps it after the run. Cancel ends the login.
 //! 4. **Outcome**: the installed version, then the wizard pairs as today (`core_register_ssh` / `core_register_rdp`
 //!    with the probe's `register` values).
@@ -34,7 +42,7 @@ use crate::core_link::PageError;
 use crate::rdp_link::{RdpLinks, RdpTarget};
 use crate::ssh_link::{Emit, SshLinks};
 use partnerit_link::Secret;
-use plan::{Inputs, ReleaseFile, Route, Steps, Target};
+use plan::{Inputs, Install, ReleaseFile, Route, Steps, Target, WindowsFacts};
 use probe::{SshProbe, SshTarget, System};
 use run::{Outcome, Sink};
 use script::Root;
@@ -75,6 +83,8 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 struct Probed {
     target: SshTarget,
     system: Option<System>,
+    /// What a logon to a Windows account told (`core_install_probe_rdp`), and the account.
+    windows: Option<(String, WindowsFacts)>,
     view: Value,
 }
 
@@ -91,6 +101,8 @@ struct Planned {
     transport: &'static str,
     /// The Windows account of an RDP plan.
     account: Option<String>,
+    /// The administrator's account of an `elevated_login` plan (SSH or Windows).
+    admin: Option<String>,
     version: String,
     steps: Steps,
     /// The SHA-256 the release's checksum file lists, when the window fetched it.
@@ -172,23 +184,75 @@ impl Installs {
         let id = self.id("p");
         let system = ssh.system.clone();
         let core = system.as_ref().and_then(|s| s.core_version().map(str::to_string));
+        let (installs, install) = system.as_ref().map(plan::offered).unwrap_or_default();
         let view = json!({
             "id": id,
             "host": host,
             "user": user,
             "ssh": ssh,
             "rdp": { "port": rdp_port, "port_open": rdp_open },
-            "core": { "installed": core, "wanted": self.version, "matches": core.as_deref() == Some(self.version.as_str()) },
+            "core": {
+                "installed": core, "wanted": self.version, "matches": core.as_deref() == Some(self.version.as_str()),
+                "path": system.as_ref().and_then(|s| s.core_path.clone()), "scope": system.as_ref().and_then(|s| s.core_scope.clone()),
+            },
+            // The account's rights over SSH (`yes`, `no`, `unknown`), what can be installed and what is taken without
+            // asking (`null`: the plan asks; the page may ask right away).
+            "admin": system.as_ref().map(System::admin),
+            "installs": installs,
+            "install": install,
             "register": target.register(),
         });
         (self.log)(&format!("probe {id} of {host}: ssh {} {}, rdp {}", view["ssh"]["login"], view["ssh"]["code"], rdp_open));
-        lock(&self.probes).insert(id, Probed { target, system, view: view.clone() });
+        lock(&self.probes).insert(id, Probed { target, system, windows: None, view: view.clone() });
+        Ok(view)
+    }
+
+    /// The RDP probe of the probe `probe` for the Windows `account`: one logon (the certificate and the password are
+    /// asked in the page as for a link, under the session `install:rdp:<host>`), a read-only job: whether the account
+    /// is an administrator and its session elevated, UAC, and the cores at the installation's places with their
+    /// versions. The plans of this probe over RDP use it.
+    pub async fn probe_rdp(&self, probe: &str, account: &str) -> Result<Value, PageError> {
+        let probed = lock(&self.probes).get(probe).cloned().ok_or_else(|| err("install_probe_not_found"))?;
+        let account = account.trim();
+        if !probe::valid_user(account) {
+            return Err(err("install_account_invalid"));
+        }
+        let target = RdpTarget { host: probed.target.host.clone(), port: probed.view["rdp"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(probe::RDP_PORT), account: account.to_string() };
+        let session = format!("install:rdp:{}", probed.target.host);
+        let facts = windows::probe(&self.rdp, &session, &target).await.map_err(|(code, detail)| err_with(&code, json!({ "detail": detail })))?;
+        let found = facts.found().cloned();
+        let installed = found.as_ref().and_then(|c| c.version().map(str::to_string));
+        let offered = plan::plan(plan::Target::Windows(Some(&facts)), &self.version, &Inputs::default());
+        let (installs, install) = (offered.installs, offered.install);
+        let view = json!({
+            "probe": probe,
+            "account": account,
+            "windows": facts,
+            "admin": if facts.admin { "yes" } else { "no" },
+            "core": {
+                "installed": installed, "wanted": self.version, "matches": installed.as_deref() == Some(self.version.as_str()),
+                "path": found.as_ref().map(|c| c.path.clone()), "scope": found.as_ref().map(|c| c.scope.clone()),
+            },
+            "installs": installs,
+            "install": install,
+        });
+        (self.log)(&format!("rdp probe of {probe}: admin {}, elevated {}, {} core(s)", facts.admin, facts.elevated, facts.cores.len()));
+        if let Some(p) = lock(&self.probes).get_mut(probe) {
+            p.windows = Some((account.to_string(), facts));
+        }
         Ok(view)
     }
 
     /// The plan for the probe `probe`: over SSH (`transport` `ssh`) or for the Windows `account` over RDP (`rdp`), on
-    /// the window's version (`version` replaces it in tests only), on `route` when the person chose one.
+    /// the window's version (`version` replaces it in tests only), on `route` when the person chose one, installed by
+    /// `install` when the person chose who installs (`admin`: the administrator's account of `elevated_login`).
     pub async fn plan(&self, probe: &str, transport: &str, route: Option<&str>, account: Option<&str>, version: Option<&str>) -> Result<Value, PageError> {
+        self.plan_as(probe, transport, route, account, None, None, version).await
+    }
+
+    /// [`Installs::plan`] with the person's answer to the question who installs.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn plan_as(&self, probe: &str, transport: &str, route: Option<&str>, account: Option<&str>, install: Option<&str>, admin: Option<&str>, version: Option<&str>) -> Result<Value, PageError> {
         let probed = lock(&self.probes).get(probe).cloned().ok_or_else(|| err("install_probe_not_found"))?;
         let version = version.unwrap_or(&self.version).to_string();
         if !plan::valid_version(&version) {
@@ -198,6 +262,16 @@ impl Installs {
             Some(r) => Some(Route::parse(r).ok_or_else(|| err("install_route_invalid"))?),
             None => None,
         };
+        let install = match install {
+            Some(i) => Some(Install::parse(i).ok_or_else(|| err("install_install_invalid"))?),
+            None => None,
+        };
+        let admin = match (install, admin.map(str::trim).filter(|a| !a.is_empty())) {
+            (Some(Install::ElevatedLogin), Some(a)) if probe::valid_user(a) => Some(a.to_string()),
+            (Some(Install::ElevatedLogin), Some(_)) => return Err(err("install_admin_invalid")),
+            (Some(Install::ElevatedLogin), None) => return Err(err("install_admin_needed")),
+            _ => None,
+        };
         let (transport, account) = match transport {
             "ssh" => ("ssh", None),
             "rdp" => {
@@ -206,6 +280,8 @@ impl Installs {
             }
             _ => return Err(err("install_transport_invalid")),
         };
+        // The RDP probe's facts count for the account it logged on as only.
+        let facts = probed.windows.as_ref().filter(|(a, _)| Some(a) == account.as_ref()).map(|(_, f)| f);
         // The file the window would bring, and whether the window reaches the release (its checksum file).
         let file = match (transport, &probed.system) {
             ("rdp", _) => Some(ReleaseFile::windows(&version)),
@@ -216,22 +292,47 @@ impl Installs {
             Some(f) => fetch::sums(&f.sums_url).await.ok().and_then(|sums| fetch::listed(&sums, &f.name)),
             None => None,
         };
-        let inputs = Inputs { route, window_online: listed.is_some(), sha256: listed.clone() };
+        let inputs = Inputs { route, install, window_online: listed.is_some(), sha256: listed.clone() };
         let steps = match (transport, &probed.system) {
-            ("rdp", _) => plan::plan(Target::Windows, &version, &inputs),
+            ("rdp", _) => plan::plan(Target::Windows(facts), &version, &inputs),
             (_, Some(s)) => plan::plan(Target::Ssh(s), &version, &inputs),
-            (_, None) => Steps { route: Route::Instructions, routes: vec![], steps: vec![], file: None, instructions: Some(plan::Instructions { reason: "login_needed", file: None }) },
+            (_, None) => Steps { route: Route::Instructions, routes: vec![], steps: vec![], file: None, instructions: Some(plan::Instructions { reason: "login_needed", file: None }), install: None, installs: vec![], question: None },
         };
+        // Who installs is the person's choice only among what is offered: never another one in its place.
+        if let Some(i) = install {
+            if steps.install != Some(i) && !steps.installs.is_empty() {
+                return Err(err_with("install_not_offered", json!({ "install": i, "installs": steps.installs })));
+            }
+        }
         let id = self.id("i");
-        let planned = Planned { probe: probe.into(), transport, account, version, steps, listed, chosen: None, running: None };
+        let planned = Planned { probe: probe.into(), transport, account, admin, version, steps, listed, chosen: None, running: None };
         let view = self.plan_view(&id, &planned, &probed);
-        (self.log)(&format!("plan {id} from {probe}: {transport}, route {:?}", planned.steps.route));
+        (self.log)(&format!("plan {id} from {probe}: {transport}, install {:?}, route {:?}", planned.steps.install, planned.steps.route));
         lock(&self.plans).insert(id, planned);
         Ok(view)
     }
 
+    /// The facts of the RDP probe for the plan's account, when it ran for it.
+    fn facts<'a>(p: &Planned, probed: &'a Probed) -> Option<&'a WindowsFacts> {
+        probed.windows.as_ref().filter(|(a, _)| Some(a) == p.account.as_ref()).map(|(_, f)| f)
+    }
+
     fn plan_view(&self, id: &str, p: &Planned, probed: &Probed) -> Value {
-        let root = probed.system.as_ref().map(|s| if s.privilege == "root" { "root" } else { "sudo" });
+        // How root is reached on the computer.
+        let root = match (p.steps.install, &probed.system) {
+            (Some(Install::System), Some(s)) => Some(if s.privilege == "root" { "root" } else { "sudo" }),
+            (Some(Install::ElevatedSudo), _) => Some("sudo"),
+            (Some(Install::ElevatedLogin), _) => Some("admin_login"),
+            (Some(Install::ElevatedSu), _) => Some("su"),
+            _ => None,
+        };
+        let state = if p.steps.question.is_some() {
+            "question"
+        } else if p.steps.route == Route::Instructions {
+            "instructions"
+        } else {
+            "ready"
+        };
         let file = p.steps.file.as_ref().map(|f| {
             json!({
                 "name": f.name, "url": f.url, "format": f.format, "sums_name": f.sums_name, "sums_url": f.sums_url,
@@ -250,6 +351,11 @@ impl Installs {
             "probe": p.probe,
             "transport": p.transport,
             "version": p.version,
+            "state": state,
+            "question": p.steps.question,
+            "install": p.steps.install,
+            "installs": p.steps.installs,
+            "admin": p.admin,
             "route": p.steps.route,
             "routes": p.steps.routes,
             "steps": p.steps.steps,
@@ -301,9 +407,9 @@ impl Installs {
         let p = plans.get_mut(plan_id).ok_or_else(|| err("install_plan_not_found"))?;
         p.chosen = Some(Chosen { path, sha256: sha.clone(), verified });
         // The steps again, with the file's SHA-256 in the receiving step.
-        let inputs = Inputs { route: Some(Route::WindowFile), window_online: p.listed.is_some(), sha256: Some(sha.clone()) };
+        let inputs = Inputs { route: Some(Route::WindowFile), install: p.steps.install, window_online: p.listed.is_some(), sha256: Some(sha.clone()) };
         p.steps = match (p.transport, &probed.system) {
-            ("rdp", _) => plan::plan(Target::Windows, &p.version, &inputs),
+            ("rdp", _) => plan::plan(Target::Windows(Self::facts(p, &probed)), &p.version, &inputs),
             (_, Some(s)) => plan::plan(Target::Ssh(s), &p.version, &inputs),
             _ => return Err(err("install_probe_incomplete")),
         };
@@ -313,11 +419,16 @@ impl Installs {
 
     /// Runs the plan `plan_id` and returns its outcome; the page sees its steps as events meanwhile.
     pub async fn run(self: &Arc<Self>, plan_id: &str, accept_unverified: bool) -> Result<Value, PageError> {
-        let (cancel_rx, steps, transport, account, version, chosen, listed, probe) = {
+        let (cancel_rx, steps, transport, account, admin, version, chosen, listed, probe) = {
             let mut plans = lock(&self.plans);
             let p = plans.get_mut(plan_id).ok_or_else(|| err("install_plan_not_found"))?;
             if p.running.is_some() {
                 return Err(err("install_running"));
+            }
+            // The question is the person's to answer: a plan that still asks runs nothing (the page plans again with
+            // the answer).
+            if p.steps.question.is_some() || p.steps.install.is_none() && p.steps.route != Route::Instructions {
+                return Err(err_with("install_choice_needed", json!({ "installs": p.steps.installs })));
             }
             match p.steps.route {
                 Route::Instructions => return Err(err("install_nothing_to_run")),
@@ -327,13 +438,15 @@ impl Installs {
             }
             let (tx, rx) = watch::channel(false);
             p.running = Some(tx);
-            (rx, p.steps.clone(), p.transport, p.account.clone(), p.version.clone(), p.chosen.clone(), p.listed.clone(), p.probe.clone())
+            (rx, p.steps.clone(), p.transport, p.account.clone(), p.admin.clone(), p.version.clone(), p.chosen.clone(), p.listed.clone(), p.probe.clone())
         };
         let probed = lock(&self.probes).get(&probe).cloned();
-        let sink: Arc<dyn Sink> = Arc::new(PageSink { installs: self.clone(), plan: plan_id.to_string(), host: probed.as_ref().map(|p| p.target.host.clone()).unwrap_or_default() });
-        (self.log)(&format!("run {plan_id}: {transport}, route {:?}", steps.route));
+        // Whose password sudo asks for: the account that logs in (the administrator's in a second login).
+        let account_of_sudo = admin.clone().or_else(|| probed.as_ref().and_then(|p| p.target.user.clone()));
+        let sink: Arc<dyn Sink> = Arc::new(PageSink { installs: self.clone(), plan: plan_id.to_string(), host: probed.as_ref().map(|p| p.target.host.clone()).unwrap_or_default(), account: account_of_sudo });
+        (self.log)(&format!("run {plan_id}: {transport}, install {:?}, route {:?}", steps.install, steps.route));
         let outcome = match probed {
-            Some(probed) => self.run_steps(&probed, &steps, transport, account, &version, chosen, listed, sink, cancel_rx).await,
+            Some(probed) => self.run_steps(&probed, &steps, transport, account, admin, &version, chosen, listed, sink, cancel_rx).await,
             None => Outcome::failed("install_probe_not_found", None, None),
         };
         if let Some(p) = lock(&self.plans).get_mut(plan_id) {
@@ -346,7 +459,7 @@ impl Installs {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn run_steps(&self, probed: &Probed, steps: &Steps, transport: &str, account: Option<String>, version: &str, chosen: Option<Chosen>, listed: Option<String>, sink: Arc<dyn Sink>, cancel: watch::Receiver<bool>) -> Outcome {
+    async fn run_steps(&self, probed: &Probed, steps: &Steps, transport: &str, account: Option<String>, admin: Option<String>, version: &str, chosen: Option<Chosen>, listed: Option<String>, sink: Arc<dyn Sink>, cancel: watch::Receiver<bool>) -> Outcome {
         // The window's own steps first: the file the computer gets.
         let dir = match fetch::RunDir::new() {
             Ok(d) => d,
@@ -389,24 +502,38 @@ impl Installs {
             }
             sink.step(s.id, "done", None);
         }
+        // A second login as an administrator's account (`elevated_login`) logs on as that account; the other installs
+        // as the person's.
+        let admin = admin.filter(|_| steps.install == Some(Install::ElevatedLogin));
         match transport {
             "rdp" => {
                 let Some(file) = file else { return Outcome::failed("install_file_needed", None, None) };
-                let target = RdpTarget { host: probed.target.host.clone(), port: probed.view["rdp"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(probe::RDP_PORT), account: account.unwrap_or_default() };
+                let target = RdpTarget { host: probed.target.host.clone(), port: probed.view["rdp"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(probe::RDP_PORT), account: admin.or(account).unwrap_or_default() };
                 let session = format!("install:rdp:{}", probed.target.host);
                 windows::run(&self.rdp, &session, &target, &steps.steps, &file, version, sink, cancel).await
             }
             _ => {
-                let root = match probed.system.as_ref().map(|s| s.privilege.as_str()) {
-                    Some("root") => Root::Direct,
+                let root = match (steps.install, probed.system.as_ref().map(|s| s.privilege.as_str())) {
+                    (Some(Install::System), Some("root")) => Root::Direct,
+                    (Some(Install::ElevatedLogin), _) => Root::Auto,
+                    (Some(Install::ElevatedSu), _) => Root::Su,
+                    // `system` through sudo, `elevated_sudo`; `user` has no root steps.
                     _ => Root::Sudo,
+                };
+                let target = match &admin {
+                    Some(a) => SshTarget { user: Some(a.clone()), ..probed.target.clone() },
+                    None => probed.target.clone(),
+                };
+                let who = match &target.user {
+                    Some(u) => format!("{u}@{}", target.host),
+                    None => target.host.clone(),
                 };
                 let session = format!("install:{}", probed.target.host);
                 // The login may ask the person (a password, the host key) through the askpass endpoint; without the
                 // endpoint it asks nothing.
-                let launch = self.ssh.askpass_launch(&session, &format!("PartnerIT core installation ssh {}", probed.target.host)).await.ok();
+                let launch = self.ssh.askpass_launch(&session, &format!("PartnerIT core installation ssh {who}")).await.ok();
                 let program = self.ssh.program().to_owned();
-                let spec = run::Spec { program: &program, target: &probed.target, env: launch.as_ref().map(|l| l.env()), steps: &steps.steps, root, file, version };
+                let spec = run::Spec { program: &program, target: &target, env: launch.as_ref().map(|l| l.env()), steps: &steps.steps, root, file, version };
                 let outcome = run::run(spec, sink, cancel).await;
                 drop(launch);
                 outcome
@@ -440,6 +567,8 @@ struct PageSink {
     installs: Arc<Installs>,
     plan: String,
     host: String,
+    /// The account that logged in (the person's, or the administrator's of a second login): sudo asks for its password.
+    account: Option<String>,
 }
 
 /// An open sudo question: withdrawn from the page when it goes (answered, timed out or the run ended).
@@ -465,12 +594,13 @@ impl Sink for PageSink {
         (self.installs.emit)("core-install-output", json!({ "plan": self.plan, "step": id, "line": line }));
     }
 
-    fn ask_sudo(&self) -> Pin<Box<dyn Future<Output = Option<Secret>> + Send>> {
+    fn ask_root(&self, kind: &'static str) -> Pin<Box<dyn Future<Output = Option<Secret>> + Send>> {
         let id = self.installs.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         lock(&self.installs.sudo).insert(id, tx);
-        let account = lock(&self.installs.probes).values().find(|p| p.target.host == self.host).and_then(|p| p.target.user.clone());
-        (self.installs.emit)("core-install-sudo-prompt", json!({ "plan": self.plan, "id": id, "host": self.host, "account": account }));
+        // `sudo` wants the logged-in account's own password, `su` root's.
+        let account = if kind == "su" { Some("root".to_string()) } else { self.account.clone() };
+        (self.installs.emit)("core-install-sudo-prompt", json!({ "plan": self.plan, "id": id, "host": self.host, "kind": kind, "account": account }));
         let asked = Asked { installs: self.installs.clone(), plan: self.plan.clone(), id };
         Box::pin(async move {
             let a = tokio::time::timeout(SUDO_ASK_LIMIT, rx).await;
@@ -488,10 +618,18 @@ pub async fn core_install_probe(installs: State<'_, Arc<Installs>>, host: String
     installs.probe(&host, user.as_deref(), port, rdp_port, interactive.unwrap_or(false)).await
 }
 
-/// The plan for a probe; see [`Installs::plan`]. The page cannot set the version: it is the window's.
+/// The RDP probe of a probe for a Windows account; see [`Installs::probe_rdp`].
 #[tauri::command]
-pub async fn core_install_plan(installs: State<'_, Arc<Installs>>, probe: String, transport: Option<String>, route: Option<String>, account: Option<String>) -> Result<Value, PageError> {
-    installs.plan(&probe, transport.as_deref().unwrap_or("ssh"), route.as_deref(), account.as_deref(), None).await
+pub async fn core_install_probe_rdp(installs: State<'_, Arc<Installs>>, probe: String, account: String) -> Result<Value, PageError> {
+    installs.probe_rdp(&probe, &account).await
+}
+
+/// The plan for a probe; see [`Installs::plan_as`]. The page cannot set the version: it is the window's. `install`:
+/// who installs (`system`, `user`, `elevated_sudo`, `elevated_login` with `admin`, `elevated_su`), the person's answer
+/// to the plan's question.
+#[tauri::command]
+pub async fn core_install_plan(installs: State<'_, Arc<Installs>>, probe: String, transport: Option<String>, route: Option<String>, account: Option<String>, install: Option<String>, admin: Option<String>) -> Result<Value, PageError> {
+    installs.plan_as(&probe, transport.as_deref().unwrap_or("ssh"), route.as_deref(), account.as_deref(), install.as_deref(), admin.as_deref(), None).await
 }
 
 /// The person's file (and checksum file) for a plan; see [`Installs::choose_file`].

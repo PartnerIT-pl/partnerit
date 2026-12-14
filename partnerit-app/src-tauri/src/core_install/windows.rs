@@ -2,7 +2,7 @@
 //! (`rdp_link::WorkerSession`), the file put on the connection's drive, one worker job per step. A job's output
 //! arrives when the job ends (the worker writes it then), so a Windows step shows its output at its end.
 
-use super::plan::{Place, Step};
+use super::plan::{parse_windows_probe, windows_probe, Place, Step, WindowsFacts};
 use super::run::{Outcome, Sink};
 use crate::rdp_link::{RdpLinks, RdpTarget};
 use std::path::Path;
@@ -30,6 +30,24 @@ pub fn version_of(output: &str) -> Option<String> {
     output.lines().rev().find_map(|l| l.trim().strip_prefix("partnerit-core ").map(str::to_string))
 }
 
+/// The rest of the last line of `output` that starts with `key`, when it is not empty.
+fn said(output: &str, key: &str) -> Option<String> {
+    output.lines().rev().find_map(|l| l.trim().strip_prefix(key).map(str::to_string)).filter(|s| !s.is_empty())
+}
+
+/// How long the RDP probe's job may take.
+const PROBE_LIMIT: Duration = Duration::from_secs(60);
+
+/// The RDP probe: one logon to the account's Windows session with the worker, the read-only job
+/// (`plan::windows_probe`), the logon ended. The account's password goes only into the RDP client.
+pub async fn probe(rdp: &RdpLinks, session: &str, target: &RdpTarget) -> Result<WindowsFacts, (String, Option<String>)> {
+    let ws = rdp.worker_session(session, target).await.map_err(|e| (e.code().to_string(), Some(e.to_string())))?;
+    let job = ws.run(&windows_probe().join("\r\n"), PROBE_LIMIT).await;
+    ws.close().await;
+    let (_, out) = job.map_err(|e| (e.code().to_string(), Some(e.to_string())))?;
+    parse_windows_probe(out.expose()).ok_or_else(|| ("windows_probe_incomplete".to_string(), Some("the probe's job did not run to its end".into())))
+}
+
 pub async fn run(rdp: &RdpLinks, session: &str, target: &RdpTarget, steps: &[Step], file: &Path, version: &str, sink: Arc<dyn Sink>, mut cancel: watch::Receiver<bool>) -> Outcome {
     let name = match file.file_name() {
         Some(n) => n.to_owned(),
@@ -48,6 +66,7 @@ pub async fn run(rdp: &RdpLinks, session: &str, target: &RdpTarget, steps: &[Ste
             return Outcome::failed("file_unreadable", None, Some(e.to_string()));
         }
         let mut found = None;
+        let (mut runs, mut expected) = (None, None);
         for s in steps.iter().filter(|s| s.place == Place::RemoteWindows) {
             sink.step(s.id, "running", None);
             let command = s.commands.join("\r\n");
@@ -67,8 +86,22 @@ pub async fn run(rdp: &RdpLinks, session: &str, target: &RdpTarget, steps: &[Ste
             }
             let ok = match s.kind {
                 "install_file" => install_result(out.expose()),
+                "check_elevation" => match install_result(out.expose()) {
+                    Ok(()) => Ok(()),
+                    // Nothing was copied yet: the run ends with what the person can do about it.
+                    Err(why) => {
+                        sink.step(s.id, "failed", Some(rc));
+                        let (code, detail) = match why.as_str() {
+                            "not_administrator" => ("windows_not_administrator", "the account is not in the Administrators group"),
+                            _ => ("windows_elevation_needs_consent", "the session of this administrator is not elevated (UAC): Windows raises it only through the UAC prompt on the session's screen"),
+                        };
+                        return Outcome::failed(code, Some(s.id), Some(detail.into()));
+                    }
+                },
                 "verify" => {
                     found = version_of(out.expose());
+                    runs = said(out.expose(), "found ");
+                    expected = said(out.expose(), "expected ");
                     found.as_ref().map(|_| ()).ok_or_else(|| "partnerit-core.exe did not answer --version".to_string())
                 }
                 _ => Ok(()),
@@ -80,9 +113,13 @@ pub async fn run(rdp: &RdpLinks, session: &str, target: &RdpTarget, steps: &[Ste
             sink.step(s.id, "done", Some(rc));
         }
         match found {
+            // The worker would run another core first (a per-user one before the one in Program Files).
+            Some(_) if runs.as_deref().map(str::to_ascii_lowercase) != expected.as_deref().map(str::to_ascii_lowercase) => {
+                Outcome::Failed { code: "core_shadowed".into(), step: None, detail: runs, version: Some(version.to_string()) }
+            }
             // The `.zip` of `version` was installed (its name and SHA-256 were checked) and the program answers; what
             // it reports is not the version (every binary up to v0.2.2 says the workspace's `0.1.0`).
-            Some(r) => Outcome::Installed { version: version.to_string(), core_reports: Some(r) },
+            Some(r) => Outcome::Installed { version: version.to_string(), core_reports: Some(r), path: runs },
             None => Outcome::failed("core_not_found", None, None),
         }
     }

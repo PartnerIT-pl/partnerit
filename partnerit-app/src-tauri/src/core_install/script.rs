@@ -68,6 +68,8 @@ fn getrandom_fill(b: &mut [u8]) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Marker {
     User,
+    /// `su` is about to ask for root's password (`Root::Su`): the window answers its prompt from here until `Root`.
+    Su,
     Root,
     Begin(usize),
     Skipped(usize),
@@ -81,6 +83,7 @@ impl Markers {
         let w: Vec<&str> = rest.split(' ').collect();
         Some(match w.as_slice() {
             ["user"] => Marker::User,
+            ["su"] => Marker::Su,
             ["root"] => Marker::Root,
             ["receive"] => Marker::Receive,
             ["step", n, "begin"] => Marker::Begin(n.parse().ok()?),
@@ -119,13 +122,40 @@ pub enum Root {
     Direct,
     /// Through `sudo -S` with the nonce prompt.
     Sudo,
+    /// Decided on the computer: directly when the account is root (`id -u` is 0), else through `sudo` as above (the
+    /// second login as an administrator's account, `Install::ElevatedLogin`).
+    Auto,
+    /// Through `su -` with root's password (`Install::ElevatedSu`). `su` reads the password from a terminal only, so it
+    /// runs in the terminal `script` makes; `script`'s input is the session's, and the window writes the password there
+    /// once, when `su`'s prompt shows on the standard output between the `su` and the `root` markers. The root script
+    /// is a file in the account's temporary folder (`su -c` takes one command line; the folder is the account's own,
+    /// and root copies the received file out of it and checks it again).
+    Su,
 }
 
 /// The whole script of a run: the outer script as the account, the root script inside it.
-pub fn compose(m: &Markers, steps: &[Step], root: Root) -> String {
+///
+/// The outer script works in a temporary folder of its own (a per-user installation downloads and extracts there),
+/// removed at its end. Steps that receive the file as the account (a per-user installation, `su`) run before the root
+/// steps; the other steps of the account after them. `size`: the size of the file the window sends, `PIT_SIZE` for a
+/// receiving step that must not read to the end of the input (`su`).
+pub fn compose(m: &Markers, steps: &[Step], root: Root, size: Option<u64>) -> String {
     let root_steps: Vec<&Step> = steps.iter().filter(|s| s.place == Place::RemoteRoot).collect();
-    let user_steps: Vec<&Step> = steps.iter().filter(|s| s.place == Place::Remote).collect();
-    let mut outer = vec!["LC_ALL=C; export LC_ALL".to_string(), "exec 3<&0 </dev/null".into(), m.line("user")];
+    let receive: Vec<&Step> = steps.iter().filter(|s| s.place == Place::Remote && s.kind == "receive").collect();
+    let user_steps: Vec<&Step> = steps.iter().filter(|s| s.place == Place::Remote && s.kind != "receive").collect();
+    let mut outer = vec![
+        "LC_ALL=C; export LC_ALL".to_string(),
+        "exec 3<&0 </dev/null".into(),
+        m.line("user"),
+        "u=$(mktemp -d \"${TMPDIR:-/tmp}/partnerit-install.XXXXXX\") || exit 1".into(),
+        "trap 'rm -rf \"$u\"' EXIT".into(),
+        "trap 'rm -rf \"$u\"; exit 1' HUP INT TERM PIPE".into(),
+        "cd \"$u\" || exit 1".into(),
+    ];
+    if let Some(n) = size {
+        outer.push(format!("PIT_SIZE={n}"));
+    }
+    outer.extend(receive.iter().map(|s| step(m, s)));
     if !root_steps.is_empty() {
         let mut r = vec![
             "LC_ALL=C; export LC_ALL".to_string(),
@@ -136,14 +166,29 @@ pub fn compose(m: &Markers, steps: &[Step], root: Root) -> String {
             "trap 'rm -rf \"$d\"; exit 1' HUP INT TERM PIPE".into(),
             "cd \"$d\" || exit 1".into(),
         ];
+        if root == Root::Su {
+            // The file the account received, out of the account's folder ($1) into root's own.
+            r.push("[ -z \"$1\" ] || for f in \"$1\"/*; do case ${f##*/} in root.sh) ;; *) [ ! -f \"$f\" ] || cp -- \"$f\" . ;; esac; done".into());
+        }
         r.extend(root_steps.iter().map(|s| step(m, s)));
-        let inner = wrap(&r.join("\n"));
-        outer.push(match root {
-            // `-k`: sudo asks even when a cached authentication exists, so the window's answer to the prompt always
-            // goes to sudo; `-p`: the nonce prompt, the only text the window answers.
-            Root::Sudo => format!("sudo -S -k -p {} -- {inner} <&3 3<&-", sq(&m.sudo_prompt())),
-            Root::Direct => format!("{inner} <&3 3<&-"),
-        });
+        let script = r.join("\n");
+        let inner = wrap(&script);
+        // `-k`: sudo asks even when a cached authentication exists, so the window's answer to the prompt always goes
+        // to sudo; `-p`: the nonce prompt, the only text the window answers.
+        let sudo = format!("sudo -S -k -p {} -- {inner} <&3 3<&-", sq(&m.sudo_prompt()));
+        match root {
+            Root::Sudo => outer.push(sudo),
+            Root::Direct => outer.push(format!("{inner} <&3 3<&-")),
+            Root::Auto => outer.push(format!("if [ \"$(id -u)\" = 0 ]; then {inner} <&3 3<&-; else {sudo}; fi")),
+            Root::Su => {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
+                outer.push(format!("printf %s {b64} | base64 -d > \"$u/root.sh\" || exit 1"));
+                outer.push(m.line("su"));
+                // `script` runs its command with `$SHELL`, which may be any login shell: `sh` here. `-e`: its exit
+                // status is the command's; `-q`: no banner. `$u` is mktemp's (no quote or space in it).
+                outer.push("SHELL=/bin/sh script -qec \"su - root -c 'sh $u/root.sh $u'\" /dev/null <&3 3<&-".into());
+            }
+        }
         outer.push("rc=$?".into());
         outer.push("[ \"$rc\" -eq 0 ] || exit \"$rc\"".into());
     }
@@ -190,7 +235,7 @@ mod tests {
             st(3, Place::RemoteRoot, None, &["cat where", "false", "echo not after a failure"]),
             st(4, Place::Remote, None, &["echo never either"]),
         ];
-        let (out, rc) = run(&compose(&m, &steps, Root::Direct), b"");
+        let (out, rc) = run(&compose(&m, &steps, Root::Direct, None), b"");
         assert_eq!(rc, 1, "{out}");
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines[0], "@@PIT-ab12 user");
@@ -211,7 +256,7 @@ mod tests {
         let m = Markers { nonce: "cd34".into() };
         let receive = Step { id: 2, kind: "receive", place: Place::RemoteRoot, condition: None, commands: vec!["cat <&3 > f".into(), "wc -c < f".into(), "cat f".into()] };
         let steps = vec![st(1, Place::RemoteRoot, None, &["cat; echo read-nothing"]), receive, st(3, Place::Remote, None, &["cat; echo user-read-nothing"])];
-        let (out, rc) = run(&compose(&m, &steps, Root::Direct), b"file-bytes");
+        let (out, rc) = run(&compose(&m, &steps, Root::Direct, None), b"file-bytes");
         assert_eq!(rc, 0, "{out}");
         assert!(out.contains("\nread-nothing\n"), "{out}");
         assert!(out.contains("@@PIT-cd34 receive\n10\nfile-bytes"), "{out}");
@@ -221,10 +266,31 @@ mod tests {
     #[test]
     fn sudo_gets_the_nonce_prompt_and_the_session_s_input_only() {
         let m = Markers { nonce: "ef56".into() };
-        let s = compose(&m, &[st(1, Place::RemoteRoot, None, &["true"])], Root::Sudo);
+        let s = compose(&m, &[st(1, Place::RemoteRoot, None, &["true"])], Root::Sudo, None);
         let sudo = s.lines().find(|l| l.starts_with("sudo ")).unwrap();
         assert!(sudo.starts_with("sudo -S -k -p '@@PIT-ef56-sudo:' -- sh -c 'eval "), "{sudo}");
         assert!(sudo.ends_with("<&3 3<&-"));
+    }
+
+    /// A second login decides on the computer: root directly, else sudo; `su` gets root's script as a file of the
+    /// account's folder, through `script`'s terminal with `sh` as its shell, and the file's size for the account's
+    /// receiving step, which runs before root's.
+    #[test]
+    fn the_second_login_and_su_reach_root_their_own_way() {
+        let m = Markers { nonce: "aa77".into() };
+        let auto = compose(&m, &[st(1, Place::RemoteRoot, None, &["true"])], Root::Auto, None);
+        let line = auto.lines().find(|l| l.starts_with("if [ \"$(id -u)\" = 0 ]; then sh -c ")).expect("the root test");
+        assert!(line.contains("; else sudo -S -k -p '@@PIT-aa77-sudo:' -- sh -c "), "{line}");
+        let receive = Step { id: 1, kind: "receive", place: Place::Remote, condition: None, commands: vec!["head -c \"$PIT_SIZE\" <&3 > f".into()] };
+        let su = compose(&m, &[receive, st(2, Place::RemoteRoot, None, &["true"]), st(3, Place::Remote, None, &["true"])], Root::Su, Some(25));
+        let lines: Vec<&str> = su.lines().collect();
+        let at = |p: &str| lines.iter().position(|l| l.starts_with(p)).unwrap_or_else(|| panic!("{p}: {su}"));
+        assert!(at("PIT_SIZE=25") < at("printf '%s\\n' '@@PIT-aa77 step 1 begin'"), "the size before the receiving step");
+        assert!(at("printf '%s\\n' '@@PIT-aa77 step 1 begin'") < at("printf '%s\\n' '@@PIT-aa77 su'"), "the account receives before su");
+        assert!(at("printf '%s\\n' '@@PIT-aa77 su'") < at("SHELL=/bin/sh script -qec \"su - root -c 'sh $u/root.sh $u'\" /dev/null <&3 3<&-"));
+        assert!(at("printf %s ") < at("printf '%s\\n' '@@PIT-aa77 su'") && lines[at("printf %s ")].ends_with("| base64 -d > \"$u/root.sh\" || exit 1"));
+        assert!(at("exec 3<&-") < at("printf '%s\\n' '@@PIT-aa77 step 3 begin'"));
+        assert!(!su.contains("sudo"));
     }
 
     #[test]
