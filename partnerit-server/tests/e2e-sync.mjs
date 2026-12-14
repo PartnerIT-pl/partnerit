@@ -239,29 +239,27 @@ const ban = await http('POST', `/api/admin/users/${carol.id}/ban`, { jar: adminJ
 const banned = await state(devC.token)
 check(ban.status === 200 && banned.status === 401 && banned.data?.error === 'user_disabled', 'a disabled user is refused at once with 401 user_disabled', `${banned.status} ${banned.text}`)
 
-// A new login of another user on the same device takes the device over: the first user's token no longer fits it.
+// A device belongs to the first user who logs in on it and never changes owner (the core refuses a login by another
+// user; the server does not rebind a bound device): another user's login leaves the device and the first user's token as
+// they were, and the other user's token does not fit the device.
 const devS = await enrol('sync-shared-laptop', rita)
 const ritaToken = devS.token
-check((await state(ritaToken)).status === 200, 'before the device changes hands the first user uses it')
-// The device's owner is the user of the token request itself (the `sub` of its access token), so logins that follow each
-// other within the same second (the resolution of a refresh token's creation time) must still hand the device over.
+check((await state(ritaToken)).status === 200, 'the first user of a device uses it')
+const ownerOf = async () => (await http('GET', '/api/admin/devices?limit=200', { jar: adminJar, ip: '10.0.0.1' })).data?.items?.find((d) => d.id === devS.deviceId)?.userId
 const second = await login({ deviceId: devS.deviceId, email: opie.email, secret: opie.secret }).catch((error) => ({ error }))
 if (second.error) {
-  check(false, 'another user can log in on an existing device', String(second.error))
+  check(true, 'another user\'s login on a bound device is refused at the token request')
 } else {
-  const mismatch = await state(ritaToken)
-  check(mismatch.status === 401 && mismatch.data?.error === 'unknown_device', "a token whose device now belongs to another user is refused (401 unknown_device)", `${mismatch.status} ${mismatch.text}`)
-  check((await state(second.access_token)).status === 200, "the device's new user is accepted")
-  // Several logins of alternating users on one device without any pause: the owner is always the user of the last one.
-  const ownerOf = async () => (await http('GET', '/api/admin/devices?limit=200', { jar: adminJar, ip: '10.0.0.1' })).data?.items?.find((d) => d.id === devS.deviceId)?.userId
-  let lastUser = opie
-  let ownerOk = (await ownerOf()) === opie.id
-  for (const user of [rita, opie, rita, opie, rita]) {
-    await login({ deviceId: devS.deviceId, email: user.email, secret: user.secret })
-    lastUser = user
-    ownerOk = ownerOk && (await ownerOf()) === user.id
-  }
-  check(ownerOk && lastUser === rita, 'five back-to-back logins of two users on one device: after each, the device belongs to the user who just logged in', `owner ${await ownerOf()}`)
+  const foreign = await state(second.access_token)
+  check(foreign.status === 401 && foreign.data?.error === 'unknown_device', "another user's token on a bound device is refused (401 unknown_device)", `${foreign.status} ${foreign.text}`)
 }
+check((await state(ritaToken)).status === 200, "the first user's token still fits the device after another user's login")
+// Several logins of alternating users on one device without any pause: the owner stays the first user.
+let ownerOk = (await ownerOf()) === rita.id
+for (const user of [opie, rita, opie, rita, opie]) {
+  await login({ deviceId: devS.deviceId, email: user.email, secret: user.secret }).catch(() => null)
+  ownerOk = ownerOk && (await ownerOf()) === rita.id
+}
+check(ownerOk, 'five back-to-back logins of two users on one device: the device keeps its first user', `owner ${await ownerOf()}`)
 
 process.exit(fails > 0 ? 1 : 0)
