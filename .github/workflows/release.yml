@@ -1,13 +1,14 @@
-# Builds the window and the terminal core on each operating system with scripts/release.sh, the same script a
-# maintainer runs on a workstation (scripts/release.sh <version> --publish starts this workflow for the systems other
-# than its own and waits for it). The server's container image is built and pushed by the script on the maintainer's
-# machine, not here.
+# Builds the window and the terminal core on each operating system with scripts/release.sh, and the server's container
+# image, all of a release. The maintainer's workstation builds nothing for a release: scripts/release.sh <version> --publish
+# checks, tags, creates the GitHub release, starts this workflow for every requested system and for the image, waits for
+# it, and then writes the notes and starts repos.yml (scripts/release.sh --local still builds its own system on the
+# workstation, for development).
 #
 # Runs:
 #   - workflow_dispatch (started by scripts/release.sh, or by hand): builds <version> from <sha>; with publish=true
 #     the files go to the GitHub release of <version> (the script creates it), otherwise they stay as run artifacts;
-#   - a pushed tag vMAJOR.MINOR.PATCH (the manual route): builds the tagged commit for every system and attaches the
-#     files to the release, which it creates when it is missing. It does nothing when a dispatched run of the same
+#   - a pushed tag vMAJOR.MINOR.PATCH (the manual route): builds the tagged commit for every system and the image and
+#     attaches the files to the release, which it creates when it is missing. It does nothing when a dispatched run of the same
 #     version is already going, so the script's own tag push does not start a second build.
 #
 # Package repositories (DNF on GitHub Pages, APT as the release "apt"; repos.yml): the rpm files of the Linux jobs are signed
@@ -16,11 +17,18 @@
 # scripts/release.sh (input repos=false), which starts repos.yml after the files of its own machine are uploaded too. A tag
 # run does it itself.
 #
-# linux-arm64 (Raspberry Pi 4/5) runs on GitHub's native arm64 runner ubuntu-22.04-arm, free for public repositories;
-# the old Ubuntu keeps the glibc requirement of the packages low (Raspberry Pi OS Bookworm has glibc 2.36).
+# linux (x86_64) runs on ubuntu-22.04 and linux-arm64 (Raspberry Pi 4/5) on GitHub's native arm64 runner ubuntu-22.04-arm,
+# both free for public repositories; the old Ubuntu keeps the glibc requirement of the packages and of the AppImage low
+# (22.04 has glibc 2.35, Debian 12 and Raspberry Pi OS Bookworm 2.36: a binary built on 24.04 would need 2.39).
+#
+# Server image: the jobs "image linux/amd64" and "image linux/arm64" build it natively (no emulation) and push it by digest
+# with the workflow's GITHUB_TOKEN (packages: write); "image publish" joins the digests into one multi-platform manifest
+# ghcr.io/partnerit-pl/partnerit-server:<version> (and :latest for a version without a pre-release part) and attaches the compose
+# file with the tag pinned to the release. With publish=false the image is built but not pushed and the compose file is
+# kept as a run artifact.
 #
 # Arch Linux packages: release.sh repackages the .deb files into .pkg.tar.zst in an archlinux container (x86_64, in the job
-# "build linux"); the job "arch-aarch64" does the same for the arm64 .deb files, because the archlinux image has no arm64 build.
+# "build linux", signed there like the rpm files); the job "arch-aarch64" does the same for the arm64 .deb files, because the archlinux image has no arm64 build.
 # The pacman repositories are added by repos.yml (the release assets arch-x86_64 and arch-aarch64).
 #
 # Windows builds the terminal core only (a .zip with partnerit-core.exe): the window is still blocked there (Unix-only
@@ -50,9 +58,9 @@ on:
         default: "linux,linux-arm64,windows,macos"
         type: string
       only:
-        description: "Components built here, comma separated (app, core)"
+        description: "Components built here, comma separated (app, core, server)"
         required: false
-        default: "app,core"
+        default: "app,core,server"
         type: string
       publish:
         description: "Attach the files to the GitHub release of the version"
@@ -84,6 +92,8 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       repos: ${{ steps.plan.outputs.repos }}
       oses: ${{ steps.plan.outputs.oses }}
+      image: ${{ steps.plan.outputs.image }}
+      systems: ${{ steps.plan.outputs.systems }}
     steps:
       - id: plan
         env:
@@ -100,7 +110,7 @@ jobs:
         run: |
           set -eu
           if [ "$EVENT" = push ]; then
-            version="$REF_NAME"; sha="$GITHUB_SHA_"; oses="linux,linux-arm64,windows,macos"; only="app,core"; publish=true; repos=true
+            version="$REF_NAME"; sha="$GITHUB_SHA_"; oses="linux,linux-arm64,windows,macos"; only="app,core,server"; publish=true; repos=true
           else
             version="$IN_VERSION"; sha="${IN_SHA:-$GITHUB_SHA_}"; oses="$IN_OS"; only="$IN_ONLY"; publish="$IN_PUBLISH"; repos="$IN_REPOS"
           fi
@@ -108,6 +118,10 @@ jobs:
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::the version must look like v0.1.0, got '$version'"; exit 1 ;;
           esac
+          image=false
+          case ",$only," in *,server,*) image=true ;; esac
+          systems=false
+          case ",$only," in *,app,*|*,core,*) systems=true ;; esac
           skip=false
           if [ "$EVENT" = push ]; then
             running="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event workflow_dispatch --limit 20 \
@@ -130,12 +144,13 @@ jobs:
           {
             echo "skip=$skip"; echo "matrix=$matrix"; echo "version=$version"; echo "sha=$sha"
             echo "only=$only"; echo "publish=$publish"; echo "repos=$repos"; echo "oses=$oses"
+            echo "image=$image"; echo "systems=$systems"
           } >> "$GITHUB_OUTPUT"
 
   build:
     name: build ${{ matrix.os }}
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.systems == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -270,7 +285,7 @@ jobs:
   # with CARCH=aarch64: nothing is executed for the target). Skipped when that system was not built or nothing is published.
   arch-aarch64:
     needs: [plan, build]
-    if: ${{ always() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && contains(needs.plan.outputs.oses, 'linux-arm64') && (contains(needs.plan.outputs.only, 'app') || contains(needs.plan.outputs.only, 'core')) }}
+    if: ${{ always() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && contains(needs.plan.outputs.oses, 'linux-arm64') && needs.plan.outputs.systems == 'true' }}
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -310,12 +325,169 @@ jobs:
           "$GITHUB_WORKSPACE/scripts/checksums.sh" merge ../sums/SHA256SUMS-linux-arm64 *.pkg.tar.zst *.pkg.tar.zst.sig
           gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- ../sums/SHA256SUMS-linux-arm64
 
+  # The server's container image, one job per platform on a native runner (the Nuxt build under emulation would take much
+  # longer). A platform is pushed by digest only; "image publish" gives the digests their tags.
+  image-build:
+    name: image ${{ matrix.platform }}
+    needs: plan
+    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.image == 'true'
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux/amd64, slug: amd64, runner: ubuntu-24.04 }
+          - { platform: linux/arm64, slug: arm64, runner: ubuntu-24.04-arm }
+    env:
+      IMAGE: ghcr.io/partnerit-pl/partnerit-server
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to ghcr.io
+        if: ${{ needs.plan.outputs.publish == 'true' }}
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # No attestations (provenance: false): the digests are joined into a manifest list afterwards, which wants plain images.
+      - name: Build and push by digest
+        id: push
+        if: ${{ needs.plan.outputs.publish == 'true' }}
+        uses: docker/build-push-action@v7
+        with:
+          context: partnerit-server
+          platforms: ${{ matrix.platform }}
+          build-args: VERSION=${{ needs.plan.outputs.version }}
+          provenance: false
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Build only (publish is off, nothing is pushed)
+        if: ${{ needs.plan.outputs.publish != 'true' }}
+        uses: docker/build-push-action@v7
+        with:
+          context: partnerit-server
+          platforms: ${{ matrix.platform }}
+          build-args: VERSION=${{ needs.plan.outputs.version }}
+          provenance: false
+          push: false
+
+      - name: Keep the digest
+        if: ${{ needs.plan.outputs.publish == 'true' }}
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        if: ${{ needs.plan.outputs.publish == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.slug }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+
+  image-publish:
+    name: image publish
+    needs: [plan, image-build]
+    if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.image == 'true' && needs.image-build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ghcr.io/partnerit-pl/partnerit-server
+      VERSION: ${{ needs.plan.outputs.version }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Download the digests
+        if: ${{ needs.plan.outputs.publish == 'true' }}
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v4
+        if: ${{ needs.plan.outputs.publish == 'true' }}
+
+      - name: Log in to ghcr.io
+        if: ${{ needs.plan.outputs.publish == 'true' }}
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # :latest only for a version without a pre-release part (v0.2.0-rc.1 gets its own tag only).
+      - name: Create the multi-platform manifest
+        if: ${{ needs.plan.outputs.publish == 'true' }}
+        shell: bash
+        run: |
+          set -eu
+          tags=(-t "$IMAGE:$VERSION")
+          case "$VERSION" in *-*) ;; *) tags+=(-t "$IMAGE:latest") ;; esac
+          refs=()
+          for d in "$RUNNER_TEMP"/digests/*; do refs+=("$IMAGE@sha256:$(basename "$d")"); done
+          [ "${#refs[@]}" -ge 2 ] || { echo "::error::expected a digest of each platform, found ${#refs[@]}"; exit 1; }
+          docker buildx imagetools create "${tags[@]}" "${refs[@]}"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+
+      # The compose file carries the whole configuration; only the default of the image tag changes.
+      - name: Compose file with the image tag pinned
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/compose"
+          out="$RUNNER_TEMP/compose/partnerit-server-compose-$VERSION.yml"
+          sed "s|\${PARTNERIT_VERSION:-latest}|\${PARTNERIT_VERSION:-$VERSION}|" partnerit-server/docker-compose.release.yml > "$out"
+          grep -qF "PARTNERIT_VERSION:-$VERSION}" "$out" || { echo "::error::the image tag was not pinned in the compose file"; exit 1; }
+          scripts/checksums.sh write "$RUNNER_TEMP/compose" SHA256SUMS-server
+
+      - name: Keep the compose file as a run artifact
+        if: ${{ needs.plan.outputs.publish != 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: partnerit-server
+          path: ${{ runner.temp }}/compose/*
+          if-no-files-found: error
+
+      - name: Attach the compose file to the release
+        if: ${{ needs.plan.outputs.publish == 'true' }}
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/compose"
+          if [ "${{ github.event_name }}" = push ]; then
+            gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes || true
+          fi
+          for _ in $(seq 1 120); do
+            gh release view "$VERSION" >/dev/null 2>&1 && break
+            sleep 30
+          done
+          gh release upload "$VERSION" --clobber -- *
+
   # The DNF and APT indexes need the files of every system, so this waits for all the build jobs. Windows is expected to
   # fail today, hence always(). A dispatched run does not do this (scripts/release.sh starts repos.yml itself, after its own
   # machine's files are uploaded as well).
   repositories:
     needs: [plan, build, arch-aarch64]
-    if: ${{ always() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.repos == 'true' }}
+    if: ${{ always() && needs.plan.outputs.systems == 'true' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.repos == 'true' }}
     permissions:
       contents: write
     uses: ./.github/workflows/repos.yml

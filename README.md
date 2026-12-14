@@ -1064,20 +1064,28 @@ v0.1.1 asset. Run it with `scripts/run-limited.sh bash scripts/e2e-arch.sh`.
 
 ## Releases
 
-`scripts/release.sh <version>` builds the compiled versions for a release; versions are `vMAJOR.MINOR.PATCH`.
+`scripts/release.sh <version>` makes a release; versions are `vMAJOR.MINOR.PATCH`. Every build of a release runs in the GitHub
+Actions workflow `.github/workflows/release.yml`: the window and the core of each system (Linux x86_64 and arm64, the Arch
+packages, Windows) and the server's container image. With `--publish` the maintainer's workstation builds nothing: the script
+checks (clean tree, the commit is on `origin/main`, the version is greater than the last tag), tags, creates the GitHub
+release, starts the workflow for every requested system and the image, waits for it and reports each system, writes the
+notes, and starts `repos.yml`. Without `--publish` it is a development build: the host's system and the image are built on
+this machine, and the other systems by the workflow (its files are downloaded as run artifacts, nothing is published).
 
 ```bash
 scripts/release.sh v0.1.0 --dry-run                     # print the plan, run nothing
 scripts/release.sh v0.1.0 --only app --os linux         # the window's .deb, .rpm and .AppImage
 scripts/release.sh v0.1.0 --only server                 # the server's container image
-scripts/release.sh v0.1.0 --publish                     # everything, then publish
+scripts/release.sh v0.1.0 --publish                     # tag, release, and every build by the workflow
+scripts/release.sh v0.1.0 --publish --local             # as above, but this machine's system is built here
 ```
 
 | Option | Meaning |
 |---|---|
 | `--only app,core,server` | what to build; default all three |
 | `--os linux,linux-arm64,windows,macos` | for which systems; default all four. `linux` is x86_64, `linux-arm64` is aarch64 (Raspberry Pi 4/5). v0.2.0 is published for `linux`, `linux-arm64` and `windows` only (`windows` is the core alone); macOS builds are not published yet because they are untested |
-| `--publish` | tag, GitHub release with the files and `SHA256SUMS`, the image on GHCR, and the DNF and APT repositories (see [Installing from the package repositories](#installing-from-the-package-repositories)) |
+| `--publish` | tag, GitHub release, the build of every requested system and of the image by the workflow (files, `SHA256SUMS-<system>`, the image on GHCR), and the DNF and APT repositories (see [Installing from the package repositories](#installing-from-the-package-repositories)) |
+| `--local` | build the host's system here (the files are signed here and uploaded with the release when combined with `--publish`; `SHA256SUMS` covers them); without `--publish` this is already the default |
 | `--dry-run` | print what would be done |
 
 Linux also gets Arch Linux packages (`partnerit-<version>-1-x86_64.pkg.tar.zst`, `partnerit-core-...`, and the aarch64 ones, each with a
@@ -1101,25 +1109,26 @@ core together (`--only app,core`); a window built alone depends on a package tha
 runner `ubuntu-22.04-arm` (an AppImage cannot be cross-compiled), with the `bd` for aarch64 from `sidecars/manifest.json`.
 Status: in progress until the first workflow run and a test of the `.deb` on a real Pi or an arm64 machine are done.
 32-bit Raspberry Pi OS (armv7) is not built: the pinned `bd` has no armv7 build and the window needs WebKitGTK 4.1, which
-32-bit systems do not carry reliably. The server image is built for `linux/amd64` only; to add `linux/arm64` set
-`PARTNERIT_IMAGE_PLATFORMS=linux/amd64,linux/arm64` (needs `docker buildx` with QEMU emulation, e.g.
-`docker run --privileged --rm tonistiigi/binfmt --install arm64`; the image is then built and pushed with buildx on `--publish`).
-This machine's system is built locally; the others are built by the GitHub Actions workflow `.github/workflows/release.yml`,
-which the script starts and waits for (the commit must be on `origin/main`). The Tauri CLI (`cargo install tauri-cli
---version '^2' --locked`) is needed for the window. The window is **in progress for Windows**: the script reports it as
+32-bit systems do not carry reliably. The Linux x86_64 build runs on `ubuntu-22.04`, the same old Ubuntu as the arm64 one, so the
+`.deb`, `.rpm` and `.AppImage` need glibc 2.35 or newer (a build on Ubuntu 24.04 would need 2.39). The commit must be on
+`origin/main` for the workflow to build it. The Tauri CLI (`cargo install tauri-cli
+--version '^2' --locked`) is needed for the window only when you build it here (`--local` or a build without `--publish`). The window is **in progress for Windows**: the script reports it as
 blocked there (launching an agent is not implemented on Windows and the `bd` sidecar is not packaged for Windows), and the Windows
 job of the workflow builds the PartnerIT core alone, as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip` (the program only: the helpers and `bd` follow with the Windows window).
 macOS installers (not published yet) are not signed. `--publish` refuses to run when the working tree is dirty, the commit is not on
 `origin/main` or the version is not greater than the last tag.
-**Signed packages and repositories**: with `--publish` the script signs the `.rpm` files it built with the project's GPG key
-(`PARTNERIT_GPG_PRIVATE_KEY` and `PARTNERIT_GPG_PASSPHRASE` in the environment; the workflow signs the ones it builds from
-the repository secrets of the same names) before they are uploaded, so their checksums in `SHA256SUMS` are final. When
-the release is complete it starts `.github/workflows/repos.yml`, which adds the version to the DNF and APT repositories and
-waits for it. Without the key the release is published as before, the `.rpm` files stay unsigned, and the result table
-reports `repositories` as a known blocker (exit code 4). Pre-releases (`v0.2.0-rc.1`) do not enter the repositories.
+**Signed packages and repositories**: the workflow signs the `.rpm` files and the Arch packages it builds, on every Linux
+system, with the project's GPG key (the repository secrets `PARTNERIT_GPG_PRIVATE_KEY` and `PARTNERIT_GPG_PASSPHRASE`) before
+they are uploaded, so their checksums in `SHA256SUMS-<system>` are final. With `--publish --local` the script signs the ones it built
+here the same way (the same names in its environment). When the release is complete it starts `.github/workflows/repos.yml`, which
+adds the version to the DNF and APT repositories and waits for it. Without the key in the environment, files built here stay
+unsigned and the result table reports `repositories` as a known blocker (exit code 4); without the secrets the workflow
+publishes unsigned files with a warning and `repos.yml` refuses them. Pre-releases (`v0.2.0-rc.1`) do not enter the repositories.
 `scripts/repos.sh` (`sign-rpms`, `update`, `check-key`) can be run by hand; it needs Docker and nothing else.
 
-**The server image** is `ghcr.io/partnerit-pl/partnerit-server:<version>` (Node on Debian, runs as the unprivileged
+**The server image** is built and pushed by the workflow with its own `GITHUB_TOKEN`: `linux/amd64` and `linux/arm64`, each on a native
+runner, joined into one manifest `ghcr.io/partnerit-pl/partnerit-server:<version>`; `:latest` moves only for a version without a
+pre-release part. A workflow run with `publish` off builds the image without pushing it. It is `ghcr.io/partnerit-pl/partnerit-server:<version>` (Node on Debian, runs as the unprivileged
 `node` user, answers `/api/health` for its health check). `partnerit-server/docker-compose.release.yml` (attached to a release as
 `partnerit-server-compose-<version>.yml`, with the image tag pinned to that version) runs it with PostgreSQL and
 carries its whole configuration: the `x-partnerit-environment` block lists every variable the server reads, with

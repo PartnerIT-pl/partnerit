@@ -1,39 +1,49 @@
 #!/usr/bin/env bash
 # Builds the compiled versions of PartnerIT for a release and, with --publish, publishes them on GitHub.
 #
-# Usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|linux-arm64|windows|macos[,...]] [--publish] [--dry-run]
+# Usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|linux-arm64|windows|macos[,...]] [--publish] [--local] [--dry-run]
 #   <version>   vMAJOR.MINOR.PATCH, optionally with a pre-release part (v0.1.0, v0.2.0-rc.1)
 #   --only      components to build (default: app,core,server)
 #                 app     the window (partnerit-app) as installers. They carry no core: the window needs the partnerit-core
 #                         package of the same version (the linux packages depend on it), so build app together with core
-#                         linux: .deb .rpm .AppImage and, repackaged from the .deb, .pkg.tar.zst for Arch Linux (scripts/arch.sh; x86_64 here,
-#                         aarch64 by the workflow)   macos: .dmg   windows: .msi and an NSIS installer
+#                         linux: .deb .rpm .AppImage and, repackaged from the .deb, .pkg.tar.zst for Arch Linux (scripts/arch.sh; x86_64 in
+#                         the same job as the .deb files, aarch64 by the workflow job arch-aarch64)   macos: .dmg   windows: .msi and an NSIS installer
 #                 core    the partnerit-core package: the one program, the helpers it starts (askpass, MCP bridge, hook bridge), the
 #                         pinned bd, the default system configuration (WSS off) and the jumphost notes; it enables no service
 #                         linux: .deb, .rpm and Arch .pkg.tar.zst (/usr/bin/partnerit-core, /usr/lib/partnerit-core/...)
 #                         macos: a .tar.gz laid out as a tree to extract below / (usr/local, etc)   windows: a .zip with the program
-#                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (Linux; --os does not apply)
+#                 server  the container image ghcr.io/partnerit-pl/partnerit-server:<version> (--os does not apply) and its compose
+#                         file partnerit-server-compose-<version>.yml
 #   --os        operating systems to build for (default: linux,linux-arm64,windows,macos). linux is Linux x86_64 and
-#               linux-arm64 is Linux aarch64 (Raspberry Pi 4/5 with a 64-bit system). The host's system is built here
-#               (an x86_64 Linux machine builds linux, an aarch64 one linux-arm64); the others are built by the GitHub
-#               Actions workflow .github/workflows/release.yml, which this script starts and waits for (needs gh, and
-#               the commit pushed to origin/main). linux-arm64 runs there on a native arm64 runner.
-#   --publish   publish: the tag (pushed), the GitHub release with the files and SHA256SUMS, the image on GHCR.
+#               linux-arm64 is Linux aarch64 (Raspberry Pi 4/5 with a 64-bit system).
+#   --publish   publish: the tag (pushed), the GitHub release, and the build of every requested system and of the image by the
+#               GitHub Actions workflow .github/workflows/release.yml, which this script starts and waits for (needs gh and
+#               the commit pushed to origin/main). The machine that runs the script builds nothing: its checks, the tag, the
+#               release, the notes and the repositories are all it does (SHA256SUMS only when --local built files here).
 #               Refused when the working tree is dirty, when the commit is not on origin/main or when the version is not
-#               greater than the last tag. Without it nothing leaves the machine except the workflow's own run.
+#               greater than the last tag.
+#   --local     build the host's system on this machine (an x86_64 Linux machine builds linux, an aarch64 one linux-arm64) and
+#               the image with a local docker build; the other systems still go to the workflow. Without --publish this is
+#               the default, as a development build (the workflow then keeps its files as run artifacts, downloaded to
+#               the output folder, and builds no image); with --publish it is the only way to build here, for example
+#               when the workflow cannot (the files built here are signed here and uploaded with the release).
 #   --dry-run   print the plan and the commands, run nothing
 #
-# Package repositories (job-g6d, job-075): with --publish, the rpm files built here are signed with the project key before
-# they are uploaded (PARTNERIT_GPG_PRIVATE_KEY and PARTNERIT_GPG_PASSPHRASE in the environment; scripts/repos.sh), and once the
-# release is complete the workflow repos.yml adds the version to the DNF repository (GitHub Pages) and the APT repository
-# (the rolling release "apt"). Without the key the script publishes as before, reports "repositories" as a known blocker
-# (exit code 4) and leaves the rpm files unsigned: sign them and run the workflow later (see README, "Installing from the
-# package repositories"). Pre-releases do not enter the repositories.
+# Package repositories (job-g6d, job-075): the workflow signs the rpm files it builds with the project key (repository secrets
+# PARTNERIT_GPG_PRIVATE_KEY and PARTNERIT_GPG_PASSPHRASE; scripts/repos.sh); with --publish --local this script signs the ones it
+# built here the same way (the key in its environment) before they are uploaded. Once the release is complete the workflow
+# repos.yml adds the version to the DNF repository (GitHub Pages) and the APT repository (the rolling release "apt"). When
+# files were built here without the key, the script reports "repositories" as a known blocker (exit code 4) and leaves the rpm
+# files unsigned: sign them and run the workflow later (see README, "Installing from the package repositories").
+# Pre-releases do not enter the repositories.
+#
+# The server image is built and pushed by the workflow with its own GITHUB_TOKEN (linux/amd64 and linux/arm64, :latest only for a
+# version without a pre-release part); this machine only builds it (host platform, not pushed) without --publish.
 #
 # Files go to dist/release/<version>/. Builds of the window run through scripts/run-limited.sh (memory cap, one heavy
 # build at a time). Environment: PARTNERIT_TAURI_CLI (the command of the Tauri CLI when it is not `cargo tauri`),
-# PARTNERIT_IMAGE (default ghcr.io/partnerit-pl/partnerit-server), PARTNERIT_IMAGE_PLATFORMS (default linux/amd64;
-# several, comma separated, are built and pushed with buildx on --publish only).
+# PARTNERIT_IMAGE (default ghcr.io/partnerit-pl/partnerit-server; the name of a local build and in the notes: the workflow
+# always pushes to the default).
 # Exit codes: 0 all done, 1 something failed or the checks refused, 2 bad usage, 4 only known blockers (see below).
 set -o pipefail
 
@@ -41,16 +51,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PA="$ROOT/partnerit-app"
 REPO="PartnerIT-pl/partnerit"
 IMAGE="${PARTNERIT_IMAGE:-ghcr.io/partnerit-pl/partnerit-server}"
-PLATFORMS="${PARTNERIT_IMAGE_PLATFORMS:-linux/amd64}"
 WORKFLOW="release.yml"
 LIMITED=("$ROOT/scripts/run-limited.sh" --)
 HEAVY=("$ROOT/scripts/run-limited.sh" -m 6G --heavy --)
 
 die() { echo "release.sh: $*" >&2; exit 1; }
-usage_error() { echo "release.sh: $*" >&2; echo "usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|linux-arm64|windows|macos[,...]] [--publish] [--dry-run]" >&2; exit 2; }
+usage_error() { echo "release.sh: $*" >&2; echo "usage: scripts/release.sh <version> [--only app|core|server[,...]] [--os linux|linux-arm64|windows|macos[,...]] [--publish] [--local] [--dry-run]" >&2; exit 2; }
 
 # ---------------------------------------------------------------- arguments
-version=""; only="app,core,server"; oses="linux,linux-arm64,windows,macos"; publish=0; dry=0
+version=""; only="app,core,server"; oses="linux,linux-arm64,windows,macos"; publish=0; local_flag=0; dry=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) [ $# -ge 2 ] || usage_error "--only needs a value"; only="$2"; shift 2 ;;
@@ -58,6 +67,7 @@ while [ $# -gt 0 ]; do
     --os) [ $# -ge 2 ] || usage_error "--os needs a value"; oses="$2"; shift 2 ;;
     --os=*) oses="${1#--os=}"; shift ;;
     --publish) publish=1; shift ;;
+    --local) local_flag=1; shift ;;
     --dry-run) dry=1; shift ;;
     -h|--help) sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) usage_error "unknown option: $1" ;;
@@ -148,11 +158,20 @@ last_tag() { # [below]
 }
 
 # ---------------------------------------------------------------- the plan
+# What is built here and what by the workflow. Without --publish this machine builds its own system and the image (a
+# development build); with --publish it builds nothing unless --local says so. The image of a release is always made by the
+# workflow: a local image build is only for the development mode.
+build_here=0
+{ [ "$publish" = 0 ] || [ "$local_flag" = 1 ]; } && build_here=1
 local_oses=""; remote_oses=""
 if has "$only" app || has "$only" core; then
   for o in ${oses//,/ }; do
-    if [ "$o" = "$host_os" ]; then local_oses="${local_oses:+$local_oses,}$o"; else remote_oses="${remote_oses:+$remote_oses,}$o"; fi
+    if [ "$build_here" = 1 ] && [ "$o" = "$host_os" ]; then local_oses="${local_oses:+$local_oses,}$o"; else remote_oses="${remote_oses:+$remote_oses,}$o"; fi
   done
+fi
+image_local=0; image_remote=0
+if has "$only" server; then
+  if [ "$publish" = 1 ]; then image_remote=1; else image_local=1; fi
 fi
 workflow_only=""
 has "$only" app && workflow_only="app"
@@ -163,9 +182,13 @@ echo "  components : $only"
 if has "$only" app || has "$only" core; then
   echo "  systems    : $oses (this machine: $host_os; built here: ${local_oses:-none}; built by the workflow: ${remote_oses:-none})"
 fi
-if has "$only" server; then echo "  image      : $IMAGE:$version ($PLATFORMS)$([ "$publish" = 1 ] && echo " and :latest")"; fi
+if [ "$image_remote" = 1 ]; then
+  echo "  image      : $IMAGE:$version by the workflow (linux/amd64, linux/arm64)$(case "$version" in *-*) echo "; no :latest for a pre-release" ;; *) echo " and :latest" ;; esac)"
+elif [ "$image_local" = 1 ]; then
+  echo "  image      : $IMAGE:$version built here (host platform, not pushed)"
+fi
 echo "  files      : ${OUT#"$ROOT"/}/"
-echo "  mode       : $([ "$publish" = 1 ] && echo "build and PUBLISH" || echo "build only")$([ "$dry" = 1 ] && echo ", dry run (nothing is run)")"
+echo "  mode       : $([ "$publish" = 1 ] && echo "PUBLISH (tag, release, workflow builds)$([ "$local_flag" = 1 ] && echo " and --local builds" )" || echo "build only")$([ "$dry" = 1 ] && echo ", dry run (nothing is run)")"
 prev="$(last_tag)"
 echo "  last tag   : ${prev:-none}"
 for o in ${oses//,/ }; do
@@ -365,12 +388,12 @@ build_core_packages() {
   step_in "$core" env -u CARGO_TARGET_DIR cargo generate-rpm --target-dir "$rpmroot" --auto-req disabled -s "version = \"$pkgver\"" -o "$OUT/" || return 1
 }
 
-# The server's container image. The build context is partnerit-server/ only: nothing outside it can enter the image.
+# The server's container image for the host's platform, not pushed (the development build; the image of a release is built and
+# pushed by the workflow). The build context is partnerit-server/ only: nothing outside it can enter the image.
 build_server() {
   echo "== server image"
   if [ "$dry" = 0 ]; then command -v docker >/dev/null || { echo "  docker is required" >&2; return 1; }; fi
-  local first="${PLATFORMS%%,*}"
-  step docker build --platform "$first" --build-arg "VERSION=$version" -t "$IMAGE:$version" "$ROOT/partnerit-server" || return 1
+  step docker build --build-arg "VERSION=$version" -t "$IMAGE:$version" "$ROOT/partnerit-server" || return 1
   echo "  + copy docker-compose.release.yml to ${OUT#"$ROOT"/}/partnerit-server-compose-$version.yml, with the image tag pinned to $version"
   if [ "$dry" = 0 ]; then
     # The compose file carries the whole configuration; only the default of the image tag changes.
@@ -381,9 +404,9 @@ build_server() {
 
 # ---------------------------------------------------------------- workflow for the other systems
 RUN_ID=""
-dispatch_remote() {
-  local list="$1" sha ref=main before
-  echo "== other systems through GitHub Actions ($list)"
+dispatch_remote() { # <systems> <components>
+  local list="$1" comps="$2" sha ref=main before
+  echo "== GitHub Actions workflow (systems: ${list:-none}; components: $comps)"
   if [ "$dry" = 0 ]; then
     command -v gh >/dev/null || { echo "  gh (the GitHub CLI) is required to start the workflow" >&2; return 1; }
     git -C "$ROOT" fetch --quiet origin main || return 1
@@ -393,7 +416,7 @@ dispatch_remote() {
     sha="<HEAD>"
   fi
   before="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  step gh workflow run "$WORKFLOW" --repo "$REPO" --ref "$ref" -f "version=$version" -f "sha=$sha" -f "os=$list" -f "only=$workflow_only" -f "publish=$([ "$publish" = 1 ] && echo true || echo false)" || return 1
+  step gh workflow run "$WORKFLOW" --repo "$REPO" --ref "$ref" -f "version=$version" -f "sha=$sha" -f "os=${list:-$oses}" -f "only=$comps" -f "publish=$([ "$publish" = 1 ] && echo true || echo false)" || return 1
   [ "$dry" = 0 ] || { echo "  + gh run watch <the new run> --exit-status; then report each system"; return 0; }
   local i
   for i in $(seq 1 30); do
@@ -408,14 +431,19 @@ dispatch_remote() {
 watch_remote() {
   [ -n "$RUN_ID" ] || return 0
   gh run watch "$RUN_ID" --repo "$REPO" --interval 30 --exit-status >/dev/null 2>&1
-  local line name conclusion o
+  local name conclusion what
   while IFS=$'\t' read -r name conclusion; do
-    o="${name#build }"
-    case "$conclusion" in
-      success) record "window+core $o (workflow)" OK "run $RUN_ID" ;;
-      *) record "window+core $o (workflow)" FAILED "$conclusion; see gh run view $RUN_ID --log-failed" ;;
+    case "$name" in
+      build\ *) what="window+core ${name#build }" ;;
+      image\ *) what="server image (${name#image })" ;;
+      *) continue ;;
     esac
-  done < <(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '.jobs[] | select(.name | startswith("build ")) | [.name, .conclusion] | @tsv')
+    case "$conclusion" in
+      success) record "$what (workflow)" OK "run $RUN_ID" ;;
+      skipped) ;;
+      *) record "$what (workflow)" FAILED "$conclusion; see gh run view $RUN_ID --log-failed" ;;
+    esac
+  done < <(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '.jobs[] | select(.name | startswith("build ") or startswith("image ")) | [.name, .conclusion] | @tsv')
   if [ "$publish" = 0 ]; then
     gh run download "$RUN_ID" --repo "$REPO" --dir "$OUT" >/dev/null 2>&1 && echo "  workflow artifacts downloaded to ${OUT#"$ROOT"/}/"
   fi
@@ -423,15 +451,17 @@ watch_remote() {
 
 # ---------------------------------------------------------------- run the builds
 # SHA256SUMS covers the files built on this machine, written once their bytes are final (after the rpm and Arch
-# signatures, before they are uploaded). The workflow writes SHA256SUMS-<os> for its systems (scripts/checksums.sh).
+# signatures, before they are uploaded). The workflow writes SHA256SUMS-<os> (and SHA256SUMS-server for the compose file) for
+# what it builds (scripts/checksums.sh). When nothing was built here (a release made by the workflow alone) there is no file.
 checksums() {
-  [ "$dry" = 0 ] || { echo "  + scripts/checksums.sh write ${OUT#"$ROOT"/} SHA256SUMS"; return 0; }
+  [ "$dry" = 0 ] || { [ "$build_here" = 0 ] || echo "  + scripts/checksums.sh write ${OUT#"$ROOT"/} SHA256SUMS"; return 0; }
+  [ -n "$(find "$OUT" -maxdepth 1 -type f 2>/dev/null | head -n 1)" ] || return 0
   "$ROOT/scripts/checksums.sh" write "$OUT" SHA256SUMS
 }
 
 # Remote systems first (they take the longest), then the local builds while the workflow runs.
+start_list=""
 if [ -n "$remote_oses" ]; then
-  start_list=""
   for o in ${remote_oses//,/ }; do
     n_comp=0; n_blocked=0
     for c in ${workflow_only//,/ }; do
@@ -443,9 +473,12 @@ if [ -n "$remote_oses" ]; then
     # own run of release.sh reports the blocked rest the same way).
     [ "$n_blocked" -lt "$n_comp" ] && start_list="${start_list:+$start_list,}$o"
   done
-  if [ -n "$start_list" ]; then
-    if ! dispatch_remote "$start_list"; then record "workflow ($start_list)" FAILED "could not start"; fi
-  fi
+fi
+wf_components=""
+[ -z "$start_list" ] || wf_components="$workflow_only"
+[ "$image_remote" = 0 ] || wf_components="${wf_components:+$wf_components,}server"
+if [ -n "$wf_components" ]; then
+  if ! dispatch_remote "$start_list" "$wf_components"; then record "workflow (${start_list:-image})" FAILED "could not start"; fi
 fi
 
 if [ -n "$local_oses" ]; then
@@ -470,7 +503,7 @@ for o in ${local_oses//,/ }; do
   elif "${LIMITED[@]}" "$ROOT/scripts/arch.sh" build "$version" --assets "$OUT" --arch x86_64; then record "arch packages $o" OK
   else record "arch packages $o" FAILED "see the output above"; fi
 done
-if has "$only" server; then
+if [ "$image_local" = 1 ]; then
   if build_server; then record "server image" OK "$IMAGE:$version"; else record "server image" FAILED "see the output above"; fi
 fi
 
@@ -498,21 +531,18 @@ make_notes() {
   } >"$notes_file"
 }
 
-login_ghcr() {
-  echo "  + gh auth token | docker login ghcr.io --password-stdin (the token is not printed)"
-  [ "$dry" = 0 ] || return 0
-  local user; user="$(gh api user --jq .login)" || return 1
-  gh auth token | docker login ghcr.io -u "$user" --password-stdin >/dev/null
-}
-
 # The rpm files made here are signed before they are uploaded: the signature changes the file, so its checksum in
-# SHA256SUMS and in the DNF index must be the final one. The workflow signs the ones it builds itself.
+# SHA256SUMS and in the DNF index must be the final one. The workflow signs the ones it builds itself, with the repository
+# secrets, so this machine needs the key only when --local built Linux packages here.
 have_signing_key() { [ -n "${PARTNERIT_GPG_PRIVATE_KEY:-}" ]; }
 builds_linux_packages() {
   { has "$only" app || has "$only" core; } && { has "$oses" linux || has "$oses" linux-arm64; }
 }
+builds_linux_packages_here() {
+  { has "$only" app || has "$only" core; } && { has "$local_oses" linux || has "$local_oses" linux-arm64; }
+}
 sign_local_rpms() {
-  builds_linux_packages || return 0
+  builds_linux_packages_here || return 0
   have_signing_key || { echo "  PARTNERIT_GPG_PRIVATE_KEY is not set: the rpm files are published unsigned" >&2; return 0; }
   step "$ROOT/scripts/repos.sh" sign-rpms "$OUT"
   # The Arch packages get a detached .sig each; the signature does not change the package file.
@@ -525,7 +555,7 @@ update_repositories() {
   builds_linux_packages || return 0
   case "$version" in *-*) echo "== package repositories: $version is a pre-release, they are not updated"; return 0 ;; esac
   echo "== package repositories"
-  if ! have_signing_key; then
+  if builds_linux_packages_here && ! have_signing_key; then
     record "repositories" BLOCKED "PARTNERIT_GPG_PRIVATE_KEY is not set, so the rpm files were not signed and the DNF and APT repositories were not updated; sign them and run the workflow repos.yml for $version (README: Installing from the package repositories)"
     echo "  blocked: PARTNERIT_GPG_PRIVATE_KEY is not set" >&2
     return 0
@@ -548,7 +578,9 @@ publish_all() {
   echo "== publish $version"
   local any_ok=0 i
   for i in "${!RES_STATUS[@]}"; do [ "${RES_STATUS[$i]}" = OK ] && any_ok=1; done
-  if [ "$dry" = 0 ] && [ "$any_ok" = 0 ]; then echo "  nothing was built successfully: not publishing" >&2; return 1; fi
+  # A started workflow run counts: its results come after the release exists (its jobs wait for it to upload their files).
+  [ -z "$RUN_ID" ] || any_ok=1
+  if [ "$dry" = 0 ] && [ "$any_ok" = 0 ]; then echo "  nothing was built successfully and no workflow run was started: not publishing" >&2; return 1; fi
   [ "$dry" = 1 ] || make_notes
   sign_local_rpms || return 1
   if [ "$dry" = 0 ] && ! git -C "$ROOT" rev-parse -q --verify "refs/tags/$version" >/dev/null; then
@@ -557,26 +589,11 @@ publish_all() {
   step git -C "$ROOT" push origin "refs/tags/$version" || return 1
   checksums
   local assets=() f
-  if [ "$dry" = 0 ]; then for f in "$OUT"/*; do [ -f "$f" ] && assets+=("$f"); done; else assets=("${OUT#"$ROOT"/}/*"); fi
+  if [ "$dry" = 0 ]; then for f in "$OUT"/*; do [ -f "$f" ] && assets+=("$f"); done
+  elif [ "$build_here" = 1 ]; then assets=("${OUT#"$ROOT"/}/*"); fi
   local pre=(); case "$version" in *-*) pre=(--prerelease) ;; esac
-  step gh release create "$version" --repo "$REPO" --verify-tag --title "PartnerIT $version" --notes-file "${notes_file:-<notes from git log>}" ${pre[@]+"${pre[@]}"} "${assets[@]}" || return 1
-  if has "$only" server; then
-    login_ghcr || { echo "  docker login to ghcr.io failed (the gh token needs the write:packages scope: gh auth refresh -s write:packages)" >&2; return 1; }
-    local rc=0
-    if [[ "$PLATFORMS" == *,* ]]; then
-      step docker buildx build --platform "$PLATFORMS" --build-arg "VERSION=$version" -t "$IMAGE:$version" -t "$IMAGE:latest" --push "$ROOT/partnerit-server" || rc=1
-    else
-      step docker tag "$IMAGE:$version" "$IMAGE:latest" || rc=1
-      # Once more on failure: the first push of v0.1.0 was refused ("denied") while ghcr.io was creating the
-      # package, and the same push went through a minute later.
-      [ "$rc" = 1 ] || step docker push "$IMAGE:$version" || { sleep 30; step docker push "$IMAGE:$version"; } || rc=1
-      [ "$rc" = 1 ] || step docker push "$IMAGE:latest" || { sleep 30; step docker push "$IMAGE:latest"; } || rc=1
-    fi
-    # docker login keeps the token in plain text in ~/.docker/config.json when no credential helper is set up.
-    [ "$dry" = 1 ] || docker logout ghcr.io >/dev/null 2>&1 || true
-    [ "$dry" = 1 ] && echo "  + docker logout ghcr.io (the token is not left in ~/.docker/config.json)"
-    return "$rc"
-  fi
+  [ "$dry" = 1 ] && [ "$build_here" = 0 ] && echo "  (no files are uploaded from this machine: the workflow attaches its files to the release)"
+  step gh release create "$version" --repo "$REPO" --verify-tag --title "PartnerIT $version" --notes-file "${notes_file:-<notes from git log>}" ${pre[@]+"${pre[@]}"} ${assets[@]+"${assets[@]}"} || return 1
 }
 
 published=0

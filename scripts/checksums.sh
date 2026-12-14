@@ -13,7 +13,8 @@
 #       checksum files is named in exactly one of them, once. Used by scripts/e2e-checksums.sh; usable on a downloaded release.
 #
 # Which file covers which asset (the format is the one of sha256sum, so users run sha256sum -c SHA256SUMS-<os>):
-#   SHA256SUMS            the files built on the machine that runs scripts/release.sh (its own system, the server's compose file)
+#   SHA256SUMS            the files built on the machine that runs scripts/release.sh --local (none in a release made by the workflow)
+#   SHA256SUMS-server     the server's compose file, made by the workflow release.yml
 #   SHA256SUMS-linux, SHA256SUMS-linux-arm64, SHA256SUMS-macos, SHA256SUMS-windows
 #                         the files of that system built by the workflow release.yml; SHA256SUMS-linux-arm64 also holds the
 #                         aarch64 Arch packages, which the workflow job arch-aarch64 adds after it made them (merge)
