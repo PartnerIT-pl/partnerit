@@ -49,6 +49,12 @@ import { view } from '../panels'
 import { registry } from '../registry'
 import KbView from './KbView.vue'
 import { askingOf } from '../ssh-questions'
+import { connectUi } from '../access'
+import { delegated, handover, heldByPerson, personRow, questionFor, type HandoverQuestion } from '../person-sessions'
+import AccessEntryDialog from './AccessEntryDialog.vue'
+import AskAgentDialog from './AskAgentDialog.vue'
+import ConnectDialog from './ConnectDialog.vue'
+import HostPicker from './HostPicker.vue'
 
 const { t } = useI18n()
 const tablist = ref<HTMLElement | null>(null)
@@ -69,11 +75,13 @@ const title = (tab: AnyTab) =>
     ? tab.kind === 'display'
       ? displayLabel(t, displaySeen(tab.name, tab.desktop.core))
       : t(tab.kind === 'web' ? 'web.view.title' : 'rdp.view.title', { name: tab.name })
-    : tab.view
-      ? t('sessions.view.title', { name: tab.view })
-      : tab.agent
-        ? t(`agent.cli.${tab.agent}`)
-        : t('terminal.tabTitle', { n: tab.number })
+    : tab.person
+      ? (tab.person.name ?? tab.person.host)
+      : tab.view
+        ? t('sessions.view.title', { name: tab.view })
+        : tab.agent
+          ? t(`agent.cli.${tab.agent}`)
+          : t('terminal.tabTitle', { n: tab.number })
 const iconOf = (tab: AnyTab): IconName =>
   isDesktop(tab) ? (tab.kind === 'web' ? 'globe' : tab.kind === 'display' ? 'appWindow' : 'monitor') : tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal'
 // The launch and the end of an agent's tab. The terminal's id is not reactive: it is set while the tab starts, so
@@ -90,7 +98,24 @@ const waitingOf = (tab: AnyTab) => {
 const warningsOf = (tab: AnyTab) => (started(tab) ? (agentOf(tab.session.id, tab.session.core)?.launch_warnings.length ?? 0) : 0)
 const endedTab = (tab: AnyTab) => (isDesktop(tab) ? tab.desktop.state.status === 'ended' : tab.session.state.status === 'ended')
 /** A desktop tab whose session the user controls: the agents are paused there, which the strip keeps in sight. */
-const controlled = (tab: AnyTab) => isDesktop(tab) && tab.desktop.state.status === 'running' && userHasControl(sessionOf(tab.name, tab.kind, tab.desktop.core))
+// A person's own desktop is under the person's control from the start: nothing for the strip to keep in sight there.
+const controlled = (tab: AnyTab) => {
+  if (!isDesktop(tab) || tab.desktop.state.status !== 'running') return false
+  const row = sessionOf(tab.name, tab.kind, tab.desktop.core)
+  return userHasControl(row) && !heldByPerson(row)
+}
+/** The person's own session shown in the tab (design direct-connect.md 6.4), once the core has named it. */
+const personOf = (tab: AnyTab) => {
+  if (isDesktop(tab)) return tab.kind === 'display' ? undefined : personRow(tab.kind, tab.name, tab.desktop.core)
+  return tab.person?.name ? personRow('ssh', tab.person.name, tab.session.core) : undefined
+}
+/** An agent asks for the tab's session: the strip marks the tab, like an ssh question, since the answer is there. */
+const personAsks = (tab: AnyTab): HandoverQuestion | undefined => {
+  const row = personOf(tab)
+  return row ? questionFor(row.kind, row.name, row.core) : undefined
+}
+/** The tab's session is the person's, handed to an agent: "With agent" stays in sight until it comes back. */
+const personWith = (tab: AnyTab) => delegated(personOf(tab))
 /** The link to the tab's own core is down and being linked again: the tab shows its last picture. */
 const tabLinkDown = (tab: AnyTab) => {
   const core = tabCore(tab)
@@ -108,6 +133,8 @@ function tip(tab: AnyTab): string {
   const asking = askingOf(tab)
   const marks =
     (asking ? `\n${t(asking === 'question' ? 'prompt.tab.tip' : 'prompt.tab.noticeTip')}` : '') +
+    (personAsks(tab) ? `\n${t('person.tab.asksTip')}` : '') +
+    (personWith(tab) ? `\n${t('person.tab.withTip')}` : '') +
     (guardOf(tab) === 'not_guarded' ? `\n${t('agent.guard.notGuarded')}` : '') +
     (tabLinkDown(tab) && !endedTab(tab) ? `\n${t('coreLink.tabTip')}` : '') +
     (waitingOf(tab) ? `\n${t('agent.guard.waitingBadge')}` : '') +
@@ -283,6 +310,7 @@ watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.leng
 watch(() => strip.value.map((tab) => controlled(tab)).join(), settleSoon)
 // And the mark of a tab whose ssh asks a question.
 watch(() => strip.value.map((tab) => askingOf(tab)).join(), settleSoon)
+watch(() => strip.value.map((tab) => `${Boolean(personAsks(tab))}${personWith(tab)}`).join(), settleSoon)
 
 const holds = computed(() => services.holds.length)
 /** The key of a hold's notification: hold ids are each core's own. */
@@ -472,7 +500,8 @@ watch(
           :data-link-down="tabLinkDown(tab) || undefined"
           :data-core="tabCore(tab) ?? undefined"
           :data-asking="askingOf(tab) ?? undefined"
-          :data-flagged="Boolean(askingOf(tab)) || guardOf(tab) === 'not_guarded' || tabLinkDown(tab) || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
+          :data-person-asks="personAsks(tab) ? 'true' : undefined"
+          :data-flagged="Boolean(askingOf(tab)) || Boolean(personAsks(tab)) || personWith(tab) || guardOf(tab) === 'not_guarded' || tabLinkDown(tab) || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
           :data-testid="`tab-${tab.key}`"
           :title="tip(tab)"
           @auxclick="onTabAux($event, tab)"
@@ -502,6 +531,13 @@ watch(
               :data-testid="`tab-asking-${tab.key}`"
               :data-asking="askingOf(tab)"
             ><Icon :name="askingOf(tab) === 'question' ? 'lock' : 'key'" /><span class="tab-flag-label">{{ t(askingOf(tab) === 'question' ? 'prompt.tab.short' : 'prompt.tab.noticeShort') }}</span></span>
+            <!-- An agent asks for the person's session in this tab (HandoverQuestion.vue is under the tab's bar). -->
+            <span
+              v-else-if="personAsks(tab)"
+              class="badge tab-flag tab-flag-asking"
+              data-tone="info"
+              :data-testid="`tab-person-asks-${tab.key}`"
+            ><Icon name="agent" /><span class="tab-flag-label">{{ t('person.tab.asks') }}</span></span>
             <span
               v-else-if="guardOf(tab) === 'not_guarded'"
               class="badge tab-flag"
@@ -521,6 +557,12 @@ watch(
               data-tone="warning"
               :data-testid="`tab-ended-${tab.key}`"
             ><Icon name="alert" /><span class="tab-flag-label">{{ t('agent.ended.short') }}</span></span>
+            <span
+              v-else-if="personWith(tab)"
+              class="badge tab-flag"
+              data-tone="warning"
+              :data-testid="`tab-person-with-${tab.key}`"
+            ><Icon name="agent" /><span class="tab-flag-label">{{ t('person.tab.with') }}</span></span>
             <span
               v-else-if="controlled(tab)"
               class="badge tab-flag"
@@ -591,13 +633,15 @@ watch(
             v-tip="withKeys(t('sessions.entry'), 'sessions')"
             type="button"
             class="btn tool"
+            :data-attention="handover.questions.length > 0"
             :aria-expanded="services.sessionsOpen"
             aria-controls="sessions-panel"
             aria-keyshortcuts="Control+Shift+S"
+            :aria-description="handover.questions.length ? t('person.question.waiting', { n: handover.questions.length }) : undefined"
             data-testid="sessions-entry"
             @click="toggleSide('sessions')"
           >
-            <Icon name="sessions" /><span class="tool-label">{{ t('sessions.entry') }}</span>
+            <Icon :name="handover.questions.length ? 'message' : 'sessions'" /><span class="tool-label">{{ t('sessions.entry') }}</span>
             <span v-if="remoteSessions().length" class="count" data-testid="sessions-count">{{ remoteSessions().length }}</span>
           </button>
           <button
@@ -687,5 +731,10 @@ watch(
     <ToastRegion />
     <AgentStart v-if="ui.agentStartOpen" @close="ui.agentStartOpen = false" />
     <ShortcutsDialog v-if="ui.shortcutsOpen" @close="ui.shortcutsOpen = false" />
+    <!-- The direct connections (design direct-connect.md 15): one dialog at a time, each keyed so it opens fresh. -->
+    <HostPicker v-if="connectUi.picker" />
+    <ConnectDialog v-if="connectUi.connect" :key="connectUi.connect.key" :host-id="connectUi.connect.hostId" :entry="connectUi.connect.entry" />
+    <AccessEntryDialog v-if="connectUi.entry" :key="connectUi.entry.key" :host-id="connectUi.entry.hostId" :protocol="connectUi.entry.protocol" :edit="connectUi.entry.edit" />
+    <AskAgentDialog v-if="connectUi.ask" :key="connectUi.ask.key" :host-id="connectUi.ask.hostId" />
   </div>
 </template>

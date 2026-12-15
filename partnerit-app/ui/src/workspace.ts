@@ -6,6 +6,7 @@ import { api, asApiError, shownCore, type AgentCli, type OpenRequest } from './a
 import { DesktopSession } from './desktop-session'
 import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type ControlKind, type DesktopKind } from './services'
 import { TerminalSession } from './terminal-session'
+import { heldByPerson, personApi, personRow, personTypes, type SshOpen } from './person-sessions'
 import { app } from './state'
 
 export interface Tab {
@@ -16,6 +17,9 @@ export interface Tab {
   agent?: AgentCli
   /** Set for the view of an SSH session: the session's name. */
   view?: string
+  /** Set for the person's own SSH session (design direct-connect.md 6.2): its name once the core named it, and the host
+   *  it was opened to. Reactive: the name arrives after the tab is made. */
+  person?: { name: string | null; host: string }
 }
 
 /**
@@ -153,7 +157,8 @@ export async function giveBackControl(tab: DesktopTab): Promise<void> {
 /** Whether the shown tab is a desktop whose session still runs (the control shortcut works there). */
 export function desktopControllable(): boolean {
   const tab = activeDesktop()
-  return Boolean(tab && tab.desktop.state.status === 'running' && sessionOfTab(tab))
+  // A person's session in the person's custody has nobody to give control to.
+  return Boolean(tab && tab.desktop.state.status === 'running' && sessionOfTab(tab) && !heldByPerson(sessionOfTab(tab)))
 }
 
 /** Takes or gives back control of the desktop that is shown (the shortcut). */
@@ -216,6 +221,56 @@ export function openSessionTab(name: string): Tab {
   workspace.tabs.push(tab)
   workspace.activeKey = key
   return tab
+}
+
+/**
+ * The tab of the person's own SSH session (`user_ssh_open`, design direct-connect.md 6.2): an interactive terminal that
+ * follows the window's size, opened on `core`. What the person types reaches the session while the person holds it or
+ * has paused the conversation it was handed to; the core refuses it otherwise as well. Closing the tab leaves the
+ * session with the core (owner's decision 6); the person ends it with Disconnect.
+ */
+export function openPersonTerminal(open: SshOpen, host: string, core: string | null): Tab {
+  const key = nextKey++
+  const person = reactive({ name: null as string | null, host })
+  const opener = async (cols: number, rows: number) => {
+    const r = await personApi.sshOpen(open, cols, rows, core)
+    person.name = r.session
+    return { id: r.terminal }
+  }
+  const session = new TerminalSession(opener, core)
+  session.inputAllowed = () => {
+    const row = personRow('ssh', person.name, core)
+    return !row || personTypes(row)
+  }
+  const tab: Tab = markRaw({ key, number: key, session, person })
+  workspace.tabs.push(tab)
+  workspace.activeKey = key
+  return tab
+}
+
+/** The person's own SSH session shown again (the Sessions panel's Show, after the window was closed): its terminal. */
+export function openPersonView(name: string, host: string, core: string | null): Tab {
+  const existing = workspace.tabs.find((t) => (t.person?.name === name || t.view === name) && t.session.core === core)
+  if (existing) {
+    workspace.activeKey = existing.key
+    return existing
+  }
+  const key = nextKey++
+  const person = reactive({ name: name as string | null, host })
+  // The person's own session follows the window's size, so the view's fixed size is not kept.
+  const opener = async () => ({ id: (await api.sessionView(name, core)).terminal })
+  const session = new TerminalSession(opener, core)
+  session.inputAllowed = () => personTypes(personRow('ssh', name, core))
+  const tab: Tab = markRaw({ key, number: key, session, person })
+  workspace.tabs.push(tab)
+  workspace.activeKey = key
+  return tab
+}
+
+/** The tab of the person's own session `name` of `kind` on `core`, if it is open. */
+export function personTabOf(kind: string, name: string, core: string | null): AnyTab | undefined {
+  if (kind === 'ssh') return workspace.tabs.find((t) => (t.person?.name === name || t.view === name) && t.session.core === core)
+  return workspace.desktops.find((d) => d.kind === kind && d.name === name && d.desktop.core === core)
 }
 
 export async function closeTab(key: number, opts: { moved?: boolean } = {}): Promise<void> {

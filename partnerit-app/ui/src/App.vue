@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { asApiError } from './api'
+import { asApiError, shownCore } from './api'
 import { resetAudit } from './audit'
 import { services, initServices, resetInbox } from './services'
 import { initFiles } from './files'
 import { initDisplays } from './display'
 import { resetInboxView } from './inbox'
 import { clearToasts, live } from './notify'
-import { ui } from './panels'
+import { openSide, ui } from './panels'
 import { app, initAppState } from './state'
 import { errorText } from './text'
-import { resetWorkspace } from './workspace'
+import { activate, personTabOf, resetWorkspace } from './workspace'
 import { activeCore, coreLabel, initCores } from './cores'
 import { watchControl } from './control-notice'
 import CoreLinkFailed from './components/CoreLinkFailed.vue'
@@ -36,6 +36,9 @@ import { initKb, resetKb } from './kb'
 import { initRegistry, resetRegistry } from './registry'
 import { initTools } from './tools'
 import { initLink } from './link'
+import { resetAccess } from './access'
+import { handover, initPersonSessions, questionKey, resetPersonSessions, type HandoverQuestion } from './person-sessions'
+import { holderWords, readinessWords } from './person-text'
 
 const { t, te } = useI18n()
 const failure = ref<string | null>(null)
@@ -74,10 +77,34 @@ onMounted(async () => {
     await initTools()
     await initRegistry()
     await initKb()
+    // The person's own sessions: agents' requests for them and their returns (person-sessions.ts). A core without them
+    // does not stop the window.
+    await initPersonSessions(
+      {
+        asks: (agent, session) => t('person.toast.asks', { agent, session }),
+        purpose: (purpose) => t('person.toast.purpose', { purpose }),
+        answer: t('person.toast.answer'),
+        returned: (agent, session) => t('person.toast.returned', { agent, session }),
+        agent: (h) => holderWords(t, h, shownCore()),
+        notReady: (session) => t('person.outcome.notReady', { session }),
+        why: (reason) => readinessWords(t, reason),
+        timedOut: (session) => t('person.outcome.timedOut', { session }),
+        timedOutText: (agent) => t('person.outcome.timedOutText', { agent }),
+      },
+      showQuestion,
+    ).catch(() => {})
   } catch (e) {
     failure.value = errorText(t, te, asApiError(e))
   }
 })
+
+/** The notification's Answer: the session's tab when it is open, else the Sessions panel; Refuse takes the keyboard. */
+function showQuestion(q: HandoverQuestion): void {
+  const tab = personTabOf(q.protocol, q.session, q.core ?? null)
+  if (tab) activate(tab.key)
+  else openSide('sessions')
+  handover.focusKey = questionKey(q)
+}
 
 // The login ended (logout, revocation, the offline time ran out): the terminals are gone in Rust.
 watch(
@@ -96,6 +123,8 @@ watch(
       resetInboxView()
       resetKb()
       resetRegistry()
+      resetAccess()
+      resetPersonSessions()
       void resetWorkspace()
     }
   },

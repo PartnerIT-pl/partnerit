@@ -1,0 +1,300 @@
+// The person's own sessions (design `direct-connect.md` sections 6 and 7, owner's decisions of 2026-12-15): a terminal,
+// a remote desktop or a web panel the person opens from the window, held by the person, not by a conversation. Every
+// command of these sessions is called from this module, so the window's side of the contract is in one place:
+//   - `user_ssh_open {hostId?, entry?, address?, port?, account?, expectFingerprints?, label?, cols, rows}` →
+//     `{session, terminal, cols, rows}` (job-w646.3, landed; unknown fields are refused); the terminal is a window
+//     terminal, refused input while the session is handed over
+//   - `user_rdp_open {address, port, account, domain?, expectFingerprints?, hostId?}` → `{session}`, then `rdp_view_open`
+//   - `user_vnc_open {address, port|display, via?, hostId?}` → `{session}`, then `vnc_view_open`
+//   - `user_web_open {hostId?, entry?, url?, label?}` → `{session, url, placement, external}` (job-w646.6, landed),
+//     then the existing web view on `session`
+//   - `web_open_external {hostId?, entry?, url?}` → `{url}` (refused by a core that is not this computer's); the window
+//     has no command yet that hands the address to the system browser, so the page copies it for the person
+//   - `session_take_back {kind, name}`
+//   - `sessions_prompts_pending` / `sessions_prompt_answer {id, choice: "grant"|"refuse", shareLines?}` → `null` at once,
+//     the event `sessions-prompts` `{questions}` with the whole queue after every change, and the event
+//     `session-handover-outcome` `{id, protocol, session, conversation, outcome, reason?}` once per question when it
+//     ends (job-w646.4, landed): the hand-over questions of `session_request`.
+// `user_ssh_open`, `user_web_open`, `web_open_external`, `session_take_back` (SSH, web) and the hand-over queue are the
+// core's (job-w646.3, .4, .6). The RDP and VNC person sessions follow the design's shapes (section 10) until their
+// packages land.
+//
+// Owner's decision 3: a hand-over always starts with an agent's request. The window offers no "Hand to an agent" for a
+// person session; the person answers a question, takes the session back, or ends it.
+//
+// The question is never a modal that opens by itself: it is a notification, a mark on the session's tab and on the
+// Sessions button, and the question itself on the session's tab and in its row of the Sessions panel
+// (HandoverQuestion.vue), where Refuse takes the keyboard when the person goes there.
+import { invoke } from '@tauri-apps/api/core'
+import { reactive, watch } from 'vue'
+import { asApiError, listenCore, shownCore, type ApiError, type SessionHolder, type SessionRow } from './api'
+import { cores } from './cores'
+import { notify, withdraw } from './notify'
+import { everyCoreSessions, sessionOf } from './services'
+
+export type PersonKind = 'ssh' | 'rdp' | 'vnc' | 'web'
+
+const on = (core: string | null) => (core ? { coreId: core } : {})
+
+export interface SshOpen {
+  address: string
+  port: number
+  account: string | null
+  expectFingerprints?: string[]
+  /** The registry host (only through the core whose registry it is), and its ssh access entry. */
+  hostId?: string
+  entry?: string
+  label?: string
+}
+export interface RdpOpen {
+  address: string
+  port: number
+  account: string | null
+  domain?: string | null
+  expectFingerprints?: string[]
+  hostId?: string
+}
+export interface VncOpen {
+  address: string
+  port?: number
+  display?: number
+  via?: string | null
+  hostId?: string
+}
+export interface WebOpen {
+  /** The registry host and its web access entry (only through the core whose registry it is), or a bare address. */
+  hostId?: string
+  entry?: string
+  url?: string
+  label?: string
+}
+export interface WebOpened {
+  session: string
+  url: string
+  /** Where the session's browser runs: on the core's computer, or on this one. */
+  placement: 'core' | 'local'
+  /** The page may also be opened in the person's own browser (`web_open_external` would be allowed). */
+  external: boolean
+}
+
+export const personApi = {
+  sshOpen: (a: SshOpen, cols: number, rows: number, core: string | null) => invoke<{ session: string; terminal: string; cols: number; rows: number }>('user_ssh_open', { ...a, cols, rows, ...on(core) }),
+  rdpOpen: (a: RdpOpen, core: string | null) => invoke<{ session: string }>('user_rdp_open', { ...a, ...on(core) }),
+  vncOpen: (a: VncOpen, core: string | null) => invoke<{ session: string }>('user_vnc_open', { ...a, ...on(core) }),
+  webOpen: (a: WebOpen, core: string | null) => invoke<WebOpened>('user_web_open', { ...a, ...on(core) }),
+  /** Only on this computer's core: the address for the person's own browser (the core records it). */
+  webOpenExternal: (a: WebOpen, core: string | null) => invoke<{ url: string }>('web_open_external', { ...a, ...on(core) }),
+  takeBack: (kind: PersonKind, name: string, core: string | null) => invoke<void>('session_take_back', { kind, name, ...on(core) }),
+  promptsPending: (core: string | null) => invoke<{ questions: HandoverQuestion[] }>('sessions_prompts_pending', on(core)),
+  answer: (id: number, choice: 'grant' | 'refuse', shareLines: number, core: string | null) =>
+    invoke<void>('sessions_prompt_answer', { id, choice, ...(choice === 'grant' && shareLines ? { shareLines } : {}), ...on(core) }),
+}
+
+// ---- what a session row says about the person
+
+export const isPerson = (s: SessionRow | undefined): boolean => Boolean(s?.person)
+/** The person holds the session and nobody else may act in it. */
+export const heldByPerson = (s: SessionRow | undefined): boolean => Boolean(s?.person) && s!.person!.custody !== 'with_agent'
+/** The person handed the session to a conversation. */
+export const delegated = (s: SessionRow | undefined): boolean => s?.person?.custody === 'with_agent'
+/** The person's keys reach the session: it is theirs, or they paused the conversation they handed it to. */
+export const personTypes = (s: SessionRow | undefined): boolean => heldByPerson(s) || (delegated(s) && Boolean(s!.paused))
+export type PersonState = 'yours' | 'requested' | 'delegated'
+export function personState(s: SessionRow): PersonState {
+  const c = s.person?.custody
+  return c === 'with_agent' ? 'delegated' : c === 'requested' ? 'requested' : 'yours'
+}
+
+// ---- the hand-over questions
+
+/** One hand-over question (`sessions-prompts`, job-w646.4). Agent text (the purpose) arrives redacted for secrets. */
+export interface HandoverQuestion {
+  /** The core of the question (set by the page). */
+  core?: string
+  id: number
+  kind: 'session_handover'
+  protocol: PersonKind
+  session: string
+  /** `account@host:port`, the desktop's address, or the page's address. */
+  target: string
+  host_id?: string
+  /** The asking conversation's full identifier. */
+  conversation: string
+  /** The conversation that asks: its CLI, short id and tab. */
+  asker: SessionHolder
+  /** What the agent wants the session for, in its own words (at most 600 characters). */
+  purpose: string
+  /** What the agent gets with the session: `shell`, `desktop` or `page`. */
+  inherits: 'shell' | 'desktop' | 'page'
+  /** How many earlier terminal lines the agent asked to see; the person's choice starts at none (owner's decision 7). */
+  share_lines_asked: number
+  /** The most lines the person may share: 0 when the protocol has no lines (the choice is not shown then). */
+  share_lines_max: number
+  asked_at_ms: number
+  expires_at_ms: number
+}
+
+/** How a question ended (`session-handover-outcome`): said once; `reason` (fixed English text) only for `not_ready`. */
+export interface HandoverOutcome {
+  id: number
+  protocol: PersonKind
+  session: string
+  /** The asking conversation's short identifier. */
+  conversation: string
+  outcome: string
+  reason?: string
+}
+
+export const handover = reactive({
+  questions: [] as HandoverQuestion[],
+  /** The answer being sent, by question key; a failed answer's error (e.g. the terminal was not ready). */
+  sending: [] as string[],
+  problems: {} as Record<string, ApiError>,
+  /** The question the person asked to see (the notification's action): its Refuse takes the keyboard once. */
+  focusKey: null as string | null,
+})
+
+export const questionKey = (q: HandoverQuestion) => `${q.core ?? ''}\u0000${q.id}`
+export const questionFor = (kind: string, name: string, core: string | null | undefined): HandoverQuestion | undefined =>
+  handover.questions.find((q) => q.protocol === kind && q.session === name && (q.core ?? null) === (core ?? null))
+
+/** The agent in words: "Claude Code" with its tab when open, else its short id. Set by the page (its translations). */
+let agentWords: (h: SessionHolder) => string = (h) => h.cli ?? h.id
+
+/** The questions seen lately, by key: the outcome event names only the conversation, the page words its agent. */
+const seenQuestions = new Map<string, HandoverQuestion>()
+
+function setQuestions(core: string, list: HandoverQuestion[]): void {
+  const before = new Set(handover.questions.filter((q) => q.core === core).map(questionKey))
+  const now = list.map((q) => ({ ...q, core }))
+  for (const q of now) seenQuestions.set(questionKey(q), q)
+  handover.questions = [...handover.questions.filter((q) => q.core !== core), ...now]
+  for (const key of before) if (!now.some((q) => questionKey(q) === key)) withdraw(`handover-${key}`)
+  for (const q of now) if (!before.has(questionKey(q))) announceQuestion(q)
+}
+
+let texts: {
+  asks: (agent: string, session: string) => string
+  purpose: (purpose: string) => string
+  answer: string
+  returned: (agent: string, session: string) => string
+  /** A grant the core could not carry out: the title, and the reason in the person's language. */
+  notReady: (session: string) => string
+  why: (reason: string | undefined) => string
+  /** The question closed without an answer. */
+  timedOut: (session: string) => string
+  timedOutText: (agent: string) => string
+} | null = null
+let show: ((q: HandoverQuestion) => void) | null = null
+
+function announceQuestion(q: HandoverQuestion): void {
+  if (!texts) return
+  notify({
+    key: `handover-${questionKey(q)}`,
+    tone: 'info',
+    icon: 'agent',
+    title: texts.asks(agentWords(q.asker), q.session),
+    text: q.purpose ? texts.purpose(q.purpose) : undefined,
+    testid: 'toast-handover',
+    action: { label: texts.answer, run: () => show?.(q), testid: 'toast-handover-answer' },
+  })
+}
+
+/**
+ * Says how a question ended, when the person needs to know: a grant that did not happen (`not_ready`, with the reason,
+ * so the person can fix it and the agent ask again) and a question that closed unanswered. A grant and a refusal are
+ * the person's own doing and the session's bar shows the result; a withdrawn question or an ended session needs no word.
+ */
+function announceOutcome(core: string, o: HandoverOutcome): void {
+  const key = `${core}\u0000${o.id}`
+  const q = seenQuestions.get(key)
+  seenQuestions.delete(key)
+  withdraw(`handover-${key}`)
+  if (!texts) return
+  if (o.outcome === 'not_ready')
+    notify({ key: `handover-end-${key}`, tone: 'warning', icon: 'alert', title: texts.notReady(o.session), text: texts.why(o.reason), testid: 'toast-handover-not-ready' })
+  else if (o.outcome === 'timed_out')
+    notify({
+      key: `handover-end-${key}`,
+      tone: 'info',
+      icon: 'clock',
+      title: texts.timedOut(o.session),
+      text: texts.timedOutText(q ? agentWords(q.asker) : o.conversation),
+      timeout: 15000,
+      testid: 'toast-handover-timed-out',
+    })
+}
+
+/** Answers a question. The core answers at once; how the hand-over ended comes with `session-handover-outcome`. */
+export async function answerQuestion(q: HandoverQuestion, choice: 'grant' | 'refuse', shareLines: number): Promise<boolean> {
+  const key = questionKey(q)
+  handover.sending = [...handover.sending, key]
+  delete handover.problems[key]
+  try {
+    await personApi.answer(q.id, choice, shareLines, q.core ?? null)
+    handover.questions = handover.questions.filter((x) => questionKey(x) !== key)
+    withdraw(`handover-${key}`)
+    return true
+  } catch (e) {
+    handover.problems[key] = asApiError(e)
+    return false
+  } finally {
+    handover.sending = handover.sending.filter((x) => x !== key)
+  }
+}
+
+/**
+ * Starts following the hand-over questions of every linked core and the returns of handed-over sessions. `words`
+ * gives the page's translations; `showQuestion` takes the person to a question (the notification's action).
+ */
+export async function initPersonSessions(words: NonNullable<typeof texts> & { agent: (h: SessionHolder) => string }, showQuestion: (q: HandoverQuestion) => void): Promise<void> {
+  texts = words
+  agentWords = words.agent
+  show = showQuestion
+  await listenCore<{ questions: HandoverQuestion[] }>('sessions-prompts', (view, core) => setQuestions(core, view.questions ?? []))
+  await listenCore<HandoverOutcome>('session-handover-outcome', (o, core) => announceOutcome(core, o))
+  const read = async (core: string) => {
+    try {
+      setQuestions(core, (await personApi.promptsPending(core)).questions ?? [])
+    } catch {
+      // A core without hand-over questions (older, or not signed in yet): its events bring them.
+    }
+  }
+  const seen = new Set<string>()
+  watch(
+    () => cores.view?.cores.filter((c) => c.link?.state === 'linked').map((c) => c.id) ?? [],
+    (ids) => {
+      for (const id of ids) if (!seen.has(id)) void read(id)
+      for (const id of [...seen]) if (!ids.includes(id)) {
+        seen.delete(id)
+        setQuestions(id, [])
+      }
+      for (const id of ids) seen.add(id)
+    },
+    { immediate: true },
+  )
+  // A session the person handed over comes back (the agent released it, or its conversation ended): said once.
+  const held = new Map<string, SessionHolder | null>()
+  watch(
+    () => everyCoreSessions().filter(isPerson).map((s) => [`${s.core ?? ''}\u0000${s.kind}:${s.name}`, s.person?.delegate ?? null, s.name] as const),
+    (rows) => {
+      for (const [key, delegate, name] of rows) {
+        const before = held.get(key)
+        if (before && !delegate && texts) notify({ key: `returned-${key}`, tone: 'info', icon: 'check', title: texts.returned(agentWords(before), name), timeout: 10000, testid: 'toast-returned' })
+        held.set(key, delegate)
+      }
+    },
+  )
+}
+
+export function resetPersonSessions(): void {
+  handover.questions = []
+  handover.sending = []
+  handover.problems = {}
+  handover.focusKey = null
+  seenQuestions.clear()
+}
+
+/** The row of a person session, when it exists. */
+export const personRow = (kind: PersonKind, name: string | null, core: string | null = shownCore()): SessionRow | undefined =>
+  name ? sessionOf(name, kind, core) : undefined

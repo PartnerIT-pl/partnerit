@@ -28,6 +28,9 @@ import { keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
 import { closeTab, elsewhere, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
 import CoreElsewhere from './CoreElsewhere.vue'
+import HandoverQuestion from './HandoverQuestion.vue'
+import { delegated, heldByPerson, personApi, questionFor } from '../person-sessions'
+import { holderWords } from '../person-text'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -54,6 +57,20 @@ const away = computed(() => elsewhere(desktop.core))
 const ended = computed(() => state.status === 'ended' || (state.status === 'running' && !row.value && !away.value))
 const control = computed<'user' | 'agent' | 'none'>(() => (ended.value || away.value || state.status !== 'running' ? 'none' : userHasControl(row.value) ? 'user' : 'agent'))
 const byAgent = computed(() => row.value?.paused?.by === 'agent')
+// The person's own web panel (design direct-connect.md 4.2, 6.4): theirs from the start, with nobody to give control
+// back to; once handed over, like an agent's page, plus Take back. An agent's question for it waits under the bar.
+const personHeld = computed(() => heldByPerson(row.value))
+const personDelegated = computed(() => delegated(row.value))
+const personAgent = computed(() => holderWords(t, personDelegated.value ? row.value?.person?.delegate : row.value?.person?.request, desktop.core))
+const personAsked = computed(() => questionFor('web', props.tab.name, desktop.core))
+async function takeBack(): Promise<void> {
+  state.problem = null
+  try {
+    await personApi.takeBack('web', props.tab.name, desktop.core)
+  } catch (e) {
+    state.problem = asApiError(e)
+  }
+}
 const asked = computed(() => askedInPage(props.tab.name, core))
 // The tabs and the full address of the current one come from `web_tabs`, read again whenever the session's row changes
 // (the window sends the rows after every change, also after the user's own navigation); until the first answer, and if
@@ -415,21 +432,31 @@ const giveBack = () => giveBackControl(props.tab)
       <CoreElsewhere v-else-if="away" :core="desktop.core" embedded />
       <template v-else-if="control === 'user'">
         <Icon name="keyboard" />
-        <span class="term-bar-text" data-testid="desktop-control-user">
-          <strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('web.view.userByAgent', { name: tab.name }) : t('web.view.user', { name: tab.name }) }}
+        <span class="term-bar-text" data-testid="desktop-control-user" :data-person="personHeld ? (row?.person?.request ? 'requested' : 'yours') : personDelegated ? 'delegated' : undefined">
+          <template v-if="personHeld && row?.person?.request"><strong>{{ t('person.bar.requestedTitle', { agent: personAgent }) }}</strong> {{ t('person.bar.requested') }}</template>
+          <template v-else-if="personHeld"><strong>{{ t('person.bar.yoursTitle') }}</strong> {{ t('person.bar.yours.web', { name: tab.name }) }}</template>
+          <template v-else-if="personDelegated"><strong>{{ t('person.bar.delegatedTitle', { agent: personAgent }) }}</strong> {{ t('person.bar.paused.web') }}</template>
+          <template v-else><strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('web.view.userByAgent', { name: tab.name }) : t('web.view.user', { name: tab.name }) }}</template>
         </span>
-        <button v-tip="withKeys(asked ? t('web.ask.done') : t('rdp.control.giveBack'), 'desktopControl')" type="button" class="btn btn-sm btn-primary term-bar-end" data-testid="desktop-give-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
-          <Icon name="play" />{{ asked ? t('web.ask.done') : t('rdp.control.giveBack') }}
-        </button>
+        <span v-if="!personHeld" class="term-bar-end desktop-actions">
+          <button v-tip="withKeys(asked ? t('web.ask.done') : t('rdp.control.giveBack'), 'desktopControl')" type="button" class="btn btn-sm" :class="{ 'btn-primary': !personDelegated }" data-testid="desktop-give-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
+            <Icon name="play" />{{ asked ? t('web.ask.done') : personDelegated ? t('person.bar.resume') : t('rdp.control.giveBack') }}
+          </button>
+          <button v-if="personDelegated" type="button" class="btn btn-sm btn-primary" data-testid="person-take-back" @click="takeBack()"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
+        </span>
       </template>
       <template v-else-if="control === 'agent'">
         <Icon name="eye" />
-        <span class="term-bar-text" data-testid="desktop-control-agent">
-          <strong>{{ t('rdp.view.agentTitle') }}</strong> {{ t('web.view.agent', { name: tab.name }) }}
+        <span class="term-bar-text" data-testid="desktop-control-agent" :data-person="personDelegated ? 'delegated' : undefined">
+          <template v-if="personDelegated"><strong>{{ t('person.bar.delegatedTitle', { agent: personAgent }) }}</strong> {{ t('person.bar.delegated.web', { name: tab.name }) }}</template>
+          <template v-else><strong>{{ t('rdp.view.agentTitle') }}</strong> {{ t('web.view.agent', { name: tab.name }) }}</template>
         </span>
-        <button v-tip="withKeys(t('rdp.control.take'), 'desktopControl')" type="button" class="btn btn-sm term-bar-end" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">
-          <Icon name="keyboard" />{{ t('rdp.control.take') }}
-        </button>
+        <span class="term-bar-end desktop-actions">
+          <button v-tip="withKeys(personDelegated ? t('person.bar.pause') : t('rdp.control.take'), 'desktopControl')" type="button" class="btn btn-sm" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">
+            <Icon name="keyboard" />{{ personDelegated ? t('person.bar.pause') : t('rdp.control.take') }}
+          </button>
+          <button v-if="personDelegated" type="button" class="btn btn-sm btn-primary" data-testid="person-take-back" @click="takeBack()"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
+        </span>
       </template>
       <template v-else>
         <Icon name="globe" />
@@ -437,6 +464,7 @@ const giveBack = () => giveBackControl(props.tab)
       </template>
     </div>
 
+    <HandoverQuestion v-if="personAsked && !ended" :key="`${personAsked.core}:${personAsked.id}`" :q="personAsked" place="tab" />
     <!-- The agent's request that the user does in the page: its words, and Decline. Giving control back answers it. -->
     <div v-if="asked && !ended" class="web-strip" data-tone="info" role="status" data-testid="web-asked">
       <Icon name="message" />

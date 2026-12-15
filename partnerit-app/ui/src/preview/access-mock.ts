@@ -1,0 +1,463 @@
+// PREVIEW-ONLY: the direct connections (design `direct-connect.md`): the ways into a host, their checks and the probe
+// of the default ports (crates/services/src/access.rs, access_probe.rs), and the person's own sessions with an agent's
+// request for one (design 6 and 7, still stubs in the application). Fake data only: example.test names, documentation
+// addresses, no secret anywhere.
+//
+// Query parameters (with those of preview/main.ts and kb-mock.ts; the hosts are kb-mock's `kbsel` names):
+//   access=none|fail       every host has no way in; the ways in cannot be read
+//   probe=slow|fail        the probe of the default ports never ends (its "checking" state) or is refused
+//   connect=<host>         the connection dialog of the host (web01, db01, bare, mail01); connectway=<protocol>:<id> an
+//                          entry chosen (web:proxmox, vnc:console, rdp:main); connectcore=wss another core chosen (with
+//                          cores=many); connecterr=1 the connection is refused (person_session_open)
+//   picker=1               the picker "Connect to a host"; pickq=<text> typed into it
+//   accessdialog=add|edit  the access-entry dialog of the host shown (kbsel); accessproto=rdp|vnc|web the protocol
+//                          chosen; accesserr=secret|invalid: saved and refused as a secret, or sent with a bad port
+//   ask=<host>             "Ask an agent to find it" for the host
+//   kbscroll=access        with view=kb: the host's ways in scrolled into view
+//   person=1               the person's own sessions: an SSH session (yours), a remote desktop handed to Claude Code and
+//                          a web panel an agent asks for; persontab=ssh|rdp|web shows that one's tab
+//   hostdiffers=1          with person=1: the SSH session's host key matched none of the host's recorded keys
+//   handover=1             Claude Code asks for the SSH session user-web01 (the notification); handover=answer the
+//                          person went to it from the notification; handover=timeout the question closed unanswered;
+//                          handovererr=command_line|program_running|shell the person granted it and the core could not
+//                          hand it over (`session-handover-outcome` not_ready with the core's English reason)
+import { nextTick } from 'vue'
+import { connectUi, openConnect, openEntryDialog, openAskAgent, type AccessEntry, type HostAccess, type Probed } from '../access'
+import { shownCore, type PersonView, type SessionRow } from '../api'
+import { kb, reloadKb } from '../kb'
+import { openDesktopTab, openPersonView } from '../workspace'
+import type { HandoverQuestion } from '../person-sessions'
+import { emit } from './emit'
+import * as K from './kb-fixtures'
+
+const day = (d: string) => `${d}T09:12:00.000Z`
+const CORE = 'operator@workstation (core-demo-0001)'
+const HOSTS: Record<string, string> = { web01: K.WEB01, db01: K.DB01, bare: K.BARE, mail01: K.MAIL01, web02: K.WEB02, web04: K.WEB04 }
+
+let fact = 0
+const src = (field: string, kind: AccessEntry['sources'][number]['kind'], value: AccessEntry['sources'][number]['value'], date: string, basis: string, extra: Partial<AccessEntry['sources'][number]> = {}) => ({
+  field,
+  kind,
+  value,
+  date: day(date),
+  basis,
+  confidence: kind === 'configuration' ? ('read' as const) : null,
+  fact_id: `fact-${++fact}`,
+  ...extra,
+})
+const entry = (e: Partial<AccessEntry> & Pick<AccessEntry, 'protocol' | 'id' | 'sources'>): AccessEntry => ({
+  address: null,
+  port: null,
+  display: null,
+  url: null,
+  product: null,
+  label: null,
+  account: null,
+  domain: null,
+  via: null,
+  reached_from: [],
+  last_used: null,
+  retired: false,
+  winner: e.sources[0]?.kind ?? null,
+  conflict: false,
+  differs: [],
+  outdated: null,
+  needs_confirmation: false,
+  updated: day('2026-12-10'),
+  last_check: null,
+  ...e,
+})
+
+/** web01: one of each kind of entry and mark. */
+function web01(): AccessEntry[] {
+  const agentPort = src('url', 'agent', 'https://web01.example.test:8006/', '2026-12-08', 'pveproxy listens on 8006 (ss -ltnp)', { author: 'claude:7f3c9a10-0000-4000-8000-000000000001' })
+  return [
+    entry({
+      protocol: 'ssh',
+      id: 'main',
+      port: 2222,
+      account: 'deploy',
+      sources: [src('port', 'person', 2222, '2026-12-10', ''), src('account', 'person', 'deploy', '2026-12-10', '')],
+      conflict: true,
+      differs: [{ field: 'port', value: 22, kind: 'configuration', date: day('2026-12-09'), basis: 'sshd_config: Port 22' }],
+      reached_from: [CORE],
+      last_used: day('2026-12-14'),
+      last_check: { status: 'answers', detail: 'SSH-2.0-OpenSSH_9.6p1', date: '2026-12-14T08:40:00Z', target: 'web01.example.test:2222', core: CORE },
+    }),
+    entry({
+      protocol: 'web',
+      id: 'proxmox',
+      url: 'https://web01.example.test:8006/',
+      product: 'Proxmox VE',
+      sources: [agentPort, src('product', 'agent', 'Proxmox VE', '2026-12-08', 'pveversion', { author: 'claude:7f3c9a10-0000-4000-8000-000000000001' })],
+      needs_confirmation: true,
+    }),
+    entry({
+      protocol: 'rdp',
+      id: 'main',
+      port: 3389,
+      sources: [src('port', 'configuration', 3389, '2026-11-20', 'xrdp.ini: port=3389', { gone_at: day('2026-12-01') })],
+      outdated: { reason: 'gone', since: day('2026-12-01') },
+      last_check: { status: 'no_answer', detail: 'connection refused', date: '2026-12-13T16:05:00Z', target: 'web01.example.test:3389', core: CORE },
+    }),
+    entry({
+      protocol: 'vnc',
+      id: 'console',
+      display: 1,
+      label: 'Console of the build user',
+      via: 'demo-admin@jump.example.test:22',
+      sources: [src('display', 'person', 1, '2026-12-05', ''), src('via', 'person', 'demo-admin@jump.example.test:22', '2026-12-05', '')],
+    }),
+  ]
+}
+const RETIRED = (): AccessEntry =>
+  entry({ protocol: 'ssh', id: 'old', port: 22022, account: 'root', retired: true, sources: [src('port', 'person', 22022, '2026-10-02', '')] })
+
+/** db01: a plain RDP server read from the configuration and a direct VNC display. */
+const db01 = (): AccessEntry[] => [
+  entry({ protocol: 'rdp', id: 'main', port: 3389, account: 'demo-admin', domain: 'EXAMPLE', sources: [src('port', 'configuration', 3389, '2026-12-01', 'TermService listening on 3389')] }),
+  entry({ protocol: 'vnc', id: 'main', port: 5900, sources: [src('port', 'connection', 5900, '2026-12-11', 'connected')], reached_from: [CORE], last_used: day('2026-12-11') }),
+]
+
+export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[]; set: (s: SessionRow[]) => void }) {
+  const mode = q.get('access')
+  const store = new Map<string, AccessEntry[]>()
+  const probed = new Set<string>()
+  const entriesOf = (hostId: string) => {
+    if (!store.has(hostId)) store.set(hostId, mode === 'none' ? [] : hostId === K.WEB01 ? [...web01(), RETIRED()] : hostId === K.DB01 ? db01() : [])
+    return store.get(hostId)!
+  }
+  const fail = (code: string, data?: Record<string, unknown>): never => {
+    throw { code, data }
+  }
+  const view = (hostId: string, retired: boolean): HostAccess => ({
+    host_id: hostId,
+    entries: entriesOf(hostId).filter((e) => retired || !e.retired),
+    fingerprints: [{ kind: 'ssh-host-key', algorithm: 'ED25519', value: 'SHA256:FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake00' }],
+    probe: mode === 'none' || hostId === K.BARE || hostId === K.MAIL01 ? (probed.has(hostId) ? 'done' : 'pending') : 'done',
+    probed_at: probed.has(hostId) ? new Date().toISOString() : null,
+  })
+
+  // ---- the person's sessions
+  const asked: HandoverQuestion[] = []
+  const claude = { kind: 'agent' as const, id: 'conv-dem', cli: 'claude' as const, terminal: 'term-agent-1' }
+  const person = (custody: PersonView['custody'], delegate: PersonView['delegate'], request: PersonView['request'], hostId: string | null, differs = false): PersonView => ({
+    custody,
+    by: 'operator',
+    delegate,
+    request,
+    requests: request ? 1 : 0,
+    host_id: hostId,
+    host_differs: differs,
+    logged_in: true,
+  })
+  const personRows = (): SessionRow[] => [
+    {
+      kind: 'ssh', name: 'user-web01', target: 'deploy@web01.example.test:2222', host: 'web01.example.test', systems: ['Demo shop'], system_assigned: true,
+      account: 'deploy', phase: 'ready', state: 'READY', holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null,
+      person: person(q.get('handover') ? 'requested' : 'yours', null, q.get('handover') ? claude : null, K.WEB01, q.get('hostdiffers') === '1'),
+    },
+    {
+      kind: 'rdp', name: 'user-win-app01', target: 'win-app01.example.test:3389', host: 'WIN-APP01', systems: ['Demo shop'], system_assigned: true,
+      account: 'EXAMPLE\\demo-admin', phase: 'ready', state: 'READY', holder: claude, lease_left_secs: 480, paused: null, jobs: [], last_command: null,
+      desktop: { width: 1280, height: 800 }, person: person('with_agent', claude, null, null),
+    },
+    {
+      kind: 'web', name: 'user-web01-proxmox', target: 'https://web01.example.test:8006/', host: 'web01.example.test', systems: ['Demo shop'], system_assigned: true,
+      account: '', phase: 'ready', state: 'READY', holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null,
+      desktop: { width: 1280, height: 800 },
+      web: {
+        origin: 'https://web01.example.test:8006',
+        url: 'https://web01.example.test:8006/',
+        title: 'web01 - Proxmox Virtual Environment',
+        purpose: '',
+        tabs: [{ tab: 'tab-pve-1', url: 'https://web01.example.test:8006/', title: 'web01 - Proxmox Virtual Environment', current: true }],
+        dialog: null,
+        placement: 'core',
+      },
+      person: person('requested', null, { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' }, K.WEB01),
+    },
+  ]
+  const asked_at_ms = Date.now() - 20_000
+  const question: HandoverQuestion = {
+    id: 7,
+    kind: 'session_handover',
+    protocol: 'ssh',
+    session: 'user-web01',
+    target: 'deploy@web01.example.test:2222',
+    host_id: K.WEB01,
+    conversation: 'conv-dem-0000-4000-8000-000000000001',
+    asker: claude,
+    purpose: 'The demo-app service fails after the update. I want to read its journal and restart it once I know why.',
+    inherits: 'shell',
+    share_lines_asked: 50,
+    share_lines_max: 1000,
+    asked_at_ms,
+    expires_at_ms: asked_at_ms + 300_000,
+  }
+  /** Copilot CLI asks for the person's web panel (its row says so from the start, with person=1). */
+  const webQuestion: HandoverQuestion = {
+    id: 8,
+    kind: 'session_handover',
+    protocol: 'web',
+    session: 'user-web01-proxmox',
+    target: 'https://web01.example.test:8006/',
+    host_id: K.WEB01,
+    conversation: 'conv-de2-0000-4000-8000-000000000002',
+    asker: { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' },
+    purpose: 'Check whether the nightly backup job of VM 104 ran.',
+    inherits: 'page',
+    share_lines_asked: 0,
+    share_lines_max: 0,
+    asked_at_ms,
+    expires_at_ms: asked_at_ms + 300_000,
+  }
+  /** The readiness check's fixed English sentences, as the core sends them (crates/ssh/src/manager/person.rs). */
+  const NOT_READY: Record<string, string> = {
+    command_line: 'text on the command line (typed since the last Enter): clear it with Ctrl-U or finish the command, then grant again',
+    program_running: 'a program is running (the terminal is not at a free shell prompt)',
+    shell: "the shell is not one the agents' tools work with (fish, csh or tcsh?): type bash or sh first, then grant again",
+  }
+  const outcome = (qn: HandoverQuestion, result: string, reason?: string) =>
+    void emit('session-handover-outcome', { id: qn.id, protocol: qn.protocol, session: qn.session, conversation: qn.asker.id, outcome: result, ...(reason ? { reason } : {}) })
+  const setRow = (kind: string, name: string, change: Partial<SessionRow>) => rows.set(rows.get().map((s) => (s.kind === kind && s.name === name ? { ...s, ...change } : s)))
+  let opened = 0
+
+  function handle(cmd: string, args: Record<string, unknown>): { value: unknown } | undefined {
+    const hostId = String(args.hostId ?? '')
+    switch (cmd) {
+      case 'host_access':
+        if (mode === 'fail') fail('kb_unavailable')
+        if (!HOSTS_KNOWN(hostId)) fail('kb_unknown_host')
+        return { value: view(hostId, Boolean(args.includeRetired)) }
+      case 'kb_access_set': {
+        if (q.get('accesserr') === 'secret') fail('kb_access_secret', { detail: 'password-like value' })
+        const list = entriesOf(hostId)
+        const id = String(args.id ?? (args.protocol === 'web' ? 'panel' : 'main'))
+        const fields = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via'] as const
+        const old = list.find((e) => e.protocol === args.protocol && e.id === id)
+        const next = entry({ ...(old ?? { protocol: String(args.protocol), id, sources: [] }), retired: false, needs_confirmation: false, winner: 'person' })
+        for (const f of fields) if (args[f] !== undefined) (next as unknown as Record<string, unknown>)[f] = args[f]
+        next.sources = [...fields.filter((f) => args[f] !== undefined).map((f) => src(f, 'person', args[f] as string, '2026-12-15', '')), ...(old?.sources ?? [])]
+        store.set(hostId, [...list.filter((e) => e !== old), next])
+        return { value: next }
+      }
+      case 'kb_access_confirm': {
+        const e = entriesOf(hostId).find((x) => x.protocol === args.protocol && x.id === args.id) ?? fail('kb_access_unknown_entry')
+        Object.assign(e, { needs_confirmation: false, winner: 'person', sources: e.sources.map((s) => ({ ...s, kind: 'person' as const, author: undefined })) })
+        return { value: e }
+      }
+      case 'kb_access_retire': {
+        const e = entriesOf(hostId).find((x) => x.protocol === args.protocol && x.id === args.id) ?? fail('kb_access_unknown_entry')
+        e.retired = true
+        return { value: e }
+      }
+      case 'access_check': {
+        const e = entriesOf(hostId).find((x) => x.protocol === args.protocol && x.id === args.id) ?? fail('kb_access_unknown_entry')
+        if (e.protocol === 'vnc' && e.via) return { value: { host_id: hostId, protocol: e.protocol, entry: e.id, target: null, checked: false, last_check: null } }
+        const target = e.url ?? `${e.address ?? 'web01.example.test'}:${e.port ?? 5900 + (e.display ?? 0)}`
+        e.last_check = { status: e.protocol === 'rdp' ? 'no_answer' : 'answers', detail: e.protocol === 'web' ? 'HTTP 200, title: Proxmox Virtual Environment' : e.protocol === 'rdp' ? 'connection refused' : 'SSH-2.0-OpenSSH_9.6p1', date: new Date().toISOString(), target, core: CORE }
+        return { value: { host_id: hostId, protocol: e.protocol, entry: e.id, target, checked: true, last_check: e.last_check } }
+      }
+      case 'access_probe_defaults': {
+        if (q.get('probe') === 'fail') fail('kb_invalid', { detail: 'no address' })
+        if (q.get('probe') === 'slow') return { value: new Promise(() => {}) }
+        if (args.auto && probed.has(hostId)) return { value: { host_id: hostId, core: CORE, auto: true, skipped: true, probe: 'done', probed_at: null, results: [], suggestions: [] } }
+        probed.add(hostId)
+        const address = hostId === K.BARE ? '192.0.2.40' : 'mail01.example.test'
+        const found = hostId === K.MAIL01 ? [] : [
+          { protocol: 'ssh' as const, address, port: 22, id: 'main', detail: 'SSH-2.0-OpenSSH_9.2p1 Debian-2', set: { hostId, protocol: 'ssh', id: 'main', port: 22, basis: 'answered on port 22' } },
+          { protocol: 'vnc' as const, address, port: 5900, id: 'main', detail: 'RFB 003.008', set: { hostId, protocol: 'vnc', id: 'main', port: 5900, basis: 'answered on port 5900' } },
+        ]
+        const r: Probed = {
+          host_id: hostId, core: CORE, auto: Boolean(args.auto), skipped: false, probe: 'done', probed_at: new Date().toISOString(),
+          results: [{ address, port: 3389, protocol: 'rdp', status: 'no_answer', detail: 'timed out' }],
+          suggestions: found,
+        }
+        return { value: new Promise((res) => setTimeout(() => res(r), 600)) }
+      }
+      // The person's own sessions (stubs against design 10).
+      case 'user_ssh_open': {
+        if (q.get('connecterr') === '1') fail('person_session_open')
+        const name = `user-${String((args.address as string) ?? 'host').split('.')[0]}${opened++ ? `-${opened}` : ''}`
+        rows.set([...rows.get(), { ...personRows()[0], name, target: `${args.account ?? 'operator'}@${args.address}:${args.port}`, account: String(args.account ?? 'operator'), person: person('yours', null, null, (args.hostId as string) ?? null) }])
+        return { value: { session: name, terminal: `term-person-${opened}` } }
+      }
+      case 'user_rdp_open':
+      case 'user_vnc_open':
+      case 'user_web_open': {
+        if (q.get('connecterr') === '1') fail('person_session_open')
+        const kind = cmd.slice(5, 8) as 'rdp' | 'vnc' | 'web'
+        const name = `user-web01-${kind}${opened++ ? `-${opened}` : ''}`
+        rows.set([...rows.get(), { ...personRows()[kind === 'web' ? 2 : 1], kind, name, person: person('yours', null, null, (args.hostId as string) ?? null), holder: null }])
+        if (kind === 'web') return { value: { session: name, url: 'https://web01.example.test:8006/', placement: 'core', external: true } }
+        return { value: { session: name } }
+      }
+      case 'web_open_external':
+        return { value: { url: 'https://web01.example.test:8006/' } }
+      case 'session_take_back':
+        if (args.kind !== 'ssh' && args.kind !== 'web') fail('session_failed', { kind: 'unsupported', detail: `Taking back a ${String(args.kind)} session is not supported yet.` })
+        setRow(String(args.kind), String(args.name), { person: person('yours', null, null, K.WEB01), holder: null, lease_left_secs: null, paused: null })
+        return { value: null }
+      case 'sessions_prompts_pending':
+        return { value: { questions: asked } }
+      case 'sessions_prompt_answer': {
+        // The core answers at once; the queue changes and the outcome follows as events.
+        if (args.choice === 'refuse' && args.shareLines !== undefined) fail('prompt_answer_kind', { detail: 'shareLines goes only with grant' })
+        const i = asked.findIndex((x) => x.id === args.id)
+        if (i < 0) fail('prompt_not_found', { detail: `no open question ${String(args.id)}` })
+        const qn = asked.splice(i, 1)[0]
+        void emit('sessions-prompts', { questions: asked })
+        const err = q.get('handovererr')
+        setTimeout(() => {
+          if (args.choice === 'grant' && err) {
+            setRow(qn.protocol, qn.session, { person: person('yours', null, null, K.WEB01), holder: null })
+            outcome(qn, 'not_ready', NOT_READY[err] ?? err)
+          } else if (args.choice === 'grant') {
+            setRow(qn.protocol, qn.session, { person: person('with_agent', qn.asker, null, K.WEB01), holder: qn.asker })
+            outcome(qn, 'granted')
+          } else {
+            setRow(qn.protocol, qn.session, { person: person('yours', null, null, K.WEB01), holder: null })
+            outcome(qn, 'refused')
+          }
+        }, 120)
+        return { value: null }
+      }
+      default:
+        return undefined
+    }
+  }
+  function HOSTS_KNOWN(id: string): boolean {
+    return Object.values(HOSTS).includes(id) || kb.systems.some((s) => s.hosts.some((h) => h.host_id === id)) || kb.unassigned.some((h) => h.host_id === id)
+  }
+
+  const until = async (fn: () => unknown, ms = 5000) => {
+    const end = performance.now() + ms
+    while (!fn() && performance.now() < end) await new Promise((r) => setTimeout(r, 30))
+  }
+  const el = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)
+  const type = (input: HTMLInputElement | null, v: string) => {
+    if (!input) return
+    input.value = v
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  /** Scrolls the nearest scrolling box of `target` so that it starts at the box's top; the page itself stays put. */
+  function scrollToTop(target: Element | null | undefined): void {
+    let box = target?.parentElement ?? null
+    while (box && !(box.scrollHeight > box.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(box).overflowY))) box = box.parentElement
+    if (!box || !target) return
+    box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top
+  }
+
+  async function scenario(): Promise<void> {
+    if (q.get('person') === '1') {
+      rows.set([...rows.get(), ...personRows()])
+      const tab = q.get('persontab')
+      if (tab === 'ssh') openPersonView('user-web01', 'web01.example.test', shownCore())
+      if (tab === 'rdp') openDesktopTab('user-win-app01', 'rdp', shownCore())
+      if (tab === 'web') openDesktopTab('user-web01-proxmox', 'web', shownCore())
+      // Copilot's question for the web panel: on that tab, and in the panel's person rows when no other question is shown.
+      if (tab === 'web' || (q.get('panel') === 'sessions' && !q.get('handover'))) {
+        asked.push(webQuestion)
+        void emit('sessions-prompts', { questions: asked })
+        // On its tab the person came from the notification (its Answer), as in handover=answer.
+        if (tab === 'web') {
+          await until(() => el('[data-testid=toast-handover-answer]'))
+          el<HTMLElement>('[data-testid=toast-handover-answer]')?.click()
+        }
+      }
+      if (q.get('panel') === 'sessions') {
+        // The person's rows come after the agents' sessions: the panel is scrolled to the first of them.
+        await until(() => el('[data-testid=session-person]'))
+        await new Promise((r) => setTimeout(r, 150))
+        scrollToTop(el('[data-testid=session-person]')?.closest('[data-testid=session-row]'))
+      }
+    }
+    if (q.get('handover')) {
+      asked.push(question)
+      void emit('sessions-prompts', { questions: asked })
+      await until(() => el('[data-testid=toast-handover]'))
+      if (q.get('handover') === 'answer') el<HTMLElement>('[data-testid=toast-handover-answer]')?.click()
+      if (q.get('handovererr')) {
+        await until(() => el('[data-testid=handover-grant]'))
+        await new Promise((r) => setTimeout(r, 150))
+        el<HTMLElement>('[data-testid=handover-grant]')?.click()
+        await until(() => el('[data-testid=toast-handover-not-ready]'))
+      }
+      if (q.get('handover') === 'timeout') {
+        asked.splice(asked.indexOf(question), 1)
+        void emit('sessions-prompts', { questions: asked })
+        setRow(question.protocol, question.session, { person: person('yours', null, null, K.WEB01) })
+        outcome(question, 'timed_out')
+        await until(() => el('[data-testid=toast-handover-timed-out]'))
+      }
+    }
+    // The ways into the host shown in the Systems view: what the automatic probe found, and the list scrolled into view.
+    if (q.get('view') === 'kb') {
+      if (q.get('kbsel') === 'bare' && !q.get('probe')) await until(() => el('[data-testid=access-suggestions]') || el('[data-testid=access-probed-nothing]'))
+      if (q.get('kbscroll') === 'access') {
+        await until(() => el('[data-testid=access-entry]'))
+        scrollToTop(el('[data-testid=access]'))
+      }
+    }
+    const want = q.get('connect') ?? q.get('ask') ?? (q.get('picker') ? 'any' : null) ?? (q.get('accessdialog') ? 'any' : null)
+    if (!want) return
+    if (!kb.loaded) await reloadKb()
+    await until(() => kb.loaded)
+    const connect = q.get('connect')
+    if (connect && HOSTS[connect]) {
+      openConnect(HOSTS[connect], q.get('connectway'))
+      await until(() => el('[data-testid=connect-fields]') || el('[data-testid=connect-none]'))
+      if (q.get('connectcore')) {
+        await nextTick()
+        const s = el<HTMLSelectElement>('[data-testid=connect-core]')
+        const opt = s && [...s.options].find((o) => o.textContent?.toLowerCase().includes(q.get('connectcore')!) || o.value.includes(q.get('connectcore')!))
+        if (s && opt) {
+          s.value = opt.value
+          s.dispatchEvent(new Event('change', { bubbles: true }))
+        }
+      }
+      if (q.get('connecterr') === '1') {
+        await nextTick()
+        el<HTMLElement>('[data-testid=connect-ok]')?.click()
+        await until(() => el('[data-testid=connect-problem]'))
+      }
+      if (connect === 'bare' || connect === 'mail01') {
+        await new Promise((r) => setTimeout(r, 100))
+        await until(() => !el('.connect-dialog .access-probing'))
+      }
+    }
+    const ask = q.get('ask')
+    if (ask && HOSTS[ask]) {
+      openAskAgent(HOSTS[ask])
+      await until(() => el('[data-testid=ask-agent-dialog]'))
+    }
+    if (q.get('picker') === '1') {
+      connectUi.picker = true
+      await until(() => el('[data-testid=picker-query]'))
+      if (q.get('pickq')) type(el<HTMLInputElement>('[data-testid=picker-query]'), q.get('pickq')!)
+    }
+    const dlg = q.get('accessdialog')
+    if (dlg) {
+      const hostId = kb.selected?.kind === 'host' ? kb.selected.id : K.WEB01
+      const edit = dlg === 'edit' ? (entriesOf(hostId).find((e) => e.protocol === (q.get('accessproto') ?? 'ssh')) ?? null) : null
+      openEntryDialog(hostId, dlg === 'add' ? ((q.get('accessproto') as 'ssh') ?? null) : null, edit)
+      await until(() => el('[data-testid=access-entry-dialog]'))
+      const err = q.get('accesserr')
+      if (err === 'invalid') {
+        type(el<HTMLInputElement>('[data-testid=access-entry-port]'), '70000')
+        el<HTMLElement>('[data-testid=access-entry-save]')?.click()
+        await until(() => el('.access-entry-dialog [aria-invalid=true]'))
+      }
+      if (err === 'secret') {
+        type(el<HTMLInputElement>('[data-testid=access-entry-port]'), '22')
+        type(el<HTMLInputElement>('[data-testid=access-entry-label]'), 'fake-token-not-a-secret')
+        el<HTMLElement>('[data-testid=access-entry-save]')?.click()
+        await until(() => el('[data-testid=access-entry-problem]'))
+      }
+    }
+  }
+
+  return { handle, scenario }
+}

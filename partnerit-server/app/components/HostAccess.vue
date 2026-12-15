@@ -12,6 +12,9 @@ const { t, te, n } = useI18n()
 
 const protocol = (name: string) => (te(`knowledge.channel.${name}`) ? t(`knowledge.channel.${name}`) : name)
 /** A source's value counts as the winner of its field when it is the first one listed for that field. */
+/** The icon of a source kind, next to its words: a person, the host's own configuration, a connection, an agent's suggestion. */
+const KIND_ICON = { person: 'user', configuration: 'device', connection: 'link', agent: 'question' } as const
+const kindIcon = (kind: string) => KIND_ICON[kind as keyof typeof KIND_ICON] ?? 'info'
 const winners = (entry: AccessEntry) => new Set(entry.sources.filter((s, i, all) => all.findIndex((o) => o.field === s.field) === i).map((s) => s.fact_id))
 </script>
 
@@ -59,12 +62,12 @@ const winners = (entry: AccessEntry) => new Set(entry.sources.filter((s, i, all)
             </td>
             <td :data-label="t('knowledge.access.state')">
               <span class="cell-lines">
-                <span v-if="entry.winner" class="state-text"><AppIcon name="user" /><span>{{ t(`knowledge.access.kind.${entry.winner}`) }}</span></span>
+                <span v-if="entry.winner" class="state-text"><AppIcon :name="kindIcon(entry.winner)" /><span>{{ t(`knowledge.access.kind.${entry.winner}`) }}</span></span>
                 <span v-if="entry.conflict" class="badge badge-warning" data-access-conflict><AppIcon name="conflict" /><span>{{ t('knowledge.conflict') }}</span></span>
                 <span v-if="entry.outdated" class="badge" data-access-outdated><AppIcon name="minus-circle" /><span>{{ t('knowledge.access.outdated', { when: utcTime(entry.outdated.since, false) }) }}</span></span>
-                <span v-if="entry.needs_confirmation" class="badge"><span>{{ t('knowledge.access.toConfirm') }}</span></span>
-                <span v-if="entry.retired" class="badge" data-access-retired><span>{{ t('knowledge.access.retired') }}</span></span>
-                <span v-if="entry.last_used" class="cell-sub">{{ t('knowledge.access.lastUsed') }} {{ entry.last_used }}</span>
+                <span v-if="entry.needs_confirmation" class="badge badge-warning" data-access-confirm><AppIcon name="question" /><span>{{ t('knowledge.access.toConfirm') }}</span></span>
+                <span v-if="entry.retired" class="badge" data-access-retired><AppIcon name="ban" /><span>{{ t('knowledge.access.retired') }}</span></span>
+                <span v-if="entry.last_used" class="cell-sub">{{ t('knowledge.access.lastUsed') }} <TimeUtc :value="entry.last_used" minutes /></span>
                 <span v-if="entry.reached_from.length" class="cell-sub">{{ t('knowledge.access.reachedFrom') }} {{ entry.reached_from.join(', ') }}</span>
               </span>
             </td>

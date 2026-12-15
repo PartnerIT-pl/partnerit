@@ -129,7 +129,10 @@
     "session_failed_kind": {
       "view_not_open": "The view of this session is no longer open, so your keys and pointer did not reach it. Open the view again.",
       "no_session": "This session no longer exists.",
-      "not_paused": "Take control of the session first: the agents still have it."
+      "not_paused": "Take control of the session first: the agents still have it.",
+      "unsupported": "Taking back this kind of session is not possible yet.",
+      "not_delegated": "The session is not handed to an agent, so there is nothing to take back.",
+      "custody": "The session could not be taken back: {detail}"
     },
     "agent_cli_not_logged_in": "{name} is not logged in on the PartnerIT core's computer, so the agent was not started.",
     "file_too_large": "The file is larger than the core takes ({limit}).",
@@ -186,7 +189,35 @@
     "install_not_running": "The installation is not running.",
     "windows_probe_incomplete": "The check in the Windows session did not finish.",
     "install_session_not_shown": "The Windows session of this installation is not open, so it cannot be shown.",
-    "install_view_bad_input": "The session did not accept that key or mouse event."
+    "install_view_bad_input": "The session did not accept that key or mouse event.",
+    "person_session_open": "You already have a session open to this host through this core. Switch to its tab, or close it first.",
+    "user_ssh_open_failed": "The session did not open: {detail}",
+    "user_ssh_open_failed_kind": {
+      "no_address": "The way in has no address, and the host has none recorded. Add an address to the way in.",
+      "no_account": "Enter an account name: the way in has none.",
+      "bad_target": "The address, port or account name cannot be used for an SSH connection.",
+      "no_entry": "This way in is no longer recorded for the host."
+    },
+    "session_handed_over": "The session is handed to an agent, so your keys do not reach it. Pause the agent or take the session back first.",
+    "session_handing_over": "The session is being handed over to an agent right now; your keys did not reach it.",
+    "session_ended": "The session has ended.",
+    "not_ready": "The session could not be handed over now. Try again in a moment.",
+    "services_not_running": "The window's services are not running yet. Wait a moment and answer again.",
+    "user_web_open_failed": "The web panel did not open: {detail}",
+    "user_web_open_failed_kind": {
+      "no_url": "The way in has no address. Add one to the way in.",
+      "no_entry": "This way in is no longer recorded for the host.",
+      "bad_url": "The address cannot be opened as a web page (only http and https addresses can).",
+      "blocked_secret": "The address holds what looks like a password or a token, so it is not opened. Record the way in without it.",
+      "no_browser": "The core has no browser to open the page with. Install Chromium or Google Chrome on its computer.",
+      "launch_failed": "The core's browser did not start.",
+      "unsupported_platform": "The core's system cannot run the web panels yet.",
+      "web_window_detached": "The page runs on this computer, and this window is not linked to the core right now. Wait until it is linked again."
+    },
+    "web_open_external_failed": "The address for your browser was refused: {detail}",
+    "web_open_external_failed_kind": {
+      "not_local_core": "Only this computer's core can open a page in your own browser."
+    }
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -445,7 +476,7 @@
       "cli": "Agent",
       "directory": "Working directory",
       "directoryHelp": "The agent works in this directory. ~ is your home directory.",
-      "guardHelp": "The agent runs in a new tab with the application's tools and guards, without your own skills, plugins and instructions.",
+      "guardHelp": "The agent runs in a new tab with your own configuration of its CLI. The application adds its guards, its tools and its instructions on top; settings that a project would bring in without your choice stay out.",
       "submit": "Start",
       "cancel": "Cancel",
       "options": "Agent and directory",
@@ -992,6 +1023,7 @@
     "copy": "Copy the selection in a terminal",
     "paste": "Paste into a terminal",
     "knowledge": "Open or close the systems",
+    "connect": "Connect to a host",
     "desktopControl": "Take or give back control of the remote desktop shown",
     "remoteCtrlAltDel": "Ctrl+Alt+Del in a remote desktop you control",
     "remoteSwitch": "Switch programs in a remote desktop you control",
@@ -1303,7 +1335,12 @@
       "kb_invalid": "The application did not accept the request.",
       "kb_unknown_system": "This system is no longer in the registry.",
       "kb_unknown_host": "This host is no longer in the registry.",
-      "kb_error": "The knowledge base could not be read or written. Try again."
+      "kb_error": "The knowledge base could not be read or written. Try again.",
+      "kb_access_secret": "This looks like a password, a key or a token. A way in holds no secrets: the window asks for the password when it connects.",
+      "kb_access_unknown_entry": "This way in is no longer recorded: it was retired or changed in the meantime.",
+      "kb_access_unknown_fact": "This value changed in the meantime. Look at the entry again and confirm it once more.",
+      "access_check_unsupported": "This kind of entry cannot be checked; connecting shows whether it works.",
+      "access_check_no_target": "The entry has no address to check. Add an address to it, or record the host's own address."
     },
     "placements": {
       "title": "Systems of this host",
@@ -2693,6 +2730,253 @@
       "closes": "The connection closes when you close it, when no display session needs it, or when someone signs in at the computer.",
       "cancel": "Cancel",
       "ok": "Open the session"
+    }
+  },
+  "connect": {
+    "protocol": {
+      "ssh": "SSH",
+      "rdp": "Remote desktop (RDP)",
+      "vnc": "VNC",
+      "web": "Web panel",
+      "other": "{protocol}"
+    },
+    "kind": {
+      "person": "from you",
+      "configuration": "from the configuration",
+      "connection": "from a connection",
+      "agent": "from an agent"
+    },
+    "source": {
+      "person": "Yours, {date}",
+      "configuration": "From the configuration, {date}",
+      "configurationToConfirm": "From the configuration, to be confirmed, {date}",
+      "connectionFrom": "Used for a connection through {core}, {date}",
+      "connection": "Used for a connection, {date}",
+      "agentBy": "Suggested by {agent}, {date}",
+      "agent": "Suggested by an agent, {date}"
+    },
+    "check": {
+      "answers": "Answers as expected ({detail}). Checked through {core}, {date}",
+      "other": "Something else answers ({detail}). Checked through {core}, {date}",
+      "noAnswer": "No answer. Checked through {core}, {date}",
+      "notFromHere": "This entry cannot be checked from here: VNC through SSH shows whether it works only when you connect."
+    },
+    "mark": {
+      "retired": "Retired",
+      "confirm": "To be confirmed",
+      "conflict": "Values differ",
+      "gone": "Gone from the configuration since {date}",
+      "silent": "Did not answer"
+    },
+    "field": {
+      "address": "Address",
+      "port": "Port",
+      "display": "Display",
+      "url": "URL",
+      "product": "Product",
+      "label": "Your label",
+      "account": "Account name",
+      "domain": "Domain",
+      "via": "Through SSH"
+    },
+    "list": {
+      "title": "Ways in",
+      "none": "No way into this host is recorded yet.",
+      "account": "account {account}",
+      "via": "through SSH {via}",
+      "domain": "domain {domain}",
+      "differs": "{field} differs: {value} ({source}, {date})",
+      "confirmed": "Confirmed: {target}. It is your own entry now.",
+      "retired": "Retired: {target}. It stays in the history; Show retired brings it back into view.",
+      "hint": "Ways in are kept in this core's knowledge base and synchronised. No password is ever stored here."
+    },
+    "action": {
+      "connect": "Connect",
+      "connectHost": "Connect",
+      "confirm": "Confirm",
+      "check": "Check",
+      "checking": "Checking…",
+      "edit": "Edit",
+      "retire": "Retire",
+      "add": "Add…",
+      "probe": "Check the default ports",
+      "ask": "Ask an agent to find it",
+      "showRetired": "Show retired"
+    },
+    "suggest": {
+      "probing": "Checking the default ports through {core}…",
+      "probingShort": "Checking the default ports…",
+      "title": "Found on the default ports",
+      "line": "{protocol} on {target}: {detail}",
+      "add": "Add",
+      "drop": "Dismiss",
+      "added": "Added: {protocol} on {target}.",
+      "found": "Found on the default ports: {n}",
+      "nothing": "Nothing answered on the default ports.",
+      "nothingFrom": "Nothing answered on the default ports (checked through {core}).",
+      "hint": "Checked through {core}; another core may see other ports. Add what you want to keep, the rest is forgotten."
+    },
+    "dialog": {
+      "title": "Connect to {host}",
+      "way": "Way in",
+      "none": "No way into this host is recorded yet. Add one, check the default ports, or ask an agent to find it.",
+      "hint": "No password is asked here: the window asks for one when the connection needs it.",
+      "accountHint": "For this connection only; the entry stays as it is.",
+      "portInvalid": "Enter a whole number: a port from 1 to 65535, a display from 0 to 99.",
+      "core": "Through the core",
+      "coresReached": "Has connected to this host",
+      "coresOther": "Has not connected to this host yet",
+      "coreUsed": "{core} (last {date})",
+      "coreNever": "{core}",
+      "coreOnly": "Core: {core}",
+      "coreHint": "The core whose registry you are looking at.",
+      "coreOtherHint": "Another core: it gets the address, the port and the account name, and checks the host's keys against those recorded here.",
+      "confirmAgent": "{agent} suggested this way in on {date}: “{basis}”. Connecting confirms it as yours.",
+      "confirmConfiguration": "Read from the configuration on {date} and not confirmed yet. Connecting confirms it as yours.",
+      "confirmConnect": "Confirm and connect",
+      "connect": "Connect",
+      "cancel": "Cancel",
+      "external": "Copy the address for your browser",
+      "vncUnencrypted": "VNC is not encrypted: the picture and everything you type cross the network in the clear. Use it only on a network you trust, or record the way in through SSH.",
+      "vncVia": "Through SSH {via}: the VNC traffic is encrypted.",
+      "webLocal": "Opens in a tab of this window, through the local core.",
+      "webCore": "Opens in a tab of this window, through the chosen core: the page sees that core's network.",
+      "copiedExternally": "The address is copied; paste it into your browser: {url}"
+    },
+    "entry": {
+      "addTitle": "Add a way into {host}",
+      "editTitle": "Edit a way into {host}",
+      "noSecret": "No password, key or token goes here: the window asks for the password when it connects.",
+      "protocol": "Protocol",
+      "addressHint": "Leave it empty to use the host's own address, {address}.",
+      "addressHintNone": "A host name or an IP address.",
+      "portHintVnc": "Or a display instead of a port: display 1 is port 5901.",
+      "accountHint": "The account name only.",
+      "urlHint": "The panel's whole address, with https://",
+      "productHint": "What the panel is, for example Proxmox or iDRAC.",
+      "labelHint": "Your own name for it, shown in the list.",
+      "viaHint": "An SSH server that reaches the VNC server, written as in the example. The VNC traffic then goes encrypted.",
+      "portInvalid": "A port is a whole number from 1 to 65535.",
+      "displayInvalid": "A display is a whole number from 0 to 99.",
+      "urlInvalid": "Enter an address that starts with http:// or https://.",
+      "urlNeeded": "Enter the panel's address.",
+      "viaInvalid": "Write it as in the example: an account name, a host and, if needed, a port.",
+      "portOrDisplay": "Enter a port or a display.",
+      "portNeeded": "Enter a port.",
+      "save": "Save",
+      "add": "Add",
+      "saved": "Saved: {protocol} for {host}.",
+      "added": "Added: {protocol} for {host}.",
+      "viaPlaceholder": "account@host:22"
+    },
+    "picker": {
+      "title": "Connect to a host",
+      "label": "Host",
+      "hint": "Type part of a name, an address or a system. Enter takes the first host; the down arrow goes into the list.",
+      "count": "Hosts: {n}",
+      "list": "Hosts",
+      "none": "This core's registry has no hosts yet. A host appears here after its first connection."
+    },
+    "ask": {
+      "title": "Ask an agent to find the ways into {host}",
+      "text": "The task below is typed into the agent's prompt without Enter: you read it there and send it yourself.",
+      "task": "Task for the agent",
+      "taskHint": "In English, like everything the application gives agents. Change it as you like.",
+      "to": "Agent",
+      "new": "Start a new agent",
+      "start": "Start an agent",
+      "type": "Type into its prompt",
+      "typed": "The task is in the agent's prompt. Read it and press Enter to send it.",
+      "readyTitle": "{agent} has started",
+      "readyText": "Type the task about {host} into its prompt?",
+      "typeNow": "Type the task"
+    }
+  },
+  "person": {
+    "agentTab": "{cli}, tab {tab}",
+    "agentConversation": "{cli} (conversation {id})",
+    "agentUnknown": "An agent",
+    "takeBack": "Take back",
+    "bar": {
+      "yoursTitle": "Your session.",
+      "yours": {
+        "ssh": "Only your keys reach {name}; no agent can use it.",
+        "rdp": "Only you control {name}; no agent can use it.",
+        "vnc": "Only you control {name}; no agent can use it.",
+        "web": "Only you use {name}; no agent can use it."
+      },
+      "requestedTitle": "{agent} asks for this session.",
+      "requested": "The question is below. Nothing changes until you answer.",
+      "delegatedTitle": "With {agent}.",
+      "delegated": {
+        "ssh": "You handed {name} over: the agent types in it and you watch.",
+        "rdp": "You handed {name} over: the agent controls it and you watch.",
+        "vnc": "You handed {name} over: the agent controls it and you watch.",
+        "web": "You handed {name} over: the agent uses the page and you watch."
+      },
+      "paused": {
+        "ssh": "Paused: your keys reach the session now. Resume gives it back to the agent.",
+        "rdp": "Paused: you have control now. Resume gives it back to the agent.",
+        "vnc": "Paused: you have control now. Resume gives it back to the agent.",
+        "web": "Paused: you have control now. Resume gives it back to the agent."
+      },
+      "pause": "Pause the agent",
+      "resume": "Resume the agent",
+      "opening": "Opening your session to {host}…"
+    },
+    "row": {
+      "yours": "Yours",
+      "requested": "Requested by {agent}",
+      "delegated": "With {agent} (handed over by you)",
+      "show": "Show"
+    },
+    "tab": {
+      "asks": "Request",
+      "asksTip": "An agent asks for this session",
+      "with": "With agent",
+      "withTip": "Handed to an agent"
+    },
+    "question": {
+      "title": "{agent} asks for {session}",
+      "purpose": "The agent's reason, in its own words:",
+      "gets": {
+        "shell": "The agent gets the session as it is now: the account it is logged in as (also after su or sudo), the current directory, the running programs and a forwarded SSH agent. You can take it back at any time.",
+        "desktop": "The agent gets the desktop as it is now: the screen, the mouse and the keyboard. You can take it back at any time.",
+        "page": "The agent gets the page as it is now, logged in as you are. You can take it back at any time."
+      },
+      "share": "Let the agent see earlier output",
+      "shareNone": "None",
+      "shareLines": "The last lines: {n}",
+      "shareAsked": "The agent asked for lines: {n}.",
+      "shareHint": "Secrets in them are hidden.",
+      "refuse": "Refuse",
+      "grant": "Hand it over",
+      "waiting": "Questions from agents: {n}",
+      "notReady": {
+        "commandLine": "There was text on the command line. Clear it (Ctrl+U) or finish the command; the agent can then ask again.",
+        "paused": "The session was paused.",
+        "program": "A program was running: the terminal was not at a free prompt. Wait until it finishes; the agent can then ask again.",
+        "fullscreen": "A full-screen program was running. Close it; the agent can then ask again.",
+        "login": "The login had not finished yet.",
+        "shell": "The agents' tools do not work with this shell (fish, csh or tcsh?). Type bash or sh first; the agent can then ask again.",
+        "shellSlow": "The shell did not answer the application's check in time.",
+        "busy": "Another operation on the session was still running.",
+        "otherConversation": "The session was handed to another conversation in the meantime.",
+        "other": "The core says: {reason}",
+        "unknown": "The core did not say why."
+      }
+    },
+    "toast": {
+      "asks": "{agent} asks for {session}",
+      "purpose": "“{purpose}”",
+      "answer": "Answer",
+      "returned": "{session} is yours again: {agent} gave it back."
+    },
+    "hostDiffers": "The host's key matches none of the keys recorded for this host. Check that this is the computer you meant before you type anything secret.",
+    "outcome": {
+      "notReady": "{session} was not handed over",
+      "timedOut": "The question about {session} closed without an answer",
+      "timedOutText": "Asked by {agent}. The session stays yours."
     }
   }
 }

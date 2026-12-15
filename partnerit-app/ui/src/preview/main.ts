@@ -214,6 +214,7 @@ import '../style.css'
 import * as D from './desktop-mock'
 import * as F from './fixtures'
 import { kbPreview } from './kb-mock'
+import { accessPreview } from './access-mock'
 import OMARCHY_THEMES from './omarchy-themes.json'
 import type { DesktopPalette } from '../desktop-theme'
 
@@ -457,6 +458,14 @@ const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppStat
   })
 /** The Systems view and the question about a new host: their commands and parameters are in kb-mock.ts. */
 const kbMock = kbPreview(q, standalone)
+/** The direct connections: the ways into a host and the person's own sessions; their parameters are in access-mock.ts. */
+const accessMock = accessPreview(q, {
+  get: () => sessions,
+  set: (rows) => {
+    sessions = rows
+    void emit('sessions', sessions)
+  },
+})
 /** Who caused a question of ssh (`asker=`): the conversation of the Claude Code tab, the session viewed in tab 4, or an
  * agent conversation with no open tab. */
 function placed(v: PromptsView, asker: string | null = q.get('asker')): PromptsView {
@@ -628,6 +637,8 @@ mockIPC(
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return kbAnswer.value
+    const accessAnswer = accessMock.handle(cmd, args)
+    if (accessAnswer) return accessAnswer.value
     switch (cmd) {
       case 'get_locale':
         return q.get('lang') ?? 'en'
@@ -1786,6 +1797,7 @@ async function scenario(): Promise<void> {
   if (screen === 'core-setup') await setupScenario()
   await coresScenario()
   if (screen === 'workspace') await kbMock.scenario()
+  if (screen === 'workspace') await accessMock.scenario()
   if (q.get('linknotice') === '1') {
     // The page subscribes while it starts (App.vue); the notice is sent once it listens, as the window would.
     await until(() => calls.some((c) => c.cmd === 'ssh_link_prompts_open'))

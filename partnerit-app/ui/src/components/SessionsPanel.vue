@@ -30,6 +30,11 @@
 // display and size, how many programs the agents started in it, its state (a disconnected or locked Windows session is said in words), and where it is shown
 // now (a tab, a separate window, or nowhere). "Show" opens it where the person chose for its programs before, a tab
 // the first time; moving it is done in the view itself.
+// A person's own session (design direct-connect.md 6.4; owner's decisions 3 and 10): the row says whose it is instead of
+// a holder: "Yours", "Requested by <agent>" while an agent's question is open (the question is in the row, under that
+// line, HandoverQuestion.vue), "With <agent> (handed over by you)". Its actions: Show (its tab), Audit, Take back while
+// it is handed over (and the existing pause for a short intervention), Disconnect. There is no "Hand to an agent" for
+// it: a hand-over starts only with an agent's request.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { timeOfDay } from '../datetime'
@@ -41,11 +46,14 @@ import { askedInPage, displayPlaceOf, finishAskedInPage, isDesktopKind, readWebS
 import { displayLabel, displayOwner, programNames, showDisplay } from '../display'
 import type { DisplayView } from '../api'
 import { errorText, formatTime } from '../text'
-import { displayTab, openDesktopTab, openSessionTab, workspace } from '../workspace'
+import { activate, displayTab, openDesktopTab, openPersonView, openSessionTab, personTabOf, workspace } from '../workspace'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { linkDown } from '../link'
 import { app } from '../state'
 import { warningParts } from '../launch-texts.ts'
+import { delegated, isPerson, personApi, personState, questionFor, type PersonKind } from '../person-sessions'
+import { holderWords } from '../person-text'
+import HandoverQuestion from './HandoverQuestion.vue'
 import CodeText from './ui/CodeText.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -196,9 +204,25 @@ async function act(fn: () => Promise<unknown>): Promise<boolean> {
 }
 
 function watchSession(s: SessionRow): void {
+  if (isPerson(s)) {
+    const open = personTabOf(s.kind, s.name, s.core ?? null)
+    if (open) activate(open.key)
+    else if (s.kind === 'ssh') openPersonView(s.name, s.host, s.core ?? null)
+    else if (isDesktopKind(s.kind)) openDesktopTab(s.name, s.kind, s.core ?? null)
+    return
+  }
   if (isDesktopKind(s.kind)) openDesktopTab(s.name, s.kind, s.core ?? null)
   else openSessionTab(s.name)
 }
+
+/** The person's own session in words: theirs, asked for by an agent, or handed to an agent. */
+function personText(s: SessionRow): string {
+  const st = personState(s)
+  if (st === 'delegated') return t('person.row.delegated', { agent: holderWords(t, s.person?.delegate, s.core) })
+  if (st === 'requested') return t('person.row.requested', { agent: holderWords(t, s.person?.request, s.core) })
+  return t('person.row.yours')
+}
+const takeBack = (s: SessionRow) => act(() => personApi.takeBack(s.kind as PersonKind, s.name, s.core ?? null))
 
 /** The audit view is wide; the panel would narrow it, so it makes room. */
 function showAudit(filter: { session?: string; conversation?: string }): void {
@@ -251,7 +275,7 @@ const candidates = computed<AgentView[]>(() => {
   const s = handing.value
   return services.agents.filter((a) => !a.ended && !(s?.holder?.kind === 'agent' && s.holder.terminal === a.terminal))
 })
-const canHand = (s: SessionRow) => services.agents.some((a) => !a.ended && !(s.holder?.kind === 'agent' && s.holder.terminal === a.terminal))
+const canHand = (s: SessionRow) => !isPerson(s) && services.agents.some((a) => !a.ended && !(s.holder?.kind === 'agent' && s.holder.terminal === a.terminal))
 
 function startHanding(s: SessionRow): void {
   handing.value = s
@@ -399,7 +423,14 @@ async function handOver(): Promise<void> {
               : t('sessions.paused')
         }}</span>
       </p>
-      <p v-if="s.kind !== 'tunnel'" class="holder" data-testid="session-holder" :data-kind="s.holder?.kind ?? 'free'" :data-id="s.holder?.id ?? ''">
+      <p v-if="isPerson(s)" class="holder person-holder" data-testid="session-person" :data-state="personState(s)">
+        <Icon :name="personState(s) === 'delegated' ? 'agent' : personState(s) === 'requested' ? 'message' : 'user'" />
+        <span>{{ personText(s) }}</span>
+        <span v-if="delegated(s) && s.lease_left_secs !== null" class="muted lease" data-testid="session-lease">{{ t('sessions.lease', { time: leaseLeft(s) }) }}</span>
+      </p>
+      <p v-if="s.person?.host_differs" class="session-note" data-testid="session-host-differs"><Icon name="alert" /><span>{{ t('person.hostDiffers') }}</span></p>
+      <HandoverQuestion v-if="questionFor(s.kind, s.name, s.core)" :key="`q:${s.core}:${s.kind}:${s.name}`" :q="questionFor(s.kind, s.name, s.core)!" place="panel" />
+      <p v-else-if="s.kind !== 'tunnel' && !isPerson(s)" class="holder" data-testid="session-holder" :data-kind="s.holder?.kind ?? 'free'" :data-id="s.holder?.id ?? ''">
         <Icon :name="s.holder ? 'agent' : 'dot'" />
         <span>{{ holderText(s) }}</span>
         <span v-if="s.holder" class="muted lease" data-testid="session-lease">{{ t('sessions.lease', { time: leaseLeft(s) }) }}</span>
@@ -421,18 +452,21 @@ async function handOver(): Promise<void> {
           <Icon :name="s.kind === 'web' ? 'globe' : 'monitor'" />{{ s.kind === 'web' ? t('web.row.view') : t('rdp.row.view') }}
         </button>
         <button type="button" class="btn btn-sm" data-testid="session-audit" @click="showAudit({ session: s.name })"><Icon name="list" />{{ t('sessions.audit') }}</button>
-        <button v-if="!s.paused" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="keyboard" />{{ t('rdp.control.take') }}</button>
-        <button v-else type="button" class="btn btn-sm btn-primary" data-testid="session-resume" @click="resume(s)">
+        <button v-if="delegated(s)" type="button" class="btn btn-sm btn-primary" data-testid="session-take-back" @click="takeBack(s)"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
+        <button v-if="!s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="keyboard" />{{ t('rdp.control.take') }}</button>
+        <button v-else-if="s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" :class="{ 'btn-primary': !isPerson(s) }" data-testid="session-resume" @click="resume(s)">
           <Icon name="play" />{{ s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? t('web.ask.done') : t('rdp.control.giveBack') }}
         </button>
         <button v-if="canHand(s)" type="button" class="btn btn-sm" data-testid="session-takeover" aria-haspopup="dialog" @click="startHanding(s)"><Icon name="agent" />{{ t('rdp.takeover.entry') }}</button>
         <button type="button" class="btn btn-sm btn-danger" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
       </div>
       <div v-else-if="s.kind === 'ssh'" class="actions">
-        <button type="button" class="btn btn-sm" data-testid="session-watch" @click="watchSession(s)"><Icon name="eye" />{{ t('sessions.watch') }}</button>
+        <button v-if="isPerson(s)" type="button" class="btn btn-sm" data-testid="session-show" @click="watchSession(s)"><Icon name="terminal" />{{ t('person.row.show') }}</button>
+        <button v-else type="button" class="btn btn-sm" data-testid="session-watch" @click="watchSession(s)"><Icon name="eye" />{{ t('sessions.watch') }}</button>
         <button type="button" class="btn btn-sm" data-testid="session-audit" @click="showAudit({ session: s.name })"><Icon name="list" />{{ t('sessions.audit') }}</button>
-        <button v-if="!s.paused" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="pause" />{{ t('sessions.pause') }}</button>
-        <button v-else type="button" class="btn btn-sm btn-primary" data-testid="session-resume" @click="resume(s)"><Icon name="play" />{{ t('sessions.handBack') }}</button>
+        <button v-if="delegated(s)" type="button" class="btn btn-sm btn-primary" data-testid="session-take-back" @click="takeBack(s)"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
+        <button v-if="!s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="pause" />{{ isPerson(s) ? t('person.bar.pause') : t('sessions.pause') }}</button>
+        <button v-else-if="s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" :class="{ 'btn-primary': !isPerson(s) }" data-testid="session-resume" @click="resume(s)"><Icon name="play" />{{ isPerson(s) ? t('person.bar.resume') : t('sessions.handBack') }}</button>
         <button type="button" class="btn btn-sm btn-danger" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
       </div>
     </article>

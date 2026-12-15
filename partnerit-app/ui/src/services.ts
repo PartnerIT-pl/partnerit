@@ -186,8 +186,13 @@ export function sessionOf(name: string, kind: SessionRow['kind'] | 'display' = '
   return sessionRowsOf(core).find((s) => s.name === name && s.kind === kind)
 }
 
-/** The user has control of the RDP, VNC or web session: the agents are paused and the desktop view takes the user's input. */
-export const userHasControl = (row: SessionRow | undefined): boolean => Boolean(row && isDesktopKind(row.kind) && row.paused)
+/**
+ * The user has control of the RDP, VNC or web session: the agents are paused and the desktop view takes the user's input.
+ * A person's own session (a row with `person`, design direct-connect.md 6.4) is under the person's control while it is in the
+ * person's custody, without any pause; once handed over, like an agent's session, only while the person paused it.
+ */
+export const userHasControl = (row: SessionRow | undefined): boolean =>
+  Boolean(row && isDesktopKind(row.kind) && (row.paused || (Boolean(row.person) && row.person!.custody !== 'with_agent')))
 
 /** The launch shown in the tab of `terminal` on `core` (none: the active core), if it is an agent's. */
 export function agentOf(terminal: string | null, core?: string | null): AgentView | undefined {

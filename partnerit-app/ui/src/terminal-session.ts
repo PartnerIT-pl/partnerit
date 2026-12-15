@@ -154,8 +154,9 @@ export class TerminalSession {
   readonly stats: StreamStats = { chunks: 0, bytes: 0, repaints: 0, lagged: 0 }
   /** The core's address of the terminal, once it is open. */
   id: string | null = null
-  /** The core the terminal is opened on (its id on the list of cores): the active core when the tab was made. */
-  readonly core: string | null = shownCore()
+  /** The core the terminal is opened on (its id on the list of cores): the active core when the tab was made, unless
+   *  the tab names another (a person's session opened through another core). */
+  readonly core: string | null
   host: HTMLElement | null = null
   /** Set for the view of an SSH session: the view has the session's size and never resizes it. */
   fixedSize: { cols: number; rows: number } | null = null
@@ -186,7 +187,8 @@ export class TerminalSession {
 
   private readonly opener: Opener
 
-  constructor(request: Omit<OpenRequest, 'cols' | 'rows'> | Opener = {}) {
+  constructor(request: Omit<OpenRequest, 'cols' | 'rows'> | Opener = {}, core?: string | null) {
+    this.core = core === undefined ? shownCore() : core
     this.opener = typeof request === 'function' ? request : (cols, rows) => api.open({ ...request, cols, rows })
     this.term = new Terminal({
       scrollback: 10000,
