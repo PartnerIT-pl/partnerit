@@ -285,6 +285,8 @@ jobs:
           cd "dist/release/$VERSION"
           # The checksum file of this system, from the final bytes (the signatures are done). The aarch64 Arch packages are
           # made later by the job arch-aarch64, which adds them to SHA256SUMS-linux-arm64.
+          # release.sh on the runner also writes SHA256SUMS for what it built; SHA256SUMS-<os> is the one the release carries.
+          rm -f SHA256SUMS
           "$GITHUB_WORKSPACE/scripts/checksums.sh" write . "SHA256SUMS-${{ matrix.os }}"
           # The release is made by scripts/release.sh, or here when it is still missing (a tag pushed by hand); wait for it for up to an hour.
           if [ "${{ github.event_name }}" = push ]; then
