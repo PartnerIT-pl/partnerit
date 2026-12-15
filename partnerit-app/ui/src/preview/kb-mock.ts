@@ -18,8 +18,9 @@
 //   kbchoose=1            with a host without a system (kbsel=web04, a clone): "Choose a system" pressed
 //   hostpick=new|attach0|attach1|existing  an option chosen; hostsubmit=1 sends the form
 //   hosterr=prefix|offline   naming is refused (the prefix is taken) or the attach finds the server offline
-//   kbdelete=open|typed|wrong|done|missing   with a system shown (kbsel=shop): "Delete system…" pressed; the name
-//                         typed; a wrong name typed and Delete pressed; the system deleted; deleted elsewhere meanwhile
+//   kbdelete=open|typed|wrong|done|missing|busy   with a system shown (kbsel=shop): "Delete system…" pressed; the
+//                         name typed; a wrong name typed and Delete pressed; the system deleted; deleted elsewhere
+//                         meanwhile; an issue command of the core runs on the system's issue database
 //   report=plain|secrets  with host=known: the first candidate attached and its report shown (with secrets: the
 //                         imported description held secrets, and some fields differ)
 import { emit } from './emit'
@@ -112,6 +113,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
         const s = systems.find((x) => x.id === args.system)
         if (!s || q.get('kbdelete') === 'missing') fail('system_not_found', { system: args.system })
         if (args.confirmName !== s!.name) fail('system_name_mismatch', { system: args.system })
+        if (q.get('kbdelete') === 'busy') fail('system_busy', { system: args.system })
         const left = hosts.filter((h) => h.system_ids.includes(s!.id)).map((h) => h.host_id)
         hosts = hosts.map((h) => ({ ...h, system_ids: h.system_ids.filter((x) => x !== s!.id) }))
         systems = systems.filter((x) => x.id !== s!.id)
@@ -212,7 +214,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
           field.dispatchEvent(new Event('input', { bubbles: true }))
           await nextTick()
         }
-        if (del === 'wrong' || del === 'done' || del === 'missing') {
+        if (del === 'wrong' || del === 'done' || del === 'missing' || del === 'busy') {
           el('system-delete-ok')?.click()
           await until(() => (del === 'done' ? el('toast-system-deleted') : el('system-delete-name-error') || el('system-delete-problem')))
         }

@@ -5,8 +5,8 @@
 // only while open; Escape, a click outside and Cancel close it.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AGENT_CLIS, agentClis, cliAdvice, cliStateParts, cliTone, readAgentClis, runsWithoutLogin } from '../agent-clis'
-import type { AgentCliState } from '../api'
+import { AGENT_CLIS, agentChoice, agentClis, cliAdvice, cliStateParts, cliTone, readAgentClis, runsWithoutLogin } from '../agent-clis'
+import type { AgentCli, AgentCliState } from '../api'
 import { openAgentTab } from '../workspace'
 import CodeText from './ui/CodeText.vue'
 import FormField from './ui/FormField.vue'
@@ -18,8 +18,8 @@ const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 
 // The last choice stays while the window is open (module state outlives the dialog).
-const cli = choice.cli
-const directory = choice.directory
+const cli = agentChoice.cli
+const directory = agentChoice.directory
 
 // The state of each CLI on the core in use, read as the dialog opens. A CLI the core would refuse (not installed, not
 // logged in) is said under the choice with what to do; the start is still offered, and the tab says the refusal.
@@ -39,14 +39,6 @@ function start(): void {
   openAgentTab(cli.value, directory.value.trim())
   emit('close')
 }
-</script>
-
-<script lang="ts">
-import { ref } from 'vue'
-import type { AgentCli } from '../api'
-
-// `~` is the home directory (Rust resolves it).
-const choice = { cli: ref<AgentCli>('claude'), directory: ref('~') }
 </script>
 
 <template>

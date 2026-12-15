@@ -642,6 +642,7 @@ const VIEWS = [
   ['kb-sysdel-typed', 'view=kb&kbsel=shop&kbdelete=typed'],
   ['kb-sysdel-wrong', 'view=kb&kbsel=shop&kbdelete=wrong'],
   ['kb-sysdel-done', 'view=kb&kbsel=shop&kbdelete=done'],
+  ['kb-sysdel-busy', 'view=kb&kbsel=shop&kbdelete=busy'],
   ['kb-host-toast', 'host=unknown'],
   ['kb-host-known', 'host=known&hostdialog=1&hostpick=attach1'],
   ['kb-host-unknown', 'host=unknown&hostdialog=1&hostpick=new'],
@@ -671,6 +672,9 @@ const VIEWS = [
   ['dc-entry-secret', 'view=kb&kbsel=web01&accessdialog=add&accesserr=secret'],
   ['dc-entry-edit', 'view=kb&kbsel=web01&accessdialog=edit'],
   ['dc-ask', 'ask=web01'],
+  ['dc-ask-new', 'ask=web01&askto=new'],
+  ['dc-ask-empty', 'ask=web01&askempty=1'],
+  ['dc-ask-starting', 'ask=web01&askto=new&asksend=1'],
   ['dc-person-ssh', 'person=1&persontab=ssh'],
   ['dc-person-rdp', 'person=1&persontab=rdp'],
   ['dc-person-web', 'person=1&persontab=web'],
@@ -890,7 +894,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
+const CRAMPED = new Set(['install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -2758,6 +2762,85 @@ async function keyChecks(mode, extra) {
     await sleep(300)
     ok((await count('registry_system_delete')) === 1, 'Enter with the name typed deletes the system once', `${await count('registry_system_delete')} calls`)
     ok(await evaluate(`Boolean(document.activeElement?.matches('[data-kb-item]'))`), 'and the keyboard goes to the list', await active())
+  })
+
+  // "Ask an agent to find it": the task is sent as typed with Enter, to an agent of a tab or to a new one started
+  // without the Start agent dialog (owner's decision 2026-12-15). The preview's agent tabs ask for bracketed paste.
+  await group(mode, 'asking an agent to find the ways in', async (ok) => {
+    const radio = `(() => { const a = document.activeElement; return a?.name === 'ask-agent' ? (a.closest('[data-testid]')?.dataset.testid ?? '') + ':' + a.checked : null })()`
+    const input = async () => count('terminal_input')
+    await open(`ask=web01${extra}`)
+    await waitFor(`document.querySelector('[data-testid=ask-agent-dialog]')`)
+    await sleep(200)
+    const agents = await evaluate(`document.querySelectorAll('[data-testid=ask-agent]').length`)
+    ok(agents >= 1, 'the agents running in tabs are offered', `${agents} agents`)
+    ok((await evaluate(radio)) === 'ask-agent:true', 'the dialog opens with the keyboard on the first agent, chosen', String(await evaluate(radio)))
+    ok((await evaluate(`document.querySelector('[data-testid=ask-ok]').dataset.to`)) === 'agent', 'the button sends to the chosen agent', 'it starts one')
+    for (let i = 0; i < agents; i++) await key('ArrowDown')
+    ok((await evaluate(radio)) === 'ask-agent-new:true', 'ArrowDown reaches "Start a new agent"', String(await evaluate(radio)))
+    ok((await evaluate(`document.querySelector('[data-testid=ask-ok]').dataset.to`)) === 'new', 'and the button then starts one and sends', 'it still sends to an agent')
+    ok(Boolean(await evaluate(`document.querySelector('[data-testid=ask-agent-new-detail]')?.textContent.trim()`)), 'the new agent says which CLI and directory it would be', 'no detail')
+    const before = await input()
+    const starts = await count('agent_start')
+    await key('Escape')
+    await sleep(300)
+    ok(!(await shown('ask-agent-dialog')), 'Escape closes the dialog', 'still open')
+    ok((await input()) === before && (await count('agent_start')) === starts, 'and nothing is typed or started', `${(await input()) - before} inputs, ${(await count('agent_start')) - starts} starts`)
+
+    await open(`ask=web01${extra}`)
+    await waitFor(`document.querySelector('[data-testid=ask-agent-dialog]')`)
+    await sleep(200)
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=ask-task]'); f.value = '  '; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await evaluate(`document.querySelector('[data-testid=ask-ok]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok(await shown('ask-task-error'), 'an empty task is not sent: the field says so', 'no message')
+    ok((await active()) === 'ask-task', 'and the keyboard is in the task', await active())
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=ask-task]'); f.value = 'Find the ways in. Record them.'; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    const first = await evaluate(`document.querySelector('[data-testid=ask-agent]').dataset.tab`)
+    const typed = await input()
+    const opened = await count('agent_start')
+    await evaluate(`document.querySelector('[data-testid=ask-ok]').focus()`)
+    await key('Enter')
+    await sleep(800)
+    ok(!(await shown('ask-agent-dialog')), 'Enter on Send closes the dialog', 'still open')
+    ok((await input()) > typed, 'and types the task with Enter into the agent at once', 'nothing typed')
+    const selected = await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.dataset.key ?? ''`)
+    ok(selected === first && (await count('agent_start')) === opened, "the chosen agent's tab is shown and no agent is started", `tab ${selected} shown, ${first} chosen; ${(await count('agent_start')) - opened} starts`)
+    ok((await evaluate(`document.querySelector('[data-testid=live-polite]').textContent`)).length > 0, 'the sending is announced', 'silent')
+
+    await open(`ask=web01${extra}`)
+    await waitFor(`document.querySelector('[data-testid=ask-agent-dialog]')`)
+    await sleep(200)
+    for (let i = 0; i < agents; i++) await key('ArrowDown')
+    const started = await input()
+    const launched = await count('agent_start')
+    await evaluate(`document.querySelector('[data-testid=ask-ok]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await count('agent_start')) === launched + 1, 'Start and send starts one agent without the Start agent dialog', `${(await count('agent_start')) - launched} starts`)
+    ok(!(await shown('agent-start')), 'the Start agent dialog does not open', 'it opened')
+    ok(await shown('toast-ask-starting'), 'a notification says the task follows once the agent is ready', 'none')
+    await waitFor(`!document.querySelector('[data-testid=toast-ask-starting]')`, 8000).catch(() => {})
+    ok((await input()) > started, 'once its prompt is ready the task is typed with Enter', 'nothing typed')
+    ok(!(await shown('toast-ask-failed')), 'and nothing failed', 'a failure was shown')
+
+    // An agent whose tab runs on another core (a jumphost) has the same terminal id as one of the shown core: the task
+    // goes to the tab chosen, not to the shown core's terminal of that id.
+    await open(`ask=web01&cores=many&coretabs=1&askcore=wss${extra}`)
+    await waitFor(`document.querySelector('[data-testid=ask-agent-dialog]')`)
+    await sleep(200)
+    const rows = await evaluate(`[...document.querySelectorAll('[data-testid=ask-agent]')].map((r) => r.dataset.core + ' ' + r.dataset.terminal)`)
+    const cores = new Set(rows.map((r) => r.split(' ')[0]))
+    ok(cores.size >= 2, "the agents of every core's tabs are offered", rows.join(', '))
+    const other = await evaluate(`(() => { const rows = [...document.querySelectorAll('[data-testid=ask-agent]')]; const r = rows.find((x) => x.dataset.core !== rows[0].dataset.core); r?.querySelector('input').click(); return r?.dataset.tab ?? '' })()`)
+    const viaOther = await input()
+    await evaluate(`document.querySelector('[data-testid=ask-ok]').focus()`)
+    await key('Enter')
+    await sleep(800)
+    ok((await input()) > viaOther, "the task is typed into the other core's agent", 'nothing typed')
+    ok((await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.dataset.key ?? ''`)) === other, "and that agent's tab is shown", 'another tab is shown')
+    ok(!(await shown('toast-ask-failed')), 'and nothing failed', 'a failure was shown')
   })
 
   // The question about a new host: announced, never opened by itself; the choices are radio buttons; Escape is "later".

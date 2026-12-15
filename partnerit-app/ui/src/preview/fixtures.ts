@@ -273,10 +273,13 @@ export const hold2: HoldView = {
   ],
 }
 
-/** The long error of an agent start that the application may return (English, not translated). */
+/**
+ * The long error of an agent start that the application may return (English, not translated): the hook bridge of the
+ * core's own program answers another protocol (`check_hook_bridge`, crates/agents/src/lib.rs).
+ */
 export const AGENT_START_ERROR =
-  'partnerit-core hook-bridge (/usr/bin/partnerit-core) speaks hook protocol 3, but the application 0.1.0 expects protocol 4.\n' +
-  'Install the partnerit-core package of the same version as the window (partnerit-app/tests/e2e-window.sh builds both).'
+  'the hook bridge of /usr/bin/partnerit-core speaks hook protocol 3 (partnerit-hook-bridge 0.2.2 protocol 3), but this application speaks hook protocol 4 (application version 0.2.3). ' +
+  'The program on disk and the running application come from different builds: restart the application (or reinstall it) so that both are the same build, then start the agent again.'
 
 export const prompts = (kind: string | null): PromptsView => ({
   questions: kind && questions[kind] ? [questions[kind]] : [],
@@ -293,8 +296,9 @@ export const notices: PromptsView = {
 const KINDS = ['session_opened', 'tool_call_started', 'ssh_command_sent', 'ssh_command_result', 'approval_requested', 'ssh_command_blocked', 'secret_detected', 'ssh_connect_failed', 'ssh_su', 'tool_call_finished']
 
 /** Records of an agent launch among the newest: it moved, ended by itself, another one was ended with its tab, and one
- *  launch went on despite warnings. */
+ *  launch went on despite warnings; and a system deleted for good, with the hosts that left it. */
 const AGENT_RECORDS: Record<number, { kind: string; data: Record<string, unknown> }> = {
+  158: { kind: 'system_deleted', data: { name: 'Old shop', hosts: 2 } },
   159: { kind: 'agent_stopped', data: { cli: 'claude', guarded: true, ended_by: 'program_ended', reason: 'exited', exit_code: 3, signal: null } },
   157: { kind: 'agent_directory_changed', data: { cli: 'claude', directory: '/home/fake-user/projects/demo-infra', previous: '/home/fake-user/projects/demo-site' } },
   153: { kind: 'agent_launch_warnings', data: { cli: 'claude', warnings: LAUNCH_WARNINGS } },

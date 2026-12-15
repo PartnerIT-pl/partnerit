@@ -12,7 +12,8 @@
 //   picker=1               the picker "Connect to a host"; pickq=<text> typed into it
 //   accessdialog=add|edit  the access-entry dialog of the host shown (kbsel); accessproto=rdp|vnc|web the protocol
 //                          chosen; accesserr=secret|invalid: saved and refused as a secret, or sent with a bad port
-//   ask=<host>             "Ask an agent to find it" for the host
+//   ask=<host>             "Ask an agent to find it" for the host; askto=new chooses "Start a new agent"; askempty=1
+//                          empties the task and presses Send; asksend=1 presses Send (the notifications that follow)
 //   kbscroll=access        with view=kb: the host's ways in scrolled into view
 //   checkvia=1             with view=kb and cores=many: the other core chosen for the checks and the first entry checked
 //                          through it (shown, marked not stored)
@@ -485,6 +486,21 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     if (ask && HOSTS[ask]) {
       openAskAgent(HOSTS[ask])
       await until(() => el('[data-testid=ask-agent-dialog]'))
+      await nextTick()
+      if (q.get('askto') === 'new') el<HTMLInputElement>('[data-testid=ask-agent-new] input')?.click()
+      if (q.get('askempty') === '1') {
+        const task = el<HTMLTextAreaElement>('[data-testid=ask-task]')!
+        task.value = ''
+        task.dispatchEvent(new Event('input', { bubbles: true }))
+        await nextTick()
+        el<HTMLElement>('[data-testid=ask-ok]')?.click()
+        await until(() => el('[data-testid=ask-task-error]'))
+      }
+      if (q.get('asksend') === '1') {
+        await nextTick()
+        el<HTMLElement>('[data-testid=ask-ok]')?.click()
+        await until(() => !el('[data-testid=ask-agent-dialog]'))
+      }
     }
     if (q.get('picker') === '1') {
       connectUi.picker = true

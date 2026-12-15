@@ -790,6 +790,7 @@
       "incident_dismissed": "Incident dismissed",
       "work_mode_changed": "Work mode changed",
       "kb_settings_changed": "Knowledge base collection settings changed",
+      "system_deleted": "System deleted",
       "rdp_connect": "RDP connect",
       "rdp_certificate_prompt": "RDP certificate question",
       "rdp_password_prompt": "RDP password question",
@@ -854,6 +855,7 @@
       "launchWarnings": "Warnings: {n}. The first: {first}",
       "su": "su to {account} on {host}: {outcome}",
       "workMode": "From “{from}” to “{to}”",
+      "systemDeleted": "“{name}”; hosts taken out of it: {n}",
       "agentDirectory": "From {previous} to {directory}",
       "agentStop": {
         "exited": "The program ended by itself, exit code {code}",
@@ -1204,7 +1206,8 @@
       "registry_prefix_taken": "Another system of this workstation uses the prefix {prefix}.",
       "registry_error": "The registry could not be changed. Nothing was lost; try again.",
       "system_name_mismatch": "The name you typed is not the system's name. Type it exactly as shown; nothing was deleted.",
-      "system_not_found": "This system no longer exists: it may have been deleted elsewhere. The list has been read again."
+      "system_not_found": "This system no longer exists: it may have been deleted elsewhere. The list has been read again.",
+      "system_busy": "This core is running a command on the system's issue database right now. Nothing was deleted; try again when the command ends."
     }
   },
   "kb": {
@@ -2935,17 +2938,34 @@
     },
     "ask": {
       "title": "Ask an agent to find the ways into {host}",
-      "text": "The task below is typed into the agent's prompt without Enter: you read it there and send it yourself.",
+      "text": "The task below is sent to the agent you choose, as if you typed it and pressed Enter. Change it first if you like.",
       "task": "Task for the agent",
-      "taskHint": "In English, like everything the application gives agents. Change it as you like.",
+      "taskHint": "In English, like everything the application gives agents.",
+      "empty": "Write the task first: an empty one is not sent.",
       "to": "Agent",
       "new": "Start a new agent",
-      "start": "Start an agent",
-      "type": "Type into its prompt",
-      "typed": "The task is in the agent's prompt. Read it and press Enter to send it.",
-      "readyTitle": "{agent} has started",
-      "readyText": "Type the task about {host} into its prompt?",
-      "typeNow": "Type the task"
+      "newDetail": "{cli} in {directory}, as in Start agent",
+      "start": "Start and send",
+      "send": "Send to the agent",
+      "sent": "The task was sent to the agent ({agent}).",
+      "sendNow": "Send the task",
+      "starting": {
+        "title": "Starting {agent}",
+        "text": "The task about {host} is sent as soon as the agent's prompt is ready."
+      },
+      "question": {
+        "title": "The agent asks a question ({agent})",
+        "text": "The task about {host} waits, so that its Enter does not answer the question. Answer it in the agent's tab; the task follows."
+      },
+      "slow": {
+        "title": "The agent is not ready after two minutes ({agent})",
+        "text": "The task about {host} has not been sent. Send it when you see the agent's prompt."
+      },
+      "failed": {
+        "title": "The task was not sent",
+        "closed": "The agent ({agent}) ended, or its tab was closed, before the task could be sent.",
+        "start": "The agent ({agent}) did not start; its tab says why."
+      }
     },
     "vncClear": {
       "title": "{name} is not encrypted",

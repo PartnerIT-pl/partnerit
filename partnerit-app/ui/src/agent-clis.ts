@@ -1,7 +1,7 @@
 // The agent CLIs of the PartnerIT core in use (the core's command `agent_clis`): whether each one is installed and
 // logged in under the core's account. Read when a view that shows them opens. The words say "on the core's computer",
 // which is this computer only for the local core: a CLI is installed and logged in where the core runs.
-import { reactive } from 'vue'
+import { reactive, ref } from 'vue'
 import { api, type AgentCli, type AgentCliState } from './api'
 import { codeParts, type CodePart } from './code-parts.ts'
 
@@ -26,6 +26,12 @@ export async function readAgentClis(): Promise<void> {
 
 /** The CLIs the window can start, in the core's order (`CliKind::ALL`, crates/mcp/src/launch.rs). */
 export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'copilot', 'codex', 'opencode', 'pi']
+
+/**
+ * The CLI and directory last chosen in the Start agent dialog, kept while the window is open; `~` is the home directory
+ * (Rust resolves it). "Ask an agent to find it" starts a new agent with the same choice (ask-agent.ts).
+ */
+export const agentChoice = { cli: ref<AgentCli>('claude'), directory: ref('~') }
 
 /**
  * OpenCode without a connected provider is launched anyway, on OpenCode's free models (the core's `launchable`; owner's

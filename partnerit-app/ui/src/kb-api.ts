@@ -378,7 +378,8 @@ export const kbApi = {
   hostUnassign: (hostId: string, systemId: string) => invoke<Placement>('registry_host_unassign', { hostId, systemId }),
   /** Deletes a system for good (job-8nok): its hosts leave it first, then its knowledge base and its issue database go,
    *  here and on the server. `confirmName` is the name the person typed; the core refuses one that differs
-   *  (`system_name_mismatch`), and a system it does not know (`system_not_found`). */
+   *  (`system_name_mismatch`), a system it does not know (`system_not_found`), and the delete while an issue command of
+   *  the core runs on the system's issue database (`system_busy`; nothing was deleted). */
   systemDelete: (system: string, confirmName: string) => invoke<SystemDeleted>('registry_system_delete', { system, confirmName }),
   overview: () => invoke<Overview>('kb_overview'),
   document: (target: Target) => invoke<DocumentView>('kb_document', { kind: target.kind, id: target.id }),

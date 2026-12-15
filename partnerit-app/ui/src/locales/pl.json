@@ -790,6 +790,7 @@
       "incident_dismissed": "Incydent odrzucony",
       "work_mode_changed": "Zmiana trybu pracy",
       "kb_settings_changed": "Zmiana ustawień zbierania wiedzy",
+      "system_deleted": "Usunięcie systemu",
       "rdp_connect": "Połączenie RDP",
       "rdp_certificate_prompt": "Pytanie o certyfikat RDP",
       "rdp_password_prompt": "Pytanie o hasło RDP",
@@ -854,6 +855,7 @@
       "launchWarnings": "Ostrzeżenia: {n}. Pierwsze: {first}",
       "su": "su na konto {account} na {host}: {outcome}",
       "workMode": "Z „{from}” na „{to}”",
+      "systemDeleted": "„{name}”; hosty wyjęte z systemu: {n}",
       "agentDirectory": "Z {previous} do {directory}",
       "agentStop": {
         "exited": "Program sam zakończył pracę, kod wyjścia {code}",
@@ -1204,7 +1206,8 @@
       "registry_prefix_taken": "Inny system na tej stacji ma już prefiks {prefix}.",
       "registry_error": "Nie udało się zmienić rejestru. Nic nie przepadło; spróbuj ponownie.",
       "system_name_mismatch": "Wpisana nazwa nie jest nazwą systemu. Wpisz ją dokładnie tak, jak wyżej; nic nie zostało usunięte.",
-      "system_not_found": "Ten system już nie istnieje: mógł zostać usunięty gdzie indziej. Lista została odczytana ponownie."
+      "system_not_found": "Ten system już nie istnieje: mógł zostać usunięty gdzie indziej. Lista została odczytana ponownie.",
+      "system_busy": "Rdzeń wykonuje teraz polecenie na bazie zgłoszeń tego systemu. Nic nie zostało usunięte; spróbuj ponownie, gdy polecenie się zakończy."
     }
   },
   "kb": {
@@ -2935,17 +2938,34 @@
     },
     "ask": {
       "title": "Poproś agenta o drogi dostępu do {host}",
-      "text": "Zadanie poniżej zostanie wpisane w prompt agenta bez Entera: przeczytasz je tam i sam wyślesz.",
+      "text": "Zadanie poniżej trafi do wybranego agenta tak, jakbyś je wpisał i nacisnął Enter. Jeśli chcesz, najpierw je zmień.",
       "task": "Zadanie dla agenta",
-      "taskHint": "Po angielsku, jak wszystko, co aplikacja przekazuje agentom. Możesz je dowolnie zmienić.",
+      "taskHint": "Po angielsku, jak wszystko, co aplikacja przekazuje agentom.",
+      "empty": "Najpierw wpisz zadanie: puste nie zostanie wysłane.",
       "to": "Agent",
       "new": "Uruchom nowego agenta",
-      "start": "Uruchom agenta",
-      "type": "Wpisz w jego prompt",
-      "typed": "Zadanie jest w prompcie agenta. Przeczytaj je i naciśnij Enter, żeby je wysłać.",
-      "readyTitle": "Uruchomiono: {agent}",
-      "readyText": "Wpisać mu zadanie dotyczące {host}?",
-      "typeNow": "Wpisz zadanie"
+      "newDetail": "{cli} w katalogu {directory}, jak w oknie uruchamiania agenta",
+      "start": "Uruchom i wyślij",
+      "send": "Wyślij do agenta",
+      "sent": "Zadanie wysłane do agenta ({agent}).",
+      "sendNow": "Wyślij zadanie",
+      "starting": {
+        "title": "Uruchamianie: {agent}",
+        "text": "Zadanie dotyczące {host} zostanie wysłane, gdy tylko agent będzie gotowy na polecenie."
+      },
+      "question": {
+        "title": "Agent o coś pyta ({agent})",
+        "text": "Zadanie dotyczące {host} czeka, żeby jego Enter nie stał się odpowiedzią. Odpowiedz w karcie agenta, a zadanie zostanie wysłane potem."
+      },
+      "slow": {
+        "title": "Agent nie jest gotowy po dwóch minutach ({agent})",
+        "text": "Zadania dotyczącego {host} nie wysłano. Wyślij je, gdy zobaczysz prompt agenta."
+      },
+      "failed": {
+        "title": "Nie wysłano zadania",
+        "closed": "Agent ({agent}) zakończył pracę albo jego kartę zamknięto, zanim można było wysłać zadanie.",
+        "start": "Agent ({agent}) się nie uruchomił; powód jest w jego karcie."
+      }
     },
     "vncClear": {
       "title": "Sesja {name} nie jest szyfrowana",

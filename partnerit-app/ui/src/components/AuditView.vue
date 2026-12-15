@@ -139,6 +139,7 @@ function sentence(r: AuditRecord): string | null {
     const mode = (v: unknown) => (typeof v === 'string' && te(`mode.name.${v}`) ? t(`mode.name.${v}`) : String(v ?? ''))
     return t('audit.summary.workMode', { from: mode(d.from), to: mode(d.to) })
   }
+  if (r.kind === 'system_deleted' && typeof d.name === 'string') return t('audit.summary.systemDeleted', { name: d.name, n: typeof d.hosts === 'number' ? d.hosts : 0 })
   // `agent_stop_reason` is the separate record older versions wrote; it carries the same fields (job-abp).
   if ((r.kind === 'agent_stopped' || r.kind === 'agent_stop_reason') && typeof d.ended_by === 'string') {
     // Who it was (the CLI and the conversation) is in the record's own column.
