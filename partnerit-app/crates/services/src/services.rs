@@ -1024,6 +1024,14 @@ impl Services {
                 None
             }
         };
+        // The person's own SSH sessions (job-w646.3): their host is recorded at login (narrowly) and at the hand-over.
+        ssh.set_person_hook(Arc::new(crate::ssh_person::PersonRecorder {
+            services: self.me.clone(),
+            ssh: Arc::downgrade(&ssh),
+            systems: systems.as_ref().map(Arc::downgrade),
+            knowledge: knowledge.as_ref().map(Arc::downgrade),
+            core: core_ref(&self.core),
+        }));
         let kb_watcher = kb.as_ref().map(|kb| crate::kb_view::watch(self.ui.clone(), kb));
         let connection_recorder = knowledge.as_ref().map(|layer| record_connections(&host, layer));
 
@@ -1053,6 +1061,9 @@ impl Services {
             self.hooks.test_conversation.clone(),
         );
         agents.set_displays(display.clone());
+        // The end of a launch returns the person's sessions handed to its conversation (job-w646.3).
+        let ssh_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = ssh.clone();
+        agents.set_person_sessions(vec![Arc::downgrade(&ssh_persons)]);
 
         let watcher = {
             let ui = self.ui.clone();
@@ -1367,7 +1378,7 @@ fn core_ref(core: &CoreContext) -> partnerit_systems::CoreRef {
 }
 
 /// Records that this core connected to the host (a first connection, or one after the refresh period, is a change).
-fn record_reach(systems: &Registry, host: &partnerit_systems::Host, core: &partnerit_systems::CoreRef) {
+pub(crate) fn record_reach(systems: &Registry, host: &partnerit_systems::Host, core: &partnerit_systems::CoreRef) {
     if let Err(e) = systems.record_reach(&host.id, core) {
         eprintln!("[PartnerIT] the core could not be recorded for host {}: {e}", host.short_id());
     }
@@ -1411,27 +1422,34 @@ fn observe_connects(services: &Weak<Services>, host: &Host, ssh: &Arc<SshManager
             let (Some(ssh), Some(systems)) = (ssh.upgrade(), systems.upgrade()) else { return };
             for session in ssh.list() {
                 let Some(evidence) = ssh.host_evidence(&session.name) else { continue };
-                match systems.observe(&evidence) {
-                    Ok(partnerit_systems::Observation::New { host }) => {
-                        record_reach(&systems, &host, &core);
-                        announce_recorded(&services, host)
-                    }
-                    Ok(partnerit_systems::Observation::KeyChanged { host }) => eprintln!(
-                        "[PartnerIT] the host key of {} changed (known host {}); nothing recorded",
-                        evidence.address,
-                        host.short_id()
-                    ),
-                    Ok(partnerit_systems::Observation::Known { name_changed: Some(_), host, .. }) => eprintln!(
-                        "[PartnerIT] host {} reports another machine name; nothing recorded",
-                        host.short_id()
-                    ),
-                    Ok(partnerit_systems::Observation::Known { host, .. }) => record_reach(&systems, &host, &core),
-                    Ok(_) => {}
-                    Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
-                }
+                observe_one(&services, &systems, &evidence, &core);
             }
         }
     })
+}
+
+/// The registry observes one session's host evidence: a new host is recorded with the core's reach and announced, a
+/// known one gets the core's reach, a changed key or machine name is only logged. Also the hand-over of a person
+/// session without the knowledge layer (`ssh_person.rs`).
+pub(crate) fn observe_one(services: &Weak<Services>, systems: &Registry, evidence: &partnerit_systems::Evidence, core: &partnerit_systems::CoreRef) {
+    match systems.observe(evidence) {
+        Ok(partnerit_systems::Observation::New { host }) => {
+            record_reach(systems, &host, core);
+            announce_recorded(services, host)
+        }
+        Ok(partnerit_systems::Observation::KeyChanged { host }) => eprintln!(
+            "[PartnerIT] the host key of {} changed (known host {}); nothing recorded",
+            evidence.address,
+            host.short_id()
+        ),
+        Ok(partnerit_systems::Observation::Known { name_changed: Some(_), host, .. }) => eprintln!(
+            "[PartnerIT] host {} reports another machine name; nothing recorded",
+            host.short_id()
+        ),
+        Ok(partnerit_systems::Observation::Known { host, .. }) => record_reach(systems, &host, core),
+        Ok(_) => {}
+        Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
+    }
 }
 
 #[cfg(unix)]
@@ -1704,6 +1722,7 @@ mod tests {
             created_ms: 0,
             paused: None,
             last_command: None,
+            person: None,
         }
     }
 

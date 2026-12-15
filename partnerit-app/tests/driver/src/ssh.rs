@@ -189,3 +189,145 @@ pub(crate) async fn cmd_ssh_cases(o: Opts) -> R<()> {
     app.finish_approvals();
     write_summary(&o.state, &json!({"conversations": [c1.as_str(), c2.as_str()], "ssh": ssh}))
 }
+
+/// The marker the person types before the hand-over: no read of the conversation it is handed to may show it.
+const PERSON_MARKER: &str = "fake-person-marker-e2e-0001";
+
+/// Waits (at most 60 s) until the session list satisfies `f`.
+async fn until_listed(ssh: &Ssh, f: impl Fn(&[partnerit_ssh::SessionInfo]) -> bool) -> bool {
+    for _ in 0..600 {
+        if f(&ssh.mgr.list()) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// The person's step as a row of `ssh-cases.json`: `result` is `{"ok": true, ...}` or `{"error": <kind>, "detail": ...}`.
+fn person_step(step: &str, action: &str, r: Result<Value, (String, String)>) -> Value {
+    let (is_error, result) = match r {
+        Ok(v) => (false, v),
+        Err((kind, detail)) => (true, json!({"error": kind, "detail": detail})),
+    };
+    json!({"step": step, "person": action, "is_error": is_error, "result": result})
+}
+
+fn hand_over_error(e: partnerit_tool_common::person::HandOverError) -> (String, String) {
+    use partnerit_tool_common::person::HandOverError as E;
+    match e {
+        E::NotReady(why) => ("not_ready".into(), why),
+        E::Ended => ("session_ended".into(), String::new()),
+        E::Custody(c) => ("custody".into(), format!("{c:?}")),
+    }
+}
+
+/// Driver-only cases of the person's own SSH session (job-w646.3): the person (played through the SSH layer's window
+/// calls, as the services' `user_ssh_open` and the terminal tab make them) opens a session and types; one conversation's
+/// tool calls meet the person's custody; the hand-over (the request and the person's grant, through the
+/// `PersonSessions` calls the `session_request` tool will make, w646.4) gives it a fresh baseline; take back, a second
+/// hand-over, the delegate's release and the end of the connection. Writes `<state>/ssh-cases.json`.
+pub(crate) async fn cmd_ssh_person_cases(o: Opts) -> R<()> {
+    use partnerit_tool_common::person::PersonSessions;
+    let script = o.ssh_script.clone().unwrap_or_else(|| usage());
+    let target = o.ssh_target.clone().unwrap_or_else(|| usage());
+    let port = o.ssh_port.unwrap_or_else(|| usage());
+    let app = start_app(&o.state)?;
+    let ssh = Ssh::start(&o, &script, &app).await?;
+    let c1 = conversation("first");
+    let mut steps: Vec<Value> = Vec::new();
+    let person = "user-test-driver";
+
+    // ---- the open and the login
+    let t = partnerit_ssh::Target::parse(&target, Some(i64::from(port))).map_err(|f| f.message)?;
+    let opened = ssh
+        .mgr
+        .open_person(partnerit_ssh::PersonOpen { target: t, by: person.into(), host_id: None, label: None, expect: Vec::new(), cols: 100, rows: 30 })
+        .await;
+    let (name, id) = match &opened {
+        Ok(p) => (p.session.clone(), p.id),
+        Err(_) => (String::new(), 0),
+    };
+    let logged_in = opened.is_ok()
+        && until_listed(&ssh, |l| l.iter().any(|i| i.name == name && i.state == "READY" && i.person.as_ref().is_some_and(|p| p.logged_in))).await;
+    steps.push(person_step(
+        "person-open",
+        "open",
+        match &opened {
+            Ok(p) if logged_in => Ok(json!({"ok": true, "session": p.session, "terminal": p.terminal})),
+            Ok(_) => Err(("login_not_seen".into(), String::new())),
+            Err(f) => Err((f.kind.to_string(), f.message.clone())),
+        },
+    ));
+    if !logged_in {
+        std::fs::write(o.state.join("ssh-cases.json"), serde_json::to_vec_pretty(&steps)?)?;
+        let ssh = ssh.finish().await;
+        app.finish_approvals();
+        return write_summary(&o.state, &json!({"conversations": [c1.as_str()], "ssh": ssh, "person_session": name}));
+    }
+    let input = |data: &[u8]| ssh.mgr.window_input(id, data, 16 * 1024).map(|_| json!({"ok": true})).map_err(|e| (e.code().to_string(), String::new()));
+    let r = input(format!("echo {PERSON_MARKER}\r").as_bytes());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    until_listed(&ssh, |l| l.iter().any(|i| i.name == name && i.state == "READY")).await;
+    steps.push(person_step("person-types", "input", r));
+    let resized = ssh.mgr.window_resize(id, 120, 40).map(|changed| json!({"ok": true, "changed": changed, "size": ssh.mgr.terminal_size(&name)}));
+    steps.push(person_step("person-resizes", "resize", resized.map_err(|e| (e.code().to_string(), String::new()))));
+
+    // ---- tool calls of a conversation, as `ssh-cases` makes them
+    async fn tool(app: &App, ssh: &Ssh, conv: &ConversationId, step: &str, tool: &str, args: Value) -> Value {
+        let (text, is_error) = app.host.call_tool_direct(conv, CliKind::Claude, tool, args.as_object().cloned()).await;
+        let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        json!({
+            "step": step, "conversation": conv.as_str(), "tool": tool, "arguments": args, "is_error": is_error,
+            "result": result, "terminals_after": ssh.terminals().await, "sessions_after": ssh.mgr.list().len(),
+        })
+    }
+    steps.push(tool(&app, &ssh, &c1, "agent-run-refused", "tmux_ssh_run", json!({"session": name, "command": "touch /tmp/partnerit-person-canary"})).await);
+    steps.push(tool(&app, &ssh, &c1, "agent-capture-refused", "tmux_ssh_capture", json!({"session": name})).await);
+    steps.push(tool(&app, &ssh, &c1, "agent-run-unnamed", "tmux_ssh_run", json!({"command": "true"})).await);
+    steps.push(tool(&app, &ssh, &c1, "agent-sessions", "tmux_ssh_sessions", json!({})).await);
+    steps.push(tool(&app, &ssh, &c1, "agent-connect-refused", "tmux_ssh_connect", json!({"target": target, "port": port})).await);
+    steps.push(tool(&app, &ssh, &c1, "agent-disconnect-refused", "tmux_ssh_disconnect", json!({"session": name})).await);
+
+    // ---- the hand-over: refused with text on the command line, granted at a clean prompt
+    let _ = input(b"echo $");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let r = match PersonSessions::request(&*ssh.mgr, &name, &c1) {
+        Ok(()) => ssh.mgr.hand_over(&name, &c1, 0).await.map(|h| json!({"ok": true, "baseline": h.baseline})).map_err(hand_over_error),
+        Err(e) => Err(("custody".into(), format!("{e:?}"))),
+    };
+    steps.push(person_step("hand-over-typed", "hand_over", r));
+    let _ = input(b"\x15");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let r = match PersonSessions::request(&*ssh.mgr, &name, &c1) {
+        Ok(()) => ssh.mgr.hand_over(&name, &c1, 0).await.map(|h| json!({"ok": true, "baseline": h.baseline, "notes": h.notes})).map_err(hand_over_error),
+        Err(e) => Err(("custody".into(), format!("{e:?}"))),
+    };
+    steps.push(person_step("hand-over", "hand_over", r));
+    steps.push(person_step("person-input-after-hand-over", "input", input(b"x")));
+    steps.push(tool(&app, &ssh, &c1, "delegate-run", "tmux_ssh_run", json!({"session": name, "command": "echo agent-ok"})).await);
+    steps.push(tool(&app, &ssh, &c1, "delegate-capture", "tmux_ssh_capture", json!({"session": name, "lines": 200})).await);
+    steps.push(tool(&app, &ssh, &c1, "delegate-disconnect-refused", "tmux_ssh_disconnect", json!({"session": name})).await);
+
+    // ---- take back, a second hand-over, the delegate's release
+    let r = ssh.mgr.take_back(&name, person).map(|from| json!({"ok": true, "from": from.as_str()})).map_err(|e| ("custody".to_string(), format!("{e:?}")));
+    steps.push(person_step("take-back", "take_back", r));
+    steps.push(tool(&app, &ssh, &c1, "delegate-after-take-back", "tmux_ssh_run", json!({"session": name, "command": "true"})).await);
+    let r = match PersonSessions::request(&*ssh.mgr, &name, &c1) {
+        Ok(()) => ssh.mgr.hand_over(&name, &c1, 0).await.map(|h| json!({"ok": true, "baseline": h.baseline})).map_err(hand_over_error),
+        Err(e) => Err(("custody".into(), format!("{e:?}"))),
+    };
+    steps.push(person_step("hand-over-again", "hand_over", r));
+    steps.push(tool(&app, &ssh, &c1, "delegate-release", "tmux_ssh_release", json!({"session": name})).await);
+    steps.push(person_step("person-input-after-release", "input", input(b"\x15")));
+
+    // ---- the end of the connection
+    let r = input(b"exit\r");
+    let gone = until_listed(&ssh, |l| l.iter().all(|i| i.name != name)).await;
+    steps.push(person_step("person-exit", "input", r.and_then(|v| if gone { Ok(v) } else { Err(("session_still_listed".into(), String::new())) })));
+
+    std::fs::write(o.state.join("ssh-cases.json"), serde_json::to_vec_pretty(&steps)?)?;
+    let ssh = ssh.finish().await;
+    app.finish_approvals();
+    write_summary(&o.state, &json!({"conversations": [c1.as_str()], "ssh": ssh, "person_session": name}))
+}

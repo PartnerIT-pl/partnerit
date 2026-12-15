@@ -28,6 +28,10 @@
 //!   CLI, through the host's tool calls (same checks, same audit records): a wrong password, a connect, a second
 //!   conversation refused, destructive commands held for approval and a secret refused. Writes
 //!   `<state>/ssh-cases.json`.
+//! - `ssh-person-cases --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: the person's own SSH session
+//!   (job-w646.3) without an agent CLI: the person opens it and types through the SSH layer's window calls, a
+//!   conversation's tool calls meet the person's custody, the hand-over (the request and the grant through the
+//!   `PersonSessions` calls), take back, release and the end of the connection. Writes `<state>/ssh-cases.json`.
 //!
 //! RDP (`tmux_rdp_*` tools, work package 2.2): `run` with `--rdp-script FILE --rdp-standin SCRIPT` also starts the RDP
 //! layer and registers the tools. FILE (JSON, kept outside the state and launch directories) answers the connection's
@@ -717,6 +721,7 @@ async fn async_main() {
         "copilot-lists" => cmd_copilot_lists(o).await,
         "interactive" => cmd_interactive(o).await,
         "ssh-cases" => ssh::cmd_ssh_cases(o).await,
+        "ssh-person-cases" => ssh::cmd_ssh_person_cases(o).await,
         "gate-cases" => gate::cmd_gate_cases(o).await,
         "beads-cases" => beads::cmd_beads_cases(o).await,
         "secrets-cases" => secrets::cmd_secrets_cases(o).await,
