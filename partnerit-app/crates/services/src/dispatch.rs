@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, display, inbox, kb_view, rdp, rdp_view, registry, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use crate::{access, access_probe, agents, audit_view, display, handover, inbox, kb_view, rdp, rdp_view, registry, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,8 @@ pub const COMMANDS: &[&str] = &[
     "session_view",
     "session_take_back",
     "user_ssh_open",
+    "sessions_prompts_pending",
+    "sessions_prompt_answer",
     "rdp_prompts_pending",
     "rdp_prompt_answer",
     "rdp_session_pause",
@@ -339,6 +341,20 @@ impl Commands {
                 done(sessions::session_take_back(s, a.kind, a.name))
             }
             "user_ssh_open" => done(ssh_person::user_ssh_open(s, m, args::<ssh_person::UserSshOpen>(raw)?).await),
+            // The agents' requests for the person's sessions (`handover.rs`).
+            "sessions_prompts_pending" => ok(handover::sessions_prompts_pending(s)),
+            "sessions_prompt_answer" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    id: u64,
+                    choice: handover::HandoverChoice,
+                    #[serde(default)]
+                    share_lines: Option<u32>,
+                }
+                let a: A = args(raw)?;
+                done(handover::sessions_prompt_answer(s, a.id, a.choice, a.share_lines))
+            }
 
             // ---- RDP
             "rdp_prompts_pending" => ok(rdp::rdp_prompts_pending(s)),
@@ -760,13 +776,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 112 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 114 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 112);
+        assert_eq!(COMMANDS.len(), 114);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 112);
+        assert_eq!(unique.len(), 114);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

@@ -7,10 +7,13 @@ use partnerit_identity::ConversationId;
 use partnerit_mcp::CliKind;
 use partnerit_ssh::askpass::{AskpassConfig, AskpassService, PromptAnswer, PromptFuture, PromptRequest, PromptResponder, Secret};
 use partnerit_ssh::audit::AskpassAudit;
+use partnerit_services::handover::{HandOver, HandoverChoice};
 use partnerit_ssh::{SshManager, SshSettings};
+use partnerit_tool_common::person::PersonSessions;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -213,22 +216,81 @@ fn person_step(step: &str, action: &str, r: Result<Value, (String, String)>) -> 
     json!({"step": step, "person": action, "is_error": is_error, "result": result})
 }
 
-fn hand_over_error(e: partnerit_tool_common::person::HandOverError) -> (String, String) {
-    use partnerit_tool_common::person::HandOverError as E;
-    match e {
-        E::NotReady(why) => ("not_ready".into(), why),
-        E::Ended => ("session_ended".into(), String::new()),
-        E::Custody(c) => ("custody".into(), format!("{c:?}")),
+/// The driver's window port: counts the events of the hand-over queue, so a case can tell whether a question was put
+/// to the person at all.
+#[derive(Default)]
+struct DriverUi {
+    handover_events: AtomicUsize,
+}
+
+impl partnerit_services::ui::UiPort for DriverUi {
+    fn emit(&self, event: &str, _payload: &serde_json::value::RawValue) {
+        if event == partnerit_services::handover::EVENT {
+            self.handover_events.fetch_add(1, Ordering::SeqCst);
+        }
     }
+}
+
+/// The hand-over requests of the driver, composed as the services compose them (`Services::start`): the tool
+/// `session_request` on the driver's host, the SSH layer's person sessions, and an operator window the case attaches
+/// and detaches through `here`. The family is returned so the case keeps it alive (the requests hold it weakly).
+fn handover_for(app: &App, ssh: &Ssh, ui: &Arc<DriverUi>, here: &Arc<AtomicBool>) -> R<(Arc<HandOver>, Arc<dyn PersonSessions>)> {
+    let h = HandOver::new(app.audit.clone(), Some("user-test-driver".into()), ui.clone());
+    let present = here.clone();
+    let operator = partnerit_approvals::Operator::new(Arc::new(move || present.load(Ordering::SeqCst)), Arc::new(partnerit_secrets::AuditRedactor));
+    operator.set_audit(Some((app.audit.clone(), Some("user-test-driver".into()))));
+    h.set_operator(operator);
+    let family: Arc<dyn PersonSessions> = ssh.mgr.clone();
+    h.add_family(Arc::downgrade(&family));
+    partnerit_services::handover::register_tool(app.host.registry(), &h).map_err(|e| format!("register session_request: {e:?}"))?;
+    Ok((h, family))
+}
+
+/// One `session_request` of `conv` for the person's session `name`, as a row of `ssh-cases.json`. With `answer`, the
+/// driver plays the window: it waits for the question of that conversation and session and answers it with the
+/// function the services' `sessions_prompt_answer` command calls (`HandOver::answer`). `window` holds the question as
+/// the window saw it; `handover_events` counts the queue's events during the call (0: nothing was asked).
+#[allow(clippy::too_many_arguments)]
+async fn request_step(app: &App, ssh: &Ssh, h: &HandOver, ui: &DriverUi, conv: &ConversationId, step: &str, name: &str, purpose: &str, answer: Option<HandoverChoice>) -> Value {
+    let args = json!({"protocol": "ssh", "session": name, "purpose": purpose});
+    let events_before = ui.handover_events.load(Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let call = {
+        let (host, c, a) = (app.host.clone(), conv.clone(), args.as_object().cloned());
+        tokio::spawn(async move { host.call_tool_direct(&c, CliKind::Claude, "session_request", a).await })
+    };
+    let mut window = Value::Null;
+    if let Some(choice) = answer {
+        window = json!({"question": null, "answered": false});
+        for _ in 0..400 {
+            if let Some(q) = h.view().questions.into_iter().find(|q| q.session == name && q.conversation == conv.as_str()) {
+                let answered = h.answer(q.id, choice, None);
+                window = json!({"question": q, "answered": answered.is_ok(), "choice": format!("{choice:?}").to_lowercase()});
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let (text, is_error) = match tokio::time::timeout(Duration::from_secs(120), call).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => (format!("the call's task failed: {e}"), true),
+        Err(_) => ("the call did not return within 120 s".to_string(), true),
+    };
+    let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+    json!({
+        "step": step, "conversation": conv.as_str(), "tool": "session_request", "arguments": args, "is_error": is_error,
+        "result": result, "window": window, "elapsed_ms": started.elapsed().as_millis() as u64,
+        "handover_events": ui.handover_events.load(Ordering::SeqCst) - events_before,
+        "questions_after": h.view().questions.len(), "terminals_after": ssh.terminals().await, "sessions_after": ssh.mgr.list().len(),
+    })
 }
 
 /// Driver-only cases of the person's own SSH session (job-w646.3): the person (played through the SSH layer's window
 /// calls, as the services' `user_ssh_open` and the terminal tab make them) opens a session and types; one conversation's
-/// tool calls meet the person's custody; the hand-over (the request and the person's grant, through the
-/// `PersonSessions` calls the `session_request` tool will make, w646.4) gives it a fresh baseline; take back, a second
-/// hand-over, the delegate's release and the end of the connection. Writes `<state>/ssh-cases.json`.
+/// tool calls meet the person's custody; the hand-over (the conversation's `session_request`, answered as the window
+/// answers it, job-w646.4) gives it a fresh baseline; take back, a refused request, a second hand-over, the delegate's
+/// release, a request while no window is attached, and the end of the connection. Writes `<state>/ssh-cases.json`.
 pub(crate) async fn cmd_ssh_person_cases(o: Opts) -> R<()> {
-    use partnerit_tool_common::person::PersonSessions;
     let script = o.ssh_script.clone().unwrap_or_else(|| usage());
     let target = o.ssh_target.clone().unwrap_or_else(|| usage());
     let port = o.ssh_port.unwrap_or_else(|| usage());
@@ -289,37 +351,36 @@ pub(crate) async fn cmd_ssh_person_cases(o: Opts) -> R<()> {
     steps.push(tool(&app, &ssh, &c1, "agent-connect-refused", "tmux_ssh_connect", json!({"target": target, "port": port})).await);
     steps.push(tool(&app, &ssh, &c1, "agent-disconnect-refused", "tmux_ssh_disconnect", json!({"session": name})).await);
 
-    // ---- the hand-over: refused with text on the command line, granted at a clean prompt
+    // ---- the hand-over through `session_request` (job-w646.4): refused with text on the command line, granted at a
+    //      clean prompt; the driver answers as the window does
+    let ui = Arc::new(DriverUi::default());
+    let here = Arc::new(AtomicBool::new(true));
+    let (handover, _family) = handover_for(&app, &ssh, &ui, &here)?;
+    const PURPOSE: &str = "check the uptime of the test host";
     let _ = input(b"echo $");
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let r = match PersonSessions::request(&*ssh.mgr, &name, &c1) {
-        Ok(()) => ssh.mgr.hand_over(&name, &c1, 0).await.map(|h| json!({"ok": true, "baseline": h.baseline})).map_err(hand_over_error),
-        Err(e) => Err(("custody".into(), format!("{e:?}"))),
-    };
-    steps.push(person_step("hand-over-typed", "hand_over", r));
+    steps.push(request_step(&app, &ssh, &handover, &ui, &c1, "hand-over-typed", &name, PURPOSE, Some(HandoverChoice::Grant)).await);
     let _ = input(b"\x15");
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let r = match PersonSessions::request(&*ssh.mgr, &name, &c1) {
-        Ok(()) => ssh.mgr.hand_over(&name, &c1, 0).await.map(|h| json!({"ok": true, "baseline": h.baseline, "notes": h.notes})).map_err(hand_over_error),
-        Err(e) => Err(("custody".into(), format!("{e:?}"))),
-    };
-    steps.push(person_step("hand-over", "hand_over", r));
+    steps.push(request_step(&app, &ssh, &handover, &ui, &c1, "hand-over", &name, PURPOSE, Some(HandoverChoice::Grant)).await);
     steps.push(person_step("person-input-after-hand-over", "input", input(b"x")));
     steps.push(tool(&app, &ssh, &c1, "delegate-run", "tmux_ssh_run", json!({"session": name, "command": "echo agent-ok"})).await);
     steps.push(tool(&app, &ssh, &c1, "delegate-capture", "tmux_ssh_capture", json!({"session": name, "lines": 200})).await);
     steps.push(tool(&app, &ssh, &c1, "delegate-disconnect-refused", "tmux_ssh_disconnect", json!({"session": name})).await);
 
-    // ---- take back, a second hand-over, the delegate's release
+    // ---- take back, a refused request, a second hand-over, the delegate's release
     let r = ssh.mgr.take_back(&name, person).map(|from| json!({"ok": true, "from": from.as_str()})).map_err(|e| ("custody".to_string(), format!("{e:?}")));
     steps.push(person_step("take-back", "take_back", r));
     steps.push(tool(&app, &ssh, &c1, "delegate-after-take-back", "tmux_ssh_run", json!({"session": name, "command": "true"})).await);
-    let r = match PersonSessions::request(&*ssh.mgr, &name, &c1) {
-        Ok(()) => ssh.mgr.hand_over(&name, &c1, 0).await.map(|h| json!({"ok": true, "baseline": h.baseline})).map_err(hand_over_error),
-        Err(e) => Err(("custody".into(), format!("{e:?}"))),
-    };
-    steps.push(person_step("hand-over-again", "hand_over", r));
+    steps.push(request_step(&app, &ssh, &handover, &ui, &c1, "hand-over-refused", &name, PURPOSE, Some(HandoverChoice::Refuse)).await);
+    steps.push(request_step(&app, &ssh, &handover, &ui, &c1, "hand-over-again", &name, PURPOSE, Some(HandoverChoice::Grant)).await);
     steps.push(tool(&app, &ssh, &c1, "delegate-release", "tmux_ssh_release", json!({"session": name})).await);
     steps.push(person_step("person-input-after-release", "input", input(b"\x15")));
+
+    // ---- design step 7: with the window detached, the request is refused at once and never asked
+    here.store(false, Ordering::SeqCst);
+    steps.push(request_step(&app, &ssh, &handover, &ui, &c1, "request-no-window", &name, PURPOSE, None).await);
+    here.store(true, Ordering::SeqCst);
 
     // ---- the end of the connection
     let r = input(b"exit\r");

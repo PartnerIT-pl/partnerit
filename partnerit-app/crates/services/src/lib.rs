@@ -19,6 +19,7 @@ pub mod display;
 pub mod error;
 pub mod files;
 pub mod gate;
+pub mod handover;
 pub mod inbox;
 pub mod kb_sources;
 pub mod kb_view;

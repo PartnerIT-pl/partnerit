@@ -12,9 +12,10 @@
 #   person   (free)  no agent CLI: the person's own session (job-w646.3): opened without a conversation and without the
 #                    login probe, the person types; a conversation's run, capture, connect and disconnect meet the
 #                    person's custody; the hand-over is refused with text on the command line and granted at a clean
-#                    prompt, the delegate's reads show nothing from before it; take back, a second hand-over, the
-#                    delegate's release, and the end recorded without the screen's last line. The request and the
-#                    grant are the driver's direct calls until `session_request` exists (job-w646.4).
+#                    prompt, the delegate's reads show nothing from before it; take back, a refused request, a second
+#                    hand-over, the delegate's release, a request while no window is attached (refused at once), and
+#                    the end recorded without the screen's last line. Every hand-over is the conversation's
+#                    `session_request` (job-w646.4), which the driver answers as the window does.
 #   <cli>-connect (paid)  the agent connects with tmux_ssh_connect (the script answers the password window), runs
 #                    uptime and uname -n with tmux_ssh_run, and reports them
 #   <cli>-denied  (paid)  the agent is asked to run ssh itself and the tmux skill's driver: the hook denies both, and
@@ -149,16 +150,20 @@ check "person: tmux_ssh_sessions lists it as the person's, with how to ask and n
 check "person: a connect to the same host is refused (person_session_open, code 10)" py step-error "$st" agent-connect-refused person_session_open 10
 check "person: an agent's disconnect of it is refused" py step-error "$st" agent-disconnect-refused person_session_open 10
 check "person: the refused run did not reach the shell (no canary file in the container)" py no-canary "$st"
-check "person: the hand-over is refused while text is on the command line" py person-step-error "$st" hand-over-typed not_ready
-check "person: the hand-over is granted at a clean prompt" py step-ok "$st" hand-over
+check "person: session_request is not_ready while text is on the command line (code 4)" py step-error "$st" hand-over-typed not_ready 4
+check "person: session_request is granted at a clean prompt" py step-ok "$st" hand-over
+check "person: the window's question names the session and the conversation, shows the agent's purpose, and shares no lines by default" py handover-question "$st"
+check "person: the request, the hand-over and the answer are recorded in that order, under the conversation" py handover-recorded "$st"
 check "person: the person's input stops after the hand-over" py person-step-error "$st" person-input-after-hand-over session_handed_over
 check "person: the conversation it was handed to runs a command" py step-ok "$st" delegate-run
 check "person: its capture shows its command and nothing the person typed before the hand-over" py person-marker-hidden "$st"
 check "person: it may not disconnect the person's session (person_session, code 10)" py step-error "$st" delegate-disconnect-refused person_session 10
 check "person: the person takes the session back" py step-ok "$st" take-back
 check "person: after the take back the conversation is refused" py step-error "$st" delegate-after-take-back person_session_open 10
+check "person: a refused session_request leaves the session with the person (refused, code 10)" py step-error "$st" hand-over-refused refused 10
 check "person: a second hand-over is granted and the delegate releases the session" py step-ok "$st" delegate-release
 check "person: the person types again after the release" py step-ok "$st" person-input-after-release
+check "person: with the window detached session_request is refused at once and nothing is asked (no_operator_window, code 6)" py request-no-window "$st"
 check "person: the custody changes and the refusals are in the audit log" py person-custody-recorded "$st"
 check "person: the end of the connection is recorded without the screen's last line" py person-ended-without-last-line "$st"
 check "person: the session leaves the list when the person exits" py step-ok "$st" person-exit
