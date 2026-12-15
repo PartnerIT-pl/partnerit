@@ -6,6 +6,9 @@
 // Query parameters (with those of preview/main.ts and kb-mock.ts; the hosts are kb-mock's `kbsel` names):
 //   access=none|fail       every host has no way in; the ways in cannot be read
 //   probe=slow|fail        the probe of the default ports never ends (its "checking" state) or is refused
+//   probeout=known_only|unresolved|no_address|nothing_answered|refused   the probe finds nothing to add for that
+//                          reason (refused: the core refuses it with access_probe_no_address; the automatic probe
+//                          says nothing of a refusal, so the shot presses "Check the default ports")
 //   connect=<host>         the connection dialog of the host (web01, db01, bare, mail01); connectway=<protocol>:<id> an
 //                          entry chosen (web:proxmox, vnc:console, rdp:main); connectcore=wss another core chosen (with
 //                          cores=many); connecterr=1 the connection is refused (person_session_open)
@@ -266,10 +269,12 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       case 'access_probe_defaults': {
         if (q.get('probe') === 'fail') fail('kb_invalid', { detail: 'no address' })
         if (q.get('probe') === 'slow') return { value: new Promise(() => {}) }
+        if (q.get('probeout') === 'refused') fail('access_probe_no_address', { host_id: hostId })
         if (args.auto && probed.has(hostId)) return { value: { host_id: hostId, core: CORE, auto: true, skipped: true, probe: 'done', probed_at: null, results: [], suggestions: [], outcome: 'skipped' } }
         probed.add(hostId)
         const address = hostId === K.BARE ? '192.0.2.40' : 'mail01.example.test'
-        const found = hostId === K.MAIL01 ? [] : [
+        const out = q.get('probeout') as Probed['outcome'] | null
+        const found = hostId === K.MAIL01 || out ? [] : [
           { protocol: 'ssh' as const, address, port: 22, id: 'main', detail: 'SSH-2.0-OpenSSH_9.2p1 Debian-2', set: { hostId, protocol: 'ssh', id: 'main', port: 22, basis: 'answered on port 22' } },
           { protocol: 'vnc' as const, address, port: 5900, id: 'main', detail: 'RFB 003.008', set: { hostId, protocol: 'vnc', id: 'main', port: 5900, basis: 'answered on port 5900' } },
         ]
@@ -277,7 +282,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
           host_id: hostId, core: CORE, auto: Boolean(args.auto), skipped: false, probe: 'done', probed_at: new Date().toISOString(),
           results: [{ address, port: 3389, protocol: 'rdp', status: 'no_answer', detail: 'timed out' }],
           suggestions: found,
-          outcome: found.length ? 'found' : 'nothing_answered',
+          outcome: out ?? (found.length ? 'found' : 'nothing_answered'),
         }
         return { value: new Promise((res) => setTimeout(() => res(r), 600)) }
       }
@@ -421,7 +426,12 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     }
     // The ways into the host shown in the Systems view: what the automatic probe found, and the list scrolled into view.
     if (q.get('view') === 'kb') {
-      if (q.get('kbsel') === 'bare' && !q.get('probe')) await until(() => el('[data-testid=access-suggestions]') || el('[data-testid=access-probed-nothing]'))
+      if (q.get('kbsel') === 'bare' && !q.get('probe') && q.get('probeout') !== 'refused') await until(() => el('[data-testid=access-suggestions]') || el('[data-testid=access-probed-nothing]'))
+      if (q.get('probeout') === 'refused') {
+        await until(() => el('[data-testid=access-probe]'))
+        el<HTMLElement>('[data-testid=access-probe]')?.click()
+        await until(() => el('[data-testid=access-probe-problem]'))
+      }
       // checkvia=1 (with cores=many): the other core chosen for the checks, and the first entry checked through it.
       if (q.get('checkvia') === '1') {
         await until(() => el('[data-testid=access-via]') && el('[data-testid=access-entry]'))

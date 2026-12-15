@@ -5,7 +5,7 @@
 // window (on any core), or "Start a new agent", which starts the CLI the Start agent dialog would offer, without that
 // dialog, and sends the task when its prompt is ready. The task is text for an agent, so it is in English whatever the
 // interface's language, like every text the application gives agents (CLAUDE.md, "Language").
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { connectUi } from '../access'
 import { readAgentClis } from '../agent-clis'
@@ -46,6 +46,8 @@ function send(): void {
   if (!text) {
     empty.value = true
     taskField.value?.focus()
+    // In a small window at a large text size the field fills the scrolling part: the message under it is brought in.
+    void nextTick(() => document.getElementById('ask-task-error')?.scrollIntoView({ block: 'nearest' }))
     return
   }
   const target = agents.find((a) => a.tab.key === to.value)

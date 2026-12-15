@@ -1369,7 +1369,8 @@
       "kb_access_unknown_entry": "This way in is no longer recorded: it was retired or changed in the meantime.",
       "kb_access_unknown_fact": "This value changed in the meantime. Look at the entry again and confirm it once more.",
       "access_check_unsupported": "This kind of entry cannot be checked; connecting shows whether it works.",
-      "access_check_no_target": "The entry has no address to check. Add an address to it, or record the host's own address."
+      "access_check_no_target": "The entry has no address to check. Add an address to it, or record the host's own address.",
+      "access_probe_no_address": "No address of this host is known, so its default ports cannot be checked."
     },
     "placements": {
       "title": "Systems of this host",
@@ -2873,6 +2874,9 @@
       "found": "Found on the default ports: {n}",
       "nothing": "Nothing answered on the default ports.",
       "nothingFrom": "Nothing answered on the default ports (checked through {core}).",
+      "knownOnly": "The host answered on the default ports (checked through {core}); what answered is already in the list.",
+      "unresolved": "The name of this host does not resolve from {core}, so its default ports could not be checked.",
+      "noAddress": "No address of this host is known, so its default ports were not checked.",
       "hint": "Checked through {core}; another core may see other ports. Add what you want to keep, the rest is forgotten."
     },
     "dialog": {

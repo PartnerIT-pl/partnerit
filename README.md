@@ -580,8 +580,13 @@ Direct connections (in progress). A host in the Systems view lists its ways in: 
 entered them, as its configuration or a connection showed them, or as an agent suggested them, with where each comes
 from and when, and the marks "to be confirmed", "values differ", "gone from the configuration" and "did not answer".
 Check asks the core whether the address answers as that protocol; the first time a host is shown, the core checks its
-default ports once and offers what answered (a host name is looked up as `ssh` would, so an alias of your `~/.ssh/config` works). **Add…** records a way in yourself (no password field: the window asks for the
-password when it connects), and "Ask an agent to find it" types a prepared task into an agent's prompt for you to send.
+default ports once and offers what answered (a host name is looked up as `ssh` would, so an alias of your `~/.ssh/config` works); when
+it has nothing to add it says why: what answered is already listed, the name does not resolve from that core, the host
+has no address, or nothing answered. **Add…** records a way in yourself (no password field: the window asks for the
+password when it connects), and "Ask an agent to find it" sends a prepared task, which you can edit first, to an agent
+running in a tab, as if you typed it and pressed Enter; or it starts a new agent (the CLI and directory last chosen in
+Start agent) and sends the task when its prompt is ready. A question the CLI itself shows (such as folder trust) holds
+the task until you answer it.
 Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own session through the core you choose:
 only your keys reach it, and no agent can use it. An agent that needs it asks; you answer in the session's tab or the
 Sessions panel, can share none or some of the last lines, and take the session back at any time. Status: your own SSH, RDP,

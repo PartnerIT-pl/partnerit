@@ -34,6 +34,7 @@ import {
   waysOf,
   hostPart,
   type AccessEntry,
+  type ProbeOutcome,
   type ProbeSuggestion,
 } from '../access'
 import { checkText, day, entrySource, kindWord, protocolName, valueText } from '../access-text'
@@ -121,11 +122,20 @@ const add = (s: ProbeSuggestion) =>
     return t('connect.suggest.added', { protocol: protocolName(t, s.protocol), target: `${s.address}:${s.port}` })
   })
 
+/** Why the probe found nothing to add, in the core's words (`Probed.outcome`, job-w646.19): the host answered, but only
+ *  with what is listed; its name does not resolve from the core; it has no address; or nothing answered. */
+function nothingText(outcome: ProbeOutcome | null): string {
+  if (outcome === 'known_only') return t('connect.suggest.knownOnly', { core: fromCore.value })
+  if (outcome === 'unresolved') return t('connect.suggest.unresolved', { core: fromCore.value })
+  if (outcome === 'no_address') return t('connect.suggest.noAddress')
+  return t('connect.suggest.nothingFrom', { core: fromCore.value })
+}
+
 async function probe(): Promise<void> {
   if (ways.value.probing) return
   const missing = missingProbed(ways.value)
   const r = await probeDefaults(props.host.host_id, missing.length ? missing : null, false, core, via.value)
-  if (r) announce(r.suggestions.length ? t('connect.suggest.found', { n: r.suggestions.length }) : t('connect.suggest.nothing'))
+  if (r) announce(r.suggestions.length ? t('connect.suggest.found', { n: r.suggestions.length }) : nothingText(r.outcome))
 }
 
 async function toggleRetired(): Promise<void> {
@@ -242,7 +252,7 @@ async function toggleRetired(): Promise<void> {
       </ul>
       <p class="field-hint">{{ t('connect.suggest.hint', { core: fromCore }) }}</p>
     </section>
-    <p v-else-if="ways.probedNothing && !ways.probing" class="field-hint" data-testid="access-probed-nothing">{{ t('connect.suggest.nothingFrom', { core: fromCore }) }}</p>
+    <p v-else-if="ways.probedNothing && !ways.probing" class="field-hint" data-testid="access-probed-nothing" :data-outcome="ways.probeOutcome ?? ''">{{ nothingText(ways.probeOutcome) }}</p>
 
     <p v-if="status" class="message" :data-tone="status.tone" role="status" data-testid="access-status"><Icon :name="status.tone === 'danger' ? 'alert' : 'check'" /><span>{{ status.text }}</span></p>
     <div class="actions access-tools">

@@ -1369,7 +1369,8 @@
       "kb_access_unknown_entry": "Tej drogi dostępu już nie ma w zapisie: w międzyczasie ktoś ją wycofał albo zmienił.",
       "kb_access_unknown_fact": "Ta wartość zmieniła się w międzyczasie. Obejrzyj wpis jeszcze raz i potwierdź go ponownie.",
       "access_check_unsupported": "Tego rodzaju wpisu nie da się sprawdzić; czy działa, pokaże połączenie.",
-      "access_check_no_target": "Wpis nie ma adresu do sprawdzenia. Dodaj mu adres albo zapisz własny adres hosta."
+      "access_check_no_target": "Wpis nie ma adresu do sprawdzenia. Dodaj mu adres albo zapisz własny adres hosta.",
+      "access_probe_no_address": "Nie znamy żadnego adresu tego hosta, więc nie da się sprawdzić jego domyślnych portów."
     },
     "placements": {
       "title": "Systemy tego hosta",
@@ -2873,6 +2874,9 @@
       "found": "Znalezione na domyślnych portach: {n}",
       "nothing": "Na domyślnych portach nic nie odpowiedziało.",
       "nothingFrom": "Na domyślnych portach nic nie odpowiedziało (sprawdzone przez rdzeń {core}).",
+      "knownOnly": "Host odpowiedział na domyślnych portach (sprawdzone przez rdzeń {core}); to, co odpowiedziało, jest już na liście.",
+      "unresolved": "Rdzeń {core} nie potrafi rozwiązać nazwy tego hosta, więc nie dało się sprawdzić jego domyślnych portów.",
+      "noAddress": "Nie znamy żadnego adresu tego hosta, więc jego domyślnych portów nie sprawdzono.",
       "hint": "Sprawdzone przez rdzeń {core}; inny rdzeń może widzieć inne porty. Dodaj to, co chcesz zachować, reszta przepadnie."
     },
     "dialog": {
