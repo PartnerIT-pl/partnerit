@@ -244,6 +244,8 @@ let displays: DisplayView[] = empty
   : F.displays.map((v) => (v.name === F.DISPLAY_AGENT && displayState === 'disconnected' ? { ...v, state: 'disconnected' as const } : v))
 /** winsession=…: the Windows session of a WSS core opened over Remote Desktop (see the head of this file). */
 const winParam = q.get('winsession') ?? ''
+/** The window's setting of the core chosen last per host (`connect_core_get`, `connect_core_set`). */
+const connectCores = new Map<string, string>()
 let winState: 'opening' | 'open' | 'closed' = 'closed'
 /** Answers the RDP question of the opening: the person's choice. */
 let winAnswer: ((choice: string) => void) | null = null
@@ -830,6 +832,11 @@ mockIPC(
         return suggested.startsWith('/') ? suggested : `/home/demo/Downloads/${suggested}`
       }
       case 'display_tab_closed':
+        return null
+      case 'connect_core_get':
+        return connectCores.get(String(args.hostId)) ?? null
+      case 'connect_core_set':
+        connectCores.set(String(args.hostId), String(args.coreId))
         return null
       case 'work_mode_set':
         // The application would end all work and restart; the preview answers, so the page keeps its "restarting" state.

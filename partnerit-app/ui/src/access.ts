@@ -9,8 +9,8 @@
 // `probe: "pending"`, it asks once for `access_probe_defaults {auto: true}`; the core probes a host once per core and
 // answers `skipped` otherwise. What it finds is only a suggestion: it becomes an entry when the person adds it.
 //
-// The core the person chose last for a host is kept in the page's local storage, keyed by host id: the design wants a
-// window setting (section 5), which the window does not have yet.
+// The core the person chose last for a host is a window setting (section 5, job-w646.14): the window keeps it in its
+// settings file, keyed by host id (commands `connect_core_get` and `connect_core_set`, src-tauri/src/app_state.rs).
 import { invoke } from '@tauri-apps/api/core'
 import { reactive } from 'vue'
 import { asApiError, shownCore, type ApiError } from './api'
@@ -306,21 +306,21 @@ export function targetText(e: AccessEntry, fallbackAddress: string | null): stri
 
 // ---- the core a host is reached through (design section 5)
 
-const LAST_CORE = 'partnerit.connect.core.'
-
-export function rememberedCore(hostId: string): string | null {
+/** The core the person last connected to the host through (a window setting); none when there is none or the window cannot say. */
+export async function rememberedCore(hostId: string): Promise<string | null> {
   try {
-    return localStorage.getItem(LAST_CORE + hostId)
+    return (await invoke<string | null>('connect_core_get', { hostId })) ?? null
   } catch {
     return null
   }
 }
 
-export function rememberCore(hostId: string, core: string): void {
+/** Keeps the core of the connection as the host's default next time. A failed write only means the default is chosen again. */
+export async function rememberCore(hostId: string, core: string): Promise<void> {
   try {
-    localStorage.setItem(LAST_CORE + hostId, core)
+    await invoke<void>('connect_core_set', { hostId, coreId: core })
   } catch {
-    // A WebView without storage: the default is chosen again next time.
+    // The settings file could not be written: the default is chosen again next time.
   }
 }
 

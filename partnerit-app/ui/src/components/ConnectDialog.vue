@@ -114,9 +114,17 @@ function usedBy(row: CoreRow): string | null {
 const choices = computed<CoreChoice[]>(() => linked.value.map((row) => ({ row, label: coreLabel(t, row), used: usedBy(row) })))
 const reached = computed(() => choices.value.filter((c) => c.used).sort((a, b) => (b.used ?? '').localeCompare(a.used ?? '')))
 const others = computed(() => choices.value.filter((c) => !c.used))
+// The core chosen last for this host is a window setting (job-w646.14): read once, as the dialog opens; no default is
+// chosen before it arrives (a local call, so the choice appears at once).
+const remembered = ref<string | null>(null)
+const rememberedRead = ref(false)
+void rememberedCore(props.hostId).then((id) => {
+  remembered.value = id
+  rememberedRead.value = true
+})
 const defaultCore = computed(() => {
-  const remembered = rememberedCore(props.hostId)
-  if (remembered && choices.value.some((c) => c.row.id === remembered)) return remembered
+  if (!rememberedRead.value) return null
+  if (remembered.value && choices.value.some((c) => c.row.id === remembered.value)) return remembered.value
   if (reached.value.some((c) => c.row.id === shown)) return shown
   return reached.value[0]?.row.id ?? shown ?? choices.value[0]?.row.id ?? null
 })
@@ -162,7 +170,7 @@ async function connect(external = false): Promise<void> {
   busy.value = true
   try {
     if (needsConfirm.value) await accessApi.confirm(props.hostId, e.protocol, e.id, toConfirm(e), shown)
-    if (via) rememberCore(props.hostId, via)
+    if (via) void rememberCore(props.hostId, via)
     const acc = account.value.trim() || null
     if (e.protocol === 'ssh') {
       openPersonTerminal({ address, port: p ?? 22, account: acc, expectFingerprints: fingerprints, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined }, name.value, via)
