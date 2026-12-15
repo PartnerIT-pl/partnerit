@@ -497,7 +497,7 @@ push_tag() { # <systems> <components>
   step git -C "$ROOT" push origin "refs/tags/$version" || return 1
   TAG_PUSHED=1
   [ -n "$comps" ] || return 0
-  [ "$dry" = 0 ] || { echo "  + find the run of the tag push; gh run watch it --exit-status; then report each system"; return 0; }
+  [ "$dry" = 0 ] || { echo "  + find the run of the tag push; poll it until it completes; then report each system"; return 0; }
   local i
   for i in $(seq 1 45); do
     sleep 4
