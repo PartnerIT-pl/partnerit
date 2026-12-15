@@ -57,6 +57,8 @@ pub enum Error {
     OutsideRoot { path: PathBuf, root: PathBuf },
     #[error("the data root {} is not usable: {reason}", .root.display())]
     BadRoot { root: PathBuf, reason: &'static str },
+    #[error("the database of {0} is in use right now (a command of `bd` is running on it); try again when it has finished")]
+    Busy(String),
     #[error("there is no database for {0} yet (it is created by the first write)")]
     NoDatabase(String),
     #[error("{0}")]

@@ -110,6 +110,39 @@ impl Beads {
         Ok(read_meta(&dir).filter(|_| dir.join(".beads").is_dir()).map(|m| self.handle(target, m.prefix, dir)))
     }
 
+    /// Deletes the database of a system with everything next to it (`.beads`, the prefix record and the upload position
+    /// of the journal): the directory `<root>/systems/<uuid>`. Returns whether there was one. The prefix is free again
+    /// afterwards. Irreversible.
+    ///
+    /// Refused with [`Error::Busy`] while a command of this process runs on the database (the same write lock the
+    /// typed commands take); nothing is removed then. Another process on the same root is not noticed here (the
+    /// application has one process per root). The check is the one this library has: whether an agent is "working in"
+    /// the database means that a `bd` command of its is running now; an agent that only holds the issue open is not
+    /// stopped, and its next command finds no database (it is created again at the next write, empty).
+    pub fn remove_system_database(&self, system: &str) -> Result<bool> {
+        let target = Target::system(system)?;
+        let dir = self.dir_of(&target)?;
+        let _init = self.inner.init_lock.lock().expect("init lock");
+        let state = self.inner.states.lock().expect("states lock").get(&target).cloned();
+        let _turn = match &state {
+            Some(s) => match s.lock.try_write() {
+                Ok(guard) => Some(guard),
+                Err(std::sync::TryLockError::WouldBlock) => return Err(Error::Busy(target.to_string())),
+                Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+            },
+            None => None,
+        };
+        match fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(Error::OutsideRoot { path: dir, root: self.inner.root.clone() }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io_err(format!("cannot look at {}", dir.display()), e)),
+        }
+        fs::remove_dir_all(&dir).map_err(|e| io_err(format!("cannot remove {}", dir.display()), e))?;
+        self.inner.states.lock().expect("states lock").remove(&target);
+        Ok(true)
+    }
+
     fn dir_of(&self, target: &Target) -> Result<PathBuf> {
         guard::resolve_inside(&self.inner.root, &self.inner.root.join(target.relative_dir()))
     }

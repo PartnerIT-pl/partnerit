@@ -605,3 +605,22 @@ fn the_journal_is_pruned_up_to_the_acknowledged_position_and_not_beyond() {
     let missing = fx.db(SYSTEM_B, "tq");
     assert_eq!(missing.journal_prune(&at(1)).unwrap(), JournalPrune::Break(JournalBreak::DatabaseChanged));
 }
+
+#[test]
+fn a_system_database_is_removed_with_its_prefix_record_and_the_prefix_is_free_again() {
+    let Some(fx) = Fixture::new() else { return };
+    let a = fx.db_from_template(SYSTEM_A, "rm");
+    a.create(&new_issue("to be deleted")).unwrap();
+    let b = fx.db_from_template(SYSTEM_B, "keep");
+    assert!(a.dir().join(".beads").is_dir());
+
+    assert!(fx.beads.remove_system_database(SYSTEM_A).unwrap());
+    assert!(!a.dir().exists(), "the whole directory is gone: the database, the prefix record, the journal position");
+    assert!(fx.beads.existing(Target::system(SYSTEM_A).unwrap()).unwrap().is_none());
+    assert!(b.exists(), "another system's database stays");
+    assert!(!fx.beads.remove_system_database(SYSTEM_A).unwrap(), "nothing to remove the second time");
+    // The prefix can be taken by another system now.
+    assert!(fx.beads.database(Target::system(SYSTEM_B).unwrap(), "keep").is_ok());
+    fx.beads.database(Target::system("0a1b2c3d-0000-4000-8000-000000000003").unwrap(), "rm").unwrap();
+    assert!(fx.beads.remove_system_database("not-a-uuid").is_err());
+}

@@ -105,6 +105,23 @@ impl Settings {
         Effective { switches, sources }
     }
 
+    /// Forgets the switches of `target` (a deleted system's); returns whether there were any. The file is not touched
+    /// when there were none.
+    pub fn remove(&self, target: &SettingsTarget) -> std::io::Result<bool> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut f = self.read();
+        let had = match target {
+            SettingsTarget::System(s) => f.systems.remove(&s.to_ascii_lowercase()).is_some(),
+            SettingsTarget::Host(h) => f.hosts.remove(&h.to_ascii_lowercase()).is_some(),
+        };
+        if had {
+            let tmp = self.path.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&f).map_err(std::io::Error::other)?)?;
+            std::fs::rename(&tmp, &self.path)?;
+        }
+        Ok(had)
+    }
+
     /// Sets the switches of `target` (the window's settings, or a test). Unknown collector identifiers are kept: the
     /// plan ignores them.
     pub fn set(&self, target: &SettingsTarget, switches: Switches) -> std::io::Result<()> {
@@ -142,6 +159,21 @@ mod tests {
         assert_eq!(s.switches(host, Some(sys)).disabled, vec!["linux.packages".to_string()]);
         assert!(s.switches(host, None).collection_disabled);
         assert!(!s.switches(host, Some(sys)).collection_disabled);
+    }
+
+    #[test]
+    fn removing_the_switches_of_a_system_leaves_the_others() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings::new(d.path().join(SETTINGS_FILE));
+        let (a, b) = ("5a1d0c3e-0000-4000-8000-00000000000a", "5a1d0c3e-0000-4000-8000-00000000000b");
+        let off = Switches { disabled: vec!["ports".into()], collection_disabled: true };
+        s.set(&SettingsTarget::System(a.into()), off.clone()).unwrap();
+        s.set(&SettingsTarget::System(b.into()), off.clone()).unwrap();
+        assert!(s.remove(&SettingsTarget::System(a.to_ascii_uppercase())).unwrap());
+        assert_eq!(s.switches("h", Some(a)), Switches::default());
+        assert_eq!(s.switches("h", Some(b)), off);
+        assert!(!s.remove(&SettingsTarget::System(a.into())).unwrap(), "nothing to remove the second time");
+        assert!(!d.path().join("collection-settings.json.tmp").exists());
     }
 
     #[test]
