@@ -49,6 +49,10 @@ const DIRS: &[(&str, Platform)] = &[
     ("linux-handwritten", Platform::Linux),
     ("freebsd", Platform::Freebsd),
     ("windows", Platform::Windows),
+    // The configuration collectors: hand-written, kept apart so the golden documents (built from the directories above) stay as they are.
+    ("access-linux", Platform::Linux),
+    ("access-freebsd", Platform::Freebsd),
+    ("access-windows", Platform::Windows),
 ];
 
 #[test]

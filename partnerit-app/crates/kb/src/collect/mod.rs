@@ -22,6 +22,7 @@
 //! mark (or valid JSON) is there, and the parser found nothing that makes the output untrustworthy (for example
 //! "permission denied" from the container tool). Only a complete run marks keys gone ([`crate::Kb::record_run`]).
 
+mod access;
 mod freebsd;
 mod linux;
 mod util;
