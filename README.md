@@ -229,6 +229,11 @@ like the core and its terminals. A launch without working guards is visible in t
   read its output or interrupt it. Programs that need a terminal do not run in Codex's shell. A Codex launch also denies
   starting a bare shell or interpreter (`bash`, `python3`, `node`, `powershell`, `pwsh`, `cmd` without a script or
   command; `-NoExit`, `-NoLogo`, `-NoProfile` and `/K` alone do not count as one).
+- **On a Windows core a command is read by two shells.** The hook cannot tell whether PowerShell, `cmd` or Git Bash
+  runs a command there, so it reads it both as PowerShell and as a POSIX line and denies what either reading runs. Text
+  that only one of them treats as data can therefore be refused: a heredoc line such as `ssh host`, or a quoted
+  `'ssh'` at the start of a PowerShell statement. Not recognised: aliases and functions defined in the command, .NET
+  and WMI calls that start a program, and a program name built from variables other than one literal assignment.
 - **Secret detection reads text only.** A secret visible in an image reaches the model unchecked and is not recorded:
   that includes the screenshots of `tmux_rdp_screenshot`, `tmux_vnc_screenshot` and `tmux_display_screenshot`, a PDF
   page returned as a picture, and text drawn in a picture or canvas of a web page (`tmux_web_screenshot` is refused
@@ -273,7 +278,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server) or "Multi-user (server)", chosen at the first start, changeable in Settings | works on Linux and Windows |
-| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core in progress: Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, logged in, each pass a run on the Windows 11 test VM in print mode (MCP tool call and the guard's denial of `ssh -V` in the audit log); the guard does not yet recognise `ssh.exe` or a path with backslashes there |
+| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core in progress: Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, logged in, each pass a run on the Windows 11 test VM in print mode (MCP tool call and the guard's denial of `ssh -V` in the audit log); the guard reads commands there as PowerShell, `cmd` and Git Bash lines with Windows program names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`), checked with each CLI's hook on the VM without a model run |
 | `tmux_ssh_*` | SSH in a visible session that one conversation holds at a time, prompt detection, background jobs, `su` with a password question | works on Linux (Unix targets); a takeover of the lease by the user is not built |
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools, which are in progress |
 | Secret-leak control | detection, redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
