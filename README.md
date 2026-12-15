@@ -277,7 +277,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC, directly or through an SSH tunnel | in progress: tested against TigerVNC only |
-| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core | in progress: tested against local test pages only; not started on Windows yet |
+| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet |
 | `tmux_display_*`, display sessions | programs with a graphical interface on a core, in a desktop the core owns (Xvnc on Linux, the account's session on Windows), which agents and you can see and operate | in progress: the core's side tested on Linux and on the Windows 11 test VM; the window's view checked in its preview only |
 | Files and clipboard | files to a web page's file chooser and kept downloads back; clipboard text of RDP, VNC and display sessions both ways, checked for secrets | in progress: built and tested without a real web session between two computers |
 | Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | in progress: linking, pairing and routing tested; the window's screens checked in its preview, not yet in a window test with two linked cores |
@@ -535,8 +535,10 @@ removed when the session ends. Sites see the browser's ordinary user agent, not 
 sign-in pages give a headless browser no session cookie and then ask you to allow cookies. Every site new to a session, a certificate, a password, a one-time code and an HTTP
 login are questions in the window, and their answers never reach the agent. The agents read the page as text and
 click, type, select and answer dialogs; a click on Delete and the like waits for approval with a picture of the
-element; secrets on a page are redacted. "Show page" opens the page in a tab where you can take control. On Windows the
-browser is found but not started yet, so web sessions do not work there, in either mode.
+element; secrets on a page are redacted. "Show page" opens the page in a tab where you can take control. On a Windows
+core the browser starts too: checked with Edge on the Windows 11 test VM (open, read and close a test page through the
+core; the browser and its helpers end with the session or with the core). The local-browser mode on a Windows
+workstation is not tested yet.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-browser-dark.png">

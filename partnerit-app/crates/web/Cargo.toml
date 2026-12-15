@@ -34,6 +34,18 @@ window = ["dep:partnerit-link", "dep:httparse", "dep:getrandom", "tokio/net", "t
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
 
+# Windows (src/win.rs, job-k9mu): the browser's pipe, its handle list, the job object that ends it, and the owner check
+# of the profile sweep. The version the workspace already uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "process"] }
 tempfile = "=3.27.0"

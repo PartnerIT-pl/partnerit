@@ -23,9 +23,9 @@
 //!
 //! # Platforms
 //!
-//! Linux is built and tested. The start on a pipe uses `pre_exec`, so it is Unix only; elsewhere [`Browser::launch`]
-//! returns [`WebError::UnsupportedPlatform`] (see `browser.rs` for what Windows will need). macOS shares the Unix path
-//! but is not tested.
+//! Linux is built and tested. The start on a pipe uses `pre_exec` on Unix; Windows passes the pipe's handles with
+//! `--remote-debugging-io-pipes` and ends the browser with a job object (`win.rs`, job-k9mu). macOS shares the Unix
+//! path but is not tested.
 //!
 //! # Limits
 //!
@@ -34,6 +34,8 @@
 //! them (it already holds its own field values).
 
 pub mod browser;
+#[cfg(windows)]
+mod win;
 pub mod cdp;
 pub mod dom;
 mod error;

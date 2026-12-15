@@ -496,12 +496,13 @@ pub fn sweep(root: &Path) -> SweepReport {
     report
 }
 
-/// `<pid> <start time>` of a process (the start time from `/proc` on Linux, `proc_pidinfo` on macOS; empty elsewhere).
+/// `<pid> <start time>` of a process (the start time from `/proc` on Linux, `proc_pidinfo` on macOS, `GetProcessTimes`
+/// on Windows).
 pub(crate) fn owner_stamp(pid: u32) -> Option<String> {
     Some(format!("{pid} {}", start_time(pid).unwrap_or_default()))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn start_time(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // Field 22 counts from the whole line; the name (field 2) may contain spaces, so count after its last ')'.
@@ -522,6 +523,11 @@ fn start_time(pid: u32) -> Option<String> {
         return None;
     }
     Some((info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec).to_string())
+}
+
+#[cfg(windows)]
+fn start_time(pid: u32) -> Option<String> {
+    crate::win::start_time(pid)
 }
 
 /// Whether the owner named by a stamp still runs (the same pid with the same start time).
@@ -545,10 +551,9 @@ fn process_exists(pid: u32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
-#[cfg(not(unix))]
-fn process_exists(_pid: u32) -> bool {
-    // Windows: not built yet (see `spawn`). Assume alive so nothing is removed by mistake.
-    true
+#[cfg(windows)]
+fn process_exists(pid: u32) -> bool {
+    crate::win::process_exists(pid)
 }
 
 #[cfg(unix)]
@@ -563,9 +568,13 @@ pub(crate) fn kill_group(pid: u32) {
     }
 }
 
-#[cfg(not(unix))]
-pub(crate) fn kill_group(_pid: u32) {}
+/// Windows: the browser's job object (`win.rs`).
+#[cfg(windows)]
+pub(crate) fn kill_group(pid: u32) {
+    crate::win::kill_group(pid)
+}
 
+#[cfg(unix)]
 struct Spawned {
     pid: u32,
     to_browser: std::fs::File,
@@ -687,14 +696,11 @@ fn spawn(exe: &Path, args: &[String]) -> Result<Spawned> {
     })
 }
 
-/// Windows has no `pre_exec`, no `PR_SET_PDEATHSIG` and no process groups. The Windows path will need: the two pipe
-/// handles made inheritable and passed with `--remote-debugging-io-pipes=<read>,<write>` (the browser's Windows form of
-/// the pipe switch), the inheritance limited to them with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and a job object with
-/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` in place of the death signal and the process group.
-#[cfg(not(unix))]
-fn spawn(_exe: &Path, _args: &[String]) -> Result<Spawned> {
-    Err(WebError::UnsupportedPlatform)
-}
+// Windows has no `pre_exec`, no `PR_SET_PDEATHSIG` and no process groups: the pipe's handles are passed with
+// `--remote-debugging-io-pipes`, and a job object takes the place of the death signal and the process group
+// (`win.rs`, job-k9mu).
+#[cfg(windows)]
+use crate::win::spawn;
 
 #[cfg(test)]
 mod tests {
