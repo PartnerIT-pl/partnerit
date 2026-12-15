@@ -1462,7 +1462,7 @@
       "knowledge": "Its knowledge base: the document ARCHITECTURE.md, the facts, the notes and the collection settings.",
       "issues": "Its issue database (Beads), with every issue in it.",
       "server": "On the server too, so no other computer brings the system back.",
-      "final": "This cannot be undone.",
+      "final": "Deleting a system cannot be undone.",
       "field": "To confirm, type the system's name: {name}",
       "fieldHint": "Exactly as shown, with the same capital letters.",
       "notYet": "Type the name {name} first: the system is deleted only when the name matches.",

@@ -82,15 +82,17 @@ async function remove(): Promise<void> {
 </script>
 
 <template>
-  <ModalDialog labelledby="system-delete-title" describedby="system-delete-text system-delete-final" @cancel="cancel" @dismissed="cancel">
+  <ModalDialog labelledby="system-delete-title" describedby="system-delete-final system-delete-text" @cancel="cancel" @dismissed="cancel">
     <form class="modal-body system-delete" novalidate data-testid="system-delete" :data-system="system.id" :data-ready="matches" @submit.prevent="remove">
       <div class="modal-head">
         <Icon name="trash" />
         <h2 id="system-delete-title" data-testid="system-delete-title">{{ t('kb.delete.title', { name }) }}</h2>
       </div>
-      <!-- The explanation scrolls by itself in a small window at a large text size; the warning, the field and the
-           buttons stay in view. -->
+      <!-- The explanation scrolls by itself in a small window at a large text size; the field and the buttons stay in
+           view. It starts with the warning, so that is in view at any text size; a problem is shown under it. -->
       <ScrollArea :label="t('kb.delete.scroll')">
+        <p id="system-delete-final" class="message" data-tone="warning" data-testid="system-delete-final"><Icon name="alert" /><span>{{ t('kb.delete.final') }}</span></p>
+        <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="system-delete-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
         <div id="system-delete-text" class="stack">
           <p>{{ server ? t('kb.delete.leadServer') : t('kb.delete.leadLocal') }}</p>
           <ul class="system-delete-list" data-testid="system-delete-list">
@@ -107,9 +109,6 @@ async function remove(): Promise<void> {
           </ul>
         </div>
       </ScrollArea>
-      <!-- Outside the scrolling part, so they are in view at any text size, next to the field that confirms. -->
-      <p id="system-delete-final" class="message" data-tone="warning" data-testid="system-delete-final"><Icon name="alert" /><span>{{ t('kb.delete.final') }}</span></p>
-      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="system-delete-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <FormField id="system-delete-name" :label="t('kb.delete.field', { name })" :hint="t('kb.delete.fieldHint')" :error="nameError" error-testid="system-delete-name-error">
         <template #default="{ describedby, invalid }">
           <input

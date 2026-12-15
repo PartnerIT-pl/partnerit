@@ -1462,7 +1462,7 @@
       "knowledge": "Jego baza wiedzy: dokument ARCHITECTURE.md, fakty, notatki i ustawienia zbierania.",
       "issues": "Jego baza zgłoszeń (Beads) ze wszystkimi zgłoszeniami.",
       "server": "Również na serwerze, więc żaden inny komputer nie przywróci tego systemu.",
-      "final": "Tego nie da się cofnąć.",
+      "final": "Usunięcia systemu nie da się cofnąć.",
       "field": "Aby potwierdzić, wpisz nazwę systemu: {name}",
       "fieldHint": "Dokładnie tak, jak wyżej, z tymi samymi wielkimi literami.",
       "notYet": "Najpierw wpisz nazwę {name}: system zostanie usunięty dopiero wtedy, gdy nazwa się zgadza.",
