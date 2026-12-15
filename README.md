@@ -579,7 +579,7 @@ Direct connections (in progress). A host in the Systems view lists its ways in: 
 entered them, as its configuration or a connection showed them, or as an agent suggested them, with where each comes
 from and when, and the marks "to be confirmed", "values differ", "gone from the configuration" and "did not answer".
 Check asks the core whether the address answers as that protocol; the first time a host is shown, the core checks its
-default ports once and offers what answered. **Add…** records a way in yourself (no password field: the window asks for the
+default ports once and offers what answered (a host name is looked up as `ssh` would, so an alias of your `~/.ssh/config` works). **Add…** records a way in yourself (no password field: the window asks for the
 password when it connects), and "Ask an agent to find it" types a prepared task into an agent's prompt for you to send.
 Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own session through the core you choose:
 only your keys reach it, and no agent can use it. An agent that needs it asks; you answer in the session's tab or the
@@ -604,6 +604,10 @@ checked there; not yet in WKWebView (macOS) or with a screen reader.
 
 A terminal keeps its own keys: Tab, Escape, the function keys and every Ctrl or Alt combination go to the program in
 it. The window takes only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down and Ctrl+F6.
+
+On Linux and macOS a new terminal starts your shell as a login shell, as an SSH login does, so your profile files build
+the environment (RVM, nvm, pyenv, conda) and no variable of the core's own `PATH` reaches it half-set. An agent's launch
+keeps the core's `PATH`.
 
 | Keys | What it does |
 |---|---|

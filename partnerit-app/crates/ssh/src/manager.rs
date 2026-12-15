@@ -707,6 +707,12 @@ impl SshManager {
         &self.settings
     }
 
+    /// The host `ssh` would connect to for `name`: an alias of the ssh configuration gives its `HostName` (`ssh -G`, the
+    /// same options as a connect). `None` when the configuration maps the name to itself or `ssh -G` fails. Blocking.
+    pub fn resolve_hostname(&self, name: &str) -> Option<String> {
+        crate::evidence::effective_hostname(&self.settings.program, &self.settings.extra_args, &self.settings.env, name)
+    }
+
     fn all(&self) -> Vec<Arc<SshSession>> {
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }

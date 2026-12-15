@@ -203,6 +203,19 @@ pub(crate) fn read_fingerprints(ssh: &Path, options: &[String], env: &BTreeMap<S
     }
 }
 
+/// The host `ssh` would connect to for `name` (job-w646.19): an alias of the ssh configuration gives its `HostName`.
+/// `None` when `ssh -G` fails or times out, or when the configuration maps the name to itself. Blocking; reads only
+/// local configuration, as [`read_fingerprints`] does.
+pub(crate) fn effective_hostname(ssh: &Path, options: &[String], env: &BTreeMap<String, String>, name: &str) -> Option<String> {
+    let mut args = options.to_vec();
+    args.extend(["-G".to_string(), "--".to_string(), name.to_string()]);
+    let output = run("ssh", ssh, &args, env, Instant::now() + RESOLVE_LIMIT).ok()??;
+    parse_config(&output).hostname.filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case(name))
+}
+
+/// How long [`effective_hostname`] may take.
+const RESOLVE_LIMIT: Duration = Duration::from_secs(5);
+
 pub(crate) fn read_fingerprints_within(
     ssh: &Path,
     options: &[String],
@@ -342,6 +355,17 @@ mod tests {
         let started = Instant::now();
         assert_eq!(f.read(Duration::from_millis(500)), Err(ReadError::TimedOut("ssh-keygen")));
         assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn an_alias_of_the_ssh_configuration_resolves_to_its_host_name() {
+        // The fake `ssh -G` prints `hostname h.example.test`: the alias maps to it, the host name itself maps to nothing new.
+        let f = Fake::new("");
+        let ssh = f.dir.path().join("ssh");
+        assert_eq!(effective_hostname(&ssh, &[], &f.env, "prod").as_deref(), Some("h.example.test"));
+        assert_eq!(effective_hostname(&ssh, &[], &f.env, "H.Example.Test"), None);
+        f.script("ssh", "exit 255");
+        assert_eq!(effective_hostname(&ssh, &[], &f.env, "prod"), None);
     }
 
     #[test]

@@ -25,7 +25,11 @@
 //!   narrows the ports. A `Suggestion = {protocol, address, port, id, detail, set}` is a port that answers as its
 //!   protocol while the host has no entry (retired ones do not count) for that protocol and port; `set` is the
 //!   argument object for `kb_access_set` (`{hostId, protocol, id, address, port, basis}`) with the basis "checked
-//!   from <core> on <date>". Nothing is written here: the person confirms. With `auto: true` the command probes
+//!   from <core> on <date>". Nothing is written here: the person confirms. `outcome` says what the probe came to, so
+//!   the page need not guess from an empty `suggestions` (job-w646.19): `found`, `known_only` (ports answered, but the
+//!   host has an entry for each), `unresolved` (no name resolved from this core: `results` say why), `no_address`,
+//!   `nothing_answered`, or `skipped`. A host name is looked up as `ssh -G` would (an alias of the ssh configuration
+//!   gives its `HostName`); the result keeps the recorded name. With `auto: true` the command probes
 //!   only when `host_access` says `probe: "pending"` and no probe of the host runs: otherwise `skipped: true` with
 //!   `results` and `suggestions` empty and no connection made.
 //! - `host_access` (module `access`) gains, per entry, `last_check`, and at the top `probe: "pending"|"done"` and
@@ -43,7 +47,7 @@
 //!   last_check}`: the check of `access_check`, from the core it is sent to, for what the entry says. It reads no
 //!   registry and stores nothing; the window shows `last_check` with the entry.
 //! - `access_probe_target {addresses, protocols?}` → `{core, results}`: the probe of the default ports for at most 8
-//!   given addresses, from the core it is sent to, and nothing else.
+//!   given addresses, from the core it is sent to, and nothing else. No address: `access_probe_no_address`.
 //! - `access_probe_suggest {hostId, core, results}` (sent to the core that lists the host) → `Probed`: the suggestions
 //!   for the host's entries from those results (`core` goes into their basis), and the host counts as probed.
 //!   Only results of the default ports are taken.
@@ -285,8 +289,20 @@ async fn read_until<S: AsyncRead + Unpin>(stream: &mut S, cap: usize, limit: Dur
     buf
 }
 
+/// The reason of a name that does not resolve from this core (job-w646.19): the probe says so, instead of the same
+/// "no answer" a closed port gets.
+pub const NOT_RESOLVED: &str = "the name does not resolve from this core";
+
 async fn open(address: &str, port: u16, timeouts: Timeouts) -> Result<TcpStream, String> {
-    match tokio::time::timeout(timeouts.connect, TcpStream::connect((address, port))).await {
+    let addrs: Vec<std::net::SocketAddr> = match tokio::time::timeout(timeouts.connect, tokio::net::lookup_host((address, port))).await {
+        Ok(Ok(found)) => found.collect(),
+        Ok(Err(_)) => return Err(NOT_RESOLVED.to_string()),
+        Err(_) => return Err("timed out resolving the name".to_string()),
+    };
+    if addrs.is_empty() {
+        return Err(NOT_RESOLVED.to_string());
+    }
+    match tokio::time::timeout(timeouts.connect, TcpStream::connect(&addrs[..])).await {
         Ok(Ok(s)) => Ok(s),
         Ok(Err(e)) => Err(match e.kind() {
             io::ErrorKind::ConnectionRefused => "connection refused".to_string(),
@@ -798,6 +814,26 @@ pub struct Probed {
     pub probed_at: Option<String>,
     pub results: Vec<PortResult>,
     pub suggestions: Vec<Suggestion>,
+    /// What the probe came to, for the page (job-w646.19): `found` (suggestions to show), `known_only` (ports answered
+    /// as their protocol, but the host has an entry for each of them), `no_address` (the host has no address to
+    /// probe), `unresolved` (no name resolved from this core) or `nothing_answered` (the addresses resolved and no
+    /// default port answered). `skipped` for an automatic probe that made no connection.
+    pub outcome: &'static str,
+}
+
+/// What a probe came to; see [`Probed::outcome`].
+fn outcome_of(results: &[PortResult], suggestions: &[Suggestion]) -> &'static str {
+    if !suggestions.is_empty() {
+        "found"
+    } else if results.is_empty() {
+        "no_address"
+    } else if results.iter().any(|r| r.status == "answers") {
+        "known_only"
+    } else if results.iter().all(|r| r.status == "no_answer" && r.detail.ends_with(NOT_RESOLVED)) {
+        "unresolved"
+    } else {
+        "nothing_answered"
+    }
 }
 
 /// The ports that answered as their protocol where the host has no (current) entry for that protocol and port.
@@ -838,9 +874,10 @@ impl Drop for RunningGuard {
 
 /// Reads the greeting on the default ports of the host's addresses, from this core. With `auto`, only when the host was
 /// never probed from this core and no probe of it runs. Writes no fact; the finding is a suggestion.
-pub async fn probe_defaults(registry: &Registry, kb: &Kb, state: &ProbeState, core: &str, host_id: &str, protocols: Option<&[String]>, auto: bool, timeouts: Timeouts) -> Result<Probed, ApiError> {
+#[allow(clippy::too_many_arguments)]
+pub async fn probe_defaults(registry: &Registry, kb: &Kb, state: &ProbeState, core: &str, host_id: &str, protocols: Option<&[String]>, auto: bool, timeouts: Timeouts, aliases: &Aliases) -> Result<Probed, ApiError> {
     let host = host_of(registry, host_id)?;
-    let skipped = |at: Option<String>| Probed { host_id: host.id.clone(), core: core.to_string(), auto, skipped: true, probe: "done", probed_at: at, results: Vec::new(), suggestions: Vec::new() };
+    let skipped = |at: Option<String>| Probed { host_id: host.id.clone(), core: core.to_string(), auto, skipped: true, probe: "done", probed_at: at, results: Vec::new(), suggestions: Vec::new(), outcome: "skipped" };
     let key = running_key(state, &host.id);
     let _guard = {
         let mut running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
@@ -858,19 +895,43 @@ pub async fn probe_defaults(registry: &Registry, kb: &Kb, state: &ProbeState, co
         set.insert(key.clone());
         RunningGuard(key)
     };
-    let results = probe_ports(&probe_addresses(&host), protocols, timeouts).await?;
+    let results = probe_ports(&probe_addresses(&host), protocols, timeouts, aliases).await?;
     finish_probe(&host, kb, state, core, auto, results)
 }
 
-/// Reads the greeting on the default ports (the ones `protocols` names, else all three) of each address.
-pub async fn probe_ports(addresses: &[String], protocols: Option<&[String]>, timeouts: Timeouts) -> Result<Vec<PortResult>, ApiError> {
-    let wanted: Vec<(u16, &str)> = DEFAULT_PORTS.iter().copied().filter(|(_, p)| protocols.is_none_or(|l| l.iter().any(|x| x.trim().eq_ignore_ascii_case(p)))).collect();
-    let mut tasks = Vec::new();
+/// How a name of the registry becomes the host `ssh` connects to (job-w646.19): the address records of a host hold the
+/// target as it was typed, which can be an alias of the ssh configuration (`Host prod` / `HostName 10.1.2.3`) that
+/// no DNS knows. Blocking (it runs `ssh -G`); `None` means the names are used as they are.
+pub type Aliases = Option<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>;
+
+/// The names to connect to for `addresses`: an IP address as it is, any other name as the ssh configuration says
+/// (`ssh -G`), as the connect itself would have used it.
+async fn connect_names(addresses: &[String], aliases: &Aliases) -> Vec<String> {
+    let mut names = Vec::new();
     for address in addresses {
+        let looked = match aliases {
+            Some(resolve) if address.parse::<std::net::IpAddr>().is_err() => {
+                let (resolve, name) = (resolve.clone(), address.clone());
+                rt::spawn_blocking(move || resolve(&name)).await.ok().flatten()
+            }
+            _ => None,
+        };
+        names.push(looked.and_then(|h| host_part(&h)).unwrap_or_else(|| address.clone()));
+    }
+    names
+}
+
+/// Reads the greeting on the default ports (the ones `protocols` names, else all three) of each address. The result
+/// names the address as given; the connection goes to the host the ssh configuration says for it ([`Aliases`]).
+pub async fn probe_ports(addresses: &[String], protocols: Option<&[String]>, timeouts: Timeouts, aliases: &Aliases) -> Result<Vec<PortResult>, ApiError> {
+    let wanted: Vec<(u16, &str)> = DEFAULT_PORTS.iter().copied().filter(|(_, p)| protocols.is_none_or(|l| l.iter().any(|x| x.trim().eq_ignore_ascii_case(p)))).collect();
+    let names = connect_names(addresses, aliases).await;
+    let mut tasks = Vec::new();
+    for (address, name) in addresses.iter().zip(names) {
         for (port, protocol) in &wanted {
-            let (address, port, protocol) = (address.clone(), *port, *protocol);
+            let (address, name, port, protocol) = (address.clone(), name.clone(), *port, *protocol);
             tasks.push(rt::spawn(async move {
-                let target = Target::Tcp { protocol, address: address.clone(), port };
+                let target = Target::Tcp { protocol, address: name, port };
                 let reply = greet(&target, timeouts).await;
                 let status = judge(protocol, &reply);
                 PortResult { address, port, protocol: protocol.to_string(), status: status.into(), detail: detail_of(protocol, status, &reply) }
@@ -893,7 +954,8 @@ fn finish_probe(host: &Host, kb: &Kb, state: &ProbeState, core: &str, auto: bool
     let basis = format!("checked from {core} on {}", &now[..10]);
     let suggestions = suggestions_for(&results, &existing, &own, &host.id, &basis);
     state.set_probed(&host.id, &now).map_err(|e| detail("kb_error", format!("the probe could not be recorded: {e}")))?;
-    Ok(Probed { host_id: host.id.clone(), core: core.to_string(), auto, skipped: false, probe: "done", probed_at: Some(now), results, suggestions })
+    let outcome = outcome_of(&results, &suggestions);
+    Ok(Probed { host_id: host.id.clone(), core: core.to_string(), auto, skipped: false, probe: "done", probed_at: Some(now), results, suggestions, outcome })
 }
 
 /// The probe of another core's findings for a host of this core's registry (job-w646.15): the other core ran
@@ -970,12 +1032,18 @@ pub async fn access_check(services: &Arc<Services>, host_id: String, protocol: S
     Ok(r)
 }
 
+/// The ssh configuration of this core as the probe's alias resolver.
+fn aliases_of(services: &Arc<Services>) -> Aliases {
+    let ssh = services.running()?.ssh.clone();
+    Some(Arc::new(move |name| ssh.resolve_hostname(name)))
+}
+
 /// `access_probe_defaults`.
 pub async fn access_probe_defaults(services: &Arc<Services>, host_id: String, protocols: Option<Vec<String>>, auto: bool) -> Result<Probed, ApiError> {
     let (registry, kb, _) = context(services)?;
     let state = ProbeState::new(services.data_dir());
     let core = core_of(services);
-    let r = probe_defaults(&registry, &kb, &state, &core, &host_id, protocols.as_deref(), auto, Timeouts::default()).await?;
+    let r = probe_defaults(&registry, &kb, &state, &core, &host_id, protocols.as_deref(), auto, Timeouts::default(), &aliases_of(services)).await?;
     if !r.skipped {
         let mut addresses: Vec<&str> = r.results.iter().map(|p| p.address.as_str()).collect();
         addresses.dedup();
@@ -1015,10 +1083,10 @@ pub async fn access_probe_target(services: &Arc<Services>, addresses: Vec<String
         }
     }
     if list.is_empty() {
-        return Err(detail("kb_invalid", "no address to probe"));
+        return Err(detail("access_probe_no_address", "the host has no address to probe"));
     }
     let core = core_of(services);
-    let results = probe_ports(&list, protocols.as_deref(), Timeouts::default()).await?;
+    let results = probe_ports(&list, protocols.as_deref(), Timeouts::default(), &aliases_of(services)).await?;
     let ports: Vec<serde_json::Value> = results.iter().map(|p| json!({ "address": p.address, "port": p.port, "status": p.status, "protocol": p.protocol })).collect();
     audit_without_host(services, PROBED, json!({ "core": core, "auto": false, "addresses": list, "ports": ports }));
     Ok(ProbedTarget { core, results })
@@ -1290,21 +1358,60 @@ mod tests {
             let before = fact_count(&f, &host);
             let core = "alice@jump-example (core-aaaa)";
             assert_eq!(f.state.probed_at(&host.id), None);
-            let p = probe_defaults(&f.registry, &f.kb, &f.state, core, &host.id, Some(&["ssh".to_string()]), true, fast()).await.unwrap();
+            let p = probe_defaults(&f.registry, &f.kb, &f.state, core, &host.id, Some(&["ssh".to_string()]), true, fast(), &None).await.unwrap();
             assert!(!p.skipped && p.probe == "done" && p.probed_at.is_some());
             assert_eq!(p.results.len(), 1, "one address, one wanted protocol: {p:?}");
             assert_eq!((p.results[0].port, p.results[0].protocol.as_str()), (22, "ssh"));
             assert_eq!(fact_count(&f, &host), before, "a probe writes no fact");
             // Automatic runs once per (host, core): the second one makes no connection.
-            let again = probe_defaults(&f.registry, &f.kb, &f.state, core, &host.id, None, true, fast()).await.unwrap();
+            let again = probe_defaults(&f.registry, &f.kb, &f.state, core, &host.id, None, true, fast(), &None).await.unwrap();
             assert!(again.skipped && again.results.is_empty() && again.probed_at == p.probed_at, "{again:?}");
             // A request by the person probes again.
-            let manual = probe_defaults(&f.registry, &f.kb, &f.state, core, &host.id, Some(&["vnc".to_string()]), false, fast()).await.unwrap();
+            let manual = probe_defaults(&f.registry, &f.kb, &f.state, core, &host.id, Some(&["vnc".to_string()]), false, fast(), &None).await.unwrap();
             assert!(!manual.skipped && manual.results.len() == 1 && manual.results[0].port == 5900);
             // The state names the host as probed in `host_access`.
             let view = view_of(crate::access::host_access(&f.registry, &f.kb, &host.id, false).unwrap(), &f.registry, &f.state);
             assert_eq!(view.probe, "done");
-            assert_eq!(probe_defaults(&f.registry, &f.kb, &f.state, core, "nope", None, true, fast()).await.unwrap_err().code, "kb_unknown_host");
+            assert_eq!(probe_defaults(&f.registry, &f.kb, &f.state, core, "nope", None, true, fast(), &None).await.unwrap_err().code, "kb_unknown_host");
+        });
+    }
+
+    #[test]
+    fn a_probe_says_what_it_came_to_and_not_only_that_nothing_was_suggested() {
+        let r = |status: &str, detail: &str| PortResult { address: "h".into(), port: 22, protocol: "ssh".into(), status: status.into(), detail: detail.into() };
+        let sug = Suggestion { protocol: "ssh".into(), address: "h".into(), port: 22, id: "22".into(), detail: "SSH-2.0-x".into(), set: json!({}) };
+        assert_eq!(outcome_of(&[r("answers", "SSH-2.0-x")], &[sug]), "found");
+        // The host answers and has an entry for the port: nothing new, but something answered.
+        assert_eq!(outcome_of(&[r("answers", "SSH-2.0-x"), r("no_answer", "no answer: connection refused")], &[]), "known_only");
+        assert_eq!(outcome_of(&[r("no_answer", "no answer: connection refused"), r("other", "connected, no ssh greeting")], &[]), "nothing_answered");
+        assert_eq!(outcome_of(&[r("no_answer", &format!("no answer: {NOT_RESOLVED}"))], &[]), "unresolved");
+        assert_eq!(outcome_of(&[r("no_answer", &format!("no answer: {NOT_RESOLVED}")), r("no_answer", "no answer: timed out")], &[]), "nothing_answered");
+        assert_eq!(outcome_of(&[], &[]), "no_address");
+    }
+
+    #[test]
+    fn a_name_that_does_not_resolve_is_told_apart_and_an_ssh_alias_is_resolved_like_ssh_does() {
+        rt::block_on(async {
+            let ssh = ["ssh".to_string()];
+            // `.invalid` never resolves (RFC 6761): the reason says so and does not say "refused".
+            let none: Aliases = None;
+            let r = probe_ports(&["prod-alias.invalid".to_string()], Some(&ssh), fast(), &none).await.unwrap();
+            assert_eq!(r.len(), 1);
+            assert_eq!(r[0].status, "no_answer");
+            assert!(r[0].detail.ends_with(NOT_RESOLVED), "{:?}", r[0]);
+            // With the ssh configuration's HostName the connection goes there, and the result keeps the recorded name
+            // (the host's entries and the suggestions refer to it).
+            let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+            let log = seen.clone();
+            let aliases: Aliases = Some(Arc::new(move |name: &str| {
+                log.lock().unwrap().push(name.to_string());
+                (name == "prod-alias.invalid").then(|| "127.0.0.1".to_string())
+            }));
+            let r = probe_ports(&["prod-alias.invalid".to_string(), "10.0.0.9".to_string()], Some(&ssh), fast(), &aliases).await.unwrap();
+            assert_eq!(r[0].address, "prod-alias.invalid");
+            assert!(!r[0].detail.ends_with(NOT_RESOLVED), "the alias was not resolved: {:?}", r[0]);
+            // An IP address is not looked up in the ssh configuration.
+            assert_eq!(*seen.lock().unwrap(), vec!["prod-alias.invalid".to_string()]);
         });
     }
 
@@ -1354,7 +1461,7 @@ mod tests {
                 assert_eq!(check_target(core, "ssh", Some(bad), None, None, None, false, fast()).await.unwrap_err().code, "kb_invalid", "{bad:?}");
             }
             // The default ports of given addresses (a closed loopback port answers nothing).
-            let results = probe_ports(&["127.0.0.1".to_string()], Some(&["ssh".to_string()]), fast()).await.unwrap();
+            let results = probe_ports(&["127.0.0.1".to_string()], Some(&["ssh".to_string()]), fast(), &None).await.unwrap();
             assert_eq!(results.len(), 1);
             assert_eq!((results[0].port, results[0].protocol.as_str()), (22, "ssh"));
         });

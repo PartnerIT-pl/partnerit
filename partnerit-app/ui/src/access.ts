@@ -120,7 +120,12 @@ export interface Probed {
   probed_at: string | null
   results: { address: string; port: number; protocol: Protocol; status: string; detail: string }[]
   suggestions: ProbeSuggestion[]
+  /** What the probe came to (job-w646.19): `found`, `known_only` (ports answered, all already listed), `unresolved`
+   *  (no name resolved from the core), `no_address`, `nothing_answered`, or `skipped`. */
+  outcome: ProbeOutcome
 }
+
+export type ProbeOutcome = 'found' | 'known_only' | 'unresolved' | 'no_address' | 'nothing_answered' | 'skipped'
 
 export interface Checked {
   host_id: string
@@ -202,6 +207,8 @@ export interface HostWays {
   suggestions: ProbeSuggestion[]
   /** The last probe found nothing to add (said once under the list). */
   probedNothing: boolean
+  /** Why it found nothing: what the probe came to; `null` before a probe. */
+  probeOutcome: ProbeOutcome | null
   /** Entries being checked now, by `<protocol>:<id>`. */
   checking: string[]
   /** Entries whose shown `last_check` came from another core (job-w646.18): shown, not stored, so it goes with the
@@ -220,7 +227,7 @@ export function waysOf(hostId: string, core: string | null = shownCore()): HostW
   const key = keyOf(hostId, core)
   let w = store.get(key)
   if (!w) {
-    store.set(key, { loading: false, data: null, problem: null, includeRetired: false, probing: false, probeProblem: null, suggestions: [], probedNothing: false, checking: [], unstored: [] })
+    store.set(key, { loading: false, data: null, problem: null, includeRetired: false, probing: false, probeProblem: null, suggestions: [], probedNothing: false, probeOutcome: null, checking: [], unstored: [] })
     w = store.get(key)!
   }
   return w
@@ -253,11 +260,13 @@ export async function probeDefaults(hostId: string, protocols: Protocol[] | null
   w.probing = true
   w.probeProblem = null
   w.probedNothing = false
+  w.probeOutcome = null
   try {
     const r = await probeVia(hostId, protocols, auto, core, via)
     if (r.skipped) return r
     w.suggestions = r.suggestions
     w.probedNothing = !r.suggestions.length
+    w.probeOutcome = r.outcome
     if (w.data) {
       w.data.probe = r.probe
       w.data.probed_at = r.probed_at
