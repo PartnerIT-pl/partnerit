@@ -170,6 +170,10 @@ pub fn tool_use(payload: &Value) -> ToolUse {
     let command = match tool.as_str() {
         // Claude Code `Bash`; Copilot `bash` (Linux, macOS) and `powershell` (Windows).
         "Bash" | "bash" | "powershell" => field("command"),
+        // Claude Code on Windows runs commands with its `PowerShell` tool (input `command`, as `Bash`). The original
+        // guard knows only `Bash`; the port adds it because a real run on the Windows 11 test VM showed `ssh -V` sent
+        // through this tool and allowed as not a shell tool (job-ymbt).
+        "PowerShell" => field("command"),
         // Copilot sends input to a running asynchronous shell with `write_bash`: the input is a command line too.
         "write_bash" | "write_powershell" => field("input"),
         // OpenCode's shell tool (`shell`, input `command`, `workdir`); neither Claude Code nor Copilot CLI has a tool of
@@ -716,6 +720,19 @@ mod tests {
         assert!(matches!(d.decision, Decision::Deny { .. }));
         let u = tool_use(&copilot_bash("ls"));
         assert_eq!((u.tool.as_str(), u.call_id.as_deref()), ("bash", Some("c1")));
+    }
+
+    /// Claude Code on Windows: its `PowerShell` tool is a shell tool like `Bash`.
+    #[test]
+    fn claude_powershell_is_classified_like_bash() {
+        let ps = |cmd: &str| json!({"hook_event_name":"PreToolUse","tool_name":"PowerShell","tool_input":{"command":cmd,"description":"x"},"tool_use_id":"toolu_1"});
+        for cmd in ["ssh -V", "Get-Date; ssh -V", "ssh -V | Out-String"] {
+            let d = decide(CliKind::Claude, ps(cmd));
+            assert!(matches!(d.decision, Decision::Deny { .. }) && matches!(d.basis, Basis::Runs(_)), "{cmd}: {d:?}");
+        }
+        let d = decide(CliKind::Claude, ps("Get-ChildItem"));
+        assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::No));
+        assert_eq!(tool_use(&ps("ls")).command.as_deref(), Some("ls"));
     }
 
     /// OpenCode's plugin sends Claude-shaped payloads; its shell tool is `shell` with `command` and `workdir`.

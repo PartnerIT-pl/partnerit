@@ -146,8 +146,9 @@ and a destructive command waits in Approvals.
 PartnerIT is in pre-release (v0.2.6). On Linux, SSH work, approvals, secret redaction, the audit log and the server
 work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
 are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
-production servers. The PartnerIT core runs on Windows; launching agents there is in progress: OpenCode passes its
-end-to-end run on a Windows 11 virtual machine, and the other CLIs were checked there only without a login. macOS
+production servers. The PartnerIT core runs on Windows; launching agents there is in progress: Claude Code, Copilot
+CLI, Codex CLI, OpenCode and Pi each pass a logged-in run on a Windows 11 virtual machine (one prompt in print mode:
+the MCP tool call and the guard's `ssh` denial in the audit log). macOS
 builds are not published: nothing has been tested on a Mac. The [feature table](#features) gives the status of each
 part. The guards prevent mistakes; they are not a security boundary (see [Protection limits](#protection-limits)).
 
@@ -269,7 +270,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server) or "Multi-user (server)", chosen at the first start, changeable in Settings | works on Linux and Windows |
-| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core in progress: OpenCode's launch passes its end-to-end run on the Windows 11 test VM (MCP tool call and guard denial in the audit log); Claude Code, Copilot CLI, Codex CLI and Pi were checked there only without a login (found, login state read, guard hooks deny `ssh` when run as the CLI runs them) |
+| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core in progress: Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, logged in, each pass a run on the Windows 11 test VM in print mode (MCP tool call and the guard's denial of `ssh -V` in the audit log); the guard does not yet recognise `ssh.exe` or a path with backslashes there |
 | `tmux_ssh_*` | SSH in a visible session that one conversation holds at a time, prompt detection, background jobs, `su` with a password question | works on Linux (Unix targets); a takeover of the lease by the user is not built |
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell |
 | Secret-leak control | detection, redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
