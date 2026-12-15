@@ -6,11 +6,21 @@
 // LEAST / GREATEST. The item id breaks ties, and it is the same at intake and in the rebuild (the rebuild replays
 // `sync_item` by id), so both give the same rows.
 //
+// A deleted system (`system_deleted`, one item after the `host_unassigned` items of its hosts) is a tombstone row
+// (registry_system_deleted: the earliest (time, item) of the deletion wins). While the tombstone exists, `purgeSystems`
+// (called by applyItems after every fold that mentions the system) removes what every model holds of the system and
+// empties the stored items about it, so a stale re-upload from a core that still has the system is stored (the stream
+// has no gaps) and ignored, and the rebuild gives the same rows as the intake. The identifier is a UUID: a new system
+// with the deleted one's prefix is another system.
+//
 // Nothing is merged: two systems with one prefix stay two rows, and a host may have a placement in several systems
 // (registry_placement: one row per host and system, the latest (time, item id) of the pair wins). The read side reports
 // a prefix used twice as a collision, and one machine placed in several systems as information (server/lib/registry.ts).
-import { sql } from 'drizzle-orm'
-import { kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../../db/schema'
+import { and, eq, inArray, or, sql } from 'drizzle-orm'
+import {
+  beadsDatabase, beadsIssue, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registryReach,
+  registrySystem, registrySystemDeleted, syncItem,
+} from '../../db/schema'
 import type { Conn } from './apply'
 import { clip, isRecord, payloadOf, when, type ModelItem } from './util'
 import { checkLabel, LabelError } from '../device-labels'
@@ -169,6 +179,24 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         await upsertSystem(conn, { ...systemSeen(systemId, at), ...(name ? { name, nameRank: NAME_OWN, nameAt: at, nameItem: item.id } : {}) })
         break
       }
+      case 'system_deleted': {
+        if (!systemId) break
+        const d = registrySystemDeleted
+        const earlier = smaller(['deleted_at', 'deleted_item'], [d.deletedAt, d.deletedItem])
+        await conn
+          .insert(registrySystemDeleted)
+          .values({ systemId, deletedAt: at, deletedItem: item.id, deletedUserId: item.userId, deletedDeviceId: item.deviceId })
+          .onConflictDoUpdate({
+            target: d.systemId,
+            set: {
+              deletedAt: pick(earlier, 'deleted_at', d.deletedAt),
+              deletedItem: pick(earlier, 'deleted_item', d.deletedItem),
+              deletedUserId: pick(earlier, 'deleted_user_id', d.deletedUserId),
+              deletedDeviceId: pick(earlier, 'deleted_device_id', d.deletedDeviceId),
+            },
+          })
+        break
+      }
       case 'host_created': {
         if (!hostId) break
         const name = clip(p.machine_name, 255)
@@ -263,4 +291,50 @@ async function addAddress(conn: Conn, hostId: string, value: unknown, at: Date):
       target: [registryAddress.hostId, registryAddress.address],
       set: { firstSeenAt: sql`least(${registryAddress.firstSeenAt}, excluded.first_seen_at)`, lastSeenAt: sql`greatest(${registryAddress.lastSeenAt}, excluded.last_seen_at)` },
     })
+}
+
+/** What an emptied item holds: the stored item stays (the stream has no gaps, a repeat is still a duplicate), its content does not. */
+export const PURGED = { purged: true }
+
+/**
+ * Removes everything the models hold of the deleted systems `systemIds` and empties the stored items about them:
+ *  - registry: the system, its placements (the hosts stay), kb: the system and the users who uploaded about it, the
+ *    facts reported under it (and their gone marks), agents' facts of its placements, its notes, its document versions;
+ *  - Beads: the databases of the system and their issues (every device's copy);
+ *  - sync_item: the payload of the `kb` items of the system, of the `beads` items of its databases and of the `registry`
+ *    items about it (except the deletion itself) becomes {"purged": true}; audit and incident records stay, they are evidence
+ *    of what happened (the application's audit log holds `system_deleted`).
+ * Idempotent; the tombstone itself stays.
+ */
+export async function purgeSystems(conn: Conn, systemIds: string[]): Promise<void> {
+  if (systemIds.length === 0) return
+  const facts = conn.select({ id: kbFact.factId }).from(kbFact).where(inArray(kbFact.systemId, systemIds))
+  await conn.delete(kbFactGone).where(inArray(kbFactGone.factId, facts))
+  await conn.delete(kbFact).where(inArray(kbFact.systemId, systemIds))
+  await conn.delete(kbAgentFact).where(inArray(kbAgentFact.systemId, systemIds))
+  await conn.delete(kbNote).where(inArray(kbNote.systemId, systemIds))
+  await conn.delete(kbDocumentVersion).where(inArray(kbDocumentVersion.systemId, systemIds))
+  await conn.delete(kbSystemUser).where(inArray(kbSystemUser.systemId, systemIds))
+  await conn.delete(kbSystem).where(inArray(kbSystem.systemId, systemIds))
+  await conn.delete(registryPlacement).where(inArray(registryPlacement.systemId, systemIds))
+  await conn.delete(registrySystem).where(inArray(registrySystem.systemId, systemIds))
+  await conn.delete(beadsIssue).where(inArray(beadsIssue.systemId, systemIds))
+  await conn.delete(beadsDatabase).where(inArray(beadsDatabase.systemId, systemIds))
+  await conn
+    .update(syncItem)
+    .set({ payload: PURGED })
+    .where(
+      or(
+        and(eq(syncItem.stream, 'kb'), inArray(syncItem.subject, systemIds)),
+        and(eq(syncItem.stream, 'beads'), inArray(syncItem.subject, systemIds.map((id) => `system:${id}`))),
+        and(eq(syncItem.stream, 'registry'), sql`${syncItem.kind} <> 'system_deleted'`, or(inArray(syncItem.subject, systemIds), inArray(syncItem.object, systemIds))),
+      ),
+    )
+}
+
+/** Those of `systemIds` that have a tombstone. */
+export async function deletedAmong(conn: Conn, systemIds: string[]): Promise<string[]> {
+  if (systemIds.length === 0) return []
+  const rows = await conn.select({ id: registrySystemDeleted.systemId }).from(registrySystemDeleted).where(inArray(registrySystemDeleted.systemId, systemIds))
+  return rows.map((r) => r.id)
 }

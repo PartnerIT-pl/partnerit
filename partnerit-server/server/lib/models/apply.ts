@@ -19,7 +19,7 @@ import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, t
 import { foldIncident, type IncidentRow } from './incidents'
 import { checkAccessFact, isAccessKey, isConnectionCollector } from './access'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
-import { applyRegistry, EPOCH, upsertPlacements, type PlacementWrite } from './registry'
+import { applyRegistry, deletedAmong, EPOCH, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
 import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
 
 /** The database or a transaction of it. */
@@ -42,6 +42,25 @@ export async function applyItems(conn: Conn, items: ModelItem[]): Promise<void> 
   await applyBeads(conn, of('beads'))
   await applyKb(conn, of('kb'))
   await applyRegistry(conn, of('registry'))
+  // A system with a tombstone keeps no rows: also not when the items about it arrive after the deletion (a core that
+  // still has the system) or are replayed by the rebuild in any page order.
+  await purgeSystems(conn, await deletedAmong(conn, systemsMentioned(items)))
+}
+
+/** The system identifiers the items name (kb: `system_id` and the system a host was placed from; Beads: the database; registry: `system_id`). */
+export function systemsMentioned(items: ModelItem[]): string[] {
+  const ids = new Set<string>()
+  for (const item of items) {
+    if (item.rejectedRule) continue
+    const p = payloadOf(item)
+    if (item.stream === 'beads') {
+      const id = item.subject ? systemOf(item.subject) : null
+      if (id) ids.add(id)
+      continue
+    }
+    for (const id of [clip(p.system_id), item.stream === 'kb' ? clip(p.from_system_id) : null]) if (id && id !== NIL) ids.add(id)
+  }
+  return [...ids]
 }
 
 // ---- incidents ----

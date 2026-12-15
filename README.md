@@ -569,6 +569,11 @@ which core to use.
 The Linux collectors are verified in Debian and Rocky Linux containers; the FreeBSD ones were not run on a real host;
 the Windows ones were run on Windows 11 without administrator's rights (`windows.features`, which needs them, not yet).
 The Systems view shows each system's generated `ARCHITECTURE.md`, its facts, its notes and the collection settings.
+A system can be deleted for good, whatever it holds (the core command `registry_system_delete`, which needs the system's
+name typed as confirmation; the window's dialog for it is in progress): its hosts go back to "Hosts without a system",
+and its notes, generated document, collection settings and issue database are removed on the core and, through the
+synchronisation, on the server, which also refuses later uploads about it. Another core that still holds the system
+keeps its own copy.
 
 Direct connections (in progress). A host in the Systems view lists its ways in: SSH, RDP, VNC and web panels, as you
 entered them, as its configuration or a connection showed them, or as an agent suggested them, with where each comes

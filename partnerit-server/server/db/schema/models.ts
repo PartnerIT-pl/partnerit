@@ -306,6 +306,21 @@ export const registrySystem = pgTable(
   (t) => [index('registry_system_prefix_idx').on(t.prefix)],
 )
 
+/**
+ * The tombstone of a deleted system (`system_deleted` item of the registry stream): the identifier, who deleted it and
+ * when. Folded from the stream like every model table: the earliest (time, item) wins, so the rows do not depend on the
+ * order of arrival. While a row exists, every row any model holds of the system is removed after each fold and the
+ * stored items about it are emptied (server/lib/models/registry.ts, `purgeSystems`); the identifier is a UUID, so a new
+ * system that takes the prefix of a deleted one is another system and is not affected.
+ */
+export const registrySystemDeleted = pgTable('registry_system_deleted', {
+  systemId: text('system_id').primaryKey(),
+  deletedAt: timestamp('deleted_at').notNull(),
+  deletedItem: bigint('deleted_item', { mode: 'number' }).notNull(),
+  deletedUserId: text('deleted_user_id'),
+  deletedDeviceId: text('deleted_device_id'),
+})
+
 /** A host record of one station (each station has its own host identifiers; fingerprints tie them together). */
 export const registryHost = pgTable(
   'registry_host',

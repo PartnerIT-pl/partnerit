@@ -12,8 +12,12 @@ import { rebuildModels } from '../server/lib/models/rebuild'
 import { applyRegistry } from '../server/lib/models/registry'
 import { collisionsOf, describe, listRegistry, lookup, parseLookup } from '../server/lib/registry'
 import { systemDetail } from '../server/lib/manager/knowledge'
+import { NotFound } from '../server/lib/manager/common'
 import type { ModelItem } from '../server/lib/models/util'
-import { kbFact, kbFactGone, kbHost, kbNote, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem, syncItem } from '../server/db/schema'
+import {
+  beadsDatabase, beadsIssue, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem,
+  registrySystemDeleted, syncItem,
+} from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -392,6 +396,108 @@ await inRollback(async (tx) => {
     'the gone state does not depend on the order of the items, on the batches, nor on a rebuild', `${goneFirst.state}\n${factFirst}\n${oneBatch}\n${rebuiltGone}`)
   const earliest = earliestGone([{ factId: 'x', at: new Date('2026-12-09T10:05:00Z') }, { factId: 'x', at: new Date('2026-12-09T10:03:00Z') }, { factId: 'y', at: new Date('2026-12-09T10:01:00Z') }])
   check(earliest.get('x')?.toISOString() === '2026-12-09T10:03:00.000Z' && earliest.size === 2, 'the earliest report of a fact wins, whatever the order of the reports')
+}
+
+// ---- a deleted system: the tombstone, the purge of every model, the emptied items, a stale re-upload, the rebuild ----
+{
+  const SD = 'f01d0000-0000-4000-8000-0000000000e1' // deleted
+  const SK = 'f01d0000-0000-4000-8000-0000000000e2' // kept
+  const SN = 'f01d0000-0000-4000-8000-0000000000e3' // a new system that takes the deleted one's prefix
+  const HD1 = 'f01d0000-0000-4000-8000-0000000000e4'
+  const HD2 = 'f01d0000-0000-4000-8000-0000000000e5'
+  const DB_D = `system:${SD}`
+  const DB_K = `system:${SK}`
+  const gone = 'dev-del-b'
+  // Items with the identifiers the intake stores them by (server/lib/sync.ts: indexOf).
+  const put = async (tx: any, device: string, stream: string, kind: string, payload: Record<string, unknown>): Promise<ModelItem> => {
+    const key = `${device}/${stream}`
+    const number = (counters.get(key) ?? 0) + 1
+    counters.set(key, number)
+    const host = typeof payload.host_id === 'string' ? payload.host_id : null
+    const system = typeof payload.system_id === 'string' ? payload.system_id : null
+    const subject = stream === 'beads' ? String(payload.database_id) : stream === 'registry' ? (host ?? system) : system
+    const object = stream === 'registry' ? (host ? system : null) : stream === 'kb' ? String(payload.fact_id ?? payload.document_id) : null
+    const [row] = await tx.insert(syncItem).values({ deviceId: device, userId: `user-of-${device}`, stream, number, sha256: 'c'.repeat(64), kind, subject, object, payload: { kind, ...payload } }).returning()
+    return row as ModelItem
+  }
+  const beadsEvent = (database: string, issue: string, seq: number) => ({ database_id: database, kind: 'event', seq, op: 'create', issue_id: issue, scope: 'system', prefix: 'del', record: { issue: { title: `fake ${issue}` } } })
+  const content = async (tx: any, device: string) => [
+    await put(tx, device, 'registry', 'system_created', { at: '2026-12-15T10:00:00Z', system_id: SD, name: 'Doomed', prefix: 'del', area: null, created_by: 'ann' }),
+    await put(tx, device, 'registry', 'system_created', { at: '2026-12-15T10:00:01Z', system_id: SK, name: 'Kept', prefix: 'kept', area: null, created_by: 'ann' }),
+    await put(tx, device, 'registry', 'host_created', { at: '2026-12-15T10:01:00Z', host_id: HD1, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: [fp] }),
+    await put(tx, device, 'registry', 'host_assigned', { at: '2026-12-15T10:02:00Z', host_id: HD1, system_id: SD }),
+    await put(tx, device, 'registry', 'host_assigned', { at: '2026-12-15T10:02:01Z', host_id: HD1, system_id: SK }),
+    await put(tx, device, 'registry', 'host_assigned', { at: '2026-12-15T10:02:02Z', host_id: HD2, system_id: SD }),
+    await put(tx, device, 'kb', 'fact_added', { at: '2026-12-15T10:03:00Z', system_id: SD, fact_id: 'del-f1', host_id: HD1, fact: factOf('del-f1', HD1, 'net.hostname', 'srv.example.test', '2026-12-15T10:03:00Z') }),
+    await put(tx, device, 'kb', 'note_added', { at: '2026-12-15T10:04:00Z', system_id: SD, document_id: `system:${SD}`, note_id: 'del-n1', note: { id: 'del-n1', document_id: `system:${SD}`, kind: 'observation', text: 'doomed note', basis: 'fake', author: 'ann', created_at: '2026-12-15T10:04:00Z', refs: [] } }),
+    await put(tx, device, 'kb', 'note_added', { at: '2026-12-15T10:04:01Z', system_id: SK, document_id: `system:${SK}`, note_id: 'del-n2', note: { id: 'del-n2', document_id: `system:${SK}`, kind: 'observation', text: 'kept note', basis: 'fake', author: 'ann', created_at: '2026-12-15T10:04:01Z', refs: [] } }),
+    await put(tx, device, 'kb', 'document_regenerated', { at: '2026-12-15T10:05:00Z', system_id: SD, document_id: `system:${SD}`, sha256: 'd'.repeat(64), bytes: 10 }),
+    await put(tx, device, 'beads', 'event', beadsEvent(DB_D, 'del-1', 1)),
+    await put(tx, device, 'beads', 'event', beadsEvent(DB_K, 'kept-1', 1)),
+  ]
+  // The deletion, by the other device, after the hosts were taken out; and what a core that still has the system uploads afterwards.
+  const deletion = async (tx: any) => [
+    await put(tx, gone, 'registry', 'host_unassigned', { at: '2026-12-15T11:00:00Z', host_id: HD1, system_id: SD }),
+    await put(tx, gone, 'registry', 'host_unassigned', { at: '2026-12-15T11:00:01Z', host_id: HD2, system_id: SD }),
+    await put(tx, gone, 'registry', 'system_deleted', { at: '2026-12-15T11:00:02Z', system_id: SD, deleted_by: 'bob' }),
+  ]
+  const stale = async (tx: any) => [
+    await put(tx, 'dev-del-stale', 'registry', 'system_created', { at: '2026-12-15T12:00:00Z', system_id: SD, name: 'Doomed', prefix: 'del', area: null, created_by: 'carl' }),
+    await put(tx, 'dev-del-stale', 'registry', 'host_assigned', { at: '2026-12-15T12:00:01Z', host_id: HD2, system_id: SD }),
+    await put(tx, 'dev-del-stale', 'kb', 'note_added', { at: '2026-12-15T12:01:00Z', system_id: SD, document_id: `system:${SD}`, note_id: 'del-n3', note: { id: 'del-n3', document_id: `system:${SD}`, kind: 'observation', text: 'stale note', basis: 'fake', author: 'carl', created_at: '2026-12-15T12:01:00Z', refs: [] } }),
+    await put(tx, 'dev-del-stale', 'beads', 'event', beadsEvent(DB_D, 'del-2', 1)),
+  ]
+  const created = async (tx: any) => [
+    await put(tx, 'dev-del-new', 'registry', 'system_created', { at: '2026-12-15T13:00:00Z', system_id: SN, name: 'Doomed again', prefix: 'del', area: null, created_by: 'dora' }),
+    await put(tx, 'dev-del-new', 'registry', 'host_assigned', { at: '2026-12-15T13:00:01Z', host_id: HD2, system_id: SN }),
+  ]
+  const ids = [SD, SK, SN]
+  const state = async (tx: any) => {
+    const items = await tx.select({ stream: syncItem.stream, kind: syncItem.kind, subject: syncItem.subject, object: syncItem.object, payload: syncItem.payload }).from(syncItem)
+      .where(inArray(syncItem.deviceId, [gone, 'dev-del-a', 'dev-del-stale', 'dev-del-new'])).orderBy(syncItem.deviceId, syncItem.stream, syncItem.number)
+    return {
+      systems: (await tx.select({ id: registrySystem.systemId, name: registrySystem.name }).from(registrySystem).where(inArray(registrySystem.systemId, ids)).orderBy(registrySystem.systemId)),
+      tombstones: (await tx.select({ id: registrySystemDeleted.systemId, by: registrySystemDeleted.deletedDeviceId }).from(registrySystemDeleted).where(inArray(registrySystemDeleted.systemId, ids))),
+      kbSystems: (await tx.select({ id: kbSystem.systemId }).from(kbSystem).where(inArray(kbSystem.systemId, ids)).orderBy(kbSystem.systemId)),
+      placements: (await tx.select({ h: registryPlacement.hostId, s: registryPlacement.systemId, a: registryPlacement.assigned }).from(registryPlacement).where(inArray(registryPlacement.systemId, ids)).orderBy(registryPlacement.hostId, registryPlacement.systemId)),
+      facts: (await tx.select({ id: kbFact.factId }).from(kbFact).where(inArray(kbFact.systemId, ids))),
+      notes: (await tx.select({ id: kbNote.noteId, s: kbNote.systemId }).from(kbNote).where(inArray(kbNote.systemId, ids)).orderBy(kbNote.noteId)),
+      databases: (await tx.select({ id: beadsDatabase.databaseId }).from(beadsDatabase).where(inArray(beadsDatabase.systemId, ids)).orderBy(beadsDatabase.databaseId)),
+      issues: (await tx.select({ id: beadsIssue.issueId }).from(beadsIssue).where(inArray(beadsIssue.systemId, ids)).orderBy(beadsIssue.issueId)),
+      hosts: (await tx.select({ id: registryHost.hostId }).from(registryHost).where(inArray(registryHost.hostId, [HD1, HD2])).orderBy(registryHost.hostId)),
+      items,
+    }
+  }
+  const run2 = async (how: 'whole' | 'single' | 'deleteFirst' | 'rebuilt') =>
+    inRollback(async (tx) => {
+      const a = await content(tx, 'dev-del-a')
+      const d = await deletion(tx)
+      const st = await stale(tx)
+      const n = await created(tx)
+      const batches: ModelItem[][] = how === 'whole' ? [a, [...d, ...st], n] : how === 'deleteFirst' ? [d, a, st, n] : [...a, ...d, ...st, ...n].map((x) => [x])
+      for (const batch of batches) await applyItems(tx, batch)
+      if (how === 'rebuilt') await rebuildModels(tx as unknown as Db)
+      return { json: JSON.stringify(await state(tx)), st: await state(tx), described: await describe(tx as unknown as Db, { userId: 'user-of-manager', deviceId: 'dev-del-x' }, SD, {}).then(() => 'listed', (e) => (e instanceof NotFound ? 'not found' : String(e))) }
+    })
+  const whole2 = await run2('whole')
+  const w = whole2.st
+  check(w.systems.length === 2 && w.systems.some((x: any) => x.id === SK) && w.systems.some((x: any) => x.id === SN) && !w.systems.some((x: any) => x.id === SD), 'a deleted system is gone from the registry, also when a core uploads its creation after the deletion; the other systems stay', JSON.stringify(w.systems))
+  check(w.tombstones.length === 1 && w.tombstones[0].id === SD && w.tombstones[0].by === gone, 'the deletion leaves one tombstone, with the device that deleted', JSON.stringify(w.tombstones))
+  check(w.placements.length === 2 && w.placements.every((p: any) => p.s !== SD) && w.placements.some((p: any) => p.h === HD1 && p.s === SK && p.a) && w.placements.some((p: any) => p.h === HD2 && p.s === SN && p.a), 'no placement of the deleted system stays, not even a stale assignment; the host keeps its other placement and may join the new system', JSON.stringify(w.placements))
+  check(w.hosts.length === 2, 'the hosts stay in the registry')
+  check(w.facts.length === 0 && w.notes.length === 1 && w.notes[0].id === 'del-n2' && w.kbSystems.length === 1 && w.kbSystems[0].id === SK, 'the facts, notes and knowledge rows of the system are gone, also those uploaded after the deletion; the other system keeps its own', JSON.stringify([w.facts, w.notes, w.kbSystems]))
+  check(w.databases.length === 1 && w.databases[0].id === DB_K && w.issues.length === 1 && w.issues[0].id === 'kept-1', 'the Beads databases and issues of the system are gone, also those uploaded after the deletion', JSON.stringify([w.databases, w.issues]))
+  const emptied = (x: any) => JSON.stringify(x.payload) === JSON.stringify({ purged: true })
+  const ofSd = w.items.filter((x: any) => (x.stream === 'kb' && x.subject === SD) || (x.stream === 'beads' && x.subject === DB_D) || (x.stream === 'registry' && x.kind !== 'system_deleted' && (x.subject === SD || x.object === SD)))
+  check(ofSd.length >= 9 && ofSd.every(emptied), 'the stored items about the system, uploaded before and after the deletion, are emptied', JSON.stringify(ofSd.filter((x: any) => !emptied(x)).map((x: any) => x.kind)))
+  const others = w.items.filter((x: any) => !ofSd.includes(x) && x.kind !== 'system_deleted')
+  check(others.length > 0 && others.every((x: any) => !emptied(x)), 'the items about other systems and hosts are not touched')
+  check(w.items.filter((x: any) => x.kind === 'system_deleted').every((x: any) => x.payload.system_id === SD && x.payload.deleted_by === 'bob'), 'the deletion item itself is kept')
+  check(whole2.described === 'not found', 'the download of a deleted system is a 404', whole2.described)
+  for (const how of ['single', 'deleteFirst', 'rebuilt'] as const) {
+    const other = await run2(how)
+    check(other.json === whole2.json, `the rows and the emptied items do not depend on the order, the batches, nor a rebuild (${how})`, `${whole2.json}\n${other.json}`)
+  }
 }
 
 await pool.end()

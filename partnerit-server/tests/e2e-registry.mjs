@@ -299,6 +299,49 @@ check(regOpB?.length > 0 && regOpB.filter((r) => r.knowledge).map((r) => r.syste
 const byName = async (q) => (await get('mgr', `/api/manager/knowledge/systems?q=${q}`)).data?.items?.map((r) => r.system_id).join()
 check((await byName('billing')) === S && (await byName('BIL')) === S, 'the system search matches the name and the prefix, not only the identifier', `${await byName('billing')} ${await byName('BIL')}`)
 
+// ---- a deleted system: station B names it, then deletes it; a core that still has it uploads again ----
+const devE = await enrol('registry-laptop-e', opB) // a core that still has the system (devC was revoked above)
+const SD = '5e5e5e5e-0000-4000-8000-0000000000d1'
+const SN = '5e5e5e5e-0000-4000-8000-0000000000d2'
+const HD = 'd0d0d0d0-0000-4000-8000-0000000000d1'
+const FPD = 'SHA256:ZmFrZWZpbmdlcnByaW50LWRlbGV0ZWQtc3lzdGVtLTAx'
+const noteOf = (system, id, text) => ({ at: '2026-12-15T10:05:00Z', system_id: system, kind: 'note_added', document_id: `system:${system}`, note_id: id, note: { id, document_id: `system:${system}`, kind: 'observation', text, basis: 'fake', author: 'user-b', created_at: '2026-12-15T10:05:00Z', refs: [] } })
+check(stored(await send(devB, 'registry', [
+  reg('system_created', { system_id: SD, name: 'Short lived', prefix: 'sl', area: null, created_by: 'user-b' }, '2026-12-15T10:00:00.000Z'),
+  reg('host_created', { host_id: HD, machine_name: 'tmp01', address: 'tmp01.example.test:22', fingerprints: [fp(FPD)] }, '2026-12-15T10:01:00.000Z'),
+  reg('host_assigned', { host_id: HD, system_id: SD }, '2026-12-15T10:02:00.000Z'),
+])) && stored(await send(devB, 'kb', [{ seq: 100, ...noteOf(SD, F('d1'), 'short lived note') }])), 'station B uploads a system with a host and a note')
+const listsSd = async () => (await get('mgr', '/api/manager/knowledge/registry?limit=200')).data?.items?.some((r) => r.system_id === SD)
+check((await listsSd()) === true && (await download(devA, SD)).status === 200 && (await lookup(devA, [fp(FPD)])).data?.systems?.some((x) => x.system_id === SD), 'before its deletion the system is listed, can be downloaded and is found by the lookup')
+check(stored(await send(devB, 'registry', [
+  reg('host_unassigned', { host_id: HD, system_id: SD }, '2026-12-15T11:00:00.000Z'),
+  reg('system_deleted', { system_id: SD, deleted_by: 'user-b' }, '2026-12-15T11:00:01.000Z'),
+])), 'station B deletes the system (the host leaves it, then the deletion)')
+const gonePages = async () => ({
+  listed: await listsSd(),
+  page: (await get('mgr', `/api/manager/knowledge/systems/${SD}`)).status,
+  knowledge: (await get('mgr', '/api/manager/knowledge/systems?limit=200')).data?.items?.some((r) => r.system_id === SD),
+  download: (await download(devA, SD)).status,
+  lookup: (await lookup(devA, [fp(FPD)])).data?.systems?.some((x) => x.system_id === SD),
+  host: (await get('mgr', '/api/manager/knowledge/registry?limit=200')).text.includes(HD),
+})
+const afterDelete = await gonePages()
+check(afterDelete.listed === false && afterDelete.page === 404 && afterDelete.knowledge === false && afterDelete.download === 404 && afterDelete.lookup === false, 'a deleted system is not listed, its page and download are 404 and the lookup does not find it', JSON.stringify(afterDelete))
+// A core that still has the system uploads its old items and a note, and another system takes the prefix.
+check(stored(await send(devE, 'registry', [
+  reg('system_created', { system_id: SD, name: 'Short lived', prefix: 'sl', area: null, created_by: 'user-c' }, '2026-12-15T12:00:00.000Z'),
+  reg('host_assigned', { host_id: HD, system_id: SD }, '2026-12-15T12:00:01.000Z'),
+  reg('system_created', { system_id: SN, name: 'Short lived again', prefix: 'sl', area: null, created_by: 'user-c' }, '2026-12-15T12:01:00.000Z'),
+])) && stored(await send(devE, 'kb', [{ seq: 101, ...noteOf(SD, F('d2'), 'stale note')}, { seq: 102, ...noteOf(SN, F('d3'), 'note of the new system') }])), 'a core that still has the system uploads its items again: they are stored, the stream has no gaps')
+const afterStale = await gonePages()
+check(JSON.stringify(afterStale) === JSON.stringify(afterDelete), 'a stale re-upload does not bring the deleted system back', JSON.stringify(afterStale))
+const sn = (await get('mgr', '/api/manager/knowledge/registry?limit=200')).data?.items?.find((r) => r.system_id === SN)
+check(sn?.name === 'Short lived again' && !sn.collision, 'a new system may take the prefix of the deleted one, without a collision', JSON.stringify(sn))
+const itemsOfSd = (await http('GET', `/api/sync/items?stream=kb&device=${devB.deviceId}&limit=200`, { jar: jars.mgr })).text + (await http('GET', `/api/sync/items?stream=kb&device=${devE.deviceId}&limit=200`, { jar: jars.mgr })).text
+check(!itemsOfSd.includes('short lived note') && !itemsOfSd.includes('stale note') && itemsOfSd.includes('note of the new system'), 'the stored items of the deleted system are emptied, those of the new one are not', itemsOfSd.slice(0, 300))
+execFileSync('npx', ['tsx', 'scripts/rebuild-models.ts'], { env: process.env, stdio: ['ignore', 'ignore', 'inherit'] })
+check(JSON.stringify(await gonePages()) === JSON.stringify(afterDelete), 'after a rebuild of the models the deleted system is still gone')
+
 // ---- nothing secret-shaped in any answer ----
 const all = answers.join('\n')
 check(!all.includes(BEARER) && !all.includes('Rg7qRg7q') && !/Bearer\s+[A-Za-z0-9._~+/=-]{20,}/.test(all) && !/eyJ[A-Za-z0-9_-]{8,}\.eyJ/.test(all) && !/PRIVATE KEY/.test(all),
