@@ -589,6 +589,8 @@ fn job_outcome(job: Job, rc: i32, output: &Secret) -> Outcome {
 fn private_dir() -> std::io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let dir = std::env::temp_dir().join(format!("pit-rdp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    // Only Unix sets a mode, so the builder is changed only there (job-rg92).
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
