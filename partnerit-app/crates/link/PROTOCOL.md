@@ -152,7 +152,8 @@ asked about a key whose holder has not proved it.
 **The welcome.** `core` names the core: its instance id, host, account and version. `transport` is the one the
 accepting side stated. `window_session` is the window session the link is attached to: the resumed one, or a new one.
 `resume_token` is a fresh token for that session. `generation` is the link's generation, which grows with every link to
-the core. `outlives_logout` says whether the core will outlive the account's logout. `interactive_session` says whether
+the core. `outlives_logout` says whether the core will outlive the account's logout; on Windows it is always false,
+because signing out of the session ends the core (a disconnected RDP session does not). `interactive_session` says whether
 the core runs where programs with a graphical interface can be shown: on Windows, whether it runs in an interactive
 session of its account (not in session 0); always true on the other systems. `transports` lists the transports
 the core offers. `key_changes` (left out when empty) lists the pairings and revocations of window keys that no other

@@ -8,8 +8,8 @@
 //!   audit records; no agent is started. It answers `{text, is_error}`. With `after_ms` and `label` the call is made
 //!   later in the background and `{collect: label}` reads its result (a call while no window is linked).
 //! - `ui.call {command: "test_ssh_state"}` reports what is left of the SSH layer: whether the services run, their SSH
-//!   sessions, the `ssh` processes the core started (found by the password socket in their environment) and whether the
-//!   socket file exists.
+//!   sessions, the `ssh` processes the core started (found by the password socket in their environment; on Windows, the
+//!   core's `ssh.exe` descendants) and whether the socket file exists.
 //! - [`isolate_ssh`]: the `ssh` of a test core uses nothing of the account's SSH configuration (no `~/.ssh/config`, a
 //!   known-hosts file of its own under the core's data directory, no agent keys, password only, one attempt). A core
 //!   built with this feature always isolates it, unless the test that starts it gives its own adjustment.
@@ -178,6 +178,7 @@ pub fn ssh_state(commands: &Commands) -> Box<RawValue> {
 }
 
 /// Processes of this account whose environment names the password socket: the `ssh` the core started.
+#[cfg(not(windows))]
 fn processes_with_socket(socket: &Path) -> usize {
     let needle = format!("PARTNERIT_ASKPASS_SOCK={}", socket.display());
     let Ok(dir) = std::fs::read_dir("/proc") else { return 0 };
@@ -185,6 +186,50 @@ fn processes_with_socket(socket: &Path) -> usize {
         .filter(|e| e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()))
         .filter(|e| std::fs::read(e.path().join("environ")).is_ok_and(|env| env.split(|b| *b == 0).any(|v| v == needle.as_bytes())))
         .count()
+}
+
+/// Windows has no `/proc`, and another process's environment cannot be read without reading its memory, so the
+/// `ssh` the core started are found as the `ssh.exe` processes among this core's descendants (job-778k): a terminal's
+/// program is a child of the core (ConPTY), and only this core's own `ssh` use its password pipe, so the count is the
+/// same as on Linux. The `socket` is not needed for that.
+#[cfg(windows)]
+fn processes_with_socket(_socket: &Path) -> usize {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    // SAFETY: a snapshot handle is closed below; `entry` is plain data with its size set as the calls require.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+    let mut processes: Vec<(u32, u32, String)> = Vec::new();
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while more {
+        let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+        processes.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..len])));
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    unsafe { CloseHandle(snapshot) };
+    descendants_named(&processes, std::process::id(), "ssh.exe")
+}
+
+/// The processes below `root` (by parent id, each visited once) whose image name is `name`, without case.
+#[cfg(any(windows, test))]
+fn descendants_named(processes: &[(u32, u32, String)], root: u32, name: &str) -> usize {
+    let mut seen = std::collections::BTreeSet::from([root]);
+    let mut queue = vec![root];
+    let mut count = 0;
+    while let Some(parent) = queue.pop() {
+        for (pid, ppid, image) in processes {
+            // A process whose parent id is its own (the idle process) is not its own descendant.
+            if *ppid == parent && *pid != parent && seen.insert(*pid) {
+                count += usize::from(image.eq_ignore_ascii_case(name));
+                queue.push(*pid);
+            }
+        }
+    }
+    count
 }
 
 /// The `ssh` of a test core: `home` is its HOME and holds its known-hosts file.
@@ -391,5 +436,17 @@ mod tests {
         assert!(is_test_conversation(&ConversationId::native(CONVERSATION).unwrap()));
         assert!(is_test_conversation(&ConversationId::native(SECOND_CONVERSATION).unwrap()));
         assert!(!is_test_conversation(&ConversationId::native("conv-of-an-agent").unwrap()));
+    }
+
+    #[test]
+    fn the_ssh_of_a_core_are_its_descendants_named_ssh_exe() {
+        let p = |pid: u32, ppid: u32, name: &str| (pid, ppid, name.to_string());
+        // 10 is the core: a terminal's ssh (11), an ssh under a shell (13 under 12), its askpass (14, not counted); an
+        // ssh of another program (21 under 20) and the idle process (0, its own parent) are not the core's.
+        let processes =
+            [p(0, 0, "[System Process]"), p(10, 1, "partnerit-core.exe"), p(11, 10, "ssh.exe"), p(12, 10, "cmd.exe"), p(13, 12, "SSH.EXE"), p(14, 13, "partnerit-core.exe"), p(20, 1, "x.exe"), p(21, 20, "ssh.exe")];
+        assert_eq!(descendants_named(&processes, 10, "ssh.exe"), 2);
+        assert_eq!(descendants_named(&processes, 0, "ssh.exe"), 0, "the idle process names no children here");
+        assert_eq!(descendants_named(&processes, 99, "ssh.exe"), 0);
     }
 }

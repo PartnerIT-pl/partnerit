@@ -58,9 +58,18 @@ pub fn outlives_logout() -> bool {
     decide(kill, linger, in_user_manager(account.uid))
 }
 
-/// Elsewhere nothing ends a detached core at logout (macOS: not verified; Windows: the core runs in the logged-on
-/// session, see the plan's "Windows").
-#[cfg(not(target_os = "linux"))]
+/// Windows: no. The core always runs in the account's logon session (an RDP link's worker starts it there, the WSS front
+/// starts it in the account's interactive session, a local window starts it in its own), and signing out of that
+/// session ends all of its processes, the core included; no setting of the account keeps them (job-rase). Ending an RDP
+/// connection only disconnects the session, which the core outlives (the plan's "Windows sessions and logon"), but the
+/// flag is about the sign-out. Before job-rase this said `true` on every system but Linux.
+#[cfg(windows)]
+pub fn outlives_logout() -> bool {
+    false
+}
+
+/// macOS: nothing is known to end a detached core at logout (not verified).
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn outlives_logout() -> bool {
     true
 }
@@ -76,5 +85,12 @@ mod tests {
         assert!(decide(Some(true), true, true));
         assert!(!decide(Some(true), true, false), "lingering does not save a core outside the user manager");
         assert!(!decide(Some(true), false, true), "the user manager stops after the last logout without lingering");
+    }
+
+    /// A sign-out of the Windows session ends the core, so a core on Windows never says it outlives it (job-rase).
+    #[cfg(windows)]
+    #[test]
+    fn a_core_on_windows_does_not_outlive_the_sign_out() {
+        assert!(!super::outlives_logout());
     }
 }

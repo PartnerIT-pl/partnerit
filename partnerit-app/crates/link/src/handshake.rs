@@ -593,7 +593,8 @@ pub struct CoreConfig {
     pub instance: String,
     pub host: String,
     pub account: String,
-    /// Whether the core outlives the account's logout (lingering, `KillUserProcesses`).
+    /// Whether the core outlives the account's logout (Linux: lingering, `KillUserProcesses`). Always false on Windows,
+    /// where signing out of the session ends the core; disconnecting an RDP session does not (job-rase).
     pub outlives_logout: bool,
     /// Whether the core runs where programs with a graphical interface can be shown. On Windows: in an interactive
     /// session of its account (a core started outside one, in session 0, has no desktop for its display sessions).
