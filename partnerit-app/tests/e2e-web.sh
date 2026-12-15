@@ -158,6 +158,7 @@ fi
 for cli in $CLIS; do
   wanted "$cli-open" || continue
   case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
+  if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model=(--model "$PARTNERIT_E2E_COPILOT_MODEL"); fi  # e.g. a BYOK model of this computer
   st="$OUT/$cli-open"
   if needs "$cli-open"; then
     if [ "$driver_ok" != 1 ]; then fail "$cli: not run, the free case failed"; continue; fi

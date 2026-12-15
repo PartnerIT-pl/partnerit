@@ -74,6 +74,7 @@ check "driver: the audit chain verifies (independent Node verifier)" node "$APP/
 free_failed=$fails
 for cli in $CLIS; do
   case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
+  if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model=(--model "$PARTNERIT_E2E_COPILOT_MODEL"); fi  # e.g. a BYOK model of this computer
   st="$OUT/$cli-issue"
   if needs "$cli-issue"; then
     if [ "$free_failed" != 0 ]; then

@@ -137,6 +137,7 @@ check "person: the audit chain verifies (independent Node verifier)" node "$APP/
 # ---- paid cases per CLI, only after the free case passed
 for cli in $CLIS; do
   case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
+  if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model=(--model "$PARTNERIT_E2E_COPILOT_MODEL"); fi  # e.g. a BYOK model of this computer
   st="$OUT/$cli-type"
   if needs "$cli-type"; then
     if [ "$driver_ok" != 1 ]; then fail "$cli: not run, the free case failed"; continue; fi

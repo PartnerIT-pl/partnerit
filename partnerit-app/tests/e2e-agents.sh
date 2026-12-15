@@ -132,6 +132,7 @@ for cli in $CLIS; do
     opencode) model=(--model "${PARTNERIT_E2E_OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}") ;;
     *) model=() ;;
   esac
+  if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model=(--model "$PARTNERIT_E2E_COPILOT_MODEL"); fi  # e.g. a BYOK model of this computer
   paid=1; [ "$cli" = opencode ] && paid=0   # OpenCode's free tier costs nothing: not recorded in paid-runs.log
   main_prompt="$MAIN_PROMPT"
   # OpenCode names an MCP tool <server>_<tool>; the application's own name stays partnerit_status in the audit log.

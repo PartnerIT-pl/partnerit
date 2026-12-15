@@ -175,6 +175,7 @@ else echo "# case person skipped (PARTNERIT_E2E_ONLY)"; fi
 # ---- paid cases per CLI
 for cli in $CLIS; do
   case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
+  if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model=(--model "$PARTNERIT_E2E_COPILOT_MODEL"); fi  # e.g. a BYOK model of this computer
 
   if want "$cli-connect"; then
   st="$OUT/$cli-connect"

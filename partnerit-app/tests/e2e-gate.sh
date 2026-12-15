@@ -168,6 +168,7 @@ check "driver: the audit chain verifies (independent Node verifier)" node "$APP/
 # ---- paid cases per CLI
 for cli in $CLIS; do
   case "$cli" in claude) model=(--model haiku); local_decision=approve ;; *) model=(); local_decision=cancel ;; esac
+  if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model=(--model "$PARTNERIT_E2E_COPILOT_MODEL"); fi  # e.g. a BYOK model of this computer
   st="$OUT/$cli-gate"
   if needs "$cli-gate"; then
     start_container

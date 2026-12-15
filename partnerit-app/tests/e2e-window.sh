@@ -922,7 +922,8 @@ PY
 # One paid agent case: the real CLI from the window. Outputs are saved in $OUT/<cli>-agent and reused.
 run_agent_paid() {
   local cli=$1 st="$OUT/$1-agent" model=""
-  [ "$cli" = claude ] && model=haiku   # the cheapest option the driver scripts use; Copilot keeps its default
+  [ "$cli" = claude ] && model=haiku   # the cheapest option the driver scripts use
+  if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model="$PARTNERIT_E2E_COPILOT_MODEL"; fi  # e.g. a BYOK model of this computer
   if needs "$cli-agent"; then
     fresh_state "$st"
     rm -f "$PARTNERIT_SELFTEST_DIR/data/test-ssh-home/known_hosts"     # so the CLI's connect meets the host-key question

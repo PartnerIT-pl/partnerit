@@ -156,6 +156,7 @@ fi
 HOST_NAME="$(cat "$OUT/driver/container-hostname.txt" 2> /dev/null)"
 for cli in $CLIS; do
   case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
+  if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model=(--model "$PARTNERIT_E2E_COPILOT_MODEL"); fi  # e.g. a BYOK model of this computer
   st="$OUT/$cli-answer"
   if needs "$cli-answer"; then
     fresh_state "$st"

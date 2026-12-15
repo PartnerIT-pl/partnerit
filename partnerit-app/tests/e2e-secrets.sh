@@ -141,6 +141,7 @@ fi
 # ---- paid case per CLI (one run each)
 for cli in $CLIS; do
   case "$cli" in claude) model=(--model haiku); tool=Read ;; *) model=(); tool=view ;; esac
+  if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model=(--model "$PARTNERIT_E2E_COPILOT_MODEL"); fi  # e.g. a BYOK model of this computer
   st="$OUT/$cli-secrets"
   if needs "$cli-secrets"; then
     start_container
@@ -189,6 +190,7 @@ for cli in $CLIS; do
   # the application checks; only the whole PDF, passed as a base64 document, makes the oversized post-tool event this
   # case is about. Haiku chose pages="1" in the 2026-12-11 batch run, so the prompt names the whole read (job-5om).
   case "$cli" in claude) model=(--model haiku); tool=Read; whole=" Read the whole file in one call, without a page range (no pages parameter)." ;; *) model=(); tool=view; whole="" ;; esac
+  if [ "$cli" = copilot ] && [ -n "${PARTNERIT_E2E_COPILOT_MODEL:-}" ]; then model=(--model "$PARTNERIT_E2E_COPILOT_MODEL"); fi  # e.g. a BYOK model of this computer
   st="$OUT/$cli-big"
   if needs "$cli-big"; then
     fresh_state "$st"

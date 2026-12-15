@@ -1115,8 +1115,14 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
                     .push(format!("no Copilot config.json to copy from {} ({}); Copilot will not be logged in", src.display(), e.kind())),
             }
             let mut user_servers = Vec::new();
+            let user_home = src.parent().map(Path::to_path_buf).unwrap_or_else(|| req.home.join(".copilot"));
+            // The user's own model providers (BYOK) are how such a user is logged in, as the provider key variables are
+            // for Pi and OpenCode, so they are named in a guarded launch too, not only with the user's configuration:
+            // path only, the file may hold API keys and is not read. A value already set is kept.
+            if user_home.join("providers.json").is_file() && std::env::var_os("COPILOT_PROVIDERS_CONFIG").is_none() {
+                launch.env.insert("COPILOT_PROVIDERS_CONFIG".into(), user_home.join("providers.json").to_string_lossy().into_owned());
+            }
             if req.user_config {
-                let user_home = src.parent().map(Path::to_path_buf).unwrap_or_else(|| req.home.join(".copilot"));
                 let user = copilot_user_configuration(&user_home, &req.home, &home, user_config_json.as_deref(), &mut launch.warnings)?;
                 for d in &user.plugin_dirs {
                     a.extend(["--plugin-dir".into(), d.to_string_lossy().into_owned()]);
@@ -1248,8 +1254,8 @@ const COPILOT_USER_FILES: &[&str] = &["settings.json", "mcp-config.json", "permi
 ///   `COPILOT_HOME` is unset (`copilot help skills`), so only when the user's home is the default one; a value the
 ///   application itself was started with is kept after them;
 /// - the user's plugins go to `--plugin-dir` ([`copilot_user_plugins`]);
-/// - a custom model provider file (`providers.json`) is named with `COPILOT_PROVIDERS_CONFIG` (path only; the file may
-///   hold API keys and is not read), unless the variable is already set.
+/// - the custom model provider file (`providers.json`) is named with `COPILOT_PROVIDERS_CONFIG` in every launch, guarded
+///   or not (in the caller, not here).
 ///
 /// Left out on purpose: the user's personal instructions (`copilot-instructions.md`, `instructions/`), as the user's
 /// `CLAUDE.md` is for Claude Code (the launch's own instructions are in their place), and the session state, logs and
@@ -1308,9 +1314,6 @@ fn copilot_user_configuration(
     let mut env = BTreeMap::new();
     if !skills.is_empty() {
         env.insert("COPILOT_SKILLS_DIRS".to_string(), skills.join(","));
-    }
-    if user_home.join("providers.json").is_file() && std::env::var_os("COPILOT_PROVIDERS_CONFIG").is_none() {
-        env.insert("COPILOT_PROVIDERS_CONFIG".to_string(), user_home.join("providers.json").to_string_lossy().into_owned());
     }
     let plugin_dirs = config_json.map(|c| copilot_user_plugins(c, settings.as_deref())).unwrap_or_default();
     Ok(CopilotUserConfiguration { plugin_dirs, env, mcp_servers })

@@ -645,7 +645,11 @@ fn copilot_with_the_user_configuration_brings_the_users_pieces_into_its_own_home
     for f in ["settings.json", "mcp-config.json", "permissions-config.json", "agents", "hooks/user-hook.json"] {
         assert!(std::fs::symlink_metadata(h.join(f)).is_err(), "{f}");
     }
-    assert!(!l.args().contains(&"--plugin-dir".into()) && !l.env().contains_key("COPILOT_SKILLS_DIRS") && !l.env().contains_key("COPILOT_PROVIDERS_CONFIG"));
+    assert!(!l.args().contains(&"--plugin-dir".into()) && !l.env().contains_key("COPILOT_SKILLS_DIRS"));
+    // The model providers (BYOK) are the login, so they are named here too (path only).
+    if std::env::var_os("COPILOT_PROVIDERS_CONFIG").is_none() {
+        assert_eq!(l.env().get("COPILOT_PROVIDERS_CONFIG").map(PathBuf::from), Some(user.join("providers.json")));
+    }
 }
 
 /// job-782 (owner's decision, 2026-12-10): a project that turns every hook off (`disableAllHooks: true` in its

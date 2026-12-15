@@ -194,6 +194,8 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 **Agents.** PartnerIT starts the agent's own CLI in one of its terminals and gives it PartnerIT's tools through an MCP
 server, hooks and instructions generated for that launch. Supported today: Claude Code and GitHub Copilot CLI,
 installed and logged in on the computer where the core runs (not bundled). PartnerIT has no agent loop of its own.
+Copilot CLI with your own model providers (BYOK, `~/.copilot/providers.json`) works too: each launch names that file
+for Copilot, without reading or copying it, so its models can be used with `--model <provider>/<model id>`.
 Codex CLI, OpenCode and the Pi coding agent (`pi`) are in progress: the core reads their login state and prepares
 their launches with the same MCP server, hooks and instructions, tested with the headless test driver, and "Start
 agent" lists them with their login state; their end-to-end runs with the real CLIs are still to pass.
@@ -677,7 +679,8 @@ prints one `PASS:` or `FAIL:` line per assertion. `PARTNERIT_E2E_ONLY="<case>"` 
 installed and logged in, and assert on PartnerIT's audit log, not on the agent's answer. Codex CLI, OpenCode and Pi
 (in progress) are not in the default list of CLIs (`claude copilot`); their cases run with, for example,
 `PARTNERIT_E2E_CLIS="codex opencode pi" PARTNERIT_E2E_FRESH=1 bash partnerit-app/tests/e2e-agents.sh` (Codex with its
-default model, OpenCode with a free model, Pi with `anthropic/claude-haiku-4-5`).
+default model, OpenCode with a free model, Pi with `anthropic/claude-haiku-4-5`). Copilot CLI runs on its default model;
+`PARTNERIT_E2E_COPILOT_MODEL=<provider>/<model id>` runs its cases on another one, for example a BYOK model of your own.
 
 | Script | What it covers |
 |---|---|
