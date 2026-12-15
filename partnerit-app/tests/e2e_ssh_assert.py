@@ -183,7 +183,8 @@ def check(name, st, args):
         recs = audit(st)
         opened = [r for r in recs if r["kind"] == "ssh_connect" and r["data"].get("opened_by") == "user"]
         connected = [r for r in recs if r["kind"] == "ssh_connected" and r["data"].get("opened_by") == "user"]
-        first_hand_over = next((i for i, r in enumerate(recs) if r["kind"] == "session_handed_over"), len(recs))
+        # Up to the first request: a granted hand-over's own readiness probe (`:`) runs just before session_handed_over.
+        first_hand_over = next((i for i, r in enumerate(recs) if r["kind"] == "session_handover_requested"), len(recs))
         typed = [r["data"].get("text") for r in recs[:first_hand_over] if r["kind"] == "ssh_command_sent"]
         say(f"ssh_connect by the user: {len(opened)}, ssh_connected: {len(connected)}, conversations: "
             f"{[r.get('conversation') for r in opened + connected]}, sent before the hand-over: {typed}")
