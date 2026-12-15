@@ -185,6 +185,47 @@ fn windows_shell(path: Option<&std::ffi::OsStr>, system_root: Option<&std::ffi::
     }
 }
 
+/// The shells that take `-l` (login shell). The pty spawn has no way to set the program's `argv[0]` (a leading `-` would
+/// make it a login shell), so the flag is the way; a shell that is not on the list is started as it is.
+#[cfg(unix)]
+const LOGIN_FLAG_SHELLS: &[&str] = &["sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh"];
+
+/// The program of the person's own terminal when the request names none (job-udtd): the account's shell as a login
+/// shell on Unix, as an SSH login starts it, so its profile builds the environment itself (RVM, nvm, pyenv, conda).
+/// The core's `PATH` is the one its login shell printed, which RVM and the like have already extended; a non-login
+/// shell that got it would run their checks without the variables the same profile sets next to it. Windows: as
+/// [`default_argv`].
+pub fn person_shell_argv(shell_env: Option<&str>) -> Vec<String> {
+    #[allow(unused_mut)]
+    let mut argv = default_argv(shell_env);
+    #[cfg(unix)]
+    {
+        let name = Path::new(&argv[0]).file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if LOGIN_FLAG_SHELLS.contains(&name) {
+            argv.push("-l".to_string());
+        }
+    }
+    argv
+}
+
+/// The `PATH` a login shell starts with, as an SSH login of the account has it before its profile runs: the account's
+/// `~/.local/bin` when it exists, then the system's directories (the starter's bootstrap path of the core, see
+/// `partnerit_link::login_path::fallback_path`). `None` on Windows, where the terminal keeps the core's `PATH`.
+pub fn login_bootstrap_path() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let path = match partnerit_link::start::Account::current() {
+            Ok(account) => partnerit_link::login_path::fallback_path(&account).to_string_lossy().into_owned(),
+            Err(_) => "/usr/local/bin:/usr/bin:/bin".to_string(),
+        };
+        Some(path)
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 /// The environment a terminal's program gets: a fixed list copied from this process (never the whole
 /// environment: it carries the variables of whatever terminal or multiplexer started the application).
 pub fn terminal_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
@@ -334,12 +375,19 @@ pub async fn terminal_open(manager: &Manager, gate: &Gate, request: OpenRequest)
 pub async fn open_for_person(manager: &Manager, gate: &Gate, request: OpenRequest, displays: Option<&crate::display::DisplayLayer>, from_link: Option<u64>) -> Result<Opened, ApiError> {
     gate.may_start_work()?;
     let (cols, rows) = clamp_size(request.cols, request.rows);
-    let argv = match request.argv.filter(|a| !a.is_empty()) {
+    let given = request.argv.filter(|a| !a.is_empty());
+    // Only a terminal the request gave no program for is a login shell (job-udtd); an explicit program keeps the core's
+    // environment as it is.
+    let login = given.is_none();
+    let argv = match given {
         Some(a) => a,
-        None => default_argv(std::env::var("SHELL").ok().as_deref()),
+        None => person_shell_argv(std::env::var("SHELL").ok().as_deref()),
     };
     let home = std::env::var("HOME").ok().or_else(|| std::env::var("USERPROFILE").ok());
     let mut env = terminal_env(|k| std::env::var(k).ok());
+    if let Some(path) = login.then(login_bootstrap_path).flatten() {
+        env.insert("PATH".into(), path);
+    }
     let graphics = match displays {
         Some(d) => d.graphical_env(&crate::display::Owner::Person, from_link).await,
         None => crate::display::GraphicalEnv::Inherited,
@@ -527,6 +575,106 @@ mod tests {
             std::fs::write(dir.path().join("pwsh.exe"), b"").unwrap();
             assert_eq!(windows_shell(Some(&empty), Some(&root)), dir.path().join("pwsh.exe").to_string_lossy());
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_persons_default_shell_is_a_login_shell_when_it_is_a_known_one() {
+        assert_eq!(person_shell_argv(Some("/bin/sh")), vec!["/bin/sh".to_string(), "-l".to_string()]);
+        // The fallback is the same shell: the profile of an SSH login runs there too.
+        assert_eq!(person_shell_argv(None), vec!["/bin/sh".to_string(), "-l".to_string()]);
+        assert_eq!(person_shell_argv(Some("/no/such/shell")), vec!["/bin/sh".to_string(), "-l".to_string()]);
+        // A shell the list does not know is started as it is: the flag may mean something else to it.
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join("oddshell");
+        std::fs::write(&odd, b"").unwrap();
+        assert_eq!(person_shell_argv(odd.to_str()), vec![odd.to_string_lossy().into_owned()]);
+        let bash = dir.path().join("bash");
+        std::fs::write(&bash, b"").unwrap();
+        assert_eq!(person_shell_argv(bash.to_str()), vec![bash.to_string_lossy().into_owned(), "-l".to_string()]);
+        // The programs of agents and displays keep `default_argv`: no login flag.
+        assert_eq!(default_argv(Some("/bin/sh")), vec!["/bin/sh".to_string()]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_login_bootstrap_path_is_the_system_directories_and_not_the_cores_path() {
+        let path = login_bootstrap_path().unwrap();
+        assert!(path.ends_with("/usr/local/bin:/usr/bin:/bin"), "{path}");
+    }
+
+    /// A terminal opened as the person's own, with a HOME whose files imitate RVM: `.bash_profile` puts the ruby on
+    /// `PATH` and sets `GEM_HOME`, `.bashrc` warns when the ruby is on `PATH` without `GEM_HOME`, as RVM's does. A
+    /// login shell runs both and warns nothing; the old start (a non-login shell with the core's `PATH`, which the
+    /// login shell had already extended) printed the warning.
+    #[test]
+    #[cfg(unix)]
+    fn the_persons_terminal_is_a_login_shell_whose_profile_builds_the_environment() {
+        use partnerit_core_client::HistoryPolicy;
+        if !std::env::var("SHELL").is_ok_and(|s| s.ends_with("/bash") && Path::new(&s).is_file()) {
+            println!("SKIP: SHELL is not bash");
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let ruby = h.join(".fake-rvm/bin");
+        std::fs::create_dir_all(&ruby).unwrap();
+        std::fs::write(
+            h.join(".bash_profile"),
+            format!("export GEM_HOME={h}/.fake-gems\nexport PATH=\"{r}:$PATH\"\n[ -f ~/.bashrc ] && . ~/.bashrc\n", h = h.display(), r = ruby.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            h.join(".bashrc"),
+            format!(
+                "case \":$PATH:\" in *\":{r}:\"*) [ -n \"$GEM_HOME\" ] || echo 'Warning: PATH set to RVM ruby but GEM_HOME and/or GEM_PATH not set';; esac\nprintf '%s' \"$PATH\" > \"$HOME/path.out\"\necho \"login=$(shopt -q login_shell && echo yes || echo no)\" > \"$HOME/login.out\"\n",
+                r = ruby.display()
+            ),
+        )
+        .unwrap();
+        let manager = Arc::new(crate::pty_host::Manager::new(Vec::new(), std::path::PathBuf::from("/")));
+        let gate = crate::gate::Gate::new(true);
+        crate::rt::block_on(async {
+            manager.start().await.unwrap();
+            let run = |argv: Option<Vec<String>>, path: Option<String>| {
+                let mut env = BTreeMap::from([("HOME".to_string(), h.to_string_lossy().into_owned())]);
+                env.extend(path.map(|p| ("PATH".to_string(), p)));
+                let manager = manager.clone();
+                let gate = &gate;
+                let cwd = h.to_string_lossy().into_owned();
+                async move {
+                    let opened = open_for_person(&manager, gate, OpenRequest { argv, cwd: Some(cwd), env: Some(env), cols: 120, rows: 30 }, None, None).await.unwrap();
+                    let core = manager.core_now().unwrap();
+                    let mut screen = String::new();
+                    for _ in 0..100 {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        screen = core.client.read(&opened.id, 0, HistoryPolicy::Refuse).await.map(|r| r.text).unwrap_or_default();
+                        if h.join("login.out").exists() && !screen.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let _ = core.client.kill(&opened.id).await;
+                    screen
+                }
+            };
+
+            // The person's terminal: no program in the request.
+            let screen = run(None, None).await;
+            assert!(!screen.contains("Warning"), "a login shell warned: {screen}");
+            assert_eq!(std::fs::read_to_string(h.join("login.out")).unwrap().trim(), "login=yes");
+            let path = std::fs::read_to_string(h.join("path.out")).unwrap();
+            assert!(path.starts_with(&format!("{}:", ruby.display())), "the profile's PATH is the shell's: {path}");
+            assert!(path.contains("/usr/bin"), "{path}");
+
+            // The control: the old start. A non-login shell with a PATH that has the ruby already, as the core's has,
+            // and no GEM_HOME: the imitation of RVM warns, so the check above can fail.
+            let _ = std::fs::remove_file(h.join("login.out"));
+            let argv = Some(vec!["/bin/bash".to_string(), "-i".to_string()]);
+            let screen = run(argv, Some(format!("{}:/usr/bin:/bin", ruby.display()))).await;
+            assert!(screen.contains("Warning: PATH set to RVM ruby"), "the imitation of RVM does not warn: {screen}");
+            assert_eq!(std::fs::read_to_string(h.join("login.out")).unwrap().trim(), "login=no");
+            manager.shutdown().await;
+        });
     }
 
     #[test]
