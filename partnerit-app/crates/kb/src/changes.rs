@@ -49,6 +49,10 @@ pub enum ChangeEvent {
     /// ([`crate::Kb::assign_host`]); `document_id` is `host:<uuid>`. `from_system_id` is always the nil UUID (earlier
     /// builds moved a host's whole directory between systems and wrote the system it left).
     HostPlaced { document_id: String, host_id: String, from_system_id: String },
+    /// Replaces a change of a deleted system that carried its content (a note, an agent's fact of a placement, a
+    /// document's hash, a host's placement), with the same `seq`, `at` and `system_id` ([`crate::Kb::delete_system`]):
+    /// the numbering has no gaps and nothing the system held stays in the list. `document_id` is `system:<uuid>`.
+    SystemPurged { document_id: String },
 }
 
 impl Change {
@@ -61,6 +65,7 @@ impl Change {
             ChangeEvent::AgentFactAdded { .. } => "agent_fact_added",
             ChangeEvent::DocumentRegenerated { .. } => "document_regenerated",
             ChangeEvent::HostPlaced { .. } => "host_placed",
+            ChangeEvent::SystemPurged { .. } => "system_purged",
         }
     }
 }

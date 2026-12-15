@@ -1003,6 +1003,46 @@ impl Kb {
         ids.into_iter().collect()
     }
 
+    /// Removes everything the knowledge base holds of a system that was deleted from the registry: its directory
+    /// (`systems/<s>/`: the generated `ARCHITECTURE.md`, the system's notes, and for each placement the notes and the
+    /// agents' facts of the placement), and in the change list the content of its changes. Returns whether anything was
+    /// there. Stays: the facts of the hosts (they belong to the hosts, which stay in the registry), the host's own
+    /// notes and documents, and the changes of fact kinds.
+    ///
+    /// The change list is append-only with numbers without gaps, so a change that carried the system's content (a note,
+    /// an agent's fact of a placement, the hash of a document, a placement) is rewritten in place as
+    /// [`ChangeEvent::SystemPurged`], with its `seq`, `at` and `system_id`, and the file is replaced atomically. What
+    /// the server already took in is removed by the server's own handling of the deletion. The call can be repeated: a
+    /// crash after the list was rewritten and before the directory was removed is finished by the next call.
+    pub fn delete_system(&self, system: &str) -> Result<bool> {
+        let system = check_uuid("system identifier", system)?;
+        let mut inner = self.lock();
+        let path = self.root.join(CHANGES);
+        let mut changes = store::read_lines::<Change>(&path)?;
+        let mut rewrite = false;
+        for c in changes.iter_mut().filter(|c| c.system_id == system) {
+            if matches!(c.event, ChangeEvent::NoteAdded { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::DocumentRegenerated { .. } | ChangeEvent::HostPlaced { .. }) {
+                c.event = ChangeEvent::SystemPurged { document_id: format!("system:{system}") };
+                rewrite = true;
+            }
+        }
+        if rewrite {
+            let mut text = changes.iter().map(line).collect::<Vec<_>>().join("\n");
+            text.push('\n');
+            store::write_atomic(&path, text.as_bytes(), Stage::Complete)?;
+        }
+        let dir = self.root.join("systems").join(&system);
+        let existed = dir.exists();
+        if existed {
+            std::fs::remove_dir_all(&dir).map_err(store::io(&dir))?;
+        }
+        let before = (inner.notes.len(), inner.agent_facts.len());
+        let document = format!("system:{system}");
+        inner.notes.retain(|(d, s), _| s.as_deref() != Some(system.as_str()) && d != &document);
+        inner.agent_facts.retain(|(_, s), _| s.as_deref() != Some(system.as_str()));
+        Ok(existed || rewrite || before != (inner.notes.len(), inner.agent_facts.len()))
+    }
+
     /// Changes with a sequence number above `seq` (0 gives all), oldest first.
     pub fn changes_since(&self, seq: u64) -> Result<Vec<Change>> {
         let _guard = self.lock();
