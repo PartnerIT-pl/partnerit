@@ -360,6 +360,11 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       if (tab === 'web' || (q.get('panel') === 'sessions' && !q.get('handover'))) {
         asked.push(webQuestion)
         void emit('sessions-prompts', { questions: asked })
+        // On its tab the person came from the notification (its Answer), as in handover=answer.
+        if (tab === 'web') {
+          await until(() => el('[data-testid=toast-handover-answer]'))
+          el<HTMLElement>('[data-testid=toast-handover-answer]')?.click()
+        }
       }
       if (q.get('panel') === 'sessions') {
         // The person's rows come after the agents' sessions: the panel is scrolled to the first of them.

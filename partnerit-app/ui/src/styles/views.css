@@ -3713,19 +3713,9 @@
   color: var(--accent);
 }
 
-.handover-tab {
-  position: relative;
-  z-index: 2;
-  block-size: 0;
-}
-
 .handover-tab > .handover-card {
-  position: absolute;
-  inset-block-start: var(--space-2);
-  inset-inline: 0;
   box-sizing: border-box;
   inline-size: min(34rem, calc(100% - 2 * var(--space-3)));
-  max-block-size: 70vh;
   margin: 0 auto;
   padding: var(--space-3) var(--space-4);
   overflow: auto;
@@ -3734,7 +3724,46 @@
   border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--text);
+}
+
+/* Over the terminal (like the ssh questions, .tab-question): at the top of the terminal's stage and never taller than
+   it, so the terminal keeps its size while the person reads; what does not fit scrolls inside the card. */
+.term-stage > .handover-tab {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.term-stage > .handover-tab > .handover-card {
+  position: absolute;
+  inset-block-start: var(--space-2);
+  inset-inline: 0;
+  max-block-size: calc(100% - 2 * var(--space-2));
   box-shadow: 0 0.25rem 0.75rem var(--shadow);
+  pointer-events: auto;
+}
+
+/* In a desktop or web tab: in the flow above the view, so it covers none of the session's own controls (the page's
+   address and tabs); the view is scaled into what is left, and at most 40 % of the tab goes to the question. */
+.desktop-panel > .handover-tab {
+  display: flex;
+  flex: 0 1 auto;
+  min-block-size: 0;
+  max-block-size: 40%;
+  padding: var(--space-2) var(--space-3) 0;
+}
+
+/* A short window has no room for both the question and the view's foot (the picture's size and the view's keys, which
+   wrap at large text): the foot steps aside while the question is open and comes back when it is answered. */
+@media (max-height: 40em) {
+  .desktop-panel:has(> .handover-tab) > .desktop-foot {
+    display: none;
+  }
+}
+
+.desktop-panel > .handover-tab > .handover-card {
+  inline-size: min(34rem, 100%);
 }
 
 .handover-panel > .handover-card {

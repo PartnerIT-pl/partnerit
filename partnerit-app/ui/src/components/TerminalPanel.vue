@@ -246,13 +246,15 @@ watch(
       <p v-else-if="session.state.status !== 'error'" class="term-bar" data-tone="neutral" data-testid="person-opening">
         <Icon name="user" /><span class="term-bar-text">{{ t('person.bar.opening', { host: tab.person.host }) }}</span>
       </p>
-      <HandoverQuestion v-if="personAsked" :key="itemKey(personAsked.core, personAsked.id)" :q="personAsked" place="tab" />
     </template>
     <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="view-problem"><Icon name="alert" />{{ problem }}</p>
-    <!-- The terminal, and over its top the question its ssh asks (TabQuestion.vue); the terminal waits meanwhile. -->
+    <!-- The terminal, and over its top the question its ssh asks (TabQuestion.vue); the terminal waits meanwhile. An
+         agent's request for the person's own session sits there too (HandoverQuestion.vue), without stopping the
+         terminal: the person may go on typing. -->
     <div class="term-stage">
       <div ref="host" class="term-host" :class="{ fixed: tab.view }" :inert="asked ? true : undefined" data-testid="term-host"></div>
       <TabQuestion v-if="asked" :key="itemKey(asked.core, asked.id)" :question="asked" :tab="tab" />
+      <HandoverQuestion v-if="tab.person && personAsked" :key="itemKey(personAsked.core, personAsked.id)" :q="personAsked" place="tab" />
     </div>
     <LinkState v-if="session.state.status !== 'ended'" variant="mark" :core="session.core" />
     <div v-if="session.state.status === 'starting'" class="term-status">

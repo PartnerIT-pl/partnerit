@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // An agent asks for the person's session (`session_request`, design `direct-connect.md` 7.2 and 15; owner's decisions 3
-// and 7). Shown where the session is: over the top of the session's tab and in its row of the Sessions panel. It is
+// and 7). Shown where the session is: over the top of the terminal (which keeps its size), above the view of a desktop
+// or a page (covering none of its controls), and in the session's row of the Sessions panel. It is
 // never a modal that opens by itself and it never takes the keyboard by itself: the person may be typing in that very
 // session. A notification, a mark on the tab and the Sessions button say it is there; when the person goes to it (the
 // notification's Answer), Refuse has the keyboard, so Enter or Space there refuses.
