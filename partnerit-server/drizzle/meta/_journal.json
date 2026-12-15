@@ -85,6 +85,13 @@
       "when": 1797074768127,
       "tag": "0011_kb_agent_fact",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797295131758,
+      "tag": "0012_kb_agent_fact_person",
+      "breakpoints": true
     }
   ]
 }

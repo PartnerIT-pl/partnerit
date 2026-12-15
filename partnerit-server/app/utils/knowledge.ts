@@ -1,6 +1,14 @@
 // The views of the knowledge-base section, and the addresses of its records. The identifier of a document holds a
 // colon (`system:<uuid>`, `host:<uuid>`, `area:<id>`): it travels percent-encoded, in the page's address and in the API's.
-import type { RegistryHost, RegistryRow } from './api-types'
+import type { AccessEntry, RegistryHost, RegistryRow } from './api-types'
+
+/** Where an access entry leads, as one line: a panel's address; otherwise `address:port`, or `address display :N` for a VNC display. Null when the entry names none (the host's recorded address is used). */
+export function accessTarget(entry: Pick<AccessEntry, 'address' | 'port' | 'display' | 'url'>): string | null {
+  if (entry.url) return entry.url
+  const address = entry.address ?? ''
+  const where = entry.port != null ? `:${entry.port}` : entry.display != null ? ` :${entry.display}` : ''
+  return `${address}${where}`.trim() || null
+}
 
 export const KNOWLEDGE_VIEWS = [
   { to: '/knowledge', label: 'knowledge.systems' },

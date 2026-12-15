@@ -1,0 +1,299 @@
+// The key family `access.<protocol>[<id>].<field>` (how a host is reached) on the server: the check of one fact on intake and
+// the grouping of a host's facts into entries for the page. A port of crates/kb/src/access.rs (`check_fact`, `group`): the
+// server applies the same rules as the core, so an upload from another core cannot plant an entry the core would refuse
+// (a malformed key, a field the writer may not write, a secret, a URL with user information or a query).
+//
+// Deliberate differences from the core:
+//  - the secret detector is the server's small second line of defence (server/lib/secret-check.ts); the core's full detector
+//    has run before the upload;
+//  - a collector that reads the host's configuration is checked as a writer of its own (it may write every field except
+//    `retired`, `reached_from` and `last_used`); the core does not check its own collectors' facts, the server checks what arrives.
+import { findSecret } from '../secret-check'
+
+export const ACCESS_PREFIX = 'access.'
+export const ACCESS_PROTOCOLS = ['ssh', 'rdp', 'vnc', 'web'] as const
+export const ACCESS_FIELDS = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via', 'reached_from', 'last_used', 'retired'] as const
+const MAX_ID = 32
+
+/** Who wrote a fact of the family; it decides which fields are allowed. */
+export type AccessWriter = 'agent' | 'person' | 'connection' | 'configuration'
+
+/** A value of a fact, as the application writes it: text, an integer, a boolean or a list of text. */
+export type FactValue = string | number | boolean | string[]
+
+export const isAccessKey = (key: string): boolean => key.startsWith(ACCESS_PREFIX)
+
+const CHANNEL = /^[a-z][a-z0-9-]{0,31}$/
+const PERSON_PREFIX = 'user:'
+const CONNECTION_PREFIX = 'connection.'
+
+/** Whether the author of an agent's fact is the person (`user:<label>`). */
+export const isPersonAuthor = (author: string): boolean => author.startsWith(PERSON_PREFIX)
+/** Whether a collector id is the one of a connection fact (`connection.<channel>`). */
+export const isConnectionCollector = (collector: string | null | undefined): boolean => !!collector && collector.startsWith(CONNECTION_PREFIX) && CHANNEL.test(collector.slice(CONNECTION_PREFIX.length))
+
+export interface AccessKey {
+  protocol: string
+  id: string
+  field: string
+}
+
+export const validId = (id: string): boolean => /^[a-z0-9-]{1,32}$/.test(id) && id.length <= MAX_ID
+
+/** Splits a key of the family; null when it does not have the shape, the protocol is not a channel name, the id is not valid or the field is not known. */
+export function parseAccessKey(key: string): AccessKey | null {
+  if (!key.startsWith(ACCESS_PREFIX)) return null
+  const rest = key.slice(ACCESS_PREFIX.length)
+  const open = rest.indexOf('[')
+  if (open < 0) return null
+  const protocol = rest.slice(0, open)
+  const tail = rest.slice(open + 1)
+  const close = tail.indexOf('].')
+  if (close < 0) return null
+  const id = tail.slice(0, close)
+  const field = tail.slice(close + 2)
+  if (!CHANNEL.test(protocol) || !validId(id) || !(ACCESS_FIELDS as readonly string[]).includes(field)) return null
+  return { protocol, id, field }
+}
+
+const scalarText = (value: FactValue): string | null => (Array.isArray(value) ? null : String(value).trim())
+
+function intOf(value: unknown, min: number, max: number): number | null {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && /^[+-]?\d+$/.test(value.trim()) ? Number(value.trim()) : Number.NaN
+  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null
+}
+
+const validAccount = (s: string): boolean => [...s].length >= 1 && [...s].length <= 64 && !s.startsWith(' ') && !s.endsWith(' ') && /^[\p{L}\p{N}._\-@$ ]+$/u.test(s)
+const validAddress = (s: string): boolean => s.length > 0 && s.length <= 253 && /^[A-Za-z0-9.\-_:%]+$/.test(s)
+
+function oneLine(s: string, max: number): string | null {
+  const t = s.trim()
+  return t.length === 0 || [...t].length > max || /[\u0000-\u001f\u007f-\u009f]/.test(t) ? null : t
+}
+
+/** `host` and the port of `host:port`, `[v6]:port` or a bare host; port is undefined when there is none and null when it is not a number. */
+function splitHostPort(authority: string): { host: string; port: number | null | undefined } {
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']')
+    if (end > 0) {
+      const tail = authority.slice(end + 1)
+      return { host: authority.slice(1, end).toLowerCase(), port: tail.startsWith(':') ? portOf(tail.slice(1)) : undefined }
+    }
+  }
+  if (authority.split(':').length === 2) {
+    const [h, p] = authority.split(':') as [string, string]
+    return { host: h.toLowerCase(), port: portOf(p) }
+  }
+  return { host: authority.toLowerCase(), port: undefined }
+}
+const portOf = (p: string): number | null => (/^\d{1,5}$/.test(p) && Number(p) <= 65535 ? Number(p) : null)
+
+/** Reduces a URL to `scheme://host[:port]/path`: no user information, query or fragment; only http and https. Null when it cannot be. */
+export function reduceUrl(url: string): string | null {
+  const u = url.trim()
+  if (/[\s\u0000-\u001f\u007f-\u009f]/.test(u)) return null
+  const at = u.indexOf('://')
+  if (at < 0) return null
+  const scheme = u.slice(0, at).toLowerCase()
+  if (scheme !== 'http' && scheme !== 'https') return null
+  const rest = u.slice(at + 3).split(/[?#]/)[0] ?? ''
+  const slash = rest.indexOf('/')
+  let authority = slash < 0 ? rest : rest.slice(0, slash)
+  const path = (slash < 0 ? '' : rest.slice(slash + 1)).replace(/\/+$/, '')
+  const userinfo = authority.lastIndexOf('@')
+  if (userinfo >= 0) authority = authority.slice(userinfo + 1)
+  const { host, port } = splitHostPort(authority)
+  if (!validAddress(host)) return null
+  if (authority.endsWith(':') || (authority.includes(':') && port === undefined && !authority.includes('::') && !authority.startsWith('['))) return null
+  if (port === null) return null
+  if (path.length > 200) return null
+  const h = host.includes(':') ? `[${host}]` : host
+  return `${scheme}://${h}${port === undefined ? '' : `:${port}`}${path ? `/${path}` : ''}`
+}
+
+/**
+ * Checks a fact of the family and returns its value in the stored form (a port as an integer, a URL reduced); null when the
+ * fact is not valid. The writer decides which fields are allowed. Never called for a key outside the family.
+ */
+export function checkAccessFact(key: string, value: unknown, writer: AccessWriter): FactValue | null {
+  const parsed = parseAccessKey(key)
+  if (!parsed) return null
+  const v: FactValue | null = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : Array.isArray(value) && value.every((i) => typeof i === 'string') ? (value as string[]) : null
+  if (v === null || findSecret(v)) return null
+  const { protocol, field } = parsed
+  if (field === 'retired' && writer !== 'person') return null
+  if ((field === 'reached_from' || field === 'last_used') && writer !== 'connection') return null
+  if (field === 'port' && protocol === 'web') return null
+  if (field === 'url' && protocol !== 'web') return null
+  if ((field === 'display' || field === 'via') && protocol !== 'vnc') return null
+  if (field === 'domain' && protocol !== 'rdp') return null
+  if (field === 'reached_from') return Array.isArray(v) && v.every((i) => i.length > 0 && !/[\u0000-\u001f\u007f-\u009f]/.test(i)) ? v : null
+  const text = scalarText(v)
+  if (text === null) return null
+  switch (field) {
+    case 'address': {
+      const t = text.replace(/^\[+/, '').replace(/\]+$/, '')
+      return validAddress(t) ? t : null
+    }
+    case 'port':
+      return intOf(v, 1, 65535)
+    case 'display':
+      return intOf(v, 0, 59635)
+    case 'url': {
+      const reduced = reduceUrl(text)
+      return reduced !== null && !findSecret(reduced) ? reduced : null
+    }
+    case 'product':
+    case 'label':
+      return oneLine(text, 100)
+    case 'account':
+      return validAccount(text) ? text : null
+    case 'domain':
+      return text.length > 0 && text.length <= 64 && /^[A-Za-z0-9._-]+$/.test(text) ? text : null
+    case 'via': {
+      const at = text.indexOf('@')
+      if (at < 0) return null
+      const { host, port } = splitHostPort(text.slice(at + 1))
+      return validAccount(text.slice(0, at)) && validAddress(host) && typeof port === 'number' ? text : null
+    }
+    case 'retired':
+      return typeof v === 'boolean' ? v : text === 'true' ? true : text === 'false' ? false : null
+    case 'last_used':
+      return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null
+    default:
+      return null
+  }
+}
+
+// ---- the view of a host's entries
+
+export type SourceKind = 'person' | 'configuration' | 'connection' | 'agent'
+
+/** One stored fact that may give a field of an entry. */
+export interface AccessFactInput {
+  key: string
+  value: unknown
+  kind: SourceKind
+  /** When the fact was recorded or first read (the date shown). */
+  at: Date
+  /** The basis of an agent's or the person's fact; the command of a collected one. */
+  basis: string | null
+  confidence: string | null
+  factId: string
+  author: string | null
+  /** Set for a collected fact a later complete run no longer found. */
+  goneAt: Date | null
+}
+
+export interface AccessSource {
+  field: string
+  kind: SourceKind
+  value: unknown
+  date: string
+  basis: string | null
+  confidence: string | null
+  fact_id: string
+  author: string | null
+  gone_at: string | null
+}
+
+export interface AccessEntry {
+  protocol: string
+  id: string
+  address: string | null
+  port: number | null
+  display: number | null
+  url: string | null
+  product: string | null
+  label: string | null
+  account: string | null
+  domain: string | null
+  via: string | null
+  reached_from: string[]
+  last_used: string | null
+  retired: boolean
+  sources: AccessSource[]
+  /** The kind of the source that wins the identifying field. */
+  winner: SourceKind | null
+  conflict: boolean
+  differs: Array<{ field: string; value: unknown; kind: SourceKind; date: string; basis: string | null }>
+  outdated: { reason: 'gone'; since: string } | null
+  needs_confirmation: boolean
+  updated: string
+}
+
+interface Candidate extends AccessFactInput {
+  field: string
+  rank: number
+}
+
+// The order of the design (3.4): the person, then a collected fact that was read, then one to be confirmed, then an agent's,
+// and last what a collector no longer finds.
+function rankOf(c: AccessFactInput): number {
+  if (c.kind === 'person') return 0
+  if (c.kind === 'agent') return 3
+  if (c.goneAt) return 4
+  return c.confidence === 'to_confirm' ? 2 : 1
+}
+
+const display = (value: unknown): string => (Array.isArray(value) ? value.join(', ') : value === true ? 'yes' : value === false ? 'no' : String(value ?? ''))
+const iso = (d: Date) => d.toISOString()
+
+/** Groups the facts of one host into entries (retired ones dropped unless `includeRetired`). Facts that do not parse as access keys are ignored. */
+export function groupAccess(facts: AccessFactInput[], includeRetired = false): AccessEntry[] {
+  const byEntry = new Map<string, { protocol: string; id: string; cands: Candidate[] }>()
+  for (const f of facts) {
+    const parsed = parseAccessKey(f.key)
+    if (!parsed) continue
+    const slot = `${parsed.protocol}\u0000${parsed.id}`
+    const entry = byEntry.get(slot) ?? { protocol: parsed.protocol, id: parsed.id, cands: [] }
+    entry.cands.push({ ...f, field: parsed.field, rank: rankOf(f) })
+    byEntry.set(slot, entry)
+  }
+  const out: AccessEntry[] = []
+  for (const { protocol, id, cands } of byEntry.values()) {
+    // Best first; of equal rank the newest.
+    cands.sort((a, b) => a.rank - b.rank || b.at.getTime() - a.at.getTime())
+    const winners = new Map<string, Candidate>()
+    for (const c of cands) if (!winners.has(c.field)) winners.set(c.field, c)
+    const text = (f: string) => (winners.has(f) ? display(winners.get(f)!.value) : null)
+    const int = (f: string) => {
+      const n = Number(winners.get(f)?.value)
+      return winners.has(f) && Number.isFinite(n) ? n : null
+    }
+    const retired = winners.get('retired')?.value === true
+    if (retired && !includeRetired) continue
+    const differs: AccessEntry['differs'] = []
+    for (const c of cands) {
+      const w = winners.get(c.field)!
+      if (w !== c && display(w.value) !== display(c.value) && c.field !== 'reached_from' && c.field !== 'last_used') differs.push({ field: c.field, value: c.value, kind: c.kind, date: iso(c.at), basis: c.basis })
+    }
+    const goneSince = cands.reduce<Date | null>((m, c) => (c.goneAt && (!m || c.goneAt > m) ? c.goneAt : m), null)
+    const liveConfiguration = cands.some((c) => c.kind === 'configuration' && !c.goneAt)
+    const identifying = protocol === 'web' ? ['url', 'address', 'port', 'display'] : ['port', 'display', 'address', 'url']
+    const winnerField = identifying.find((f) => winners.has(f))
+    const reached = winners.get('reached_from')?.value
+    const sources: AccessSource[] = cands.map((c) => ({
+      field: c.field, kind: c.kind, value: c.value, date: iso(c.at), basis: c.basis, confidence: c.confidence, fact_id: c.factId, author: c.author, gone_at: c.goneAt ? iso(c.goneAt) : null,
+    }))
+    const order = (f: string) => (ACCESS_FIELDS as readonly string[]).indexOf(f)
+    // The winner of each field first, in the order of the fields.
+    sources.sort((a, b) => order(a.field) - order(b.field) || Number(winners.get(a.field)!.factId !== a.fact_id) - Number(winners.get(b.field)!.factId !== b.fact_id))
+    out.push({
+      protocol, id,
+      address: text('address'), port: int('port'), display: int('display'), url: text('url'), product: text('product'), label: text('label'), account: text('account'),
+      domain: text('domain'), via: text('via'), reached_from: Array.isArray(reached) ? (reached as string[]) : [], last_used: text('last_used'), retired,
+      sources, winner: winnerField ? winners.get(winnerField)!.kind : null, conflict: differs.length > 0, differs,
+      outdated: goneSince && !liveConfiguration ? { reason: 'gone', since: iso(goneSince) } : null,
+      needs_confirmation: ['address', 'port', 'display', 'url'].some((f) => winners.has(f) && [2, 3].includes(winners.get(f)!.rank)),
+      updated: iso(new Date(Math.max(...cands.map((c) => c.at.getTime())))),
+    })
+  }
+  const known = (p: string) => {
+    const i = (ACCESS_PROTOCOLS as readonly string[]).indexOf(p)
+    return i < 0 ? ACCESS_PROTOCOLS.length : i
+  }
+  // By protocol (the four known ones first), what is current before what is outdated, then by id.
+  out.sort((a, b) => known(a.protocol) - known(b.protocol) || a.protocol.localeCompare(b.protocol) || Number(!!a.outdated) - Number(!!b.outdated) || Number(a.retired) - Number(b.retired) || a.id.localeCompare(b.id))
+  return out
+}
