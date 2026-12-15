@@ -750,8 +750,10 @@ forced-colour variants and checks layout, contrast and the keyboard.
 <details>
 <summary><b>Releases</b> (maintainers)</summary>
 
-`scripts/release.sh <version> --publish` tags the commit (it must be on `origin/main`, with a clean tree and a version
-greater than the last tag) and pushes the tag, which starts `.github/workflows/release.yml` once (the tag's annotation
+`scripts/release.sh <version> --publish` first writes the version into the manifests (`scripts/versions.sh set`: the Cargo.toml
+files, `tauri.conf.json`, the `package.json` files and the lock files, offline) when they hold another one, commits
+`Release: <version>` and pushes `main`; it refuses manifests newer than the version. It then tags the commit (it must be on
+`origin/main`, with a clean tree and a version greater than the last tag) and pushes the tag, which starts `.github/workflows/release.yml` once (the tag's annotation
 says which systems and components to build); the script creates the GitHub release and waits for that run, which builds the
 window and the core for Linux x86_64 and arm64, Windows and the Arch packages, pushes the server's image, signs the
 `.rpm` and Arch packages with the project key, and adds the version to the APT, DNF and pacman repositories in the same

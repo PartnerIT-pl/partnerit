@@ -25,8 +25,15 @@
 #               run builds (lines release-os, release-only, release-repos), and the script finds the run of the tag and waits
 #               for it. Without --publish (a development build, no tag) the script dispatches the workflow itself. The machine that runs the script builds nothing: its checks, the tag, the
 #               release, the notes and the repositories are all it does (SHA256SUMS only when --local built files here).
-#               Refused when the working tree is dirty, when the commit is not on origin/main or when the version is not
-#               greater than the last tag.
+#               Refused when the working tree is dirty, when the commit is not on origin/main, when the version is not
+#               greater than the last tag or when the manifests hold a version newer than the requested one.
+#               The version step (job-uw5m): the manifests carry the release version (scripts/versions.sh lists the fields:
+#               the Cargo.toml files, tauri.conf.json, the package.json files, their locks and Cargo.lock). When they hold
+#               another one, --publish first runs `scripts/versions.sh set <version>` (offline), commits "Release: <version>"
+#               and pushes main, so the tag's commit carries the version and is on origin/main; that needs the branch main
+#               checked out and up to date with origin/main. If the tag already exists, the manifests must already match.
+#               Every run refuses manifests that disagree with each other (scripts/versions.sh check). In a dry run the plan
+#               says what the step would change and nothing is written.
 #   --local     build the host's system on this machine (an x86_64 Linux machine builds linux, an aarch64 one linux-arm64) and
 #               the image with a local docker build; the other systems still go to the workflow. Without --publish this is
 #               the default, as a development build (the workflow then keeps its files as run artifacts, downloaded to
@@ -86,7 +93,9 @@ semver_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[
 
 # The release version is compiled into every binary (the link handshake compares it: version_mismatch; partnerit-core --version
 # prints it): the crates read PARTNERIT_VERSION at compile time (option_env!, tracked by rustc, so cargo rebuilds when it changes)
-# and fall back to their Cargo.toml version without it. Exported here, it reaches every build below (build-core.sh, the helpers,
+# and fall back to their Cargo.toml version without it (the manifests hold the latest release, so a development build reports
+# the same version unless it is built for another one: the override stays so that the stamp is always exactly the requested
+# version, including a pre-release part). Exported here, it reaches every build below (build-core.sh, the helpers,
 # the window through the Tauri CLI) without rewriting a tracked file. No leading "v".
 export PARTNERIT_VERSION="${version#v}"
 
@@ -210,6 +219,12 @@ echo "  files      : ${OUT#"$ROOT"/}/"
 echo "  mode       : $([ "$publish" = 1 ] && echo "PUBLISH (tag, release, workflow builds)$([ "$local_flag" = 1 ] && echo " and --local builds" )" || echo "build only")$([ "$dry" = 1 ] && echo ", dry run (nothing is run)")"
 prev="$(last_tag)"
 echo "  last tag   : ${prev:-none}"
+manifest_version="$("$ROOT/scripts/versions.sh" current)" || die "the manifests disagree about the version (scripts/versions.sh show lists the fields; scripts/versions.sh set <x.y.z> fixes them)"
+if [ "$manifest_version" = "${version#v}" ]; then echo "  manifests  : $manifest_version (the requested version)"
+elif [ "$publish" = 1 ]; then
+  [ "$(semver_cmp "$manifest_version" "$version")" != 1 ] || die "the manifests hold $manifest_version, newer than $version"
+  echo "  manifests  : $manifest_version; the version step would set ${version#v} in them, commit \"Release: $version\" and push main before tagging"
+else echo "  manifests  : $manifest_version (a development build; --publish would set ${version#v} first)"; fi
 for o in ${oses//,/ }; do
   for c in app core; do
     has "$only" "$c" || continue
@@ -230,15 +245,27 @@ if [ "$publish" = 1 ]; then
     git -C "$ROOT" fetch --quiet origin main --tags || die "cannot fetch origin"
     if git -C "$ROOT" rev-parse -q --verify "refs/tags/$version" >/dev/null; then
       publish_commit="$(git -C "$ROOT" rev-parse "$version^{commit}")"
+      [ "$manifest_version" = "${version#v}" ] || die "tag $version exists, but the manifests hold $manifest_version (the tag's commit is already fixed)"
       [ "$publish_commit" = "$(git -C "$ROOT" rev-parse HEAD)" ] || die "tag $version exists but not on HEAD; check the tag out or choose another version"
       git -C "$ROOT" ls-remote --exit-code --tags origin "$version" >/dev/null 2>&1 && die "tag $version is already on origin: this version is released"
     else
+      if [ "$manifest_version" != "${version#v}" ]; then
+        # The version step: the tag's commit carries the version (job-uw5m). The commit goes to main before the tag.
+        [ "$(git -C "$ROOT" symbolic-ref --short -q HEAD)" = main ] || die "the version step commits to main: check main out first"
+        git -C "$ROOT" merge-base --is-ancestor origin/main HEAD || die "main is behind origin/main; pull first"
+        echo "  version step: manifests $manifest_version -> ${version#v}"
+        "$ROOT/scripts/versions.sh" set "${version#v}" || die "the version step failed"
+        git -C "$ROOT" add -u || die "git add failed"
+        git -C "$ROOT" commit -q -m "Release: $version" || die "the version commit failed"
+        git -C "$ROOT" push -q origin HEAD:main || die "cannot push main (the version commit stays local: ${version#v} is in the manifests)"
+      fi
       publish_commit="$(git -C "$ROOT" rev-parse HEAD)"
     fi
     git -C "$ROOT" merge-base --is-ancestor "$publish_commit" origin/main || die "commit ${publish_commit:0:9} is not on origin/main; push main first"
     if [ -n "$prev" ] && [ "$(semver_cmp "$version" "$prev")" != 1 ]; then die "$version is not greater than the last tag $prev"; fi
     echo "  ok: clean tree, ${publish_commit:0:9} is on origin/main, $version > ${prev:-(no tag)}"
   else
+    [ "$manifest_version" = "${version#v}" ] || echo "  would run the version step: scripts/versions.sh set ${version#v}, commit \"Release: $version\", push main"
     echo "  would check: gh login, clean tree, the commit is on origin/main, $version > ${prev:-(no tag)}, the tag is not on origin"
   fi
   echo
