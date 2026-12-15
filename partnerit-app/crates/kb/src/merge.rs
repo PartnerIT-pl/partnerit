@@ -99,8 +99,8 @@ impl Kb {
             let from: BTreeMap<String, AgentFact> = inner.agent_facts.get(&(absorb.clone(), place.clone())).cloned().unwrap_or_default();
             let into: BTreeMap<String, AgentFact> = inner.agent_facts.get(&(keep.clone(), place.clone())).cloned().unwrap_or_default();
             let mut fresh = Vec::new();
-            for (key, f) in &from {
-                let supersedes = match into.get(key) {
+            for f in from.values() {
+                let supersedes = match into.get(&f.slot()) {
                     Some(cur) if cur.recorded_at >= f.recorded_at => continue,
                     Some(cur) => Some(cur.id.clone()),
                     None => None,
@@ -118,7 +118,7 @@ impl Kb {
             let map = inner.agent_facts.entry((keep.clone(), place.clone())).or_default();
             let system_id = place.clone().unwrap_or_else(|| UNASSIGNED_SYSTEM_ID.to_string());
             for f in fresh {
-                map.insert(f.key.clone(), f.clone());
+                map.insert(f.slot(), f.clone());
                 out.agent_facts += 1;
                 events.push((system_id.clone(), ChangeEvent::AgentFactAdded { fact_id: f.id.clone(), host_id: keep.clone(), fact: f }));
             }

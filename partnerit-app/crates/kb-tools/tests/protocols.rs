@@ -11,7 +11,7 @@ use common::*;
 use partnerit_identity::ConversationId;
 use partnerit_kb::Kb;
 use partnerit_kb_tools::sources::{rdp_far_end, vnc_far_end, web_far_end, BoxFuture};
-use partnerit_kb_tools::{register_tools_with, CollectRequest, FarEnd, Options, PsOutput, SessionSource, Settings, SourceFail, Status};
+use partnerit_kb_tools::{register_tools_with, CollectRequest, Connection, FarEnd, Options, PsOutput, SessionSource, Settings, SourceFail, Status};
 use partnerit_mcp::{CliKind, Host, HostConfig};
 use partnerit_secrets::{Incident, IncidentSink};
 use serde_json::{json, Value};
@@ -33,11 +33,12 @@ struct Fake {
     sessions: Mutex<Vec<(String, FarEnd)>>,
     admin: bool,
     labels: Mutex<Vec<String>>,
+    connection: Mutex<Option<Connection>>,
 }
 
 impl Fake {
     fn new(protocol: &'static str, sessions: Vec<(&str, FarEnd)>) -> Arc<Fake> {
-        Arc::new(Fake { protocol, sessions: Mutex::new(sessions.into_iter().map(|(n, f)| (n.to_string(), f)).collect()), admin: false, labels: Mutex::new(Vec::new()) })
+        Arc::new(Fake { protocol, sessions: Mutex::new(sessions.into_iter().map(|(n, f)| (n.to_string(), f)).collect()), admin: false, labels: Mutex::new(Vec::new()), connection: Mutex::new(None) })
     }
 }
 
@@ -60,6 +61,9 @@ impl SessionSource for Fake {
     }
     fn session_key(&self, session: &str) -> Option<String> {
         Some(format!("{}-{session}", self.protocol))
+    }
+    fn connection(&self, _session: &str) -> Option<Connection> {
+        self.connection.lock().unwrap().clone()
     }
     fn runs_powershell(&self) -> bool {
         self.protocol == "rdp"
@@ -331,5 +335,57 @@ async fn a_machine_reached_over_ssh_and_rdp_becomes_one_host() {
     assert!(!err, "{text}");
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["host"].as_str(), Some(by_ssh.id.as_str()));
     assert_eq!(systems.hosts().len(), 2);
+    fx.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agents_access_entry_is_checked_and_a_login_through_a_source_becomes_an_entry() {
+    let script = Script::new();
+    let fx = Fx::new(script, |_| {}).await;
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
+    let incidents = Arc::new(Recorded::default());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
+    layer.set_core(partnerit_systems::CoreRef { instance: "core-aaaa".into(), host: "jump-example".into(), account: "alice".into() });
+    let cert = "ab".repeat(32);
+    let rdp = Fake::new("rdp", vec![("ai-win-example", rdp_far_end("win-example.example.test", 33890, Some("WIN-EXAMPLE"), &cert))]);
+    *rdp.connection.lock().unwrap() = Some(Connection { address: Some("win-example.example.test".into()), port: Some(33890), account: Some("svc.admin".into()), domain: Some("EXAMPLE".into()), ..Connection::default() });
+    layer.add_session_source(rdp.clone());
+
+    // A login through the source records the way in on the host the registry found for it.
+    layer.record_open_connections();
+    let win = systems.hosts().into_iter().next().expect("the RDP host is recorded");
+    let entries = kb.access_entries(&win.id, &[], false);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let e = &entries[0];
+    assert_eq!((e.protocol.as_str(), e.id.as_str(), e.port, e.account.as_deref(), e.domain.as_deref()), ("rdp", "33890", Some(33890), Some("svc.admin"), Some("EXAMPLE")));
+    assert_eq!(e.reached_from, vec!["alice@jump-example (core-aaaa)".to_string()]);
+    let changes = kb.last_change();
+    layer.record_open_connections();
+    assert_eq!(kb.last_change(), changes, "the same login again writes nothing");
+
+    // An agent records a panel with kb_fact: the key is checked, the URL is reduced, a secret is refused.
+    let call = |args: Value| {
+        let host = host.clone();
+        async move { host.call_tool_direct(&conv(76), CliKind::Claude, "kb_fact", args.as_object().cloned()).await }
+    };
+    let (text, err) = call(json!({"session": "ai-win-example", "subject": "network", "key": "access.web[cockpit].url", "value": "https://user@win-example.example.test:9090/?q=1", "basis": "the runbook page lists it"})).await;
+    assert!(!err, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["key"].as_str(), Some("access.web[cockpit].url"));
+    assert_eq!(v["value"].as_str(), Some("https://win-example.example.test:9090"));
+    let (text, err) = call(json!({"session": "ai-win-example", "subject": "network", "key": "access.web[cockpit].colour", "value": "red", "basis": "x"})).await;
+    assert!(err && text.contains("access key"), "{text}");
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let (text, err) = call(json!({"session": "ai-win-example", "subject": "network", "key": "access.rdp[33890].account", "value": token, "basis": "x"})).await;
+    assert!(err && !text.contains(&token), "{text}");
+    let entries = kb.access_entries(&win.id, &[], false);
+    assert_eq!(entries.len(), 2);
+    let panel = entries.iter().find(|e| e.protocol == "web").unwrap();
+    assert!(panel.needs_confirmation, "an agent's entry waits for the person");
     fx.finish().await;
 }

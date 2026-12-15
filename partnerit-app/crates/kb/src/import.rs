@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use crate::collect::{collector, SecretHit};
 use crate::error::Result;
 use crate::kb::{clean_key, host_dir, line, placement_dir, Kb};
-use crate::model::{check_uuid, cut, is_channel_name, AgentFact, Confidence, Fact, Note, NoteKind, Origin, Record, Subject, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS};
+use crate::access::{self, Writer};
+use crate::model::{check_uuid, cut, fact_slot, is_connection_collector, PERSON_AUTHOR_PREFIX, is_channel_name, AgentFact, Confidence, Fact, Note, NoteKind, Origin, Record, Subject, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS};
 use crate::store::{self, AGENT_FACTS, FACTS, NOTES};
 
 /// Longest command of an imported fact, in bytes.
@@ -232,9 +233,13 @@ impl Kb {
                 report.facts_known += 1;
                 continue;
             }
-            let Some(def) = collector(&f.collector) else {
-                reject(&mut report.facts_rejected, &id, "the collector is not known to this build");
-                continue;
+            let collector_id = match collector(&f.collector) {
+                Some(def) => def.id.to_string(),
+                None if is_connection_collector(&f.collector) => f.collector.clone(),
+                None => {
+                    reject(&mut report.facts_rejected, &id, "the collector is not known to this build");
+                    continue;
+                }
             };
             let Some(collected_at) = normalize_time(&f.collected_at) else {
                 reject(&mut report.facts_rejected, &id, "the collection time is not a valid UTC time");
@@ -290,7 +295,7 @@ impl Kb {
                 host_id: host.clone(),
                 key: key.clone(),
                 value,
-                collector: def.id.to_string(),
+                collector: collector_id,
                 command,
                 collected_at,
                 confidence: f.confidence,
@@ -308,6 +313,7 @@ impl Kb {
             let state = inner.hosts.entry(host.clone()).or_default();
             state.records += lines.len();
             for f in &accepted {
+                state.gone.remove(&f.key);
                 state.current.insert(f.key.clone(), f.clone());
             }
             report.facts_added = accepted.len();
@@ -363,8 +369,18 @@ impl Kb {
                 reject(&mut report.agent_facts_rejected, &id, &format!("it holds what looks like a secret (rule {rule})"));
                 continue;
             }
+            // A way into a host has its own key family: a fact of another core that breaks its shape or value types is not taken.
+            match access::check_fact(&key, &value, if author.starts_with(PERSON_AUTHOR_PREFIX) { Writer::Person } else { Writer::Agent }) {
+                Ok(Some(v)) => value = v,
+                Ok(None) => {}
+                Err(_) => {
+                    reject(&mut report.agent_facts_rejected, &id, "it is in the family access.* but is not a valid entry field");
+                    continue;
+                }
+            }
             let place = (host.clone(), f.placement.then(|| system.clone()));
-            let current = inner.agent_facts.get(&place).and_then(|m| m.get(&key));
+            let slot = fact_slot(&key, author);
+            let current = inner.agent_facts.get(&place).and_then(|m| m.get(&slot));
             match current {
                 Some(cur) if cur.id == id => {
                     report.agent_facts_known += 1;
@@ -395,7 +411,7 @@ impl Kb {
                 system_id: place.1.clone(),
                 origin: Some(origin(&f.device, f.remote_host.as_deref().and_then(|h| check_uuid("host identifier", h).ok()))),
             };
-            inner.agent_facts.entry(place.clone()).or_default().insert(key, fact.clone());
+            inner.agent_facts.entry(place.clone()).or_default().insert(slot, fact.clone());
             by_place.entry(place.1).or_default().push(fact);
         }
         for (place, facts) in by_place {

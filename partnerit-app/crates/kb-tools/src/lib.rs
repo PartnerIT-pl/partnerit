@@ -32,6 +32,7 @@
 //! Not here: the window's wiring of the sources (`partnerit-services`) and the view of the documents.
 
 pub mod collect;
+mod connection;
 mod hook;
 mod layer;
 pub mod settings;
@@ -50,7 +51,7 @@ use partnerit_ssh::SshManager;
 pub use collect::{wrapped_command, Caller, CollectReport, CollectRequest, CollectorReport, Refusal, Status, COLLECT_TOOL, PLATFORM_PROBE};
 pub use layer::{KnowledgeLayer, NewHostCallback, Options};
 pub use settings::{Effective, Settings, SettingsTarget, Switches, SETTINGS_FILE};
-pub use sources::{FarEnd, PsOutput, SessionSource, SourceFail};
+pub use sources::{Connection, FarEnd, PsOutput, SessionSource, SourceFail};
 pub use tools::TOOL_NAMES;
 
 /// Builds the knowledge layer, attaches it to the SSH manager as its connect hook and registers the five tools, with

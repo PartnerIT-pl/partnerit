@@ -1,0 +1,109 @@
+//! Connection facts: after a successful login the knowledge layer records how the session came in as an access entry
+//! of the host (`access.<protocol>[<id>].…`, collector `connection.<protocol>`, see `partnerit_kb::access`), so a host
+//! first seen over SSH on port 2222 has `access.ssh[2222]` from then on. Names, ports and addresses only: the account
+//! name is recorded, never a secret (owner's decision 12 of the direct-connection design).
+//!
+//! The caller is the application's connect observer ([`KnowledgeLayer::record_open_connections`], called after every
+//! successful connect tool of an agent) and, for a session the person opens, the code that opens it
+//! ([`KnowledgeLayer::record_session_connection`]). Recording again what is already known writes nothing.
+
+use partnerit_kb::{ConnectionInput, ConnectionOutcome};
+use partnerit_systems::Host;
+
+use crate::layer::{HostOf, KnowledgeLayer, SessionRef};
+use crate::sources::Connection;
+
+/// `account@host:port` of an SSH session's target label (`SessionInfo::target`).
+fn ssh_connection(target: &str) -> Option<Connection> {
+    let (account, hostport) = target.split_once('@')?;
+    let (host, port) = hostport.rsplit_once(':')?;
+    Some(Connection { address: Some(host.to_string()), port: port.parse().ok(), account: Some(account.to_string()), ..Connection::default() })
+}
+
+impl KnowledgeLayer {
+    /// The text that names this core in `reached_from` (`<account>@<computer> (<instance>)`), and its computer.
+    fn core_label(&self) -> (String, String) {
+        match self.core.get() {
+            Some(c) => (format!("{}@{} ({})", c.account, c.host, c.instance), c.host.clone()),
+            None => (String::new(), String::new()),
+        }
+    }
+
+    /// Records how a session came in on `host`, for the protocol `protocol` (`ssh`, `rdp`, `vnc`, `web`).
+    pub fn record_connection(&self, host: &Host, protocol: &str, c: &Connection) -> Result<ConnectionOutcome, partnerit_kb::Error> {
+        let (core, core_host) = self.core_label();
+        let target = match (&c.url, &c.address, c.port, c.display) {
+            (Some(u), ..) => u.clone(),
+            (None, Some(a), Some(p), _) => format!("{a}:{p}"),
+            (None, Some(a), None, Some(d)) => format!("{a} display {d}"),
+            (None, Some(a), ..) => a.clone(),
+            _ => "the host".to_string(),
+        };
+        let from = if core_host.is_empty() { String::new() } else { format!(" from {core_host}") };
+        let input = ConnectionInput {
+            protocol: protocol.to_string(),
+            id: None,
+            address: c.address.clone(),
+            port: c.port.map(i64::from),
+            display: c.display.map(i64::from),
+            url: c.url.clone(),
+            account: c.account.clone(),
+            domain: c.domain.clone(),
+            via: c.via.clone(),
+            core,
+            command: format!("connected to {target}{from}"),
+        };
+        self.kb.record_connection(&host.id, &input, None)
+    }
+
+    /// Records the connection of the named session of `protocol`, when its host is the registry's and it is logged
+    /// in. A failure is logged and never reaches the caller: the login succeeded.
+    pub fn record_session_connection(&self, protocol: &str, session: &str) {
+        let (s, c) = match protocol {
+            "ssh" => {
+                let Some(ssh) = self.ssh() else { return };
+                let Some(info) = ssh.list().into_iter().find(|i| i.name == session) else { return };
+                let Some(c) = ssh_connection(&info.target) else { return };
+                (SessionRef { protocol: "ssh", name: session.to_string(), source: None }, c)
+            }
+            other => {
+                let Some(src) = self.sources().into_iter().find(|s| s.protocol() == other) else { return };
+                let Some(c) = src.connection(session) else { return };
+                (SessionRef { protocol: src.protocol(), name: session.to_string(), source: Some(src) }, c)
+            }
+        };
+        // A session whose host the registry cannot tell (still connecting, ambiguous, a changed key) records nothing.
+        let HostOf::Known(host) = self.host_of(&s) else { return };
+        if let Err(e) = self.record_connection(&host, s.protocol, &c) {
+            eprintln!("[PartnerIT] the connection to host {} could not be recorded: {e}", host.short_id());
+        }
+    }
+
+    /// Records the connection of every open session of the layer's protocols (SSH and every attached source): the
+    /// call after a successful connect tool. Sessions already recorded write nothing.
+    pub fn record_open_connections(&self) {
+        if let Some(ssh) = self.ssh() {
+            for info in ssh.list() {
+                self.record_session_connection("ssh", &info.name);
+            }
+        }
+        for src in self.sources() {
+            let protocol: &'static str = src.protocol();
+            for name in src.sessions() {
+                self.record_session_connection(protocol, &name);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ssh_target_label_gives_account_address_and_port() {
+        let c = ssh_connection("admin@web.example.test:2222").unwrap();
+        assert_eq!((c.account.as_deref(), c.address.as_deref(), c.port), (Some("admin"), Some("web.example.test"), Some(2222)));
+        assert!(ssh_connection("no-at-sign:22").is_none() && ssh_connection("a@host").is_none());
+    }
+}

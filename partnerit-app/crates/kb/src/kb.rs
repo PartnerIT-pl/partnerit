@@ -11,10 +11,11 @@ use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
+use crate::access::{self, Writer};
 use crate::collect::{collector, parse, ParseResult, SecretHit, Unparsed};
 use crate::error::{invalid, Error, Result};
 use crate::model::{
-    check_area, check_uuid, cut, AgentFact, Catalog, Confidence, Fact, Gone, Note, NoteKind, Record, Run, Subject, Target, Value, is_channel_name,
+    check_area, check_uuid, cut, fact_slot, PERSON_AUTHOR_PREFIX, AgentFact, Catalog, Confidence, Fact, Gone, Note, NoteKind, Record, Run, Subject, Target, Value, is_channel_name,
     MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS, MAX_TEXT_BYTES,
 };
 use crate::store::{self, Stage, AGENT_FACTS, CHANGES, DOCUMENT, FACTS, NOTES};
@@ -102,6 +103,77 @@ pub struct AgentFactOutcome {
     pub collected: Option<Fact>,
 }
 
+/// A fact the person wrote (see [`Kb::add_person_fact`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonFactInput {
+    /// The key; for a way into a host `access.<protocol>[<id>].<field>`.
+    pub key: String,
+    pub value: Value,
+    /// How the person said it ("entered in the Systems view", "confirmed in the Systems view").
+    pub basis: String,
+    /// The person's account label; the author is `user:<label>`.
+    pub label: String,
+}
+
+/// What a successful login tells about the way it came in (see [`Kb::record_connection`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionInput {
+    /// `ssh`, `rdp`, `vnc`, `web` or another channel name.
+    pub protocol: String,
+    /// The entry's id; `None` chooses it: the port (the display's port for VNC, scheme and port for web), prefixed by
+    /// the address when the host's entry of that id has another address.
+    pub id: Option<String>,
+    /// The host name or address connected to.
+    pub address: Option<String>,
+    pub port: Option<i64>,
+    pub display: Option<i64>,
+    /// The page opened (web), reduced to scheme, host, port and path.
+    pub url: Option<String>,
+    /// The account name used; never a secret.
+    pub account: Option<String>,
+    /// The Windows domain of the account (RDP).
+    pub domain: Option<String>,
+    /// `account@host:port` of the SSH end of a VNC tunnel.
+    pub via: Option<String>,
+    /// The core that connected: `<account>@<computer> (<instance>)`.
+    pub core: String,
+    /// What the fact's command field says, for example `connected to web01:2222 from jump-01`.
+    pub command: String,
+}
+
+/// What [`Kb::record_connection`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionOutcome {
+    /// The id of the entry the facts went to.
+    pub id: String,
+    /// Facts appended (new fields, changed values, the day, the core).
+    pub written: usize,
+    /// Fields not recorded because their value failed the check of the family (for example an account that looks
+    /// like a secret); the names only.
+    pub refused: Vec<String>,
+}
+
+/// The parts of an agent's or person's fact, checked, before it is stored.
+struct NewAgentFact {
+    host: String,
+    system: Option<String>,
+    subject: Subject,
+    key: String,
+    value: Value,
+    basis: String,
+    protocol: String,
+    session: Option<String>,
+    author: String,
+    truncated: bool,
+}
+
+fn secret_check(part: &str) -> Result<()> {
+    match partnerit_secrets::scan(part).first() {
+        Some(hit) => Err(Error::SecretInFact { rule: hit.rule().id().to_string() }),
+        None => Ok(()),
+    }
+}
+
 impl AgentFactOutcome {
     /// A collected fact of the same key with another value.
     pub fn conflict(&self) -> bool {
@@ -135,6 +207,9 @@ pub struct StoredDocument {
 pub(crate) struct HostState {
     /// Newest fact per key, gone keys removed.
     pub current: BTreeMap<String, Fact>,
+    /// Keys a later complete run of their collector no longer reported: the last fact and when it was gone. A key
+    /// comes back into `current` (and leaves here) when a fact of it is recorded again.
+    pub gone: BTreeMap<String, (Fact, String)>,
     /// Last run per collector.
     pub runs: BTreeMap<String, Run>,
     /// Lines of the host's `facts.jsonl` (see `history.rs`).
@@ -190,7 +265,7 @@ fn current_agent_facts(lines: Vec<AgentFact>, system: Option<&str>) -> BTreeMap<
     let mut m = BTreeMap::new();
     for mut f in lines {
         f.system_id = system.map(str::to_string);
-        m.insert(f.key.clone(), f);
+        m.insert(f.slot(), f);
     }
     m
 }
@@ -330,11 +405,14 @@ impl Kb {
             for r in &records {
                 match r.clone() {
                     Record::Fact(f) => {
+                        hs.gone.remove(&f.key);
                         hs.current.insert(f.key.clone(), f);
                     }
                     Record::Gone(g) => {
                         if hs.current.get(&g.key).is_some_and(|f| f.id == g.fact_id) {
-                            hs.current.remove(&g.key);
+                            if let Some(f) = hs.current.remove(&g.key) {
+                                hs.gone.insert(g.key.clone(), (f, g.gone_at.clone()));
+                            }
                         }
                     }
                     Record::Run(r) => {
@@ -343,7 +421,7 @@ impl Kb {
                 }
             }
             histories.push((h.clone(), records));
-            if !hs.current.is_empty() || !hs.runs.is_empty() {
+            if !hs.current.is_empty() || !hs.runs.is_empty() || !hs.gone.is_empty() {
                 inner.hosts.insert(h.clone(), hs);
             }
             put(&mut inner, format!("host:{h}"), None, read_notes(&dir.join(NOTES), None)?);
@@ -565,10 +643,13 @@ impl Kb {
         let state = inner.hosts.entry(host.clone()).or_default();
         state.records += lines.len();
         for f in &new_facts {
+            state.gone.remove(&f.key);
             state.current.insert(f.key.clone(), f.clone());
         }
         for g in &gone {
-            state.current.remove(&g.key);
+            if let Some(f) = state.current.remove(&g.key) {
+                state.gone.insert(g.key.clone(), (f, g.gone_at.clone()));
+            }
         }
         state.runs.insert(run.collector.clone(), run);
         for f in new_facts {
@@ -684,17 +765,69 @@ impl Kb {
         }
         let session = input.session.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| short_text("fact session", s, 100)).transpose()?;
         let author = short_text("fact author", &input.author, 100)?;
+        if author.starts_with(PERSON_AUTHOR_PREFIX) {
+            return Err(invalid("fact author", &author, "the prefix `user:` belongs to the person, whose facts the window writes"));
+        }
         for part in [key.as_str(), value.as_str(), basis, author.as_str()].into_iter().chain(name.as_deref()).chain(session.as_deref()) {
             if let Some(hit) = partnerit_secrets::scan(part).first() {
                 return Err(Error::SecretInFact { rule: hit.rule().id().to_string() });
             }
         }
-        let truncated = cut(&mut value, MAX_TEXT_BYTES);
-        let value = Value::Text(value);
+        // A way into a host has its own key family and value types (port as an integer, a reduced URL): see `access`.
+        let (value, truncated) = match access::check_fact(&key, &Value::Text(value.clone()), Writer::Agent)? {
+            Some(v) => (v, false),
+            None => {
+                let truncated = cut(&mut value, MAX_TEXT_BYTES);
+                (Value::Text(value), truncated)
+            }
+        };
+        let fact = NewAgentFact { host, system, subject: input.subject, key, value, basis: basis.to_string(), protocol: input.protocol.clone(), session, author, truncated };
+        self.store_agent_fact(fact)
+    }
+
+    /// Records a fact the person wrote about `host` (the window's command, never a tool): author `user:<label>`,
+    /// channel `other`, kept beside the agents' facts of the same key without replacing them, and displayed in
+    /// preference to every other source (see [`crate::AccessEntry`]). `label` is the person's account label. The value
+    /// is checked like an agent's: a secret is refused, and a key of the family `access.*` must have its shape and its
+    /// value types.
+    pub fn add_person_fact(&self, host: &str, input: &PersonFactInput) -> Result<AgentFactOutcome> {
+        let host = check_uuid("host identifier", host)?;
+        let key = clean_key(&input.key);
+        if key.is_empty() {
+            return Err(invalid("fact key", "", "must not be empty"));
+        }
+        let basis = input.basis.trim();
+        if basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
+            return Err(invalid("fact basis", basis, "must say how it was learned, in 1 to 4000 bytes"));
+        }
+        let label = short_text("person label", &input.label, 90)?;
+        let author = format!("{PERSON_AUTHOR_PREFIX}{label}");
+        let mut value = input.value.clone();
+        for part in [key.as_str(), basis, author.as_str()] {
+            secret_check(part)?;
+        }
+        let mut truncated = false;
+        match access::check_fact(&key, &value, Writer::Person)? {
+            Some(v) => value = v,
+            None => {
+                for s in value.strings_mut() {
+                    secret_check(s)?;
+                }
+                truncated = value.bound();
+            }
+        }
+        let fact = NewAgentFact { host, system: None, subject: Subject::Network, key, value, basis: basis.to_string(), protocol: "other".to_string(), session: None, author, truncated };
+        self.store_agent_fact(fact)
+    }
+
+    /// Appends one agent's or person's fact, whose parts are checked, and returns what was stored.
+    fn store_agent_fact(&self, f: NewAgentFact) -> Result<AgentFactOutcome> {
+        let NewAgentFact { host, system, subject, key, value, basis, protocol, session, author, truncated } = f;
+        let slot = fact_slot(&key, &author);
         let mut inner = self.lock();
         let collected = inner.hosts.get(&host).and_then(|h| h.current.get(&key)).cloned();
         let place = (host.clone(), system.clone());
-        let current = inner.agent_facts.get(&place).and_then(|m| m.get(&key)).cloned();
+        let current = inner.agent_facts.get(&place).and_then(|m| m.get(&slot)).cloned();
         if let Some(cur) = &current {
             if cur.value == value {
                 return Ok(AgentFactOutcome { fact: cur.clone(), unchanged: true, truncated, collected });
@@ -704,11 +837,11 @@ impl Kb {
         let fact = AgentFact {
             id: new_uuid(),
             host_id: host.clone(),
-            subject: input.subject,
+            subject,
             key: key.clone(),
             value,
-            basis: basis.to_string(),
-            protocol: input.protocol.clone(),
+            basis,
+            protocol,
             session,
             author,
             recorded_at: now.clone(),
@@ -721,7 +854,7 @@ impl Kb {
             None => host_dir(&self.root, &host),
         };
         store::append_lines(&dir.join(AGENT_FACTS), &[line(&fact)])?;
-        inner.agent_facts.entry(place).or_default().insert(key, fact.clone());
+        inner.agent_facts.entry(place).or_default().insert(slot, fact.clone());
         let system_id = system.unwrap_or_else(|| UNASSIGNED_SYSTEM_ID.to_string());
         self.push_changes(&mut inner, &now, vec![(system_id, ChangeEvent::AgentFactAdded { fact_id: fact.id.clone(), host_id: host, fact: fact.clone() })])?;
         Ok(AgentFactOutcome { fact, unchanged: false, truncated, collected })

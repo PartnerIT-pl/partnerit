@@ -93,6 +93,8 @@ const AGENTS_END_LIMIT: Duration = Duration::from_secs(15);
 const REGISTRY_RELEASE: Duration = Duration::from_secs(3);
 /// The tool whose success makes the registry observe the session's host evidence.
 const CONNECT_TOOL: &str = "tmux_ssh_connect";
+/// The tools whose success means a session logged in: after one of them the knowledge layer records the way in.
+const LOGIN_TOOLS: [&str; 4] = ["tmux_ssh_connect", "tmux_rdp_connect", "tmux_vnc_connect", "tmux_web_open"];
 /// The audit record of "end all" on this core ([`Services::end_all_work`]).
 pub const CORE_ENDED_ALL: &str = "core_ended_all";
 /// The audit record kind of a change of the work mode.
@@ -133,6 +135,8 @@ pub struct Running {
     pub knowledge: Option<Arc<partnerit_kb_tools::KnowledgeLayer>>,
     /// Sends the `kb_changed` event when the knowledge base changes.
     kb_watcher: Option<tokio::task::JoinHandle<()>>,
+    /// Records the way in (an access entry) of every session after an agent's successful connect.
+    connection_recorder: Option<tokio::task::JoinHandle<()>>,
     /// The MCP socket; taken (and so stopped) first when the services stop.
     server: Mutex<Option<ServerHandle>>,
     pub mcp_dir: PathBuf,
@@ -1016,6 +1020,7 @@ impl Services {
             }
         };
         let kb_watcher = kb.as_ref().map(|kb| crate::kb_view::watch(self.ui.clone(), kb));
+        let connection_recorder = knowledge.as_ref().map(|layer| record_connections(&host, layer));
 
         // The MCP socket of the agents, in its own 0700 directory. Only this program's own executable, run as the
         // bridge subcommands, may connect (the peer check, as in the test driver); a program that cannot be found
@@ -1094,6 +1099,7 @@ impl Services {
             kb,
             knowledge,
             kb_watcher,
+            connection_recorder,
             server: Mutex::new(Some(server)),
             mcp_dir,
             panel,
@@ -1185,6 +1191,9 @@ impl Services {
             r.watcher.abort();
             r.sessions_watcher.abort();
             if let Some(w) = &r.kb_watcher {
+                w.abort();
+            }
+            if let Some(w) = &r.connection_recorder {
                 w.abort();
             }
             if let Some(o) = &r.observer {
@@ -1357,6 +1366,25 @@ fn record_reach(systems: &Registry, host: &partnerit_systems::Host, core: &partn
     if let Err(e) = systems.record_reach(&host.id, core) {
         eprintln!("[PartnerIT] the core could not be recorded for host {}: {e}", host.short_id());
     }
+}
+
+/// After every successful connect tool of an agent ([`LOGIN_TOOLS`]) the knowledge layer records how each open session
+/// came in as an access entry of its host (`partnerit_kb_tools::KnowledgeLayer::record_open_connections`); what is
+/// already recorded writes nothing. A session the person opens is recorded by the code that opens it.
+fn record_connections(host: &Host, layer: &Arc<partnerit_kb_tools::KnowledgeLayer>) -> tokio::task::JoinHandle<()> {
+    let mut rx = host.subscribe();
+    let layer = Arc::downgrade(layer);
+    rt::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(HostEvent::ToolFinished { tool: Some(tool), ok: true, .. }) if LOGIN_TOOLS.contains(&tool.as_str()) => {}
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            }
+            let Some(layer) = layer.upgrade() else { return };
+            let _ = rt::spawn_blocking(move || layer.record_open_connections()).await;
+        }
+    })
 }
 
 /// After every successful `tmux_ssh_connect`, the registry observes the host evidence of every session that has it

@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{agents, audit_view, display, inbox, kb_view, rdp, rdp_view, registry, services, sessions, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use crate::{access, agents, audit_view, display, inbox, kb_view, rdp, rdp_view, registry, services, sessions, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -132,6 +132,10 @@ pub const COMMANDS: &[&str] = &[
     "kb_facts",
     "kb_settings_get",
     "kb_settings_set",
+    "host_access",
+    "kb_access_set",
+    "kb_access_confirm",
+    "kb_access_retire",
     "incidents_list",
     "incidents_counts",
     "incident_confirm",
@@ -622,6 +626,56 @@ impl Commands {
                 let a: A = args(raw)?;
                 done(kb_view::kb_settings_set(s, a.kind, a.id, a.disabled, a.collection_disabled))
             }
+            "host_access" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    #[serde(default)]
+                    include_retired: bool,
+                }
+                let a: A = args(raw)?;
+                done(access::host_access_command(s, a.host_id, a.include_retired).await)
+            }
+            "kb_access_set" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    protocol: String,
+                    #[serde(default)]
+                    id: Option<String>,
+                    #[serde(default)]
+                    basis: Option<String>,
+                    #[serde(flatten)]
+                    fields: access::Fields,
+                }
+                let a: A = args(raw)?;
+                done(access::kb_access_set(s, a.host_id, a.protocol, a.id, a.fields, a.basis).await)
+            }
+            "kb_access_confirm" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    protocol: String,
+                    id: String,
+                    fact_ids: Vec<String>,
+                }
+                let a: A = args(raw)?;
+                done(access::kb_access_confirm(s, a.host_id, a.protocol, a.id, a.fact_ids).await)
+            }
+            "kb_access_retire" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    protocol: String,
+                    id: String,
+                }
+                let a: A = args(raw)?;
+                done(access::kb_access_retire(s, a.host_id, a.protocol, a.id).await)
+            }
             "incidents_list" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -668,13 +722,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 104 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 108 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 104);
+        assert_eq!(COMMANDS.len(), 108);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 104);
+        assert_eq!(unique.len(), 108);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

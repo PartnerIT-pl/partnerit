@@ -190,7 +190,15 @@ only when your tool list has them. A `session` argument names a session of any c
    Without a session, `protocol` names the channel (for example `local`, `serial` or `other`). When you state the value of an item the collectors read,
    use their key as `kb_system` shows it. A collected value of the same key wins; when yours differs, the result says
    `conflict`: tell the user when it matters. A fact that holds for the host only within one of its systems (its role
-   there) gets `system` as well.
+   there) gets `system` as well. A way into a host is a fact too: record each one you learn (from the host's
+   configuration or documentation, or from a connection that worked) with `kb_fact` under the key
+   `access.<protocol>[<id>].<field>`: `protocol` is `ssh`, `rdp`, `vnc` or `web`, `id` is a short name of the entry (the
+   port, for example `2222`, or `cockpit`), and the fields are `address`, `port` (any port), `display` (VNC), `url`
+   and `product` (a web administration panel), `label`, `account`, `domain` and `via`; for example
+   `access.ssh[2222].port` = `2222` and `access.web[cockpit].url` = `https://host:9090/`. An `account` is a name, never a
+   password or a key, and a URL is kept without user information, query or fragment. The user confirms an entry you
+   recorded before it is used. Connect by the access entries the knowledge base lists, and never scan ports to find a
+   way in.
 5. `kb_note` records what is not one fact: a reason, an explanation, a quirk, a conclusion, with `kind`, `text` and
    `basis` (how you know it). A note belongs to one system, so a note about a host in several systems needs `system`
    (the prefix) as well as `host` or `session`: without it the tool answers `system_required` and lists the systems; a

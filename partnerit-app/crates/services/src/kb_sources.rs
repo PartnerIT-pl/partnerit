@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use partnerit_identity::ConversationId;
 use partnerit_kb_tools::sources::{rdp_far_end, vnc_far_end, web_far_end, BoxFuture};
-use partnerit_kb_tools::{FarEnd, KnowledgeLayer, PsOutput, SessionSource, SourceFail};
+use partnerit_kb_tools::{Connection, FarEnd, KnowledgeLayer, PsOutput, SessionSource, SourceFail};
 use partnerit_rdp_tools::RdpManager;
 use partnerit_vnc_tools::VncManager;
 use partnerit_web_tools::WebManager;
@@ -50,6 +50,13 @@ impl SessionSource for RdpSource {
         let s = m.session(session)?;
         let info = s.rdp().info();
         Some(rdp_far_end(&s.target.host, s.target.port, info.server_name.as_deref(), &info.fingerprint.hex()))
+    }
+
+    fn connection(&self, session: &str) -> Option<Connection> {
+        let m = self.0.upgrade()?;
+        let s = m.session(session)?;
+        let info = m.list().into_iter().find(|i| i.name == session && i.state != ENDED)?;
+        Some(Connection { address: Some(s.target.host.clone()), port: Some(s.target.port), account: Some(info.account), domain: info.domain, ..Connection::default() })
     }
 
     fn session_key(&self, session: &str) -> Option<String> {
@@ -98,6 +105,23 @@ impl SessionSource for VncSource {
         Some(vnc_far_end(view.as_ref().map(|v| (v.ssh_target.as_str(), v.remote.as_str(), v.host_fingerprints.as_slice()))))
     }
 
+    fn connection(&self, session: &str) -> Option<Connection> {
+        let m = self.0.upgrade()?;
+        let s = m.session(session)?;
+        if m.list().into_iter().find(|i| i.name == session).is_none_or(|i| i.state == ENDED) {
+            return None;
+        }
+        // Through a tunnel the address is the server's as the SSH end sees it, and `via` names that end; a direct
+        // session has the address of the target itself.
+        Some(match s.tunnel_view() {
+            Some(v) => {
+                let (host, port) = v.remote.rsplit_once(':').map(|(h, p)| (h.to_string(), p.parse().ok()))?;
+                Connection { address: Some(host), port, via: Some(v.ssh_target), ..Connection::default() }
+            }
+            None => Connection { address: Some(s.target.host.clone()), port: Some(s.target.port), ..Connection::default() },
+        })
+    }
+
     fn session_key(&self, session: &str) -> Option<String> {
         let Some(m) = self.0.upgrade() else { return None };
         m.list().into_iter().find(|s| s.name == session).map(|s| s.key)
@@ -125,6 +149,13 @@ impl SessionSource for WebSource {
         let Some(m) = self.0.upgrade() else { return None };
         let s = m.list().into_iter().find(|s| s.name == session && s.state != ENDED)?;
         Some(web_far_end(&s.origin))
+    }
+
+    fn connection(&self, session: &str) -> Option<Connection> {
+        let m = self.0.upgrade()?;
+        let s = m.list().into_iter().find(|s| s.name == session && s.state != ENDED)?;
+        // The origin only: the page the session is on now changes while it works, the panel it reached does not.
+        Some(Connection { url: Some(s.origin), ..Connection::default() })
     }
 
     fn session_key(&self, session: &str) -> Option<String> {

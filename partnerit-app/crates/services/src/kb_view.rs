@@ -119,7 +119,7 @@ const MAX_ID_CHARS: usize = 100;
 
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
-fn detail(code: &'static str, text: impl ToString) -> ApiError {
+pub(crate) fn detail(code: &'static str, text: impl ToString) -> ApiError {
     ApiError::with(code, json!({ "detail": text.to_string() }))
 }
 
@@ -185,7 +185,7 @@ fn subject(registry: &Registry, kind: &str, id: &str) -> Result<Subject, ApiErro
     }
 }
 
-fn kb_error(e: impl ToString) -> ApiError {
+pub(crate) fn kb_error(e: impl ToString) -> ApiError {
     detail("kb_error", e)
 }
 
@@ -829,7 +829,7 @@ pub fn watch(ui: Arc<dyn UiPort>, kb: &Arc<Kb>) -> tokio::task::JoinHandle<()> {
 /// The registry, the knowledge base and the knowledge layer of the open login.
 type KbContext = (Arc<Registry>, Arc<Kb>, Arc<partnerit_kb_tools::KnowledgeLayer>);
 
-fn context(services: &Services) -> Result<KbContext, ApiError> {
+pub(crate) fn context(services: &Services) -> Result<KbContext, ApiError> {
     let running = services.require_login()?;
     let missing = |what: &str| detail("kb_unavailable", format!("{what} is not open"));
     let registry = running.systems.clone().ok_or_else(|| missing("the registry of hosts and systems"))?;

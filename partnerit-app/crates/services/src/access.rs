@@ -1,0 +1,470 @@
+//! The access entries of a host as the window's commands use them (job-w646.7, design `direct-connect.md` sections 3
+//! and 10): how a host is reached over SSH, RDP, VNC and a web administration panel, recorded as facts in the knowledge
+//! base (`partnerit_kb::access`) by the person, by collectors, by successful connections and by agents.
+//!
+//! All commands need the login and the knowledge base (`login_required` / `services_stopped`, `kb_unavailable`); a
+//! host the registry does not know is `kb_unknown_host`; a bad value is `kb_invalid` (`data.detail`); a value that
+//! looks like a secret is `kb_access_secret` (`data.detail` names the rule, never the text); an entry or a fact that
+//! does not exist is `kb_access_unknown_entry` / `kb_access_unknown_fact`.
+//!
+//! # Commands
+//!
+//! - `host_access {hostId, includeRetired?}` → `{host_id, entries:[Entry], fingerprints:[{kind, algorithm, value}]}`.
+//!   `Entry` is `partnerit_kb::AccessEntry`: `{protocol, id, address|null, port|null, display|null, url|null,
+//!   product|null, label|null, account|null, domain|null, via|null, reached_from:[string], last_used|null, retired,
+//!   sources:[Source], winner:"person"|"configuration"|"connection"|"agent"|null, conflict, differs:[Differs],
+//!   outdated:{reason:"gone", since}|null, needs_confirmation, updated}`, with `Source = {field, kind, value, date,
+//!   basis, confidence:"read"|"to_confirm"|null, fact_id, author?, gone_at?}` (every fact that gives a field, the
+//!   winner of each field first) and `Differs = {field, value, kind, date, basis}` (a value that lost to the winner).
+//!   Entries are ordered by protocol (ssh, rdp, vnc, web, others), current before outdated, then by id. Retired
+//!   entries only with `includeRetired`. A `value` is an integer, a string, a boolean or a list of strings.
+//! - `kb_access_set {hostId, protocol, id?, address?, port?, display?, url?, product?, label?, account?, domain?, via?,
+//!   basis?}` → the `Entry`. Writes the person's facts of the given fields (a field that already has the person's
+//!   value writes nothing); without `id` the id is chosen (the port; the display's port for VNC; scheme, port and path
+//!   for web; prefixed by the address when it is not one of the host's own) and a new entry needs `port` (or `display`
+//!   for VNC, or `url` for web). Every field is checked before the first is written. Setting a field of a retired
+//!   entry brings it back. `basis` defaults to "entered in the Systems view".
+//! - `kb_access_confirm {hostId, protocol, id, factIds:[string]}` → the `Entry`. The person confirms facts of the
+//!   entry (an agent's, a `to_confirm` collected one, or any other source): a person fact with the same value is
+//!   written for each, so the other facts stay as history. Not for `retired`, `reached_from` and `last_used`.
+//! - `kb_access_retire {hostId, protocol, id}` → the `Entry` (with `retired: true`). Hides the entry from `host_access`
+//!   unless `includeRetired`; its history stays.
+//!
+//! # Audit
+//!
+//! `access_entry_set`, `access_entry_confirmed` and `access_entry_retired`, written for the user with the host in the
+//! record's own field. `data`: `{protocol, entry, fields:{<name>: <value>}}` (names, ports and addresses only), and
+//! for `access_entry_set` `created`, for `access_entry_confirmed` `facts:[{fact_id, field, from}]` with the source kind.
+//! The fact changes themselves are in the knowledge base's change list, as for every fact. The records carry no
+//! `window` object: the commands of this crate have no window identity yet.
+
+use std::sync::Arc;
+
+use partnerit_audit::{Context, Event};
+use partnerit_feed::partnerit_kb::{
+    check_person_fact, default_access_id, valid_access_id, AccessEntry, AccessKey, Error as KbError, Kb, PersonFactInput, Target, Value, ACCESS_FIELDS,
+};
+use partnerit_feed::partnerit_systems::{Fingerprint, Host, Registry};
+use partnerit_kb_tools::sources::host_part;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::error::ApiError;
+use crate::kb_view::{context, detail, kb_error};
+use crate::rt;
+use crate::services::Services;
+
+pub const SET: &str = "access_entry_set";
+pub const CONFIRMED: &str = "access_entry_confirmed";
+pub const RETIRED: &str = "access_entry_retired";
+
+const SET_BASIS: &str = "entered in the Systems view";
+const CONFIRM_BASIS: &str = "confirmed in the Systems view";
+
+/// The answer of `host_access`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HostAccess {
+    pub host_id: String,
+    pub entries: Vec<AccessEntry>,
+    pub fingerprints: Vec<Fingerprint>,
+}
+
+/// The fields of `kb_access_set`; every one is optional, and what is absent is left as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Fields {
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub port: Option<i64>,
+    #[serde(default)]
+    pub display: Option<i64>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub product: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub via: Option<String>,
+}
+
+impl Fields {
+    /// The given fields as `(name, value)`, in the order of the family.
+    fn given(&self) -> Vec<(&'static str, Value)> {
+        let text = |name: &'static str, v: &Option<String>| v.as_ref().map(|t| (name, Value::Text(t.clone())));
+        let mut out: Vec<(&'static str, Value)> = Vec::new();
+        out.extend(text("address", &self.address));
+        out.extend(self.port.map(|p| ("port", Value::Int(p))));
+        out.extend(self.display.map(|d| ("display", Value::Int(d))));
+        out.extend(text("url", &self.url));
+        out.extend(text("product", &self.product));
+        out.extend(text("label", &self.label));
+        out.extend(text("account", &self.account));
+        out.extend(text("domain", &self.domain));
+        out.extend(text("via", &self.via));
+        out
+    }
+}
+
+/// What a write changed, for the audit record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub entry: AccessEntry,
+    /// The fields written, with their stored values.
+    pub fields: Vec<(String, Value)>,
+    /// `kb_access_set`: the entry did not exist before.
+    pub created: bool,
+    /// `kb_access_confirm`: `(fact id, field, kind of the source confirmed)`.
+    pub facts: Vec<(String, String, String)>,
+}
+
+fn host_of(registry: &Registry, id: &str) -> Result<Host, ApiError> {
+    registry.host(&id.trim().to_ascii_lowercase()).ok_or_else(|| ApiError::new("kb_unknown_host"))
+}
+
+fn map_kb(e: KbError) -> ApiError {
+    match e {
+        KbError::SecretInFact { rule } => detail("kb_access_secret", format!("the value looks like a secret (rule {rule}); nothing was stored")),
+        KbError::Invalid { .. } => detail("kb_invalid", e),
+        e => kb_error(e),
+    }
+}
+
+fn entries_of(kb: &Kb, host: &Host, include_retired: bool) -> Vec<AccessEntry> {
+    kb.access_entries(&host.id, &host.systems, include_retired)
+}
+
+fn find(kb: &Kb, host: &Host, protocol: &str, id: &str) -> Option<AccessEntry> {
+    entries_of(kb, host, true).into_iter().find(|e| e.protocol == protocol && e.id == id)
+}
+
+fn check_protocol_id(protocol: &str, id: &str) -> Result<(), ApiError> {
+    if !partnerit_feed::partnerit_kb::is_channel_name(protocol) {
+        return Err(detail("kb_invalid", "protocol must be a channel name: lowercase letters, digits and '-'"));
+    }
+    if !valid_access_id(id) {
+        return Err(detail("kb_invalid", "the id must be 1 to 32 characters of a-z, 0-9 and '-'"));
+    }
+    Ok(())
+}
+
+fn write_person(kb: &Kb, host: &Host, label: &str, key: String, value: Value, basis: &str) -> Result<(), ApiError> {
+    kb.add_person_fact(&host.id, &PersonFactInput { key, value, basis: basis.to_string(), label: label.to_string() }).map(|_| ()).map_err(map_kb)
+}
+
+/// The documents that show the host's facts are rewritten, as after an agent's `kb_fact`; a failure is not the
+/// command's.
+fn refresh_documents(registry: &Registry, kb: &Kb, host: &Host) {
+    let catalog = partnerit_feed::catalog_of(registry);
+    if let Ok(t) = Target::host(&host.id) {
+        let _ = kb.write_document(&t, &catalog);
+    }
+    for s in &host.systems {
+        if let Ok(t) = Target::system(s) {
+            let _ = kb.write_document(&t, &catalog);
+        }
+    }
+}
+
+/// The access entries of a host and its fingerprints.
+pub fn host_access(registry: &Registry, kb: &Kb, host_id: &str, include_retired: bool) -> Result<HostAccess, ApiError> {
+    let host = host_of(registry, host_id)?;
+    Ok(HostAccess { host_id: host.id.clone(), entries: entries_of(kb, &host, include_retired), fingerprints: host.fingerprints.clone() })
+}
+
+/// Writes the person's facts of an entry (see the module).
+pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &str, id: Option<&str>, fields: &Fields, basis: Option<&str>) -> Result<Written, ApiError> {
+    let host = host_of(registry, host_id)?;
+    let protocol = protocol.trim().to_ascii_lowercase();
+    let given = fields.given();
+    let own: Vec<String> = host.addresses.iter().filter_map(|a| host_part(&a.address)).collect();
+    let id = match id.map(str::trim).filter(|i| !i.is_empty()) {
+        Some(id) => id.to_string(),
+        None => {
+            let url = fields.url.as_deref().map(partnerit_feed::partnerit_kb::reduce_access_url).transpose().map_err(map_kb)?;
+            default_access_id(&protocol, fields.address.as_deref(), fields.port, fields.display, url.as_deref(), &own)
+                .ok_or_else(|| detail("kb_invalid", if protocol == "web" { "a new web entry needs a url" } else { "a new entry needs a port (or a display for vnc)" }))?
+        }
+    };
+    check_protocol_id(&protocol, &id)?;
+    // Every field is checked before the first is written, so a bad one leaves the entry as it was.
+    let mut checked = Vec::new();
+    for (name, value) in given {
+        let key = AccessKey::key(&protocol, &id, name);
+        let stored = check_person_fact(&key, &value).map_err(map_kb)?;
+        checked.push((key, name, stored));
+    }
+    let before = find(kb, &host, &protocol, &id);
+    let basis = basis.map(str::trim).filter(|b| !b.is_empty()).unwrap_or(SET_BASIS);
+    let mut written = Vec::new();
+    for (key, name, value) in checked {
+        let current = kb.agent_facts(&host.id, &[]).into_iter().find(|f| f.key == key && f.is_person()).map(|f| f.value);
+        if current.as_ref() == Some(&value) {
+            continue;
+        }
+        write_person(kb, &host, label, key, value.clone(), basis)?;
+        written.push((name.to_string(), value));
+    }
+    if before.as_ref().is_some_and(|e| e.retired) && !written.is_empty() {
+        write_person(kb, &host, label, AccessKey::key(&protocol, &id, "retired"), Value::Bool(false), basis)?;
+    }
+    refresh_documents(registry, kb, &host);
+    let entry = find(kb, &host, &protocol, &id).ok_or_else(|| detail("kb_invalid", "the entry has no fact yet: give at least one field"))?;
+    Ok(Written { entry, fields: written, created: before.is_none(), facts: Vec::new() })
+}
+
+/// The person confirms facts of an entry: a person fact with the same value for each.
+pub fn confirm(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &str, id: &str, fact_ids: &[String]) -> Result<Written, ApiError> {
+    let host = host_of(registry, host_id)?;
+    check_protocol_id(protocol, id)?;
+    let entry = find(kb, &host, protocol, id).ok_or_else(|| ApiError::new("kb_access_unknown_entry"))?;
+    if fact_ids.is_empty() {
+        return Err(detail("kb_invalid", "factIds must name at least one fact"));
+    }
+    let mut chosen = Vec::new();
+    for fid in fact_ids {
+        let fid = fid.trim().to_ascii_lowercase();
+        let source = entry.sources.iter().find(|s| s.fact_id == fid).ok_or_else(|| ApiError::with("kb_access_unknown_fact", json!({ "fact_id": fid })))?;
+        if matches!(source.field.as_str(), "retired" | "reached_from" | "last_used") {
+            return Err(detail("kb_invalid", format!("the field {} is not confirmed: it is the person's own or a connection's record", source.field)));
+        }
+        chosen.push((AccessKey::key(protocol, id, &source.field), source.field.clone(), source.value.clone(), fid, format!("{:?}", source.kind).to_ascii_lowercase()));
+    }
+    let mut written = Vec::new();
+    let mut facts = Vec::new();
+    for (key, field, value, fid, kind) in chosen {
+        let stored = check_person_fact(&key, &value).map_err(map_kb)?;
+        write_person(kb, &host, label, key, stored.clone(), CONFIRM_BASIS)?;
+        written.push((field.clone(), stored));
+        facts.push((fid, field, kind));
+    }
+    refresh_documents(registry, kb, &host);
+    let entry = find(kb, &host, protocol, id).ok_or_else(|| ApiError::new("kb_access_unknown_entry"))?;
+    Ok(Written { entry, fields: written, created: false, facts })
+}
+
+/// The person retires an entry: `retired = true`.
+pub fn retire(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &str, id: &str) -> Result<Written, ApiError> {
+    let host = host_of(registry, host_id)?;
+    check_protocol_id(protocol, id)?;
+    if find(kb, &host, protocol, id).is_none() {
+        return Err(ApiError::new("kb_access_unknown_entry"));
+    }
+    write_person(kb, &host, label, AccessKey::key(protocol, id, "retired"), Value::Bool(true), "retired in the Systems view")?;
+    refresh_documents(registry, kb, &host);
+    let entry = find(kb, &host, protocol, id).ok_or_else(|| ApiError::new("kb_access_unknown_entry"))?;
+    Ok(Written { entry, fields: vec![("retired".to_string(), Value::Bool(true))], created: false, facts: Vec::new() })
+}
+
+// ---- audit and the commands
+
+fn fields_json(fields: &[(String, Value)]) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for (name, value) in fields {
+        debug_assert!(ACCESS_FIELDS.contains(&name.as_str()));
+        m.insert(name.clone(), serde_json::to_value(value).unwrap_or(serde_json::Value::Null));
+    }
+    serde_json::Value::Object(m)
+}
+
+fn audit(services: &Services, host_id: &str, kind: &'static str, data: serde_json::Value) {
+    let Ok(running) = services.require_login() else { return };
+    let ctx = Context { user_id: Some(services.user_label()), host_id: Some(host_id.to_string()), ..Context::default() };
+    // The change is already stored; a log that cannot be written must not turn it into an error for the user.
+    if let Err(e) = running.audit().append(&ctx, Event::Unknown { kind: kind.into(), data }) {
+        eprintln!("[PartnerIT] the record {kind} could not be written to the audit log: {e}");
+    }
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, ApiError> + Send + 'static) -> Result<T, ApiError> {
+    rt::spawn_blocking(f).await.map_err(|_| ApiError::new("unknown"))?
+}
+
+/// `host_access`.
+pub async fn host_access_command(services: &Arc<Services>, host_id: String, include_retired: bool) -> Result<HostAccess, ApiError> {
+    let services = services.clone();
+    blocking(move || {
+        let (registry, kb, _) = context(&services)?;
+        host_access(&registry, &kb, &host_id, include_retired)
+    })
+    .await
+}
+
+/// `kb_access_set`.
+pub async fn kb_access_set(services: &Arc<Services>, host_id: String, protocol: String, id: Option<String>, fields: Fields, basis: Option<String>) -> Result<AccessEntry, ApiError> {
+    let s = services.clone();
+    let (host, w) = blocking(move || {
+        let (registry, kb, _) = context(&s)?;
+        let w = set(&registry, &kb, &s.user_label(), &host_id, &protocol, id.as_deref(), &fields, basis.as_deref())?;
+        Ok((host_id, w))
+    })
+    .await?;
+    let host = host.trim().to_ascii_lowercase();
+    audit(services, &host, SET, json!({ "protocol": w.entry.protocol, "entry": w.entry.id, "created": w.created, "fields": fields_json(&w.fields) }));
+    Ok(w.entry)
+}
+
+/// `kb_access_confirm`.
+pub async fn kb_access_confirm(services: &Arc<Services>, host_id: String, protocol: String, id: String, fact_ids: Vec<String>) -> Result<AccessEntry, ApiError> {
+    let s = services.clone();
+    let (host, w) = blocking(move || {
+        let (registry, kb, _) = context(&s)?;
+        let w = confirm(&registry, &kb, &s.user_label(), &host_id, &protocol, &id, &fact_ids)?;
+        Ok((host_id, w))
+    })
+    .await?;
+    let host = host.trim().to_ascii_lowercase();
+    let facts: Vec<serde_json::Value> = w.facts.iter().map(|(fact_id, field, from)| json!({ "fact_id": fact_id, "field": field, "from": from })).collect();
+    audit(services, &host, CONFIRMED, json!({ "protocol": w.entry.protocol, "entry": w.entry.id, "fields": fields_json(&w.fields), "facts": facts }));
+    Ok(w.entry)
+}
+
+/// `kb_access_retire`.
+pub async fn kb_access_retire(services: &Arc<Services>, host_id: String, protocol: String, id: String) -> Result<AccessEntry, ApiError> {
+    let s = services.clone();
+    let (host, w) = blocking(move || {
+        let (registry, kb, _) = context(&s)?;
+        let w = retire(&registry, &kb, &s.user_label(), &host_id, &protocol, &id)?;
+        Ok((host_id, w))
+    })
+    .await?;
+    let host = host.trim().to_ascii_lowercase();
+    audit(services, &host, RETIRED, json!({ "protocol": w.entry.protocol, "entry": w.entry.id, "fields": fields_json(&w.fields) }));
+    Ok(w.entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_feed::partnerit_kb::{AgentFactInput, Confidence, ConnectionInput, ParseResult, ParsedFact, SourceKind, Subject};
+    use partnerit_feed::partnerit_systems::{Evidence, FingerprintKind, Observation};
+
+    const BY: &str = "alice.example";
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        registry: Registry,
+        kb: Kb,
+    }
+
+    fn fixture() -> (Fixture, Host) {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(&dir.path().join("systems")).unwrap();
+        let kb = Kb::open(&dir.path().join("kb")).unwrap();
+        let fp = Fingerprint::new(FingerprintKind::SshHostKey, "SHA256", "SHA256:fakeFingerprint1").unwrap();
+        let host = match registry.observe(&Evidence::new("web01.example.test", 22, Some("web01"), vec![fp])).unwrap() {
+            Observation::New { host } => host,
+            other => panic!("expected a new host, got {other:?}"),
+        };
+        (Fixture { _dir: dir, registry, kb }, host)
+    }
+
+    fn agent(key: &str, value: &str) -> AgentFactInput {
+        AgentFactInput { subject: Subject::Network, name: None, key: Some(key.into()), value: value.into(), basis: "read from the runbook".into(), protocol: "web".into(), session: None, author: "claude:conv-example".into() }
+    }
+
+    fn connection(port: i64) -> ConnectionInput {
+        ConnectionInput {
+            protocol: "ssh".into(),
+            id: None,
+            address: Some("web01.example.test".into()),
+            port: Some(port),
+            display: None,
+            url: None,
+            account: Some("admin".into()),
+            domain: None,
+            via: None,
+            core: "alice@jump-example (core-aaaa)".into(),
+            command: "connected to web01.example.test from jump-example".into(),
+        }
+    }
+
+    #[test]
+    fn host_access_lists_the_entries_of_every_source_with_precedence_and_marks() {
+        let (f, host) = fixture();
+        // A configuration collector's fact (borrowed from a collector of this build), a connection, an agent, the person.
+        let def = partnerit_feed::partnerit_kb::collectors().first().unwrap().id.to_string();
+        let parsed = |facts: &[(&str, Value)]| ParseResult {
+            collector: def.clone(),
+            facts: facts.iter().map(|(k, v)| ParsedFact { key: (*k).into(), value: v.clone(), confidence: Confidence::Read }).collect(),
+            unparsed: vec![],
+            complete: true,
+            secrets: vec![],
+        };
+        f.kb.record(&host.id, &parsed(&[("access.rdp[33890].port", Value::Int(33890)), ("access.rdp[3390].port", Value::Int(3390))]), Some(0), None).unwrap();
+        f.kb.record(&host.id, &parsed(&[("access.rdp[33890].port", Value::Int(33890))]), Some(0), None).unwrap(); // 3390 is gone now
+        f.kb.record_connection(&host.id, &connection(2222), None).unwrap();
+        f.kb.add_agent_fact(&host.id, None, &agent("access.web[cockpit].url", "https://web01.example.test:9090/")).unwrap();
+        f.kb.add_agent_fact(&host.id, None, &agent("access.ssh[2222].account", "root")).unwrap();
+
+        let entry = |protocol: &str, id: &str| host_access(&f.registry, &f.kb, &host.id, false).unwrap().entries.into_iter().find(|e| e.protocol == protocol && e.id == id);
+        let panel = entry("web", "cockpit").unwrap();
+        assert!(panel.needs_confirmation && panel.winner == Some(SourceKind::Agent));
+        let fact_id = panel.sources[0].fact_id.clone();
+        let c = confirm(&f.registry, &f.kb, BY, &host.id, "web", "cockpit", &[fact_id]).unwrap();
+        assert!(!c.entry.needs_confirmation && c.entry.winner == Some(SourceKind::Person), "{:?}", c.entry);
+        assert_eq!(c.entry.sources.len(), 2, "the agent's fact stays as history");
+
+        set(&f.registry, &f.kb, BY, &host.id, "ssh", Some("2222"), &Fields { account: Some("ops".into()), ..Fields::default() }, None).unwrap();
+        let ssh = entry("ssh", "2222").unwrap();
+        assert_eq!((ssh.account.as_deref(), ssh.port), (Some("ops"), Some(2222)));
+        assert!(ssh.conflict, "the connection used admin and an agent said root");
+        assert_eq!(ssh.differs.len(), 2);
+        assert_eq!(ssh.reached_from, vec!["alice@jump-example (core-aaaa)".to_string()]);
+
+        let all = host_access(&f.registry, &f.kb, &host.id, false).unwrap();
+        assert_eq!(all.host_id, host.id);
+        assert_eq!(all.fingerprints.len(), 1);
+        let order: Vec<(&str, &str, bool)> = all.entries.iter().map(|e| (e.protocol.as_str(), e.id.as_str(), e.outdated.is_some())).collect();
+        assert_eq!(order, [("ssh", "2222", false), ("rdp", "33890", false), ("rdp", "3390", true), ("web", "cockpit", false)]);
+
+        retire(&f.registry, &f.kb, BY, &host.id, "rdp", "3390").unwrap();
+        assert_eq!(host_access(&f.registry, &f.kb, &host.id, false).unwrap().entries.len(), 3);
+        let with = host_access(&f.registry, &f.kb, &host.id, true).unwrap().entries;
+        assert!(with.iter().any(|e| e.id == "3390" && e.retired));
+        // The commands refuse what does not exist.
+        assert_eq!(retire(&f.registry, &f.kb, BY, &host.id, "rdp", "nope").unwrap_err().code, "kb_access_unknown_entry");
+        assert_eq!(confirm(&f.registry, &f.kb, BY, &host.id, "web", "cockpit", &["00000000-0000-4000-8000-000000000000".into()]).unwrap_err().code, "kb_access_unknown_fact");
+        assert_eq!(host_access(&f.registry, &f.kb, "nope", false).unwrap_err().code, "kb_unknown_host");
+    }
+
+    #[test]
+    fn host_access_set_chooses_the_id_checks_before_writing_and_refuses_secrets() {
+        let (f, host) = fixture();
+        let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+        // The id is the port; an address that is not the host's own prefixes it.
+        let w = set(&f.registry, &f.kb, BY, &host.id, "ssh", None, &Fields { port: Some(2222), address: Some("web01.example.test".into()), account: Some("ops".into()), ..Fields::default() }, None).unwrap();
+        assert!(w.created && w.entry.id == "2222" && w.fields.len() == 3, "{w:?}");
+        let w = set(&f.registry, &f.kb, BY, &host.id, "ssh", None, &Fields { port: Some(22), address: Some("10.0.5.7".into()), ..Fields::default() }, None).unwrap();
+        assert_eq!(w.entry.id, "10-0-5-7-22");
+        let w = set(&f.registry, &f.kb, BY, &host.id, "web", None, &Fields { url: Some("https://web01.example.test:4443/admin?x=1".into()), product: Some("Proxmox VE".into()), ..Fields::default() }, None).unwrap();
+        assert_eq!((w.entry.id.as_str(), w.entry.url.as_deref()), ("https-4443-admin", Some("https://web01.example.test:4443/admin")));
+        let w = set(&f.registry, &f.kb, BY, &host.id, "vnc", None, &Fields { display: Some(3), via: Some("ops@web01.example.test:22".into()), ..Fields::default() }, None).unwrap();
+        assert_eq!((w.entry.id.as_str(), w.entry.display), ("5903", Some(3)));
+        // Saying it again writes nothing.
+        let again = set(&f.registry, &f.kb, BY, &host.id, "ssh", Some("2222"), &Fields { port: Some(2222), ..Fields::default() }, None).unwrap();
+        assert!(again.fields.is_empty() && !again.created);
+
+        // A new entry needs a port; a bad field leaves the entry as it was.
+        assert_eq!(set(&f.registry, &f.kb, BY, &host.id, "ssh", None, &Fields { account: Some("ops".into()), ..Fields::default() }, None).unwrap_err().code, "kb_invalid");
+        let err = set(&f.registry, &f.kb, BY, &host.id, "ssh", Some("2222"), &Fields { account: Some("a-new-account".into()), port: Some(70000), ..Fields::default() }, None).unwrap_err();
+        assert_eq!(err.code, "kb_invalid");
+        let ssh = host_access(&f.registry, &f.kb, &host.id, false).unwrap().entries.into_iter().find(|e| e.id == "2222").unwrap();
+        assert_eq!(ssh.account.as_deref(), Some("ops"), "nothing of the refused call was written");
+        let err = set(&f.registry, &f.kb, BY, &host.id, "ssh", Some("2222"), &Fields { account: Some(token.clone()), ..Fields::default() }, None).unwrap_err();
+        assert_eq!(err.code, "kb_access_secret");
+        assert!(!err.data.to_string().contains(&token), "the secret is never echoed");
+        let err = set(&f.registry, &f.kb, BY, &host.id, "ssh", Some("2222"), &Fields { label: Some(format!("jump {token}")), ..Fields::default() }, None).unwrap_err();
+        assert_eq!(err.code, "kb_access_secret");
+
+        // Setting a field of a retired entry brings it back.
+        retire(&f.registry, &f.kb, BY, &host.id, "ssh", "2222").unwrap();
+        assert!(host_access(&f.registry, &f.kb, &host.id, false).unwrap().entries.iter().all(|e| e.id != "2222"));
+        set(&f.registry, &f.kb, BY, &host.id, "ssh", Some("2222"), &Fields { label: Some("management VLAN".into()), ..Fields::default() }, None).unwrap();
+        assert!(host_access(&f.registry, &f.kb, &host.id, false).unwrap().entries.iter().any(|e| e.id == "2222" && !e.retired));
+    }
+}
