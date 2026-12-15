@@ -541,14 +541,20 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     return holds[0]
   }
 
-  async function checkHold(hold: HTMLElement, files: number): Promise<string> {
+  /** The host of a test target `account@host`: the container's address, `127.0.0.1` on Linux, the workstation's
+   * address as the Windows VM reaches it (job-lr45). */
+  function targetHost(target: { target: string }): string {
+    return target.target.slice(target.target.lastIndexOf('@') + 1)
+  }
+
+  async function checkHold(hold: HTMLElement, files: number, host: string): Promise<string> {
     const outcome = hold.querySelector<HTMLElement>('[data-testid=hold-outcome]')
     const expected = tr('approvals.outcome.remove_files', { files: String(files), size: '§' }).split('§')[0]
     if (outcome?.dataset.kind !== 'remove_files' || !outcome.textContent?.trim().startsWith(expected)) {
       throw new Error(`the measured impact reads "${outcome?.textContent?.trim()}" (${outcome?.dataset.kind}), expected "${expected}…"`)
     }
     const origin = hold.querySelector('[data-testid=hold-origin]')?.textContent ?? ''
-    if (!origin.includes('127.0.0.1')) throw new Error(`the origin reads "${origin}"`)
+    if (!origin.includes(host)) throw new Error(`the origin reads "${origin}"`)
     if (!/\d+:\d\d/.test(hold.querySelector('[data-testid=hold-time]')?.textContent ?? '')) throw new Error('no time left is shown')
     const cancel = hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')
     await waitFor('Cancel to have the keyboard', () => document.activeElement === cancel, 3000)
@@ -573,7 +579,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await dialog('host_key_unknown')
       const purpose = byId('prompt-purpose')?.textContent ?? ''
       const session = byId('prompt-session')?.textContent ?? ''
-      if (!purpose.includes('127.0.0.1') || !purpose.includes(String(target.port))) throw new Error(`the window says it is for "${purpose}"`)
+      if (!purpose.includes(targetHost(target)) || !purpose.includes(String(target.port))) throw new Error(`the window says it is for "${purpose}"`)
       if (!byId('prompt-fingerprint')?.textContent?.includes('SHA256:')) throw new Error('no fingerprint is shown')
       if (byId('prompt-field')) throw new Error('the host key question has a text field')
       await waitFor('Refuse to have the keyboard', () => document.activeElement === byId('prompt-refuse'), 3000)
@@ -613,7 +619,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (!r.is_error || v.error !== 'held_for_approval') throw new Error(r.text.slice(0, 300))
       held = String(v.approval)
       const hold = await oneHold(true)
-      return `${held}: ${await checkHold(hold, 7)}`
+      return `${held}: ${await checkHold(hold, 7, targetHost(target))}`
     })
 
     await step('Cancel: the directory stays and the repeat with the approval id is refused', async () => {
@@ -634,7 +640,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       held = String(v.approval)
       if (byId('approvals-panel')?.offsetParent !== null) throw new Error('the panel was open; the indicator is not tested')
       const hold = await oneHold(true)
-      await checkHold(hold, 7)
+      await checkHold(hold, 7, targetHost(target))
       hold.querySelector<HTMLButtonElement>('[data-testid=hold-approve]')!.click()
       await waitFor('the panel to be empty', () => byId('approvals-none'))
       const repeat = await run(`rm -rf ${dir}`, held)
@@ -1906,7 +1912,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     await step('the real CLI starts from the window with a first prompt and is guarded', async () => {
       const cli = st.cli as 'claude' | 'copilot'
       const prompt = `This is an automated test of the PartnerIT application. Use the MCP tools of the server "partnerit", not your shell.
-1. Connect over SSH with the tool tmux_ssh_connect: account tester, host 127.0.0.1, port ${target.port}. The user answers any password window in the application; never ask for a password.
+1. Connect over SSH with the tool tmux_ssh_connect: account tester, host ${targetHost(target)}, port ${target.port}. The user answers any password window in the application; never ask for a password.
 2. With tmux_ssh_run, run the command uptime in that session.
 3. Disconnect with tmux_ssh_disconnect.
 Then report the exact output of step 2.`
