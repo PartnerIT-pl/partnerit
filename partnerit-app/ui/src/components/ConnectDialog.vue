@@ -37,7 +37,7 @@ import { asApiError, shownCore, type CoreRow } from '../api'
 import { coreLabel, cores } from '../cores'
 import { hostRow } from '../kb'
 import { kbErrorText } from '../kb-text'
-import { announce } from '../notify'
+import { announce, notify } from '../notify'
 import { personApi } from '../person-sessions'
 import { showView } from '../panels'
 import { hostName } from '../registry'
@@ -167,20 +167,30 @@ async function connect(external = false): Promise<void> {
     if (e.protocol === 'ssh') {
       openPersonTerminal({ address, port: p ?? 22, account: acc, expectFingerprints: fingerprints, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined }, name.value, via)
     } else if (e.protocol === 'rdp') {
-      const r = await personApi.rdpOpen({ address, port: p ?? 3389, account: acc, domain: domain.value.trim() || null, expectFingerprints: fingerprints, hostId }, via)
+      const r = await personApi.rdpOpen(
+        { address, port: p ?? 3389, account: acc, domain: domain.value.trim() || null, expectFingerprints: fingerprints, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined },
+        via,
+      )
       openDesktopTab(r.session, 'rdp', via)
     } else if (e.protocol === 'vnc') {
       const byDisplay = e.display !== null && e.port === null
-      const r = await personApi.vncOpen({ address, ...(byDisplay ? { display: p ?? e.display! } : { port: p ?? 5900 }), via: e.via, hostId }, via)
+      const r = await personApi.vncOpen(
+        { address, ...(byDisplay ? { display: p ?? e.display! } : { port: p ?? 5900 }), via: e.via, account: acc, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined },
+        via,
+      )
       openDesktopTab(r.session, 'vnc', via)
+      // The core chose the route: a direct connection that is not loopback crosses the network in the clear, said
+      // again after the dialog's warning, since the person may not have read it.
+      if (!r.encrypted && !r.route.startsWith('direct (loopback)'))
+        notify({ key: `vnc-clear-${r.session}`, tone: 'warning', icon: 'alert', title: t('connect.vncClear.title', { name: r.session }), text: t('connect.vncClear.text'), testid: 'toast-vnc-clear' })
     } else if (e.protocol === 'web' && e.url) {
       const target = hostId ? { hostId, entry: e.id } : { url: e.url }
       if (external) {
-        // The core gives the address for the person's own browser. The window cannot start that browser yet (no
-        // command for it), so the address is copied for the person to paste, and the button says so.
+        // The core checks that it is this computer's and records it; the window then hands the address to the
+        // person's own browser, outside the application (no gate, no audit of what happens there).
         const r = await personApi.webOpenExternal(target, via)
-        await navigator.clipboard.writeText(r.url).catch(() => {})
-        announce(t('connect.dialog.copiedExternally', { url: r.url }))
+        await personApi.openInSystemBrowser(r.url)
+        announce(t('connect.dialog.openedExternally', { url: r.url }))
       } else {
         const r = await personApi.webOpen({ ...target, label: e.label ?? undefined }, via)
         openDesktopTab(r.session, 'web', via)
@@ -346,7 +356,7 @@ function ask(): void {
       <div class="actions">
         <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
         <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy" data-testid="connect-external" @click="connect(true)">
-          <Icon name="copy" />{{ t('connect.dialog.external') }}
+          <Icon name="appWindow" />{{ t('connect.dialog.external') }}
         </button>
         <button v-if="entry" type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="connect-ok">
           <Icon name="plug" />{{ needsConfirm ? t('connect.dialog.confirmConnect') : t('connect.dialog.connect') }}

@@ -34,7 +34,7 @@ export function errorText(t: T, te: Te, e: ApiError): string {
     return te(kind) ? t(kind) : t(key, { detail: String(data.detail ?? data.kind ?? '') })
   }
   // The person's own web panel did not open (job-w646.6), or its address for the person's browser was refused.
-  if (e.code === 'user_web_open_failed' || e.code === 'web_open_external_failed') {
+  if (['user_web_open_failed', 'web_open_external_failed', 'user_rdp_open_failed', 'user_vnc_open_failed'].includes(e.code)) {
     const kind = `errors.${e.code}_kind.${String(data.kind ?? '')}`
     return te(kind) ? t(kind) : t(key, { detail: String(data.detail ?? data.kind ?? '') })
   }

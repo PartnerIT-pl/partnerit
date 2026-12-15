@@ -217,7 +217,27 @@
     "web_open_external_failed": "Adres dla Twojej przeglądarki został odrzucony: {detail}",
     "web_open_external_failed_kind": {
       "not_local_core": "Tylko rdzeń tego komputera może otworzyć stronę w Twojej przeglądarce."
-    }
+    },
+    "user_rdp_open_failed": "Pulpit zdalny się nie otworzył: {detail}",
+    "user_rdp_open_failed_kind": {
+      "no_address": "Droga dostępu nie ma adresu, a host nie ma zapisanego żadnego. Dodaj adres do drogi dostępu.",
+      "no_account": "Wpisz nazwę konta: droga dostępu jej nie ma.",
+      "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
+      "usage": "Tego adresu, portu, konta lub domeny nie da się użyć do pulpitu zdalnego."
+    },
+    "user_vnc_open_failed": "Pulpit VNC się nie otworzył: {detail}",
+    "user_vnc_open_failed_kind": {
+      "no_address": "Droga dostępu nie ma adresu, a host nie ma zapisanego żadnego. Dodaj adres do drogi dostępu.",
+      "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
+      "usage": "Tego adresu, portu lub ekranu nie da się użyć do VNC.",
+      "bad_via": "Trasa SSH musi mieć postać konto@host albo konto@host:port.",
+      "no_tunnel": "Nie udało się otworzyć tunelu SSH do pulpitu."
+    },
+    "invalid_url": "Tego adresu przeglądarka nie otworzy.",
+    "url_scheme_not_allowed": "W Twojej przeglądarce otwierają się tylko adresy http i https.",
+    "url_has_userinfo": "Adres zawiera nazwę konta lub hasło, więc nie trafi do Twojej przeglądarki.",
+    "url_no_host": "Adres nie wskazuje żadnego hosta.",
+    "open_failed": "Nie udało się uruchomić przeglądarki. Otwórz adres samodzielnie."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -2837,12 +2857,12 @@
       "confirmConnect": "Potwierdź i połącz",
       "connect": "Połącz",
       "cancel": "Anuluj",
-      "external": "Skopiuj adres dla swojej przeglądarki",
+      "external": "Otwórz w swojej przeglądarce",
       "vncUnencrypted": "VNC nie jest szyfrowane: obraz i wszystko, co wpisujesz, idzie przez sieć otwartym tekstem. Używaj go tylko w zaufanej sieci albo zapisz drogę dostępu przez SSH.",
       "vncVia": "Przez SSH {via}: ruch VNC jest szyfrowany.",
       "webLocal": "Otworzy się w karcie tego okna, przez lokalny rdzeń.",
       "webCore": "Otworzy się w karcie tego okna, przez wybrany rdzeń: strona widzi sieć tego rdzenia.",
-      "copiedExternally": "Adres jest skopiowany; wklej go w swojej przeglądarce: {url}"
+      "openedExternally": "Otwarto w Twojej przeglądarce: {url}"
     },
     "entry": {
       "addTitle": "Nowa droga dostępu do {host}",
@@ -2891,6 +2911,10 @@
       "readyTitle": "Uruchomiono: {agent}",
       "readyText": "Wpisać mu zadanie dotyczące {host}?",
       "typeNow": "Wpisz zadanie"
+    },
+    "vncClear": {
+      "title": "Sesja {name} nie jest szyfrowana",
+      "text": "Obraz pulpitu i każdy naciśnięty klawisz przechodzą przez sieć jawnie. Zapisz drogę dostępu przez SSH, żeby szła tunelem."
     }
   },
   "person": {

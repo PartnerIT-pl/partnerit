@@ -4,20 +4,21 @@
 //   - `user_ssh_open {hostId?, entry?, address?, port?, account?, expectFingerprints?, label?, cols, rows}` →
 //     `{session, terminal, cols, rows}` (job-w646.3, landed; unknown fields are refused); the terminal is a window
 //     terminal, refused input while the session is handed over
-//   - `user_rdp_open {address, port, account, domain?, expectFingerprints?, hostId?}` → `{session}`, then `rdp_view_open`
-//   - `user_vnc_open {address, port|display, via?, hostId?}` → `{session}`, then `vnc_view_open`
+//   - `user_rdp_open {hostId?, entry?, address?, port?, account?, domain?, expectFingerprints?, label?}` →
+//     `{session, target, serverName, width, height, certificateFingerprint, hostDiffers, notes}` (job-w646.5, landed),
+//     then the existing desktop view (`rdp_view_open`); the certificate and password questions come as for agents
+//   - `user_vnc_open {hostId?, entry?, address?, port?, display?, via?, account?, label?}` →
+//     `{session, target, route, encrypted, serverName, width, height, security, notes}` (job-w646.5), then `vnc_view_open`
 //   - `user_web_open {hostId?, entry?, url?, label?}` → `{session, url, placement, external}` (job-w646.6, landed),
 //     then the existing web view on `session`
-//   - `web_open_external {hostId?, entry?, url?}` → `{url}` (refused by a core that is not this computer's); the window
-//     has no command yet that hands the address to the system browser, so the page copies it for the person
+//   - `web_open_external {hostId?, entry?, url?}` → `{url}` (refused by a core that is not this computer's; the core
+//     records it), then the window's own `open_in_system_browser {url}`, which hands the address to the person's browser
 //   - `session_take_back {kind, name}`
 //   - `sessions_prompts_pending` / `sessions_prompt_answer {id, choice: "grant"|"refuse", shareLines?}` → `null` at once,
 //     the event `sessions-prompts` `{questions}` with the whole queue after every change, and the event
 //     `session-handover-outcome` `{id, protocol, session, conversation, outcome, reason?}` once per question when it
 //     ends (job-w646.4, landed): the hand-over questions of `session_request`.
-// `user_ssh_open`, `user_web_open`, `web_open_external`, `session_take_back` (SSH, web) and the hand-over queue are the
-// core's (job-w646.3, .4, .6). The RDP and VNC person sessions follow the design's shapes (section 10) until their
-// packages land.
+// Every one of them has landed (job-w646.3 to .6); `open_in_system_browser` is a command of the window itself.
 //
 // Owner's decision 3: a hand-over always starts with an agent's request. The window offers no "Hand to an agent" for a
 // person session; the person answers a question, takes the session back, or ends it.
@@ -47,19 +48,47 @@ export interface SshOpen {
   label?: string
 }
 export interface RdpOpen {
-  address: string
-  port: number
-  account: string | null
+  hostId?: string
+  entry?: string
+  address?: string
+  port?: number
+  account?: string | null
   domain?: string | null
   expectFingerprints?: string[]
-  hostId?: string
+  label?: string
+}
+export interface RdpOpened {
+  session: string
+  target: string
+  serverName: string | null
+  width: number
+  height: number
+  certificateFingerprint: string | null
+  hostDiffers: boolean
+  notes: string[]
 }
 export interface VncOpen {
-  address: string
+  hostId?: string
+  entry?: string
+  address?: string
   port?: number
   display?: number
+  /** `account@host[:port]`: the SSH tunnel the desktop is reached through. */
   via?: string | null
-  hostId?: string
+  account?: string | null
+  label?: string
+}
+export interface VncOpened {
+  session: string
+  target: string
+  /** `direct (loopback)`, `direct (not encrypted)` or `ssh tunnel through …`. */
+  route: string
+  encrypted: boolean
+  serverName: string | null
+  width: number
+  height: number
+  security: string
+  notes: string[]
 }
 export interface WebOpen {
   /** The registry host and its web access entry (only through the core whose registry it is), or a bare address. */
@@ -79,11 +108,13 @@ export interface WebOpened {
 
 export const personApi = {
   sshOpen: (a: SshOpen, cols: number, rows: number, core: string | null) => invoke<{ session: string; terminal: string; cols: number; rows: number }>('user_ssh_open', { ...a, cols, rows, ...on(core) }),
-  rdpOpen: (a: RdpOpen, core: string | null) => invoke<{ session: string }>('user_rdp_open', { ...a, ...on(core) }),
-  vncOpen: (a: VncOpen, core: string | null) => invoke<{ session: string }>('user_vnc_open', { ...a, ...on(core) }),
+  rdpOpen: (a: RdpOpen, core: string | null) => invoke<RdpOpened>('user_rdp_open', { ...a, ...on(core) }),
+  vncOpen: (a: VncOpen, core: string | null) => invoke<VncOpened>('user_vnc_open', { ...a, ...on(core) }),
   webOpen: (a: WebOpen, core: string | null) => invoke<WebOpened>('user_web_open', { ...a, ...on(core) }),
   /** Only on this computer's core: the address for the person's own browser (the core records it). */
   webOpenExternal: (a: WebOpen, core: string | null) => invoke<{ url: string }>('web_open_external', { ...a, ...on(core) }),
+  /** The window's own command: the address goes to the person's default browser (never forwarded to a core). */
+  openInSystemBrowser: (url: string) => invoke<void>('open_in_system_browser', { url }),
   takeBack: (kind: PersonKind, name: string, core: string | null) => invoke<void>('session_take_back', { kind, name, ...on(core) }),
   promptsPending: (core: string | null) => invoke<{ questions: HandoverQuestion[] }>('sessions_prompts_pending', on(core)),
   answer: (id: number, choice: 'grant' | 'refuse', shareLines: number, core: string | null) =>

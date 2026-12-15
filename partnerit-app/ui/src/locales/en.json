@@ -217,7 +217,27 @@
     "web_open_external_failed": "The address for your browser was refused: {detail}",
     "web_open_external_failed_kind": {
       "not_local_core": "Only this computer's core can open a page in your own browser."
-    }
+    },
+    "user_rdp_open_failed": "The remote desktop did not open: {detail}",
+    "user_rdp_open_failed_kind": {
+      "no_address": "The way in has no address, and the host has none recorded. Add an address to the way in.",
+      "no_account": "Enter an account name: the way in has none.",
+      "no_entry": "This way in is no longer recorded for the host.",
+      "usage": "The address, port, account or domain cannot be used for a remote desktop."
+    },
+    "user_vnc_open_failed": "The VNC desktop did not open: {detail}",
+    "user_vnc_open_failed_kind": {
+      "no_address": "The way in has no address, and the host has none recorded. Add an address to the way in.",
+      "no_entry": "This way in is no longer recorded for the host.",
+      "usage": "The address, port or display cannot be used for VNC.",
+      "bad_via": "The SSH route must look like account@host or account@host:port.",
+      "no_tunnel": "The SSH tunnel to the desktop could not be opened."
+    },
+    "invalid_url": "This is not an address a browser can open.",
+    "url_scheme_not_allowed": "Only http and https addresses open in your browser.",
+    "url_has_userinfo": "The address holds an account name or password, so it is not handed to your browser.",
+    "url_no_host": "The address names no host.",
+    "open_failed": "Your browser could not be started. Open the address yourself."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -2837,12 +2857,12 @@
       "confirmConnect": "Confirm and connect",
       "connect": "Connect",
       "cancel": "Cancel",
-      "external": "Copy the address for your browser",
+      "external": "Open in your browser",
       "vncUnencrypted": "VNC is not encrypted: the picture and everything you type cross the network in the clear. Use it only on a network you trust, or record the way in through SSH.",
       "vncVia": "Through SSH {via}: the VNC traffic is encrypted.",
       "webLocal": "Opens in a tab of this window, through the local core.",
       "webCore": "Opens in a tab of this window, through the chosen core: the page sees that core's network.",
-      "copiedExternally": "The address is copied; paste it into your browser: {url}"
+      "openedExternally": "Opened in your browser: {url}"
     },
     "entry": {
       "addTitle": "Add a way into {host}",
@@ -2891,6 +2911,10 @@
       "readyTitle": "{agent} has started",
       "readyText": "Type the task about {host} into its prompt?",
       "typeNow": "Type the task"
+    },
+    "vncClear": {
+      "title": "{name} is not encrypted",
+      "text": "The desktop and every key you press cross the network readable. Record the way in through SSH to have it tunnelled."
     }
   },
   "person": {

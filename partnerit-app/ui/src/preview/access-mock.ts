@@ -291,12 +291,16 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         const name = `user-web01-${kind}${opened++ ? `-${opened}` : ''}`
         rows.set([...rows.get(), { ...personRows()[kind === 'web' ? 2 : 1], kind, name, person: person('yours', null, null, (args.hostId as string) ?? null), holder: null }])
         if (kind === 'web') return { value: { session: name, url: 'https://web01.example.test:8006/', placement: 'core', external: true } }
-        return { value: { session: name } }
+        if (kind === 'rdp') return { value: { session: name, target: 'web01.example.test:3389', serverName: 'WEB01', width: 1280, height: 800, certificateFingerprint: null, hostDiffers: false, notes: [] } }
+        const tunnelled = Boolean(args.via)
+        return { value: { session: name, target: 'web01.example.test:5901', route: tunnelled ? `ssh tunnel through ${String(args.via)}` : 'direct (not encrypted)', encrypted: tunnelled, serverName: 'build', width: 1280, height: 800, security: 'vnc', notes: [] } }
       }
       case 'web_open_external':
         return { value: { url: 'https://web01.example.test:8006/' } }
+      case 'open_in_system_browser':
+        return { value: null }
       case 'session_take_back':
-        if (args.kind !== 'ssh' && args.kind !== 'web') fail('session_failed', { kind: 'unsupported', detail: `Taking back a ${String(args.kind)} session is not supported yet.` })
+        if (!['ssh', 'web', 'rdp', 'vnc'].includes(String(args.kind))) fail('session_failed', { kind: 'unsupported', detail: `Taking back a ${String(args.kind)} session is not supported yet.` })
         setRow(String(args.kind), String(args.name), { person: person('yours', null, null, K.WEB01), holder: null, lease_left_secs: null, paused: null })
         return { value: null }
       case 'sessions_prompts_pending':

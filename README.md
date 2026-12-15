@@ -275,7 +275,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | in progress: works on Linux; Windows and macOS not tested |
 | System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems, shared through the server | in progress |
 | Knowledge base | collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
-| Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | in progress: the ways in, their checks, your own SSH sessions and an agent's request for one are built; your RDP, VNC and web sessions are not; the window's screens checked in its preview only |
+| Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | in progress: the ways in, their checks, your own SSH, RDP, VNC and web sessions and an agent's request for them are built; not yet tested end to end |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
@@ -567,8 +567,8 @@ default ports once and offers what answered. Add records a way in yourself (no p
 password when it connects), and "Ask an agent to find it" types a prepared task into an agent's prompt for you to send.
 Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own session through the core you choose:
 only your keys reach it, and no agent can use it. An agent that needs it asks; you answer in the session's tab or the
-Sessions panel, can share none or some of the last lines, and take the session back at any time. Your own SSH sessions
-and an agent's request for one work; RDP, VNC and web sessions are not built yet.
+Sessions panel, can share none or some of the last lines, and take the session back at any time. Your own SSH, RDP, VNC
+and web sessions and an agent's request for them are built; they are not yet tested end to end.
 
 Issues: the agents' `bd` tool runs a bundled, pinned `bd` 1.3.4, with one database per system, allowed commands only
 and secrets refused. The window uploads the journals to the server, which shows them on `/issues`; the issue panel in
