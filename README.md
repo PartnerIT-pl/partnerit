@@ -5,7 +5,8 @@
   </picture>
 </h1>
 
-A desktop application in which AI coding agents that run in a terminal (today Claude Code and GitHub Copilot CLI)
+A desktop application in which AI coding agents that run in a terminal (Claude Code, GitHub Copilot CLI, Codex CLI,
+OpenCode and Pi)
 work on your servers in sessions you can see. You type the passwords, you approve the risky commands, and every step
 goes into an audit log. Built for IT administrators and DevOps engineers: a desktop window, and an optional server
 where the team signs in and a manager reads the audit, the incidents, the issues and the knowledge base.
@@ -134,7 +135,8 @@ The pages read the JSON API under `/api/manager/`; the comment at the top of eac
 </details>
 
 **First start.** Start PartnerIT from the application menu and choose **Standalone**: no server, no login, nothing
-uploaded. "Start agent" (Ctrl+Shift+N) runs Claude Code or Copilot CLI, which you install and log in to yourself.
+uploaded. "Start agent" (Ctrl+Shift+N) runs Claude Code, Copilot CLI, Codex CLI, OpenCode or Pi, which you install
+and log in to yourself.
 Ask the agent to work on a server: it connects over SSH in a terminal you see, the window asks you for the password,
 and a destructive command waits in Approvals.
 
@@ -192,13 +194,14 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
   </picture>
 
 **Agents.** PartnerIT starts the agent's own CLI in one of its terminals and gives it PartnerIT's tools through an MCP
-server, hooks and instructions generated for that launch. Supported today: Claude Code and GitHub Copilot CLI,
-installed and logged in on the computer where the core runs (not bundled). PartnerIT has no agent loop of its own.
+server, hooks and instructions generated for that launch. Supported: Claude Code, GitHub Copilot CLI, Codex CLI,
+OpenCode and the Pi coding agent (`pi`), installed and logged in on the computer where the core runs (not bundled).
+PartnerIT has no agent loop of its own.
 Copilot CLI with your own model providers (BYOK, `~/.copilot/providers.json`) works too: each launch names that file
 for Copilot, without reading or copying it, so its models can be used with `--model <provider>/<model id>`.
-Codex CLI, OpenCode and the Pi coding agent (`pi`) are in progress: the core reads their login state and prepares
-their launches with the same MCP server, hooks and instructions, tested with the headless test driver, and "Start
-agent" lists them with their login state; their end-to-end runs with the real CLIs are still to pass.
+Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions; their launches pass the end-to-end runs
+with the real CLIs through the headless test driver, and "Start agent" lists them with their login state. The window's
+own end-to-end test starts Claude Code and Copilot CLI only.
 
 ## Protection limits
 
@@ -277,7 +280,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | in progress: works on Linux; Windows and macOS not tested |
 | System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems, shared through the server | in progress |
 | Knowledge base | collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
-| Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | in progress: the ways in, their checks, your own SSH, RDP, VNC and web sessions and an agent's request for them are built; not yet tested end to end |
+| Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | in progress: tested end to end against test containers, locally and through a jumphost core; the window's screens checked in its preview only |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
@@ -569,8 +572,9 @@ default ports once and offers what answered. Add records a way in yourself (no p
 password when it connects), and "Ask an agent to find it" types a prepared task into an agent's prompt for you to send.
 Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own session through the core you choose:
 only your keys reach it, and no agent can use it. An agent that needs it asks; you answer in the session's tab or the
-Sessions panel, can share none or some of the last lines, and take the session back at any time. Your own SSH, RDP, VNC
-and web sessions and an agent's request for them are built; they are not yet tested end to end.
+Sessions panel, can share none or some of the last lines, and take the session back at any time. Status: your own SSH, RDP,
+VNC and web sessions and an agent's request for them pass the end-to-end tests against test containers, through the
+local core and through a jumphost core; the window's screens are checked in its preview, not yet in a window test.
 
 Issues: the agents' `bd` tool runs a bundled, pinned `bd` 1.3.4, with one database per system, allowed commands only
 and secrets refused. The window uploads the journals to the server, which shows them on `/issues`; the issue panel in
@@ -677,7 +681,7 @@ Each script starts what it needs (containers on `127.0.0.1` with visibly fake pa
 prints one `PASS:` or `FAIL:` line per assertion. `PARTNERIT_E2E_ONLY="<case>"` runs only the named cases;
 `PARTNERIT_E2E_CLIS=` runs no case with a real agent. Cases with a real agent cost short model runs, need the CLIs
 installed and logged in, and assert on PartnerIT's audit log, not on the agent's answer. Codex CLI, OpenCode and Pi
-(in progress) are not in the default list of CLIs (`claude copilot`); their cases run with, for example,
+are not in the default list of CLIs (`claude copilot`); their cases run with, for example,
 `PARTNERIT_E2E_CLIS="codex opencode pi" PARTNERIT_E2E_FRESH=1 bash partnerit-app/tests/e2e-agents.sh` (Codex with its
 default model, OpenCode with a free model, Pi with `anthropic/claude-haiku-4-5`). Copilot CLI runs on its default model;
 `PARTNERIT_E2E_COPILOT_MODEL=<provider>/<model id>` runs its cases on another one, for example a BYOK model of your own.
