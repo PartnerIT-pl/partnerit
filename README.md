@@ -32,7 +32,7 @@ recommends the core and does not require it, because a window's cores can all be
 | Debian, Ubuntu, Raspberry Pi OS | amd64, arm64 | signed APT repository (below) |
 | Arch Linux | x86_64, aarch64 | signed pacman repository (below) |
 | Other Linux | x86_64, aarch64 | AppImage of the window on the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
-| Windows | x86_64 | installer `PartnerIT_<version>_x64-setup.exe` on the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
+| Windows | x86_64 | installer `PartnerIT_<x.y.z>_x64-setup.exe` on the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
 | macOS | | not published: nothing has been tested on a Mac |
 
 The Linux packages need glibc 2.35 or newer (Ubuntu 22.04 and later); after installing, the system's updater keeps
@@ -84,8 +84,8 @@ progress: their files are made and tested, but they are not on the AUR yet.
 <details>
 <summary><b>Windows</b></summary>
 
-Windows on x86_64 only. A release has the window's installer, `PartnerIT_<version>_x64-setup.exe`, and the core
-alone as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip` (v0.2.3 and later, except v0.2.4, which has no Windows
+Windows on x86_64 only. A release has the window's installer, `PartnerIT_<x.y.z>_x64-setup.exe`, and the core
+alone as `partnerit-core-v<x.y.z>-x86_64-pc-windows-msvc.zip` (v0.2.3 and later, except v0.2.4, which has no Windows
 files; releases up to v0.2.2 carry only the core). The installer has been tested on a Windows 11 test machine (its Polish
 texts not yet checked).
 
@@ -103,7 +103,8 @@ it (see [Installing the core on another computer](#installing-the-core-on-anothe
 <details>
 <summary><b>The server</b> (container image)</summary>
 
-Each release has the image `ghcr.io/partnerit-pl/partnerit-server:<version>` (amd64 and arm64) and a compose file,
+Each release has the image `ghcr.io/partnerit-pl/partnerit-server:<version>` (amd64 and arm64; `<version>` is the
+release tag, for example `v0.2.5`) and a compose file,
 `partnerit-server-compose-<version>.yml`, that runs it with PostgreSQL and lists every variable the server reads.
 Edit the three values marked `CHANGE THIS` (`POSTGRES_PASSWORD`, `AUTH_SECRET`, `BASE_URL`), then:
 
@@ -142,7 +143,7 @@ and a destructive command waits in Approvals.
 
 ## Status
 
-PartnerIT is in pre-release (v0.2.4). On Linux, SSH work, approvals, secret redaction, the audit log and the server
+PartnerIT is in pre-release (v0.2.5). On Linux, SSH work, approvals, secret redaction, the audit log and the server
 work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
 are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
 production servers. The PartnerIT core runs on Windows; launching agents there is in progress: OpenCode passes its
@@ -222,7 +223,8 @@ like the core and its terminals. A launch without working guards is visible in t
 - **Codex CLI's shell has no terminal.** Its `write_stdin` tool would type into a running program past the hooks, so
   each launch turns off the terminal mode of `exec_command`: a started program gets no input, and `write_stdin` can only
   read its output or interrupt it. Programs that need a terminal do not run in Codex's shell. A Codex launch also denies
-  starting a bare shell or interpreter (`bash`, `python3`, `node` without a script or command).
+  starting a bare Unix shell or interpreter (`bash`, `python3`, `node` without a script or command); PowerShell and
+  `cmd` are not in that list yet.
 - **Secret detection reads text only.** A secret visible in an image reaches the model unchecked and is not recorded:
   that includes the screenshots of `tmux_rdp_screenshot`, `tmux_vnc_screenshot` and `tmux_display_screenshot`, a PDF
   page returned as a picture, and text drawn in a picture or canvas of a web page (`tmux_web_screenshot` is refused
@@ -720,8 +722,8 @@ says which systems and components to build); the script creates the GitHub relea
 window and the core for Linux x86_64 and arm64, Windows and the Arch packages, pushes the server's image, signs the
 `.rpm` and Arch packages with the project key, and adds the version to the APT, DNF and pacman repositories in the same
 run. Every binary carries the release version (`--version`, and the link handshake refuses a core of another version).
-`--dry-run` prints the plan; without `--publish` it is a development build. macOS builds exist in the script but are
-not published, and their installers are not signed.
+`--dry-run` prints the plan; without `--publish` it is a development build. macOS is in the default list of the script and of a
+tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows`); its installers are not signed.
 </details>
 
 ## Tips & Tricks
