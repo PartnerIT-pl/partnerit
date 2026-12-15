@@ -17,6 +17,7 @@ partnerit-lease = { path = "../lease" }
 partnerit-mcp = { path = "../mcp" }
 partnerit-rdp = { path = "../rdp" }
 partnerit-secrets = { path = "../secrets" }
+partnerit-tool-common = { path = "../tool-common" }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "fs"] }
 serde_json = "1"
 getrandom = "0.3"
