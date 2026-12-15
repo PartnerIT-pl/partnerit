@@ -15,6 +15,8 @@ partnerit-agents = { path = "../../crates/agents", features = ["test-driver"] }
 partnerit-mcp = { path = "../../crates/mcp", features = ["test-driver"] }
 partnerit-approvals = { path = "../../crates/approvals", features = ["test-driver"] }
 partnerit-ssh = { path = "../../crates/ssh" }
+# The person-session calls (`PersonSessions`) of the `ssh-person-cases` subcommand.
+partnerit-tool-common = { path = "../../crates/tool-common" }
 partnerit-rdp = { path = "../../crates/rdp" }
 partnerit-rdp-tools = { path = "../../crates/rdp-tools" }
 partnerit-desktop-tools = { path = "../../crates/desktop-tools" }

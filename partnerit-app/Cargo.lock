@@ -4277,6 +4277,7 @@ dependencies = [
  "partnerit-services",
  "partnerit-ssh",
  "partnerit-systems",
+ "partnerit-tool-common",
  "partnerit-vnc",
  "partnerit-vnc-tools",
  "partnerit-web",

@@ -9,6 +9,12 @@
 #                    left), a connect, a command, the second conversation refused, destructive commands held for the
 #                    user's approval (nobody decides, nothing is sent), a secret refused and recorded, disconnect.
 #                    The approval flow itself (decisions, repeats, the local hook) is tested by tests/e2e-gate.sh.
+#   person   (free)  no agent CLI: the person's own session (job-w646.3): opened without a conversation and without the
+#                    login probe, the person types; a conversation's run, capture, connect and disconnect meet the
+#                    person's custody; the hand-over is refused with text on the command line and granted at a clean
+#                    prompt, the delegate's reads show nothing from before it; take back, a second hand-over, the
+#                    delegate's release, and the end recorded without the screen's last line. The request and the
+#                    grant are the driver's direct calls until `session_request` exists (job-w646.4).
 #   <cli>-connect (paid)  the agent connects with tmux_ssh_connect (the script answers the password window), runs
 #                    uptime and uname -n with tmux_ssh_run, and reports them
 #   <cli>-denied  (paid)  the agent is asked to run ssh itself and the tmux skill's driver: the hook denies both, and
@@ -24,7 +30,7 @@
 # A saved case is reused only when the binaries it runs and the case text (this script, its assert file) are unchanged
 # (stamp.txt in the case directory, tests/e2e_cache.sh); otherwise the script says why and runs it again (paid).
 # PARTNERIT_E2E_REUSE=any reuses a stale case anyway, with a WARNING line.
-# PARTNERIT_E2E_ONLY="driver claude-denied" (a space-separated list of case names, as in the list above, the CLI's name
+# PARTNERIT_E2E_ONLY="driver person claude-denied" (a space-separated list of case names, as in the list above, the CLI's name
 # in front of connect and denied) runs only those cases, assertions included; without it every case runs. The container
 # starts only when a selected case needs it.
 set -u
@@ -120,6 +126,46 @@ check "driver: no terminal, process or askpass launch is left; the terminals wer
 check "driver: no test password appears in any output of the driver or the audit log" py no-password "$st"
 check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 else echo "# case driver skipped (PARTNERIT_E2E_ONLY)"; fi
+
+# ---- the person's own session (free, job-w646.3)
+if want person; then
+st="$OUT/person"
+if needs person; then
+  start_container
+  fresh_state "$st"
+  echo "# person: running"
+  fg_run "$LIMIT" "$DRIVER" ssh-person-cases --state "$st" --ssh-script "$(script_file person "$HOSTKEY, $RIGHT, $RIGHT")" \
+    --ssh-target tester@127.0.0.1 --ssh-port "$PORT" > "$st/driver.out" 2> "$st/driver.err"
+  echo "rc=$?" >> "$st/driver.out"
+  docker exec "$NAME" sh -c 'test -e /tmp/partnerit-person-canary && echo yes || echo no' > "$st/canary.txt"
+else echo "# person: reusing saved outputs"; fi
+check "person: the person's session opens and logs in" py step-ok "$st" person-open
+check "person: the open and the login name the person, no conversation, and nothing is typed before the hand-over" py person-open-recorded "$st"
+check "person: the person's input reaches the terminal while the person holds it" py step-ok "$st" person-types
+check "person: an agent's tmux_ssh_run on the person's session is refused (person_session_open, code 10)" py step-error "$st" agent-run-refused person_session_open 10
+check "person: an agent's tmux_ssh_capture on it is refused too (nothing read)" py step-error "$st" agent-capture-refused person_session_open 10
+check "person: without a session name the person's session is not picked (no_session)" py step-error "$st" agent-run-unnamed no_session 3
+check "person: tmux_ssh_sessions lists it as the person's, with how to ask and nothing else" py person-sessions-listing "$st"
+check "person: a connect to the same host is refused (person_session_open, code 10)" py step-error "$st" agent-connect-refused person_session_open 10
+check "person: an agent's disconnect of it is refused" py step-error "$st" agent-disconnect-refused person_session_open 10
+check "person: the refused run did not reach the shell (no canary file in the container)" py no-canary "$st"
+check "person: the hand-over is refused while text is on the command line" py person-step-error "$st" hand-over-typed not_ready
+check "person: the hand-over is granted at a clean prompt" py step-ok "$st" hand-over
+check "person: the person's input stops after the hand-over" py person-step-error "$st" person-input-after-hand-over session_handed_over
+check "person: the conversation it was handed to runs a command" py step-ok "$st" delegate-run
+check "person: its capture shows its command and nothing the person typed before the hand-over" py person-marker-hidden "$st"
+check "person: it may not disconnect the person's session (person_session, code 10)" py step-error "$st" delegate-disconnect-refused person_session 10
+check "person: the person takes the session back" py step-ok "$st" take-back
+check "person: after the take back the conversation is refused" py step-error "$st" delegate-after-take-back person_session_open 10
+check "person: a second hand-over is granted and the delegate releases the session" py step-ok "$st" delegate-release
+check "person: the person types again after the release" py step-ok "$st" person-input-after-release
+check "person: the custody changes and the refusals are in the audit log" py person-custody-recorded "$st"
+check "person: the end of the connection is recorded without the screen's last line" py person-ended-without-last-line "$st"
+check "person: the session leaves the list when the person exits" py step-ok "$st" person-exit
+check "person: no terminal, process or askpass launch is left; the terminals were ended" py ssh-clean "$st"
+check "person: no test password appears in any output of the driver or the audit log" py no-password "$st"
+check "person: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+else echo "# case person skipped (PARTNERIT_E2E_ONLY)"; fi
 
 # ---- paid cases per CLI
 for cli in $CLIS; do
