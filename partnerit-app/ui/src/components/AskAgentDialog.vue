@@ -14,6 +14,7 @@ import { hostRow } from '../kb'
 import { hostName } from '../registry'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import ScrollArea from './ui/ScrollArea.vue'
 
 const props = defineProps<{ hostId: string }>()
 const { t } = useI18n()
@@ -63,6 +64,8 @@ const close = () => (connectUi.ask = null)
         <Icon name="agent" />
         <h2 id="ask-title">{{ t('connect.ask.title', { host: name }) }}</h2>
       </div>
+      <!-- The task and the agents scroll by themselves in a small window at a large text size; the buttons stay in view. -->
+      <ScrollArea :label="t('connect.ask.scroll')">
       <p id="ask-text">{{ t('connect.ask.text') }}</p>
       <div class="field">
         <label for="ask-task">{{ t('connect.ask.task') }}</label>
@@ -98,6 +101,7 @@ const close = () => (connectUi.ask = null)
           </span>
         </label>
       </fieldset>
+      </ScrollArea>
       <div class="actions">
         <button type="button" class="btn" data-testid="ask-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
         <button type="submit" class="btn btn-primary" data-testid="ask-ok" :data-to="to === NEW ? 'new' : 'agent'"><Icon name="agent" />{{ to === NEW ? t('connect.ask.start') : t('connect.ask.send') }}</button>

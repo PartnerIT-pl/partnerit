@@ -2965,7 +2965,8 @@
         "title": "Nie wysłano zadania",
         "closed": "Agent ({agent}) zakończył pracę albo jego kartę zamknięto, zanim można było wysłać zadanie.",
         "start": "Agent ({agent}) się nie uruchomił; powód jest w jego karcie."
-      }
+      },
+      "scroll": "Zadanie i agenci"
     },
     "vncClear": {
       "title": "Sesja {name} nie jest szyfrowana",

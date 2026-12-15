@@ -2965,7 +2965,8 @@
         "title": "The task was not sent",
         "closed": "The agent ({agent}) ended, or its tab was closed, before the task could be sent.",
         "start": "The agent ({agent}) did not start; its tab says why."
-      }
+      },
+      "scroll": "The task and the agents"
     },
     "vncClear": {
       "title": "{name} is not encrypted",
