@@ -75,7 +75,7 @@
 #   display      over the SSH link: a display session, a GTK program in it (tests/jumphost/gtk-button.py), the window's view
 #                streams frames to the client, a click through `tmux_display_click` lands in the program.
 #   web          over the SSH link: a web session on the test page in the jumphost's browser, its snapshot, and the client's
-#                only connection is the link.
+#                only connection is the link; a sign-in round-trip keeps its cookies (job-h4x9).
 #   web-local    (9.19b) over the SSH link, a web session with `placement: local`: its browser runs on the client (the
 #                headless window client's `--web-local`, in a client container with Chromium, partnerit-jh-client-web),
 #                the jumphost runs none; the snapshot has the test page's heading; a capture of the client's network
@@ -1113,6 +1113,8 @@ case_web() {
   stop_core operator
   window_ssh wb1.key "${CLIENT_PERSON[@]}" \
     --call test_tool_call "{\"tool\":\"tmux_web_open\",\"args\":{\"url\":\"http://$IP_WEB:8701/table\",\"purpose\":\"read the test pages\"}}" \
+    --call test_tool_call '{"tool":"tmux_web_snapshot"}' \
+    --call test_tool_call "{\"tool\":\"tmux_web_navigate\",\"args\":{\"url\":\"http://$IP_WEB:8701/sso/start\"}}" \
     --call test_tool_call '{"tool":"tmux_web_snapshot"}' --hold 12 >"$WORK/web.json" 2>&1 &
   w=$!
   sleep 10
@@ -1121,6 +1123,11 @@ case_web() {
   out=$(cat "$WORK/web.json")
   check "web: the page opens through the core on the jumphost" is false "$out" steps.0.result.result.is_error || show "$out"
   check "web: the snapshot has the page's heading" has "Virtual machines" "$out" steps.1.result.result.text || show "$out"
+  # job-h4x9: a sign-in round-trip (tests/web /sso/*) keeps its cookies in the jumphost's browser; its sign-in stand-in, like
+  # a real single sign-on page, gives a user agent that names a headless browser no cookie.
+  check "web: the sign-in round-trip opens" is false "$out" steps.2.result.result.is_error || show "$out"
+  check "web: cookies survive the sign-in round-trip and navigator.cookieEnabled is true" \
+    has "Cookie check: round=1 app=yes idp=yes js=yes enabled=true headless=no" "$out" steps.3.result.result.text || show "$out"
   check "web: the client's only connection is the SSH link to the jumphost ($peers)" bash -c '[ -n "$1" ]; for p in $1; do [ "$p" = "$2:22" ] || exit 1; done' _ "$peers" "$IP_CORE_FRONT"
   check "web: the audit holds the page's web_open record" bash -c '[ "$1" -ge 1 ]' _ "$(audit_count web_opened)"
   stop_core operator
