@@ -23,6 +23,8 @@ partnerit-identity = { path = "../identity" }
 partnerit-lease = { path = "../lease" }
 partnerit-mcp = { path = "../mcp" }
 partnerit-secrets = { path = "../secrets" }
+# The person sessions' trait of the hand-over tool (`src/manager/person.rs`).
+partnerit-tool-common = { path = "../tool-common" }
 partnerit-web = { path = "../web" }
 # `net`: the relay rule of a local session resolves the names its browser asks for.
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net"] }
