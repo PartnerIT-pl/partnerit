@@ -611,8 +611,8 @@ The terminal is the content; the rest is a thin frame: tabs and tools at the top
 Incidents and Systems, each with a count), the terminal of the selected tab, and a status bar with the synchronisation
 state and the shortcuts. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
-server; a host-key question has the keyboard on Refuse. Checked on Linux (WebKitGTK). On Windows (WebView2) it starts and links its core, and its first start, work mode and
-login were used there; its other screens were not checked there; not yet in WKWebView (macOS) or with a screen reader.
+server; a host-key question has the keyboard on Refuse. Checked on Linux (WebKitGTK). On Windows (WebView2) it was used
+and checked by hand across most of its screens; not yet in WKWebView (macOS) or with a screen reader.
 
 A terminal keeps its own keys: Tab, Escape, the function keys and every Ctrl or Alt combination go to the program in
 it. The window takes only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down and Ctrl+F6.
