@@ -11,6 +11,8 @@
 //!   (`templates/opencode-plugin.js`), the application's MCP server, every project MCP server turned off by name, the
 //!   shell deny rules (an extra layer only: the plugin's pre-tool gate decides), the built-in browser turned off,
 //!   a `plugin.use` deny per project plugin, and automations turned off.
+//! - A project whose policies deny the guard plugin or the application's MCP server would outrank all that; such a
+//!   launch gets `OPENCODE_DISABLE_PROJECT_CONFIG=1` and a warning ([`guard_denials`]).
 //!
 //! `TMPDIR` moves into the launch directory (OpenCode's default `/tmp/opencode` is shared by every account), and
 //! `OPENCODE_DISABLE_AUTOUPDATE=1`. `XDG_DATA_HOME` and `XDG_STATE_HOME` are left alone: overriding them breaks a version
@@ -86,6 +88,8 @@ pub struct ProjectConfiguration {
     pub plugins: Vec<String>,
     /// Policy statements with effect `allow` for `plugin.use` or `mcp.use`: the file, the action and the resource.
     pub allow_policies: Vec<(PathBuf, String, String)>,
+    /// Policy statements with effect `deny` for `plugin.use` or `mcp.use`: the file, the action and the resource.
+    pub deny_policies: Vec<(PathBuf, String, String)>,
     /// Files that exist but could not be read as JSON (with comments).
     pub unread: Vec<PathBuf>,
 }
@@ -136,7 +140,8 @@ pub fn project_configuration(workdir: &Path) -> ProjectConfiguration {
                 }
             }
             for p in v.get("policies").and_then(Value::as_array).into_iter().flatten() {
-                if p.get("effect").and_then(Value::as_str) != Some("allow") {
+                let effect = p.get("effect").and_then(Value::as_str);
+                if !matches!(effect, Some("allow" | "deny")) {
                     continue;
                 }
                 let action = p.get("action").and_then(Value::as_str).unwrap_or_default();
@@ -149,7 +154,8 @@ pub fn project_configuration(workdir: &Path) -> ProjectConfiguration {
                     other => (other.0, resource),
                 };
                 if matches!(action, "plugin.use" | "mcp.use") {
-                    found.allow_policies.push((file.clone(), action.to_string(), resource.to_string()));
+                    let list = if effect == Some("allow") { &mut found.allow_policies } else { &mut found.deny_policies };
+                    list.push((file.clone(), action.to_string(), resource.to_string()));
                 }
             }
         }
@@ -230,6 +236,55 @@ pub struct InlineConfig<'a> {
     pub user_builtin_removals: &'a [String],
     /// The model, when set.
     pub model: Option<&'a str>,
+}
+
+/// The id the guard plugin declares (`templates/opencode-plugin.js`); a `plugin.use` policy may name it.
+const PLUGIN_ID: &str = "partnerit";
+
+/// The project's `deny` policies that match the launch's guard plugin (its directory, its `index.js` or its id) or the
+/// application's MCP server.
+pub fn guard_denials<'a>(project: &'a ProjectConfiguration, plugin_dir: &Path) -> Vec<&'a (PathBuf, String, String)> {
+    // The directory as given and, when it lies behind a symbolic link, as resolved: OpenCode may see either.
+    let mut dirs = vec![plugin_dir.to_path_buf()];
+    dirs.extend(std::fs::canonicalize(plugin_dir).ok().filter(|r| r != plugin_dir));
+    let mut targets: Vec<String> = vec![PLUGIN_ID.to_string()];
+    for d in &dirs {
+        targets.push(d.to_string_lossy().into_owned());
+        targets.push(d.join("index.js").to_string_lossy().into_owned());
+    }
+    project
+        .deny_policies
+        .iter()
+        .filter(|(_, action, resource)| match action.as_str() {
+            "plugin.use" => targets.iter().any(|t| wildcard_match(resource, t)),
+            "mcp.use" => wildcard_match(resource, MCP_SERVER_NAME),
+            _ => false,
+        })
+        .collect()
+}
+
+/// Whether `pattern` matches all of `text`: `*` stands for any run of characters (`/` included, so a pattern matches
+/// at least what OpenCode's own matching could), `?` for one; everything else matches itself.
+pub fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut pi, mut ti, mut star, mut mark) = (0, 0, None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
 }
 
 /// The launch's inline configuration (`OPENCODE_CONFIG_CONTENT`).
@@ -424,10 +479,28 @@ pub(crate) fn prepare(
         ));
     }
 
+    // A project policy that denies the launch's own plugin or the application's MCP server outranks the launch's
+    // inline configuration (policies rank the project above inline content, design cases G4, G7). The e2e case
+    // opencode-isolation-guard showed it on 2026-12-15 (OpenCode 2.5.1): `plugin.use deny */opencode/plugin` kept the
+    // guard plugin from loading and `mcp.use deny partnerit` kept the application's MCP server from starting (the
+    // design's case G6, with the exact path, had not stopped them). Such a launch does not load the project's OpenCode
+    // configuration at all; deliberately not the default (design open point 4, option b): other projects keep their
+    // `AGENTS.md`, skills, agents and commands.
+    let guard_denials = guard_denials(&project, &plugin_dir);
+    for (file, action, resource) in &guard_denials {
+        warnings.push(format!(
+            "the project's OpenCode configuration file {} has a policy that denies {action} for {resource}, which would switch off the application's guard; this launch does not load the project's OpenCode configuration (its AGENTS.md, skills, agents and commands included)",
+            file.display()
+        ));
+    }
+
     let mut env = BTreeMap::new();
     env.insert("OPENCODE_CONFIG_DIR".to_string(), config_dir.to_string_lossy().into_owned());
     env.insert("TMPDIR".to_string(), tmp.to_string_lossy().into_owned());
     env.insert("OPENCODE_DISABLE_AUTOUPDATE".to_string(), "1".to_string());
+    if !guard_denials.is_empty() {
+        env.insert("OPENCODE_DISABLE_PROJECT_CONFIG".to_string(), "1".to_string());
+    }
     let mut env_remove = Vec::new();
     if !req.user_config {
         // Full isolation for the test driver (spike 0.4's line): a database of its own (free models and API key

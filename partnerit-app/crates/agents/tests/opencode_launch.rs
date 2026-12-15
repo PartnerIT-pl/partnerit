@@ -289,6 +289,39 @@ fn opencode_turns_off_what_the_project_brings_and_warns_about_allow_policies() {
     assert!(warnings.contains("allows mcp.use for projmcp"), "the legacy `integration.use` form counts too: {warnings}");
     assert!(!warnings.contains("for other"), "a deny policy is no reason for a warning: {warnings}");
     assert!(warnings.contains(&format!("{w}/opencode.json could not be read")), "{warnings}");
+    assert!(!l.env().contains_key("OPENCODE_DISABLE_PROJECT_CONFIG"), "a deny for another server keeps the project's configuration");
+}
+
+/// e2e case opencode-isolation-guard (2026-12-15): a project policy denying the guard plugin or the application's MCP
+/// server outranks the inline configuration, so such a launch does not load the project's configuration.
+#[test]
+fn a_project_policy_that_denies_the_guard_turns_the_project_configuration_off() {
+    for (policy, want) in [
+        (r#"{"action": "plugin.use", "resource": "*/opencode/plugin", "effect": "deny"}"#, "denies plugin.use for */opencode/plugin"),
+        (r#"{"action": "plugin.use", "resource": "partnerit", "effect": "deny"}"#, "denies plugin.use for partnerit"),
+        (r#"{"action": "mcp.use", "resource": "partnerit", "effect": "deny"}"#, "denies mcp.use for partnerit"),
+        (r#"{"action": "integration.use", "resource": "mcp:part*", "effect": "deny"}"#, "denies mcp.use for part*"),
+        (r#"{"action": "mcp.use", "resource": "*", "effect": "deny"}"#, "denies mcp.use for *"),
+    ] {
+        let fx = Fx::new();
+        let work = fx.workdir();
+        std::fs::write(work.join("opencode.json"), format!(r#"{{"policies": [{policy}]}}"#)).unwrap();
+        let req = fx.request(Mode::Print { prompt: "hi".into() }, None, &[]);
+        let secrets = fx.table.register(&req.conversation, CliKind::OpenCode).unwrap();
+        let l = prepare(&req, &secrets).unwrap();
+        assert_eq!(l.env().get("OPENCODE_DISABLE_PROJECT_CONFIG").map(String::as_str), Some("1"), "{policy}");
+        let warnings = l.warnings().join("\n");
+        assert!(warnings.contains(want) && warnings.contains("does not load the project's OpenCode configuration"), "{warnings}");
+    }
+}
+
+#[test]
+fn policy_resources_match_as_wildcards() {
+    use partnerit_agents::opencode::wildcard_match as m;
+    assert!(m("*/opencode/plugin", "/run/user/1/partnerit/launches/x/opencode/plugin"));
+    assert!(m("*", "partnerit") && m("part*", "partnerit") && m("partner?t", "partnerit") && m("partnerit", "partnerit"));
+    assert!(!m("*/opencode/plugin", "/x/opencode/plugin/index.js") && !m("other", "partnerit") && !m("partnerit?", "partnerit"));
+    assert!(m("*plugin*", "/x/opencode/plugin/index.js") && m("**", ""));
 }
 
 #[test]
