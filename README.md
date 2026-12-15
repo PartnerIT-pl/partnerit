@@ -294,7 +294,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | works on Linux and Windows; macOS not tested |
 | System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted), shared through the server | works |
 | Knowledge base | collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
-| Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | in progress: tested end to end against test containers, locally and through a jumphost core; the window's screens checked in its preview only |
+| Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
@@ -594,7 +594,7 @@ and its notes, generated document, collection settings and issue database are re
 synchronisation, on the server, which also refuses later uploads about it. Another core that still holds the system
 keeps its own copy.
 
-Direct connections (in progress). A host in the Systems view lists its ways in: SSH, RDP, VNC and web panels, as you
+Direct connections. A host in the Systems view lists its ways in: SSH, RDP, VNC and web panels, as you
 entered them, as its configuration or a connection showed them, or as an agent suggested them, with where each comes
 from and when, and the marks "to be confirmed", "values differ", "gone from the configuration" and "did not answer".
 Check asks the core whether the address answers as that protocol. With more than one core linked, a list chooses the
