@@ -1110,7 +1110,7 @@
   font-size: var(--text-sm);
 }
 
-/* The five CLIs one under the other, each on one line: the button, the name, its state. The names share one width
+/* The five CLIs one under the other, each on one line: the button, the CLI's mark, the name, its state. The names share one width
    (em, so it grows with the text scale), so the states start in a column; a long state wraps in its own column. */
 .agent-clis {
   flex-direction: column;
@@ -1120,13 +1120,23 @@
 
 .agent-cli {
   display: grid;
-  grid-template-columns: auto minmax(7.5em, max-content) minmax(0, 1fr);
+  grid-template-columns: auto auto minmax(7.5em, max-content) minmax(0, 1fr);
+  /* The row is taller than its line (the target size): the line sits in its middle, so the button and the mark, centred
+     in the row, are level with the words. */
+  align-content: center;
   align-items: baseline;
   column-gap: var(--space-2);
 }
 
+/* The button and the mark on the name's line, also when a long state wraps under it. */
 .agent-cli > input {
-  align-self: center;
+  align-self: start;
+  margin-block-start: calc((var(--leading) * 1em - 1em) / 2);
+}
+
+.agent-cli > .cli-mark {
+  align-self: start;
+  margin-block-start: calc((var(--leading) * 1em - 1.125em) / 2);
 }
 
 .agent-cli > .choice-note {
@@ -3584,6 +3594,11 @@
 
 .choice-list input {
   margin-block-start: 0.2em;
+}
+
+/* An agent's CLI mark between the button and the two lines, on the first line. */
+.choice-list .cli-mark {
+  margin-block-start: 0.15em;
 }
 
 .choice-text {

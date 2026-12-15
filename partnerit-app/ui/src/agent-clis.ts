@@ -28,10 +28,27 @@ export async function readAgentClis(): Promise<void> {
 export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'copilot', 'codex', 'opencode', 'pi']
 
 /**
- * The CLI and directory last chosen in the Start agent dialog, kept while the window is open; `~` is the home directory
- * (Rust resolves it). "Ask an agent to find it" starts a new agent with the same choice (ask-agent.ts).
+ * The CLI and directory last chosen in the Start agent dialog, kept while the window is open. An empty directory is the
+ * shared `PartnerIT` folder in the home of the core's account, which the core creates at the launch; `~` is that home
+ * (the core resolves both). "Ask an agent to find it" starts a new agent with the same choice (ask-agent.ts).
  */
-export const agentChoice = { cli: ref<AgentCli>('claude'), directory: ref('~') }
+export const agentChoice = { cli: ref<AgentCli>('claude'), directory: ref('') }
+
+/**
+ * Where an empty directory leads on the core in use (the core's command `agent_default_directory`, read-only): its path
+ * in the core's own notation and whether it exists yet. `path` is null until read, and stays null when the core could
+ * not say (no home for its account, a link that went away): the words then name the folder without its path.
+ */
+export const agentDefault = reactive({ path: null as string | null, exists: true, core: null as string | null })
+
+export async function readAgentDefaultDirectory(core: string | null): Promise<void> {
+  try {
+    const d = await api.agentDefaultDirectory()
+    Object.assign(agentDefault, { path: d.path, exists: d.exists, core })
+  } catch {
+    Object.assign(agentDefault, { path: null, exists: true, core })
+  }
+}
 
 /**
  * OpenCode without a connected provider is launched anyway, on OpenCode's free models (the core's `launchable`; owner's

@@ -855,6 +855,14 @@ mockIPC(
       case 'agent_clis':
         if (q.get('clis') === 'fail') throw { code: 'core_not_linked' }
         return F.agentClis(q.get('clis'))
+      // Where an empty directory leads (job-1tvn): `defaultdir=missing` not created yet, `=windows` a Windows core,
+      // `=fail` a core that cannot say.
+      case 'agent_default_directory': {
+        const d = q.get('defaultdir')
+        if (d === 'fail') throw { code: 'agent_directory_invalid', data: { detail: 'the account has no home directory' } }
+        if (d === 'windows') return { path: 'C:\\Users\\User\\PartnerIT', exists: false }
+        return { path: '/home/admin/PartnerIT', exists: d !== 'missing' }
+      }
       case 'login_cancel':
       case 'logout':
       case 'server_url_set':

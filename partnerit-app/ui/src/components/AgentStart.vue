@@ -3,11 +3,14 @@
 // application; errors of the start (CLI not installed, no such directory) are shown in that tab. Each CLI says its
 // state on the PartnerIT core in use, and one the core would refuse says what to do on the core's computer. Mounted
 // only while open; Escape, a click outside and Cancel close it.
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AGENT_CLIS, agentChoice, agentClis, cliAdvice, cliStateParts, cliTone, readAgentClis, runsWithoutLogin } from '../agent-clis'
+import { AGENT_CLIS, agentChoice, agentClis, agentDefault, cliAdvice, cliStateParts, cliTone, readAgentClis, readAgentDefaultDirectory, runsWithoutLogin } from '../agent-clis'
 import type { AgentCli, AgentCliState } from '../api'
+import { codeParts } from '../code-parts'
+import { app } from '../state'
 import { openAgentTab } from '../workspace'
+import CliMark from './ui/CliMark.vue'
 import CodeText from './ui/CodeText.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -35,6 +38,19 @@ const note = computed(() => {
   return { refused: true, text: t(state.installed ? 'agent.start.notLoggedIn' : 'agent.start.notInstalled', { cli: name }), advice }
 })
 
+// Where an empty field leads on the core in use, read as the dialog opens and again when the core in use changes. The
+// path is said under the field, never put into it: a typed path must exist and is not created.
+watch(
+  () => app.state?.active_core ?? null,
+  (core) => void readAgentDefaultDirectory(core),
+  { immediate: true },
+)
+const directoryHint = computed(() =>
+  agentDefault.path && agentDefault.core === (app.state?.active_core ?? null)
+    ? codeParts(t, agentDefault.exists ? 'agent.start.directoryDefault' : 'agent.start.directoryDefaultMissing', { path: agentDefault.path, home: '~' })
+    : codeParts(t, 'agent.start.directoryHelp', { home: '~' }),
+)
+
 function start(): void {
   openAgentTab(cli.value, directory.value.trim())
   emit('close')
@@ -53,6 +69,7 @@ function start(): void {
         <legend>{{ t('agent.start.cli') }}</legend>
         <label v-for="c in AGENT_CLIS" :key="c" class="choice agent-cli">
           <input v-model="cli" type="radio" name="agent-cli" :value="c" :data-testid="`agent-cli-${c}`" />
+          <CliMark :cli="c" />
           <span class="agent-cli-name">{{ t(`agent.cli.${c}`) }}</span>
           <span v-if="stateOf(c)" class="choice-note" :data-tone="cliTone(stateOf(c)!)" :data-testid="`agent-cli-state-${c}`"><CodeText :parts="cliStateParts(t, stateOf(c)!)" /></span>
         </label>
@@ -61,8 +78,8 @@ function start(): void {
         <Icon :name="note.refused ? 'alert' : 'info'" />
         <span>{{ note.text }} <CodeText :parts="note.advice" /></span>
       </p>
-      <FormField id="agent-directory" :label="t('agent.start.directory')" :hint="t('agent.start.directoryHelp')">
-        <template #default="{ describedby }">
+      <FormField id="agent-directory" :label="t('agent.start.directory')">
+        <template #default>
           <input
             id="agent-directory"
             v-model="directory"
@@ -75,8 +92,11 @@ function start(): void {
             autocorrect="off"
             spellcheck="false"
             autofocus
-            :aria-describedby="describedby"
+            aria-describedby="agent-directory-hint"
           />
+          <p id="agent-directory-hint" class="field-hint" data-testid="agent-directory-hint" :data-default="agentDefault.path && agentDefault.core === (app.state?.active_core ?? null) ? (agentDefault.exists ? 'exists' : 'missing') : 'unknown'">
+            <CodeText :parts="directoryHint" />
+          </p>
         </template>
       </FormField>
       <p class="message" data-tone="info"><Icon name="shieldCheck" /><span>{{ t('agent.start.guardHelp') }}</span></p>

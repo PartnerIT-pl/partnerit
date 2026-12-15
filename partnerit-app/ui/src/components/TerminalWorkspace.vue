@@ -41,6 +41,7 @@ import ToolsFailed from './ToolsFailed.vue'
 import CoreLinkBand from './CoreLinkBand.vue'
 import { linkDown } from '../link'
 import EmptyState from './ui/EmptyState.vue'
+import CliMark from './ui/CliMark.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ToastRegion from './ui/ToastRegion.vue'
 // The systems and the knowledge base (a separate block, so the imports above stay as they were).
@@ -84,6 +85,8 @@ const title = (tab: AnyTab) =>
           : t('terminal.tabTitle', { n: tab.number })
 const iconOf = (tab: AnyTab): IconName =>
   isDesktop(tab) ? (tab.kind === 'web' ? 'globe' : tab.kind === 'display' ? 'appWindow' : 'monitor') : tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal'
+/** The CLI of an agent's tab, whose mark stands in place of the agent icon (cli-marks.ts); the name says it as text. */
+const agentCliOf = (tab: AnyTab) => (isDesktop(tab) || tab.person || tab.view ? undefined : tab.agent)
 // The launch and the end of an agent's tab. The terminal's id is not reactive: it is set while the tab starts, so
 // both are asked only once the tab's state (which is reactive) says it has started.
 const started = (tab: AnyTab): tab is Tab => !isDesktop(tab) && Boolean(tab.agent) && tab.session.state.status !== 'starting'
@@ -516,7 +519,8 @@ watch(
             aria-keyshortcuts="Delete"
             @click="select(tab)"
           >
-            <Icon :name="iconOf(tab)" />
+            <CliMark v-if="agentCliOf(tab)" :cli="agentCliOf(tab)!" />
+            <Icon v-else :name="iconOf(tab)" />
             <span class="tab-title" data-testid="tab-title">{{ title(tab) }}</span>
             <!-- The tab's core, when tabs name their core (cores.ts `coreTag`): a quiet second part of the name. -->
             <!-- A web tab whose browser runs on this computer: a word, never colour alone. -->

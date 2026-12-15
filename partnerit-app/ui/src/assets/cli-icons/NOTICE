@@ -1,0 +1,19 @@
+The marks of the agent CLIs (cli-marks.ts shows them next to the CLI's name)
+
+The files in this directory are copied unchanged from their sources. Each mark is the trademark of its owner; PartnerIT
+uses it only to name the CLI it starts, and implies no endorsement.
+
+claude.svg, copilot.svg, copilot_light.svg, opencode.svg, opencode_light.svg
+  Material Icon Theme, https://github.com/material-extensions/vscode-material-icon-theme
+  MIT licence, Copyright (c) 2025 Material Extensions; the licence text is LICENSE-material-icon-theme.
+  The files without a suffix are drawn for a dark background, the _light files for a light one.
+
+codex.svg
+  The PartnerIT owner's own drawing, from the herdr repository (Apache-2.0). It is drawn in currentColor, so it takes
+  the colour of the text next to it.
+
+pi.svg
+  Pi's logo, https://pi.dev/logo-auto.svg (downloaded 2026-12-15).
+
+Every file is plain SVG: paths and shapes with fill colours, no script, no event attribute, no link and no external
+reference (scripts/check-cli-marks.mjs checks it in every build).

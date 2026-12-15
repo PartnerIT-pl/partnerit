@@ -64,12 +64,12 @@ const refused = (cli: AgentCli) => {
 
 /**
  * The agent a new start would run: the CLI and directory last chosen in the Start agent dialog (Claude Code in the
- * home directory until one is chosen). When the core is known to refuse that CLI and another one is ready, that one.
+ * core's shared PartnerIT folder, an empty directory, until one is chosen). When the core is known to refuse that CLI and another one is ready, that one.
  */
 export function newAgentChoice(): { cli: AgentCli; directory: string } {
   const last = agentChoice.cli.value
   const cli = refused(last) ? (AGENT_CLIS.find((c) => agentClis.list?.some((s) => s.cli === c) && !refused(c)) ?? last) : last
-  return { cli, directory: agentChoice.directory.value.trim() || '~' }
+  return { cli, directory: agentChoice.directory.value.trim() }
 }
 
 /** "Claude Code, tab 3": how the notifications name the agent. */

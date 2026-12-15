@@ -56,6 +56,7 @@ import { holderWords } from '../person-text'
 import HandoverQuestion from './HandoverQuestion.vue'
 import CodeText from './ui/CodeText.vue'
 import EmptyState from './ui/EmptyState.vue'
+import CliMark from './ui/CliMark.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import SidePanel from './ui/SidePanel.vue'
@@ -579,6 +580,7 @@ async function handOver(): Promise<void> {
           <legend>{{ t('rdp.takeover.legend') }}</legend>
           <label v-for="(a, i) in candidates" :key="itemKey(a.core, a.terminal)" class="choice" data-testid="takeover-agent" :data-conversation="a.conversation">
             <input v-model="handTo" type="radio" name="takeover-agent" :value="a.conversation" :autofocus="i === 0" />
+            <CliMark :cli="a.cli" />
             <span class="choice-text">
               <span>{{ agentName(a.cli, a.terminal) }}</span>
               <span class="muted choice-detail">{{ a.current_directory }}</span>

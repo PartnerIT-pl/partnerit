@@ -45,6 +45,21 @@
   vertical-align: -0.175em;
 }
 
+/* The mark of an agent CLI next to its name (cli-marks.ts): the size of an icon, in the colours of its source (the Codex
+   mark follows the text). It never carries meaning alone: the name is beside it. */
+.cli-mark {
+  display: inline-flex;
+  flex: none;
+  inline-size: 1.125em;
+  block-size: 1.125em;
+  vertical-align: -0.175em;
+}
+
+.cli-mark > svg {
+  inline-size: 100%;
+  block-size: 100%;
+}
+
 /* ---- buttons: secondary (default), primary, quiet, danger. Danger is outlined, never filled like primary. */
 .btn {
   display: inline-flex;

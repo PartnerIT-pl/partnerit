@@ -8,10 +8,12 @@
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { connectUi } from '../access'
-import { readAgentClis } from '../agent-clis'
+import { agentDefault, readAgentClis, readAgentDefaultDirectory } from '../agent-clis'
 import { agentName, askTargets, newAgentChoice, sendToAgent, startAndSend } from '../ask-agent'
 import { hostRow } from '../kb'
 import { hostName } from '../registry'
+import { app } from '../state'
+import CliMark from './ui/CliMark.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -35,10 +37,13 @@ const NEW = -1
 const to = ref<number>(agents[0]?.tab.key ?? NEW)
 
 // What a new agent would be: read again once the core has said which CLIs it can start.
+// An empty directory is the core's shared PartnerIT folder: the line names its path once the core has said it.
 void readAgentClis()
+void readAgentDefaultDirectory(app.state?.active_core ?? null)
 const fresh = computed(() => {
   const c = newAgentChoice()
-  return t('connect.ask.newDetail', { cli: t(`agent.cli.${c.cli}`), directory: c.directory })
+  const directory = c.directory || agentDefault.path || t('connect.ask.sharedFolder')
+  return { cli: c.cli, text: t('connect.ask.newDetail', { cli: t(`agent.cli.${c.cli}`), directory }) }
 })
 
 function send(): void {
@@ -90,6 +95,7 @@ const close = () => (connectUi.ask = null)
         <legend>{{ t('connect.ask.to') }}</legend>
         <label v-for="(a, i) in agents" :key="a.tab.key" class="choice" data-testid="ask-agent" :data-tab="a.tab.key" :data-terminal="a.tab.session.id" :data-core="a.tab.session.core ?? ''">
           <input v-model="to" type="radio" name="ask-agent" :value="a.tab.key" :autofocus="i === 0" />
+          <CliMark :cli="a.cli" />
           <span class="choice-text">
             <span>{{ agentName(t, a.cli, a.tab) }}</span>
             <span class="muted choice-detail">{{ a.directory }}</span>
@@ -97,9 +103,10 @@ const close = () => (connectUi.ask = null)
         </label>
         <label class="choice" data-testid="ask-agent-new">
           <input v-model="to" type="radio" name="ask-agent" :value="NEW" :autofocus="!agents.length" />
+          <CliMark :cli="fresh.cli" />
           <span class="choice-text">
             <span>{{ t('connect.ask.new') }}</span>
-            <span class="muted choice-detail" data-testid="ask-agent-new-detail">{{ fresh }}</span>
+            <span class="muted choice-detail" data-testid="ask-agent-new-detail">{{ fresh.text }}</span>
           </span>
         </label>
       </fieldset>

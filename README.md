@@ -448,7 +448,8 @@ shows whether the launch is guarded and says plainly when it is not. Closing the
 closing the window does not, because the agent runs in the core. The working directory is the folder `PartnerIT` in
 the home of the account that runs the core (`~/PartnerIT`, or `%USERPROFILE%\PartnerIT` on Windows), created when it
 is missing, shared by all agents; leave the directory field empty for it, or type another existing directory (`~` is
-the home directory itself).
+the home directory itself). Under the empty field the dialog shows that folder's path on the core in use, and says when it
+will be created. Each CLI is shown with its mark in the dialog, in its agent's tab and wherever an agent is picked.
 
 The core reports for each CLI whether it is installed (on the `PATH` of the account's login shell) and logged in,
 without a model call and without reading a credential. A launch of a CLI that is not logged in is refused with the
@@ -777,3 +778,9 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
 
 PartnerIT is free software under the GNU Affero General Public License, version 3 (AGPL-3.0): see
 [`LICENSE`](LICENSE). Third-party components (for example the bundled `bd`) keep their own licences.
+
+The marks of the agent CLIs (`partnerit-app/ui/src/assets/cli-icons/`) are their owners' trademarks, used only to name
+each CLI. Claude Code, Copilot and OpenCode come from
+[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT, © 2025 Material
+Extensions), Pi's from [pi.dev](https://pi.dev/logo-auto.svg); the sources and the licence text are in that folder's
+`NOTICE`.

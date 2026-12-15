@@ -775,6 +775,10 @@ const VIEWS = [
   ['cores-list-clis-missing', 'dialog=cores&clis=missing'],
   ['account-menu-through', 'menu=account&cores=many&login=through&account=long'],
   ['agent-start-clis', 'dialog=agent&clis=missing'],
+  // An empty directory is the core's shared PartnerIT folder (job-1tvn): its path under the field, not yet created on a
+  // Windows core, and a core that cannot say.
+  ['agent-start-dir-windows', 'dialog=agent&defaultdir=windows'],
+  ['agent-start-dir-fail', 'dialog=agent&defaultdir=fail'],
   ['agent-refused-login', 'tab=3&agenterror=notloggedin'],
   ['agent-refused-outside', 'tab=3&agenterror=outside'],
   // The five agent CLIs (job-oltp.2): the start dialog with every login state, Pi not logged in and OpenCode without a
@@ -1200,6 +1204,11 @@ async function keyChecks(mode, extra) {
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=agent-start]')`)
     ok((await active()) === 'agent-directory', 'the dialog opens with the directory field focused', await active())
+    ok((await evaluate(`document.activeElement.value`)) === '', 'the field is empty: the shared PartnerIT folder', await evaluate(`document.activeElement.value`))
+    await waitFor(`document.querySelector('[data-testid=agent-directory-hint]')?.dataset.default === 'exists'`)
+    const hint = await evaluate(`document.querySelector('[data-testid=agent-directory-hint]').textContent`)
+    ok(hint.includes('/home/admin/PartnerIT') && (await evaluate(`document.activeElement.getAttribute('aria-describedby')`)) === 'agent-directory-hint', 'the hint under it names the folder on the core, and describes the field', hint)
+    ok((await evaluate(`document.querySelectorAll('[data-testid=agent-start] .agent-cli .cli-mark[aria-hidden=true]').length`)) === 5, 'each CLI has its mark, hidden from assistive technology', 'marks missing')
     await key('Escape')
     await sleep(200)
     ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=agent-start]'))`)), 'Escape closes the dialog', 'still open')
