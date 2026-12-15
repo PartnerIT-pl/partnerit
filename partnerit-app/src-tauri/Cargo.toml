@@ -54,6 +54,8 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 sha2 = "0.11"
 # Validation of the server address (the same version that partnerit-auth uses).
 url = "=2.5.9"
+# Opens a URL in the default browser (src/system_browser.rs); the window's own command, so no Tauri permission is involved.
+open = "=5.4.5"
 # The self-test's TOTP code of the test account (RFC 6238); only with `ui-selftest` (the versions in the lock file).
 hmac = { version = "0.13", optional = true }
 sha1 = { version = "0.11", optional = true }
