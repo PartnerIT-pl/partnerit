@@ -223,8 +223,8 @@ like the core and its terminals. A launch without working guards is visible in t
 - **Codex CLI's shell has no terminal.** Its `write_stdin` tool would type into a running program past the hooks, so
   each launch turns off the terminal mode of `exec_command`: a started program gets no input, and `write_stdin` can only
   read its output or interrupt it. Programs that need a terminal do not run in Codex's shell. A Codex launch also denies
-  starting a bare Unix shell or interpreter (`bash`, `python3`, `node` without a script or command); PowerShell and
-  `cmd` are not in that list yet.
+  starting a bare shell or interpreter (`bash`, `python3`, `node`, `powershell`, `pwsh`, `cmd` without a script or
+  command; `-NoExit`, `-NoLogo`, `-NoProfile` and `/K` alone do not count as one).
 - **Secret detection reads text only.** A secret visible in an image reaches the model unchecked and is not recorded:
   that includes the screenshots of `tmux_rdp_screenshot`, `tmux_vnc_screenshot` and `tmux_display_screenshot`, a PDF
   page returned as a picture, and text drawn in a picture or canvas of a web page (`tmux_web_screenshot` is refused

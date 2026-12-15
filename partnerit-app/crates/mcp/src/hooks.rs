@@ -275,12 +275,50 @@ const INTERACTIVE_SHELLS: &[&str] = &["bash", "sh", "zsh", "fish", "dash", "ksh"
 /// and no code option. `python` also matches `python3`, `python3.12`, ...
 const INTERACTIVE_INTERPRETERS: &[&str] =
     &["python", "ipython", "node", "nodejs", "irb", "pry", "ruby", "perl", "php", "lua", "luajit", "R", "julia", "ghci"];
+/// Windows shells: they read commands from their standard input when they get no script, no `-Command`/`-File` and no
+/// `/C`. Matched case-insensitively and with or without `.exe`.
+const INTERACTIVE_WINDOWS_SHELLS: &[&str] = &["powershell", "pwsh", "cmd"];
+/// Options that give a Windows shell its code or script (`-Command`, `-File`, `-EncodedCommand`, `/C`, `/R`) and their
+/// short forms, lowercase. `/K` is not here: it only keeps the shell open after its command.
+const WINDOWS_CODE_OPTIONS: &[&str] =
+    &["-c", "-command", "-commandwithargs", "-cwa", "-f", "-file", "-e", "-ec", "-encodedcommand", "/c", "/r"];
+/// Options of the Windows shells that take the next word as their value, so it is not a script (lowercase).
+const WINDOWS_VALUE_OPTIONS: &[&str] = &[
+    "-executionpolicy", "-ep", "-windowstyle", "-w", "-workingdirectory", "-wd", "-inputformat", "-if", "-outputformat", "-of",
+    "-configurationname", "-config", "-version", "-v", "-custompipename",
+];
 /// Options that give these programs their code (`bash -c`, `python -c`, `python -m`, `node -e`, `perl -E`, `php -r`).
 const CODE_OPTIONS: &[&str] = &["-c", "-m", "-e", "-E", "-r", "-p", "--eval", "--print", "--command", "--check"];
 /// Options that ask for the loop even when a script or code is given (`python -i`, `node -i`).
 const FORCE_INTERACTIVE: &[&str] = &["-i", "--interactive"];
 /// Options of the shells and interpreters that take the next word as their value, so it is not a script.
 const VALUE_OPTIONS: &[&str] = &["-o", "+o", "-O", "+O", "--rcfile", "--init-file", "-W", "-X", "--require", "--import", "--loader", "-I", "-C"];
+
+/// The lowercase name of a Windows shell (`PowerShell.exe` gives `powershell`), or `None`.
+fn windows_shell(base: &str) -> Option<String> {
+    let lower = base.to_ascii_lowercase();
+    let name = lower.strip_suffix(".exe").unwrap_or(&lower);
+    INTERACTIVE_WINDOWS_SHELLS.contains(&name).then(|| name.to_string())
+}
+
+/// `powershell`, `pwsh` or `cmd` with only options that keep it interactive (`-NoExit`, `-NoLogo`, `-NoProfile`, `/K`).
+/// A script, a command word or a code option (`-Command`, `-File`, `/C`) means it runs something and ends.
+fn windows_interactive(name: String, args: &[&str]) -> Option<String> {
+    let mut it = args.iter();
+    while let Some(w) = it.next() {
+        let lower = w.to_ascii_lowercase();
+        if WINDOWS_CODE_OPTIONS.contains(&lower.as_str()) {
+            return None;
+        }
+        if WINDOWS_VALUE_OPTIONS.contains(&lower.as_str()) {
+            it.next();
+        } else if !lower.starts_with('-') && !lower.starts_with('/') {
+            // A bare word is a script or a command (`powershell script.ps1`, `cmd /k dir`).
+            return None;
+        }
+    }
+    Some(format!("{INTERACTIVE_LABEL}{name}"))
+}
 
 /// A bare interactive shell or interpreter: `bash`, `sh -i`, `python3`, `node`, `irb` with no script and no code
 /// option, or with `-i`. Denied for Codex CLI launches (owner's decision 2026-12-15, Codex design open question 6):
@@ -290,7 +328,10 @@ const VALUE_OPTIONS: &[&str] = &["-o", "+o", "-O", "+O", "--rcfile", "--init-fil
 /// its standard input (a database client, a remote-access tool under another name, a script of the agent's own) is not
 /// recognised here.
 pub fn interactive_program(words: &[&str]) -> Option<String> {
-    let base = words.first()?.rsplit('/').next().unwrap_or("");
+    let base = words.first()?.rsplit(['/', '\\']).next().unwrap_or("");
+    if let Some(windows) = windows_shell(base) {
+        return windows_interactive(windows, &words[1..]);
+    }
     let label = || Some(format!("{INTERACTIVE_LABEL}{base}"));
     let python = base.strip_prefix("python").is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'));
     let shell = INTERACTIVE_SHELLS.contains(&base);
@@ -532,6 +573,14 @@ mod tests {
             ("env FOO=1 python3", "python3"),
             ("cat setup.txt | bash", "bash"),
             ("cd /srv && bash", "bash"),
+            ("powershell", "powershell"),
+            ("PowerShell.exe -NoExit", "powershell"),
+            ("pwsh -NoLogo -NoProfile", "pwsh"),
+            ("'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -NoExit", "powershell"),
+            ("pwsh -ExecutionPolicy Bypass -NoExit", "pwsh"),
+            ("cmd", "cmd"),
+            ("CMD.EXE /K", "cmd"),
+            ("cmd /q /k", "cmd"),
         ];
         for (cmd, program) in deny {
             let d = decide(CliKind::Codex, claude_bash(cmd));
@@ -554,6 +603,16 @@ mod tests {
             "deno run main.ts",
             "echo bash",
             "ls -la",
+            "powershell -Command Get-Date",
+            "pwsh -NoProfile -c 'ls'",
+            "powershell.exe -File deploy.ps1",
+            "POWERSHELL -EncodedCommand AAAA",
+            "powershell script.ps1",
+            "pwsh -NoExit -Command Get-Date",
+            "cmd /C dir",
+            "cmd.exe /c echo 1",
+            "cmd /k dir",
+            "echo powershell",
         ];
         for cmd in allow {
             let d = decide(CliKind::Codex, claude_bash(cmd));
