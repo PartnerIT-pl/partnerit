@@ -108,6 +108,17 @@ pub fn credential_file(path: &str) -> Option<CredentialFile> {
     if matches!(name, "auth.json" | "mcp-auth.json" | "oauth.json") && (ends(&[".pi", "agent", name]) || parent == "pi-agent") {
         return Some(TOKEN_FILE);
     }
+    // Codex CLI's login (job-oltp): `auth.json` in the user's `~/.codex`, and in the `codex-home` a PartnerIT launch
+    // makes, where it is a link to the user's file. A `CODEX_HOME` elsewhere is not recognised by its path.
+    if name == "auth.json" && (parent == ".codex" || parent == "codex-home") {
+        return Some(TOKEN_FILE);
+    }
+    // OpenCode's credential files (job-oltp) in its data directory (`~/.local/share/opencode`): `auth.json` of the
+    // versions before 2.5 and `mcp-auth.json`. OpenCode 2.5 keeps its logins in `opencode.db`, next to the sessions,
+    // which is not listed (a read of it is a read of the sessions as well).
+    if matches!(name, "auth.json" | "mcp-auth.json") && ends(&["share", "opencode", name]) {
+        return Some(TOKEN_FILE);
+    }
     None
 }
 
@@ -195,6 +206,10 @@ mod tests {
             ("~/.pi/agent/mcp-auth.json", "file.credential.token-file"),
             ("/home/u/.pi/agent/oauth.json", "file.credential.token-file"),
             ("/run/user/1000/partnerit/launch-x/pi-agent/auth.json", "file.credential.token-file"),
+            ("/home/u/.codex/auth.json", "file.credential.token-file"),
+            ("/run/user/1000/partnerit/launch-x/codex-home/auth.json", "file.credential.token-file"),
+            ("~/.local/share/opencode/auth.json", "file.credential.token-file"),
+            ("/home/u/.local/share/opencode/mcp-auth.json", "file.credential.token-file"),
         ] {
             assert_eq!(credential_file(p).map(|c| c.rule), Some(rule), "{p}");
         }
@@ -211,6 +226,8 @@ mod tests {
             "README.md",
             "/home/u/.pi/agent/settings.json",
             "/srv/app/auth.json",
+            "/home/u/.codex/config.toml",
+            "/home/u/.local/share/opencode/opencode.db",
             "",
         ] {
             assert_eq!(credential_file(p), None, "{p}");
@@ -219,7 +236,7 @@ mod tests {
 
     #[test]
     fn shell_reads_of_credential_files() {
-        for c in ["cat ~/.ssh/id_rsa", "sudo cat /etc/shadow", "ls; head -n 3 .env", "grep -i pass ~/.pgpass", "while read l; do :; done < .env", "x=1 tail /home/u/.kube/config | wc -l", "cat ~/.pi/agent/auth.json"] {
+        for c in ["cat ~/.ssh/id_rsa", "sudo cat /etc/shadow", "ls; head -n 3 .env", "grep -i pass ~/.pgpass", "while read l; do :; done < .env", "x=1 tail /home/u/.kube/config | wc -l", "cat ~/.pi/agent/auth.json", "jq . ~/.codex/auth.json"] {
             assert!(credential_file_in_command(c).is_some(), "{c}");
         }
         for c in ["ls -la ~/.ssh/id_rsa", "chmod 600 ~/.ssh/id_rsa", "cat notes.txt", "echo .env", "cat README.md > .env", "ssh-add -l"] {
