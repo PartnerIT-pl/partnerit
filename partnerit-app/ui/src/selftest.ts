@@ -32,7 +32,7 @@
 //            the window shows the login screen (an expired ticket ends no session in the core, so no end notice is given)
 //   agent-missing  start with the stored login, a PATH without the agent CLIs and a bundled `bd` that fails its checksum (a copy in
 //            PARTNERIT_SIDECAR_DIR): the tools are offered without `bd`; "Start agent" for each CLI says it is not installed, in the
-//            tab, and leaves no process and no launch directory; the form's first default is exactly "~" (job-8vg.49)
+//            tab, and leaves no process and no launch directory; the form's first default is exactly empty, the core's shared PartnerIT folder (job-8vg.49, job-1tvn)
 //   agent-children  start with the stored login, the stand-in first on PATH and an empty HOME: closing a tab ends the program's child
 //            processes too (its MCP bridge and a process it spawned in its group), not only the program; a launch in `~` is
 //            guarded and writes nothing into that directory (the script lists it afterwards)
@@ -1552,10 +1552,10 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     ;(byId(`agent-cli-${cli}`) as HTMLInputElement).click()
     const field = byId('agent-directory') as HTMLInputElement
     // The window opens on the owner's desktop and the form focuses this field, so a key pressed there can land in it. The
-    // default is checked exactly ("~"; later opens keep the last directory); a value that differs says whether it came from
+    // default is checked exactly (empty, the core's shared PartnerIT folder; later opens keep the last directory); a value that differs says whether it came from
     // real typing (an input event the page did not dispatch itself is `isTrusted`), so a stray key is told from a wrong default.
-    if (firstOpen && field.value !== '~') {
-      throw new Error(`the directory field holds "${field.value}", expected "~"${strayInput.length ? ` (real keyboard input reached the page meanwhile: ${strayInput.join(', ')})` : ''}`)
+    if (firstOpen && field.value !== '') {
+      throw new Error(`the directory field holds "${field.value}", expected an empty field${strayInput.length ? ` (real keyboard input reached the page meanwhile: ${strayInput.join(', ')})` : ''}`)
     }
     field.value = directory
     field.dispatchEvent(new Event('input'))

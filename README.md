@@ -441,11 +441,14 @@ the core runs. Closing the window ends nothing: the core keeps its terminals, se
 <details>
 <summary><b>Agents</b>: launch, your own configuration, what stays out</summary>
 
-"Start agent" (Ctrl+Shift+N) starts the CLI in a new tab, in a working directory you choose, with PartnerIT's MCP
+"Start agent" (Ctrl+Shift+N) starts the CLI in a new tab, with PartnerIT's MCP
 server on a private socket and a launch directory with hooks, instructions and deny rules. The CLI starts
 `partnerit-core mcp-bridge` as its MCP server and `partnerit-core hook-bridge` as its hook command. Each agent tab
 shows whether the launch is guarded and says plainly when it is not. Closing the tab or logging out ends the agent;
-closing the window does not, because the agent runs in the core.
+closing the window does not, because the agent runs in the core. The working directory is the folder `PartnerIT` in
+the home of the account that runs the core (`~/PartnerIT`, or `%USERPROFILE%\PartnerIT` on Windows), created when it
+is missing, shared by all agents; leave the directory field empty for it, or type another existing directory (`~` is
+the home directory itself).
 
 The core reports for each CLI whether it is installed (on the `PATH` of the account's login shell) and logged in,
 without a model call and without reading a credential. A launch of a CLI that is not logged in is refused with the

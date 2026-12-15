@@ -194,14 +194,40 @@ pub async fn one_cli_state(cli: CliKind, env: BTreeMap<String, String>) -> Resul
         .map_err(|e| ApiError::with("agent_start_failed", json!({ "detail": e.to_string() })))
 }
 
-/// The working directory the user chose: empty means the home directory, `~` and `~/…` are under it; the result must
-/// be an absolute path of an existing directory.
+/// The name of the shared default working directory in the home of the core's account (owner's decision, 2026-12-15).
+pub const DEFAULT_DIRECTORY_NAME: &str = "PartnerIT";
+
+/// The shared default working directory of agents on this core: `PartnerIT` in the account's home, written with the
+/// separators of the core's own operating system (the window may run on another one, for example through a jumphost).
+pub fn default_directory(home: Option<&Path>) -> Result<PathBuf, ApiError> {
+    home.map(|h| h.join(DEFAULT_DIRECTORY_NAME)).ok_or_else(|| ApiError::with("agent_directory_invalid", json!({ "detail": "" })))
+}
+
+/// Creates `path` and the missing parents; an existing directory is not an error and keeps its permissions. On Unix a
+/// new directory is owner-only (0700); on Windows it inherits the access list of the profile.
+fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+/// The working directory the user chose. Empty means the shared default folder [`DEFAULT_DIRECTORY_NAME`] in the home
+/// directory, which is created when missing (only this case creates anything). `~` is the home directory itself and
+/// `~/…` is under it, so an explicit choice never becomes the default. Any other value must be an absolute path. The
+/// result is an absolute path of an existing directory.
 pub fn resolve_directory(input: &str, home: Option<&Path>) -> Result<PathBuf, ApiError> {
     let invalid = |detail: &str| ApiError::with("agent_directory_invalid", json!({ "detail": detail }));
     let input = input.trim();
     let path = match (input, home) {
-        ("", Some(h)) | ("~", Some(h)) => h.to_path_buf(),
-        ("", None) | ("~", None) => return Err(invalid("")),
+        ("", _) => {
+            let path = default_directory(home)?;
+            create_private_directory(&path).map_err(|_| invalid(&path.display().to_string()))?;
+            path
+        }
+        ("~", Some(h)) => h.to_path_buf(),
+        ("~", None) => return Err(invalid("")),
         (s, Some(h)) if s.starts_with("~/") || (cfg!(windows) && s.starts_with("~\\")) => h.join(&s[2..]),
         (s, _) => PathBuf::from(s),
     };
@@ -984,7 +1010,8 @@ impl Agents {
 pub struct StartRequest {
     /// `claude` or `copilot`.
     pub cli: String,
-    /// The working directory; empty means the home directory.
+    /// The working directory; empty means the shared `PartnerIT` folder in the core account's home (created when
+    /// missing), `~` the home directory itself.
     pub directory: String,
     pub cols: u16,
     pub rows: u16,
@@ -1019,6 +1046,21 @@ pub async fn agent_start(services: &Arc<crate::services::Services>, manager: &Ma
 /// every call).
 pub async fn agent_clis() -> Vec<AgentCli> {
     cli_states(probe_env(|k| std::env::var(k).ok())).await.iter().map(AgentCli::of).collect()
+}
+
+/// Where an empty working directory leads on this core: the shared `PartnerIT` folder in the home of the account that
+/// runs the core, in this core's own notation. Read-only: the folder is created only when an agent starts with it.
+pub fn agent_default_directory() -> Result<DefaultDirectory, ApiError> {
+    let path = default_directory(home_dir().as_deref())?;
+    Ok(DefaultDirectory { path: path.display().to_string(), exists: path.is_dir() })
+}
+
+/// The answer of `agent_default_directory`.
+#[derive(Debug, Serialize)]
+pub struct DefaultDirectory {
+    pub path: String,
+    /// Whether the folder exists already (it is created at the first launch that uses it).
+    pub exists: bool,
 }
 
 /// The agent launches of this login (the page reads them once, then follows `agents`).
@@ -1103,7 +1145,7 @@ mod tests {
         std::fs::write(home.join("file"), "x").unwrap();
         // Without the extended-length prefix on Windows (job-213); the same as canonicalize elsewhere.
         let canon = |p: &Path| partnerit_agents::launcher::canonical(p).unwrap();
-        assert_eq!(resolve_directory("", Some(&home)).unwrap(), canon(&home));
+        assert_eq!(resolve_directory("~", Some(&home)).unwrap(), canon(&home));
         assert_eq!(resolve_directory("  ~ ", Some(&home)).unwrap(), canon(&home));
         assert_eq!(resolve_directory("~/work", Some(&home)).unwrap(), canon(&home.join("work")));
         assert_eq!(resolve_directory(home.join("work").to_str().unwrap(), None).unwrap(), canon(&home.join("work")));
@@ -1111,6 +1153,42 @@ mod tests {
             assert_eq!(resolve_directory(bad, Some(&home)).unwrap_err().code, "agent_directory_invalid", "{bad}");
         }
         assert_eq!(resolve_directory("", None).unwrap_err().code, "agent_directory_invalid");
+    }
+
+    /// Owner's decision, 2026-12-15: an empty directory is the shared `PartnerIT` folder in the home, created when
+    /// missing (owner-only on Unix), never an error when it exists, and only the empty value creates it.
+    #[test]
+    fn the_empty_directory_is_the_shared_folder_created_when_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = home.join(DEFAULT_DIRECTORY_NAME);
+        assert_eq!(default_directory(Some(&home)).unwrap(), shared);
+        assert_eq!(default_directory(None).unwrap_err().code, "agent_directory_invalid");
+        // An explicit choice neither creates the folder nor becomes it.
+        resolve_directory("~", Some(&home)).unwrap();
+        assert!(resolve_directory("~/PartnerIT", Some(&home)).is_err());
+        assert!(!shared.exists());
+        let canon = |p: &Path| partnerit_agents::launcher::canonical(p).unwrap();
+        assert_eq!(resolve_directory("", Some(&home)).unwrap(), canon(&shared));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&shared).unwrap().permissions()) & 0o777, 0o700);
+        // It exists now: no error, and its files stay.
+        std::fs::write(shared.join("keep"), "x").unwrap();
+        assert_eq!(resolve_directory("  ", Some(&home)).unwrap(), canon(&shared));
+        assert!(shared.join("keep").is_file());
+        assert_eq!(resolve_directory("~/PartnerIT", Some(&home)).unwrap(), canon(&shared));
+        // A file in its place is an invalid directory, not a panic.
+        let other = d.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(DEFAULT_DIRECTORY_NAME), "x").unwrap();
+        assert_eq!(resolve_directory("", Some(&other)).unwrap_err().code, "agent_directory_invalid");
+    }
+
+    #[test]
+    fn the_default_directory_is_reported_without_creating_it() {
+        let d = agent_default_directory().map(|r| r.path).unwrap_or_default();
+        assert!(d.is_empty() || d.ends_with(DEFAULT_DIRECTORY_NAME), "{d}");
     }
 
     #[test]

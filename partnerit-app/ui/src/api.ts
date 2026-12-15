@@ -689,6 +689,13 @@ export interface HoldView {
 
 export type AgentCli = 'claude' | 'copilot' | 'codex' | 'opencode' | 'pi'
 
+export interface AgentDefaultDirectory {
+  /** The shared `PartnerIT` folder in the home of the core's account, in the core's own notation (`/` or `\\`). */
+  path: string
+  /** Whether it exists already; an agent started with an empty directory creates it. */
+  exists: boolean
+}
+
 /**
  * The state of one agent CLI on the core in use (the core's command `agent_clis`, crates/services/src/agents.rs).
  * `login` is null when the CLI is not installed; `outside_path` names where it was found outside the core's search
@@ -1312,6 +1319,8 @@ export const api = {
   logout: () => invoke<void>('logout'),
   /** The agent CLIs of the core in use: installed, logged in. */
   agentClis: () => invoke<AgentCliState[]>('agent_clis'),
+  /** Where an empty working directory leads on the core (`core`, or the one in use): read-only, creates nothing. */
+  agentDefaultDirectory: (core?: string | null) => invoke<AgentDefaultDirectory>('agent_default_directory', on(core)),
   serverUrlSet: (url: string) => invoke<void>('server_url_set', { url }),
   /** Ends every terminal, session and agent and restarts the application in the mode: a normal build does not answer. */
   workModeSet: (mode: WorkMode) => invoke<void>('work_mode_set', { mode }),
