@@ -2866,7 +2866,8 @@
       "save": "Save",
       "add": "Add",
       "saved": "Saved: {protocol} for {host}.",
-      "added": "Added: {protocol} for {host}."
+      "added": "Added: {protocol} for {host}.",
+      "viaPlaceholder": "account@host:22"
     },
     "picker": {
       "title": "Connect to a host",

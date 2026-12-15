@@ -1429,3 +1429,22 @@
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
+
+/* A fieldset is as wide as its widest unbreakable content by default: in a narrow window or at large text a long
+   address would push the dialog sideways. The groups take the dialog's width, and long addresses break. */
+.connect-dialog fieldset,
+.access-entry-dialog fieldset,
+.ask-agent fieldset {
+  min-inline-size: 0;
+}
+
+.connect-way .choice-text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A mark with a date ("gone from the configuration since …") wraps rather than run past a narrow box. */
+.access-marks .badge {
+  max-inline-size: 100%;
+  white-space: normal;
+}

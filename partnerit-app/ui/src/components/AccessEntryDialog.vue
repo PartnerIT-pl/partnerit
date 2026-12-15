@@ -166,7 +166,7 @@ const blur = (k: string) => validate(false, k)
           </FormField>
           <FormField v-if="protocol === 'vnc'" id="access-via" :label="t('connect.field.via')" :hint="t('connect.entry.viaHint')" :error="errors.via">
             <template #default="{ describedby, invalid }">
-              <input class="input" id="access-via" v-model="f.via" type="text" name="via" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="account@host:22" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="access-entry-via" @blur="blur('via')" />
+              <input class="input" id="access-via" v-model="f.via" type="text" name="via" autocomplete="off" autocapitalize="none" spellcheck="false" :placeholder="t('connect.entry.viaPlaceholder')" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="access-entry-via" @blur="blur('via')" />
             </template>
           </FormField>
         </template>
