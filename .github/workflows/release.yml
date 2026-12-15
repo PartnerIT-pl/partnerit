@@ -37,7 +37,7 @@
 # component added), and the core as a .zip with the program and bd, for a jumphost. The matrix entry's
 # "components" lists what a system can build; the Build step drops the rest of the requested components. scripts/release.sh,
 # sidecars/build-core.sh and sidecars/fetch.sh run in Git Bash with the MSVC toolchain of the runner. The Tauri CLI is pinned
-# to the version whose bundler the NSIS template was copied from: change both together.
+# to the version whose bundler the NSIS template was copied from (the version and its sha256 sums are in the Tauri CLI step of .github/actions/build-system): change both together.
 #
 # The release version is compiled into every binary through the environment variable PARTNERIT_VERSION, which
 # scripts/release.sh exports for all its builds (so each build step here gets it by running release.sh).
@@ -91,7 +91,6 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       skip: ${{ steps.plan.outputs.skip }}
-      matrix: ${{ steps.plan.outputs.matrix }}
       version: ${{ steps.plan.outputs.version }}
       sha: ${{ steps.plan.outputs.sha }}
       only: ${{ steps.plan.outputs.only }}
@@ -140,172 +139,107 @@ jobs:
           systems=false
           case ",$only," in *,app,*|*,core,*) systems=true ;; esac
           skip=false
-          matrix='['
-          sep=''
           for os in ${oses//,/ }; do
             case "$os" in
-              linux) entry='{"os":"linux","runner":"ubuntu-22.04","blocked":false,"components":"app,core"}' ;;
-              linux-arm64) entry='{"os":"linux-arm64","runner":"ubuntu-22.04-arm","blocked":false,"components":"app,core"}' ;;
-              macos) entry='{"os":"macos","runner":"macos-latest","blocked":false,"components":"app,core"}' ;;
-              windows) entry='{"os":"windows","runner":"windows-latest","blocked":false,"components":"app,core"}' ;;
+              linux|linux-arm64|macos|windows) ;;
               *) echo "::error::unknown system '$os'"; exit 1 ;;
             esac
-            matrix="$matrix$sep$entry"; sep=','
           done
-          matrix="$matrix]"
           {
-            echo "skip=$skip"; echo "matrix=$matrix"; echo "version=$version"; echo "sha=$sha"
+            echo "skip=$skip"; echo "version=$version"; echo "sha=$sha"
             echo "only=$only"; echo "publish=$publish"; echo "repos=$repos"; echo "oses=$oses"
             echo "image=$image"; echo "systems=$systems"
           } >> "$GITHUB_OUTPUT"
 
-  build:
-    name: build ${{ matrix.os }}
+  # One job per system (named "build <os>", which scripts/release.sh reads), so that a job can wait for the one system it
+  # needs: arch-aarch64 only for linux-arm64, "repositories" only for the Linux systems. The steps are in the composite
+  # action .github/actions/build-system. A system not in the run's list (the plan's "oses") is skipped.
+  build-linux:
+    name: build linux
     needs: plan
-    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.systems == 'true'
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    env:
-      VERSION: ${{ needs.plan.outputs.version }}
-      ONLY: ${{ needs.plan.outputs.only }}
-      PUBLISH: ${{ needs.plan.outputs.publish }}
-      GH_TOKEN: ${{ github.token }}
+    if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.systems == 'true' && contains(format(',{0},', needs.plan.outputs.oses), ',linux,') }}
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
 
-      # Blocked systems skip the toolchain: release.sh stops before it builds anything.
-      - uses: actions/setup-node@v7
-        if: ${{ !matrix.blocked }}
+      - uses: ./.github/actions/build-system
         with:
-          node-version: lts/*
+          os: linux
+          version: ${{ needs.plan.outputs.version }}
+          only: ${{ needs.plan.outputs.only }}
+          publish: ${{ needs.plan.outputs.publish }}
+          gpg-private-key: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          gpg-passphrase: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+          github-token: ${{ github.token }}
 
-      - uses: dtolnay/rust-toolchain@stable
-        if: ${{ !matrix.blocked }}
-
-      # A run of a tag saves its cache under the tag's own ref, which no later run can read (a run restores the caches of its
-      # ref and of the default branch), so only the runs on main (development builds) save: they keep the cache that the
-      # tag runs restore fresh, and the tag runs skip a 1 GB upload and do not push useful caches out of the 10 GB limit.
-      - uses: Swatinem/rust-cache@v2
-        if: ${{ !matrix.blocked }}
+  build-linux-arm64:
+    name: build linux-arm64
+    needs: plan
+    if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.systems == 'true' && contains(format(',{0},', needs.plan.outputs.oses), ',linux-arm64,') }}
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v7
         with:
-          save-if: ${{ github.event_name != 'push' }}
-          workspaces: |
-            partnerit-app
-            partnerit-core
+          ref: ${{ needs.plan.outputs.sha }}
 
-      - name: Linux libraries for the window
-        if: ${{ startsWith(matrix.os, 'linux') }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config file patchelf \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
-
-      - name: Tauri CLI
-        if: ${{ !matrix.blocked && contains(matrix.components, 'app') && contains(needs.plan.outputs.only, 'app') }}
-        run: cargo install tauri-cli --version 2.13.0 --locked
-
-      # The terminal core's .deb and .rpm are made by cargo-deb and cargo-generate-rpm (Linux only). The cache action
-      # keeps ~/.cargo/bin between runs, so they are compiled only when the cache is cold.
-      - name: Packaging tools for the core
-        if: ${{ startsWith(matrix.os, 'linux') && contains(needs.plan.outputs.only, 'core') }}
-        run: |
-          cargo deb --version >/dev/null 2>&1 || cargo install cargo-deb --version 3.8.0 --locked
-          cargo generate-rpm --version >/dev/null 2>&1 || cargo install cargo-generate-rpm --version 0.21.1 --locked
-
-      # Only the requested components this system can build (matrix "components"); with none left nothing is built and
-      # the steps that keep or upload files are skipped.
-      - name: Build
-        id: build
-        shell: bash
-        run: |
-          set -eu
-          only=""
-          for c in ${ONLY//,/ }; do
-            case ",${{ matrix.components }}," in *",$c,"*) only="${only:+$only,}$c" ;; esac
-          done
-          if [ -z "$only" ]; then
-            echo "Nothing of '$ONLY' can be built for ${{ matrix.os }} (it builds: ${{ matrix.components }})."
-            echo "built=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          [ "$only" = "$ONLY" ] || echo "::notice::${{ matrix.os }} builds '$only' of '$ONLY' (it builds: ${{ matrix.components }})"
-          echo "built=true" >> "$GITHUB_OUTPUT"
-          scripts/release.sh "$VERSION" --only "$only" --os "${{ matrix.os }}"
-
-      - name: Keep the files as run artifacts
-        if: ${{ !matrix.blocked && steps.build.outputs.built == 'true' && needs.plan.outputs.publish != 'true' }}
-        uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/build-system
         with:
-          name: partnerit-${{ matrix.os }}
-          path: dist/release/${{ needs.plan.outputs.version }}/*
-          if-no-files-found: error
+          os: linux-arm64
+          version: ${{ needs.plan.outputs.version }}
+          only: ${{ needs.plan.outputs.only }}
+          publish: ${{ needs.plan.outputs.publish }}
+          gpg-private-key: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          gpg-passphrase: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+          github-token: ${{ github.token }}
 
-      # The signature changes the rpm file, so it is made before the checksums and the upload. Without the secret the files
-      # go out unsigned (a warning), and the job "repositories" fails with a message that names the secret.
-      - name: Sign the rpm files
-        if: ${{ startsWith(matrix.os, 'linux') && needs.plan.outputs.publish == 'true' }}
-        shell: bash
-        env:
-          PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
-          PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
-        run: |
-          set -eu
-          if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
-            echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the rpm files of ${{ matrix.os }} are published unsigned and cannot enter the DNF repository"
-            exit 0
-          fi
-          scripts/repos.sh sign-rpms "$PWD/dist/release/$VERSION"
+  build-windows:
+    name: build windows
+    needs: plan
+    if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.systems == 'true' && contains(format(',{0},', needs.plan.outputs.oses), ',windows,') }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
 
-      # The Arch packages of this system (x86_64: release.sh repackaged the .deb files in an archlinux container) get a
-      # detached .sig each. The aarch64 ones are made and signed by the job arch-aarch64 below.
-      - name: Sign the Arch packages
-        if: ${{ matrix.os == 'linux' && needs.plan.outputs.publish == 'true' }}
-        shell: bash
-        env:
-          PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
-          PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
-        run: |
-          set -eu
-          if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
-            echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the Arch packages are published unsigned and cannot enter the pacman repository"
-            exit 0
-          fi
-          scripts/arch.sh sign "$PWD/dist/release/$VERSION"
+      - uses: ./.github/actions/build-system
+        with:
+          os: windows
+          version: ${{ needs.plan.outputs.version }}
+          only: ${{ needs.plan.outputs.only }}
+          publish: ${{ needs.plan.outputs.publish }}
+          gpg-private-key: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          gpg-passphrase: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+          github-token: ${{ github.token }}
 
-      - name: Attach the files to the release
-        if: ${{ !matrix.blocked && steps.build.outputs.built == 'true' && needs.plan.outputs.publish == 'true' }}
-        shell: bash
-        run: |
-          set -eu
-          cd "dist/release/$VERSION"
-          # The checksum file of this system, from the final bytes (the signatures are done). The aarch64 Arch packages are
-          # made later by the job arch-aarch64, which adds them to SHA256SUMS-linux-arm64.
-          # release.sh on the runner also writes SHA256SUMS for what it built; SHA256SUMS-<os> is the one the release carries.
-          rm -f SHA256SUMS
-          "$GITHUB_WORKSPACE/scripts/checksums.sh" write . "SHA256SUMS-${{ matrix.os }}"
-          # The release is made by scripts/release.sh, or here when it is still missing (a tag pushed by hand); wait for it for up to an hour.
-          if [ "${{ github.event_name }}" = push ]; then
-            pre=""; case "$VERSION" in *-*) pre="--prerelease" ;; esac
-            gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes $pre \
-              || echo "gh release create failed (another job or scripts/release.sh may have made the release first); waiting for it below"
-          fi
-          for _ in $(seq 1 120); do
-            gh release view "$VERSION" >/dev/null 2>&1 && break
-            sleep 30
-          done
-          gh release upload "$VERSION" --clobber -- *
+  build-macos:
+    name: build macos
+    needs: plan
+    if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.systems == 'true' && contains(format(',{0},', needs.plan.outputs.oses), ',macos,') }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - uses: ./.github/actions/build-system
+        with:
+          os: macos
+          version: ${{ needs.plan.outputs.version }}
+          only: ${{ needs.plan.outputs.only }}
+          publish: ${{ needs.plan.outputs.publish }}
+          gpg-private-key: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          gpg-passphrase: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+          github-token: ${{ github.token }}
 
   # The official archlinux image exists for x86_64 only, so the aarch64 Arch packages (for Arch Linux ARM) are repackaged
   # here, on an x86_64 runner, from the arm64 .deb files the job "build linux-arm64" uploaded (scripts/arch.sh builds them
   # with CARCH=aarch64: nothing is executed for the target). Skipped when that system was not built or nothing is published.
   arch-aarch64:
-    needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && contains(needs.plan.outputs.oses, 'linux-arm64') && needs.plan.outputs.systems == 'true' }}
+    needs: [plan, build-linux-arm64]
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.systems == 'true' && needs.build-linux-arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -506,12 +440,13 @@ jobs:
           done
           gh release upload "$VERSION" --clobber -- *
 
-  # The DNF and APT indexes need the files of every system, so this waits for all the build jobs (!cancelled(): one system's
-  # failure must not leave the Linux packages out of them, but a cancelled run publishes nothing). A pre-release does not
+  # The DNF and APT indexes need the rpm and deb files and the Arch packages, so this waits for the two Linux build jobs and
+  # arch-aarch64, not for Windows and macOS (!cancelled(): one system's failure must not leave the Linux packages out of
+  # them, but a cancelled run publishes nothing). A pre-release does not
   # enter the repositories (scripts/repos.sh would only report it), so the job is not started for one. A run with repositories off (scripts/release.sh --local, which starts repos.yml itself after its
   # own machine's files are uploaded as well) does not do this.
   repositories:
-    needs: [plan, build, arch-aarch64]
+    needs: [plan, build-linux, build-linux-arm64, arch-aarch64]
     if: ${{ !cancelled() && needs.plan.outputs.systems == 'true' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.repos == 'true' && !contains(needs.plan.outputs.version, '-') }}
     permissions:
       contents: write

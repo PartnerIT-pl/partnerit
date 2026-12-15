@@ -122,7 +122,7 @@ trap cleanup EXIT
 os_family() { echo "${1%-arm64}"; }
 
 # Why a component cannot be built for an operating system yet (empty when it can).
-# Nothing is blocked now: the window and the core build for every system (the workflow's matrix lists what each runner
+# Nothing is blocked now: the window and the core build for every system (the workflow's build jobs list what each runner
 # builds). An entry would look like:  windows:app) echo "the reason" ;;
 blocked_reason() { # <component> <os>
   case "$2:$1" in

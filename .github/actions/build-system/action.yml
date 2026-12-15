@@ -1,0 +1,225 @@
+# The steps every system's build job of release.yml shares (job "build <os>"): the toolchains, the Tauri CLI, the build by
+# scripts/release.sh, the signatures and the upload to the release. The jobs differ only in their runner and in what they
+# pass here, so the steps are written once. The caller checks the repository out first (this action lives in it).
+name: Build a system
+description: Builds the window and the terminal core of one system with scripts/release.sh and uploads the files
+
+inputs:
+  os:
+    description: "System: linux, linux-arm64, windows or macos"
+    required: true
+  version:
+    description: "Release version, vMAJOR.MINOR.PATCH"
+    required: true
+  only:
+    description: "Components requested for the release, comma separated (app, core, server)"
+    required: true
+  publish:
+    description: "true: attach the files to the GitHub release; otherwise keep them as run artifacts"
+    required: true
+  components:
+    description: "Components this system can build, comma separated"
+    required: false
+    default: "app,core"
+  gpg-private-key:
+    description: "Armored private signing key of the project (secret PARTNERIT_GPG_PRIVATE_KEY); empty publishes unsigned files"
+    required: false
+    default: ""
+  gpg-passphrase:
+    description: "Passphrase of the signing key (secret PARTNERIT_GPG_PASSPHRASE)"
+    required: false
+    default: ""
+  github-token:
+    description: "Token for gh (the release)"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The npm cache is keyed by the lockfile of the window's interface (release.sh runs `npm ci` there).
+    - uses: actions/setup-node@v7
+      with:
+        node-version: lts/*
+        cache: npm
+        cache-dependency-path: partnerit-app/ui/package-lock.json
+
+    - uses: dtolnay/rust-toolchain@stable
+
+    # A run of a tag saves its cache under the tag's own ref, which no later run can read (a run restores the caches of its
+    # ref and of the default branch), so only the runs on main (development builds) save: they keep the cache that the
+    # tag runs restore fresh, and the tag runs skip a 1 GB upload and do not push useful caches out of the 10 GB limit.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.event_name != 'push' }}
+        workspaces: |
+          partnerit-app
+          partnerit-core
+
+    - name: Linux libraries for the window
+      if: ${{ startsWith(inputs.os, 'linux') }}
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends build-essential pkg-config file patchelf \
+          libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
+
+    # The Tauri CLI from the official release asset of the pinned version (cargo-tauri-<target>.tgz or .zip on the release
+    # tauri-cli-v<version> of tauri-apps/tauri) instead of compiling it, which took about 6 minutes on Linux. The asset must
+    # match the sha256 pinned here, and must run and report the pinned version; on any failure the CLI is compiled with
+    # `cargo install --locked` as before. The pinned version is the one whose bundler the NSIS template of the Windows
+    # installer was copied from (packaging/windows/installer.nsi): change the version, the sums and the template together.
+    # The sums are those of the release assets (read with `gh release view tauri-cli-v<version> --repo tauri-apps/tauri
+    # --json assets` and checked against the downloaded files).
+    - name: Tauri CLI
+      if: ${{ contains(inputs.components, 'app') && contains(inputs.only, 'app') }}
+      shell: bash
+      run: |
+        set -u
+        version=2.13.0
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64)    target=x86_64-unknown-linux-gnu;   ext=tgz; sum=b1c20ce3911604d27a61b7c7db67bf621e316c6e9d75f52c4b77d78c7069d42a ;;
+          Linux-ARM64)  target=aarch64-unknown-linux-gnu;  ext=tgz; sum=b10e939afea858b388d9383fdf2a3d045d024ade5bcae5045251b1c0b9a3562e ;;
+          Windows-X64)  target=x86_64-pc-windows-msvc;     ext=zip; sum=bc23ef46bd4fa12d8492a7b47c671b3da91aaff1599d127a39782d6fbd87d154 ;;
+          macOS-X64)    target=x86_64-apple-darwin;        ext=zip; sum=afc5a3ac0bf7f598048ac185bbd86a287eb38b565ab39794de2cd121a4f6626c ;;
+          macOS-ARM64)  target=aarch64-apple-darwin;       ext=zip; sum=222e3bf173cb79d80075dcabdc8df6c4def0776bdcd9229893cb410c64b635f4 ;;
+          *)            target=""; ext=""; sum="" ;;
+        esac
+        bin="$HOME/.cargo/bin"
+        has_pinned() { cargo tauri --version 2>/dev/null | grep -qx "tauri-cli $version"; }
+        sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+        unpack() { # archive directory
+          case "$ext" in
+            tgz) tar -xzf "$1" -C "$2" ;;
+            zip) unzip -q -o "$1" -d "$2" || 7z x -y "-o$2" "$1" >/dev/null ;;
+          esac
+        }
+        prebuilt() {
+          [ -n "$target" ] || { echo "no prebuilt Tauri CLI for $RUNNER_OS $RUNNER_ARCH"; return 1; }
+          local dir="$RUNNER_TEMP/tauri-cli" asset got exe=cargo-tauri
+          rm -rf "$dir"; mkdir -p "$dir/x" "$bin" || return 1
+          asset="$dir/cargo-tauri-$target.$ext"
+          curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 300 --output "$asset" \
+            "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$version/cargo-tauri-$target.$ext" || return 1
+          got="$(sha256 "$asset")" || return 1
+          [ "$got" = "$sum" ] || { echo "the sha256 of the asset is $got, not the pinned $sum"; return 1; }
+          unpack "$asset" "$dir/x" || return 1
+          [ "$RUNNER_OS" = Windows ] && exe=cargo-tauri.exe
+          [ -f "$dir/x/$exe" ] || { echo "the asset has no $exe"; return 1; }
+          install -m 755 "$dir/x/$exe" "$bin/$exe" || return 1
+          has_pinned
+        }
+        if has_pinned; then
+          echo "Tauri CLI $version is already installed"
+        elif prebuilt; then
+          echo "Tauri CLI $version installed from the release asset (sha256 verified)"
+        else
+          echo "::warning::the prebuilt Tauri CLI could not be used; compiling it with cargo install"
+          rm -f "$bin/cargo-tauri" "$bin/cargo-tauri.exe"
+          cargo install tauri-cli --version "$version" --locked
+        fi
+        cargo tauri --version
+
+    # The terminal core's .deb and .rpm are made by cargo-deb and cargo-generate-rpm (Linux only). The cache action
+    # keeps ~/.cargo/bin between runs, so they are compiled only when the cache is cold.
+    - name: Packaging tools for the core
+      if: ${{ startsWith(inputs.os, 'linux') && contains(inputs.only, 'core') }}
+      shell: bash
+      run: |
+        cargo deb --version >/dev/null 2>&1 || cargo install cargo-deb --version 3.8.0 --locked
+        cargo generate-rpm --version >/dev/null 2>&1 || cargo install cargo-generate-rpm --version 0.21.1 --locked
+
+    # Only the requested components this system can build (input "components"); with none left nothing is built and
+    # the steps that keep or upload files are skipped.
+    - name: Build
+      id: build
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        ONLY: ${{ inputs.only }}
+        OS: ${{ inputs.os }}
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        set -eu
+        only=""
+        for c in ${ONLY//,/ }; do
+          case ",$COMPONENTS," in *",$c,"*) only="${only:+$only,}$c" ;; esac
+        done
+        if [ -z "$only" ]; then
+          echo "Nothing of '$ONLY' can be built for $OS (it builds: $COMPONENTS)."
+          echo "built=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        [ "$only" = "$ONLY" ] || echo "::notice::$OS builds '$only' of '$ONLY' (it builds: $COMPONENTS)"
+        echo "built=true" >> "$GITHUB_OUTPUT"
+        scripts/release.sh "$VERSION" --only "$only" --os "$OS"
+
+    - name: Keep the files as run artifacts
+      if: ${{ steps.build.outputs.built == 'true' && inputs.publish != 'true' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: partnerit-${{ inputs.os }}
+        path: dist/release/${{ inputs.version }}/*
+        if-no-files-found: error
+
+    # The signature changes the rpm file, so it is made before the checksums and the upload. Without the secret the files
+    # go out unsigned (a warning), and the job "repositories" fails with a message that names the secret.
+    - name: Sign the rpm files
+      if: ${{ startsWith(inputs.os, 'linux') && inputs.publish == 'true' }}
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        OS: ${{ inputs.os }}
+        PARTNERIT_GPG_PRIVATE_KEY: ${{ inputs.gpg-private-key }}
+        PARTNERIT_GPG_PASSPHRASE: ${{ inputs.gpg-passphrase }}
+      run: |
+        set -eu
+        if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
+          echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the rpm files of $OS are published unsigned and cannot enter the DNF repository"
+          exit 0
+        fi
+        scripts/repos.sh sign-rpms "$PWD/dist/release/$VERSION"
+
+    # The Arch packages of this system (x86_64: release.sh repackaged the .deb files in an archlinux container) get a
+    # detached .sig each. The aarch64 ones are made and signed by the job arch-aarch64.
+    - name: Sign the Arch packages
+      if: ${{ inputs.os == 'linux' && inputs.publish == 'true' }}
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        PARTNERIT_GPG_PRIVATE_KEY: ${{ inputs.gpg-private-key }}
+        PARTNERIT_GPG_PASSPHRASE: ${{ inputs.gpg-passphrase }}
+      run: |
+        set -eu
+        if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
+          echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the Arch packages are published unsigned and cannot enter the pacman repository"
+          exit 0
+        fi
+        scripts/arch.sh sign "$PWD/dist/release/$VERSION"
+
+    - name: Attach the files to the release
+      if: ${{ steps.build.outputs.built == 'true' && inputs.publish == 'true' }}
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        OS: ${{ inputs.os }}
+        EVENT: ${{ github.event_name }}
+      run: |
+        set -eu
+        cd "dist/release/$VERSION"
+        # The checksum file of this system, from the final bytes (the signatures are done). The aarch64 Arch packages are
+        # made later by the job arch-aarch64, which adds them to SHA256SUMS-linux-arm64.
+        # release.sh on the runner also writes SHA256SUMS for what it built; SHA256SUMS-<os> is the one the release carries.
+        rm -f SHA256SUMS
+        "$GITHUB_WORKSPACE/scripts/checksums.sh" write . "SHA256SUMS-$OS"
+        # The release is made by scripts/release.sh, or here when it is still missing (a tag pushed by hand); wait for it for up to an hour.
+        if [ "$EVENT" = push ]; then
+          pre=""; case "$VERSION" in *-*) pre="--prerelease" ;; esac
+          gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes $pre \
+            || echo "gh release create failed (another job or scripts/release.sh may have made the release first); waiting for it below"
+        fi
+        for _ in $(seq 1 120); do
+          gh release view "$VERSION" >/dev/null 2>&1 && break
+          sleep 30
+        done
+        gh release upload "$VERSION" --clobber -- *
