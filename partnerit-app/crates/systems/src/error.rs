@@ -14,6 +14,8 @@ pub enum Error {
     UnknownHost(String),
     #[error("unknown system {0}")]
     UnknownSystem(String),
+    #[error("the system {0} was deleted and is not taken back")]
+    DeletedSystem(String),
     #[error("the registry file {} is corrupt: {reason}; the file was left untouched", path.display())]
     Corrupt { path: PathBuf, reason: String },
     #[error("the registry file {} has format version {found}, this build reads up to {supported}; the file was left untouched", path.display())]

@@ -20,6 +20,10 @@
 //! {"seq":6,"at":"…","kind":"host_fingerprints_added","host_id":"<uuid>","fingerprints":[…]}
 //! {"seq":7,"at":"…","kind":"host_name_set","host_id":"<uuid>","machine_name":"…"}
 //! {"seq":8,"at":"…","kind":"host_assigned"|"host_unassigned","host_id":"<uuid>","system_id":"<uuid>"}
+//! {"seq":10,"at":"…","kind":"system_deleted","system_id":"<uuid>","deleted_by":"user-a"}
+//!                                                   the system was deleted; its `host_unassigned` items come first. The item
+//!                                                   carries no name: the server removes what it holds of the system and
+//!                                                   refuses later items about it
 //! {"seq":9,"at":"…","kind":"host_reached","host_id":"<uuid>","instance":"core-…","core_host":"ws1","account":"alice"}
 //!                                                   a core connected to the host at `at`
 //! ```
@@ -63,6 +67,7 @@ pub fn registry_item(change: &Change) -> Value {
         ChangeKind::HostNameSet { host, machine_name } => json!({"kind": "host_name_set", "host_id": host, "machine_name": machine_name}),
         ChangeKind::HostAssigned { host, system } => json!({"kind": "host_assigned", "host_id": host, "system_id": system}),
         ChangeKind::HostUnassigned { host, system } => json!({"kind": "host_unassigned", "host_id": host, "system_id": system}),
+        ChangeKind::SystemDeleted { system, deleted_by } => json!({"kind": "system_deleted", "system_id": system, "deleted_by": deleted_by}),
         ChangeKind::HostReached { host, instance, core_host, account } => json!({"kind": "host_reached", "host_id": host, "instance": instance, "core_host": core_host, "account": account}),
     };
     let o = v.as_object_mut().expect("an object");

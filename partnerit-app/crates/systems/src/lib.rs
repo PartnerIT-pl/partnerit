@@ -36,6 +36,13 @@
 //! digits of the host UUID, see [`Host::short_id`]); they are never moved, so issue identifiers do not change.
 //! `partnerit-systems` does not depend on `partnerit-beads`: [`IssueHome`] is mapped by the caller.
 //!
+//! A system can be deleted ([`Registry::delete_system`]): its hosts are taken out of it (they stay, now without a
+//! system), the system is removed and a tombstone (identifier, time, user) is kept for good. The tombstone is what
+//! [`Registry::adopt_system`] checks, so a system another station still describes is not brought back; a new system
+//! that uses the deleted one's prefix is a different system (new UUID) and works. The deletion is recorded as
+//! `host_unassigned` for each host and one `system_deleted` change, which the synchronisation carries. What the system
+//! held outside the registry (its knowledge base and issue database) is removed by the caller.
+//!
 //! The file is written atomically (temporary file in the same directory, flush, rename; mode 0600 on Unix). A lock
 //! file (`systems.lock`, an operating-system file lock held while the [`Registry`] exists) refuses a second process
 //! with [`Error::Locked`]. A corrupt file or one with a newer format version gives an error naming the file, and is
@@ -55,7 +62,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 pub use error::{Error, Result};
 pub use model::{
-    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, Evidence, Fingerprint, FingerprintKind,
+    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
     Host, Identification, IssueHome, NameChange, Observation, Reach, System,
 };
 pub use store::{FILE_NAME, FORMAT_VERSION};
@@ -636,6 +643,9 @@ impl Registry {
         }
         let by = validate_text("user identifier", by)?;
         self.mutate(|st, now| {
+            if st.deleted_systems.iter().any(|d| d.id == id) {
+                return Err(Error::DeletedSystem(id.clone()));
+            }
             if let Some(s) = st.systems.iter().find(|s| s.id == id) {
                 let mut differs = Vec::new();
                 if s.name != name {
@@ -680,6 +690,35 @@ impl Registry {
             }
             Ok(())
         })
+    }
+
+    /// Deletes a system: every host placed in it is taken out (`host_unassigned`, the hosts stay in the registry),
+    /// the system is removed, a tombstone is kept and one `system_deleted` change is recorded, all in one write. `by` is
+    /// the user identifier given by the caller. An unknown system is [`Error::UnknownSystem`], also one that was deleted
+    /// before. The knowledge base, the settings and the issue database of the system are the caller's to remove.
+    pub fn delete_system(&self, system: &str, by: &str) -> Result<Deletion> {
+        let by = validate_text("user identifier", by)?;
+        self.mutate(|st, now| {
+            let i = system_index(st, system)?;
+            let gone = st.systems.remove(i);
+            let mut unassigned_hosts = Vec::new();
+            for h in 0..st.hosts.len() {
+                if let Some(p) = st.hosts[h].systems.iter().position(|s| s == system) {
+                    st.hosts[h].systems.remove(p);
+                    let host = st.hosts[h].id.clone();
+                    push_change(st, now, ChangeKind::HostUnassigned { host: host.clone(), system: system.to_string() });
+                    unassigned_hosts.push(host);
+                }
+            }
+            push_change(st, now, ChangeKind::SystemDeleted { system: system.to_string(), deleted_by: by.clone() });
+            st.deleted_systems.push(DeletedSystem { id: system.to_string(), deleted_at: now.to_string(), deleted_by: by });
+            Ok(Deletion { system: gone, unassigned_hosts })
+        })
+    }
+
+    /// Whether `id` is the identifier of a system that was deleted.
+    pub fn is_deleted(&self, id: &str) -> bool {
+        self.read(|st| st.deleted_systems.iter().any(|d| d.id == id))
     }
 
     /// Places a host in a system (adds the pair to its placements). A host may be in several systems: a placement it

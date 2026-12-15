@@ -4,7 +4,11 @@
 //! - 1: a host has `system` (one system or `null`);
 //! - 2: a host has `systems`, the list of its placements in the order they were added (a host may belong to several
 //!   systems). A version 1 file is read by folding its `system` into `systems`; it is written as version 2 at the next
-//!   change, and from then on an older build refuses it ([`Error::NewerVersion`]). The change list is the same in both.
+//!   change, and from then on an older build refuses it ([`Error::NewerVersion`]). The change list is the same in both;
+//! - 3: the registry also keeps `deleted_systems` (the tombstones of deleted systems, see
+//!   [`crate::Registry::delete_system`]) and its change list may hold `system_deleted`. A build that does not know the
+//!   kind could not read the change list, so it refuses a version 3 file with [`Error::NewerVersion`] instead of
+//!   reporting it as corrupt. A version 1 or 2 file is read as it is and written as version 3 at the next change.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -14,10 +18,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::model::{Change, Host, System};
+use crate::model::{Change, DeletedSystem, Host, System};
 
 /// The format version this build writes; it reads this one and every older one.
-pub const FORMAT_VERSION: u64 = 2;
+pub const FORMAT_VERSION: u64 = 3;
 pub const FILE_NAME: &str = "systems.json";
 const LOCK_NAME: &str = "systems.lock";
 const TEMP_NAME: &str = "systems.json.tmp";
@@ -30,13 +34,16 @@ pub(crate) struct State {
     pub version: u64,
     pub hosts: Vec<Host>,
     pub systems: Vec<System>,
+    /// The tombstones of deleted systems: kept for good, so that nothing brings a deleted system back.
+    #[serde(default)]
+    pub deleted_systems: Vec<DeletedSystem>,
     /// Append-only.
     pub changes: Vec<Change>,
 }
 
 impl State {
     pub fn empty() -> Self {
-        Self { version: FORMAT_VERSION, hosts: Vec::new(), systems: Vec::new(), changes: Vec::new() }
+        Self { version: FORMAT_VERSION, hosts: Vec::new(), systems: Vec::new(), deleted_systems: Vec::new(), changes: Vec::new() }
     }
 }
 

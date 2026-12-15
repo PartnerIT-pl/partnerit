@@ -46,7 +46,7 @@ fn version_1() -> serde_json::Value {
 
 #[test]
 fn a_version_1_file_is_read_without_loss_and_written_as_version_2_at_the_next_change() {
-    assert_eq!(FORMAT_VERSION, 2);
+    assert_eq!(FORMAT_VERSION, 3);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE_NAME);
     let original = serde_json::to_vec_pretty(&version_1()).unwrap();
@@ -67,10 +67,10 @@ fn a_version_1_file_is_read_without_loss_and_written_as_version_2_at_the_next_ch
     // Reading writes nothing: the file is still the version 1 file.
     assert_eq!(std::fs::read(&path).unwrap(), original);
 
-    // The next change writes version 2, with the placement list and without `system`.
+    // The next change writes the current version (3), with the placement list and without `system`.
     r.assign(HOST_PLACED, SYSTEM_2).unwrap();
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(v["version"], 2);
+    assert_eq!(v["version"], 3);
     assert_eq!(v["hosts"][0]["systems"], serde_json::json!([SYSTEM, SYSTEM_2]));
     assert_eq!(v["hosts"][1]["systems"], serde_json::json!([]));
     assert!(v["hosts"][0].get("system").is_none() && v["hosts"][1].get("system").is_none());

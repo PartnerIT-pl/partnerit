@@ -367,7 +367,7 @@ fn persistence_round_trip() {
     // The file: versioned JSON, private, no leftover temporary file.
     let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["version"], 2);
+    assert_eq!(v["version"], 3);
     assert_eq!(v["hosts"][0]["systems"][0], systems[0].id);
     assert!(v["hosts"][0].get("system").is_none());
     assert_eq!(v["hosts"][0]["fingerprints"][0]["kind"], "ssh-host-key");
@@ -380,14 +380,14 @@ fn persistence_round_trip() {
 
 #[test]
 fn corrupt_and_newer_files_are_refused_and_left_alone() {
-    for (content, newer) in [("{ not json", false), ("{\"version\": 1, \"hosts\": 5}", false), ("{\"hosts\": []}", false), ("{\"version\": 3, \"hosts\": [], \"future\": true}", true)] {
+    for (content, newer) in [("{ not json", false), ("{\"version\": 1, \"hosts\": 5}", false), ("{\"hosts\": []}", false), ("{\"version\": 4, \"hosts\": [], \"future\": true}", true)] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         std::fs::write(&path, content).unwrap();
         let err = Registry::open(dir.path()).err().expect("refused");
         let shown = err.to_string();
         assert!(shown.contains(&path.display().to_string()), "{shown}");
-        assert_eq!(matches!(err, Error::NewerVersion { found: 3, .. }), newer, "{shown}");
+        assert_eq!(matches!(err, Error::NewerVersion { found: 4, .. }), newer, "{shown}");
         assert_eq!(matches!(err, Error::Corrupt { .. }), !newer, "{shown}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content, "never overwritten");
         // The lock was released with the failed open.

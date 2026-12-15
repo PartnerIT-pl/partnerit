@@ -250,9 +250,31 @@ pub enum ChangeKind {
     SystemRenamed { system: String, name: String },
     HostAssigned { host: String, system: String },
     HostUnassigned { host: String, system: String },
+    /// The system was deleted ([`crate::Registry::delete_system`]). Its hosts' `host_unassigned` changes come first.
+    /// The change carries no name and no content: the synchronisation propagates the deletion by the identifier.
+    SystemDeleted { system: String, deleted_by: String },
     /// A terminal or tool of the core connected to the host; the change's time is the connection. `core_host` is the
     /// name of the core's computer (`host` is the host record).
     HostReached { host: String, instance: String, core_host: String, account: String },
+}
+
+/// The tombstone of a deleted system: its identifier, when it was deleted and by whom. The name, prefix and area are
+/// not kept (the deletion removes what the system held). Kept for good: an identifier is a UUID, so a new system with
+/// the same prefix has another identifier and is not affected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedSystem {
+    pub id: String,
+    pub deleted_at: String,
+    pub deleted_by: String,
+}
+
+/// What [`crate::Registry::delete_system`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deletion {
+    /// The system as it was.
+    pub system: System,
+    /// The hosts that were taken out of it, in the order of the registry's host list (the hosts stay in the registry).
+    pub unassigned_hosts: Vec<String>,
 }
 
 /// What [`crate::Registry::adopt_system`] did.

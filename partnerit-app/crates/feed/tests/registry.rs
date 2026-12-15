@@ -77,6 +77,26 @@ fn changes_are_mapped_in_order_and_sent_once() {
 }
 
 #[test]
+fn the_deletion_of_a_system_is_sent_as_unassignments_and_one_system_deleted_without_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry_with_history(dir.path());
+    let (feeder, queue) = feeder_for(dir.path(), &r, 1000);
+    feeder.pump_registry().unwrap();
+    let host = r.hosts().remove(0);
+    let system = r.systems().remove(0);
+    r.assign(&host.id, &system.id).unwrap();
+    r.delete_system(&system.id, "user-b").unwrap();
+    assert_eq!(feeder.pump_registry().unwrap().enqueued, 3);
+    let sent = items(&queue, Stream::Registry);
+    let tail: Vec<&str> = sent[sent.len() - 3..].iter().map(|p| p["kind"].as_str().unwrap()).collect();
+    assert_eq!(tail, ["host_assigned", "host_unassigned", "system_deleted"]);
+    let last = sent.last().unwrap();
+    assert_eq!((last["system_id"].as_str(), last["deleted_by"].as_str()), (Some(system.id.as_str()), Some("user-b")));
+    assert!(last.get("name").is_none() && last.get("prefix").is_none());
+    assert_server_accepts(&queue, DEVICE);
+}
+
+#[test]
 fn a_connection_of_a_core_is_sent_as_host_reached() {
     let dir = tempfile::tempdir().unwrap();
     let r = registry_with_history(dir.path());
