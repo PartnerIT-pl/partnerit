@@ -35,6 +35,8 @@ pub enum Route {
     CodexTool,
     /// A tool of OpenCode itself (`read`, `grep`, `shell`, ...; read refused, or the whole result replaced through the
     /// guard plugin's `execute.after`).
+    // snake_case would give `open_code_tool`; the product name is one word.
+    #[serde(rename = "opencode_tool")]
     OpenCodeTool,
     /// A tool of Pi itself (`read`, `bash`, ...; read refused, or result replaced through the generated extension's
     /// `tool_result` handler).
@@ -238,6 +240,26 @@ impl Incident {
             position: self.location.offset.unwrap_or(0),
             length: 0,
             reached: self.reached,
+        }
+    }
+}
+
+#[cfg(test)]
+mod route_names {
+    use super::*;
+
+    /// The stored route names are matched by the window's catalogue and the server; each CLI's name is one word.
+    #[test]
+    fn every_agent_tool_route_has_its_stored_name() {
+        for (route, name) in [
+            (Route::ClaudeCodeTool, "claude_code_tool"),
+            (Route::CopilotTool, "copilot_tool"),
+            (Route::CodexTool, "codex_tool"),
+            (Route::OpenCodeTool, "opencode_tool"),
+            (Route::PiTool, "pi_tool"),
+        ] {
+            assert_eq!(serde_json::to_value(route).unwrap(), name);
+            assert_eq!(serde_json::to_value(SecretRoute::from(route)).unwrap(), name);
         }
     }
 }

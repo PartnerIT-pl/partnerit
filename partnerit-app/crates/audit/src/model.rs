@@ -89,6 +89,8 @@ pub enum SecretRoute {
     /// A tool of Codex CLI itself (`Bash`, `apply_patch`, ...).
     CodexTool,
     /// A tool of OpenCode itself (`read`, `shell`, ...).
+    // snake_case would give `open_code_tool`; the product name is one word.
+    #[serde(rename = "opencode_tool")]
     OpenCodeTool,
     /// A tool of Pi itself (`read`, `bash`, ...).
     PiTool,
