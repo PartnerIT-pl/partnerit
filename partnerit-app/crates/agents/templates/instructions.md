@@ -55,6 +55,25 @@ Rules of the tools:
 - A session marked BLOCKED was left in an unknown state by an earlier command: check it with `tmux_ssh_capture`
   before anything else.
 
+## Sessions the person opened: `session_request`
+
+The person can open their own session to a host from the application. The `tmux_*_sessions` tools list it with
+`owner: "person"` and `state: "HELD_BY_PERSON"` and nothing else: you cannot read or use it, and a connect of yours to
+the same host is refused with `person_session_open`.
+
+1. When a host you need has a session of the person, ask for it once with `session_request`: `protocol` (`ssh`,
+   `rdp`, `vnc` or `web`), `session` (the name the list shows, `user-<host>`) and your `purpose` in one or two
+   sentences, which the person reads. The call waits for the person's answer.
+2. `granted`: the session is yours as it is now, with the person's account (also after `su` or `sudo`), directory and
+   running programs. Check where you are before you start. Give it back with the protocol's release tool
+   (`tmux_ssh_release`) when you are done; never disconnect it. You see none of its earlier output unless the person
+   chose to share some lines.
+3. Any other answer (`refused`, `timed_out`, `not_ready`, `no_operator_window`) stands: do not ask again in a loop and
+   do not look for another way into the host. Continue without it, or tell the person what you need.
+4. Do not open a parallel session of your own to that host. SSH: only when the person tells you to
+   (`tmux_ssh_connect` with `twin` true). RDP and VNC: never, a second connection would take over or block the person's
+   desktop. A web session of your own beside the person's is allowed.
+
 ## Windows servers over RDP: the `tmux_rdp_*` tools
 
 The tools open a remote desktop with the application's own RDP client, which the user sees.

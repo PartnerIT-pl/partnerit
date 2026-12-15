@@ -285,7 +285,7 @@ fn target_parts(target: &str) -> (&str, &str) {
     (user, host)
 }
 
-fn holder_view(agents: &Agents, c: &ConversationId) -> HolderView {
+pub(crate) fn holder_view(agents: &Agents, c: &ConversationId) -> HolderView {
     let id = c.short().to_string();
     if let Some((cli, terminal)) = agents.launch_of(c) {
         return HolderView { kind: "agent", id, cli: Some(cli), terminal: Some(terminal) };

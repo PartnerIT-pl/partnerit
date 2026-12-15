@@ -110,6 +110,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The services of one login.
 pub struct Running {
+    /// The agents' requests for the person's own sessions and their questions (`handover.rs`).
+    pub handover: Arc<crate::handover::HandOver>,
     /// The RDP layer (`rdp.rs`): the manager of the agents' RDP sessions, the window's questions and the views.
     pub rdp: Arc<crate::rdp::RdpLayer>,
     /// The VNC layer (`vnc.rs`): the manager of the agents' VNC sessions, the window's question and the views.
@@ -892,6 +894,14 @@ impl Services {
         ssh.set_approvals(approvals.clone());
         partnerit_ssh::register_tools(host.registry(), &ssh).map_err(|e| format!("the SSH tools: {e:?}"))?;
 
+        // The agents' requests for the person's own sessions (`handover.rs`, job-w646.4): one tool for every protocol,
+        // dispatched to the families added here (SSH now; RDP, VNC and web add theirs with their packages).
+        let handover = crate::handover::HandOver::new(audit.clone(), user.clone(), self.ui.clone());
+        handover.set_operator(self.operator.clone());
+        let ssh_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = ssh.clone();
+        handover.add_family(Arc::downgrade(&ssh_persons));
+        crate::handover::register_tool(host.registry(), &handover).map_err(|e| format!("the tool session_request: {e:?}"))?;
+
         // RDP (work package 2.3, `rdp.rs`): the same approvals as SSH; the incident sink is set below with SSH's.
         let rdp = {
             let ui = self.ui.clone();
@@ -1061,9 +1071,14 @@ impl Services {
             self.hooks.test_conversation.clone(),
         );
         agents.set_displays(display.clone());
-        // The end of a launch returns the person's sessions handed to its conversation (job-w646.3).
-        let ssh_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = ssh.clone();
+        // The end of a launch returns the person's sessions handed to its conversation (job-w646.3) and closes its open
+        // requests, which ends their questions (`handover.rs`).
         agents.set_person_sessions(vec![Arc::downgrade(&ssh_persons)]);
+        {
+            // The question names the asking conversation as the sessions rows name a holder: its CLI and its tab.
+            let agents = Arc::downgrade(&agents);
+            handover.set_asker(Arc::new(move |c| agents.upgrade().map(|a| crate::sessions::holder_view(&a, c))));
+        }
 
         let watcher = {
             let ui = self.ui.clone();
@@ -1103,6 +1118,7 @@ impl Services {
             _ => None,
         };
         Ok(Arc::new(Running {
+            handover,
             rdp,
             vnc,
             web,
@@ -1313,6 +1329,7 @@ impl Services {
         r.rdp.prompts.refuse_open();
         r.vnc.prompts.refuse_open();
         r.web.prompts.refuse_open();
+        r.handover.refuse_open();
         let cancelled = r.panel.cancel_pending_without_window();
         if cancelled > 0 {
             eprintln!("[PartnerIT] {cancelled} held command(s) cancelled: the window detached");
