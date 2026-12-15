@@ -212,3 +212,75 @@ SHA512: 8c122db5edaadd96ffc609958f959fb72d74c6af6ae930ddb81ff2e3341e3a9fee63cc47
 Description: PartnerIT — desktop application
  (none)
 
+Package: partnerit-core
+Architecture: amd64
+Version: 0.2.4
+Priority: optional
+Section: admin
+Maintainer: PartnerIT
+Installed-Size: 205584
+Depends: libc6
+Recommends: tigervnc-standalone-server, polkitd
+Filename: v0.2.4/partnerit-core_0.2.4_amd64.deb
+Size: 42807064
+SHA256: 2fdbcbd77d2cf261d32a6c80ca59ba5d7cf4f2804a53e83f35072bc3ac7cca43
+SHA512: 9311b00ab94498ab0ecedd925e7fc248be90314bb6703572dd845d591ccb9d60b19baa6a27e54fa7c7727783b55ed74ac1fa75b6aaf6c748ce947b10075b98ae
+Description: The PartnerIT core: pseudo-terminals, the services (SSH, RDP, VNC, web, agents,
+ the approval gate, the audit log) and the link to a window, in one program
+ The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC
+ and web sessions, agents, the approval gate, the audit log) and serves the link
+ to a PartnerIT window. The PartnerIT window needs this package; install it
+ alone on a jump host, where windows start the core over SSH (partnerit-core
+ stdio). No service is enabled.
+
+Package: partnerit-core
+Architecture: arm64
+Version: 0.2.4
+Priority: optional
+Section: admin
+Maintainer: PartnerIT
+Installed-Size: 189022
+Depends: libc6
+Recommends: tigervnc-standalone-server, polkitd
+Filename: v0.2.4/partnerit-core_0.2.4_arm64.deb
+Size: 36680528
+SHA256: ce921e001551414ca41b964e2936a5cf8f1f2ee79e25b8c59a9e7b198b0d31bf
+SHA512: e901d1f8e6599a8391e0f30a644f735485c2fe1cd943fefcf353f546e8d41d70ce71ee82e4fef6234cf9f1fd600c7b73c3879b720c40ee7131bc04732b3e7aac
+Description: The PartnerIT core: pseudo-terminals, the services (SSH, RDP, VNC, web, agents,
+ the approval gate, the audit log) and the link to a window, in one program
+ The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC
+ and web sessions, agents, the approval gate, the audit log) and serves the link
+ to a PartnerIT window. The PartnerIT window needs this package; install it
+ alone on a jump host, where windows start the core over SSH (partnerit-core
+ stdio). No service is enabled.
+
+Package: partnerit
+Architecture: amd64
+Version: 0.2.4
+Priority: optional
+Maintainer: partnerit
+Installed-Size: 44359
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+Recommends: partnerit-core (= 0.2.4)
+Filename: v0.2.4/partnerit_0.2.4_amd64.deb
+Size: 14044890
+SHA256: d6bd2514b8e5715ad5e2703d25f173799d91268a4e22a92718d5925bc44dcd57
+SHA512: 606ce845b02633fcf56d637a6271bcaf2900d4a0ccd7aa7d544292266f0d0c40f9a65479ae4e79882722de6190a422ceea005f630392a8ba3722cf9b4f435620
+Description: PartnerIT — desktop application
+ (none)
+
+Package: partnerit
+Architecture: arm64
+Version: 0.2.4
+Priority: optional
+Maintainer: partnerit
+Installed-Size: 41011
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+Recommends: partnerit-core (= 0.2.4)
+Filename: v0.2.4/partnerit_0.2.4_arm64.deb
+Size: 14124776
+SHA256: 92a86dc2baf7480a4ae947eb831f913d2528cbd97e47ca07c1b4c056f21e4d95
+SHA512: c416a78a2ab82e1d48a16cc6c0142c736015687d9c44d88d46644fd92229ebaf527a42204565f2872cf41e687362faf2843338e77b91fa52b4b7b1e6f1af8d8f
+Description: PartnerIT — desktop application
+ (none)
+
