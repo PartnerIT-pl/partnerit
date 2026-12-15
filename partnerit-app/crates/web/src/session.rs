@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
@@ -121,6 +121,10 @@ pub(crate) struct Inner {
     pub conn: Arc<Connection>,
     pub dsf: f64,
     pub viewport: (u32, u32),
+    /// The parameters of `Emulation.setUserAgentOverride` every target of the session gets: the user agent instead of
+    /// the headless browser's own ([`crate::browser::headful_user_agent`]) with the browser's own client hints. Unset
+    /// for a browser with a window. Set once, in `setup_browser`, before the first target is set up.
+    user_agent: OnceLock<Value>,
     download_dir: PathBuf,
     st: Mutex<State>,
     events: mpsc::Sender<SessionEvent>,
@@ -188,6 +192,7 @@ impl WebSession {
             conn: conn.clone(),
             dsf: opts.launch.device_scale,
             viewport: opts.viewport,
+            user_agent: OnceLock::new(),
             download_dir,
             st: Mutex::new(State::default()),
             events: tx,
@@ -208,6 +213,14 @@ impl WebSession {
     async fn setup_browser(&self) -> Result<()> {
         let c = &self.inner.conn;
         let mut seq = self.inner.tabs_seq.subscribe();
+        if let Some(ua) = self.inner.browser.user_agent_override() {
+            let mut p = json!({"userAgent": ua});
+            match self.client_hints().await {
+                Ok(m) => p["userAgentMetadata"] = m,
+                Err(e) => tracing::warn!("the browser's client hints could not be read; pages see none: {e}"),
+            }
+            let _ = self.inner.user_agent.set(p);
+        }
         c.call("Target.setDiscoverTargets", json!({"discover": true}), None).await?;
         c.call("Security.enable", json!({}), None).await?;
         // The browser's certificate warning page must never be shown (the user could click through it in the
@@ -234,6 +247,39 @@ impl WebSession {
                 r = seq.changed() => if r.is_err() { return Err(WebError::BrowserEnded) },
                 _ = &mut deadline => return Err(WebError::LaunchFailed("the first tab was not ready".into())),
             }
+        }
+    }
+
+    /// The browser's own client hints, in the form of `Emulation.UserAgentMetadata`. An override of the user agent
+    /// without them leaves the pages with no client hints at all (measured: `navigator.userAgentData.brands` empty),
+    /// itself a sign of a robot. `navigator.userAgentData` exists only in a secure context, which the first tab's
+    /// about:blank is not (measured), so they are read in a short-lived tab of the browser's own version page, which
+    /// loads nothing from the network; called before target discovery is on, so the session never lists that tab.
+    async fn client_hints(&self) -> Result<Value> {
+        let c = &self.inner.conn;
+        let t = c.call("Target.createTarget", json!({"url": "chrome://version/", "background": true}), None).await?;
+        let target = t["targetId"].clone();
+        let r = async {
+            let s = c.call("Target.attachToTarget", json!({"targetId": target, "flatten": true}), None).await?;
+            let s = s["sessionId"].as_str().unwrap_or_default().to_owned();
+            c.call("Runtime.evaluate", json!({"expression": CLIENT_HINTS_JS, "awaitPromise": true, "returnByValue": true}), Some(&s)).await
+        }
+        .await;
+        let _ = c.call("Target.closeTarget", json!({"targetId": target}), None).await;
+        // The browser answers before the tab is gone; one still listed when auto-attach starts would be taken for the
+        // session's first tab (seen in `tests/browser.rs`). So wait, briefly, until it is not listed.
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            let t = c.call("Target.getTargets", json!({}), None).await?;
+            if !t["targetInfos"].as_array().is_some_and(|l| l.iter().any(|i| i["targetId"] == target)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let r = r?;
+        match r["result"]["value"].clone() {
+            Value::Object(m) if m.contains_key("brands") => Ok(Value::Object(m)),
+            _ => Err(WebError::LaunchFailed(format!("no client hints: {}", r["exceptionDetails"]))),
         }
     }
 
@@ -1003,10 +1049,26 @@ fn before_resume() -> Vec<(&'static str, Value)> {
     vec![("Fetch.enable", fetch_params()), ("Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}))]
 }
 
+/// Replaces the user agent of a headless browser in a target before its first request (job-h4x9: a site gave
+/// `HeadlessChrome` no session cookie). Frames of another site run in targets of their own, so they get it too; workers
+/// keep the browser's own. Sent without waiting for the answer: the browser process takes the user agent for the
+/// target's requests at once, but answers only after the renderer has, which a paused target does not do before it
+/// runs (measured: awaiting it kept a tab opened by a page from ever running).
+fn override_user_agent(ws: &WebSession, s: &str) {
+    if let Some(ua) = ws.inner.user_agent.get() {
+        ws.inner.conn.post("Emulation.setUserAgentOverride", ua.clone(), Some(s));
+    }
+}
+
+/// The client hints of `navigator.userAgentData` with every high-entropy value, in the fields of
+/// `Emulation.UserAgentMetadata` (the names are the same).
+const CLIENT_HINTS_JS: &str = "navigator.userAgentData.getHighEntropyValues(['architecture','bitness','formFactors','fullVersionList','model','platformVersion','wow64'])";
+
 async fn setup_page(ws: WebSession, target: String, s: String, waiting: bool) {
     let c = ws.inner.conn.clone();
     let (w, h) = ws.inner.viewport;
     let what = format!("tab {target}");
+    override_user_agent(&ws, &s);
     if !run_steps(&c, &s, &what, before_resume()).await {
         return;
     }
@@ -1041,6 +1103,7 @@ async fn setup_page(ws: WebSession, target: String, s: String, waiting: bool) {
 
 async fn setup_frame(ws: WebSession, s: String, waiting: bool) {
     let c = ws.inner.conn.clone();
+    override_user_agent(&ws, &s);
     if !run_steps(&c, &s, "a frame", before_resume()).await {
         return;
     }

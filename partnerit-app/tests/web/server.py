@@ -8,6 +8,17 @@ A second origin needs no second port: `http://localhost:<port>` is another origi
 gives its frames a process of their own) than `http://127.0.0.1:<port>`. Pages build those addresses from the request's
 `Host` header, so the container works on whatever host port it is published on.
 
+Cookie round-trip (job-h4x9), an SSO-style login in three redirects on this server:
+  GET  /sso/start?round=<n>   sets the first-party cookie `pit_app<n>` and redirects to the sign-in stand-in (round 1
+                              when not given; each round has cookies of its own, its result page links the next round
+                              in a new tab)
+  GET  /sso/idp               the sign-in stand-in: sets `pit_idp<n>`, but, like the login page of a real single sign-on
+                              service (measured 2026-12-15), not for a user agent that names a headless browser
+  GET  /sso/check             reads both cookies from the request and redirects to the result
+  GET  /sso/done              the result page: what the server saw, `navigator.cookieEnabled` and a cookie set and
+                              read back by the page's script, whether `navigator.userAgent` names a headless browser
+                              and how many client-hint brands the page sees, in its heading ("Cookie check: …")
+
 Control (for tests):
   GET  /control/cert          the current HTTPS certificate's SHA-256 fingerprint, {"sha256": "AA:BB:..."}
   POST /control/rotate-cert   serve the other certificate from now on (a changed certificate for the same origin)
@@ -252,8 +263,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") != want:
                 return self.send("auth needed", "text/plain", 401, [("WWW-Authenticate", 'Basic realm="partnerit-test"')])
             return self.send(page("Basic auth passed", "<p id=ok>You are in.</p>"))
+        if u.path.startswith("/sso/"):
+            return self.sso(u)
         if u.path == "/control/cert":
             return self.send(json.dumps({"sha256": Certs.fingerprint()}), "application/json")
+        self.send("not found", "text/plain", 404)
+
+    def sso(self, u):
+        cookies = self.headers.get("Cookie", "")
+        q = urllib.parse.parse_qs(u.query)
+        # A round number names the cookies, so that a second round (in another tab) proves its own cookies.
+        n = "".join(c for c in q.get("round", ["1"])[0] if c.isdigit())[:4] or "1"
+        if u.path == "/sso/start":
+            return self.send("", code=302, headers=[("Set-Cookie", f"pit_app{n}=1; Path=/"), ("Location", f"/sso/idp?round={n}")])
+        if u.path == "/sso/idp":
+            headers = [("Location", f"/sso/check?round={n}")]
+            if "Headless" not in self.headers.get("User-Agent", ""):
+                headers.append(("Set-Cookie", f"pit_idp{n}=1; Path=/; HttpOnly; SameSite=Lax"))
+            return self.send("", code=302, headers=headers)
+        if u.path == "/sso/check":
+            seen = lambda name: "yes" if f"{name}{n}=1" in cookies else "no"
+            return self.send("", code=302, headers=[("Location", f"/sso/done?round={n}&app={seen('pit_app')}&idp={seen('pit_idp')}")])
+        if u.path == "/sso/done":
+            app, idp = ("yes" if q.get(k, [""])[0] == "yes" else "no" for k in ("app", "idp"))
+            body = f"""<h2 id=r>Cookie check: pending</h2>
+<p><a href="/sso/start?round={int(n) + 1}" target="_blank">sign in again in a new tab</a></p><script>
+document.cookie = "pit_js=1; path=/";
+document.getElementById('r').textContent = 'Cookie check: round={n} app={app} idp={idp} js=' +
+  (document.cookie.includes('pit_js=1') ? 'yes' : 'no') + ' enabled=' + navigator.cookieEnabled +
+  ' headless=' + (/Headless/.test(navigator.userAgent) ? 'yes' : 'no') +
+  ' brands=' + (navigator.userAgentData ? navigator.userAgentData.brands.length : 'none');
+</script>"""
+            return self.send(page("Cookies", body))
         self.send("not found", "text/plain", 404)
 
     def do_POST(self):

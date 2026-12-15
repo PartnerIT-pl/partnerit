@@ -188,6 +188,22 @@ pub(crate) const SWITCHES: &[&str] = &[
 /// (`signin.allowed` is recomputed from `signin.allowed_on_next_startup` when the browser starts).
 pub(crate) const PREFERENCES: &str = r#"{"credentials_enable_service":false,"profile":{"password_manager_enabled":false,"password_manager_leak_detection":false},"autofill":{"profile_enabled":false,"credit_card_enabled":false,"enabled":false},"signin":{"allowed":false,"allowed_on_next_startup":false},"browser":{"has_seen_welcome_page":true},"download":{"prompt_for_download":false},"search":{"suggest_enabled":false},"net":{"network_prediction_options":2},"safebrowsing":{"enabled":false}}"#;
 
+/// The user agent of a headless browser as the same browser reports itself with a window: `HeadlessChrome/<version>`
+/// becomes `Chrome/<version>`; `None` when the agent has no headless token (a browser the person sees, in the
+/// local-browser mode).
+///
+/// Why (job-h4x9): some sites treat `HeadlessChrome` as a robot and give it no session cookie. Measured on
+/// 2026-12-15 with Chromium 156 on the jumphost test image: the login page of https://elogin.put.poznan.pl answered a
+/// `HeadlessChrome` user agent (and `curl`) without a `Set-Cookie`, and the same request with `Chrome` in its place
+/// with its session cookie `elogin`. Without that cookie the login form cannot be sent, and the page asks the person
+/// to allow cookies, although the browser keeps cookies (the launch switches and preferences change nothing: a test
+/// page's cookies survived a redirect round-trip with them and without them). The web sessions are the person's
+/// browser in the managed network, so the browser reports itself as the browser it is. The client hints
+/// (`Sec-CH-UA`) name `Chromium` in either mode and are left as they are.
+pub fn headful_user_agent(user_agent: &str) -> Option<String> {
+    user_agent.contains("HeadlessChrome/").then(|| user_agent.replace("HeadlessChrome/", "Chrome/"))
+}
+
 /// The prefix of a session's profile directory under the profile root.
 pub const PROFILE_PREFIX: &str = "session-";
 /// The file in a profile that names its owner (`<pid> <start time>`).
@@ -198,6 +214,8 @@ pub struct Browser {
     pub(crate) conn: Arc<Connection>,
     exe: BrowserExe,
     version: String,
+    /// The browser's own user agent (`userAgent` of `Browser.getVersion`).
+    user_agent: String,
     host: Host,
     closed: AtomicBool,
 }
@@ -266,19 +284,22 @@ impl Browser {
         let st = start(opts, &[], true, PREFERENCES)?;
         let (conn, events) = Connection::new(st.to_browser, st.from_browser, opts.call_timeout);
         let host = Host::Child { pid: st.pid, profile: st.profile, exited: st.exited };
-        Browser::first_answer(Browser { conn, exe: st.exe, version: String::new(), host, closed: AtomicBool::new(false) }, events).await
+        Browser::first_answer(Browser { conn, exe: st.exe, version: String::new(), user_agent: String::new(), host, closed: AtomicBool::new(false) }, events).await
     }
 
     /// The browser of a session that runs on the operator's computer: the window started it and relays its protocol
     /// over `channel` (attached when this is called). `exe` is what the window reported of it.
     pub async fn in_window(channel: Arc<WindowChannel>, records: WindowRecords, exe: BrowserExe, call_timeout: Duration) -> Result<(Browser, mpsc::Receiver<Event>)> {
         let (conn, events) = Connection::over_window(channel.clone(), records, call_timeout);
-        Browser::first_answer(Browser { conn, exe, version: String::new(), host: Host::Window { channel }, closed: AtomicBool::new(false) }, events).await
+        Browser::first_answer(Browser { conn, exe, version: String::new(), user_agent: String::new(), host: Host::Window { channel }, closed: AtomicBool::new(false) }, events).await
     }
 
     async fn first_answer(mut b: Browser, events: mpsc::Receiver<Event>) -> Result<(Browser, mpsc::Receiver<Event>)> {
         match b.conn.call_timeout("Browser.getVersion", json!({}), None, Duration::from_secs(20)).await {
-            Ok(v) => b.version = v["product"].as_str().unwrap_or_default().to_owned(),
+            Ok(v) => {
+                b.version = v["product"].as_str().unwrap_or_default().to_owned();
+                b.user_agent = v["userAgent"].as_str().unwrap_or_default().to_owned();
+            }
             Err(e) => {
                 b.close().await.ok();
                 return Err(WebError::LaunchFailed(format!("{} did not answer on its pipe: {e}", b.exe.path.display())));
@@ -306,6 +327,15 @@ impl Browser {
     /// The browser's product and version (`Chrome/…`, from `Browser.getVersion`).
     pub fn version(&self) -> &str {
         &self.version
+    }
+    /// The browser's own user agent.
+    pub fn user_agent(&self) -> &str {
+        &self.user_agent
+    }
+    /// The user agent the session's pages and requests carry instead of the browser's own, when they need one: see
+    /// [`headful_user_agent`].
+    pub fn user_agent_override(&self) -> Option<String> {
+        headful_user_agent(&self.user_agent)
     }
     /// The process id of a browser this process started; 0 for one the window runs.
     pub fn pid(&self) -> u32 {
@@ -688,6 +718,21 @@ mod tests {
     fn the_feature_switches_are_single() {
         assert_eq!(SWITCHES.iter().filter(|s| s.starts_with("--disable-features=")).count(), 1);
         assert_eq!(SWITCHES.iter().filter(|s| s.starts_with("--enable-features=")).count(), 1);
+    }
+
+    #[test]
+    fn headless_user_agent_reports_the_browser_with_a_window() {
+        let headless = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36";
+        assert_eq!(
+            headful_user_agent(headless).as_deref(),
+            Some("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36")
+        );
+        // Edge keeps its own token after the Chrome one.
+        let edge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0";
+        assert!(headful_user_agent(edge).unwrap().contains(" Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0"));
+        // A browser with a window (the local-browser mode) is left alone.
+        assert_eq!(headful_user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"), None);
+        assert_eq!(headful_user_agent(""), None);
     }
 
     #[test]

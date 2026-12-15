@@ -873,6 +873,42 @@ async fn screencast_flow_control_and_trusted_user_input() {
     h.finish().await;
 }
 
+/// job-h4x9: cookies survive an SSO-style redirect round-trip whose sign-in stand-in, like the login page of a real
+/// single sign-on service, gives no cookie to a user agent that names a headless browser. The page also reads the
+/// cookie switch and sees the client-hint brands (the user agent is replaced, its client hints are kept).
+#[tokio::test(flavor = "multi_thread")]
+async fn cookies_survive_a_sign_in_round_trip() {
+    skip_without_browser!();
+    let h = H::new(Nav::AllowAll).await;
+    assert!(h.ws.browser().user_agent().contains("HeadlessChrome/"), "{}", h.ws.browser().user_agent());
+    let n = h.open("/sso/start").await;
+    assert!(n.url.contains("/sso/done"), "{n:?}");
+    let s = h.snap_until("Cookie check: round=1 app=").await;
+    assert!(s.contains("Cookie check: round=1 app=yes idp=yes js=yes enabled=true headless=no brands="), "{s}");
+    assert!(!s.contains("brands=none") && !s.contains("brands=0"), "the page sees no client hints:\n{s}");
+    // A tab the page opens starts paused; its requests carry the replaced user agent from the first one.
+    let m = h.mark();
+    h.ws.click(&one_ref(&s, "link", "sign in again in a new tab")).await.unwrap();
+    let new_tab = h
+        .wait_event(m, "tab opened", |e| match e {
+            SessionEvent::TabOpened { tab, opener: Some(o), .. } if *o == h.tab => Some(tab.clone()),
+            _ => None,
+        })
+        .await;
+    let until = Instant::now() + WAIT;
+    loop {
+        let t = h.ws.snapshot(&new_tab).await.map(|s| s.text).unwrap_or_default();
+        if t.contains("Cookie check: round=2 app=") {
+            assert!(t.contains("Cookie check: round=2 app=yes idp=yes js=yes enabled=true headless=no brands="), "{t}");
+            assert!(!t.contains("brands=0"), "{t}");
+            break;
+        }
+        assert!(Instant::now() < until, "the new tab never showed its result:\n{t}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    h.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn select_options_are_exposed_and_chosen() {
     skip_without_browser!();
