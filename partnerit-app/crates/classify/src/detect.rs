@@ -22,10 +22,19 @@
 //!
 //! Programs that run a named program internally (`rsync -e ssh`, `git` over SSH, `parallel`,
 //! `make`) are outside this function: their command line does not name the program as a command.
+//!
+//! Windows (job-68zk, the port's own: the original guards only bash lines): [`detect_in`] with
+//! [`Dialect::Windows`] reads a line the way PowerShell, `cmd` and Git Bash would, with Windows program names
+//! (`C:\Windows\System32\OpenSSH\ssh.exe`, `ssh.EXE`, `& 'C:\Program Files\…\ssh.exe'` all run `ssh`). What it
+//! covers and what it deliberately does not is described in [`windows`].
 
 use std::collections::BTreeMap;
 
 use crate::shell::{is_redirect_bare, is_redirect_joined, segments, shell_scan, split_assignment, Sep, Word};
+
+mod windows;
+
+pub use windows::windows_program_name;
 
 /// Why a line cannot be seen through.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +55,8 @@ pub enum Unseen {
     UnrecognisedOptions(String),
     /// Nesting deeper than the scanner follows.
     TooDeep,
+    /// `powershell -EncodedCommand` with text that does not decode (Base64 of UTF-16LE).
+    EncodedCommand,
 }
 
 /// The answer of [`detect_programs`].
@@ -64,7 +75,9 @@ pub fn detect_programs(line: &str, names: &[&str]) -> Detection {
     detect_with(line, &|words: &[&str]| program_named(words, names))
 }
 
-/// `words[0]`'s last path component when it is one of `names`: the matcher of [`detect_programs`].
+/// `words[0]`'s last path component when it is one of `names`: the matcher of [`detect_programs`]. On a Windows line
+/// the scanner offers `words[0]` already as [`windows_program_name`] gives it (lower case), so `names` are compared as
+/// written: keep them in lower case.
 pub fn program_named(words: &[&str], names: &[&str]) -> Option<String> {
     let base = basename(words.first()?);
     names.contains(&base).then(|| base.to_string())
@@ -79,19 +92,44 @@ pub type Matcher<'a> = dyn Fn(&[&str]) -> Option<String> + 'a;
 /// more than the program name (`npx playwright`, `chromium --remote-debugging-port=9222`, `xdg-open <URL>`). A shell
 /// running a script file offers the file as a one-word command.
 pub fn detect_with(line: &str, matcher: &Matcher<'_>) -> Detection {
-    let mut ctx = Ctx { matcher, runs: Vec::new(), unseen: Vec::new() };
+    detect_in(line, Dialect::Posix, matcher)
+}
+
+/// Which shells may read a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    /// bash, sh and the other POSIX shells on Linux and macOS (WSL too). A command word whose last path component ends
+    /// in `.exe` is still read as a Windows program (WSL runs Windows programs: `ssh.exe`, `cmd.exe /c`).
+    Posix,
+    /// A line on Windows. The hook cannot tell which shell reads it: Claude Code's `Bash` is Git Bash there, its
+    /// `PowerShell` and Copilot's `powershell` are PowerShell, Codex sends its PowerShell lines as `Bash`, and OpenCode
+    /// and Pi use whatever shell they find. So the line is read both ways, as PowerShell and as a POSIX line, and what
+    /// either reading runs counts. Program names are Windows names ([`windows_program_name`]). The cost: what only one
+    /// of the shells treats as data is a command for the other reading and is denied: a bash heredoc line `ssh host`
+    /// (PowerShell reads it as a statement), a quoted name at the start of a PowerShell statement (`'ssh' | Out-File x`,
+    /// bash runs `'ssh'`).
+    Windows,
+}
+
+/// Like [`detect_with`], for a line read by the shells of `dialect`.
+pub fn detect_in(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> Detection {
+    let mut ctx = Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows: dialect == Dialect::Windows };
     let mut vars = BTreeMap::new();
     ctx.scan_text(line, &mut vars, 0);
-    if !ctx.runs.is_empty() {
+    fn dedup<T: PartialEq>(v: Vec<T>) -> Vec<T> {
         let mut seen = Vec::new();
-        for r in ctx.runs {
+        for r in v {
             if !seen.contains(&r) {
                 seen.push(r);
             }
         }
-        Detection::Runs(seen)
+        seen
+    }
+    if !ctx.runs.is_empty() {
+        Detection::Runs(dedup(ctx.runs))
     } else if !ctx.unseen.is_empty() {
-        Detection::CannotTell(ctx.unseen)
+        // A Windows line is read twice, so the same reason may be found twice.
+        Detection::CannotTell(dedup(ctx.unseen))
     } else {
         Detection::No
     }
@@ -107,6 +145,9 @@ struct Ctx<'a> {
     matcher: &'a Matcher<'a>,
     runs: Vec<String>,
     unseen: Vec<Unseen>,
+    /// The text being read is a Windows line ([`Dialect::Windows`]), or PowerShell or `cmd` text reached from a POSIX
+    /// line (`powershell.exe -Command` in WSL).
+    windows: bool,
 }
 
 /// Last path component.
@@ -381,7 +422,28 @@ fn strip_assignments(words: &mut Vec<Word>) {
 }
 
 impl Ctx<'_> {
+    /// Reads `text` as a POSIX line and, on Windows, also as PowerShell ([`Dialect::Windows`]). Nested command text
+    /// (`bash -c`, `powershell -Command`, `cmd /c`, `eval`) comes back here, so it is read the same way.
     fn scan_text(&mut self, text: &str, vars: &mut BTreeMap<String, String>, depth: usize) {
+        self.scan_posix(text, vars, depth);
+        if self.windows {
+            self.scan_powershell(text, &mut BTreeMap::new(), depth);
+        }
+    }
+
+    /// The name a command word runs, for the wrappers below and for the matcher: on a Windows line (or for a word that
+    /// ends in `.exe` on a POSIX line, a Windows program in WSL) [`windows_program_name`], otherwise the last path
+    /// component as written.
+    fn command_name(&self, w: &str) -> (String, bool) {
+        let base = basename(w);
+        if self.windows || base.to_ascii_lowercase().trim_end_matches(['.', ' ']).ends_with(".exe") {
+            (windows_program_name(w), true)
+        } else {
+            (base.to_string(), false)
+        }
+    }
+
+    fn scan_posix(&mut self, text: &str, vars: &mut BTreeMap<String, String>, depth: usize) {
         if depth > MAX_DEPTH {
             self.unseen.push(Unseen::TooDeep);
             return;
@@ -499,17 +561,30 @@ impl Ctx<'_> {
                 self.unseen.push(Unseen::CommandSubstitution);
                 return;
             }
-            let base = basename(w);
-            let plain: Vec<&str> = words.iter().map(|x| x.w.as_str()).collect();
+            let (name, windows) = self.command_name(w);
+            let base = name.as_str();
+            let mut plain: Vec<&str> = words.iter().map(|x| x.w.as_str()).collect();
+            if windows {
+                // The matcher gets the Windows name (`ssh`, not `C:\…\SSH.EXE`), so its labels stay the plain names.
+                plain[0] = base;
+            }
             if let Some(label) = (self.matcher)(&plain) {
                 self.runs.push(label);
                 return;
             }
-            if w.contains('$') {
+            if w.contains('$') || (windows && w.contains('%')) {
+                // `%X%` is a variable of `cmd`.
                 self.unseen.push(Unseen::ComputedCommand(w.to_string()));
                 return;
             }
             peeled = true;
+            if windows {
+                match self.windows_wrapper(base, &mut words, depth) {
+                    windows::Wrapped::Done => return,
+                    windows::Wrapped::Peeled => continue,
+                    windows::Wrapped::No => {}
+                }
+            }
             match base {
                 "sudo" => {
                     words.remove(0);
@@ -699,6 +774,11 @@ impl Ctx<'_> {
                     self.unseen.push(Unseen::ScriptFile(w.to_string()));
                     return;
                 }
+                // A PowerShell or batch script (the name has lost `.bat`, so the word is checked).
+                _ if windows && (base.ends_with(".ps1") || w.to_ascii_lowercase().trim_end_matches(['.', ' ']).ends_with(".bat")) => {
+                    self.unseen.push(Unseen::ScriptFile(w.to_string()));
+                    return;
+                }
                 _ => return, // any other program: its arguments are data
             }
         }
@@ -751,7 +831,7 @@ impl Ctx<'_> {
         }
         if stdin_file {
             self.unseen.push(Unseen::ScriptFile("<standard input redirection>".into()));
-        } else if prev == Some(Sep::Pipe) || !crate::shell::SHELLS.contains(&basename(&words[0].w)) {
+        } else if prev == Some(Sep::Pipe) || !crate::shell::SHELLS.contains(&self.command_name(&words[0].w).0.as_str()) {
             // The scanner keeps heredoc bodies only for bash, sh, zsh and dash; for another shell
             // the body is hidden from it.
             self.unseen.push(Unseen::ShellReadsStdin);

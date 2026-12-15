@@ -9,7 +9,9 @@
 //!   [`GUARDED_PROGRAMS`] and for a web browser or browser automation ([`partnerit_classify::browser_launch`], work
 //!   package 8.5) and for a program that drives or captures a display session, or names its socket or cookie
 //!   ([`display_access`], work package 9.17c). `Runs` is denied with a message that points the agent to the application's tools;
-//!   `CannotTell` is allowed and the reasons are recorded; anything else is allowed;
+//!   `CannotTell` is allowed and the reasons are recorded; anything else is allowed. A command of a CLI on a Windows
+//!   core is read as a Windows line ([`windows_line`], job-68zk): PowerShell, `cmd` and Git Bash, with Windows program
+//!   names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`);
 //! - every other pre-tool event is allowed;
 //! - post-tool and prompt events are received and recorded. [`OutputFilter`] and [`PromptFilter`] stay extension
 //!   points with pass-through implementations; the secret checks (work package 6.2: credential-file reads denied,
@@ -17,7 +19,7 @@
 //!   ([`crate::secret_hooks`]) and run whatever filters are set.
 
 use crate::launch::CliKind;
-use partnerit_classify::{browser_launch, detect_with, program_named, Detection};
+use partnerit_classify::{browser_launch, detect_in, program_named, Detection, Dialect};
 use serde_json::Value;
 
 /// Programs the agent's own shell must not run: the application's tools replace them. `partnerit-core` (the
@@ -252,15 +254,21 @@ pub const DISPLAY_PROGRAMS: &[&str] = &[
 pub const DISPLAY_PATH_LABEL: &str = "the socket or the cookie of a display session";
 
 /// Commands whose words are text, not a program's arguments (`echo xdotool`, `grep rfb.sock`): the display path rule
-/// does not apply to them, as the browser rules.
-const TEXT_COMMANDS: &[&str] = &["echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "man", "which", "whereis", "type", "apropos"];
+/// does not apply to them, as the browser rules. The PowerShell ones (`Write-Output`, `Select-String`, …) arrive in
+/// lower case from a Windows line.
+const TEXT_COMMANDS: &[&str] = &[
+    "echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "man", "which", "whereis", "type", "apropos", "write-output", "write-host", "select-string",
+    "sls", "findstr", "get-help", "get-command", "gcm", "where",
+];
 
 /// A command that would reach a display session around the application's tools: a program of [`DISPLAY_PROGRAMS`], or
 /// any command (other than a text tool) with a word that names the socket (`rfb.sock`) or the directory of a display
 /// session (`/display/display-…`).
 pub fn display_access(words: &[&str]) -> Option<String> {
     let base = words.first()?.rsplit('/').next().unwrap_or("");
-    if let Some(p) = DISPLAY_PROGRAMS.iter().find(|p| **p == base) {
+    // Compared without case: a Windows line offers its program names in lower case (`xvfb` for `Xvfb.exe`). No Linux
+    // program is named like these in another case, so POSIX lines lose nothing.
+    if let Some(p) = DISPLAY_PROGRAMS.iter().find(|p| p.eq_ignore_ascii_case(base)) {
         return Some((*p).to_string());
     }
     if TEXT_COMMANDS.contains(&base) {
@@ -432,6 +440,26 @@ pub fn denial_message(programs: &[String]) -> String {
     text
 }
 
+/// Shell tools whose command is PowerShell: Claude Code's `PowerShell`, Copilot CLI's `powershell` and the input typed
+/// into its running PowerShell (`write_powershell`).
+const POWERSHELL_TOOLS: &[&str] = &["PowerShell", "powershell", "write_powershell"];
+
+/// A Windows path: a drive (`C:\`, `C:/`) or a UNC or device path (`\\server\share`, `\\?\C:\`).
+fn is_windows_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) || p.starts_with(r"\\")
+}
+
+/// Whether the command of `tool` is a Windows line ([`Dialect::Windows`]): a PowerShell tool, or any shell tool of a
+/// CLI whose working directory is a Windows path. The CLI runs on the core, which may be another computer than the
+/// one this host runs on (a Windows jumphost of a Linux window), so the event's `cwd` tells, not this program's
+/// system. Every CLI's pre-tool event carries `cwd` (Claude Code, Copilot CLI, Codex CLI, and the plugins of OpenCode
+/// and Pi fill it); without one, this program's own system decides. Not recognised: a Git Bash style `cwd`
+/// (`/c/Users/…`); none of the CLIs sends one.
+pub fn windows_line(tool: &ToolUse) -> bool {
+    POWERSHELL_TOOLS.contains(&tool.tool.as_str()) || tool.cwd.as_deref().map_or(cfg!(windows), is_windows_path)
+}
+
 impl PreToolPolicy for ShellProgramPolicy {
     fn decide(&self, cli: CliKind, tool: &ToolUse) -> PolicyDecision {
         let Some(command) = &tool.command else {
@@ -441,7 +469,8 @@ impl PreToolPolicy for ShellProgramPolicy {
         // ([`interactive_program`]). The other CLIs have no tool that types into a running process.
         let codex = |w: &[&str]| guarded_command(w).or_else(|| interactive_program(w));
         let matcher: &dyn Fn(&[&str]) -> Option<String> = if cli == CliKind::Codex { &codex } else { &guarded_command };
-        match detect_with(command, matcher) {
+        let dialect = if windows_line(tool) { Dialect::Windows } else { Dialect::Posix };
+        match detect_in(command, dialect, matcher) {
             Detection::Runs(programs) => {
                 PolicyDecision { decision: Decision::Deny { reason: denial_message(&programs) }, basis: Basis::Runs(programs) }
             }
@@ -733,6 +762,96 @@ mod tests {
         let d = decide(CliKind::Claude, ps("Get-ChildItem"));
         assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::No));
         assert_eq!(tool_use(&ps("ls")).command.as_deref(), Some("ls"));
+    }
+
+    /// job-68zk: on a Windows core every CLI's shell tool, in the payload shape the CLI sends, with Windows program names
+    /// and PowerShell, `cmd` and Git Bash forms.
+    #[test]
+    fn windows_command_lines_of_every_cli() {
+        const CWD: &str = r"C:\Users\User\work dir";
+        let payloads = |cmd: &str| -> Vec<(CliKind, Value)> {
+            vec![
+                (CliKind::Claude, json!({"hook_event_name":"PreToolUse","tool_name":"PowerShell","tool_input":{"command":cmd,"description":"x"},"tool_use_id":"toolu_1","cwd":CWD})),
+                (CliKind::Claude, json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":cmd,"description":"x"},"tool_use_id":"toolu_1","cwd":CWD})),
+                (CliKind::Copilot, json!({"toolName":"powershell","toolArgs":{"command":cmd},"toolCallId":"c1","cwd":CWD})),
+                (CliKind::Copilot, json!({"toolName":"write_powershell","toolArgs":{"shellId":"1","input":cmd},"toolCallId":"c1","cwd":CWD})),
+                // Codex sends its PowerShell lines as `Bash`.
+                (CliKind::Codex, json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":cmd},"tool_use_id":"call_1","cwd":CWD})),
+                (CliKind::OpenCode, json!({"hook_event_name":"PreToolUse","tool_name":"shell","tool_input":{"command":cmd,"workdir":CWD},"tool_use_id":"call_1","cwd":CWD})),
+                (CliKind::Pi, json!({"hook_event_name":"PreToolUse","tool_name":"bash","tool_input":{"command":cmd},"tool_use_id":"call_1","cwd":CWD})),
+            ]
+        };
+        let deny = [
+            ("ssh.exe -V", "ssh"),
+            ("ssh.EXE admin@host", "ssh"),
+            (r"C:\Windows\System32\OpenSSH\ssh -V", "ssh"),
+            (r"& 'C:\Program Files\OpenSSH\ssh.exe' admin@host", "ssh"),
+            ("Get-Date; ssh.exe -V | Out-String", "ssh"),
+            ("$out = ssh host uptime", "ssh"),
+            ("Start-Process ssh -ArgumentList 'host'", "ssh"),
+            ("cmd /c ssh -V", "ssh"),
+            (r#"powershell -NoProfile -Command "ssh -V""#, "ssh"),
+            ("iex 'ssh -V'", "ssh"),
+            ("/c/Windows/System32/OpenSSH/ssh.exe -V", "ssh"),
+            ("scp.exe a h:b", "scp"),
+            ("sftp.exe h", "sftp"),
+            (r#""C:\Program Files\PartnerIT\partnerit-core.exe" stdio"#, "partnerit-core"),
+            (r"C:\PartnerIT\partnerit-core.exe stdio", "partnerit-core"),
+            ("bd.exe list", "bd"),
+            (r"& 'C:\Program Files\Google\Chrome\Application\chrome.exe' --headless", "chrome"),
+            ("Start-Process 'https://example.org'", "a web address opened in the user's browser"),
+            ("Xvfb.exe :99", "Xvfb"),
+        ];
+        let mut wrong = Vec::new();
+        for (cmd, label) in deny {
+            for (cli, p) in payloads(cmd) {
+                let d = decide(cli, p.clone());
+                let denied = matches!(&d.decision, Decision::Deny { reason } if reason.contains(&format!("`{label}`")));
+                if !denied || d.basis != Basis::Runs(vec![label.to_string()]) {
+                    wrong.push(format!("{cli} {} {cmd:?}: {d:?}", p["tool_name"].as_str().or(p["toolName"].as_str()).unwrap_or("?")));
+                }
+            }
+        }
+        for cmd in ["Get-Content ssh.txt", "echo ssh", "Write-Output xdotool", "myssh.exe -V", r"C:\tools\sshd\x.exe", "sshd.exe -t", "Get-ChildItem", "git status", "where.exe ssh"] {
+            for (cli, p) in payloads(cmd) {
+                let d = decide(cli, p);
+                if (d.decision.clone(), d.basis.clone()) != (Decision::Allow, Basis::No) {
+                    wrong.push(format!("{cli} {cmd:?}: {d:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // The guarded names keep the ssh message; a display program keeps its own.
+        let Decision::Deny { reason } = decide(CliKind::Claude, payloads("ssh.exe -V")[0].1.clone()).decision else { panic!() };
+        assert!(reason.contains("must not run ssh") && !reason.contains("tmux_web_open"), "{reason}");
+        let Decision::Deny { reason } = decide(CliKind::Claude, payloads("Xvfb.exe :99")[0].1.clone()).decision else { panic!() };
+        assert!(reason.contains("tmux_display_screenshot"), "{reason}");
+    }
+
+    /// A shell tool on a Linux or macOS core keeps the POSIX rules: case matters and `\` escapes.
+    #[test]
+    fn posix_cores_keep_posix_rules() {
+        let bash = |cmd: &str| json!({"tool_name":"Bash","tool_input":{"command":cmd},"cwd":"/home/u/work"});
+        for cmd in ["SSH -V", r"C:\Windows\System32\OpenSSH\ssh -V"] {
+            assert_eq!(decide(CliKind::Claude, bash(cmd)).decision, Decision::Allow, "{cmd}");
+        }
+        // WSL runs Windows programs by their `.exe` name.
+        assert!(matches!(decide(CliKind::Claude, bash("ssh.exe -V")).decision, Decision::Deny { .. }));
+    }
+
+    #[test]
+    fn windows_lines_are_recognised_by_tool_and_directory() {
+        let tool = |name: &str, cwd: Option<&str>| ToolUse { tool: name.into(), call_id: None, command: Some("x".into()), cwd: cwd.map(str::to_string) };
+        for cwd in [r"C:\Users\User", "c:/work", r"\\server\share\x", r"\\?\C:\Users\User"] {
+            assert!(windows_line(&tool("Bash", Some(cwd))), "{cwd}");
+        }
+        for cwd in ["/home/u", "/c/Users/User", "relative", "C:"] {
+            assert!(!windows_line(&tool("Bash", Some(cwd))), "{cwd}");
+        }
+        for name in POWERSHELL_TOOLS {
+            assert!(windows_line(&tool(name, Some("/home/u"))), "{name}");
+        }
+        assert_eq!(windows_line(&tool("bash", None)), cfg!(windows));
     }
 
     /// OpenCode's plugin sends Claude-shaped payloads; its shell tool is `shell` with `command` and `workdir`.
