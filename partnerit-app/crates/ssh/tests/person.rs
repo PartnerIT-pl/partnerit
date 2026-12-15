@@ -171,6 +171,11 @@ async fn a_person_session_is_held_by_the_person_and_handed_over_only_on_request(
     assert_eq!(fx.audit_records("session_taken_back").len(), 1);
     let f = err_of(m.run(&c1, Some(&name), "true", None, None).await, "person_session_open");
     assert!(f.message.contains("took session"), "{}", f.message);
+    // Job-w646.17: the call without a session name is told the same, not "no_session".
+    let f = err_of(m.run(&c1, None, "true", None, None).await, "person_session_open");
+    assert!(f.message.contains("took session"), "{}", f.message);
+    // Another conversation that never had it still gets no_session for a call without a name.
+    err_of(m.run(&c2, None, "true", None, None).await, "no_session");
     person_runs(&m, id, &name, &format!("echo {SHARED}\r")).await;
 
     // ---- a second hand-over with shared lines; the delegate's release returns the session.

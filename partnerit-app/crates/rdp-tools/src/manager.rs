@@ -480,9 +480,15 @@ impl RdpManager {
         }
         // Design job-w646.1, 7.1: without a name, the person's sessions are not "the only session there is" (unless
         // handed to this conversation, which `mine` found).
+        // Job-w646.17 (design 7.6): a session the person took back from this conversation is still the one it means
+        // when there is no other to pick; its lease check says so, instead of `no_session`.
+        let lost = all.iter().find(|s| s.person.is_some() && self.book.leases().taken_back_from(&s.id(), who)).cloned();
         let all: Vec<_> = all.into_iter().filter(|s| self.visible_to(s, who)).collect();
         match all.len() {
-            0 => Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no RDP session. {}", Self::setup_instructions()))),
+            0 => match lost {
+                Some(s) => Ok(s),
+                None => Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no RDP session. {}", Self::setup_instructions()))),
+            },
             1 => Ok(all[0].clone()),
             _ => Err(Fail::new(
                 code::BUSY,

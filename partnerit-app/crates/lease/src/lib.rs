@@ -660,6 +660,13 @@ impl<K: Eq + Hash + Clone, C: Clock> Leases<K, C> {
         Ok(former)
     }
 
+    /// Whether the person took session `key` back from `who` (and has not handed it over again since): `who`'s next
+    /// call is told so by [`LeaseError::HeldByPerson`] with `requester_lost_it`, also a call that names no session.
+    pub fn taken_back_from(&self, key: &K, who: &ConversationId) -> bool {
+        let t = self.lock();
+        t.holds.get(key).is_some_and(|h| h.delegate.is_none() && h.taken_from.as_ref() == Some(who))
+    }
+
     fn return_in(t: &mut Table<K>, key: &K, now: Timestamp) {
         if let Some(h) = t.holds.get_mut(key) {
             h.delegate = None;
@@ -1165,6 +1172,22 @@ mod tests {
         assert_eq!(e.to_string(), "the person took the session back from this conversation");
         assert!(matches!(leases.check(&key, &b), Err(LeaseError::HeldByPerson { requester_lost_it: false, .. })));
         assert_eq!(leases.describe(&key, &a), LeaseState::Person { delegated_to: None });
+    }
+
+    #[test]
+    fn the_former_delegate_is_known_to_have_lost_the_session_until_it_is_handed_over_again() {
+        let (leases, _) = setup();
+        let key = Key::Terminal("user-web01");
+        let (a, b) = (id("conversation-a"), id("other-conv-b"));
+        held(&leases, &key);
+        assert!(!leases.taken_back_from(&key, &a));
+        handed(&leases, &key, &a, 5);
+        assert!(!leases.taken_back_from(&key, &a), "handed over, not taken back");
+        leases.take_back(&key, "alice").unwrap();
+        assert!(leases.taken_back_from(&key, &a));
+        assert!(!leases.taken_back_from(&key, &b));
+        handed(&leases, &key, &a, 9);
+        assert!(!leases.taken_back_from(&key, &a), "handed over again");
     }
 
     #[test]

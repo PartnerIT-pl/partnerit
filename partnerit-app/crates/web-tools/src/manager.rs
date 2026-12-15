@@ -640,9 +640,15 @@ impl WebManager {
         }
         // Without a name, the person's own sessions are skipped unless handed to the caller (design 7.1): they are named
         // only on purpose, and then refused with the way to ask for them.
+        // Job-w646.17 (design 7.6): a session the person took back from this conversation is still the one it means
+        // when there is no other to pick; its lease check says so, instead of `no_session`.
+        let lost = all.iter().find(|s| s.person.is_some() && self.book.leases().taken_back_from(&s.id(), who)).cloned();
         let all: Vec<_> = all.into_iter().filter(|s| !self.person_not_for(s, who)).collect();
         match all.len() {
-            0 => Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no web session. {}", Self::setup_instructions()))),
+            0 => match lost {
+                Some(s) => Ok(s),
+                None => Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no web session. {}", Self::setup_instructions()))),
+            },
             1 => Ok(all[0].clone()),
             _ => Err(Fail::new(
                 code::BUSY,

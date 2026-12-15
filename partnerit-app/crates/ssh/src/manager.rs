@@ -1006,7 +1006,13 @@ impl SshManager {
             )
         };
         match all.len() {
-            0 => Err(Fail::new(code::NO_TERMINAL, "no_session", format!("There is no SSH session of the agents.{persons_note} {}", Self::setup_instructions()))),
+            // Job-w646.17 (design 7.6): the person took a session back from this conversation and there is no other
+            // to pick; the call goes on with it, and its lease check says "the person took the session back" (the
+            // same words as a call that names the session) instead of `no_session`.
+            0 => match persons.iter().find(|s| self.book.leases().taken_back_from(&s.id(), who)) {
+                Some(lost) => Ok(lost.clone()),
+                None => Err(Fail::new(code::NO_TERMINAL, "no_session", format!("There is no SSH session of the agents.{persons_note} {}", Self::setup_instructions()))),
+            },
             1 => Ok(all[0].clone()),
             _ => Err(Fail::new(
                 code::NOT_READY,
