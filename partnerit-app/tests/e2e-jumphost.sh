@@ -1578,6 +1578,16 @@ PY
   check "direct: access_check of the ssh entry answers as ssh" is answers "$out" steps.3.result.result.last_check.status || show "$out"
   check "direct: last_check names the jumphost core" has partnerit-jh "$out" steps.3.result.result.last_check.core || show "$out"
   check "direct: access_probe_defaults {auto} runs the first time" is false "$out" steps.4.result.result.skipped || show "$out"
+  # job-w646.19: the host answers on port 22 from the jumphost core and has an ssh entry already, so the probe finds the
+  # answer and has nothing to suggest; the result must say that, not "nothing answered".
+  r=$(python3 - "$out" "$IP_SSHD" <<'PY'
+import json, sys
+p = json.loads(sys.argv[1])["steps"][4]["result"]["result"]
+ssh = [x for x in p["results"] if x["address"] == sys.argv[2] and x["port"] == 22]
+print(ssh[0]["status"] if ssh else "missing", len(p["suggestions"]), p.get("outcome"))
+PY
+)
+  check "direct: the automatic probe through the jumphost core finds the host answering on 22 (nothing new to suggest; $r)" bash -c '[ "$1" = "answers 0 known_only" ]' _ "$r" || show "$out"
   check "direct: the second automatic probe is skipped" is true "$out" steps.5.result.result.skipped || show "$out"
 
   # The window types into the session; the output is the target's.
