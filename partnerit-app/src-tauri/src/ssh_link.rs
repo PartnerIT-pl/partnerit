@@ -26,10 +26,12 @@ use crate::core_link::PageError;
 use partnerit_link::process::{self, Remote, Ssh};
 use partnerit_link::{HandshakeError, Options, Questions, Secret, Welcomed, WindowEnd, WindowHello};
 use partnerit_ssh::askpass::{AskpassConfig, AskpassService, NoAskpassObserver, PromptAnswer, PromptFuture, PromptRequest, PromptResponder};
+use partnerit_ssh::client::ClientError;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::State;
@@ -130,12 +132,14 @@ pub struct SshLinks {
     /// The system `ssh`.
     program: OsString,
     service: OnceCell<Arc<AskpassService>>,
+    /// Whether the system `ssh` was found to be OpenSSH 8.4 or later ([`SshLinks::ensure_client`]).
+    client_ok: AtomicBool,
 }
 
 impl SshLinks {
     /// `dir` is a short path for the endpoint's socket; `askpass_program` the program `ssh` runs in askpass mode.
     pub fn new(emit: Emit, dir: PathBuf, askpass_program: impl Into<Option<PathBuf>>) -> Arc<SshLinks> {
-        Arc::new(SshLinks { prompts: Prompts::new(emit), dir, askpass_program: askpass_program.into(), program: "ssh".into(), service: OnceCell::new() })
+        Arc::new(SshLinks { prompts: Prompts::new(emit), dir, askpass_program: askpass_program.into(), program: "ssh".into(), service: OnceCell::new(), client_ok: AtomicBool::new(false) })
     }
 
     /// The same with another program in place of `ssh` (a test's stand-in).
@@ -172,10 +176,33 @@ impl SshLinks {
         &self.program
     }
 
+    /// Refuses when the system `ssh` is missing or not an OpenSSH client 8.4 or later (`ssh_client_missing`,
+    /// `ssh_client_unsupported`, the codes of the core's own check in `partnerit_ssh::client`): the askpass mode needs
+    /// `SSH_ASKPASS_REQUIRE=force`, and an older client would ask on a terminal the window does not have (owner's
+    /// decision 3 of `credential-handoff.md`, job-ymbt.1). A success is remembered; a failure is checked again at the
+    /// next link, so installing OpenSSH needs no restart of the window.
+    pub(crate) async fn ensure_client(&self) -> Result<(), HandshakeError> {
+        if self.client_ok.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let program = PathBuf::from(&self.program);
+        let checked = tokio::task::spawn_blocking(move || partnerit_ssh::client::check(&program, &BTreeMap::new()))
+            .await
+            .unwrap_or_else(|e| Err(ClientError::Unsupported { found: format!("the check of ssh -V failed: {e}") }));
+        match checked {
+            Ok(_) => {
+                self.client_ok.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) => Err(HandshakeError::Refused { code: e.code().into(), message: client_message(&e) }),
+        }
+    }
+
     /// An askpass launch for another login of the window than a link's (the core's installation, `core_install`): its
     /// questions reach the page as `ssh-link-prompt` under `session`, as a link's do. The launch must live as long as
     /// the `ssh` that uses its environment.
     pub(crate) async fn askpass_launch(&self, session: &str, purpose: &str) -> Result<partnerit_ssh::askpass::AskpassLaunch, HandshakeError> {
+        self.ensure_client().await?;
         Ok(self.service().await?.register(session, purpose))
     }
 
@@ -183,6 +210,7 @@ impl SshLinks {
     /// link after a break, which never pairs. A link is one `ssh` login (the first one pairs in it); its questions belong
     /// to one askpass launch, named by the core.
     pub async fn link(&self, core: &str, ssh: &Ssh, hello: &WindowHello<'_>, opts: Options, again: bool) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+        self.ensure_client().await?;
         let service = self.service().await?;
         let launch = service.register(core, &format!("ssh {}", ssh.destination));
         let env = launch.env();
@@ -197,6 +225,22 @@ impl SshLinks {
         } else {
             process::link(&spawn, hello, x11, opts).await
         }
+    }
+}
+
+/// The detail of a refused link for a missing or old `ssh` on the window's computer. The window's own SSH link has its
+/// own advice: besides installing OpenSSH, the core can be linked another way (owner's decision 3 of
+/// `credential-handoff.md`). English, for the log and the page's detail; the page words the question itself.
+fn client_message(e: &ClientError) -> String {
+    match e {
+        ClientError::Missing { detail } => format!(
+            "the OpenSSH client (ssh) was not found on this computer ({detail}); install the OpenSSH client, version 8.4 or later \
+             (on Windows: the optional feature \"OpenSSH Client\"), or link the core over WSS or RDP"
+        ),
+        ClientError::Unsupported { found } => format!(
+            "the ssh on this computer is not an OpenSSH client 8.4 or later (ssh -V: {found}); install or update the OpenSSH client \
+             (on Windows: the optional feature \"OpenSSH Client\"), or link the core over WSS or RDP"
+        ),
     }
 }
 
@@ -268,11 +312,43 @@ mod tests {
         assert_eq!(lock(&log)[0], ("ssh-link-notice".to_string(), json!({ "core": "ssh:op@jump", "kind": "notice", "text": "Confirm user presence for key ED25519-SK" })));
         assert!(prompts.open().is_empty());
     }
+
+    /// A link or the core installation's login refuses a missing `ssh` and one older than OpenSSH 8.4 before anything
+    /// starts, with the codes of the core's own check (job-ymbt.1, design step 7); a good one is remembered.
+    #[tokio::test]
+    async fn a_missing_or_old_ssh_is_refused_with_its_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let links = |program: &std::path::Path| SshLinks::new(Arc::new(|_, _| {}), dir.path().join("a"), None).with_program(program.to_str().unwrap());
+        let missing = links(&dir.path().join("no-such-ssh")).ensure_client().await.unwrap_err();
+        assert_eq!(missing.code(), "ssh_client_missing");
+        assert!(missing.to_string().contains("OpenSSH Client") && missing.to_string().contains("WSS or RDP"), "{missing}");
+        let refused = links(&dir.path().join("no-such-ssh")).askpass_launch("install:host", "PartnerIT core installation ssh host").await.unwrap_err();
+        assert_eq!(refused.code(), "ssh_client_missing", "the installation's login is refused the same way");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let stand_in = |name: &str, says: &str| {
+                let p = dir.path().join(name);
+                std::fs::write(&p, format!("#!/bin/sh\necho '{says}' >&2\n")).unwrap();
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+                p
+            };
+            let old = links(&stand_in("old-ssh", "OpenSSH_8.2p1 Ubuntu-4ubuntu0.5, OpenSSL 1.1.1f")).ensure_client().await.unwrap_err();
+            assert_eq!(old.code(), "ssh_client_unsupported");
+            assert!(old.to_string().contains("OpenSSH_8.2p1"), "{old}");
+            let good = links(&stand_in("good-ssh", "OpenSSH_9.9p1"));
+            good.ensure_client().await.unwrap();
+            assert!(good.client_ok.load(Ordering::Relaxed), "a good ssh is remembered");
+        }
+    }
+
     /// A stand-in for `ssh`: asks one question through the askpass program the way `ssh` does (and ends when the answer
     /// is wrong), then runs the core's end of the link in place of the remote command (the last argument). The remote
     /// command of a real `ssh` runs on another host without `ssh`'s environment; here it would inherit the askpass
     /// selector and refuse to run, so the stand-in drops it first. The remote command itself runs (`sh` finds the core,
     /// `partnerit_link::process::Remote::command`): the core it finds is a wrapper that adds the test's directories.
+    // The stand-in `ssh` is a shell script, so this test and its helpers are Unix-only (job-j5cv).
+    #[cfg(unix)]
     fn fake_ssh(dir: &std::path::Path, core: &std::path::Path, state: &std::path::Path, data: &std::path::Path) -> PathBuf {
         let bin = dir.join("remote-bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -281,6 +357,7 @@ mod tests {
         std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let script = format!(
             "#!/bin/sh\n\
+             [ \"$1\" = -V ] && {{ echo 'OpenSSH_9.9p1 stand-in' >&2; exit 0; }}\n\
              for a; do last=$a; done\n\
              [ \"$SSH_ASKPASS_REQUIRE\" = force ] || exit 7\n\
              answer=$(\"$SSH_ASKPASS\" \"op@jump's password: \") || exit 5\n\
@@ -298,6 +375,7 @@ mod tests {
     /// A program the build installed in `sidecars/bin` (`<name>-<target triple>`). A test binary has no sidecar next to
     /// it, so `crate::sidecar::locate` cannot find the core here; the test fails with the way to build it instead of
     /// passing without testing anything.
+    #[cfg(unix)]
     fn sidecar(name: &str) -> PathBuf {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecars/bin");
         let prefix = format!("{name}-");
@@ -311,6 +389,7 @@ mod tests {
     /// `target/debug/deps`, or deeper in Cargo's newer build-directory layout). `cargo test -p partnerit-app` builds it
     /// in the same run because the crate has an integration test (`tests/askpass_mode.rs`); a run of the unit tests
     /// alone (`--bin`) may find none or an old one, so the test refuses a missing one with the way to build it.
+    #[cfg(unix)]
     fn window_program() -> PathBuf {
         let test_exe = std::env::current_exe().unwrap();
         let name = format!("partnerit-app{}", std::env::consts::EXE_SUFFIX);
@@ -322,6 +401,7 @@ mod tests {
     /// (the answer reaches `ssh`, no event carries it); the first link starts the core, pairs in its own login and reads
     /// the welcome, so the person is asked once; a link after a break is refused for an unpaired key and reaches the
     /// same core for a paired one.
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_first_link_pairs_over_the_login_and_a_link_after_a_break_does_not() {
         // The core runs only at the remote end; the askpass program is the window's own executable (see
