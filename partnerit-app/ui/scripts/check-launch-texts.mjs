@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs'
 import { refusalKey, warningKey } from '../src/launch-texts.ts'
 
 const crates = new URL('../../crates/', import.meta.url)
-const read = (path) => readFileSync(new URL(path, crates), 'utf8')
+// A Windows checkout has CRLF line ends; Rust joins a `\` continuation across them, so the copy read here does too.
+const read = (path) => readFileSync(new URL(path, crates), 'utf8').replace(/\r\n/g, '\n')
 const catalogue = JSON.parse(readFileSync(new URL('../src/locales/en.json', import.meta.url), 'utf8'))
 
 /** The Rust string literal that starts at `at` (a `"`), unescaped, with `\` line continuations joined. */
