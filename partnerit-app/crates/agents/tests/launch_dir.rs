@@ -200,7 +200,31 @@ fn claude_interactive_has_no_blanket_permissions() {
     let l = prepare(&req, &secrets).unwrap();
     let a = l.args();
     assert!(!a.contains(&"-p".into()) && !a.contains(&"Bash".into()) && !a.contains(&"--no-session-persistence".into()));
+    assert!(!a.contains(&"PowerShell".into()));
     assert!(has_pair(a, "--allowedTools", "mcp__partnerit"));
+    // job-68zk: the PowerShell rules are on the launch on every system.
+    assert!(a.contains(&"PowerShell(ssh *)".into()) && a.contains(&"PowerShell(ssh.exe *)".into()));
+}
+
+/// job-68zk: Claude Code's PowerShell tool gets the same rules as `Bash`, and print mode on Windows allows it.
+#[test]
+fn claude_tool_rules_cover_the_powershell_tool() {
+    for windows in [false, true] {
+        let (allowed, denied) = partnerit_agents::claude_tool_rules(false, windows);
+        assert_eq!(allowed, ["mcp__partnerit"], "interactive, windows={windows}: no blanket permission");
+        for program in ["ssh", "scp", "sftp", "sshpass", "partnerit-core", "bd", "chrome", "msedge", "xdotool", "Xvfb"] {
+            for rule in [format!("Bash({program} *)"), format!("PowerShell({program} *)"), format!("PowerShell({program}.exe *)")] {
+                assert!(denied.contains(&rule), "{rule}");
+            }
+        }
+        for rule in ["Bash(*tmux.sh*)", "PowerShell(*tmux.sh*)", "PowerShell(*rdp.sh*)", "PowerShell(npx playwright *)"] {
+            assert!(denied.contains(&rule.to_string()), "{rule}");
+        }
+    }
+    let (allowed, _) = partnerit_agents::claude_tool_rules(true, true);
+    assert_eq!(allowed, ["mcp__partnerit", "Bash", "Read", "Write", "PowerShell"]);
+    let (allowed, _) = partnerit_agents::claude_tool_rules(true, false);
+    assert_eq!(allowed, ["mcp__partnerit", "Bash", "Read", "Write"], "Linux and macOS print mode as before");
 }
 
 #[test]

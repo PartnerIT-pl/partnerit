@@ -131,6 +131,36 @@ const DENIED_BROWSER_PROGRAMS: &[&str] = &[
     "browser-use",
 ];
 
+/// Claude Code's `--allowedTools` and `--disallowedTools` values for a launch in print mode or not, on Windows or not.
+///
+/// Allowed: the application's MCP server, and in print mode (no one to answer a permission prompt) the shell and file
+/// tools. On Windows the shell tool may be `PowerShell` (Claude Code turns it on by itself when Git Bash is missing, and
+/// by default for claude.ai and Console accounts), so print mode allows it next to `Bash` (job-68zk): without it a
+/// print-mode run without Git Bash could run no command at all.
+///
+/// Disallowed: the extra layer of rules on the guarded, browser and display programs, as `Bash(<program> *)` and, since
+/// job-68zk, as `PowerShell(<program> *)` and `PowerShell(<program>.exe *)` on every system (Claude Code matches a
+/// PowerShell rule without case and as written, so `ssh.exe` needs its own rule; its PowerShell tool is opt-in on Linux
+/// and macOS, where the rules are inert until a user turns it on). The rules also keep the PowerShell tool on: on Windows
+/// with Git Bash, Claude Code turns PowerShell off when a `Bash(…)` deny rule exists and no scoped `PowerShell(…)` rule
+/// does (its documentation, "Bash deny rules also turn off the PowerShell tool"). The pre-tool hook covers the
+/// PowerShell tool either way; it is what decides.
+pub fn claude_tool_rules(print: bool, windows: bool) -> (Vec<String>, Vec<String>) {
+    let mut allowed = vec![format!("mcp__{MCP_SERVER_NAME}")];
+    if print {
+        allowed.extend(["Bash".into(), "Read".into(), "Write".into()]);
+        if windows {
+            allowed.push("PowerShell".into());
+        }
+    }
+    let programs = || DENIED_PROGRAMS.iter().chain(DENIED_BROWSER_PROGRAMS).chain(partnerit_mcp::DISPLAY_PROGRAMS);
+    let mut disallowed: Vec<String> = programs().map(|p| format!("Bash({p} *)")).collect();
+    disallowed.extend(["Bash(*tmux.sh*)".into(), "Bash(*rdp.sh*)".into(), "Bash(npx playwright *)".into()]);
+    disallowed.extend(programs().flat_map(|p| [format!("PowerShell({p} *)"), format!("PowerShell({p}.exe *)")]));
+    disallowed.extend(["PowerShell(*tmux.sh*)".into(), "PowerShell(*rdp.sh*)".into(), "PowerShell(npx playwright *)".into()]);
+    (allowed, disallowed)
+}
+
 /// Copilot's built-in MCP servers that `--disable-builtin-mcps` does not name (1.0.124 lists only github-mcp-server
 /// and githubiq): `computer-use` drives the desktop, the user's own browser included. It is off by default and a
 /// setting turns it on, so the launch turns it off by name.
@@ -1113,14 +1143,11 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             } else {
                 a.extend(["--setting-sources".into(), "project".into(), "--strict-mcp-config".into()]);
             }
+            let (allowed, disallowed) = claude_tool_rules(print.is_some(), cfg!(windows));
             a.push("--allowedTools".into());
-            a.push(format!("mcp__{MCP_SERVER_NAME}"));
-            if print.is_some() {
-                a.extend(["Bash".into(), "Read".into(), "Write".into()]);
-            }
+            a.extend(allowed);
             a.push("--disallowedTools".into());
-            a.extend(DENIED_PROGRAMS.iter().chain(DENIED_BROWSER_PROGRAMS).chain(partnerit_mcp::DISPLAY_PROGRAMS).map(|p| format!("Bash({p} *)")));
-            a.extend(["Bash(*tmux.sh*)".into(), "Bash(*rdp.sh*)".into(), "Bash(npx playwright *)".into()]);
+            a.extend(disallowed);
             a.extend([
                 "--mcp-config".into(),
                 dir.join("mcp.json").to_string_lossy().into_owned(),

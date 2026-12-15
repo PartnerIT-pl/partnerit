@@ -277,8 +277,8 @@ async fn the_windows_launch_is_private_links_without_symbolic_links_and_its_hook
             }
         };
         if let Some((program, args, event)) = hook {
-            let w = work.clone();
-            let (out, code) = tokio::task::spawn_blocking(move || run_exec(&program, &args, &event, &w)).await.unwrap();
+            let (p, a, e, w) = (program.clone(), args.clone(), event.clone(), work.clone());
+            let (out, code) = tokio::task::spawn_blocking(move || run_exec(&p, &a, &e, &w)).await.unwrap();
             assert_eq!(code, Some(0), "{cli:?}: {out}");
             let v: Value = serde_json::from_str(out.split("\n(stderr: ").next().unwrap_or_default()).unwrap_or_else(|_| panic!("{cli:?}: not JSON: {out:?}"));
             let decision = match cli {
@@ -290,6 +290,53 @@ async fn the_windows_launch_is_private_links_without_symbolic_links_and_its_hook
             let recs = hook_records(&audit_file, conv);
             assert_eq!(recs.len(), 1, "{cli:?}: {recs:?}");
             assert_eq!((recs[0]["cli"].as_str(), recs[0]["decision"].as_str(), recs[0]["programs"].clone()), (Some(cli.as_str()), Some("deny"), json!(["ssh"])));
+
+            // job-68zk: Windows command lines, in the shell tool each CLI really uses there (Claude Code's `PowerShell`,
+            // Copilot's `powershell`, Codex's PowerShell lines sent as `Bash`, Pi's `bash`), each denied as `ssh`; a
+            // command that only names the OpenSSH folder is allowed.
+            let tool = match cli {
+                CliKind::Claude => "PowerShell",
+                CliKind::Copilot => "powershell",
+                CliKind::Codex => "Bash",
+                _ => "bash",
+            };
+            let lines = [
+                ("ssh.exe -V", true),
+                (r"C:\Windows\System32\OpenSSH\ssh -V", true),
+                (r"& 'C:\Windows\System32\OpenSSH\ssh.exe' admin-fake@203.0.113.10 uptime", true),
+                ("Get-Date; SSH.EXE -V", true),
+                (r"Get-ChildItem C:\Windows\System32\OpenSSH", false),
+            ];
+            for (k, (line, deny)) in lines.iter().enumerate() {
+                let mut event = event.clone();
+                if cli == CliKind::Copilot {
+                    event["toolName"] = json!(tool);
+                    event["toolArgs"]["command"] = json!(line);
+                } else {
+                    event["tool_name"] = json!(tool);
+                    event["tool_input"]["command"] = json!(line);
+                }
+                let (program, args, w) = (program.clone(), args.clone(), work.clone());
+                let (out, code) = tokio::task::spawn_blocking(move || run_exec(&program, &args, &event, &w)).await.unwrap();
+                assert_eq!(code, Some(0), "{cli:?} {line}: {out}");
+                let recs = hook_records(&audit_file, conv);
+                assert_eq!(recs.len(), k + 2, "{cli:?}: {recs:?}");
+                let rec = &recs[k + 1];
+                assert_eq!(rec["tool"].as_str(), Some(tool), "{cli:?} {line}: {rec}");
+                if *deny {
+                    let v: Value = serde_json::from_str(out.split("\n(stderr: ").next().unwrap_or_default()).unwrap_or_else(|_| panic!("{cli:?} {line}: not JSON: {out:?}"));
+                    let decision = match cli {
+                        CliKind::Claude | CliKind::Codex => v["hookSpecificOutput"]["permissionDecision"].clone(),
+                        CliKind::Copilot => v["permissionDecision"].clone(),
+                        _ => v["decision"].clone(),
+                    };
+                    assert_eq!(decision, "deny", "{cli:?} {line}: {v}");
+                    assert_eq!((rec["decision"].as_str(), rec["programs"].clone()), (Some("deny"), json!(["ssh"])), "{cli:?} {line}: {rec}");
+                } else {
+                    assert_eq!((rec["decision"].as_str(), rec["basis"].as_str()), (Some("allow"), Some("no")), "{cli:?} {line}: {rec} ({out})");
+                }
+                println!("{cli:?} {tool} {line:?}: {}", rec["decision"].as_str().unwrap_or("?"));
+            }
         }
         drop(launch);
         host.end_launch(&conversation);
