@@ -18,6 +18,8 @@
 //     registry (choose a system, add to one more, and per system "take out of"; the hint says the notes there are kept, hidden while the host is out), and four
 //     tabs (ui-components/tabs: selection follows focus) for the generated document, the facts as data (KbFacts.vue:
 //     the agents' facts beside the collected ones, conflicts marked), the notes and the settings of the collection.
+// A system's detail has one quiet, small action, "Delete system…" (job-8nok): the question that confirms it by the typed
+// name is SystemDeleteConfirm.vue; afterwards a notification says what was removed and the keyboard goes to the list.
 // A compact window shows one pane at a time, with a way back to the list.
 //
 // A host's detail also has Connect (design direct-connect.md 15: the connection dialog, ConnectDialog.vue; Ctrl+Shift+O on
@@ -39,6 +41,7 @@ import { withKeys } from '../keyboard'
 import { notify, withdraw } from '../notify'
 import { showView } from '../panels'
 import { hostName, openHostDialog, pruneWaiting, registry, showInKb, unassignHost } from '../registry'
+import type { SystemDeleted } from '../kb-api'
 import { useRoving } from '../roving'
 import { formatSize } from '../text'
 import { focusActiveTerminal } from '../workspace'
@@ -49,6 +52,7 @@ import KbCollection from './KbCollection.vue'
 import KbFacts from './KbFacts.vue'
 import KbMarkdown from './KbMarkdown'
 import KbNotes from './KbNotes.vue'
+import SystemDeleteConfirm from './SystemDeleteConfirm.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -209,6 +213,29 @@ async function unassign(h: HostRow, system: { id: string; name: string }): Promi
   }
   await nextTick()
   detailActions.value?.querySelector<HTMLElement>('[data-testid="kb-choose-system"],[data-testid="kb-add-system"]')?.focus()
+}
+
+// ---- deleting a system (job-8nok): asked in SystemDeleteConfirm.vue; afterwards a notification says what happened and
+// the keyboard goes to the list, since the system's detail is gone.
+
+/** The system whose deletion is being asked, while the question is open. */
+const deleting = ref<SystemRow | null>(null)
+
+function askDelete(s: SystemRow): void {
+  deleting.value = s
+}
+
+async function deleted(r: SystemDeleted): Promise<void> {
+  const name = deleting.value?.name ?? shortId(r.system)
+  deleting.value = null
+  status.value = null
+  const parts: string[] = []
+  if (r.unassignedHosts.length) parts.push(t('kb.delete.doneHosts', { n: r.unassignedHosts.length }))
+  const what = r.removed.knowledge && r.removed.issues ? 'doneBoth' : r.removed.knowledge ? 'doneKnowledge' : r.removed.issues ? 'doneIssues' : null
+  if (what) parts.push(t(`kb.delete.${what}`))
+  notify({ key: `system-deleted-${r.system}`, tone: 'info', icon: 'check', title: t('kb.delete.done', { name }), text: parts.join(' ') || undefined, timeout: 12000, testid: 'toast-system-deleted' })
+  await nextTick()
+  requestAnimationFrame(() => (list.value?.querySelector<HTMLElement>('[aria-current=true]') ?? list.value?.querySelector<HTMLElement>('[data-kb-item]') ?? heading.value)?.focus())
 }
 
 // ---- tabs
@@ -458,6 +485,12 @@ watch(() => kb.unassigned, pruneWaiting)
               </template>
             </template>
           </dl>
+          <!-- A system's one action of the registry: deleting it, small and quiet (it is rare and cannot be undone). -->
+          <div v-if="selSystem" class="actions kb-system-actions">
+            <button type="button" class="btn btn-sm btn-quiet" aria-haspopup="dialog" data-testid="kb-system-delete" @click="askDelete(selSystem)">
+              <Icon name="trash" />{{ t('kb.delete.open') }}
+            </button>
+          </div>
           <div v-if="selHost" ref="detailActions" class="actions">
             <button
               v-tip="withKeys(t('connect.action.connectHost'), 'connect')"
@@ -570,4 +603,5 @@ watch(() => kb.unassigned, pruneWaiting)
     </div>
   </section>
   <HostSystemDialog v-if="registry.dialog" :key="registry.dialog.key" />
+  <SystemDeleteConfirm v-if="deleting" :key="deleting.id" :system="deleting" @cancel="deleting = null" @deleted="deleted" />
 </template>

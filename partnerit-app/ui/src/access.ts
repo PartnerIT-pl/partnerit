@@ -9,11 +9,16 @@
 // `probe: "pending"`, it asks once for `access_probe_defaults {auto: true}`; the core probes a host once per core and
 // answers `skipped` otherwise. What it finds is only a suggestion: it becomes an entry when the person adds it.
 //
+// Check and the probe of the default ports may run through another core than the one that lists the host (job-w646.15
+// and .18: the person chooses it in the ways-in list and in the connection dialog); a check through another core is
+// shown with the entry and not stored, so the next reading of the list drops it (`unstored`).
+//
 // The core the person chose last for a host is a window setting (section 5, job-w646.14): the window keeps it in its
 // settings file, keyed by host id (commands `connect_core_get` and `connect_core_set`, src-tauri/src/app_state.rs).
 import { invoke } from '@tauri-apps/api/core'
 import { reactive } from 'vue'
-import { asApiError, shownCore, type ApiError } from './api'
+import { asApiError, shownCore, type ApiError, type CoreRow } from './api'
+import { cores } from './cores'
 import { hostRow } from './kb'
 
 export type Protocol = 'ssh' | 'rdp' | 'vnc' | 'web'
@@ -199,6 +204,9 @@ export interface HostWays {
   probedNothing: boolean
   /** Entries being checked now, by `<protocol>:<id>`. */
   checking: string[]
+  /** Entries whose shown `last_check` came from another core (job-w646.18): shown, not stored, so it goes with the
+   *  next reading of the list. By `<protocol>:<id>`. */
+  unstored: string[]
 }
 
 /** By `<core>\u0000<hostId>`. */
@@ -212,7 +220,7 @@ export function waysOf(hostId: string, core: string | null = shownCore()): HostW
   const key = keyOf(hostId, core)
   let w = store.get(key)
   if (!w) {
-    store.set(key, { loading: false, data: null, problem: null, includeRetired: false, probing: false, probeProblem: null, suggestions: [], probedNothing: false, checking: [] })
+    store.set(key, { loading: false, data: null, problem: null, includeRetired: false, probing: false, probeProblem: null, suggestions: [], probedNothing: false, checking: [], unstored: [] })
     w = store.get(key)!
   }
   return w
@@ -225,6 +233,8 @@ export async function loadWays(hostId: string, core: string | null = shownCore()
   try {
     w.data = await accessApi.hostAccess(hostId, w.includeRetired, core)
     w.problem = null
+    // What the core sent is what it stored: a check from another core shown before is gone with this reading.
+    w.unstored = []
   } catch (e) {
     w.problem = asApiError(e)
   } finally {
@@ -294,6 +304,8 @@ export async function checkEntry(hostId: string, e: AccessEntry, core: string | 
     const r = await checkVia(hostId, e, core, via)
     const shown = w.data?.entries.find((x) => x.protocol === e.protocol && x.id === e.id)
     if (shown) shown.last_check = r.last_check
+    const elsewhere = Boolean(via && via !== core)
+    w.unstored = [...w.unstored.filter((x) => x !== k), ...(elsewhere && r.last_check ? [k] : [])]
     return r
   } finally {
     w.checking = w.checking.filter((x) => x !== k)
@@ -320,6 +332,13 @@ async function checkVia(hostId: string, e: AccessEntry, core: string | null, via
 }
 
 export const isChecking = (w: HostWays, e: AccessEntry) => w.checking.includes(`${e.protocol}:${e.id}`)
+/** The entry's shown check came from another core and is not stored. */
+export const isUnstored = (w: HostWays, e: AccessEntry) => w.unstored.includes(`${e.protocol}:${e.id}`)
+
+/** The cores a check or a probe can run through: those linked now, and the one whose registry is shown. */
+export function checkCores(shown: string | null): CoreRow[] {
+  return (cores.view?.cores ?? []).filter((c) => c.link?.state === 'linked' || c.id === shown)
+}
 
 /** The current (not retired) entries of a protocol. */
 export const entriesOf = (w: HostWays, p: string) => (w.data?.entries ?? []).filter((e) => e.protocol === p)

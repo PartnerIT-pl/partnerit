@@ -238,7 +238,9 @@
     "url_has_userinfo": "The address holds an account name or password, so it is not handed to your browser.",
     "url_no_host": "The address names no host.",
     "open_failed": "Your browser could not be started. Open the address yourself.",
-    "not_paused": "The session is handed to an agent, so your keys reach it only while the agent is paused. Pause the agent, or take the session back."
+    "not_paused": "The session is handed to an agent, so your keys reach it only while the agent is paused. Pause the agent, or take the session back.",
+    "ssh_client_missing": "The OpenSSH client (ssh) was not found on the computer of the PartnerIT core, so the SSH connection could not be opened. Install the OpenSSH client, version 8.4 or later: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package.",
+    "ssh_client_unsupported": "The ssh on the computer of the PartnerIT core is not an OpenSSH client 8.4 or later, which PartnerIT needs to pass ssh's password questions to you. Update the OpenSSH client: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -1200,7 +1202,9 @@
       "registry_unknown_host": "This host is no longer in the registry.",
       "registry_invalid": "The server's description of this system did not pass a check, for example because it holds a secret. Nothing was changed.",
       "registry_prefix_taken": "Another system of this workstation uses the prefix {prefix}.",
-      "registry_error": "The registry could not be changed. Nothing was lost; try again."
+      "registry_error": "The registry could not be changed. Nothing was lost; try again.",
+      "system_name_mismatch": "The name you typed is not the system's name. Type it exactly as shown; nothing was deleted.",
+      "system_not_found": "This system no longer exists: it may have been deleted elsewhere. The list has been read again."
     }
   },
   "kb": {
@@ -1444,6 +1448,32 @@
         "config": "Configuration",
         "other": "Other"
       }
+    },
+    "delete": {
+      "open": "Delete system…",
+      "title": "Delete the system “{name}”?",
+      "scroll": "What deleting the system removes",
+      "leadServer": "Deleting the system removes everything PartnerIT keeps about it, on this computer and on the server:",
+      "leadLocal": "Deleting the system removes everything PartnerIT keeps about it on this computer:",
+      "hosts": "Its hosts leave it first ({n} in all); the hosts themselves stay in the registry.",
+      "noHosts": "It has no hosts.",
+      "lone": "Hosts that are in no other system move to “Hosts without a system”: {n}.",
+      "loneNone": "Each of them is also in another system and stays there.",
+      "knowledge": "Its knowledge base: the document ARCHITECTURE.md, the facts, the notes and the collection settings.",
+      "issues": "Its issue database (Beads), with every issue in it.",
+      "server": "On the server too, so no other computer brings the system back.",
+      "final": "This cannot be undone.",
+      "field": "To confirm, type the system's name: {name}",
+      "fieldHint": "Exactly as shown, with the same capital letters.",
+      "notYet": "Type the name {name} first: the system is deleted only when the name matches.",
+      "busy": "Deleting the system…",
+      "cancel": "Cancel",
+      "ok": "Delete the system",
+      "done": "The system “{name}” was deleted",
+      "doneHosts": "Hosts taken out of it: {n}. Those in no other system are under “Hosts without a system”.",
+      "doneBoth": "Its knowledge base and its issue database were removed.",
+      "doneKnowledge": "Its knowledge base was removed.",
+      "doneIssues": "Its issue database was removed."
     }
   },
   "rdp": {
@@ -1860,7 +1890,9 @@
       "rdp_nla_unavailable": "The Windows computer does not offer Network Level Authentication, which the window requires.",
       "rdp_failed": "The RDP connection to the Windows computer failed.",
       "rdp_worker_unavailable": "The window could not start the PartnerIT core in the account's Windows session.",
-      "rdp_logon_ended": "Windows ended the new session right after the sign-in. This happens just after another account's session on the computer has ended."
+      "rdp_logon_ended": "Windows ended the new session right after the sign-in. This happens just after another account's session on the computer has ended.",
+      "ssh_client_missing": "The window did not find the OpenSSH client (ssh) on this computer, so it could not link the core over SSH.",
+      "ssh_client_unsupported": "The ssh on this computer is not an OpenSSH client 8.4 or later, which the window needs to ask you for passwords, so it did not link the core over SSH."
     },
     "indicator": {
       "label": "Core",
@@ -2078,7 +2110,9 @@
         "rdp_certificate_changed": "If the computer's certificate was replaced for a reason you know, try again and trust the new one. Otherwise ask the computer's administrator first.",
         "rdp_worker_unavailable": "Install partnerit-core on the Windows computer for this account, then try again.",
         "rdp_logon_held": "Ask the person signed in at the computer to sign out or to let the session go, then try again.",
-        "rdp_logon_ended": "Signing in again usually works."
+        "rdp_logon_ended": "Signing in again usually works.",
+        "ssh_client_missing": "Install the OpenSSH client, version 8.4 or later (on Windows: the optional feature “OpenSSH Client” in Settings, Optional features; on Linux: your distribution's openssh-client package), then try again. You can also link the core over the web (WSS) or RDP.",
+        "ssh_client_unsupported": "Update the OpenSSH client to version 8.4 or later (on Windows: the optional feature “OpenSSH Client” in Settings, Optional features; on Linux: your distribution's openssh-client package), then try again. You can also link the core over the web (WSS) or RDP."
       },
       "takenTitle": "This core is in use in another window",
       "takeBack": "Use the core here",
@@ -2916,6 +2950,16 @@
     "vncClear": {
       "title": "{name} is not encrypted",
       "text": "The desktop and every key you press cross the network readable. Record the way in through SSH to have it tunnelled."
+    },
+    "via": {
+      "label": "Check through",
+      "probeLabel": "Check the default ports through",
+      "listing": "{core} (lists this host)",
+      "listingHint": "The result of a check through this core is stored with the entry.",
+      "otherHint": "A check through {core} is shown here but not stored: it is gone the next time the list is read. What the default-port check finds is offered as usual.",
+      "probeOtherHint": "Another core checks the ports; what it finds is offered here as usual.",
+      "notStored": "Not stored",
+      "notStoredShort": "Not stored: checked through another core."
     }
   },
   "person": {

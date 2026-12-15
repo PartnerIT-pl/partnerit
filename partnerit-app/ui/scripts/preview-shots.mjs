@@ -637,6 +637,11 @@ const VIEWS = [
   ['kb-fail', 'view=kb&kb=fail'],
   ['kb-save-error', 'view=kb&kbsel=shop&kbtab=collection&kbsave=error'],
   ['kb-host-clone', 'view=kb&kbsel=web04&kbchoose=1'],
+  // Deleting a system (job-8nok): the question as it opens, with the name typed, with a wrong name sent, and done.
+  ['kb-sysdel-open', 'view=kb&kbsel=shop&kbdelete=open'],
+  ['kb-sysdel-typed', 'view=kb&kbsel=shop&kbdelete=typed'],
+  ['kb-sysdel-wrong', 'view=kb&kbsel=shop&kbdelete=wrong'],
+  ['kb-sysdel-done', 'view=kb&kbsel=shop&kbdelete=done'],
   ['kb-host-toast', 'host=unknown'],
   ['kb-host-known', 'host=known&hostdialog=1&hostpick=attach1'],
   ['kb-host-unknown', 'host=unknown&hostdialog=1&hostpick=new'],
@@ -655,6 +660,10 @@ const VIEWS = [
   ['dc-connect-cores', 'connect=web01&cores=many'],
   ['dc-connect-none', 'connect=bare'],
   ['dc-connect-error', 'connect=web01&connecterr=1'],
+  // The core Check and the default-port probe run through (job-w646.18): a check through another core, not stored;
+  // the probe of a host with no way in, through another core.
+  ['dc-via-ways', 'view=kb&kbsel=web01&cores=many&checkvia=1'],
+  ['dc-via-probe', 'connect=bare&cores=many&probevia=1'],
   ['dc-picker', 'picker=1'],
   ['dc-picker-query', 'picker=1&pickq=web'],
   ['dc-entry-add', 'view=kb&kbsel=web01&accessdialog=add&accessproto=vnc'],
@@ -881,7 +890,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
+const CRAMPED = new Set(['install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -2718,6 +2727,37 @@ async function keyChecks(mode, extra) {
     ok(row === 'fact-w01-04/true', 'Enter on "Show the collected fact" moves the keyboard to that row, marked', row)
     const regions = await evaluate(`[...document.querySelectorAll('[data-testid=kb-facts-collected]')].every((r) => r.tabIndex === 0 && r.getAttribute('aria-label'))`)
     ok(regions, 'the table of collected facts is a named region the keyboard can scroll', 'no name or tab stop')
+  })
+
+  // Deleting a system (job-8nok): the name field has the keyboard; nothing is sent until the typed name matches; Escape
+  // cancels and gives the keyboard back to the button; with the name typed, Enter deletes and the keyboard goes to the list.
+  await group(mode, 'deleting a system', async (ok) => {
+    await open(`view=kb&kbsel=shop${extra}`)
+    await waitFor(`document.querySelector('[data-testid=kb-system-delete]')`)
+    await evaluate(`document.querySelector('[data-testid=kb-system-delete]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=system-delete]')`)
+    await sleep(200)
+    ok((await active()) === 'system-delete-name', 'the question opens with the keyboard in the name field', await active())
+    ok((await evaluate(`document.querySelector('[data-testid=system-delete-ok]').getAttribute('aria-disabled')`)) === 'true', 'Delete is unavailable while no name is typed', 'available')
+    await key('Enter')
+    await sleep(200)
+    ok((await count('registry_system_delete')) === 0, 'Enter with no name sends nothing', 'a deletion was sent')
+    ok(await shown('system-delete-name-error'), 'and says next to the field what is missing', 'no message')
+    await key('Escape')
+    await sleep(300)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=system-delete]'))`)), 'Escape closes the question', 'still open')
+    ok((await active()) === 'kb-system-delete', 'and the keyboard is back on Delete system', await active())
+    await key('Enter')
+    await waitFor(`document.activeElement?.dataset.testid === 'system-delete-name'`)
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=system-delete-name]'); f.value = 'Shop'; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await sleep(100)
+    ok((await evaluate(`document.querySelector('[data-testid=system-delete-ok]').getAttribute('aria-disabled')`)) === 'false', 'the exact name makes Delete available', 'still unavailable')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=toast-system-deleted]')`)
+    await sleep(300)
+    ok((await count('registry_system_delete')) === 1, 'Enter with the name typed deletes the system once', `${await count('registry_system_delete')} calls`)
+    ok(await evaluate(`Boolean(document.activeElement?.matches('[data-kb-item]'))`), 'and the keyboard goes to the list', await active())
   })
 
   // The question about a new host: announced, never opened by itself; the choices are radio buttons; Escape is "later".

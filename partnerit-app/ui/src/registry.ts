@@ -11,7 +11,7 @@
 import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
 import { kb, reloadKb, selectTarget } from './kb'
-import { kbApi, OBSERVED_EVENT, type AttachReport, type DuplicateRow, type HostRow, type Lookup, type LookupView, type Placement, type SystemRow, type Target } from './kb-api'
+import { kbApi, OBSERVED_EVENT, type AttachReport, type DuplicateRow, type HostRow, type Lookup, type LookupView, type Placement, type SystemDeleted, type SystemRow, type Target } from './kb-api'
 import { showView } from './panels'
 import { app, isStandalone } from './state'
 
@@ -166,6 +166,15 @@ export async function unassignHost(hostId: string, systemId: string): Promise<{ 
     await reloadKb()
     return { placement: null, problem: asApiError(e) }
   }
+}
+
+/** Deletes a system for good, with its knowledge base and its issue database (job-8nok). Throws the application's
+ *  error; on success the lists are read again, so the view no longer shows it. */
+export async function deleteSystem(systemId: string, confirmName: string): Promise<SystemDeleted> {
+  const done = await kbApi.systemDelete(systemId, confirmName)
+  delete kb.drafts[`system:${systemId}`]
+  await reloadKb()
+  return done
 }
 
 /** Opens the knowledge-base view on a system or a host (or on the lists). */

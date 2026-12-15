@@ -14,6 +14,9 @@
 //                          chosen; accesserr=secret|invalid: saved and refused as a secret, or sent with a bad port
 //   ask=<host>             "Ask an agent to find it" for the host
 //   kbscroll=access        with view=kb: the host's ways in scrolled into view
+//   checkvia=1             with view=kb and cores=many: the other core chosen for the checks and the first entry checked
+//                          through it (shown, marked not stored)
+//   probevia=1             with connect=bare and cores=many: the other core chosen for the probe, and the probe run
 //   person=1               the person's own sessions: an SSH session (yours), a remote desktop handed to Claude Code and
 //                          a web panel an agent asks for; persontab=ssh|rdp|web shows that one's tab
 //   hostdiffers=1          with person=1: the SSH session's host key matched none of the host's recorded keys
@@ -276,6 +279,23 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         }
         return { value: new Promise((res) => setTimeout(() => res(r), 600)) }
       }
+      // Through another core (job-w646.15): the address, never the host id; nothing is stored.
+      case 'access_check_target': {
+        const target = args.url ? String(args.url) : `${String(args.address ?? 'web01.example.test')}:${String(args.port ?? 5900 + Number(args.display ?? 0))}`
+        const web = args.protocol === 'web'
+        const last_check = { status: 'answers', detail: web ? 'HTTP 200, title: Proxmox Virtual Environment' : 'SSH-2.0-OpenSSH_9.6p1', date: new Date().toISOString(), target, core: 'deploy@build-01 (core-demo-0002)' }
+        return { value: new Promise((res) => setTimeout(() => res({ protocol: args.protocol, target, checked: true, last_check }), 300)) }
+      }
+      case 'access_probe_target': {
+        const address = String((args.addresses as string[] | undefined)?.[0] ?? '192.0.2.40')
+        return { value: { core: 'deploy@build-01 (core-demo-0002)', results: [{ address, port: 22, protocol: 'ssh', status: 'answers', detail: 'SSH-2.0-OpenSSH_9.2p1 Debian-2' }] } }
+      }
+      case 'access_probe_suggest': {
+        probed.add(hostId)
+        const res = (args.results as { address: string; port: number; protocol: 'ssh' }[]) ?? []
+        const suggestions = res.map((x) => ({ protocol: x.protocol, address: x.address, port: x.port, id: 'main', detail: 'SSH-2.0-OpenSSH_9.2p1 Debian-2', set: { hostId, protocol: x.protocol, id: 'main', port: x.port, basis: `answered on port ${x.port} (from ${String(args.core)})` } }))
+        return { value: { host_id: hostId, core: CORE, auto: false, skipped: false, probe: 'done', probed_at: new Date().toISOString(), results: res, suggestions } }
+      }
       // The person's own sessions (stubs against design 10).
       case 'user_ssh_open': {
         if (q.get('connecterr') === '1') fail('person_session_open')
@@ -400,6 +420,20 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     // The ways into the host shown in the Systems view: what the automatic probe found, and the list scrolled into view.
     if (q.get('view') === 'kb') {
       if (q.get('kbsel') === 'bare' && !q.get('probe')) await until(() => el('[data-testid=access-suggestions]') || el('[data-testid=access-probed-nothing]'))
+      // checkvia=1 (with cores=many): the other core chosen for the checks, and the first entry checked through it.
+      if (q.get('checkvia') === '1') {
+        await until(() => el('[data-testid=access-via]') && el('[data-testid=access-entry]'))
+        const s = el<HTMLSelectElement>('[data-testid=access-via]')!
+        const other = [...s.options].find((o) => !o.selected)
+        if (other) {
+          s.value = other.value
+          s.dispatchEvent(new Event('change', { bubbles: true }))
+        }
+        await nextTick()
+        el<HTMLElement>('[data-testid=access-check-button]')?.click()
+        await until(() => el('[data-testid=access-check-unstored]'))
+        scrollToTop(el('[data-testid=access]'))
+      }
       if (q.get('kbscroll') === 'access') {
         await until(() => el('[data-testid=access-entry]'))
         scrollToTop(el('[data-testid=access]'))
@@ -426,6 +460,20 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         await nextTick()
         el<HTMLElement>('[data-testid=connect-ok]')?.click()
         await until(() => el('[data-testid=connect-problem]'))
+      }
+      if (q.get('probevia') === '1') {
+        await until(() => el('[data-testid=connect-probe-via]'))
+        // The automatic probe through the core that lists the host ends first.
+        await new Promise((r) => setTimeout(r, 100))
+        await until(() => !el('.connect-dialog .access-probing'))
+        const s = el<HTMLSelectElement>('[data-testid=connect-probe-via]')!
+        const other = [...s.options].find((o) => !o.selected)
+        if (other) {
+          s.value = other.value
+          s.dispatchEvent(new Event('change', { bubbles: true }))
+        }
+        await nextTick()
+        el<HTMLElement>('[data-testid=connect-probe]')?.click()
       }
       if (connect === 'bare' || connect === 'mail01') {
         await new Promise((r) => setTimeout(r, 100))

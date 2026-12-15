@@ -238,7 +238,9 @@
     "url_has_userinfo": "Adres zawiera nazwę konta lub hasło, więc nie trafi do Twojej przeglądarki.",
     "url_no_host": "Adres nie wskazuje żadnego hosta.",
     "open_failed": "Nie udało się uruchomić przeglądarki. Otwórz adres samodzielnie.",
-    "not_paused": "Sesja jest przekazana agentowi, więc Twoje klawisze docierają do niej tylko wtedy, gdy agent jest wstrzymany. Wstrzymaj agenta albo odbierz sesję."
+    "not_paused": "Sesja jest przekazana agentowi, więc Twoje klawisze docierają do niej tylko wtedy, gdy agent jest wstrzymany. Wstrzymaj agenta albo odbierz sesję.",
+    "ssh_client_missing": "Na komputerze rdzenia PartnerIT nie ma klienta OpenSSH (ssh), więc nie udało się otworzyć połączenia SSH. Zainstaluj klienta OpenSSH w wersji 8.4 lub nowszej: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji.",
+    "ssh_client_unsupported": "ssh na komputerze rdzenia PartnerIT nie jest klientem OpenSSH w wersji 8.4 lub nowszej, a tylko taki pozwala PartnerIT przekazywać Ci pytania ssh o hasło. Zaktualizuj klienta OpenSSH: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -1200,7 +1202,9 @@
       "registry_unknown_host": "Tego hosta nie ma już w rejestrze.",
       "registry_invalid": "Opis systemu z serwera nie przeszedł kontroli, na przykład dlatego, że zawiera sekret. Nic nie zostało zmienione.",
       "registry_prefix_taken": "Inny system na tej stacji ma już prefiks {prefix}.",
-      "registry_error": "Nie udało się zmienić rejestru. Nic nie przepadło; spróbuj ponownie."
+      "registry_error": "Nie udało się zmienić rejestru. Nic nie przepadło; spróbuj ponownie.",
+      "system_name_mismatch": "Wpisana nazwa nie jest nazwą systemu. Wpisz ją dokładnie tak, jak wyżej; nic nie zostało usunięte.",
+      "system_not_found": "Ten system już nie istnieje: mógł zostać usunięty gdzie indziej. Lista została odczytana ponownie."
     }
   },
   "kb": {
@@ -1444,6 +1448,32 @@
         "config": "Konfiguracja",
         "other": "Inne"
       }
+    },
+    "delete": {
+      "open": "Usuń system…",
+      "title": "Usunąć system „{name}”?",
+      "scroll": "Co zostanie usunięte razem z systemem",
+      "leadServer": "Usunięcie systemu kasuje wszystko, co PartnerIT o nim przechowuje, na tym komputerze i na serwerze:",
+      "leadLocal": "Usunięcie systemu kasuje wszystko, co PartnerIT o nim przechowuje na tym komputerze:",
+      "hosts": "Najpierw zostaną z niego wyjęte wszystkie jego hosty (łącznie: {n}); same hosty zostają w rejestrze.",
+      "noHosts": "System nie ma hostów.",
+      "lone": "Hosty, które nie należą do żadnego innego systemu, trafią do grupy „Hosty bez systemu”: {n}.",
+      "loneNone": "Każdy z nich należy też do innego systemu i tam zostaje.",
+      "knowledge": "Jego baza wiedzy: dokument ARCHITECTURE.md, fakty, notatki i ustawienia zbierania.",
+      "issues": "Jego baza zgłoszeń (Beads) ze wszystkimi zgłoszeniami.",
+      "server": "Również na serwerze, więc żaden inny komputer nie przywróci tego systemu.",
+      "final": "Tego nie da się cofnąć.",
+      "field": "Aby potwierdzić, wpisz nazwę systemu: {name}",
+      "fieldHint": "Dokładnie tak, jak wyżej, z tymi samymi wielkimi literami.",
+      "notYet": "Najpierw wpisz nazwę {name}: system zostanie usunięty dopiero wtedy, gdy nazwa się zgadza.",
+      "busy": "Usuwanie systemu…",
+      "cancel": "Anuluj",
+      "ok": "Usuń system",
+      "done": "Usunięto system „{name}”",
+      "doneHosts": "Wyjęte z niego hosty: {n}. Te, które nie należą do innego systemu, są w grupie „Hosty bez systemu”.",
+      "doneBoth": "Usunięto jego bazę wiedzy i bazę zgłoszeń.",
+      "doneKnowledge": "Usunięto jego bazę wiedzy.",
+      "doneIssues": "Usunięto jego bazę zgłoszeń."
     }
   },
   "rdp": {
@@ -1860,7 +1890,9 @@
       "rdp_nla_unavailable": "Komputer z Windows nie oferuje uwierzytelniania na poziomie sieci (NLA), którego wymaga okno.",
       "rdp_failed": "Połączenie RDP z komputerem z Windows nie powiodło się.",
       "rdp_worker_unavailable": "Okno nie zdołało uruchomić rdzenia PartnerIT w sesji Windows tego konta.",
-      "rdp_logon_ended": "Windows zakończył nową sesję zaraz po zalogowaniu. Zdarza się to tuż po tym, jak na komputerze skończyła się sesja innego konta."
+      "rdp_logon_ended": "Windows zakończył nową sesję zaraz po zalogowaniu. Zdarza się to tuż po tym, jak na komputerze skończyła się sesja innego konta.",
+      "ssh_client_missing": "Okno nie znalazło na tym komputerze klienta OpenSSH (ssh), więc nie mogło połączyć się z rdzeniem przez SSH.",
+      "ssh_client_unsupported": "ssh na tym komputerze nie jest klientem OpenSSH w wersji 8.4 lub nowszej, którego okno potrzebuje, żeby pytać Cię o hasła, więc nie połączyło się z rdzeniem przez SSH."
     },
     "indicator": {
       "label": "Rdzeń",
@@ -2078,7 +2110,9 @@
         "rdp_certificate_changed": "Jeśli certyfikat komputera wymieniono z powodu, który znasz, spróbuj ponownie i zaufaj nowemu. W przeciwnym razie najpierw zapytaj administratora tego komputera.",
         "rdp_worker_unavailable": "Zainstaluj partnerit-core na komputerze z Windows dla tego konta, a potem spróbuj ponownie.",
         "rdp_logon_held": "Poproś osobę zalogowaną przy komputerze, żeby się wylogowała albo zwolniła sesję, a potem spróbuj ponownie.",
-        "rdp_logon_ended": "Zwykle wystarczy zalogować się ponownie."
+        "rdp_logon_ended": "Zwykle wystarczy zalogować się ponownie.",
+        "ssh_client_missing": "Zainstaluj klienta OpenSSH w wersji 8.4 lub nowszej (w Windows: funkcja opcjonalna „Klient OpenSSH” w Ustawieniach, w części Funkcje opcjonalne; w Linuksie: pakiet openssh-client z repozytorium dystrybucji) i spróbuj ponownie. Możesz też połączyć się z rdzeniem przez sieć (WSS) albo RDP.",
+        "ssh_client_unsupported": "Zaktualizuj klienta OpenSSH do wersji 8.4 lub nowszej (w Windows: funkcja opcjonalna „Klient OpenSSH” w Ustawieniach, w części Funkcje opcjonalne; w Linuksie: pakiet openssh-client z repozytorium dystrybucji) i spróbuj ponownie. Możesz też połączyć się z rdzeniem przez sieć (WSS) albo RDP."
       },
       "takenTitle": "Ten rdzeń jest używany w innym oknie",
       "takeBack": "Używaj rdzenia tutaj",
@@ -2916,6 +2950,16 @@
     "vncClear": {
       "title": "Sesja {name} nie jest szyfrowana",
       "text": "Obraz pulpitu i każdy naciśnięty klawisz przechodzą przez sieć jawnie. Zapisz drogę dostępu przez SSH, żeby szła tunelem."
+    },
+    "via": {
+      "label": "Sprawdzaj przez",
+      "probeLabel": "Sprawdź domyślne porty przez",
+      "listing": "{core} (ma ten host w rejestrze)",
+      "listingHint": "Wynik sprawdzenia przez ten rdzeń zapisuje się przy wpisie.",
+      "otherHint": "Wynik sprawdzenia przez rdzeń {core} widać tutaj, ale nie jest zapisywany: zniknie przy następnym odczycie listy. To, co znajdzie sprawdzenie domyślnych portów, zostanie zaproponowane jak zwykle.",
+      "probeOtherHint": "Porty sprawdzi inny rdzeń; to, co znajdzie, zostanie tu zaproponowane jak zwykle.",
+      "notStored": "Niezapisane",
+      "notStoredShort": "Niezapisane: sprawdzono przez inny rdzeń."
     }
   },
   "person": {

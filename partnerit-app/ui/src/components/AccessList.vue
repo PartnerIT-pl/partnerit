@@ -10,14 +10,19 @@
 // host is first shown, owner's decision 9), Ask an agent to find them, and the retired entries on request. What the
 // probe finds waits as a suggestion ("answers on the default port: add it?") until the person adds it or puts it aside.
 // Like the host's systems above it, it is a plain list between two rules (content-first-noise-reduction): no cards.
+// With more than one core linked, a select under the heading chooses the core Check and the probe run through
+// (job-w646.18; forms/forms: a select for one choice among a list that varies). The default is the core that lists the
+// host; a check through another core is shown with its entry, marked "Not stored", and is gone with the next reading.
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   accessApi,
   addSuggestion,
+  checkCores,
   checkEntry,
   dropSuggestion,
   isChecking,
+  isUnstored,
   loadWays,
   missingProbed,
   openAskAgent,
@@ -48,8 +53,14 @@ const entries = computed(() => ways.value.data?.entries ?? [])
 const fallback = computed(() => hostPart(props.host.address))
 const status = ref<{ tone: 'info' | 'danger'; text: string } | null>(null)
 const busy = ref<string | null>(null)
-/** The core the checks and the probe run from: the one whose registry lists the host. */
-const fromCore = computed(() => coreLabel(t, activeCore()))
+/** The cores a check can run through; the default is the one whose registry lists the host. */
+const viaChoices = computed(() => checkCores(core).map((row) => ({ id: row.id, label: coreLabel(t, row) })))
+const chosenVia = ref<string | null>(core)
+/** The chosen core while it is still linked, else the default again. */
+const via = computed({ get: () => (viaChoices.value.some((c) => c.id === chosenVia.value) ? chosenVia.value : core), set: (v) => (chosenVia.value = v) })
+const viaOther = computed(() => Boolean(via.value && via.value !== core))
+/** The core the checks and the probe run from, by its name. */
+const fromCore = computed(() => viaChoices.value.find((c) => c.id === via.value)?.label ?? coreLabel(t, activeCore()))
 
 watch(
   () => props.host.host_id,
@@ -85,8 +96,9 @@ async function act(id: string, fn: () => Promise<string | null>): Promise<void> 
 
 const check = (e: AccessEntry) =>
   act(`check:${key(e)}`, async () => {
-    const r = await checkEntry(props.host.host_id, e, core)
-    return r.checked && r.last_check ? checkText(t, r.last_check) : t('connect.check.notFromHere')
+    const r = await checkEntry(props.host.host_id, e, core, via.value)
+    if (!r.checked || !r.last_check) return t('connect.check.notFromHere')
+    return viaOther.value ? `${checkText(t, r.last_check)}. ${t('connect.via.notStoredShort')}` : checkText(t, r.last_check)
   })
 
 const confirm = (e: AccessEntry) =>
@@ -110,8 +122,9 @@ const add = (s: ProbeSuggestion) =>
   })
 
 async function probe(): Promise<void> {
+  if (ways.value.probing) return
   const missing = missingProbed(ways.value)
-  const r = await probeDefaults(props.host.host_id, missing.length ? missing : null, false, core)
+  const r = await probeDefaults(props.host.host_id, missing.length ? missing : null, false, core, via.value)
   if (r) announce(r.suggestions.length ? t('connect.suggest.found', { n: r.suggestions.length }) : t('connect.suggest.nothing'))
 }
 
@@ -125,6 +138,18 @@ async function toggleRetired(): Promise<void> {
   <section class="kb-placements access" aria-labelledby="access-title" data-testid="access" :data-count="entries.filter((e) => !e.retired).length" :data-probe="ways.data?.probe">
     <div class="access-head">
       <h4 id="access-title" class="kb-placements-title">{{ t('connect.list.title') }} <span class="muted">{{ entries.filter((e) => !e.retired).length }}</span></h4>
+    </div>
+    <div v-if="viaChoices.length > 1" class="access-via" data-testid="access-via-field">
+      <label for="access-via">{{ t('connect.via.label') }}</label>
+      <span class="select-wrap">
+        <select id="access-via" v-model="via" name="access-via" class="input" aria-describedby="access-via-hint" data-testid="access-via">
+          <option v-for="c in viaChoices" :key="c.id" :value="c.id">{{ c.id === core ? t('connect.via.listing', { core: c.label }) : c.label }}</option>
+        </select>
+        <Icon name="chevronDown" />
+      </span>
+      <p id="access-via-hint" class="field-hint" data-testid="access-via-hint" :data-other="viaOther || undefined">
+        {{ viaOther ? t('connect.via.otherHint', { core: fromCore }) : t('connect.via.listingHint') }}
+      </p>
     </div>
     <p v-if="ways.problem" class="message" data-tone="danger" data-testid="access-problem"><Icon name="alert" /><span>{{ kbErrorText(t, te, ways.problem) }}</span></p>
     <p v-else-if="ways.data && !entries.length" class="field-hint" data-testid="access-none">{{ t('connect.list.none') }}</p>
@@ -169,6 +194,7 @@ async function toggleRetired(): Promise<void> {
           </ul>
           <p v-if="e.last_check" class="access-check" :data-status="e.last_check.status" data-testid="access-check">
             <Icon :name="e.last_check.status === 'answers' ? 'check' : 'alert'" /><span>{{ checkText(t, e.last_check) }}</span>
+            <StatusBadge v-if="isUnstored(ways, e)" icon="clock" data-testid="access-check-unstored">{{ t('connect.via.notStored') }}</StatusBadge>
           </p>
         </div>
         <div class="actions access-actions" role="group" :aria-labelledby="`${rowId(e)}-label`">

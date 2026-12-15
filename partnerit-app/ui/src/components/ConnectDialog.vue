@@ -12,12 +12,14 @@
 // connected to this host yet"); the default is the one chosen last for the host, else the core whose registry is
 // shown when it reached the host, else the newest that did. Host ids are each core's own: through another core the
 // window sends the address, port and account and the host's expected fingerprints, never the host id.
-// A host with no way in recorded offers what the ways-in list offers: Add, Check the default ports, Ask an agent.
+// A host with no way in recorded offers what the ways-in list offers: Add, Check the default ports, Ask an agent; with
+// more than one core linked, also the core the probe runs through (job-w646.18; default: the core that lists the host).
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   accessApi,
   addSuggestion,
+  checkCores,
   connectUi,
   hostPart,
   loadWays,
@@ -221,9 +223,17 @@ function close(): void {
 
 // ---- no way in yet
 
+/** The core the probe of the default ports runs through; the default is the core that lists the host. */
+const probeChoices = computed(() => checkCores(shown).map((row) => ({ id: row.id, label: coreLabel(t, row) })))
+const chosenProbeVia = ref<string | null>(shown)
+/** The chosen core while it is still linked, else the default again. */
+const probeVia = computed({ get: () => (probeChoices.value.some((c) => c.id === chosenProbeVia.value) ? chosenProbeVia.value : shown), set: (v) => (chosenProbeVia.value = v) })
+const probeOther = computed(() => Boolean(probeVia.value && probeVia.value !== shown))
+
 async function probe(): Promise<void> {
+  if (ways.value.probing) return
   const missing = missingProbed(ways.value)
-  await probeDefaults(props.hostId, missing.length ? missing : null, false, shown)
+  await probeDefaults(props.hostId, missing.length ? missing : null, false, shown, probeVia.value)
 }
 async function addFound(i: number): Promise<void> {
   const s = ways.value.suggestions[i]
@@ -299,6 +309,16 @@ function ask(): void {
             <button type="button" class="btn btn-sm btn-primary" data-testid="connect-suggestion-add" @click="addFound(i)"><Icon name="plus" />{{ t('connect.suggest.add') }}</button>
           </li>
         </ul>
+        <div v-if="probeChoices.length > 1" class="access-via" data-testid="connect-probe-via-field">
+          <label for="connect-probe-via">{{ t('connect.via.probeLabel') }}</label>
+          <span class="select-wrap">
+            <select id="connect-probe-via" v-model="probeVia" name="probe-via" class="input" :aria-describedby="probeOther ? 'connect-probe-via-hint' : undefined" data-testid="connect-probe-via">
+              <option v-for="c in probeChoices" :key="c.id" :value="c.id">{{ c.id === shown ? t('connect.via.listing', { core: c.label }) : c.label }}</option>
+            </select>
+            <Icon name="chevronDown" />
+          </span>
+          <p v-if="probeOther" id="connect-probe-via-hint" class="field-hint">{{ t('connect.via.probeOtherHint') }}</p>
+        </div>
         <div class="actions connect-empty-actions">
           <button type="button" class="btn btn-sm" data-testid="connect-add" @click="add()"><Icon name="plus" />{{ t('connect.action.add') }}</button>
           <button type="button" class="btn btn-sm" :aria-disabled="ways.probing" data-testid="connect-probe" @click="probe()"><Icon name="refresh" />{{ t('connect.action.probe') }}</button>

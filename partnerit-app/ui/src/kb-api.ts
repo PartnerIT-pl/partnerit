@@ -354,6 +354,14 @@ export interface KbChanged {
   settings: boolean
 }
 
+/** What `registry_system_delete` did: the hosts it took out of the system first (each now in its other systems, or
+ *  among the hosts without a system), and whether the system had a knowledge base and an issue database to remove. */
+export interface SystemDeleted {
+  system: string
+  unassignedHosts: string[]
+  removed: { knowledge: boolean; issues: boolean }
+}
+
 export const OBSERVED_EVENT = 'registry_host_observed'
 export const KB_CHANGED_EVENT = 'kb_changed'
 
@@ -368,6 +376,10 @@ export const kbApi = {
     invoke<Placement>('registry_system_create', { hostId, name, prefix, area }),
   hostAssign: (hostId: string, systemId: string) => invoke<Placement>('registry_host_assign', { hostId, systemId }),
   hostUnassign: (hostId: string, systemId: string) => invoke<Placement>('registry_host_unassign', { hostId, systemId }),
+  /** Deletes a system for good (job-8nok): its hosts leave it first, then its knowledge base and its issue database go,
+   *  here and on the server. `confirmName` is the name the person typed; the core refuses one that differs
+   *  (`system_name_mismatch`), and a system it does not know (`system_not_found`). */
+  systemDelete: (system: string, confirmName: string) => invoke<SystemDeleted>('registry_system_delete', { system, confirmName }),
   overview: () => invoke<Overview>('kb_overview'),
   document: (target: Target) => invoke<DocumentView>('kb_document', { kind: target.kind, id: target.id }),
   /** The facts as data: those collectors read and those agents recorded, with the conflict mark (`kb_facts`). */

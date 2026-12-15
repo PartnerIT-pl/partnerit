@@ -18,6 +18,8 @@
 //   kbchoose=1            with a host without a system (kbsel=web04, a clone): "Choose a system" pressed
 //   hostpick=new|attach0|attach1|existing  an option chosen; hostsubmit=1 sends the form
 //   hosterr=prefix|offline   naming is refused (the prefix is taken) or the attach finds the server offline
+//   kbdelete=open|typed|wrong|done|missing   with a system shown (kbsel=shop): "Delete system…" pressed; the name
+//                         typed; a wrong name typed and Delete pressed; the system deleted; deleted elsewhere meanwhile
 //   report=plain|secrets  with host=known: the first candidate attached and its report shown (with secrets: the
 //                         imported description held secrets, and some fields differ)
 import { emit } from './emit'
@@ -105,6 +107,17 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
       case 'registry_host_unassign':
         if (!args.systemId) fail('registry_invalid', { detail: 'systemId is required' })
         return { value: place(String(args.hostId), String(args.systemId), false) }
+      case 'registry_system_delete': {
+        // The contract of job-8nok: the hosts leave the system first, then its knowledge base and issue database go.
+        const s = systems.find((x) => x.id === args.system)
+        if (!s || q.get('kbdelete') === 'missing') fail('system_not_found', { system: args.system })
+        if (args.confirmName !== s!.name) fail('system_name_mismatch', { system: args.system })
+        const left = hosts.filter((h) => h.system_ids.includes(s!.id)).map((h) => h.host_id)
+        hosts = hosts.map((h) => ({ ...h, system_ids: h.system_ids.filter((x) => x !== s!.id) }))
+        systems = systems.filter((x) => x.id !== s!.id)
+        void emit('kb_changed', { revision: Date.now(), kb_seq: 3, documents: [], notes: [], facts: true, settings: true })
+        return { value: new Promise((res) => setTimeout(() => res({ system: s!.id, unassignedHosts: left, removed: { knowledge: true, issues: true } }), 400)) }
+      }
       case 'kb_overview':
         if (mode === 'error') fail('kb_unavailable', { detail: 'the knowledge base is not open' })
         return { value: mode === 'empty' ? { systems: [], unassigned_hosts: [] } : K.overview }
@@ -185,6 +198,24 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
       if (q.get('kbadd') === '1') {
         el('kb-add-system')?.click()
         await until(() => el<HTMLFormElement>('host-dialog')?.dataset.lookup === 'known')
+      }
+      const del = q.get('kbdelete')
+      if (del) {
+        el('kb-system-delete')?.click()
+        await until(() => el('system-delete-name'))
+        await nextTick()
+        const name = systems.find((s) => s.id === kb.selected?.id)?.name ?? ''
+        const field = el<HTMLInputElement>('system-delete-name')
+        const typed = del === 'wrong' ? name.toLowerCase() : del === 'open' ? '' : name
+        if (field && typed) {
+          field.value = typed
+          field.dispatchEvent(new Event('input', { bubbles: true }))
+          await nextTick()
+        }
+        if (del === 'wrong' || del === 'done' || del === 'missing') {
+          el('system-delete-ok')?.click()
+          await until(() => (del === 'done' ? el('toast-system-deleted') : el('system-delete-name-error') || el('system-delete-problem')))
+        }
       }
       if (q.get('kbchange') === '1' || q.get('kbsave') === 'error') {
         await until(() => el('kb-collector'))
