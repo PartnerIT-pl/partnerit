@@ -325,6 +325,12 @@ impl HandOver {
         fs.push(family);
     }
 
+    /// The person takes session `name` of `protocol` back from the conversation it was handed to (the window's
+    /// `session_take_back`); the family records `session_taken_back`. `None` when no family serves the protocol.
+    pub fn take_back(&self, protocol: &str, name: &str, by: &str) -> Option<Result<ConversationId, partnerit_lease::CustodyError>> {
+        self.family(protocol).map(|f| f.take_back(name, by))
+    }
+
     fn family(&self, protocol: &str) -> Option<Arc<dyn PersonSessions>> {
         self.families.read().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).find(|f| f.protocol() == protocol)
     }
@@ -1096,5 +1102,14 @@ mod tests {
         let spec = host.registry().specs().into_iter().find(|s| s.name == TOOL).unwrap();
         assert_eq!(spec.input_schema["required"], json!(["protocol", "session", "purpose"]));
         assert!(spec.description.contains("HELD_BY_PERSON") && spec.description.contains("no_operator_window"));
+    }
+
+    #[tokio::test]
+    async fn handover_take_back_goes_to_the_family_of_the_protocol() {
+        let f = fixture();
+        assert!(f.h.take_back("rdp", "user-web01", "user-test").is_none(), "no family serves rdp here");
+        assert_eq!(f.h.take_back("ssh", "user-web01", "user-test"), Some(Err(CustodyError::NotDelegated)));
+        f.family.st().delegate = Some(conv("c3"));
+        assert_eq!(f.h.take_back("ssh", "user-web01", "user-test"), Some(Ok(conv("c3"))));
     }
 }

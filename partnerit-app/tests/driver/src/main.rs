@@ -63,6 +63,10 @@
 //! - `web-cases --web-script FILE --web-http-port N --web-https-port N`: driver-only cases of the web tools with two
 //!   conversations against the test-page container (`tests/web`: plain HTTP on port N, HTTPS with a self-signed certificate
 //!   on the other, both published on 127.0.0.1). Writes `<state>/web-cases.json`.
+//! - `web-person-cases --web-script FILE --web-http-port N`: the person's own web session (job-w646.6) against the same
+//!   container: opened in the person's custody, refused to a conversation, handed over through `session_request`
+//!   (answered as the window does), taken back, handed over again and released, refused without a window, ended by the
+//!   person (see `web_person.rs`). Writes `<state>/web-person-cases.json`; the checks are in `summary.json`.
 //!
 //! Beads (the `bd` tool): `run` with `--beads` registers the tool with a registry that holds the test system `bill1` and a data
 //! root in a temporary directory, and writes what the database holds into `summary.json` (`beads`).
@@ -117,6 +121,7 @@ mod kb;
 mod pty;
 mod rdp;
 mod web;
+mod web_person;
 mod secrets;
 mod ssh;
 mod vnc;
@@ -160,7 +165,7 @@ struct Opts {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases|web-cases> --state DIR [--cli claude|copilot|codex|opencode|pi] [options]; see the source header");
+    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases|web-cases|web-person-cases> --state DIR [--cli claude|copilot|codex|opencode|pi] [options]; see the source header");
     std::process::exit(2)
 }
 
@@ -730,6 +735,7 @@ async fn async_main() {
         "kb-cases" => kb::cmd_kb_cases(o).await,
         "vnc-cases" => vnc::cmd_vnc_cases(o).await,
         "web-cases" => web::cmd_web_cases(o).await,
+        "web-person-cases" => web_person::cmd_web_person_cases(o).await,
         _ => usage(),
     };
     if let Err(e) = r {

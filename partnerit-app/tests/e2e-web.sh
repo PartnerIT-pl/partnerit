@@ -14,6 +14,15 @@
 #                 certificate asked with its fingerprint, remembered, and asked again when it changed; the lease (the second
 #                 conversation refused); pause and resume; ask_user; close. Then the audit records (`web_*` kinds) for each, no
 #                 address with a query or fragment in the log, and the chain verified. Each check is listed in its summary.json.
+#   person        (free)  no agent CLI: `partnerit-test-driver web-person-cases` (job-w646.6), the person's own web session:
+#                 opened in the person's custody with the person in control (web_opened with opened_by user, no
+#                 conversation; the panel's origin allowed by the user), a conversation's snapshot, status and navigate
+#                 refused (person_session_open, web_person_refused) with nothing of the page, not picked without a name,
+#                 listed as the person's; the agent's own session to the same panel allowed with a note; the hand-over
+#                 through session_request answered as the window does (requested, handed over, answered), the delegate
+#                 reads the page the person left and may not close it, a second conversation refused; take back; a second
+#                 hand-over and the release (session_returned); no window: no_operator_window at once; the person's
+#                 Disconnect (web_ended with opened_by user). Each check is listed in its summary.json.
 #   <cli>-open    (paid, only after the free case passed)  the agent is asked to open the container's index page and read its
 #                 heading; asserted on the audit records of this conversation (tmux_web_open and the session it opened, no
 #                 browser started from the agent's shell), not on the answer.
@@ -122,6 +131,28 @@ if wanted driver; then
 fi
 driver_ok=0
 py all-checks "$st" 2> /dev/null && driver_ok=1
+
+# ---- the person's own web session (free, job-w646.6)
+st="$OUT/person"
+if wanted person; then
+  if needs person; then
+    start_container; write_scripts
+    fresh_state "$st"
+    echo "# person: running"
+    fg_run "$LIMIT" "$DRIVER" web-person-cases --state "$st" --web-script "$SECRETS/web-answers.json" --web-http-port "$HTTP_PORT" \
+      > "$st/driver.out" 2> "$st/driver.err"
+    echo "rc=$?" >> "$st/driver.out"
+  else echo "# person: reusing saved outputs"; fi
+  while IFS= read -r line; do
+    case "$line" in
+      ok\ *) pass "person: ${line#ok }" ;;
+      no\ *) fail "person: ${line#no }" ;;
+    esac
+  done < <(py checks "$st")
+  check "person: every check of the driver ran and passed" py all-checks "$st"
+  check "person: every browser profile and download directory is removed" py web-clean "$st"
+  check "person: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+fi
 
 # ---- paid cases per CLI, only after the free case passed
 for cli in $CLIS; do

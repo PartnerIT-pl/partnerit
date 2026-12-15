@@ -57,7 +57,12 @@
 //!   query or a fragment), `title`, `purpose` (what the agent opened the session for), `tabs` (every tab with `tab` (an
 //!   identifier), `url`, `title` and `current`, which tab the agents act on and the view shows) and `dialog` (`{kind,
 //!   message, default_prompt}` while a script dialog waits for an answer, else null). Titles, URLs, purposes and
-//!   dialog texts are the page's own and are redacted for secrets like every other text of a row.
+//!   dialog texts are the page's own and are redacted for secrets like every other text of a row. The person's own
+//!   web sessions (`user-web-<host>`, opened with `user_web_open`, job-w646.6) carry `person` as the SSH ones do
+//!   (`host_differs` is always false; `logged_in` means the first page loaded) and the command `session_take_back`
+//!   with `kind: "web"`; while the person holds such a session it is `PAUSED` with `paused.by` the person (the person
+//!   has control: the view takes their input, address bar and tabs), and after a hand-over it is `READY` with the
+//!   agent as `holder`.
 //! - `tunnel` (the SSH tunnel of a tunnelled VNC session, from `SshManager::forwards()`): `name` is the VNC session's
 //!   name (the page shows the two together); `target` is `account@host:port` of the SSH end, `host` its host, `account`
 //!   its account; `phase` `ready` and `state` `OPEN` (a closed tunnel leaves the list); no holder, no commands: it ends
@@ -220,17 +225,17 @@ pub struct PersonView {
 }
 
 fn person_view(agents: &Agents, p: &partnerit_ssh::PersonInfo) -> PersonView {
-    custody_view(&|c| holder_view(agents, c), &p.by, p.host_id.as_ref(), p.delegate.as_ref(), &p.requests, p.host_differs, p.logged_in)
+    person_view_of(&|c| holder_view(agents, c), &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), p.host_differs, p.logged_in)
 }
 
-/// The custody of a person session of any kind (job-w646.5: RDP and VNC as SSH). A desktop counts as logged in once it
-/// is listed (it joins the list only after the connection is up).
-fn custody_view(
+/// The custody of a person session of any kind. For a web session `host_differs` is false (a page has no host key)
+/// and `logged_in` says that the first page loaded (whether the person logged in to the panel is the page's business).
+fn person_view_of(
     holder: &dyn Fn(&ConversationId) -> HolderView,
     by: &str,
-    host_id: Option<&String>,
     delegate: Option<&ConversationId>,
     requests: &[ConversationId],
+    host_id: Option<String>,
     host_differs: bool,
     logged_in: bool,
 ) -> PersonView {
@@ -247,7 +252,7 @@ fn custody_view(
         delegate: delegate.map(holder),
         request: requests.first().map(holder),
         requests: requests.len(),
-        host_id: host_id.cloned(),
+        host_id,
         host_differs,
         logged_in,
     }
@@ -438,7 +443,7 @@ fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         vnc: None,
         web: None,
         tunnel: None,
-        person: i.person.as_ref().map(|p| custody_view(holder, &p.by, p.host_id.as_ref(), p.delegate.as_ref(), &p.requests, p.host_differs, true)),
+        person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), p.host_differs, true)),
         name: i.name,
         target: i.target,
     }
@@ -474,7 +479,7 @@ fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         vnc: Some(VncView { tunnelled: i.via.is_some(), via: i.via, security: i.security }),
         web: None,
         tunnel: None,
-        person: i.person.as_ref().map(|p| custody_view(holder, &p.by, p.host_id.as_ref(), p.delegate.as_ref(), &p.requests, false, true)),
+        person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, true)),
         name: i.name,
         target: i.target,
     }
@@ -532,9 +537,9 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         last_command: None,
         desktop: Some(DesktopView { width: i.view.0.min(u32::from(u16::MAX)) as u16, height: i.view.1.min(u32::from(u16::MAX)) as u16 }),
         vnc: None,
+        person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, p.loaded)),
         web: Some(WebPageView { origin: i.origin.clone(), url: i.url, title: i.title, purpose: i.purpose, tabs, dialog, placement: i.placement }),
         tunnel: None,
-        person: None,
         name: i.name,
         target: i.origin,
     }
@@ -686,18 +691,15 @@ pub async fn session_disconnect(services: &Arc<Services>, manager: &Manager, nam
     Ok(())
 }
 
-/// The person takes back a session they handed to an agent (design job-w646.1, 7.6). `kind` is `ssh`, `rdp` or `vnc`
-/// (job-w646.5). The agent's next call is refused and says so.
+/// The person takes back a session they handed to an agent (design job-w646.1, 7.6). `kind` is `ssh`, `rdp`, `vnc` or
+/// `web`. The agent's next call is refused and says so.
 pub fn session_take_back(services: &Arc<Services>, kind: String, name: String) -> Result<(), ApiError> {
-    use partnerit_tool_common::person::PersonSessions;
     let r = services.require()?;
-    let family: &dyn PersonSessions = match kind.as_str() {
-        "ssh" => &*r.ssh,
-        "rdp" => &*r.rdp.mgr,
-        "vnc" => &*r.vnc.mgr,
-        _ => return Err(ApiError::with("session_failed", json!({ "kind": "unsupported", "detail": format!("Taking back a {kind} session is not supported yet.") }))),
+    // Through the hand-over's families (SSH, RDP, VNC, web), which record `session_taken_back`.
+    let Some(taken) = r.handover.take_back(&kind, &name, &services.user_label()) else {
+        return Err(ApiError::with("session_failed", json!({ "kind": "unsupported", "detail": format!("Taking back a {kind} session is not supported yet.") })));
     };
-    family.take_back(&name, &services.user_label()).map_err(|e| {
+    taken.map_err(|e| {
         let kind = match e {
             partnerit_lease::CustodyError::NoHold => "no_session",
             partnerit_lease::CustodyError::NotDelegated => "not_delegated",

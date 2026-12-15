@@ -895,7 +895,7 @@ impl Services {
         partnerit_ssh::register_tools(host.registry(), &ssh).map_err(|e| format!("the SSH tools: {e:?}"))?;
 
         // The agents' requests for the person's own sessions (`handover.rs`, job-w646.4): one tool for every protocol,
-        // dispatched to the families added here (SSH now; RDP, VNC and web add theirs with their packages).
+        // dispatched to the families added here (SSH here; RDP, VNC and web below, with their layers).
         let handover = crate::handover::HandOver::new(audit.clone(), user.clone(), self.ui.clone());
         handover.set_operator(self.operator.clone());
         let ssh_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = ssh.clone();
@@ -936,6 +936,9 @@ impl Services {
         }
         web.mgr.set_approvals(approvals.clone());
         partnerit_web_tools::register_tools(host.registry(), &web.mgr).map_err(|e| format!("the web tools: {e:?}"))?;
+        // The person's own web sessions for `session_request` (`web_person.rs`, job-w646.6).
+        let web_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = web.mgr.clone();
+        handover.add_family(Arc::downgrade(&web_persons));
 
         // VNC (work package 3.3, `vnc.rs`): the same approvals as SSH and RDP; a remote server is reached through a tunnel
         // the SSH layer opens (`via`); the incident sink is set below with SSH's.
@@ -1811,6 +1814,7 @@ mod tests {
             paused_since_ms: None,
             view: (1280, 800),
             placement: "core",
+            person: None,
         };
         let v = hold_view(&status(Some("web-2")), None, &[], &[], &[], &[web]);
         assert_eq!(v.origin, OriginView::Web { session: "ai-web-panel".into(), origin: Some("https://panel.example.test".into()) });
