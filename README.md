@@ -97,7 +97,9 @@ the core's data (its audit log and settings).
 
 For a Windows jumphost, or a computer that only needs the core, extract the core `.zip` into
 `%LOCALAPPDATA%\Programs\PartnerIT`, where a window linking the core over RDP looks for it, or let the window install
-it (see [Installing the core on another computer](#installing-the-core-on-another-computer)).
+it (see [Installing the core on another computer](#installing-the-core-on-another-computer)). A core on Windows runs
+in the account's sign-in session: signing out ends it, and its welcome tells the window that it does not outlive the
+sign-out.
 </details>
 
 <details>
@@ -382,7 +384,10 @@ outlives the SSH login that started it; the window is told whether it does.
 non-interactive logins or in `~/.local/bin`, `/usr/local/bin` or `/usr/bin`. The window runs the system
 `ssh -T <destination>` and the core pairs by itself in that first login, so you type no code. `ssh`'s questions (host
 key, password, passphrase, one-time code) open as a dialog in the window, which answers them in its own askpass mode,
-so the window's computer needs no core for this. Switch SSH links off for a computer with `ssh = false` in
+so the window's computer needs no core for this. The window's computer needs the OpenSSH client 8.4 or later (on
+Windows the optional feature "OpenSSH Client"): without it, or with an older one, the window refuses the SSH link
+before running anything (`ssh_client_missing`, `ssh_client_unsupported`), as a core refuses its own SSH sessions; link
+such a core over WSS instead. Switch SSH links off for a computer with `ssh = false` in
 `/etc/partnerit-core/core.toml`.
 
 **WSS links** (off by default) pair with a one-time code that the operator prints on the jumphost and types into the
