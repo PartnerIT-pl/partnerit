@@ -454,6 +454,10 @@ pub struct Agents {
     /// The display sessions (`display.rs`): a launch gets its conversation's desktop, and a conversation's display
     /// session ends with its launch. Set once by the services.
     displays: std::sync::OnceLock<Arc<crate::display::DisplayLayer>>,
+    /// The families of the person's own sessions (job-w646.3): the end of a launch returns to the person every session
+    /// the person handed to its conversation (design job-w646.1, 7.6). Set once by the services; weak, so the agents
+    /// never keep a layer alive.
+    persons: std::sync::OnceLock<Vec<std::sync::Weak<dyn partnerit_tool_common::person::PersonSessions>>>,
 }
 
 impl Agents {
@@ -487,6 +491,7 @@ impl Agents {
             test_conversation,
             ended: Mutex::new(Vec::new()),
             displays: std::sync::OnceLock::new(),
+            persons: std::sync::OnceLock::new(),
         });
         // Launch directories an earlier run of the application left when it ended without removing them (a crash, a
         // kill): they hold launch credentials and Copilot CLI's session state with unredacted tool results (job-5d5.1).
@@ -526,6 +531,18 @@ impl Agents {
     }
 
     /// The conversation ended: its display session ends with it.
+    /// The families of the person's own sessions, for the end of a launch (job-w646.3). Set once.
+    pub fn set_person_sessions(&self, families: Vec<std::sync::Weak<dyn partnerit_tool_common::person::PersonSessions>>) {
+        let _ = self.persons.set(families);
+    }
+
+    /// Returns to the person every session they handed to `conversation`.
+    fn return_person_sessions(&self, conversation: &ConversationId) {
+        for f in self.persons.get().into_iter().flatten().filter_map(std::sync::Weak::upgrade) {
+            f.release_to_person(conversation);
+        }
+    }
+
     async fn end_display(&self, conversation: &ConversationId) {
         if let Some(d) = self.displays.get() {
             d.end_conversation(conversation).await;
@@ -863,6 +880,8 @@ impl Agents {
             *lock(&l.final_guard) = Some(state);
         }
         lock(&l.prepared).take();
+        // The conversation has ended: the sessions the person handed it go back to the person.
+        self.return_person_sessions(&l.conversation);
         // After the program: what it started in its display session ended with its terminal.
         self.end_display(&l.conversation).await;
     }

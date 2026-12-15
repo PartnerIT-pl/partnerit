@@ -37,6 +37,8 @@ partnerit-secrets = { path = "../secrets" }
 partnerit-ssh = { path = "../ssh" }
 partnerit-sync = { path = "../sync" }
 partnerit-systems = { path = "../systems" }
+# The person-session families (`PersonSessions`, job-w646.3).
+partnerit-tool-common = { path = "../tool-common" }
 partnerit-vnc = { path = "../vnc" }
 partnerit-vnc-tools = { path = "../vnc-tools" }
 partnerit-web = { path = "../web" }

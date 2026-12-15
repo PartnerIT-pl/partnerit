@@ -34,6 +34,7 @@ pub mod registry_refresh;
 pub mod rt;
 pub mod services;
 pub mod sessions;
+pub mod ssh_person;
 pub mod sync;
 pub mod terminals;
 pub mod tools_status;
