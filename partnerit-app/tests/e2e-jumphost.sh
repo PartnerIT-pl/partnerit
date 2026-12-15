@@ -98,6 +98,14 @@
 #                delegation, and no password, TOTP secret, code, refresh token or ticket (but the core's own
 #                `ticket.json`) is in a report, a file or a journal of the jumphost or the client. Over WSS: not
 #                covered (the delegation steps open their second link over SSH only).
+#   direct       (w646.12) the direct connections through the jumphost core, from the client over the system `ssh`: an agent's
+#                connect puts the target in the core's registry; access entries (`kb_access_set` of an ssh and a vnc entry,
+#                `host_access`, `access_check` answered by the jumphost core, `access_probe_defaults {auto}` once and then
+#                skipped); the person's own SSH session (`user_ssh_open`, `terminal_input`, output back), an agent's connect
+#                refused with `person_session_open`, a `session_request` question (kind `session_handover`) refused and then
+#                granted by a window, the agent's command in the session, `session_take_back` and the agent's next call refused;
+#                the person's VNC session straight to the VNC target (`direct (not encrypted)`); `web_open_external` refused
+#                (`not_local_core`); the audit records and no test password anywhere.
 #   Later cases use `jh_exec`/`client_exec`, `jh_as <account>`, the published SSH port of the jumphost
 #   ($CORE_SSH_PORT) and of its front ($CORE_WSS_PORT).
 #
@@ -1478,11 +1486,155 @@ sso_checks() {
   check "sso: no ticket in a report" bash -c '! grep -qE "eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\." <<<"$1"' _ "$report$after"
 }
 
+# direct (job-w646.12): the direct connections through a core on another machine. A window on the client, over the
+# system `ssh`, drives the jumphost core's services: the target becomes a host of the core's registry, access entries
+# of that host, the person's own SSH session to the target and its hand-over to an agent (the stand-in agent's
+# `session_request`, answered by a scripted window), the person's VNC session straight to the VNC target (owner's
+# decision 5), and the refusal of the browser that only the window's own core may open. The audit read on the jumphost
+# holds the records. A core has one window at a time (a new link replaces the old), so the steps that need a window to
+# be attached while the agent works run in a window that holds (`direct_hold`), the others in short windows.
+VNC_PASSWORD=test-only-fake-vnc-pw   # the test image's (tests/vnc/Dockerfile); visibly fake
+# direct_window [options…]: the client's window over the system `ssh`, with both fake target passwords in its
+# environment under the names the scripted answers read (never on a command line of the window).
+direct_window() {
+  PARTNERIT_TEST_TARGET_PASSWORD="$TARGET_PASSWORD" PARTNERIT_TEST_VNC_PASSWORD="$VNC_PASSWORD" \
+    docker exec -u window -w /home/window -e HOME=/home/window -e PARTNERIT_TEST_TARGET_PASSWORD -e PARTNERIT_TEST_VNC_PASSWORD \
+    "$C_CLIENT" "$CLIENT_BIN/partnerit-test-window" --key /home/window/dc.key ssh --destination "operator@$IP_CORE_FRONT" \
+    --option IdentityFile=/home/window/jh-key --option IdentitiesOnly=yes --option BatchMode=yes \
+    --option StrictHostKeyChecking=accept-new --option UserKnownHostsFile=/home/window/known_hosts "$@"
+}
+# The scripted answers of the person: the target's host key and password, the notices, the VNC password.
+DIRECT_PERSON=(--answer host_key=yes --answer ssh_password=text:PARTNERIT_TEST_TARGET_PASSWORD --answer ssh_notice=dismiss --answer vnc_password=text:PARTNERIT_TEST_VNC_PASSWORD)
+DIRECT_HOLD_PID=
+# direct_hold <report file> <hand-over answer> [steps…]: a window that stays 120 seconds in the background, answers
+# the hand-over questions with the given choice and waits until the core says it is attached.
+direct_hold() {
+  local report=$1 choice=$2; shift 2
+  direct_window "${DIRECT_PERSON[@]}" --answer "session_handover=$choice" "$@" --hold 120 >"$WORK/$report" 2>&1 &
+  DIRECT_HOLD_PID=$!
+  operator_window_is attached
+}
+# direct_hold_end: the holding window ends (its link breaks) and is reaped.
+direct_hold_end() {
+  docker exec "$C_CLIENT" pkill -f "partnerit-test-window --key /home/window/dc.key" >/dev/null 2>&1
+  wait "$DIRECT_HOLD_PID" 2>/dev/null
+  DIRECT_HOLD_PID=
+}
+case_direct() {
+  local out host_id session terminal r records
+  use_core td || return 1
+  client_ssh_ready || return 1
+  stand_in_up || return 1
+  client_exec sh -c 'rm -f /home/window/dc*.key /home/window/known_hosts'
+  jh_as operator sh -c 'rm -rf ~/.local/share/partnerit-core' >/dev/null 2>&1
+  stop_core operator
+
+  # A person's connect records no host (design 6.2), so the target becomes a host of the core's registry the way it does
+  # in use: an agent connects to it (the window answers the host key and the password) and disconnects. The window
+  # also starts the stand-in agent, whose tool calls are the agent's side of the case.
+  direct_hold dch1.json refuse --call test_agent_start '{"request":{"cli":"claude","directory":"","cols":120,"rows":30}}' \
+    || { fail "direct: the holding window did not attach"; show "$(cat "$WORK/dch1.json")"; return 1; }
+  r=$(agent_call dc0 tmux_ssh_connect "{\"target\":\"tester@$IP_SSHD\"}")
+  check "direct: an agent's connect to the target works (the host enters the core's registry)" is false "$r" is_error || show "$r"
+  r=$(agent_call dc0b tmux_ssh_disconnect '{}')
+  check "direct: the agent disconnects" is false "$r" is_error || show "$r"
+  direct_hold_end
+  out=$(direct_window --no-pairing --call registry_hosts_unassigned null)
+  host_id=$(python3 - "$out" <<'PY'
+import json, sys
+rows = json.loads(sys.argv[1])["steps"][0]["result"]["result"]
+print(rows[0]["host_id"] if rows else "")
+PY
+)
+  check "direct: the registry of the jumphost core lists the target" bash -c '[ -n "$1" ]' _ "$host_id" || { show "$out"; return 1; }
+
+  # The person's SSH session through the core. The window stays until the login is through (the questions need it).
+  out=$(direct_window "${DIRECT_PERSON[@]}" --no-pairing \
+    --call user_ssh_open "{\"address\":\"$IP_SSHD\",\"port\":22,\"account\":\"tester\",\"cols\":120,\"rows\":30}" --hold 8)
+  check "direct: user_ssh_open opens the person's SSH session on the jumphost core" is true "$out" ok || show "$out"
+  session=$(jget "$out" steps.0.result.result.session); terminal=$(jget "$out" steps.0.result.result.terminal)
+  check "direct: the session is named user-... and has a terminal" bash -c '[[ "$1" == user-* && -n "$2" ]]' _ "$session" "$terminal" || show "$out"
+  out=$(direct_window --no-pairing --call sessions_list null)
+  check "direct: the person's session stays with the core when the window that opened it is gone" has "$session" "$out" steps.0.result.result || show "$out"
+
+  # Access entries of that host, answered by the jumphost core.
+  out=$(direct_window --no-pairing \
+    --call kb_access_set "{\"hostId\":\"$host_id\",\"protocol\":\"ssh\",\"id\":\"22\",\"address\":\"$IP_SSHD\",\"port\":22,\"account\":\"tester\"}" \
+    --call kb_access_set "{\"hostId\":\"$host_id\",\"protocol\":\"vnc\",\"id\":\"5901\",\"address\":\"$IP_VNC\",\"port\":5901}" \
+    --call host_access "{\"hostId\":\"$host_id\"}" \
+    --call access_check "{\"hostId\":\"$host_id\",\"protocol\":\"ssh\",\"id\":\"22\"}" \
+    --call access_probe_defaults "{\"hostId\":\"$host_id\",\"auto\":true}" \
+    --call access_probe_defaults "{\"hostId\":\"$host_id\",\"auto\":true}")
+  check "direct: kb_access_set of an ssh entry and of a vnc entry" bash -c '[ "$1" = true ] && [ "$2" = true ]' _ "$(jget "$out" steps.0.ok)" "$(jget "$out" steps.1.ok)" || show "$out"
+  r=$(python3 - "$out" <<'PY'
+import json, sys
+steps = json.loads(sys.argv[1])["steps"]
+entries = {(e["protocol"], e["id"]): e for e in steps[2]["result"]["result"]["entries"]}
+ssh, vnc = entries.get(("ssh", "22"), {}), entries.get(("vnc", "5901"), {})
+print(ssh.get("address"), ssh.get("port"), ssh.get("account"), vnc.get("address"), vnc.get("port"))
+PY
+)
+  check "direct: host_access reads both entries back ($r)" eq "$IP_SSHD 22 tester $IP_VNC 5901" "$r" || show "$out"
+  check "direct: access_check of the ssh entry answers as ssh" is answers "$out" steps.3.result.result.last_check.status || show "$out"
+  check "direct: last_check names the jumphost core" has partnerit-jh "$out" steps.3.result.result.last_check.core || show "$out"
+  check "direct: access_probe_defaults {auto} runs the first time" is false "$out" steps.4.result.result.skipped || show "$out"
+  check "direct: the second automatic probe is skipped" is true "$out" steps.5.result.result.skipped || show "$out"
+
+  # The window types into the session; the output is the target's.
+  out=$(direct_window --no-pairing \
+    --call terminal_input "{\"id\":\"$terminal\",\"data\":\"echo direct-marker-\$((6*7))\\n\"}" \
+    --attach "$terminal" --history 200 --wait 3)
+  check "direct: terminal_input reaches the person's session" is true "$out" steps.0.ok || show "$out"
+  check "direct: the target's output (direct-marker-42) comes back through the core" has direct-marker-42 "$out" steps.1.result.output || show "$out"
+
+  # The agent meets the person's session; the hand-over question travels over the link and the window refuses it.
+  direct_hold dch2.json refuse --no-pairing || { fail "direct: the holding window did not attach"; return 1; }
+  r=$(agent_call dc1 tmux_ssh_connect "{\"target\":\"tester@$IP_SSHD\"}")
+  check "direct: an agent's connect to the host is refused (person_session_open)" has person_session_open "$r" text || show "$r"
+  r=$(agent_call dc2 session_request "{\"protocol\":\"ssh\",\"session\":\"$session\",\"purpose\":\"read the logs of the target\"}")
+  check "direct: the question reached the window and refuse came back" has refus "$r" text || show "$r"
+  direct_hold_end
+  # The next window grants it (a new link replaces the old one).
+  direct_hold dch3.json grant --no-pairing || { fail "direct: the holding window did not attach"; return 1; }
+  r=$(agent_call dc3 session_request "{\"protocol\":\"ssh\",\"session\":\"$session\",\"purpose\":\"read the logs of the target\"}")
+  check "direct: the same request is granted by the next window" has grant "$r" text || show "$r"
+  r=$(agent_call dc4 tmux_ssh_run "{\"session\":\"$session\",\"command\":\"echo delegate-ran-it\"}")
+  check "direct: after the grant the agent runs a command in the person's session" has delegate-ran-it "$r" text || show "$r"
+  direct_hold_end
+  out=$(direct_window --no-pairing --call session_take_back "{\"kind\":\"ssh\",\"name\":\"$session\"}")
+  check "direct: session_take_back returns the session to the person" is true "$out" steps.0.ok || show "$out"
+  r=$(agent_call dc5 tmux_ssh_run "{\"session\":\"$session\",\"command\":\"echo after-take-back\"}")
+  check "direct: after the take back the agent is refused (person_session_open, taken back)" bash -c '[[ "$1" == *person_session_open* && "$1" == *"took session"*back* ]]' _ "$(jget "$r" text)" || show "$r"
+
+  # VNC straight from the core to the VNC target (not encrypted), and the browser that only the local core opens.
+  out=$(direct_window "${DIRECT_PERSON[@]}" --no-pairing \
+    --call user_vnc_open "{\"address\":\"$IP_VNC\",\"port\":5901}" \
+    --call web_open_external "{\"url\":\"http://$IP_WEB:8701/\"}")
+  check "direct: user_vnc_open to the VNC target through the jumphost core" is true "$out" steps.0.ok || show "$out"
+  check "direct: the VNC route is direct (not encrypted)" is "direct (not encrypted)" "$out" steps.0.result.result.route || show "$out"
+  check "direct: web_open_external is refused on the jumphost core (not_local_core)" bash -c '[[ "$1" == *not_local_core* ]]' _ "$out" || show "$out"
+
+  # The audit of the jumphost core.
+  records=$(operator_audit)
+  for r in access_checked access_probed session_handover_requested session_handover_answered session_handed_over session_taken_back vnc_connected; do
+    check "direct: the audit holds $r" bash -c 'grep -Eq "\"kind\": ?\"$1\"" <<<"$2"' _ "$r" "$records" || true
+  done
+  check "direct: ssh_connected is recorded with opened_by user" bash -c 'grep -E "\"kind\": ?\"ssh_connected\"" <<<"$1" | grep -Eq "\"opened_by\": ?\"user\""' _ "$records"
+  check "direct: the VNC connect is recorded as direct_unencrypted" bash -c 'grep -q direct_unencrypted <<<"$1"' _ "$records"
+  check "direct: access_checked and access_probed name the jumphost core" bash -c 'grep -E "\"kind\": ?\"access_(checked|probed)\"" <<<"$1" | grep -q partnerit-jh' _ "$records"
+  check "direct: the hand-over was answered refused and then granted" bash -c 'grep session_handover_answered <<<"$1" | grep -q refused && grep session_handover_answered <<<"$1" | grep -q granted' _ "$records"
+  check "direct: no test password in the audit of the jumphost core" bash -c '! docker exec -u operator "$1" sh -c "grep -rqsF -e \"$2\" -e \"$3\" ~/.local/share/partnerit-core"' _ "$C_CORE" "$TARGET_PASSWORD" "$VNC_PASSWORD"
+  check "direct: no test password in a report of the windows" bash -c '! grep -qsF -e "$1" -e "$2" "$3"/dch1.json "$3"/dch2.json "$3"/dch3.json' _ "$TARGET_PASSWORD" "$VNC_PASSWORD" "$WORK"
+
+  direct_window --no-pairing --call session_disconnect "{\"name\":\"$session\"}" >/dev/null 2>&1
+  stop_core operator
+}
+
 bed_up || { echo "FAIL: the test bed did not come up"; docker ps -a --filter 'name=^partnerit-jh-' --format '#   {{.Names}} {{.Status}}'; exit 1; }
-if want client || want wss || want wss-accounts || want ssh || want x11 || want ssh-password || want sso || want no-window || want core-killed || want negative || want display || want web || want web-local || want agent; then
+if want client || want wss || want wss-accounts || want ssh || want x11 || want ssh-password || want sso || want no-window || want core-killed || want negative || want display || want web || want web-local || want agent || want direct; then
   { build_programs && install_programs; } || { echo "FAIL: the programs could not be installed"; exit 1; }
 fi
-if want no-window || want core-killed || want display || want web || want web-local || want agent; then
+if want no-window || want core-killed || want display || want web || want web-local || want agent || want direct; then
   build_td_core || { echo "FAIL: the core with the test-driver feature could not be built"; exit 1; }
 fi
 
@@ -1501,6 +1653,7 @@ run_case display case_display
 run_case web case_web
 run_case web-local case_web_local
 run_case agent case_agent
+run_case direct case_direct
 
 echo "# done: $PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]
