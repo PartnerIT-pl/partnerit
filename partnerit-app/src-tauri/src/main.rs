@@ -86,6 +86,8 @@ macro_rules! commands {
             app_state::logout,
             app_state::server_url_set,
             app_state::work_mode_set,
+            app_state::connect_core_get,
+            app_state::connect_core_set,
             terminals::terminal_subscribe,
             terminals::terminal_ack,
             views::rdp_view_open,

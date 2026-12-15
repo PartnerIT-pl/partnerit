@@ -647,6 +647,23 @@ impl Controller {
         Ok(cores::ForwardingResult { applies: "next_link", linked: link.is_some_and(|l| l.is_linked()), view: self.cores_view() })
     }
 
+    /// The core the person last connected to host `host_id` through (`connect_core_get`), a window setting.
+    pub(crate) fn connect_core(&self, host_id: &str) -> Option<String> {
+        lock(&self.inner).file.connect_cores.get(host_id).cloned()
+    }
+
+    /// Remembers the core the person connected to host `host_id` through (`connect_core_set`): written to the window's
+    /// settings file, under the lock so two choices never lose each other.
+    pub(crate) fn set_connect_core(&self, host_id: &str, core_id: &str) -> Result<(), ApiErrorOut> {
+        let mut inner = lock(&self.inner);
+        let mut file = inner.file.clone();
+        if settings::remember_connect_core(&mut file, host_id, core_id).map_err(|()| ApiError::new("settings_invalid"))? {
+            settings::save(&self.config_dir, &file).map_err(|e| ApiError::with("settings_not_saved", json!({ "detail": e.to_string() })))?;
+            inner.file = file;
+        }
+        Ok(())
+    }
+
     /// Keeps whether the registered core `id` is linked at the window's start (`core_set_connect_at_start`).
     pub(crate) fn set_connect_at_start(&self, id: &str, connect: bool) -> Result<cores::View, ApiErrorOut> {
         self.cores.set_connect_at_start(id, connect).map_err(api)?;
@@ -1092,6 +1109,18 @@ pub async fn logout(controller: State<'_, Arc<Controller>>) -> Result<(), ApiErr
 #[tauri::command]
 pub async fn work_mode_set(controller: State<'_, Arc<Controller>>, mode: String) -> Result<(), ApiErrorOut> {
     controller.inner().clone().set_work_mode(&mode).await
+}
+
+/// The core the person last connected to a registry host through, or none (a window setting; job-w646.14).
+#[tauri::command]
+pub fn connect_core_get(controller: State<'_, Arc<Controller>>, host_id: String) -> Option<String> {
+    controller.connect_core(&host_id)
+}
+
+/// Remembers the core the person connected to a registry host through.
+#[tauri::command]
+pub fn connect_core_set(controller: State<'_, Arc<Controller>>, host_id: String, core_id: String) -> Result<(), ApiErrorOut> {
+    controller.set_connect_core(&host_id, &core_id)
 }
 
 /// Stores a new server address (only while logged out and when neither `PARTNERIT_SERVER_URL` nor the core's

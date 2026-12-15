@@ -6,6 +6,7 @@
 //! no fragment. The stored form has no trailing slash (it is also the expected `iss` of the ticket).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use url::{Host, Url};
 
@@ -76,6 +77,39 @@ pub struct SettingsFile {
     /// `standalone` or `server`; kept as text, so that a value this version does not know does not lose the address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_mode: Option<String>,
+    /// The core the person last connected to each registry host through, keyed by the host's id (job-w646.14, design
+    /// section 5: a window setting, not the page's storage). Ids only: no address, account or secret.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connect_cores: BTreeMap<String, String>,
+}
+
+/// The most hosts the window remembers a core for; past it the keys that sort first go, so the file stays small.
+pub const MAX_CONNECT_CORES: usize = 1000;
+const MAX_ID_LEN: usize = 128;
+
+/// An id the page sends (a host's or a core's): not empty, bounded, printable, no spaces.
+fn is_plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_ID_LEN && id.chars().all(|c| c.is_ascii_graphic())
+}
+
+/// Remembers that `host_id` was last reached through `core_id`. Returns whether the file changed; `Err` for an id that
+/// is not a plain id (the page never sends one).
+pub fn remember_connect_core(file: &mut SettingsFile, host_id: &str, core_id: &str) -> Result<bool, ()> {
+    if !is_plain_id(host_id) || !is_plain_id(core_id) {
+        return Err(());
+    }
+    if file.connect_cores.get(host_id).is_some_and(|c| c == core_id) {
+        return Ok(false);
+    }
+    file.connect_cores.insert(host_id.to_string(), core_id.to_string());
+    while file.connect_cores.len() > MAX_CONNECT_CORES {
+        let Some(first) = file.connect_cores.keys().next().cloned() else { break };
+        if first == host_id {
+            break;
+        }
+        file.connect_cores.remove(&first);
+    }
+    Ok(true)
 }
 
 pub fn settings_path(config_dir: &Path) -> PathBuf {
@@ -230,9 +264,40 @@ mod tests {
     }
 
     #[test]
+    fn the_last_core_of_a_host_is_kept_in_the_file_next_to_the_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = SettingsFile { server_url: Some("https://a.example".into()), ..Default::default() };
+        assert_eq!(remember_connect_core(&mut file, "host-1", "core-a"), Ok(true));
+        assert_eq!(remember_connect_core(&mut file, "host-1", "core-a"), Ok(false), "the same choice changes nothing");
+        assert_eq!(remember_connect_core(&mut file, "host-1", "core-b"), Ok(true));
+        assert_eq!(remember_connect_core(&mut file, "host-2", "core-a"), Ok(true));
+        save(dir.path(), &file).unwrap();
+        let back = load(dir.path());
+        assert_eq!(back.connect_cores.get("host-1").map(String::as_str), Some("core-b"));
+        assert_eq!(back.connect_cores.len(), 2);
+        assert_eq!(back.server_url.as_deref(), Some("https://a.example"));
+        save(dir.path(), &SettingsFile::default()).unwrap();
+        assert!(!std::fs::read_to_string(settings_path(dir.path())).unwrap().contains("connect_cores"), "an empty map is not written");
+    }
+
+    #[test]
+    fn only_plain_ids_are_remembered_and_the_map_stays_bounded() {
+        let mut file = SettingsFile::default();
+        for (h, c) in [("", "core"), ("host", ""), ("a b", "core"), ("host", "co\nre"), (&"h".repeat(129), "core")] {
+            assert_eq!(remember_connect_core(&mut file, h, c), Err(()), "{h:?} {c:?}");
+        }
+        assert!(file.connect_cores.is_empty());
+        for i in 0..MAX_CONNECT_CORES + 5 {
+            remember_connect_core(&mut file, &format!("host-{i:05}"), "core").unwrap();
+        }
+        assert_eq!(file.connect_cores.len(), MAX_CONNECT_CORES);
+        assert!(file.connect_cores.contains_key(&format!("host-{:05}", MAX_CONNECT_CORES + 4)), "the newest id stays");
+    }
+
+    #[test]
     fn the_work_mode_and_the_address_survive_together_in_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let saved = SettingsFile { server_url: Some("https://a.example".into()), work_mode: Some("server".into()) };
+        let saved = SettingsFile { server_url: Some("https://a.example".into()), work_mode: Some("server".into()), ..Default::default() };
         save(dir.path(), &saved).unwrap();
         assert_eq!(load(dir.path()), saved);
         save(dir.path(), &SettingsFile::default()).unwrap();
