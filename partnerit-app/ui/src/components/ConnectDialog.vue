@@ -174,11 +174,15 @@ async function connect(external = false): Promise<void> {
       const r = await personApi.vncOpen({ address, ...(byDisplay ? { display: p ?? e.display! } : { port: p ?? 5900 }), via: e.via, hostId }, via)
       openDesktopTab(r.session, 'vnc', via)
     } else if (e.protocol === 'web' && e.url) {
+      const target = hostId ? { hostId, entry: e.id } : { url: e.url }
       if (external) {
-        await personApi.webOpenExternal(e.url)
-        announce(t('connect.dialog.openedExternally', { url: e.url }))
+        // The core gives the address for the person's own browser. The window cannot start that browser yet (no
+        // command for it), so the address is copied for the person to paste, and the button says so.
+        const r = await personApi.webOpenExternal(target, via)
+        await navigator.clipboard.writeText(r.url).catch(() => {})
+        announce(t('connect.dialog.copiedExternally', { url: r.url }))
       } else {
-        const r = await personApi.webOpen({ url: e.url, hostId, entry: hostId ? e.id : undefined }, via)
+        const r = await personApi.webOpen({ ...target, label: e.label ?? undefined }, via)
         openDesktopTab(r.session, 'web', via)
       }
     }
@@ -342,7 +346,7 @@ function ask(): void {
       <div class="actions">
         <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
         <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy" data-testid="connect-external" @click="connect(true)">
-          <Icon name="appWindow" />{{ t('connect.dialog.external') }}
+          <Icon name="copy" />{{ t('connect.dialog.external') }}
         </button>
         <button v-if="entry" type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="connect-ok">
           <Icon name="plug" />{{ needsConfirm ? t('connect.dialog.confirmConnect') : t('connect.dialog.connect') }}

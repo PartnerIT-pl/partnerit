@@ -454,7 +454,7 @@ async function handOver(): Promise<void> {
         <button type="button" class="btn btn-sm" data-testid="session-audit" @click="showAudit({ session: s.name })"><Icon name="list" />{{ t('sessions.audit') }}</button>
         <button v-if="delegated(s)" type="button" class="btn btn-sm btn-primary" data-testid="session-take-back" @click="takeBack(s)"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
         <button v-if="!s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="keyboard" />{{ t('rdp.control.take') }}</button>
-        <button v-else-if="s.paused" type="button" class="btn btn-sm" :class="{ 'btn-primary': !isPerson(s) }" data-testid="session-resume" @click="resume(s)">
+        <button v-else-if="s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" :class="{ 'btn-primary': !isPerson(s) }" data-testid="session-resume" @click="resume(s)">
           <Icon name="play" />{{ s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? t('web.ask.done') : t('rdp.control.giveBack') }}
         </button>
         <button v-if="canHand(s)" type="button" class="btn btn-sm" data-testid="session-takeover" aria-haspopup="dialog" @click="startHanding(s)"><Icon name="agent" />{{ t('rdp.takeover.entry') }}</button>
@@ -466,7 +466,7 @@ async function handOver(): Promise<void> {
         <button type="button" class="btn btn-sm" data-testid="session-audit" @click="showAudit({ session: s.name })"><Icon name="list" />{{ t('sessions.audit') }}</button>
         <button v-if="delegated(s)" type="button" class="btn btn-sm btn-primary" data-testid="session-take-back" @click="takeBack(s)"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
         <button v-if="!s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="pause" />{{ isPerson(s) ? t('person.bar.pause') : t('sessions.pause') }}</button>
-        <button v-else-if="s.paused" type="button" class="btn btn-sm" :class="{ 'btn-primary': !isPerson(s) }" data-testid="session-resume" @click="resume(s)"><Icon name="play" />{{ isPerson(s) ? t('person.bar.resume') : t('sessions.handBack') }}</button>
+        <button v-else-if="s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" :class="{ 'btn-primary': !isPerson(s) }" data-testid="session-resume" @click="resume(s)"><Icon name="play" />{{ isPerson(s) ? t('person.bar.resume') : t('sessions.handBack') }}</button>
         <button type="button" class="btn btn-sm btn-danger" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
       </div>
     </article>

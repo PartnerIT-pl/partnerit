@@ -202,7 +202,22 @@
     "session_handing_over": "Sesja jest właśnie przekazywana agentowi; Twoje klawisze do niej nie dotarły.",
     "session_ended": "Sesja się zakończyła.",
     "not_ready": "Nie udało się teraz przekazać sesji. Spróbuj za chwilę.",
-    "services_not_running": "Usługi okna jeszcze nie działają. Poczekaj chwilę i odpowiedz ponownie."
+    "services_not_running": "Usługi okna jeszcze nie działają. Poczekaj chwilę i odpowiedz ponownie.",
+    "user_web_open_failed": "Panel WWW się nie otworzył: {detail}",
+    "user_web_open_failed_kind": {
+      "no_url": "Droga dostępu nie ma adresu. Dodaj go do niej.",
+      "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
+      "bad_url": "Tego adresu nie da się otworzyć jako strony (tylko adresy http i https).",
+      "blocked_secret": "Adres zawiera coś, co wygląda na hasło lub token, więc nie zostanie otwarty. Zapisz drogę dostępu bez tego.",
+      "no_browser": "Rdzeń nie ma przeglądarki, w której mógłby otworzyć stronę. Zainstaluj Chromium albo Google Chrome na jego komputerze.",
+      "launch_failed": "Przeglądarka rdzenia się nie uruchomiła.",
+      "unsupported_platform": "System rdzenia nie obsługuje jeszcze paneli WWW.",
+      "web_window_detached": "Strona działa na tym komputerze, a okno nie jest teraz połączone z rdzeniem. Poczekaj, aż połączenie wróci."
+    },
+    "web_open_external_failed": "Adres dla Twojej przeglądarki został odrzucony: {detail}",
+    "web_open_external_failed_kind": {
+      "not_local_core": "Tylko rdzeń tego komputera może otworzyć stronę w Twojej przeglądarce."
+    }
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -2821,12 +2836,12 @@
       "confirmConnect": "Potwierdź i połącz",
       "connect": "Połącz",
       "cancel": "Anuluj",
-      "external": "Otwórz w przeglądarce",
-      "openedExternally": "Otwarto w przeglądarce: {url}",
+      "external": "Skopiuj adres dla swojej przeglądarki",
       "vncUnencrypted": "VNC nie jest szyfrowane: obraz i wszystko, co wpisujesz, idzie przez sieć otwartym tekstem. Używaj go tylko w zaufanej sieci albo zapisz drogę dostępu przez SSH.",
       "vncVia": "Przez SSH {via}: ruch VNC jest szyfrowany.",
       "webLocal": "Otworzy się w karcie tego okna, przez lokalny rdzeń.",
-      "webCore": "Otworzy się w karcie tego okna, przez wybrany rdzeń: strona widzi sieć tego rdzenia."
+      "webCore": "Otworzy się w karcie tego okna, przez wybrany rdzeń: strona widzi sieć tego rdzenia.",
+      "copiedExternally": "Adres jest skopiowany; wklej go w swojej przeglądarce: {url}"
     },
     "entry": {
       "addTitle": "Nowa droga dostępu do {host}",

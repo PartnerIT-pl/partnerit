@@ -290,12 +290,13 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         const kind = cmd.slice(5, 8) as 'rdp' | 'vnc' | 'web'
         const name = `user-web01-${kind}${opened++ ? `-${opened}` : ''}`
         rows.set([...rows.get(), { ...personRows()[kind === 'web' ? 2 : 1], kind, name, person: person('yours', null, null, (args.hostId as string) ?? null), holder: null }])
+        if (kind === 'web') return { value: { session: name, url: 'https://web01.example.test:8006/', placement: 'core', external: true } }
         return { value: { session: name } }
       }
       case 'web_open_external':
-        return { value: null }
+        return { value: { url: 'https://web01.example.test:8006/' } }
       case 'session_take_back':
-        if (args.kind !== 'ssh') fail('session_failed', { kind: 'unsupported', detail: `Taking back a ${String(args.kind)} session is not supported yet.` })
+        if (args.kind !== 'ssh' && args.kind !== 'web') fail('session_failed', { kind: 'unsupported', detail: `Taking back a ${String(args.kind)} session is not supported yet.` })
         setRow(String(args.kind), String(args.name), { person: person('yours', null, null, K.WEB01), holder: null, lease_left_secs: null, paused: null })
         return { value: null }
       case 'sessions_prompts_pending':

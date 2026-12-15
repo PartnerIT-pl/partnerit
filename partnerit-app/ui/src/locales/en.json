@@ -202,7 +202,22 @@
     "session_handing_over": "The session is being handed over to an agent right now; your keys did not reach it.",
     "session_ended": "The session has ended.",
     "not_ready": "The session could not be handed over now. Try again in a moment.",
-    "services_not_running": "The window's services are not running yet. Wait a moment and answer again."
+    "services_not_running": "The window's services are not running yet. Wait a moment and answer again.",
+    "user_web_open_failed": "The web panel did not open: {detail}",
+    "user_web_open_failed_kind": {
+      "no_url": "The way in has no address. Add one to the way in.",
+      "no_entry": "This way in is no longer recorded for the host.",
+      "bad_url": "The address cannot be opened as a web page (only http and https addresses can).",
+      "blocked_secret": "The address holds what looks like a password or a token, so it is not opened. Record the way in without it.",
+      "no_browser": "The core has no browser to open the page with. Install Chromium or Google Chrome on its computer.",
+      "launch_failed": "The core's browser did not start.",
+      "unsupported_platform": "The core's system cannot run the web panels yet.",
+      "web_window_detached": "The page runs on this computer, and this window is not linked to the core right now. Wait until it is linked again."
+    },
+    "web_open_external_failed": "The address for your browser was refused: {detail}",
+    "web_open_external_failed_kind": {
+      "not_local_core": "Only this computer's core can open a page in your own browser."
+    }
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -2821,12 +2836,12 @@
       "confirmConnect": "Confirm and connect",
       "connect": "Connect",
       "cancel": "Cancel",
-      "external": "Open in your browser",
-      "openedExternally": "Opened in your browser: {url}",
+      "external": "Copy the address for your browser",
       "vncUnencrypted": "VNC is not encrypted: the picture and everything you type cross the network in the clear. Use it only on a network you trust, or record the way in through SSH.",
       "vncVia": "Through SSH {via}: the VNC traffic is encrypted.",
       "webLocal": "Opens in a tab of this window, through the local core.",
-      "webCore": "Opens in a tab of this window, through the chosen core: the page sees that core's network."
+      "webCore": "Opens in a tab of this window, through the chosen core: the page sees that core's network.",
+      "copiedExternally": "The address is copied; paste it into your browser: {url}"
     },
     "entry": {
       "addTitle": "Add a way into {host}",
