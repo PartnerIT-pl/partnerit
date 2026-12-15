@@ -1221,8 +1221,11 @@ sys.exit(0 if got == sys.argv[2] else 1)
 PY
   then pass "agent-children: the launch started in ~ ran in the home directory"
   else fail "agent-children: the launch started in ~ did not run in the home directory"; fi
-  if [ -z "$(ls -A "$fake_home")" ]; then pass "agent-children: the launch in ~ wrote nothing into the home directory"
-  else fail "agent-children: the home directory holds: $(ls -A "$fake_home" | tr '\n' ' ')"; fi
+  # The core reads the other CLIs' login state at start; OpenCode's `auth list` (found also outside PATH, behind mise's
+  # shims) creates its own directories in the core's home. Those are not the launch's doing and are left out here.
+  left=$(cd "$fake_home" && find . -mindepth 1 | grep -vE '^\./(\.cache|\.config|\.local|\.local/share|\.local/state)$|^\./(\.cache|\.config|\.local/share|\.local/state)/opencode(/|$)' | head -40)
+  if [ -z "$left" ]; then pass "agent-children: the launch in ~ wrote nothing into the home directory"
+  else fail "agent-children: the home directory holds: $(printf '%s' "$left" | tr '\n' ' ')"; fi
   if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null || pgrep -x -u "$(id -u)" -f '^sleep 3600$' >/dev/null; then
     fail "agent-children: a stand-in or its spawned process is left"
   else pass "agent-children: no stand-in and no spawned process is left"; fi
