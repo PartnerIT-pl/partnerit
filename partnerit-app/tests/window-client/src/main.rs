@@ -596,8 +596,12 @@ async fn sso_begin(window: &WindowEnd, key: &WindowKeyPair, file: &Path) -> Resu
     let mut url = url::Url::parse(begun["url"].as_str().unwrap_or_default()).map_err(|e| json!({"code": "bad_authorization_url", "message": e.to_string()}))?;
     let kept: Vec<(String, String)> = url.query_pairs().filter(|(k, _)| k != "window_key").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
     url.query_pairs_mut().clear().extend_pairs(kept).append_pair("window_key", &key.public().to_text());
-    use std::os::unix::fs::OpenOptionsExt;
-    let written = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(file).and_then(|mut f| io::Write::write_all(&mut f, url.as_str().as_bytes()));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    // Windows: the file keeps the access list of its directory, a test directory of the account (as `FileStore`).
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let written = o.open(file).and_then(|mut f| io::Write::write_all(&mut f, url.as_str().as_bytes()));
     written.map_err(|e| json!({"code": "file_not_written", "message": e.to_string()}))?;
     Ok(json!({"written": file.display().to_string()}))
 }
