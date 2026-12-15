@@ -584,7 +584,8 @@
       "piSettingsUnread": "Nie udało się odczytać Twojego pliku ustawień Pi {path} ({why}), więc to uruchomienie działa bez Twoich ustawień Pi.",
       "piMcpReplaced": "Twój plik MCP Pi {path} definiuje serwer o nazwie {name}, który zastąpiłby własny serwer aplikacji, więc w tym uruchomieniu go pominięto.",
       "piMcpUnread": "Nie udało się odczytać Twojego pliku MCP Pi {path} ({why}), więc Twoje własne serwery MCP nie są w tym uruchomieniu wczytywane.",
-      "noDisplay": "Nie można pokazywać programów z interfejsem graficznym: {detail}"
+      "noDisplay": "Nie można pokazywać programów z interfejsem graficznym: {detail}",
+      "opencodeDenyPolicy": "Plik konfiguracji OpenCode projektu {path} ma regułę, która zabrania {action} dla {resource}, a to wyłączyłoby strażnika aplikacji. To uruchomienie nie wczytuje konfiguracji OpenCode projektu, więc pomija też jego AGENTS.md, umiejętności, agentów i polecenia."
     }
   },
   "sessions": {

@@ -34,6 +34,7 @@ const WARNINGS: [RegExp, string][] = [
   [/^the project defines an MCP server named like your own OpenCode server (?<name>.+); both are turned off in this launch$/s, 'opencodeMcpClash'],
   [/^the project's OpenCode configuration file (?<path>.+) could not be read, so its MCP servers and plugins are not turned off; OpenCode may load them$/s, 'opencodeProjectConfigUnread'],
   [/^the project's OpenCode configuration file (?<path>.+) has a policy that allows (?<action>.+) for (?<resource>.+); in OpenCode a project's policies outrank the launch's, so it can bring back a plugin or MCP server the launch turns off$/s, 'opencodeAllowPolicy'],
+  [/^the project's OpenCode configuration file (?<path>.+) has a policy that denies (?<action>.+) for (?<resource>.+), which would switch off the application's guard; this launch does not load the project's OpenCode configuration \(its AGENTS\.md, skills, agents and commands included\)$/s, 'opencodeDenyPolicy'],
   // Pi (crates/agents/src/pi.rs)
   [/^your Pi settings file (?<path>.+) could not be read \((?<why>.*)\), so this launch runs without your Pi settings$/s, 'piSettingsUnread'],
   [/^your Pi MCP file (?<path>.+) defines a server named (?<name>.+), which would replace the application's own server; it is left out of this launch$/s, 'piMcpReplaced'],

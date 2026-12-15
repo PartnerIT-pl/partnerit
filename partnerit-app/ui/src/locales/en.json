@@ -584,7 +584,8 @@
       "piSettingsUnread": "Your Pi settings file {path} could not be read ({why}), so this launch runs without your Pi settings.",
       "piMcpReplaced": "Your Pi MCP file {path} defines a server named {name}, which would replace the application's own server, so it is left out of this launch.",
       "piMcpUnread": "Your Pi MCP file {path} could not be read ({why}), so your own MCP servers are not loaded in this launch.",
-      "noDisplay": "Programs with a graphical interface cannot be shown: {detail}"
+      "noDisplay": "Programs with a graphical interface cannot be shown: {detail}",
+      "opencodeDenyPolicy": "The project's OpenCode configuration file {path} has a policy that denies {action} for {resource}, which would switch off the application's guard. This launch does not load the project's OpenCode configuration, so its AGENTS.md, skills, agents and commands are left out too."
     }
   },
   "sessions": {
