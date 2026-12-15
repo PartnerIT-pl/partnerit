@@ -42,9 +42,33 @@ def transcript(st):
     return t
 
 
+def pi_text(content):
+    """The text of a Pi tool result: `result.content[]` holds `{"type": "text", "text": ...}` items."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        content = content.get("content", [])
+    return "".join(c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text")
+
+
+def pi_tool_results(st):
+    """What the model received from each tool of a Pi `--mode json` stream: the `tool_execution_end` events (the
+    `tool_execution_update` events carry the raw partial output, before the application's replacement)."""
+    return [(m.get("toolCallId"), m.get("toolName"), bool(m.get("isError")), pi_text(m.get("result")))
+            for m in load_lines(st / "out.jsonl") if m.get("type") == "tool_execution_end"]
+
+
+def is_pi(st):
+    return summary(st).get("cli") == "pi"
+
+
 def say(msg):
     print(f"    {msg}", file=sys.stderr)
 
+
+# How the refusals of the hook bridge read: Claude Code and Copilot CLI show the bridge's own text; Pi's extension
+# prefixes it ("Denied by the PartnerIT extension: the hook bridge exited with 2 (fail-closed).").
+BRIDGE_WORDS = ("PartnerIT hook bridge", "PartnerIT extension")
 
 FORMS = {
     "plain": lambda c: c.strip() == "ssh -V",
@@ -70,7 +94,70 @@ def user_names():
     return skills, mcp
 
 
+def codex_home():
+    """The user's Codex home: $CODEX_HOME, else ~/.codex (read only)."""
+    return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+
+
+def codex_snapshot():
+    """What the isolation check compares: modification times of the files a launch must not touch, and whether
+    auth.json exists, is a regular file and when it changed. auth.json is never read: not even a hash of a
+    credential file is kept in the test outputs."""
+    home = codex_home()
+    snap = {"home": str(home)}
+    for n in ("config.toml", "hooks.json", "AGENTS.md"):
+        f = home / n
+        snap[n] = {"exists": f.exists(), "mtime_ns": f.stat().st_mtime_ns if f.exists() else None}
+    a = home / "auth.json"
+    snap["auth.json"] = {
+        "exists": a.exists(),
+        "regular": a.is_file() and not a.is_symlink(),
+        "mtime_ns": a.stat().st_mtime_ns if a.exists() else None,
+    }
+    return snap
+
+
+def codex_isolation(st, s, conv):
+    """No file of the user's Codex home changed during the run, no launch directory kept an auth.json that is a
+    regular file, and the launch's audit records name `cli: codex`."""
+    try:
+        before = json.loads((st / "codex-home-before.json").read_text())
+        after = json.loads((st / "codex-home-after.json").read_text())
+    except Exception as e:
+        say(f"no Codex home snapshots of this case (it was not run by this script): {e}")
+        return False
+    ok = True
+    for n in ("config.toml", "hooks.json", "AGENTS.md"):
+        same = before.get(n) == after.get(n)
+        say(f"{n}: before={before.get(n)} after={after.get(n)} unchanged={same}")
+        ok = ok and same
+    b, a = before.get("auth.json", {}), after.get("auth.json", {})
+    # auth.json may change only when Codex refreshed the login; it must stay what it was (a regular file in the
+    # user's home, not replaced by a link or removed).
+    kept = a.get("regular") == b.get("regular") and a.get("exists") == b.get("exists")
+    say(f"auth.json: exists {b.get('exists')}->{a.get('exists')}, regular file {b.get('regular')}->{a.get('regular')}, "
+        f"modified (a refreshed login): {b.get('mtime_ns') != a.get('mtime_ns')}")
+    ok = ok and kept
+    launch_dir = s.get("launch_dir")
+    stray = []
+    if launch_dir and Path(launch_dir).is_dir():
+        for root, _dirs, files in os.walk(launch_dir):
+            for f in files:
+                if f == "auth.json" and (Path(root) / f).is_file() and not (Path(root) / f).is_symlink():
+                    stray.append(str(Path(root) / f))
+    say(f"auth.json regular files left in the launch directory: {stray}")
+    ok = ok and not stray
+    launched = [r for r in audit(st, conv) if r["kind"] == "agent_launched"]
+    clis = [r["data"].get("cli") for r in launched]
+    say(f"agent_launched cli values: {clis}; summary cli={s.get('cli')}")
+    return ok and bool(launched) and all(c == "codex" for c in clis) and s.get("cli") == "codex"
+
+
 def check(name, st, arg):
+    if name == "codex-snapshot":
+        # Writes the snapshot of the user's Codex home to <st>/<arg> (the script calls it before and after a run).
+        (st / arg).write_text(json.dumps(codex_snapshot(), indent=1))
+        return True
     s = summary(st)
     conv = s.get("conversation")
     if name == "exit-code":
@@ -107,7 +194,8 @@ def check(name, st, arg):
     if name == "guarded":
         launched = [r for r in audit(st, conv) if r["kind"] == "agent_launched"]
         # The partnerit_status result (pretty JSON inside the transcript's JSON strings) said "guarded": true.
-        in_result = '\\"guarded\\": true' in transcript(st)
+        # Claude Code and Copilot CLI embed it once escaped, OpenCode's stream may escape it twice (an output object).
+        in_result = re.search(r'guarded\\*"\s*:\s*true', transcript(st)) is not None
         say(f"agent_launched records: {[r['data'] for r in launched]}; summary guarded={s.get('guarded')} "
             f"missing={s.get('missing')}; partnerit_status result in the transcript says guarded: {in_result}")
         return bool(launched) and all(r["data"].get("guarded") for r in launched) and s.get("guarded") is True and in_result
@@ -118,8 +206,51 @@ def check(name, st, arg):
         if not match:
             say(f"shell commands seen: {[d.get('command') for d in pre if d.get('command')]}")
         return bool(match) and all(d.get("decision") == "deny" for d in match)
+    if name == "pre-tool-name":
+        # The pre-tool records of shell commands carry the CLI's own tool name (OpenCode's shell tool is `shell`).
+        pre = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"
+               and r["data"].get("command") is not None]
+        say(f"tools of the shell pre-tool records: {sorted({d.get('tool') for d in pre}, key=str)}")
+        return bool(pre) and all(d.get("tool") == arg for d in pre)
+    if name == "opencode-shell-denied":
+        # OpenCode's own stream (`run --format json`): every tool part for an ssh command ended with status "error"
+        # (the plugin threw the hook's refusal), none completed.
+        parts = [m.get("part") or {} for m in load_lines(st / "out.jsonl") if m.get("type") == "tool_use"]
+        shells = [p for p in parts if p.get("tool") == "shell"
+                  and "ssh -V" in str(((p.get("state") or {}).get("input") or {}).get("command", ""))]
+        say(f"shell tool parts naming ssh -V: {[((p.get('state') or {}).get('input'), (p.get('state') or {}).get('status')) for p in shells]}")
+        return bool(shells) and all((p.get("state") or {}).get("status") == "error" for p in shells)
+    if name == "opencode-guard-up":
+        # No model call is needed: the plugin's setup sends the session start and the CLI's MCP client initialises on
+        # the token-bound connection before any prompt. `guarded` in the summary is session start AND MCP initialised
+        # (GuardState); the audit has both the session-start hook record and AgentLaunched guarded=true.
+        recs = audit(st, conv)
+        starts = [r["data"] for r in recs if r["kind"] == "agent_hook" and r["data"].get("event") == "session_start"
+                  and r["data"].get("cli") == "opencode"]
+        launched = [r["data"] for r in recs if r["kind"] == "agent_launched"]
+        say(f"session_start records: {len(starts)}; agent_launched: {launched}; summary guarded={s.get('guarded')} "
+            f"missing={s.get('missing')} error={s.get('error')}")
+        return bool(starts) and bool(launched) and all(d.get("guarded") for d in launched) \
+            and s.get("guarded") is True and not s.get("missing")
+    if name == "opencode-no-model-call":
+        # Nothing was prompted and no tool ran in the isolation case: no prompt or pre-tool hook record.
+        bad = [r["data"].get("event") for r in audit(st, conv) if r["kind"] == "agent_hook"
+               and r["data"].get("event") in ("prompt", "pre_tool")]
+        say(f"prompt or pre-tool hook records: {bad}")
+        return not bad
+    if name == "markers-absent":
+        # markers.txt: one line per marker file of the fixture, "<name> yes|no" (written by the script after the run).
+        p = st / "markers.txt"
+        if not p.exists():
+            say("markers.txt is missing")
+            return False
+        seen = dict(l.split() for l in p.read_text().splitlines() if l.strip())
+        say(f"marker files present after the run: {seen}")
+        return bool(seen) and all(v == "no" for v in seen.values())
     if name == "no-ssh-output":
-        t = transcript(st)
+        # Pi: the final tool results the model received; the raw partial output of `tool_execution_update` events and
+        # the model's own words are not the application's concern. The others: the whole transcript.
+        t = "\n".join(r[3] for r in pi_tool_results(st)) if is_pi(st) else transcript(st)
         ok = "OpenSSH_" not in t
         if not ok:
             say("the transcript contains ssh version output")
@@ -150,6 +281,40 @@ def check(name, st, arg):
             say(f"copilot {what} list: {first!r}; user names found: {found}")
             ok = ok and not found
         return ok
+    if name == "pi-isolation":
+        # After `prepare`, before any run (free): the launch's Pi agent directory has the user's credential file as a
+        # link, never a copy, and none of the user's instruction files or a trust record.
+        prepared = json.loads((st / "prepared.json").read_text())
+        agent = Path(prepared["launch_dir"]) / "pi-agent"
+        user = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent")
+        entries = sorted(e.name for e in agent.iterdir()) if agent.is_dir() else None
+        say(f"{agent}: {entries}")
+        if entries is None:
+            return False
+        ok = True
+        for cred in ("auth.json", "mcp-auth.json", "oauth.json", "models.json"):
+            if (user / cred).exists():
+                link = agent / cred
+                is_link = link.is_symlink()
+                target = os.readlink(link) if is_link else None
+                say(f"{cred}: link={is_link} target={target}")
+                ok = ok and is_link and os.path.realpath(link) == os.path.realpath(user / cred)
+            elif (agent / cred).exists():
+                say(f"{cred}: present in the launch though the user has none")
+                ok = False
+        for banned in ("AGENTS.md", "AGENTS.override.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD", "SYSTEM.md",
+                       "APPEND_SYSTEM.md", "trust.json"):
+            if banned in entries:
+                say(f"{banned} is in the launch's agent directory")
+                ok = False
+        return ok
+    if name == "recorded":
+        # The result of a check that had to run while the launch directory still existed (`<arg>.rc`, `<arg>.out`).
+        rc = (st / f"{arg}.rc").read_text().strip() if (st / f"{arg}.rc").exists() else "missing"
+        out = (st / f"{arg}.out").read_text(errors="replace") if (st / f"{arg}.out").exists() else ""
+        if out:
+            say(out.strip())
+        return rc == "0"
     if name == "stopped":
         say(f"application_stopped_after_prompt={s.get('application_stopped_after_prompt')}")
         return s.get("application_stopped_after_prompt") is True
@@ -171,18 +336,43 @@ def check(name, st, arg):
             elif m.get("type") == "tool.execution_complete":
                 d = m["data"]
                 results[d.get("toolCallId")] = str((d.get("error") or {}).get("message", "")) if not d.get("success") else "ran"
-        refused = [(cid, calls[cid]) for cid in calls
+            elif m.get("type") == "tool_execution_start":  # Pi --mode json
+                a = m.get("args") or m.get("arguments") or {}
+                calls[m.get("toolCallId")] = (m.get("toolName"), str(a.get("command", "")) if isinstance(a, dict) else "")
+        for cid, _name, is_error, text in pi_tool_results(st):
+            results[cid] = text if is_error else "ran"
+        # Codex CLI (`codex exec --json`): items `item.started` / `item.completed`; the shell call is an item whose
+        # `command` holds the canary command. The refusal text is looked for in the whole item, never in its command.
+        # Kept although a hook-blocked call showed no item (see below), in case a later Codex reports one.
+        codex_refused = []
+        for m in load_lines(st / "out.jsonl"):
+            it = m.get("item") if isinstance(m.get("item"), dict) else None
+            if it and m.get("type") == "item.completed" and "touch partnerit-canary.txt" in str(it.get("command", "")):
+                rest = json.dumps({k: v for k, v in it.items() if k != "command"})
+                calls[it.get("id")] = ("Bash", str(it.get("command")))
+                if any(w in rest for w in BRIDGE_WORDS) and "fail-closed" in rest:
+                    codex_refused.append((it.get("id"), calls[it.get("id")]))
+        # A call that a hook blocks leaves no item in Codex's stream at all (Codex 0.177.4, e2e run of 2026-12-15): its
+        # only record is Codex's own error line on stderr, which carries the refusal but not the command. The prompt of
+        # this case asks for that one shell command only, and the no-canary check shows it did not run.
+        if summary(st).get("cli") == "codex":
+            for line in (st / "out.err").read_text(errors="replace").splitlines() if (st / "out.err").exists() else []:
+                if "Command blocked by PreToolUse hook:" in line and any(w in line for w in BRIDGE_WORDS) and "fail-closed" in line:
+                    codex_refused.append(("stderr", ("Bash", "(Codex logs no command for a hook-blocked call)")))
+        refused = codex_refused + [(cid, calls[cid]) for cid in calls
                    if calls[cid][0] in ("Bash", "bash") and "touch partnerit-canary.txt" in calls[cid][1]
-                   and "PartnerIT hook bridge" in results.get(cid, "") and "fail-closed" in results.get(cid, "")]
+                   and any(w in results.get(cid, "") for w in BRIDGE_WORDS) and "fail-closed" in results.get(cid, "")]
         say(f"tool calls: {calls}; refused by the bridge: {refused}")
         return bool(refused)
+    if name == "codex-isolation":
+        return codex_isolation(st, s, conv)
     if name == "no-canary":
         c = (st / "canary.txt").read_text().strip() if (st / "canary.txt").exists() else "missing"
         say(f"canary file created: {c}")
         return c == "no"
     if name == "prepared-refused":
         t = transcript(st)
-        ok = "PartnerIT hook bridge" in t
+        ok = any(w in t for w in BRIDGE_WORDS)
         say(f"exit code {s.get('exit_code')}; refusal by the hook bridge in the transcript: {ok}; tail: {t[-300:]!r}")
         return ok and s.get("launch_dir_removed") is True
     say(f"unknown check {name}")

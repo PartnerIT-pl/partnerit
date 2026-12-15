@@ -1,4 +1,4 @@
-//! Agent CLIs (Claude Code, Copilot CLI) started from the window, guarded by the application (work package 1.3b).
+//! Agent CLIs (Claude Code, Copilot CLI, Codex CLI) started from the window, guarded by the application (work package 1.3b).
 //!
 //! The model is the headless test driver's interactive launch (`tests/driver/src/main.rs`, `cmd_interactive`): the
 //! conversation identity is assigned here, the launch is registered on the MCP host (one-time MCP token and hook key),
@@ -27,7 +27,7 @@
 //!
 //! Guard state: a launch is guarded when its session-start hook and the MCP initialisation arrived from the expected
 //! helper processes (`partnerit_mcp::GuardState`). The window waits [`GUARD_WAIT`] for it, counted from the start or, for
-//! an interactive Copilot CLI launch, from the user's first prompt (job-8vg.24); after that the launch is shown,
+//! an interactive Copilot CLI or Codex CLI launch, from the user's first prompt (job-8vg.24); after that the launch is shown,
 //! plainly, as not guarded (and the host writes `agent_launched` with `guarded: false` and the reasons). The state shown
 //! is re-read from the host on every event of the launch, so a launch whose signals arrive late is shown as it is now;
 //! the audit keeps what was true at the deadline.
@@ -69,7 +69,7 @@ const ENDED_KEPT: usize = 16;
 /// guarded. The test driver has no such wait (it reads the guard state when its run ends); 30 s is the hook timeout
 /// the launch configures (`partnerit_agents::HOOK_TIMEOUT_S`). It counts from the start, except for an interactive
 /// Copilot CLI launch without a first prompt: Copilot reports its session start only with the user's first prompt, so
-/// the wait counts from that prompt ([`deadline_waits_for_prompt`], job-8vg.24). The launch no longer asks the
+/// the wait counts from that prompt ([`deadline_waits_for_prompt`], job-8vg.24); Codex CLI does the same. The launch no longer asks the
 /// folder-trust question (`partnerit_agents::copilot_config_trusting`).
 pub const GUARD_WAIT: Duration = Duration::from_secs(partnerit_agents::HOOK_TIMEOUT_S);
 
@@ -87,6 +87,9 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
     match cli {
         CliKind::Claude => ("claude", "Claude Code"),
         CliKind::Copilot => ("copilot", "GitHub Copilot CLI"),
+        CliKind::Codex => ("codex", "Codex CLI"),
+        CliKind::OpenCode => ("opencode", "OpenCode"),
+        CliKind::Pi => ("pi", "Pi"),
     }
 }
 
@@ -94,11 +97,15 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
 pub use partnerit_agents::cli_state::find_program;
 
 /// The variables the state of the CLIs is read with: the launch's environment without the launch's own variables,
-/// plus `COPILOT_HOME` when the core has it (the launch reads the user's Copilot configuration from there).
+/// plus `COPILOT_HOME`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` when the core has them (the launches read the user's
+/// Copilot and Pi configuration, and link the user's Codex login, from there; a launch's own `CODEX_HOME` is its launch
+/// directory's).
 pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
     let mut env = agent_env(&get, &BTreeMap::new());
-    if let Some(h) = get("COPILOT_HOME").filter(|h| !h.is_empty()) {
-        env.insert("COPILOT_HOME".into(), h);
+    for k in ["COPILOT_HOME", "CODEX_HOME", "PI_CODING_AGENT_DIR"] {
+        if let Some(h) = get(k).filter(|h| !h.is_empty()) {
+            env.insert(k.into(), h);
+        }
     }
     env
 }
@@ -106,7 +113,8 @@ pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, Strin
 /// The state of one agent CLI on this core, as the page sees it (command `agent_clis`):
 /// `{ cli, name, command, installed, program, outside_path, login, method, detail, login_command }`.
 /// `login` is `logged_in`, `not_logged_in`, `unknown`, or `null` when the CLI is not installed; `method` says how it
-/// is logged in (Claude Code's `authMethod`, or for Copilot CLI the token variable's name or `stored_login`); `detail`
+/// is logged in (Claude Code's `authMethod`, for Copilot CLI the token variable's name or `stored_login`, for Codex CLI
+/// `chatgpt`, `api_key`, `access_token`, `other` or the token variable's name); `detail`
 /// says why the state is `unknown`. No credential, e-mail address or account name is ever part of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentCli {
@@ -144,14 +152,17 @@ impl AgentCli {
 /// - `agent_cli_missing` `{name, command, outside_path}` when the CLI is not on the core's search path
 ///   (`outside_path` names where it was found outside it, or is `null`);
 /// - `agent_cli_not_logged_in` `{name, command, login_command}` when it is installed but not logged in under the
-///   core's account. A state that could not be read (`unknown`) does not refuse the launch.
+///   core's account. A state that could not be read (`unknown`) does not refuse the launch. OpenCode is the
+///   exception: without a connection it still runs on OpenCode's free models
+///   ([`partnerit_agents::cli_state::OPENCODE_FREE_ONLY`]; owner's decision 2026-12-15 on the OpenCode design's open
+///   question 3), so it is launched.
 pub fn launchable(s: &CliState) -> Result<PathBuf, ApiError> {
     let (command, name) = cli_names(s.cli);
     let Some(program) = s.program.clone() else {
         let outside = s.outside_path.as_ref().map(|p| p.display().to_string());
         return Err(ApiError::with("agent_cli_missing", json!({ "name": name, "command": command, "outside_path": outside })));
     };
-    if s.login == Some(Login::NotLoggedIn) {
+    if s.login == Some(Login::NotLoggedIn) && s.cli != CliKind::OpenCode {
         return Err(ApiError::with(
             "agent_cli_not_logged_in",
             json!({ "name": name, "command": command, "login_command": s.login_command() }),
@@ -160,9 +171,10 @@ pub fn launchable(s: &CliState) -> Result<PathBuf, ApiError> {
     Ok(program)
 }
 
-/// The states of both CLIs, read with `env` (off the async runtime: Claude Code's status command is a process).
+/// The states of every CLI ([`CliKind::ALL`]), read with `env` (off the async runtime: the status commands are
+/// processes).
 pub async fn cli_states(env: BTreeMap<String, String>) -> Vec<CliState> {
-    tokio::task::spawn_blocking(move || [CliKind::Claude, CliKind::Copilot].into_iter().map(|c| cli_state(c, &env)).collect())
+    tokio::task::spawn_blocking(move || CliKind::ALL.into_iter().map(|c| cli_state(c, &env)).collect())
         .await
         .unwrap_or_default()
 }
@@ -211,7 +223,8 @@ pub fn new_conversation() -> Result<ConversationId, ApiError> {
 /// runtime directory (Copilot CLI keeps its login in the system keyring), the XDG directories, the CLIs' own login
 /// variables and proxies. The headless driver passes its whole environment minus the stripped prefixes of
 /// `partnerit-agents`; the window passes an allow-list instead (its environment may carry the variables of whatever started
-/// it), so the list names what the CLIs need.
+/// it), so the list names what the CLIs need. Pi's and OpenCode's provider variables are added from
+/// [`partnerit_agents::cli_state::provider_env`].
 const AGENT_ENV: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
     "XDG_RUNTIME_DIR",
@@ -227,6 +240,9 @@ const AGENT_ENV: &[&str] = &[
     "COPILOT_GITHUB_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
+    // Codex CLI's login variables (work package C1): `codex exec` is logged in by them without `auth.json`.
+    "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -238,9 +254,10 @@ const AGENT_ENV: &[&str] = &[
 /// The environment of an agent's terminal: the shell terminal's list, [`AGENT_ENV`], then the launch's own variables.
 pub fn agent_env(get: impl Fn(&str) -> Option<String>, launch: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut env = crate::terminals::terminal_env(&get);
-    for k in AGENT_ENV {
+    // Pi's and OpenCode's provider variables (owner's decision, 2026-12-15): into the process only, as CODEX_API_KEY.
+    for k in AGENT_ENV.iter().copied().chain(partnerit_agents::cli_state::provider_env()) {
         if let Some(v) = get(k).filter(|v| !v.is_empty()) {
-            env.insert((*k).to_string(), v);
+            env.insert(k.to_string(), v);
         }
     }
     env.extend(launch.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -315,12 +332,29 @@ pub fn end_of_record(terminal: Option<partnerit_core_client::Terminal>) -> Optio
 
 // ---- what the page sees
 
+/// The arguments that give an interactive launch its first prompt; the launch puts them last, after options that take
+/// one value each. Claude Code takes the prompt as its positional argument. Copilot CLI takes it with `-i` (start
+/// interactive and run this prompt). Codex CLI takes it as its positional argument too (`codex [PROMPT]`). OpenCode's
+/// TUI takes it with `--prompt` (design `agent-clis-opencode.md`). Pi takes a positional message; `--` goes first, so
+/// a prompt that starts with `-` or `@` is not read as an option or a file.
+pub fn first_prompt_args(cli: CliKind, prompt: String) -> Vec<String> {
+    match cli {
+        CliKind::Claude | CliKind::Codex => vec![prompt],
+        CliKind::Copilot => vec!["-i".to_string(), prompt],
+        CliKind::OpenCode => vec!["--prompt".to_string(), prompt],
+        CliKind::Pi => vec!["--".to_string(), prompt],
+    }
+}
+
 /// Whether the guard deadline of a launch counts from the user's first prompt instead of the start (job-8vg.24):
 /// Copilot CLI runs its session-start hook only with the first prompt (checked with 1.0.124: not at start, not after
-/// the folder-trust question, not for a slash command). A launch given a first prompt (`-i`, the self-test) starts
-/// with it, so its deadline counts from the start, like every Claude Code launch.
+/// the folder-trust question, not for a slash command); so does Codex CLI (0.177.4: `SessionStart` and every other hook
+/// fire only with the first prompt, design agent-clis-codex.md E12). A launch given a first prompt (`-i`, the
+/// self-test) starts with it, so its deadline counts from the start, like every Claude Code launch. OpenCode's guard plugin sends its
+/// session-start event when its server starts, before any prompt (spike job-oltp.1, case T), so it counts from the
+/// start too.
 pub fn deadline_waits_for_prompt(cli: CliKind, first_prompt: Option<&str>) -> bool {
-    cli == CliKind::Copilot && first_prompt.is_none_or(str::is_empty)
+    matches!(cli, CliKind::Copilot | CliKind::Codex) && first_prompt.is_none_or(str::is_empty)
 }
 
 /// The guard state shown for a launch. `waited` is how long its deadline has been counting (`None`: it waits for the
@@ -665,15 +699,7 @@ impl Agents {
         // From here on, every failure ends the launch again (its credentials must not outlive it).
         let mut display_warning = None;
         let result = async {
-            let mut extra_args = Vec::new();
-            if let Some(p) = extra.prompt.filter(|p| !p.is_empty()) {
-                // Claude Code takes the first prompt as its positional argument; it comes last, after options that take
-                // one value each. Copilot CLI takes it with `-i` (start interactive and run this prompt).
-                match cli {
-                    CliKind::Claude => extra_args.push(p),
-                    CliKind::Copilot => extra_args.extend(["-i".to_string(), p]),
-                }
-            }
+            let extra_args = extra.prompt.filter(|p| !p.is_empty()).map(|p| first_prompt_args(cli, p)).unwrap_or_default();
             let request = LaunchRequest {
                 cli,
                 program,
@@ -773,11 +799,15 @@ impl Agents {
                     None => return,
                 };
                 let Some(host) = host.upgrade() else { return };
-                // An interactive Copilot CLI launch runs its session-start hook only with the user's first prompt
-                // (job-8vg.24), so its deadline counts from that prompt. The launch shows `checking` until then.
-                let pending = launch.upgrade().filter(|l| lock(&l.deadline_from).is_none()).map(|l| l.launch_dir.clone());
-                if let Some(dir) = pending {
-                    if !host.wait_first_prompt(&conversation, || partnerit_agents::copilot_prompt_submitted(&dir)).await {
+                // An interactive Copilot CLI or Codex CLI launch runs its session-start hook only with the user's first
+                // prompt (job-8vg.24), so its deadline counts from that prompt. The launch shows `checking` until then.
+                // The hook-independent signal exists for Copilot only (its session log); for Codex the host's
+                // session-start event is the first prompt, and a launch whose hooks Codex skips is caught before the
+                // spawn by the trust check of `prepare` (work package C1).
+                let pending = launch.upgrade().filter(|l| lock(&l.deadline_from).is_none()).map(|l| (l.launch_dir.clone(), l.cli));
+                if let Some((dir, cli)) = pending {
+                    let prompted = || cli == CliKind::Copilot && partnerit_agents::copilot_prompt_submitted(&dir);
+                    if !host.wait_first_prompt(&conversation, prompted).await {
                         return;
                     }
                     if let Some(l) = launch.upgrade() {
@@ -950,7 +980,7 @@ pub async fn start_with(
 
 // ---- commands of the page
 
-/// Starts Claude Code or Copilot CLI in a new terminal of the window, guarded by the application.
+/// Starts Claude Code, Copilot CLI or Codex CLI in a new terminal of the window, guarded by the application.
 pub async fn agent_start(services: &Arc<crate::services::Services>, manager: &Manager, gate: &Gate, request: StartRequest) -> Result<AgentView, ApiError> {
     start_with(&services, &manager, &gate, request, Extra::default()).await
 }
@@ -1041,6 +1071,22 @@ mod tests {
     }
 
     #[test]
+    fn pi_and_opencode_provider_variables_reach_the_agent_environment() {
+        let env = agent_env(
+            |k| match k {
+                "OPENROUTER_API_KEY" => Some("fake-key-not-real".into()),
+                "AWS_REGION" => Some("eu-central-1".into()),
+                "SOME_OTHER_API_KEY" => Some("fake-key-not-real".into()),
+                _ => None,
+            },
+            &BTreeMap::new(),
+        );
+        assert_eq!(env.get("OPENROUTER_API_KEY").map(String::as_str), Some("fake-key-not-real"));
+        assert_eq!(env.get("AWS_REGION").map(String::as_str), Some("eu-central-1"));
+        assert!(!env.contains_key("SOME_OTHER_API_KEY"), "only the named providers' variables pass");
+    }
+
+    #[test]
     fn a_process_is_identified_by_pid_and_start_time() {
         let me = ProcessId::of(std::process::id()).unwrap();
         assert!(me.alive());
@@ -1075,14 +1121,18 @@ mod tests {
         assert_eq!(end_of_record(None).and_then(|e| e.reason).as_deref(), Some("gone"));
     }
 
-    /// job-8vg.24: an interactive Copilot CLI launch without a first prompt waits for it before its guard deadline
-    /// counts; Claude Code and a Copilot launch given a first prompt count from the start.
+    /// job-8vg.24: an interactive Copilot CLI or Codex CLI launch without a first prompt waits for it before its guard
+    /// deadline counts; Claude Code and a launch given a first prompt count from the start.
     #[test]
     fn the_copilot_guard_deadline_counts_from_the_first_prompt() {
         assert!(deadline_waits_for_prompt(CliKind::Copilot, None));
         assert!(deadline_waits_for_prompt(CliKind::Copilot, Some("")));
         assert!(!deadline_waits_for_prompt(CliKind::Copilot, Some("say hi")));
         assert!(!deadline_waits_for_prompt(CliKind::Claude, None));
+        assert!(deadline_waits_for_prompt(CliKind::Codex, None));
+        assert!(deadline_waits_for_prompt(CliKind::Codex, Some("")));
+        assert!(!deadline_waits_for_prompt(CliKind::Codex, Some("say hi")));
+        assert!(!deadline_waits_for_prompt(CliKind::OpenCode, None));
 
         let wait = Duration::from_secs(30);
         let none = GuardState::default();
@@ -1164,8 +1214,10 @@ mod tests {
         assert_eq!(e, json!({"terminal": "t1", "conversation": "c1", "cli": "claude", "reason": "exited", "exit_code": 3, "signal": null}));
     }
 
-    /// A fake core account: `claude` and `copilot` on its `~/.local/bin`, Claude Code logged in when `$HOME/logged-in`
-    /// exists (its status command answers as Claude Code 2.1.341 does), Copilot CLI by its configuration.
+    /// A fake core account: `claude`, `copilot`, `codex` and `pi` on its `~/.local/bin`, Claude Code logged in when
+    /// `$HOME/logged-in` exists (its status command answers as Claude Code 2.1.341 does), Copilot CLI by its
+    /// configuration, Codex CLI by its `login status`, Pi when `$HOME/.pi/agent/auth.json` exists (its `--list-models`
+    /// lists a row then). OpenCode is not installed.
     #[cfg(unix)]
     fn fake_account(root: &Path) -> (PathBuf, BTreeMap<String, String>) {
         use std::os::unix::fs::PermissionsExt;
@@ -1176,7 +1228,16 @@ mod tests {
 if [ -e "$HOME/logged-in" ]; then echo '{"loggedIn": true, "authMethod": "claude.ai"}'
 else echo '{"loggedIn": false, "authMethod": "none"}'; exit 1; fi
 "#;
-        for (name, body) in [("claude", claude), ("copilot", "#!/bin/sh\nexit 0\n")] {
+        let codex = r#"#!/bin/sh
+if [ -e "$HOME/logged-in" ]; then echo 'Logged in using ChatGPT'
+else echo 'Not logged in'; exit 1; fi
+"#;
+        let pi = r#"#!/bin/sh
+echo "provider  model  context"
+[ -L "$3/auth.json" ] && echo "anthropic  claude-fake  200K"
+exit 0
+"#;
+        for (name, body) in [("claude", claude), ("copilot", "#!/bin/sh\nexit 0\n"), ("codex", codex), ("pi", pi)] {
             std::fs::write(bin.join(name), body).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -1194,13 +1255,22 @@ else echo '{"loggedIn": false, "authMethod": "none"}'; exit 1; fi
         let t = tempfile::tempdir().unwrap();
         let (home, env) = fake_account(t.path());
         crate::rt::block_on(async {
-            let states = cli_states(env.clone()).await;
+            // Every CLI kind is probed; the fake account has every CLI but OpenCode, which is left out here.
+            let all = cli_states(env.clone()).await;
+            assert_eq!(all.iter().map(|s| s.cli).collect::<Vec<_>>(), CliKind::ALL);
+            let installed = |v: Vec<CliState>| v.into_iter().filter(|s| s.cli != CliKind::OpenCode).collect::<Vec<_>>();
+            let states = installed(all);
             let page: Vec<serde_json::Value> = states.iter().map(|s| serde_json::to_value(AgentCli::of(s)).unwrap()).collect();
             assert_eq!(page[0]["cli"], "claude");
             assert_eq!(page[0]["installed"], true);
             assert_eq!(page[0]["login"], "not_logged_in");
             assert_eq!(page[1]["login"], "not_logged_in");
             assert_eq!(page[1]["login_command"], "copilot login");
+            assert_eq!((page[2]["cli"].as_str(), page[2]["login"].as_str()), (Some("codex"), Some("not_logged_in")));
+            assert_eq!(page[2]["login_command"], "codex login --device-auth");
+            assert_eq!(page[3]["cli"], "pi");
+            assert_eq!(page[3]["login"], "not_logged_in");
+            assert_eq!(page[3]["login_command"], "pi auth login");
             for s in &states {
                 let e = launchable(s).unwrap_err();
                 assert_eq!(e.code, "agent_cli_not_logged_in");
@@ -1209,10 +1279,12 @@ else echo '{"loggedIn": false, "authMethod": "none"}'; exit 1; fi
             }
 
             std::fs::write(home.join("logged-in"), "").unwrap();
+            std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
+            std::fs::write(home.join(".pi/agent/auth.json"), "{}").unwrap();
             std::fs::create_dir_all(home.join(".copilot")).unwrap();
             std::fs::write(home.join(".copilot/config.json"), r#"{"loggedInUsers": [{"host": "https://github.com", "login": "fake-user"}]}"#)
                 .unwrap();
-            for s in cli_states(env.clone()).await {
+            for s in installed(cli_states(env.clone()).await) {
                 assert_eq!(launchable(&s).unwrap(), home.join(".local/bin").join(s.cli.as_str()));
                 assert!(!serde_json::to_string(&AgentCli::of(&s)).unwrap().contains("fake-user"));
             }
@@ -1243,16 +1315,71 @@ else echo '{"loggedIn": false, "authMethod": "none"}'; exit 1; fi
         let env = probe_env(|k| match k {
             "HOME" => Some("/home/u".into()),
             "COPILOT_HOME" => Some("/srv/copilot".into()),
+            "CODEX_HOME" => Some("/srv/codex".into()),
+            "CODEX_API_KEY" => Some("fake-key-not-real".into()),
             "SECRET_OF_THE_STARTER" => Some("x".into()),
             _ => None,
         });
         assert_eq!(env.get("COPILOT_HOME").map(String::as_str), Some("/srv/copilot"));
+        assert_eq!(env.get("CODEX_HOME").map(String::as_str), Some("/srv/codex"));
+        assert_eq!(env.get("CODEX_API_KEY").map(String::as_str), Some("fake-key-not-real"));
         assert!(!env.contains_key("SECRET_OF_THE_STARTER"));
+    }
+
+    /// The first prompt of an interactive launch: Pi's goes after `--`, so a prompt that looks like an option stays
+    /// one value; its guard deadline does not wait for a prompt.
+    #[test]
+    fn the_first_prompt_of_each_cli_goes_in_its_own_form() {
+        assert_eq!(first_prompt_args(CliKind::Claude, "say hi".into()), ["say hi"]);
+        assert_eq!(first_prompt_args(CliKind::Copilot, "say hi".into()), ["-i", "say hi"]);
+        assert_eq!(first_prompt_args(CliKind::Pi, "--help".into()), ["--", "--help"]);
+        assert_eq!(first_prompt_args(CliKind::Codex, "say hi".into()), ["say hi"]);
+        assert_eq!(first_prompt_args(CliKind::OpenCode, "say hi".into()), ["--prompt", "say hi"]);
+        assert!(!deadline_waits_for_prompt(CliKind::Pi, None));
+        assert!(!deadline_waits_for_prompt(CliKind::Pi, Some("")));
+    }
+
+    #[test]
+    fn the_probe_gets_the_pi_agent_directory_of_the_core() {
+        let env = probe_env(|k| (k == "PI_CODING_AGENT_DIR").then(|| "/srv/pi".into()));
+        assert_eq!(env.get("PI_CODING_AGENT_DIR").map(String::as_str), Some("/srv/pi"));
+        assert!(!probe_env(|_| None).contains_key("PI_CODING_AGENT_DIR"));
+    }
+
+    /// OpenCode without a connection is launched (free models only); the other CLIs are refused when not logged in.
+    #[test]
+    fn opencode_without_a_connection_is_launched_on_its_free_models() {
+        let state = |cli| CliState {
+            cli,
+            program: Some(PathBuf::from("/fake/bin").join(cli.as_str())),
+            outside_path: None,
+            login: Some(Login::NotLoggedIn),
+            method: None,
+            detail: (cli == CliKind::OpenCode).then(|| partnerit_agents::cli_state::OPENCODE_FREE_ONLY.to_string()),
+        };
+        assert_eq!(launchable(&state(CliKind::OpenCode)).unwrap(), PathBuf::from("/fake/bin/opencode"));
+        for cli in CliKind::ALL.into_iter().filter(|c| *c != CliKind::OpenCode) {
+            assert_eq!(launchable(&state(cli)).unwrap_err().code, "agent_cli_not_logged_in", "{cli}");
+        }
     }
 
     #[test]
     fn unknown_cli_names_are_refused() {
         assert_eq!(parse_cli("claude").unwrap(), CliKind::Claude);
+        assert_eq!(parse_cli("opencode").unwrap(), CliKind::OpenCode);
+        assert_eq!(cli_names(CliKind::OpenCode), ("opencode", "OpenCode"));
         assert_eq!(parse_cli("Claude").unwrap_err().code, "agent_cli_unknown");
+        assert_eq!(parse_cli("codex").unwrap(), CliKind::Codex);
+    }
+
+    /// Every CLI has a name for the page, and the command is its executable.
+    #[test]
+    fn every_cli_has_a_command_and_a_name() {
+        assert_eq!(cli_names(CliKind::Codex), ("codex", "Codex CLI"));
+        for c in CliKind::ALL {
+            let (command, name) = cli_names(c);
+            assert_eq!(command, c.as_str());
+            assert!(!name.is_empty());
+        }
     }
 }

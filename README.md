@@ -194,6 +194,9 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 **Agents.** PartnerIT starts the agent's own CLI in one of its terminals and gives it PartnerIT's tools through an MCP
 server, hooks and instructions generated for that launch. Supported today: Claude Code and GitHub Copilot CLI,
 installed and logged in on the computer where the core runs (not bundled). PartnerIT has no agent loop of its own.
+Codex CLI, OpenCode and the Pi coding agent (`pi`) are in progress: the core reads their login state and prepares
+their launches with the same MCP server, hooks and instructions, tested with the headless test driver, and "Start
+agent" lists them with their login state; their end-to-end runs with the real CLIs are still to pass.
 
 ## Protection limits
 
@@ -209,6 +212,9 @@ like the core and its terminals. A launch without working guards is visible in t
   stay there; headless launches use `--no-session-persistence`. Copilot CLI writes its session log into a launch
   directory under `$XDG_RUNTIME_DIR/partnerit/launches/` that only you can read and that is removed when the launch
   ends (`--sync-session=off`). Export commands such as `/share` write wherever you tell them.
+- **What Codex CLI types into a running program is not checked.** Its `write_stdin` tool bypasses the hooks; PartnerIT
+  denies starting a bare shell or interpreter (`bash`, `python3`, `node` without a script or command) in a Codex launch,
+  but any other program that reads its input can still receive commands unseen.
 - **Secret detection reads text only.** A secret visible in an image reaches the model unchecked and is not recorded:
   that includes the screenshots of `tmux_rdp_screenshot`, `tmux_vnc_screenshot` and `tmux_display_screenshot`, a PDF
   page returned as a picture, and text drawn in a picture or canvas of a web page (`tmux_web_screenshot` is refused
@@ -654,12 +660,15 @@ account. Start the window built above, choose "Multi-user (server)" and the addr
 Each script starts what it needs (containers on `127.0.0.1` with visibly fake passwords, removed at the end) and
 prints one `PASS:` or `FAIL:` line per assertion. `PARTNERIT_E2E_ONLY="<case>"` runs only the named cases;
 `PARTNERIT_E2E_CLIS=` runs no case with a real agent. Cases with a real agent cost short model runs, need the CLIs
-installed and logged in, and assert on PartnerIT's audit log, not on the agent's answer.
+installed and logged in, and assert on PartnerIT's audit log, not on the agent's answer. Codex CLI, OpenCode and Pi
+(in progress) are not in the default list of CLIs (`claude copilot`); their cases run with, for example,
+`PARTNERIT_E2E_CLIS="codex opencode pi" PARTNERIT_E2E_FRESH=1 bash partnerit-app/tests/e2e-agents.sh` (Codex with its
+default model, OpenCode with a free model, Pi with `anthropic/claude-haiku-4-5`).
 
 | Script | What it covers |
 |---|---|
 | `e2e-window.sh`, `e2e-mode.sh` | the window's self-test, one process per case, and the restart after a change of the work mode; `PARTNERIT_E2E_NESTED=1` runs them on a private Xvnc display |
-| `e2e-agents.sh` | Claude Code and Copilot CLI through the headless test driver |
+| `e2e-agents.sh` | Claude Code and Copilot CLI (Codex CLI, OpenCode and Pi when named in `PARTNERIT_E2E_CLIS`) through the headless test driver |
 | `e2e-ssh.sh`, `e2e-rdp.sh`, `e2e-vnc.sh`, `e2e-web.sh` | the session tools against sshd, xrdp, TigerVNC and test-page containers |
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |

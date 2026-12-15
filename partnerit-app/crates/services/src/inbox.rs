@@ -53,7 +53,7 @@ pub fn emit(ui: &dyn UiPort, store: &IncidentStore) {
 pub struct IncidentRow {
     #[serde(flatten)]
     pub incident: Incident,
-    /// `claude` or `copilot` when the agent's CLI is known: from the route, the hook, or the launch of the window.
+    /// `claude`, `copilot` or `codex` when the agent's CLI is known: from the route, the hook, or the launch of the window.
     pub cli: Option<&'static str>,
 }
 
@@ -75,12 +75,18 @@ fn cli_of(i: &Incident, launch_cli: impl Fn(&str) -> Option<&'static str>) -> Op
     match i.route {
         Route::ClaudeCodeTool => return Some("claude"),
         Route::CopilotTool => return Some("copilot"),
+        Route::CodexTool => return Some("codex"),
+        Route::OpenCodeTool => return Some("opencode"),
+        Route::PiTool => return Some("pi"),
         _ => {}
     }
     if let Origin::Hook { cli, .. } = &i.location.origin {
         match cli.as_str() {
             "claude" => return Some("claude"),
             "copilot" => return Some("copilot"),
+            "codex" => return Some("codex"),
+            "opencode" => return Some("opencode"),
+            "pi" => return Some("pi"),
             _ => {}
         }
     }

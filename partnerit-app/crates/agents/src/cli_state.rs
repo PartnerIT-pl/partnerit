@@ -4,7 +4,7 @@
 //! launch of a CLI that is not logged in is refused with that reason instead of starting a CLI that would stop at its
 //! own login prompt. Every state is read without a model call and without reading the content of a credential:
 //!
-//! - **Installed**: the first executable called `claude` or `copilot` in the `PATH` the launch gets (the core's own
+//! - **Installed**: the first executable called `claude`, `copilot` or `codex` in the `PATH` the launch gets (the core's own
 //!   search path: the account's `~/.local/bin` first, then the system's directories). When it is not there, the usual
 //!   install places outside that path are looked at only to say where the CLI was found ([`CliState::outside_path`]):
 //!   a launch never uses a program outside the search path, because its interpreter and helpers are looked up on the
@@ -15,11 +15,24 @@
 //!   `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, a cloud provider, a key helper in the settings). The presence of
 //!   `~/.claude/.credentials.json` is not used: a logged-out CLI may keep the file with no login in it, and its content
 //!   is a credential.
+//! - **Codex CLI**: `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN` set (only whether the variable is set is read; `codex
+//!   login status` does not report them, but `codex exec` accepts them), else its own `codex login status`
+//!   (Codex 0.177.4: local, about 0.05 s, works offline, reads `$CODEX_HOME`, default `~/.codex`; exit 0 and
+//!   `Logged in using ChatGPT` or `API key configured - <masked key>`, exit 1 and `Not logged in`). Only the first
+//!   words of the answer lines pick the method; the line itself is never kept, because the API-key answer carries a masked
+//!   fragment of the key. Whether an interactive launch accepts `CODEX_API_KEY` is unverified (design E18).
+//! - **Pi** (1.8.0): `pi auth check --provider <defaultProvider> --json --no-refresh` when its `settings.json` names a
+//!   default provider (only that field is read), else `pi --list-models` offline in a scratch agent directory (see
+//!   `pi_login`). The method is the auth type (`api_key`, `oauth`) or the first provider. Credential files are never
+//!   read.
 //! - **Copilot CLI** has no status command. It is logged in when one of its token variables is set
 //!   (`COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`; only whether the variable is set is read), or when its
 //!   `config.json` (`$COPILOT_HOME`, else `~/.copilot`) names a logged-in account (`loggedInUsers` or
 //!   `lastLoggedInUser`: host and login; the token itself is in the system's credential store). Only whether those
 //!   entries exist is read; the launch already copies the same file into its own Copilot home.
+//! - **OpenCode**: its own status command, `opencode auth list --standalone --format json` ([`opencode_auth_answer`]):
+//!   only the connection types are kept, never a label or an id. OpenCode also runs without any connection (free
+//!   models), which is reported as not logged in with the detail [`OPENCODE_FREE_ONLY`].
 
 use partnerit_mcp::CliKind;
 use serde_json::Value;
@@ -30,11 +43,149 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Longest wait for `claude auth status`.
+/// Longest wait for `claude auth status` and `codex login status`.
 pub const STATUS_WAIT: Duration = Duration::from_secs(10);
 
 /// The token variables of Copilot CLI, in its order of precedence (`copilot help environment`, 1.0.124).
 pub const COPILOT_TOKEN_VARS: &[&str] = &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+
+/// The environment variables with which `codex exec` is logged in although `codex login status` says nothing of them
+/// (Codex 0.177.4).
+pub const CODEX_TOKEN_VARS: &[&str] = &["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+
+/// The provider credential variables with which Pi is logged in without `auth.json`: the table of Pi 1.8.0's
+/// `docs/providers.md` ("Environment variables"), its Anthropic token variables, and the credentials of its Azure
+/// OpenAI, Amazon Bedrock, Cloudflare and Google Vertex sections. Only the presence of one is read; its name is the
+/// login method, its value is never kept.
+pub const PI_KEY_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_OAUTH_TOKEN",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANT_LING_API_KEY",
+    "OPENAI_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "NVIDIA_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_CLOUD_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "COPILOT_GITHUB_TOKEN",
+    "MISTRAL_API_KEY",
+    "GROQ_API_KEY",
+    "CEREBRAS_API_KEY",
+    "XAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "AI_GATEWAY_API_KEY",
+    "ZAI_API_KEY",
+    "ZAI_CODING_CN_API_KEY",
+    "OPENCODE_API_KEY",
+    "RADIUS_API_KEY",
+    "TYPESAFE_API_KEY",
+    "HF_TOKEN",
+    "FIREWORKS_API_KEY",
+    "TOGETHER_API_KEY",
+    "BASETEN_API_KEY",
+    "KIMI_API_KEY",
+    "META_API_KEY",
+    "MINIMAX_API_KEY",
+    "MINIMAX_CN_API_KEY",
+    "MOONSHOT_API_KEY",
+    "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+    "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+    "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+    "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+    "XIAOMI_API_KEY",
+    "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+    "XIAOMI_TOKEN_PLAN_AMS_API_KEY",
+    "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_ACCESS_KEY_ID",
+    "CLOUDFLARE_API_KEY",
+];
+
+/// The provider credential variables with which OpenCode is logged in without its database. OpenCode 2.5.1 takes a
+/// provider's variables from the models.dev catalogue it loads at run time (330 providers on 2026-12-15); this list
+/// keeps the providers whose variable names are also built into the OpenCode binary, that is the ones it ships
+/// support for. A provider's non-secret settings (region, project, account) are not counted, only its credential.
+/// Only the presence of one is read; its name is the login method, its value is never kept.
+pub const OPENCODE_KEY_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENCODE_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_ACCESS_KEY_ID",
+    "AZURE_API_KEY",
+    "AZURE_COGNITIVE_SERVICES_API_KEY",
+    "COPILOT_GITHUB_TOKEN",
+    "GITLAB_TOKEN",
+    "OPENROUTER_API_KEY",
+    "GROQ_API_KEY",
+    "MISTRAL_API_KEY",
+    "XAI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "CEREBRAS_API_KEY",
+    "COHERE_API_KEY",
+    "DEEPINFRA_API_KEY",
+    "FIREWORKS_API_KEY",
+    "TOGETHER_API_KEY",
+    "BASETEN_API_KEY",
+    "MINIMAX_API_KEY",
+    "MOONSHOT_API_KEY",
+    "VENICE_API_KEY",
+    "AI_GATEWAY_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "BYTEPLUS_API_KEY",
+    "ARK_API_KEY",
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_API_KEY",
+    "DATABRICKS_TOKEN",
+    "DIGITALOCEAN_ACCESS_TOKEN",
+    "MODAL_PROXY_TOKEN",
+    "AICORE_SERVICE_KEY",
+    "SNOWFLAKE_CORTEX_PAT",
+];
+
+/// The provider settings that go with those credentials and that the providers need to work (Pi's
+/// `docs/providers.md`, the models.dev entries of OpenCode's built-in providers): regions, projects, accounts,
+/// resource names and the AWS session parts. They are not secrets and are not counted as a login; the agent's
+/// terminal gets them with [`PI_KEY_VARS`] and [`OPENCODE_KEY_VARS`] (see [`PROVIDER_ENV`]).
+pub const PROVIDER_SETTINGS: &[&str] = &[
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "AZURE_OPENAI_BASE_URL",
+    "AZURE_OPENAI_RESOURCE_NAME",
+    "AZURE_OPENAI_DEPLOYMENT_NAME_MAP",
+    "AZURE_OPENAI_API_VERSION",
+    "AZURE_RESOURCE_NAME",
+    "AZURE_COGNITIVE_SERVICES_RESOURCE_NAME",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_VERTEX_PROJECT",
+    "GOOGLE_VERTEX_LOCATION",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CLOUDFLARE_GATEWAY_ID",
+    "DATABRICKS_HOST",
+    "SNOWFLAKE_ACCOUNT",
+];
+
+/// Every provider variable the agent's terminal gets from the core's environment: Pi's and OpenCode's credentials,
+/// then their settings. Passed to the process only, never written to a file, the audit or a log.
+pub fn provider_env() -> impl Iterator<Item = &'static str> {
+    let mut seen = std::collections::BTreeSet::new();
+    PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(PROVIDER_SETTINGS).copied().filter(move |k| seen.insert(*k))
+}
+
+/// The first of `vars` that is set and not blank in `env`, as a login: its name is the method.
+fn key_var_login(vars: &[&str], env: &BTreeMap<String, String>) -> Option<LoginRead> {
+    vars.iter().find(|k| env.get(**k).is_some_and(|v| !v.trim().is_empty())).map(|k| (Login::LoggedIn, Some((*k).to_string()), None))
+}
 
 /// Whether a CLI is logged in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +221,8 @@ pub struct CliState {
     /// How the CLI is logged in: Claude Code's `authMethod` (`claude.ai`, `api_key`, …), or for Copilot CLI the
     /// name of the token variable or `stored_login`. Never a credential.
     pub method: Option<String>,
-    /// Why the state is [`Login::Unknown`] (English, no secret).
+    /// Why the state is [`Login::Unknown`], or for an OpenCode without a connection [`OPENCODE_FREE_ONLY`] (English, no
+    /// secret).
     pub detail: Option<String>,
 }
 
@@ -90,6 +242,10 @@ pub fn login_command(cli: CliKind) -> &'static str {
     match cli {
         CliKind::Claude => "claude auth login",
         CliKind::Copilot => "copilot login",
+        // The device-code login needs no browser on the core's computer (a jumphost; design agent-clis-codex.md).
+        CliKind::Codex => "codex login --device-auth",
+        CliKind::OpenCode => "opencode auth login",
+        CliKind::Pi => "pi auth login",
     }
 }
 
@@ -158,7 +314,12 @@ pub fn find_outside_path(cli: CliKind, home: &Path) -> Option<PathBuf> {
     let joined = std::env::join_paths(places_outside_path(home)).ok()?;
     find_program(name, Some(&joined)).or_else(|| match cli {
         CliKind::Claude => claude_native_version(home),
-        CliKind::Copilot => None,
+        CliKind::Copilot | CliKind::Codex | CliKind::Pi => None,
+        // OpenCode's curl installer puts it in `~/.opencode/bin`; mise's shims are another usual place.
+        CliKind::OpenCode => {
+            let joined = std::env::join_paths([home.join(".opencode/bin"), home.join(".local/share/mise/shims")]).ok()?;
+            find_program(name, Some(&joined))
+        }
     })
 }
 
@@ -181,6 +342,9 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
     let (login, method, detail) = match cli {
         CliKind::Claude => claude_login(&program, env, home.as_deref()),
         CliKind::Copilot => copilot_login(env, home.as_deref()),
+        CliKind::Codex => codex_login(&program, env, home.as_deref()),
+        CliKind::OpenCode => opencode_login(&program, env, home.as_deref()),
+        CliKind::Pi => pi_login(&program, env, home.as_deref()),
     };
     CliState { cli, program: Some(program), outside_path: None, login: Some(login), method, detail }
 }
@@ -196,11 +360,56 @@ fn claude_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Pa
         cmd.current_dir(h);
     }
     let out = match run_bounded(cmd, STATUS_WAIT) {
-        Ok(o) => o,
+        Ok(o) => o.stdout,
         Err(e) => return unknown(format!("`claude auth status` could not be run: {e}")),
     };
     // The answer is JSON whatever the exit code (1 when logged out).
     claude_status_answer(&out)
+}
+
+/// Codex CLI: a token variable, else `codex login status` run with exactly the launch's environment.
+fn codex_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    if let Some(var) = CODEX_TOKEN_VARS.iter().find(|k| env.get(**k).is_some_and(|v| !v.trim().is_empty())) {
+        return (Login::LoggedIn, Some((*var).to_string()), None);
+    }
+    let unknown = |d: String| (Login::Unknown, None, Some(d));
+    let mut cmd = Command::new(program);
+    cmd.args(["login", "status"]).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(h) = home.filter(|h| h.is_dir()) {
+        cmd.current_dir(h);
+    }
+    let out = match run_bounded(cmd, STATUS_WAIT) {
+        Ok(o) => o,
+        Err(e) => return unknown(format!("`codex login status` could not be run: {e}")),
+    };
+    codex_status_answer(out.code, &out.stdout, &out.stderr)
+}
+
+/// Reads the answer of `codex login status` (stdout and stderr, exit code). Only the first words of a line pick
+/// the method; the line is never returned, because the API-key answer carries a masked fragment of the key, and the
+/// detail of an unknown state does not quote the output either.
+pub fn codex_status_answer(code: Option<i32>, stdout: &str, stderr: &str) -> LoginRead {
+    // Codex may print warnings (for example about its helper binaries) before the answer, on either stream: the answer
+    // is the first line that starts like one.
+    let lines: Vec<&str> = stdout.lines().chain(stderr.lines()).map(str::trim).collect();
+    let starts = |p: &str| lines.iter().any(|l| l.starts_with(p));
+    match code {
+        Some(0) => {
+            let method = if starts("Logged in using ChatGPT") {
+                "chatgpt"
+            } else if starts("API key configured") {
+                "api_key"
+            } else if lines.iter().any(|l| l.to_ascii_lowercase().contains("access token")) {
+                "access_token"
+            } else {
+                "other"
+            };
+            (Login::LoggedIn, Some(method.into()), None)
+        }
+        Some(1) if starts("Not logged in") => (Login::NotLoggedIn, None, None),
+        Some(c) => (Login::Unknown, None, Some(format!("`codex login status` ended with code {c} and an answer of an unknown shape"))),
+        None => (Login::Unknown, None, Some("`codex login status` was ended by a signal".into())),
+    }
 }
 
 /// Reads `loggedIn` and `authMethod` from the answer of `claude auth status --json`; nothing else is kept.
@@ -209,16 +418,137 @@ pub fn claude_status_answer(out: &str) -> LoginRead {
     let Some(logged_in) = v.as_ref().and_then(|v| v.get("loggedIn")).and_then(Value::as_bool) else {
         return (Login::Unknown, None, Some("`claude auth status --json` gave no `loggedIn` field".into()));
     };
-    let method = v
-        .as_ref()
-        .and_then(|v| v.get("authMethod"))
-        .and_then(Value::as_str)
-        .filter(|m| *m != "none" && !m.is_empty() && m.len() <= 32 && m.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
-        .map(str::to_string);
+    let method = v.as_ref().and_then(|v| v.get("authMethod")).and_then(Value::as_str).filter(|m| *m != "none").and_then(sanitised_method);
     if logged_in {
         (Login::LoggedIn, method, None)
     } else {
         (Login::NotLoggedIn, None, None)
+    }
+}
+
+/// A login method that is safe to show: short, and only letters, numerals, `.`, `_` and `-`.
+fn sanitised_method(m: &str) -> Option<String> {
+    (!m.is_empty() && m.len() <= 32 && m.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))).then(|| m.to_string())
+}
+
+/// Pi: the user's agent directory is `PI_CODING_AGENT_DIR`, else `~/.pi/agent`. Credential files are never read.
+///
+/// - With `defaultProvider` in its `settings.json` (the only field read): `pi auth check --provider <p> --json
+///   --no-refresh` (Pi 1.8.0: local, no model call, exit code 1 when not ready), run with exactly the launch's
+///   environment, so a key in the environment counts as the launch would count it.
+/// - Without it: `pi --list-models` offline lists only the providers that have credentials. In an agent directory
+///   that has no files Pi creates `auth.json` and `models-store.json`, so it runs in a scratch directory (0700) that
+///   holds links to the user's `auth.json` and `models.json`; the user's own directory is not touched.
+fn pi_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    // A provider variable is a login, as CODEX_TOKEN_VARS are for Codex (owner's decision, 2026-12-15).
+    if let Some(l) = key_var_login(PI_KEY_VARS, env) {
+        return l;
+    }
+    let unknown = |d: String| (Login::Unknown, None, Some(d));
+    let dir = match env.get("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => match home {
+            Some(h) => h.join(".pi/agent"),
+            None => return unknown("the core's account has no home directory".into()),
+        },
+    };
+    let provider = match pi_default_provider(&dir.join("settings.json")) {
+        Ok(p) => p,
+        Err(d) => return unknown(d),
+    };
+    let mut cmd = Command::new(program);
+    cmd.env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(h) = home.filter(|h| h.is_dir()) {
+        cmd.current_dir(h);
+    }
+    let Some(provider) = provider else {
+        return pi_list_models_login(cmd, &dir);
+    };
+    cmd.args(["auth", "check", "--provider", &provider, "--json", "--no-refresh"]);
+    match run_bounded(cmd, STATUS_WAIT) {
+        Ok(out) => pi_check_answer(&out.stdout),
+        Err(e) => unknown(format!("`pi auth check` could not be run: {e}")),
+    }
+}
+
+/// `defaultProvider` of Pi's `settings.json`; `Ok(None)` when the file or the field is absent. A value that is not a
+/// plain name is an error: it goes on the command line.
+fn pi_default_provider(settings: &Path) -> Result<Option<String>, String> {
+    let bytes = match std::fs::read(settings) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} could not be read: {e}", settings.display())),
+    };
+    let v: Value = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|t| serde_json::from_str(&crate::strip_jsonc(t)).ok())
+        .ok_or_else(|| format!("{} is not JSON", settings.display()))?;
+    match v.get("defaultProvider").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+        None => Ok(None),
+        Some(p) if p.len() <= 64 && !p.starts_with('-') && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c)) => {
+            Ok(Some(p.to_string()))
+        }
+        Some(_) => Err("`defaultProvider` in Pi's settings is not a plain provider name".into()),
+    }
+}
+
+/// Reads `status` and `authType` from the answer of `pi auth check --json`; nothing else is kept.
+pub fn pi_check_answer(out: &str) -> LoginRead {
+    let v: Option<Value> = serde_json::from_str(out.trim()).ok();
+    match v.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str) {
+        Some("ready") => {
+            (Login::LoggedIn, v.as_ref().and_then(|v| v.get("authType")).and_then(Value::as_str).and_then(sanitised_method), None)
+        }
+        Some("not_ready") => (Login::NotLoggedIn, None, None),
+        _ => (Login::Unknown, None, Some("`pi auth check --json` gave no known `status`".into())),
+    }
+}
+
+/// `pi --list-models` offline in a scratch agent directory with links to the user's `auth.json` and `models.json`.
+fn pi_list_models_login(mut cmd: Command, user_dir: &Path) -> LoginRead {
+    let unknown = |d: String| (Login::Unknown, None, Some(d));
+    let scratch = match scratch_dir() {
+        Ok(s) => s,
+        Err(e) => return unknown(format!("a scratch directory for `pi --list-models` could not be made: {e}")),
+    };
+    #[cfg(unix)]
+    for name in ["auth.json", "models.json"] {
+        let real = user_dir.join(name);
+        if real.exists() {
+            let _ = std::os::unix::fs::symlink(&real, scratch.join(name));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = user_dir;
+    cmd.env("PI_OFFLINE", "1").env_remove("PI_CODING_AGENT_DIR").arg("--list-models").arg("--agent-dir").arg(&scratch);
+    let out = run_bounded(cmd, STATUS_WAIT);
+    // Removes the links, not what they point to.
+    let _ = std::fs::remove_dir_all(&scratch);
+    match out {
+        Ok(out) => pi_models_answer(&out.stdout),
+        Err(e) => unknown(format!("`pi --list-models` could not be run: {e}")),
+    }
+}
+
+/// A new directory (0700) in the system's temporary directory.
+fn scratch_dir() -> std::io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let p = std::env::temp_dir().join(format!("partnerit-pi-state-{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&p)?;
+    Ok(p)
+}
+
+/// Logged in when `pi --list-models` lists at least one model; the method is the first provider (the first column of
+/// the first row after the header line).
+pub fn pi_models_answer(out: &str) -> LoginRead {
+    match out.lines().skip(1).find_map(|l| l.split_whitespace().next()) {
+        Some(p) => (Login::LoggedIn, sanitised_method(p), None),
+        None => (Login::NotLoggedIn, None, None),
     }
 }
 
@@ -258,22 +588,131 @@ pub fn copilot_config_has_login(config: &[u8]) -> Option<bool> {
     Some(users || last)
 }
 
-/// Runs `cmd` (its standard output piped) and returns at most 64 KiB of the output, waiting at most `wait`.
-fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<String> {
-    let mut child = cmd.spawn()?;
-    let mut stdout = child.stdout.take();
-    // Read in a thread, so a long answer cannot block the child on a full pipe.
-    let reader = std::thread::spawn(move || {
+/// The detail of an OpenCode that has no connection: it still runs on OpenCode's free models (spike job-oltp.1,
+/// finding 6), so "not logged in" does not stop it at a login prompt the way it stops the other CLIs.
+pub const OPENCODE_FREE_ONLY: &str = "free models only";
+
+/// OpenCode's own `auth list --standalone --format json` (OpenCode 2.5.1: local, no model call, about 1.5 s; no
+/// secret in the answer). `--standalone`, because without it the command talks to the user's shared background
+/// service. Run with the launch's environment (`HOME`, `PATH`, `XDG_*` unchanged, so a version manager's shim finds
+/// its install and the user's database is the one read) and a throwaway `TMPDIR`, removed afterwards: OpenCode's
+/// default `/tmp/opencode` is shared by every account.
+fn opencode_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    // A provider variable is a login, as CODEX_TOKEN_VARS are for Codex (owner's decision, 2026-12-15).
+    if let Some(l) = key_var_login(OPENCODE_KEY_VARS, env) {
+        return l;
+    }
+    let unknown = |d: String| (Login::Unknown, None, Some(d));
+    let parent = env.get("TMPDIR").filter(|t| Path::new(t).is_absolute()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let tmp = match throwaway_dir(&parent) {
+        Ok(t) => t,
+        Err(e) => return unknown(format!("no temporary directory for `opencode auth list`: {e}")),
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(["auth", "list", "--standalone", "--format", "json"])
+        .env_clear()
+        .envs(env)
+        .env("TMPDIR", &tmp)
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(h) = home.filter(|h| h.is_dir()) {
+        cmd.current_dir(h);
+    }
+    let out = run_bounded(cmd, STATUS_WAIT);
+    let _ = std::fs::remove_dir_all(&tmp);
+    match out {
+        Ok(o) => opencode_auth_answer(&o.stdout),
+        Err(e) => unknown(format!("`opencode auth list` could not be run: {e}")),
+    }
+}
+
+/// A new private directory under `parent` (mode 0700).
+fn throwaway_dir(parent: &Path) -> std::io::Result<PathBuf> {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    for n in 0..100u32 {
+        let d = parent.join(format!("partnerit-opencode-status-{}-{:08x}", std::process::id(), nanos.wrapping_add(n)));
+        match crate::private_dir_builder().create(&d) {
+            Ok(()) => return Ok(d),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free directory name"))
+}
+
+/// Reads OpenCode's `auth list --format json` answer: a list of integrations, each with its `connections`. Logged in
+/// when any integration has a connection; `method` is the distinct connection `type`s (`credential`, `environment`,
+/// …) joined by commas, never a label or an id (those name the account). No connection, or the text OpenCode prints in
+/// its other format: [`Login::NotLoggedIn`] with [`OPENCODE_FREE_ONLY`]. Anything else: unknown.
+pub fn opencode_auth_answer(out: &str) -> LoginRead {
+    let out = out.trim();
+    if out.contains("No authenticated integrations") {
+        return (Login::NotLoggedIn, None, Some(OPENCODE_FREE_ONLY.into()));
+    }
+    let Some(list) = serde_json::from_str::<Value>(out).ok().and_then(|v| v.as_array().cloned()) else {
+        return (Login::Unknown, None, Some("`opencode auth list --format json` gave no list of integrations".into()));
+    };
+    let mut types: Vec<String> = Vec::new();
+    let mut any = false;
+    for integration in &list {
+        for c in integration.get("connections").and_then(Value::as_array).into_iter().flatten() {
+            any = true;
+            let t = c.get("type").and_then(Value::as_str).unwrap_or_default();
+            if !t.is_empty() && t.len() <= 32 && t.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !types.iter().any(|x| x == t) {
+                types.push(t.to_string());
+            }
+        }
+    }
+    if any {
+        types.sort();
+        (Login::LoggedIn, (!types.is_empty()).then(|| types.join(",")), None)
+    } else {
+        (Login::NotLoggedIn, None, Some(OPENCODE_FREE_ONLY.into()))
+    }
+}
+
+/// What a bounded command wrote and how it ended.
+struct Bounded {
+    code: Option<i32>,
+    stdout: String,
+    /// Empty unless the command's standard error was piped.
+    stderr: String,
+}
+
+/// Reads at most 64 KiB of `r` in a thread, so a long answer cannot block the child on a full pipe.
+fn read_capped<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
         let mut out = String::new();
-        if let Some(o) = stdout.as_mut() {
+        if let Some(mut o) = r {
             let _ = o.by_ref().take(64 * 1024).read_to_string(&mut out);
         }
         out
-    });
+    })
+}
+
+/// Runs `cmd` (its standard output and, when piped, standard error captured) and returns at most 64 KiB of each and
+/// the exit code, waiting at most `wait`.
+fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<Bounded> {
+    // "Text file busy": a program written a moment ago can still be open for writing in a process another thread is
+    // just forking (seen with the fake CLIs of this crate's parallel tests); the moment passes, so try again briefly.
+    let mut attempt = 0;
+    let mut child = loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 5 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => break r?,
+        }
+    };
+    let stdout = read_capped(child.stdout.take());
+    let stderr = read_capped(child.stderr.take());
     let started = Instant::now();
-    loop {
-        if child.try_wait()?.is_some() {
-            break;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
         }
         if started.elapsed() >= wait {
             let _ = child.kill();
@@ -281,8 +720,8 @@ fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<String> {
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer in {} s", wait.as_secs())));
         }
         std::thread::sleep(Duration::from_millis(10));
-    }
-    Ok(reader.join().unwrap_or_default())
+    };
+    Ok(Bounded { code: status.code(), stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
 }
 
 #[cfg(test)]
@@ -417,6 +856,216 @@ fi"#,
         assert_eq!((s.installed(), s.outside_path), (false, Some(native.join("2.1.341"))));
     }
 
+    /// A fake `opencode` that answers `auth list --standalone --format json` like OpenCode 2.5.1, from a file in its
+    /// home directory (`$HOME/answer`), and records the `TMPDIR` it got. Shell builtins only: the test's `PATH` has
+    /// nothing else.
+    #[cfg(unix)]
+    fn fake_opencode(bin: &Path) {
+        script(
+            bin,
+            "opencode",
+            r#"[ "$*" = "auth list --standalone --format json" ] || exit 9
+[ "$OPENCODE_DISABLE_AUTOUPDATE" = 1 ] || exit 8
+echo "$TMPDIR" > "$HOME/tmpdir-seen"
+[ -d "$TMPDIR" ] || exit 7
+while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$HOME/answer""#,
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn opencode_connections_none_and_garbage() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        fake_opencode(&bin);
+        let mut env = env_of(&home, &bin);
+        env.insert("TMPDIR".into(), t.path().display().to_string());
+
+        // No connection (2.5.1 prints an empty list): not logged in, but it runs on the free models.
+        std::fs::write(home.join("answer"), "[]\n").unwrap();
+        let s = cli_state(CliKind::OpenCode, &env);
+        assert_eq!(s.program, Some(bin.join("opencode")));
+        assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::NotLoggedIn), None, Some(OPENCODE_FREE_ONLY)));
+        // The throwaway TMPDIR was a new directory under the given one, and is gone again.
+        let seen = PathBuf::from(std::fs::read_to_string(home.join("tmpdir-seen")).unwrap().trim());
+        assert!(seen.starts_with(t.path()) && seen != t.path() && !seen.exists(), "{seen:?}");
+
+        // A stored key and an environment provider: only the connection types are kept.
+        std::fs::write(
+            home.join("answer"),
+            r#"[{"id":"anthropic","name":"Anthropic","connections":[{"type":"credential","id":"cred_fake1","label":"fake-label","method":"key"}]},
+                {"id":"openai","name":"OpenAI","connections":[{"type":"environment","id":"env_fake2","label":"OPENAI_API_KEY"},{"type":"credential","id":"cred_fake3","label":"x"}]},
+                {"id":"none","name":"None","connections":[]}]"#,
+        )
+        .unwrap();
+        let s = cli_state(CliKind::OpenCode, &env);
+        assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::LoggedIn), Some("credential,environment"), None));
+        let shown = format!("{s:?}");
+        assert!(!shown.contains("fake-label") && !shown.contains("cred_fake1") && !shown.contains("OPENAI_API_KEY"), "{shown}");
+
+        // Garbage, and the other output format's text.
+        std::fs::write(home.join("answer"), "error: something odd\n").unwrap();
+        assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::Unknown));
+        std::fs::write(home.join("answer"), "{\"connections\": []}").unwrap();
+        assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::Unknown));
+        assert_eq!(opencode_auth_answer("No authenticated integrations\n").0, Login::NotLoggedIn);
+
+        // Not on the search path, but in the curl installer's place.
+        std::fs::remove_file(bin.join("opencode")).unwrap();
+        script(&home.join(".opencode/bin"), "opencode", "exit 0");
+        let s = cli_state(CliKind::OpenCode, &env);
+        assert_eq!((s.installed(), s.login, s.outside_path), (false, None, Some(home.join(".opencode/bin/opencode"))));
+    }
+
+    /// A fake `pi` that answers as Pi 1.8.0 does: `auth check` reports `ready` (api_key) when `FAKE_PI_KEY` is set in
+    /// its environment and writes its arguments to `$HOME/pi-args`; `--list-models` lists one provider row when the
+    /// agent directory it is given holds an `auth.json` link, and creates `auth.json` there when it holds nothing (as
+    /// the real one does).
+    #[cfg(unix)]
+    fn fake_pi(bin: &Path) {
+        script(
+            bin,
+            "pi",
+            r#"echo "$*" >> "$HOME/pi-args"
+if [ "$1 $2" = "auth check" ]; then
+  if [ -n "$FAKE_PI_KEY" ]; then echo '{"status":"ready","provider":"anthropic","authType":"api_key"}'
+  else echo '{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}'; exit 1; fi
+elif [ "$1" = "--list-models" ]; then
+  [ "$PI_OFFLINE" = 1 ] || exit 8
+  [ "$2" = "--agent-dir" ] || exit 7
+  echo "$2 $3" >> "$HOME/pi-dir-seen"
+  echo "provider   model   context"
+  if [ -L "$3/auth.json" ]; then echo "anthropic  claude-fake  200K"; echo "anthropic  claude-fake-2  200K"; fi
+  [ -e "$3/auth.json" ] || echo '{}' > "$3/auth.json"
+else exit 9; fi"#,
+        );
+    }
+
+    /// The fake user agent directory's entries, to see that nothing was created in it.
+    #[cfg(unix)]
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pi_with_a_default_provider_is_asked_with_auth_check_in_the_launch_environment() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        fake_pi(&bin);
+        let agent = home.join(".pi/agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(agent.join("settings.json"), "{\"defaultProvider\": \"anthropic\", \"theme\": \"dark\"}").unwrap();
+        std::fs::write(agent.join("auth.json"), "{\"anthropic\": {\"key\": \"fake-key-not-real\"}}").unwrap();
+        let mut env = env_of(&home, &bin);
+        let before = names_in(&agent);
+
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!((s.program.clone(), s.login, s.method.as_deref()), (Some(bin.join("pi")), Some(Login::NotLoggedIn), None));
+        let args = std::fs::read_to_string(home.join("pi-args")).unwrap();
+        assert_eq!(args.trim(), "auth check --provider anthropic --json --no-refresh");
+
+        // The variable is in the launch environment, so the check sees it; only the auth type is kept.
+        env.insert("FAKE_PI_KEY".into(), "fake-key-not-real".into());
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::LoggedIn), Some("api_key"), None));
+        let debug = format!("{s:?}");
+        assert!(!debug.contains("fake-key-not-real"), "{debug}");
+
+        // Nothing was created in, or removed from, the user's agent directory, and its files were not changed.
+        assert_eq!(names_in(&agent), before);
+        assert_eq!(std::fs::read_to_string(agent.join("auth.json")).unwrap(), "{\"anthropic\": {\"key\": \"fake-key-not-real\"}}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn opencode_behind_mise_shims_is_named_outside_the_search_path() {
+        let t = tempfile::tempdir().unwrap();
+        let shims = t.path().join(".local/share/mise/shims");
+        script(&shims, "opencode", "exit 0");
+        assert_eq!(find_outside_path(CliKind::OpenCode, t.path()), Some(shims.join("opencode")));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pi_without_a_default_provider_lists_models_in_a_scratch_directory_with_links() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        fake_pi(&bin);
+        let agent = t.path().join("elsewhere");
+        std::fs::create_dir_all(&agent).unwrap();
+        let mut env = env_of(&home, &bin);
+        // `PI_CODING_AGENT_DIR` moves the user's directory.
+        env.insert("PI_CODING_AGENT_DIR".into(), agent.display().to_string());
+
+        // An empty directory: no rows, not logged in; the user's directory stays empty (the fake creates
+        // `auth.json` where it is run, which is the scratch directory).
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::NotLoggedIn), None), "{s:?}");
+        assert_eq!(names_in(&agent), Vec::<String>::new());
+
+        // Settings without a default provider, and an `auth.json`: rows, the first provider is the method.
+        std::fs::write(agent.join("settings.json"), "{\"theme\": \"dark\"}").unwrap();
+        std::fs::write(agent.join("auth.json"), "{\"anthropic\": {\"key\": \"fake-key-not-real\"}}").unwrap();
+        let before = names_in(&agent);
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::LoggedIn), Some("anthropic"), None), "{s:?}");
+        assert!(!format!("{s:?}").contains("fake-key-not-real"));
+        assert_eq!(names_in(&agent), before);
+        assert_eq!(std::fs::read_to_string(agent.join("auth.json")).unwrap(), "{\"anthropic\": {\"key\": \"fake-key-not-real\"}}");
+
+        // The scratch directory was a new directory, and it is gone.
+        let seen = std::fs::read_to_string(home.join("pi-dir-seen")).unwrap();
+        let scratch = Path::new(seen.lines().last().unwrap().strip_prefix("--agent-dir ").unwrap());
+        assert!(!scratch.exists(), "{scratch:?}");
+        assert!(!scratch.starts_with(&agent));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pi_login_that_cannot_be_read_is_unknown() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        script(&bin, "pi", "echo 'not json'; exit 2");
+        let env = env_of(&home, &bin);
+        std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
+        // A default provider that would pass as an option is refused before anything runs.
+        std::fs::write(home.join(".pi/agent/settings.json"), "{\"defaultProvider\": \"--credentials\"}").unwrap();
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!(s.login, Some(Login::Unknown));
+        assert!(s.detail.unwrap().contains("plain provider name"));
+        // An answer of another shape.
+        std::fs::write(home.join(".pi/agent/settings.json"), "{\"defaultProvider\": \"anthropic\"}").unwrap();
+        let s = cli_state(CliKind::Pi, &env);
+        assert_eq!(s.login, Some(Login::Unknown));
+        assert!(s.detail.unwrap().contains("status"));
+        // Settings that are not JSON.
+        std::fs::write(home.join(".pi/agent/settings.json"), "nonsense").unwrap();
+        assert_eq!(cli_state(CliKind::Pi, &env).login, Some(Login::Unknown));
+        assert_eq!(login_command(CliKind::Pi), "pi auth login");
+    }
+
+    #[test]
+    fn the_answers_of_pi_are_read_for_their_status_and_first_provider_only() {
+        let (l, m, _) = pi_check_answer(r#"{"status":"ready","provider":"anthropic","authType":"oauth"}"#);
+        assert_eq!((l, m.as_deref()), (Login::LoggedIn, Some("oauth")));
+        let (l, m, _) = pi_check_answer(r#"{"status":"ready","provider":"anthropic","authType":"bad value!"}"#);
+        assert_eq!((l, m), (Login::LoggedIn, None));
+        assert_eq!(pi_check_answer(r#"{"status":"not_ready","reason":"x"}"#).0, Login::NotLoggedIn);
+        assert_eq!(pi_check_answer("Error: nope").0, Login::Unknown);
+        let (l, m, _) = pi_models_answer("provider  model  context\nopenai  gpt-x  1M\nanthropic  c  1M\n");
+        assert_eq!((l, m.as_deref()), (Login::LoggedIn, Some("openai")));
+        assert_eq!(pi_models_answer("provider  model  context\n").0, Login::NotLoggedIn);
+        assert_eq!(pi_models_answer("").0, Login::NotLoggedIn);
+    }
+
     #[test]
     fn the_copilot_configuration_is_read_only_for_a_named_account() {
         assert_eq!(copilot_config_has_login(b"{\"lastLoggedInUser\": {\"host\": \"h\", \"login\": \"l\"}}"), Some(true));
@@ -444,5 +1093,163 @@ fi"#,
         env.insert("ANTHROPIC_API_KEY".into(), "fake-key-not-real".into());
         let s = cli_state(CliKind::Claude, &env);
         assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("api_key")), "{s:?}");
+    }
+
+    /// A fake `codex` that answers `login status` like Codex 0.177.4 does, by the content of `$HOME/mode`.
+    #[cfg(unix)]
+    fn fake_codex(bin: &Path) {
+        script(
+            bin,
+            "codex",
+            r#"[ "$1 $2" = "login status" ] || exit 9
+read -r mode < "$HOME/mode"
+case "$mode" in
+  chatgpt) echo 'Logged in using ChatGPT';;
+  key) echo 'API key configured - sk-fake-***-0000';;
+  token) echo 'Using an access token';;
+  odd) echo 'Something new';;
+  out) echo 'Not logged in'; exit 1;;
+  err) echo 'Not logged in' >&2; exit 1;;
+  warn) echo 'WARNING: proceeding, even though we could not create PATH aliases' >&2; echo 'Not logged in'; exit 1;;
+  broken) echo 'Error loading configuration: CODEX_HOME points to x'; exit 1;;
+esac"#,
+        );
+    }
+
+    #[cfg(unix)]
+    fn codex_state(mode: &str) -> CliState {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        fake_codex(&bin);
+        std::fs::write(home.join("mode"), mode).unwrap();
+        cli_state(CliKind::Codex, &env_of(&home, &bin))
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn codex_login_status_answers_are_mapped_and_the_line_is_never_kept() {
+        let s = codex_state("chatgpt");
+        assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::LoggedIn), Some("chatgpt"), None));
+        let s = codex_state("key");
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("api_key")));
+        // No part of the masked key line is kept.
+        let dbg = format!("{s:?}");
+        assert!(!dbg.contains("sk-fake") && !dbg.contains("0000") && !dbg.contains("configured"), "{dbg}");
+        let s = codex_state("token");
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("access_token")));
+        let s = codex_state("odd");
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("other")));
+        for mode in ["out", "err", "warn"] {
+            let s = codex_state(mode);
+            assert_eq!((s.login, s.method.as_deref(), s.detail.as_deref()), (Some(Login::NotLoggedIn), None, None), "{mode}");
+        }
+        let s = codex_state("broken");
+        assert_eq!(s.login, Some(Login::Unknown));
+        assert!(!s.detail.unwrap().contains("CODEX_HOME"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn codex_token_variables_log_in_without_running_the_cli_and_only_the_name_is_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        // Not logged in if it were asked.
+        script(&bin, "codex", "echo 'Not logged in'; exit 1");
+        let mut env = env_of(t.path(), &bin);
+        assert_eq!(cli_state(CliKind::Codex, &env).login, Some(Login::NotLoggedIn));
+        env.insert("CODEX_API_KEY".into(), "  ".into());
+        assert_eq!(cli_state(CliKind::Codex, &env).login, Some(Login::NotLoggedIn));
+        env.insert("CODEX_API_KEY".into(), "fake-key-not-real".into());
+        let s = cli_state(CliKind::Codex, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("CODEX_API_KEY")));
+        assert!(!format!("{s:?}").contains("fake-key-not-real"));
+        env.remove("CODEX_API_KEY");
+        env.insert("CODEX_ACCESS_TOKEN".into(), "fake-token-not-real".into());
+        let s = cli_state(CliKind::Codex, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("CODEX_ACCESS_TOKEN")));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pi_and_opencode_provider_variables_log_in_without_running_the_cli_and_only_the_name_is_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        // Neither CLI is logged in if it is asked.
+        script(&bin, "pi", "exit 1");
+        script(&bin, "opencode", "echo 'No authenticated integrations'");
+        let mut env = env_of(t.path(), &bin);
+        assert_ne!(cli_state(CliKind::Pi, &env).login, Some(Login::LoggedIn));
+        assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::NotLoggedIn));
+        env.insert("OPENROUTER_API_KEY".into(), " ".into());
+        assert_ne!(cli_state(CliKind::Pi, &env).login, Some(Login::LoggedIn), "a blank variable is no login");
+        assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::NotLoggedIn));
+        env.insert("OPENROUTER_API_KEY".into(), "fake-key-not-real".into());
+        for cli in [CliKind::Pi, CliKind::OpenCode] {
+            let s = cli_state(cli, &env);
+            assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("OPENROUTER_API_KEY")), "{cli:?}");
+            assert!(!format!("{s:?}").contains("fake-key-not-real"));
+        }
+        // Each CLI counts only its own providers' variables.
+        env.remove("OPENROUTER_API_KEY");
+        env.insert("COHERE_API_KEY".into(), "fake-key-not-real".into());
+        assert_ne!(cli_state(CliKind::Pi, &env).login, Some(Login::LoggedIn), "Pi has no Cohere provider");
+        assert_eq!(cli_state(CliKind::OpenCode, &env).method.as_deref(), Some("COHERE_API_KEY"));
+        env.insert("HF_TOKEN".into(), "fake-token-not-real".into());
+        assert_eq!(cli_state(CliKind::Pi, &env).method.as_deref(), Some("HF_TOKEN"));
+        // A provider setting is not a credential.
+        env.remove("COHERE_API_KEY");
+        env.remove("HF_TOKEN");
+        env.insert("AWS_REGION".into(), "eu-central-1".into());
+        assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::NotLoggedIn));
+    }
+
+    #[test]
+    fn the_provider_variables_are_passed_once_each_and_name_no_other_cli() {
+        let all: Vec<&str> = provider_env().collect();
+        let unique: std::collections::BTreeSet<&str> = all.iter().copied().collect();
+        assert_eq!(all.len(), unique.len());
+        for k in PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(PROVIDER_SETTINGS) {
+            assert!(unique.contains(k), "{k}");
+            assert!(k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'), "{k}");
+        }
+        // The core's own variables and the CLIs' homes stay out: the launch sets those.
+        assert!(!all.iter().any(|k| k.starts_with("PARTNERIT_") || k.starts_with("PI_") || k.ends_with("_HOME")));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_codex_status_that_hangs_is_cut_off_and_unknown() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        let program = script(&bin, "codex", "sleep 30");
+        let mut cmd = Command::new(program);
+        cmd.args(["login", "status"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let started = Instant::now();
+        let e = run_bounded(cmd, Duration::from_millis(200)).err().expect("timeout");
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // `cli_state` maps the error to Unknown (the wait there is STATUS_WAIT).
+        assert_eq!(codex_status_answer(None, "", "").0, Login::Unknown);
+    }
+
+    /// The installed Codex itself with an empty temporary `CODEX_HOME`: not logged in. Skipped where Codex is not
+    /// installed (free, local, offline; `~/.codex` is never touched).
+    #[test]
+    #[cfg(unix)]
+    fn the_installed_codex_reports_an_empty_home_as_logged_out() {
+        let Some(program) = find_program("codex", std::env::var_os("PATH").as_deref()) else { return };
+        let t = tempfile::tempdir().unwrap();
+        let codex_home = t.path().join("codex-home");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        // The installed CLI may be a wrapper (a version manager's shim, node) that needs the real `HOME` and search
+        // path; only `CODEX_HOME` is the temporary one, so the user's own Codex home is not read.
+        let real_home = std::env::var("HOME").unwrap_or_default();
+        let mut env = env_of(Path::new(&real_home), program.parent().unwrap());
+        env.insert("PATH".into(), std::env::var("PATH").unwrap_or_default());
+        env.insert("CODEX_HOME".into(), codex_home.display().to_string());
+        let s = cli_state(CliKind::Codex, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::NotLoggedIn), None), "{s:?}");
     }
 }

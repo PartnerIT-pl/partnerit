@@ -30,6 +30,8 @@ import {
   type Selection,
 } from '../audit'
 import { withKeys } from '../keyboard'
+import { partsText } from '../code-parts.ts'
+import { warningParts } from '../launch-texts.ts'
 import { announce } from '../notify'
 import { showView } from '../panels'
 import { useViewFlow } from '../view-flow'
@@ -150,7 +152,7 @@ function sentence(r: AuditRecord): string | null {
   }
   if (r.kind === 'agent_launch_warnings' && Array.isArray(d.warnings) && d.warnings.length) {
     // The count and the first warning, cut to a line; every warning is in the record's details.
-    const first = clip(String(d.warnings[0]))
+    const first = clip(partsText(warningParts(t, String(d.warnings[0]))))
     return d.warnings.length === 1 ? t('audit.summary.launchWarning', { first }) : t('audit.summary.launchWarnings', { n: d.warnings.length, first })
   }
   if (r.kind === 'ssh_su' && typeof d.outcome === 'string') {

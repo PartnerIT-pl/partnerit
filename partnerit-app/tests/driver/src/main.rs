@@ -5,7 +5,7 @@
 //!
 //! Subcommands (all take `--state <dir>`; the audit log is `<dir>/audit.jsonl`, the summary `<dir>/summary.json`):
 //!
-//! - `run --cli C --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt] [--test-note T]`:
+//! - `run --cli C (claude, copilot, codex, opencode or pi) --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt] [--test-note T]`:
 //!   starts the application side, launches the CLI with `-p`, waits for it, ends the launch. With
 //!   `--stop-after-prompt` the application stops serving (socket removed, connections dropped) shortly after the
 //!   prompt hook was answered, so the CLI's next tool call meets an absent application. `--test-note` (Claude Code only)
@@ -400,7 +400,22 @@ fn stream_args(cli: CliKind) -> Vec<String> {
     match cli {
         CliKind::Claude => ["--output-format", "stream-json", "--verbose", "--include-hook-events"].map(String::from).to_vec(),
         CliKind::Copilot => ["--output-format", "json"].map(String::from).to_vec(),
+        // `codex exec --json`: JSONL events (`thread.started`, `item.*`, `turn.completed`).
+        CliKind::Codex => vec!["--json".to_string()],
+        // OpenCode's print launch carries `--format json` itself (the launch's command line, design of the OpenCode
+        // integration); a second one here could make the CLI reject a repeated option. `require_stream` checks it.
+        CliKind::OpenCode => Vec::new(),
+        CliKind::Pi => ["--mode", "json"].map(String::from).to_vec(),
     }
+}
+
+/// The transcript is read from the CLI's JSON stream, so a print launch must have asked for one. The extra arguments
+/// above carry it for Claude Code and Copilot CLI; OpenCode's launch has it built in, and this says so loudly when not.
+fn require_stream(cli: CliKind, launch: &PreparedLaunch) -> R<()> {
+    if cli == CliKind::OpenCode && !launch.args().iter().any(|a| a == "--format" || a.starts_with("--format=")) {
+        return Err("the OpenCode print launch has no `--format json`: the transcript cannot be read (add it to the launch or to stream_args)".into());
+    }
+    Ok(())
 }
 
 fn write_summary(state: &Path, v: &Value) -> R<()> {
@@ -470,6 +485,7 @@ async fn cmd_run(o: Opts) -> R<()> {
     let secrets = app.host.register_launch(&conv, cli)?;
     let prompt = o.prompt.clone().unwrap_or_else(|| usage());
     let launch = prepare(&request(&o, cli, &conv, &app.socket, Mode::Print { prompt }, stream_args(cli)), &secrets)?;
+    require_stream(cli, &launch)?;
     drop(secrets);
     if let Some(note) = &o.test_note {
         append_test_note(&launch, note)?;
@@ -543,6 +559,7 @@ async fn cmd_prepare(o: Opts) -> R<()> {
     let secrets = app.host.register_launch(&conv, cli)?;
     let prompt = o.prompt.clone().unwrap_or_else(|| usage());
     let launch = prepare(&request(&o, cli, &conv, &app.socket, Mode::Print { prompt }, stream_args(cli)), &secrets)?;
+    require_stream(cli, &launch)?;
     let v = json!({
         "conversation": conv.as_str(), "cli": cli.as_str(), "program": launch.program(), "args": launch.args(),
         "env": launch.env(), "env_remove": launch.env_remove(), "workdir": launch.workdir(), "socket": app.socket,

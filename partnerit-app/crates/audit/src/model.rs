@@ -78,13 +78,22 @@ pub enum SecretRoute {
     /// Command sent through a tool.
     Command,
     /// The agent's own tools, CLI not known. Written before work package 6.2; still read. New records name the CLI
-    /// ([`SecretRoute::ClaudeCodeTool`], [`SecretRoute::CopilotTool`]), because the two are handled differently
+    /// ([`SecretRoute::ClaudeCodeTool`], [`SecretRoute::CopilotTool`], and since job-oltp `codex_tool`, `opencode_tool` and
+    /// `pi_tool`), because they are handled differently
     /// (Claude Code's results are replaced through the hook, Copilot CLI's only where the hook spike verified it).
     AgentTool,
     /// A tool of Claude Code itself (`Read`, `Bash`, ...).
     ClaudeCodeTool,
     /// A tool of Copilot CLI itself (`view`, `bash`, ...).
     CopilotTool,
+    /// A tool of Codex CLI itself (`Bash`, `apply_patch`, ...).
+    CodexTool,
+    /// A tool of OpenCode itself (`read`, `shell`, ...).
+    // snake_case would give `open_code_tool`; the product name is one word.
+    #[serde(rename = "opencode_tool")]
+    OpenCodeTool,
+    /// A tool of Pi itself (`read`, `bash`, ...).
+    PiTool,
     /// User prompt.
     UserPrompt,
     /// Free text that was about to be written to this log.

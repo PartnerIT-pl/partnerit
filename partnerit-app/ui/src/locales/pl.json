@@ -434,7 +434,10 @@
   "agent": {
     "cli": {
       "claude": "Claude Code",
-      "copilot": "Copilot CLI"
+      "copilot": "Copilot CLI",
+      "codex": "Codex CLI",
+      "opencode": "OpenCode",
+      "pi": "Pi"
     },
     "start": {
       "entry": "Uruchom agenta",
@@ -447,7 +450,8 @@
       "cancel": "Anuluj",
       "options": "Agent i katalog",
       "notInstalled": "{cli} nie jest zainstalowany w używanym rdzeniu, więc uruchomienie zostanie odrzucone.",
-      "notLoggedIn": "{cli} nie jest zalogowany w używanym rdzeniu, więc uruchomienie zostanie odrzucone."
+      "notLoggedIn": "{cli} nie jest zalogowany w używanym rdzeniu, więc uruchomienie zostanie odrzucone.",
+      "freeOnly": "{cli} nie ma podłączonego dostawcy w używanym rdzeniu, więc agent będzie korzystał tylko z darmowych modeli OpenCode."
     },
     "starting": "Uruchamianie agenta…",
     "guard": {
@@ -494,20 +498,62 @@
       "notLoggedIn": "Niezalogowany",
       "missing": "Niezainstalowany",
       "outsidePath": "Poza ścieżką wyszukiwania rdzenia",
-      "unknown": "Stan logowania nieznany"
+      "unknown": "Stan logowania nieznany",
+      "freeOnly": "Tylko darmowe modele"
     },
     "cliAdvice": {
-      "outsideBefore": "Znaleziono go w",
-      "outsideAfter": ", czyli poza ścieżką wyszukiwania rdzenia. Dodaj ten katalog do PATH w profilu logowania (~/.profile) konta rdzenia.",
-      "missingBefore": "Zainstaluj go na komputerze rdzenia tam, gdzie znajdzie go powłoka logowania konta rdzenia, na przykład w",
-      "missingAfter": ".",
-      "loginBefore": "Zaloguj się na komputerze rdzenia, na koncie rdzenia, poleceniem",
-      "loginAfter": "."
+      "outside": "Znaleziono go w {path}, czyli poza ścieżką wyszukiwania rdzenia. Dodaj ten katalog do PATH w profilu logowania (~/.profile) konta rdzenia.",
+      "missing": "Zainstaluj go na komputerze rdzenia tam, gdzie znajdzie go powłoka logowania konta rdzenia, na przykład w {path}.",
+      "login": "Zaloguj się na komputerze rdzenia, na koncie rdzenia, poleceniem {command}.",
+      "loginPi": "Zaloguj się na komputerze rdzenia, na koncie rdzenia, poleceniem {command} albo poleceniem {inside} w samym Pi.",
+      "loginOpencode": "Aby korzystać z własnych dostawców, zaloguj się na komputerze rdzenia, na koncie rdzenia, poleceniem {command}."
     },
     "cliList": {
       "title": "Programy agentów",
       "unread": "Rdzeń nie podał stanu programów agentów.",
       "reading": "Odczytywanie programów agentów…"
+    },
+    "cliMethod": {
+      "chatgpt": "konto ChatGPT",
+      "api_key": "klucz API",
+      "access_token": "token dostępu",
+      "oauth": "OAuth",
+      "stored_login": "zapisane logowanie",
+      "credential": "zapisane dane logowania",
+      "environment": "zmienna środowiskowa",
+      "variable": "zmienna {name}",
+      "provider": "dostawca {name}"
+    },
+    "refusal": {
+      "codexKeyring": "Codex przechowuje logowanie w systemowym pęku kluczy, do którego uruchomiony agent nie ma dostępu, więc agenta nie uruchomiono.",
+      "codexKeyringFix": "Przełącz Codex na zapis w pliku ustawieniem {setting} w swoim pliku {file} Codex i zaloguj się ponownie albo ustaw {variable} w środowisku rdzenia PartnerIT.",
+      "codexHooks": "Codex nie uruchomiłby hooków ochronnych aplikacji ({problems}), więc agent nie byłby chroniony i nie został uruchomiony.",
+      "codexHooksFix": "Codex pomija takie hooki bez ostrzeżenia. Hook niezaufany lub zmieniony oznacza, że ta wersja Codex inaczej wylicza zaufanie do hooków niż wersja znana PartnerIT (Codex CLI {version}); hook niewczytany lub wyłączony wyłącza ustawienie zarządzane albo inne.",
+      "codexSaid": "Komunikat Codex: {notes}",
+      "codexHookCheck": "PartnerIT nie mógł sprawdzić, czy Codex uruchomi hooki ochronne ({why}), więc agenta nie uruchomiono.",
+      "codexHookCheckFix": "Sprawdź, czy Codex CLI działa na komputerze rdzenia ({command}), i uruchom agenta ponownie."
+    },
+    "warning": {
+      "claudeSettingsUnread": "Nie udało się odczytać Twojego pliku ustawień Claude Code {path}, więc wtyczki i serwery MCP projektu są wyłączone, także te, które wybrałeś.",
+      "claudeProjectSettingsUnread": "Nie udało się odczytać pliku ustawień projektu {path}, więc jego wtyczki nie są wyłączone; Claude Code może je wczytać.",
+      "claudeProjectMcpUnread": "Nie udało się odczytać pliku MCP projektu {path}, więc jego serwery nie są wyłączone; Claude Code może je wczytać.",
+      "claudeHooksOff": "Twoje ustawienia Claude Code wyłączają wszystkie hooki (disableAllHooks), także hooki ochronne aplikacji, więc agent nie jest chroniony.",
+      "copilotConfigUnread": "Pliku config.json Copilota w {path} nie udało się odczytać jako JSON, więc katalog roboczy nie jest z góry zaufany; Copilot zapyta, czy mu zaufać.",
+      "copilotMcpClash": "Projekt definiuje serwer MCP o tej samej nazwie co Twój serwer {name}; w tym uruchomieniu oba są wyłączone.",
+      "copilotWorkspaceMcpUnread": "Nie udało się odczytać pliku MCP obszaru roboczego {path}, więc jego serwery nie są wyłączone; Copilot może je wczytać.",
+      "copilotHooksOff": "Plik ustawień projektu {path} wyłącza wszystkie hooki (disableAllHooks), a Copilot CLI nie ma ustawienia uruchomienia, które by to przeważyło: w folderze zaufanym przez Copilota hooki ochronne aplikacji nie działają i agent nie jest chroniony.",
+      "copilotHookFileName": "Twój plik hooków Copilota {path} ma nazwę pliku hooków aplikacji, więc w tym uruchomieniu nie jest wczytywany.",
+      "codexConfigUnread": "Twojego pliku config.toml Codex w {path} nie udało się odczytać jako TOML, więc to uruchomienie działa bez Twoich ustawień Codex.",
+      "codexMcpReplaced": "Twój serwer MCP Codex o nazwie {name} jest w tym uruchomieniu zastąpiony własnym serwerem aplikacji o tej nazwie.",
+      "codexRulesFileName": "Twój plik reguł Codex {path} ma nazwę pliku reguł aplikacji, więc w tym uruchomieniu nie jest wczytywany.",
+      "opencodeConfigUnread": "Nie udało się odczytać Twojego pliku konfiguracji OpenCode {path} ({why}), więc to uruchomienie działa bez niego.",
+      "opencodeMcpClash": "Projekt definiuje serwer MCP o tej samej nazwie co Twój serwer OpenCode {name}; w tym uruchomieniu oba są wyłączone.",
+      "opencodeProjectConfigUnread": "Nie udało się odczytać pliku konfiguracji OpenCode projektu {path}, więc jego serwery MCP i wtyczki nie są wyłączone; OpenCode może je wczytać.",
+      "opencodeAllowPolicy": "Plik konfiguracji OpenCode projektu {path} ma regułę, która zezwala na {action} dla {resource}. W OpenCode reguły projektu mają pierwszeństwo przed regułami uruchomienia, więc mogą przywrócić wtyczkę lub serwer MCP, które uruchomienie wyłącza.",
+      "piSettingsUnread": "Nie udało się odczytać Twojego pliku ustawień Pi {path} ({why}), więc to uruchomienie działa bez Twoich ustawień Pi.",
+      "piMcpReplaced": "Twój plik MCP Pi {path} definiuje serwer o nazwie {name}, który zastąpiłby własny serwer aplikacji, więc w tym uruchomieniu go pominięto.",
+      "piMcpUnread": "Nie udało się odczytać Twojego pliku MCP Pi {path} ({why}), więc Twoje własne serwery MCP nie są w tym uruchomieniu wczytywane.",
+      "noDisplay": "Nie można pokazywać programów z interfejsem graficznym: {detail}"
     }
   },
   "sessions": {
@@ -728,6 +774,9 @@
       "agent_tool": "narzędzie agenta",
       "claude_code_tool": "narzędzie Claude Code",
       "copilot_tool": "narzędzie Copilot CLI",
+      "codex_tool": "narzędzie Codex CLI",
+      "opencode_tool": "narzędzie OpenCode",
+      "pi_tool": "narzędzie Pi",
       "user_prompt": "prompt użytkownika",
       "audit_field": "tekst do dziennika"
     },

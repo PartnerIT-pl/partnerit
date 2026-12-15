@@ -29,9 +29,26 @@
 //!   hook files and `agents/`, the user's skill folders through `COPILOT_SKILLS_DIRS`, and each plugin the user
 //!   installed and left on through `--plugin-dir` (see [`copilot_user_plugins`]). A project's `disableAllHooks`
 //!   cannot be outranked from a launch; the launch warns about it ([`workspace_hooks_off`], job-782).
+//! - **Codex CLI** (work package C1, design `docs/design/agent-clis-codex.md`, checked against Codex CLI 0.177.4),
+//!   both ways: an application-owned `CODEX_HOME` with a link to the user's `auth.json`, a generated `config.toml`
+//!   (the application's MCP server, `developer_instructions`, the hooks with the trust hashes Codex requires,
+//!   Codex's browser, desktop control and interactive terminals off) and `rules/partnerit.rules`; the session flags
+//!   `--enable hooks`, `--disable …` and `-c` repeat what a project must not override. The CLI's variables
+//!   `CODEX_THREAD_ID`, `CODEX_SANDBOX` and `CODEX_SANDBOX_NETWORK_DISABLED` are removed. Interactive: `--no-daemon`;
+//!   print: `codex exec --skip-git-repo-check --ephemeral … <prompt>`. With the user's configuration the user's
+//!   `config.toml` is the base (their hooks keep their trust under the launch's paths), with a copy of `hooks.json`
+//!   and links to the user's rule files and to each entry of `skills/` and `plugins/`; without it every skill of
+//!   `~/.agents/skills` is turned off. Before the launch is handed over, `codex app-server` must list every hook of
+//!   the launch as trusted and enabled ([`codex::check_codex_hooks`]); otherwise the launch is refused.
+//! - **OpenCode**: a launch configuration directory (`OPENCODE_CONFIG_DIR`) with the instructions as `AGENTS.md`, an
+//!   inline configuration (`OPENCODE_CONFIG_CONTENT`) with a generated guard plugin, the MCP server, the project's
+//!   servers and plugins turned off and the shell deny rules, and `--standalone`; see [`opencode`].
+//! - **Pi** (checked with Pi 1.8.0): no hook or MCP configuration file; one extension generated per launch and loaded
+//!   with `-e` registers the application's MCP server and runs the hook bridge (`--cli pi`); an agent directory and a
+//!   session directory of the launch, `--no-approve`, and links to the user's credential files; see [`pi`].
 //!
-//! The user's configuration directories are only read; nothing is written under `~/.claude`, `~/.copilot`, `~/.agents`
-//! or `~/.config`. The directory is removed when the [`PreparedLaunch`] is dropped.
+//! The user's configuration directories are only read; nothing is written under `~/.claude`, `~/.copilot`, `~/.codex`,
+//! `~/.pi`, `~/.agents` or `~/.config`. The directory is removed when the [`PreparedLaunch`] is dropped.
 //!
 //! Whether each CLI is installed and logged in under the core's account is read by [`cli_state`]; a launch of a CLI
 //! that is not logged in is refused before anything is prepared.
@@ -44,6 +61,11 @@
 //! refused with an error naming both versions.
 
 pub mod cli_state;
+pub mod codex;
+pub mod opencode;
+pub mod pi;
+
+pub use codex::CODEX_EVENTS;
 
 use partnerit_identity::ConversationId;
 use partnerit_mcp::bridge::{HOOK_SUBCOMMAND, MCP_SUBCOMMAND};
@@ -118,8 +140,26 @@ const COPILOT_DISABLED_BUILTINS: &[&str] = &["computer-use"];
 /// the terminal core the application bundled before were stripped here too; `partnerit-core` exports none.)
 const STRIP_PREFIXES: &[&str] =
     &["CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "TMUX", "ZELLIJ"];
-/// Variables stripped by their whole name (GNU screen's session name; a prefix would also catch unrelated names).
-const STRIP_NAMES: &[&str] = &["STY"];
+/// Variables stripped by their whole name (GNU screen's session name; a prefix would also catch unrelated names). And
+/// those of an enclosing Codex CLI session (work package C1, design agent-clis-codex.md): its thread and its sandbox
+/// markers. By name, because a `CODEX_` prefix would also strip the credentials `CODEX_API_KEY` and
+/// `CODEX_ACCESS_TOKEN`, which stay. And those of an enclosing Pi session and Pi's own directory overrides
+/// (job-oltp.1: a Pi launch passes `--agent-dir` and `--session-dir`, which win anyway; `PI_CODING_AGENT_DIR` is read
+/// first to find the user's agent directory).
+const STRIP_NAMES: &[&str] = &[
+    "STY",
+    "CODEX_THREAD_ID",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    "PI_SESSION_ID",
+    "PI_SESSION_FILE",
+    "PI_PROVIDER",
+    "PI_MODEL",
+    "PI_REASONING_LEVEL",
+    "PI_CODING_AGENT",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+];
 /// Credentials that stay even though they match a prefix above.
 const KEEP: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"];
 
@@ -384,8 +424,14 @@ fn new_launch_dir(parent: &Path, conversation: &ConversationId) -> io::Result<Pa
 
 /// The hook command for one event.
 fn hook_command(cli: CliKind, event: &str, bridges: &Bridges, key_file: &Path) -> String {
+    hook_command_with_deadline(cli, event, bridges, key_file, HOOK_DEADLINE_MS)
+}
+
+/// The hook command for one event with the bridge's deadline in milliseconds (Codex's `SessionEnd` hook gets a shorter
+/// one, see [`codex::hook_command`]).
+fn hook_command_with_deadline(cli: CliKind, event: &str, bridges: &Bridges, key_file: &Path, deadline_ms: u64) -> String {
     format!(
-        "{} {HOOK_SUBCOMMAND} --cli {} --event {} --socket {} --key-file {} --deadline-ms {HOOK_DEADLINE_MS}",
+        "{} {HOOK_SUBCOMMAND} --cli {} --event {} --socket {} --key-file {} --deadline-ms {deadline_ms}",
         sq(&bridges.program.to_string_lossy()),
         cli.as_str(),
         event,
@@ -606,8 +652,13 @@ pub fn copilot_hooks(bridges: &Bridges, key_file: &Path) -> Value {
 fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
     let args = json!([MCP_SUBCOMMAND, "--socket", bridges.socket, "--token-file", token_file]);
     let server = match cli {
-        CliKind::Claude => json!({"type": "stdio", "command": bridges.program, "args": args}),
+        // Codex reads its servers from the launch's own `config.toml`; this file only records the same server. Pi does not
+        // read this file (its extension registers the server); the Claude form is written for it.
+        CliKind::Claude | CliKind::Codex | CliKind::Pi => json!({"type": "stdio", "command": bridges.program, "args": args}),
         CliKind::Copilot => json!({"type": "local", "command": bridges.program, "args": args, "tools": ["*"]}),
+        // OpenCode reads its MCP server from the inline configuration ([`opencode::inline_config`]), not from this
+        // file; the file carries the same definition, so every launch directory names its MCP server the same way.
+        CliKind::OpenCode => opencode::mcp_server(&bridges.program, &bridges.socket, token_file),
     };
     json!({"mcpServers": {MCP_SERVER_NAME: server}})
 }
@@ -894,6 +945,24 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
     };
     let mut a: Vec<String> = Vec::new();
     match req.cli {
+        CliKind::Codex => {
+            // The launch's own Codex home with the configuration, the hooks and their trust, and the rules (see
+            // [`codex`]).
+            let c = codex::prepare_home(req, &dir, &token_file, &key_file, print.is_some(), &mut launch.warnings)?;
+            launch.env.insert("CODEX_HOME".into(), c.home.to_string_lossy().into_owned());
+            match &print {
+                // `--skip-git-repo-check`: `codex exec` refuses to run outside a repository otherwise. `--ephemeral`:
+                // no session files, as `--no-session-persistence` for Claude Code (the home goes with the launch
+                // anyway).
+                Some(_) => a.extend(["exec".into(), "--skip-git-repo-check".into(), "--ephemeral".into()]),
+                // Without `--no-daemon` the interactive CLI starts an app-server daemon from the launch home that
+                // outlives it (design E17).
+                None => a.push("--no-daemon".into()),
+            }
+            a.extend(c.flags);
+            // Refuses the launch (and removes the directory) when Codex would skip any of the launch's hooks.
+            codex::check_codex_hooks(&req.program, &c.check_flags, &launch.env, &launch.env_remove, &req.workdir, &c.expected, codex::HOOK_CHECK_WAIT)?;
+        }
         CliKind::Claude => {
             write_private(&dir.join("instructions.md"), INSTRUCTIONS.as_bytes())?;
             // A plugin the project enables would bring its own hooks, agents and skills (job-2k5); the launch turns
@@ -999,6 +1068,11 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             // Kept because they cost nothing and may cover auto memory in later versions.
             launch.env.insert("CLAUDE_CODE_DISABLE_CLAUDE_MDS".into(), "1".into());
             launch.env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
+        }
+        // Pi (job-oltp.1): its module builds the whole command line, the print prompt after `req.extra_args`.
+        CliKind::Pi => {
+            launch.args = pi::prepare(&mut launch, req, &dir, &token_file, &key_file, print.as_deref())?;
+            return Ok(launch);
         }
         CliKind::Copilot => {
             let home = dir.join(COPILOT_HOME_DIR);
@@ -1120,11 +1194,26 @@ pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Prepa
             launch.env.insert("COPILOT_PLUGIN_DIR_ONLY".into(), "true".into());
             launch.env.insert("COPILOT_AUTO_UPDATE".into(), "false".into());
         }
+        // OpenCode builds its whole command line itself (see [`opencode`]): the model goes in its inline configuration
+        // and, in print mode, with `-m` before the prompt, which is the last, positional argument.
+        CliKind::OpenCode => {
+            let oc = opencode::prepare(req, &dir, &key_file, &token_file, print.as_deref(), &mut launch.warnings)?;
+            launch.env.extend(oc.env);
+            launch.env_remove.extend(oc.env_remove);
+            launch.env_remove.sort();
+            launch.env_remove.dedup();
+            launch.args = oc.args;
+            return Ok(launch);
+        }
     }
     if let Some(m) = &req.model {
         a.extend(["--model".into(), m.clone()]);
     }
     a.extend(req.extra_args.iter().cloned());
+    if let (CliKind::Codex, Some(p)) = (req.cli, &print) {
+        // `codex exec [options] <prompt>`: the prompt is the positional argument, after every option.
+        a.push(p.clone());
+    }
     launch.args = a;
     Ok(launch)
 }
@@ -1285,7 +1374,11 @@ mod tests {
         for k in ["TMUX", "TMUX_PANE", "TMUX_TMPDIR", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "CLAUDECODE", "AI_AGENT_SESSION_ID"] {
             assert!(is_stripped(k), "{k}");
         }
-        for k in ["STYLE", "PATH", "TERM", "CLAUDE_CODE_OAUTH_TOKEN", "HOME"] {
+        // An enclosing Codex CLI session (work package C1); its credentials stay.
+        for k in ["CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"] {
+            assert!(is_stripped(k), "{k}");
+        }
+        for k in ["STYLE", "PATH", "TERM", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_HOME"] {
             assert!(!is_stripped(k), "{k}");
         }
     }

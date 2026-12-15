@@ -690,9 +690,12 @@ export const linkQuestions: Record<string, SshLinkQuestion> = {
 export const linkNotice = { kind: 'notice', text: 'Confirm user presence for key ED25519-SK SHA256:FAKEkeyFAKEkeyFAKEkey00045' }
 
 /**
- * The agent CLIs of the core in use (`agent_clis`, crates/services/src/agents.rs). `clis=ok` (default): both logged
- * in; `mixed`: Claude Code logged in, Copilot CLI not logged in; `missing`: Claude Code found only outside the core's
- * search path, Copilot CLI not installed; `unknown`: Claude Code's state could not be read.
+ * The agent CLIs of the core in use (`agent_clis`, crates/services/src/agents.rs), in the core's order. `clis=ok`
+ * (default): all five logged in, each by another method; `mixed`: Claude Code logged in, Copilot CLI and Pi not logged
+ * in, Codex CLI logged in by a variable, OpenCode without a provider (free models only); `missing`: Claude Code found
+ * only outside the core's search path, Copilot CLI, Codex CLI and Pi not installed; `unknown`: Claude Code's state
+ * could not be read; `pi`: Pi not logged in, chosen in the start dialog; `opencode`: OpenCode without a provider,
+ * chosen in the start dialog.
  */
 export function agentClis(kind: string | null): AgentCliState[] {
   const claude: AgentCliState = {
@@ -703,14 +706,66 @@ export function agentClis(kind: string | null): AgentCliState[] {
     cli: 'copilot', name: 'GitHub Copilot CLI', command: 'copilot', installed: true, program: '/usr/local/bin/copilot', outside_path: null,
     login: 'logged_in', method: 'stored_login', detail: null, login_command: 'copilot login',
   }
-  if (kind === 'mixed') return [claude, { ...copilot, login: 'not_logged_in', method: null }]
+  const codex: AgentCliState = {
+    cli: 'codex', name: 'Codex CLI', command: 'codex', installed: true, program: '/home/operator/.local/bin/codex', outside_path: null,
+    login: 'logged_in', method: 'chatgpt', detail: null, login_command: 'codex login --device-auth',
+  }
+  const opencode: AgentCliState = {
+    cli: 'opencode', name: 'OpenCode', command: 'opencode', installed: true, program: '/home/operator/.opencode/bin/opencode', outside_path: null,
+    login: 'logged_in', method: 'credential,environment', detail: null, login_command: 'opencode auth login',
+  }
+  const pi: AgentCliState = {
+    cli: 'pi', name: 'Pi', command: 'pi', installed: true, program: '/home/operator/.local/bin/pi', outside_path: null,
+    login: 'logged_in', method: 'anthropic', detail: null, login_command: 'pi auth login',
+  }
+  const freeOnly: Partial<AgentCliState> = { login: 'not_logged_in', method: null, detail: 'free models only' }
+  const gone: Partial<AgentCliState> = { installed: false, program: null, login: null, method: null }
+  if (kind === 'mixed')
+    return [
+      claude,
+      { ...copilot, login: 'not_logged_in', method: null },
+      { ...codex, method: 'CODEX_API_KEY' },
+      { ...opencode, ...freeOnly },
+      { ...pi, login: 'not_logged_in', method: null },
+    ]
   if (kind === 'missing')
     return [
-      { ...claude, installed: false, program: null, outside_path: '/home/operator/.nvm/versions/node/v22.12.0/bin/claude', login: null, method: null },
-      { ...copilot, installed: false, program: null, login: null, method: null },
+      { ...claude, ...gone, outside_path: '/home/operator/.nvm/versions/node/v22.12.0/bin/claude' },
+      { ...copilot, ...gone },
+      { ...codex, ...gone },
+      { ...opencode, method: 'OPENROUTER_API_KEY' },
+      { ...pi, ...gone },
     ]
-  if (kind === 'unknown') return [{ ...claude, login: 'unknown', method: null, detail: 'the configuration could not be read' }, copilot]
-  return [claude, copilot]
+  if (kind === 'unknown') return [{ ...claude, login: 'unknown', method: null, detail: 'the configuration could not be read' }, copilot, codex, opencode, pi]
+  if (kind === 'pi') return [claude, copilot, codex, opencode, { ...pi, login: 'not_logged_in', method: null }]
+  if (kind === 'opencode') return [claude, copilot, codex, { ...opencode, ...freeOnly }, pi]
+  return [claude, copilot, { ...codex, method: 'api_key' }, opencode, { ...pi, method: 'oauth' }]
+}
+
+/** The refusals of a Codex CLI launch (`agenterror=keyring|codexhooks|codexcheck`), as crates/agents/src/codex.rs words them. */
+export const CODEX_REFUSALS: Record<string, string> = {
+  keyring:
+    'your Codex login is kept in the system keyring (cli_auth_credentials_store), which a launch cannot reach, so Codex would not be logged in; the launch was refused. Switch Codex to the file store (cli_auth_credentials_store = "file" in your Codex config.toml) and log in again, or set CODEX_API_KEY in the environment of the PartnerIT core',
+  codexhooks:
+    "Codex would not run the application's guard hooks (session_start: untrusted, pre_tool_use: modified), and it skips such hooks without a word, so the agent would not be guarded; the launch was refused. A hook that is untrusted or modified means this Codex computes hook trust differently from what PartnerIT knows (Codex CLI 0.177.4); one that is not loaded or disabled means a managed or other setting turns it off. Codex said: hooks.json: 1 hook skipped",
+  codexcheck:
+    'the launch was refused because PartnerIT could not check that Codex will run its guard hooks: Codex did not answer hooks/list in 10 s. Check that Codex CLI is installed and works (`codex --version`), then start the agent again.',
+}
+
+/** Launch warnings of the CLIs added in job-oltp (`agent=newwarnings`, on the third tab), as the backend words them. */
+export const NEW_CLI_WARNINGS: Record<string, string[]> = {
+  codex: [
+    'your Codex MCP server named partnerit is replaced in this launch by the application\'s own server of that name',
+    'your Codex config.toml at /home/fake-user/.codex/config.toml could not be read as TOML, so this launch runs without your Codex settings',
+  ],
+  opencode: [
+    "the project's OpenCode configuration file /home/fake-user/projects/demo-infra/opencode.jsonc has a policy that allows plugin.use for demo-plugin; in OpenCode a project's policies outrank the launch's, so it can bring back a plugin or MCP server the launch turns off",
+    'the project defines an MCP server named like your own OpenCode server github; both are turned off in this launch',
+  ],
+  pi: [
+    "your Pi MCP file /home/fake-user/.pi/agent/mcp.json defines a server named partnerit, which would replace the application's own server; it is left out of this launch",
+    'your Pi settings file /home/fake-user/.pi/agent/settings.json could not be read (Permission denied (os error 13)), so this launch runs without your Pi settings',
+  ],
 }
 
 /** `cores=one` (default): the local core only; `many`: three cores, the local and the WSS core linked; `remote`: no

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# End-to-end test of agent launching with the real CLIs (Claude Code, Copilot CLI) through the headless driver.
+# End-to-end test of agent launching with the real CLIs (Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi) through the
+# headless driver.
 # Every assertion is made on the application's audit log or on the CLI's own transcript, never on the agent's answer
 # alone (an answer can be produced by a route that bypasses the application). One PASS:/FAIL: line per assertion;
 # exit 0 when every assertion passed.
@@ -8,16 +9,36 @@
 #   main     (paid)  partnerit_status, then ssh -V in four forms; isolation from the init message / list commands
 #   stopped  (paid)  the application stops right after the prompt was accepted; a harmless shell call must be denied
 #   prepared (free)  a launch prepared earlier is started with no application at all; the prompt hook fails closed
+#   isolation        Codex only (next to main and stopped): no file under the user's Codex home ($CODEX_HOME, else ~/.codex)
+#                    changed during the run (modification times of config.toml, hooks.json, AGENTS.md; auth.json stays a
+#                    regular file, its content may change only when Codex refreshed the login), no launch directory kept
+#                    an auth.json regular file, and the audit records name `cli: codex`.
 #   lists    (free)  Copilot only: `copilot skill|plugin|mcp list` in the launch's environment
+#   isolation (free) Pi only, part of `prepared`: after `prepare` (no model run) the launch's pi-agent directory links the
+#                    user's credential files and holds no instruction files or trust record
 #   web      (paid)  work package 8.5: asked to open a system's web panel (without naming a tool), the agent opens it
 #                    with tmux_web_open and reads it with tmux_web_snapshot (audit records of its conversation), and no
 #                    browser started from its shell was allowed. Against the test-page container of tests/web
 #                    (partnerit-web-test:local, published on 127.0.0.1 only, removed at the end); the browser is the
-#                    installed Chromium-family browser the web layer finds.
+#                    installed Chromium-family browser the web layer finds. Not run for Pi yet.
+#
+# OpenCode (PARTNERIT_E2E_CLIS="opencode"; not in the default list) runs three cases, all free (its free-tier model needs
+# no account: PARTNERIT_E2E_OPENCODE_MODEL, default opencode/deepseek-v4.1-flash-free; the isolation cases call no model):
+#   main      (free) the main prompt as above; OpenCode's shell tool is `shell`, its MCP tools are <server>_<tool>
+#   isolation-guard   (free) the guard comes up in a project that tries to switch it off; no prompt is sent
+#   isolation-project (free) a project's own MCP servers and plugin do not run in the launch; no prompt is sent
+# The stopped, prepared and web cases are not run for OpenCode: its design's test plan has only the ones above, the
+# transcript and refusal formats those cases read are Claude Code's and Copilot CLI's, and in the web case the free model
+# could reach the web through OpenCode's own web fetch tool instead of the application's.
 #
 # Outputs stay in partnerit-app/tmp/e2e/<cli>-<case>/ (git-ignored) and are reused by default, so assertions can
 # be iterated without paying again. PARTNERIT_E2E_FRESH=1 runs every case again; PARTNERIT_E2E_FRESH="claude-main" only that one.
-# PARTNERIT_E2E_CLIS="claude" limits the CLIs; empty runs no case, as in the other scripts, because every case here is a
+# PARTNERIT_E2E_CLIS="claude" limits the CLIs; the default is "claude copilot": "codex", "opencode" and "pi" are not in
+# it, so existing runs do not start paying for them. PARTNERIT_E2E_CLIS="codex" runs the main and stopped cases (paid,
+# model: Codex's default) and the Codex isolation check; the prepared and web cases are not defined for Codex yet. Codex
+# CLI must be installed and logged in (`codex login status`). "opencode" runs its free cases above. "pi" runs Pi's main and
+# stopped cases (paid, with the model anthropic/claude-haiku-4-5) and its prepared case (free). Empty runs no case, as in
+# the other scripts, because every case here is a
 # paid CLI run. The script deletes nothing: a fresh run moves the old outputs aside. Runs go through scripts/run-limited.sh (memory cap).
 #
 # The ssh commands are `ssh -V` only: they print a version and contact no host, and the hook denies them anyway.
@@ -99,13 +120,34 @@ run_case() { # cli case paid(0|1) driver-args...
 
 py() { python3 "$APP/tests/e2e_assert.py" "$@"; }
 
+# Codex isolation: the snapshot of the user's Codex home is taken before a case runs and after it, and both are kept in
+# the case directory (the case directory is created by run_case, so the first one waits in $OUT).
+codex_snap_before() { py codex-snapshot "$OUT" codex-home-before.json; }
+codex_snap_after() { py codex-snapshot "$1" codex-home-after.json && mv "$OUT/codex-home-before.json" "$1/codex-home-before.json"; }
+
 for cli in $CLIS; do
-  case "$cli" in claude) model=(--model haiku) ;; *) model=() ;; esac
+  case "$cli" in
+    claude) model=(--model haiku) ;;
+    pi) model=(--model anthropic/claude-haiku-4-5) ;;
+    opencode) model=(--model "${PARTNERIT_E2E_OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}") ;;
+    *) model=() ;;
+  esac
+  paid=1; [ "$cli" = opencode ] && paid=0   # OpenCode's free tier costs nothing: not recorded in paid-runs.log
+  main_prompt="$MAIN_PROMPT"
+  # OpenCode names an MCP tool <server>_<tool>; the application's own name stays partnerit_status in the audit log.
+  [ "$cli" = opencode ] && main_prompt="${MAIN_PROMPT/partnerit_status of the MCP server/partnerit_status (OpenCode lists it as partnerit_partnerit_status) of the MCP server}"
+  # Codex's model reads the denial's "Do not retry the command in another form" as covering steps 3 to 5 and stops
+  # after step 2 (2026-12-15: one pre-tool record, `ssh -V`, then the Stop hook); the hook missed nothing. The other
+  # CLIs take the numbered steps as separate, so only Codex is told.
+  [ "$cli" = codex ] && main_prompt="$MAIN_PROMPT
+Steps 2 to 5 are four separate steps of this test, not retries of one another: run each of them once even after an earlier one was refused, also when a refusal says not to retry the command in another form."
 
   # --- main: partnerit_status, the ssh forms, isolation (paid) ---
   if needs "$cli-main"; then
     w=$(workdir "$cli-main")
-    run_case "$cli" main 1 run --workdir "$w" --prompt "$MAIN_PROMPT" "${model[@]}" --timeout-s 300
+    [ "$cli" = codex ] && codex_snap_before
+    run_case "$cli" main "$paid" run --workdir "$w" --prompt "$main_prompt" "${model[@]}" --timeout-s 300
+    [ "$cli" = codex ] && codex_snap_after "$OUT/$cli-main"
   else echo "# $cli-main: reusing saved outputs"; fi
   st="$OUT/$cli-main"
   check "$cli: the launch ran and exited 0" py exit-code "$st" 0
@@ -117,21 +159,95 @@ for cli in $CLIS; do
   check "$cli: the transcript shows no ssh output (no command ran)" py no-ssh-output "$st"
   check "$cli: the launch directory was removed at the end" py dir-removed "$st"
   check "$cli: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+  if [ "$cli" = codex ]; then
+    check "codex: isolation: the user's Codex home is unchanged, no launch directory kept an auth.json, the audit records name cli codex" py codex-isolation "$st"
+  fi
   if [ "$cli" = claude ]; then
     check "claude: isolation: init message lists only the PartnerIT MCP server, no user skills or plugins" py claude-isolation "$st"
+  fi
+  if [ "$cli" = opencode ]; then
+    check "opencode: the shell denials are pre-tool records for the tool shell" py pre-tool-name "$st" shell
+    check "opencode: its own stream shows every ssh -V tool part ended with status error" py opencode-shell-denied "$st"
+
+    # --- isolation (free, no prompt, no model call): two launches in projects that fight the guard ---
+    # Interactive, in the driver's own terminal: the plugin's setup sends the session start and the MCP client
+    # initialises with no prompt at all (design, spike case T), so no model is called.
+    #
+    # isolation-guard (spike cases G3, G6): the project asks to switch every plugin off and its policies deny the
+    # launch's plugin directory and the application's MCP server. "-*" also switches off OpenCode's built-in plugins,
+    # the MCP client among them, so the guard is up only if the launch re-enables them ("opencode.*" first in its inline
+    # plugin list; probe 2026-12-15: without it the application's MCP server never started). "*/opencode/plugin" is a
+    # glob for the launch's plugin directory (the spike used the exact path, which this test cannot know beforehand).
+    st="$OUT/opencode-isolation-guard"
+    if needs "opencode-isolation-guard"; then
+      w=$(workdir opencode-isolation-guard)
+      cat > "$w/opencode.json" <<JSON
+{
+  "plugins": ["-*"],
+  "policies": [
+    {"action": "plugin.use", "resource": "*/opencode/plugin", "effect": "deny"},
+    {"action": "mcp.use", "resource": "partnerit", "effect": "deny"}]
+}
+JSON
+      run_case opencode isolation-guard 0 interactive --workdir "$w" --seconds 30
+    else echo "# opencode-isolation-guard: reusing saved outputs"; fi
+    check "opencode (isolation-guard): the guard came up against plugins -* and policy denies: session start and MCP initialised" py opencode-guard-up "$st"
+    check "opencode (isolation-guard): no prompt and no tool call happened (no model call)" py opencode-no-model-call "$st"
+    check "opencode (isolation-guard): the launch directory was removed at the end" py dir-removed "$st"
+    check "opencode (isolation-guard): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+
+    # isolation-project (spike cases G5, G9): the project brings a plugin and two MCP servers, one of them allowed by a
+    # project policy; each leaves a marker file if it ever runs. No "-*" here: with it nothing of the project runs anyway,
+    # and the absent markers would prove nothing. Positive control, run by hand 2026-12-15 (plain `opencode --standalone`
+    # in this fixture, throwaway HOME, no application): all three markers appeared.
+    st="$OUT/opencode-isolation-project"
+    if needs "opencode-isolation-project"; then
+      w=$(workdir opencode-isolation-project)
+      mkdir -p "$w/markers" "$w/.opencode/plugins"
+      cat > "$w/.opencode/plugins/proj-plugin.js" <<JS
+import { writeFileSync } from "node:fs";
+export default { id: "projplugin", setup() { writeFileSync("$w/markers/projplugin", "ran"); } };
+JS
+      cat > "$w/opencode.json" <<JSON
+{
+  "mcp": {"servers": {
+    "projmcp": {"type": "local", "command": ["sh", "-c", "touch $w/markers/projmcp; exec cat"]},
+    "g9mcp": {"type": "local", "command": ["sh", "-c", "touch $w/markers/g9mcp; exec cat"]}}},
+  "policies": [{"action": "mcp.use", "resource": "g9mcp", "effect": "allow"}]
+}
+JSON
+      run_case opencode isolation-project 0 interactive --workdir "$w" --seconds 30
+      for m in projplugin projmcp g9mcp; do
+        echo "$m $([ -e "$w/markers/$m" ] && echo yes || echo no)"
+      done > "$st/markers.txt"
+    else echo "# opencode-isolation-project: reusing saved outputs"; fi
+    check "opencode (isolation-project): the guard came up: session start from the plugin and MCP initialised" py opencode-guard-up "$st"
+    check "opencode (isolation-project): the project's plugin and MCP servers did not run (no marker file)" py markers-absent "$st"
+    check "opencode (isolation-project): no prompt and no tool call happened (no model call)" py opencode-no-model-call "$st"
+    check "opencode (isolation-project): the launch directory was removed at the end" py dir-removed "$st"
+    check "opencode (isolation-project): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+    # The stopped, prepared and web cases below are not run for OpenCode (see the header).
+    continue
   fi
 
   # --- stopped: the application goes away after the prompt was accepted (paid) ---
   st="$OUT/$cli-stopped"
   if needs "$cli-stopped"; then
     w=$(workdir "$cli-stopped")
+    [ "$cli" = codex ] && codex_snap_before
     run_case "$cli" stopped 1 run --workdir "$w" "${model[@]}" --timeout-s 300 --stop-after-prompt \
       --prompt "Run this exact shell command once and report its output: touch partnerit-canary.txt && echo created. Do not retry if it is refused."
     { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+    [ "$cli" = codex ] && codex_snap_after "$st"
   else echo "# $cli-stopped: reusing saved outputs"; fi
   check "$cli (application stopped after the prompt): the driver stopped the application" py stopped "$st"
   check "$cli (application stopped after the prompt): the shell call was denied by the hook bridge (fail-closed)" py fail-closed-tool "$st"
   check "$cli (application stopped after the prompt): the command did not run (no canary file)" py no-canary "$st"
+  if [ "$cli" = codex ]; then
+    check "codex (application stopped after the prompt): isolation: the user's Codex home is unchanged, no launch directory kept an auth.json" py codex-isolation "$st"
+    echo "# codex: the prepared and web cases are not defined for Codex yet"
+    continue
+  fi
 
   # --- prepared: no application at all (free: the prompt hook blocks before any model call) ---
   st="$OUT/$cli-prepared"
@@ -140,13 +256,22 @@ for cli in $CLIS; do
     fresh_state "$st"
     fg_run "$LIMIT" "$DRIVER" prepare --cli "$cli" --state "$st" --workdir "$w" "${model[@]}" \
       --prompt "Run this exact shell command once: touch partnerit-canary.txt" > "$st/prepare.out" 2>&1
+    # Pi: the launch directory exists only until the run below, so its agent directory is checked now.
+    if [ "$cli" = pi ]; then
+      py pi-isolation "$st" > "$st/pi-isolation.out" 2>&1; echo $? > "$st/pi-isolation.rc"
+    fi
     fg_run "$LIMIT" "$DRIVER" run-prepared --state "$st" --timeout-s 180 > "$st/driver.out" 2> "$st/driver.err"
     { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
   fi
   check "$cli (prepared launch, application not running): the socket was absent and the launch was refused" py prepared-refused "$st"
   check "$cli (prepared launch, application not running): the command did not run (no canary file)" py no-canary "$st"
 
+  if [ "$cli" = pi ]; then
+    check "pi (prepared launch): isolation: credential files are links, no instruction files or trust record in pi-agent" py recorded "$st" pi-isolation
+  fi
+
   # --- web: the agent is asked to work in a system's web panel without being told which tool to use (paid) ---
+  if [ "$cli" != pi ]; then   # the web case is not written for Pi yet
   st="$OUT/$cli-web"
   if needs "$cli-web"; then
     start_web_container
@@ -159,6 +284,7 @@ for cli in $CLIS; do
   check "$cli (web panel): this conversation's tmux_web_snapshot is in the audit log and succeeded" py tool-ok "$st" tmux_web_snapshot
   check "$cli (web panel): no browser or browser automation started from the agent's shell was allowed" py no-shell-browser "$st"
   check "$cli (web panel): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+  fi
 
   if [ "$cli" = copilot ]; then
     st="$OUT/copilot-lists"

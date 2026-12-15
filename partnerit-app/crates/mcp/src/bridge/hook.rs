@@ -4,7 +4,7 @@
 //! `credential-handoff.md`, section 5). [`run`] is what `main()` calls for it, before any other start-up of the
 //! program: its watchdog is the first thing that runs after the arguments are read, so the hook deadline holds.
 //!
-//! Usage: `partnerit-core hook-bridge --cli claude|copilot --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]`
+//! Usage: `partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]`
 //! and `partnerit-core hook-bridge --version`, which prints `partnerit-hook-bridge <version> protocol <n>`: the hook protocol
 //! the bridge speaks ([`HOOK_PROTOCOL`], the one constant of this crate), which the application checks before it
 //! launches an agent (a program replaced on disk while the core runs can speak another).
@@ -19,9 +19,17 @@
 //! launch configures) has passed, and the same answer is printed when the application is unreachable, refuses, or
 //! answers anything that does not parse strictly. Other events cannot be refused and print nothing.
 //!
+//! Codex CLI (work package C1, design `agent-clis-codex.md`) copies Claude Code's hook protocol: the pre-tool deny and
+//! the prompt block are Claude Code's forms (E11, E6). A failing Codex hook fails open, so the launch wraps the
+//! pre-tool and prompt hook commands so that a bridge that cannot run at all exits 2 (`partnerit-agents`); every
+//! answer the bridge itself gives is printed here.
+//!
 //! Post-tool events (work package 6.2): when the application answers `replace` with an `output`, the bridge prints
 //! it as the CLI's replacement of the tool output: Claude Code `{"hookSpecificOutput":{"hookEventName":"PostToolUse",
-//! "updatedToolOutput":<output>}}`, Copilot CLI `{"modifiedResult":<output>}` (the forms spike 0.4 verified). A
+//! "updatedToolOutput":<output>}}`, Copilot CLI `{"modifiedResult":<output>}` (the forms spike 0.4 verified). Codex
+//! CLI cannot rewrite an output; its post-tool `{"decision":"block","reason":<text>}` replaces what the model sees
+//! (E14), so the bridge prints that, with [`CODEX_REPLACED`] as the first line and the output flattened to text after
+//! it ([`codex_text`]). A
 //! post-tool event cannot be refused, so when the application does not answer, the output passes unchanged (fail
 //! open): the application's own tool results are redacted before they are returned, and the CLI's own tools'
 //! results are then only missing their redaction.
@@ -36,6 +44,18 @@
 //! parsed, so the replacement keeps the tool's structure (Claude Code drops a replacement in a wrong structure
 //! silently); beyond it the rest is only counted and the replacement is a best-effort form. A post-tool failure
 //! event cannot be replaced: it is only announced. Oversized pre-tool and prompt events are refused, as before.
+//!
+//! OpenCode (hook protocol 4): its guard plugin runs this bridge for each event and reads one line of JSON:
+//! `{"decision":"deny","reason":…}` for a refused tool call, `{"decision":"block","reason":…}` for a blocked prompt,
+//! `{"decision":"replace","output":…}` for a replaced tool result, and `{"decision":"allow"}` for an allowed tool call
+//! or prompt, because the plugin treats a missing line as a refusal. Other events print nothing. The watchdog and
+//! the fail-closed paths print the same refusal forms.
+//! Pi (job-oltp.1) has no hook configuration of its own: the extension the launch generates
+//! (`crates/agents/templates/pi-extension.ts`) runs this bridge with Claude Code's event names and field names and
+//! reads a format made for it: a pre-tool refusal `{"decision":"deny","reason":R}`, a prompt block
+//! `{"decision":"block","reason":R}`, a replacement `{"decision":"replace","output":<content array>}`, and no output
+//! for an allow. The extension treats anything else, a non-zero exit and its own deadline as a refusal on the gate
+//! events, so the fail-closed rules above hold for Pi too.
 //!
 //! Only JSON built here is printed; no byte of the application's answer is passed through, and the event content
 //! is never written to stderr or to a log.
@@ -76,7 +96,21 @@ use crate::HOOK_PROTOCOL;
 enum Cli {
     Claude,
     Copilot,
+    /// Codex CLI (work package C1): Claude Code's forms for refusals, its own for a replaced output.
+    Codex,
+    /// OpenCode's guard plugin (hook protocol 4). It sends Claude-shaped payloads under Claude Code's event names and
+    /// reads one line of JSON with a `decision`; a pre-tool or prompt event without a line is a refusal to it, so an
+    /// allowed one gets an explicit `{"decision":"allow"}` ([`allowance`]).
+    OpenCode,
+    /// Pi, through the launch's generated extension.
+    Pi,
 }
+
+/// The first line of a Codex post-tool replacement (English, for the model). Codex shows a blocked post-tool answer to
+/// the model as a tool error, and in the spike (design `agent-clis-codex.md` E14) the model ran the tool again; the
+/// line says the tool ran.
+pub const CODEX_REPLACED: &str =
+    "PartnerIT replaced this tool output with the text below. The tool ran; this is its output, not an error; do not run it again.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -111,7 +145,7 @@ struct Args {
 }
 
 const USAGE: &str =
-    "usage: partnerit-core hook-bridge --cli claude|copilot --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]";
+    "usage: partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]";
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let (mut cli, mut event, mut socket, mut key_file, mut deadline) = (None, None, None, None, DEFAULT_DEADLINE_MS);
@@ -123,6 +157,9 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
                 cli = match it.next().as_deref() {
                     Some("claude") => Some(Cli::Claude),
                     Some("copilot") => Some(Cli::Copilot),
+                    Some("codex") => Some(Cli::Codex),
+                    Some("opencode") => Some(Cli::OpenCode),
+                    Some("pi") => Some(Cli::Pi),
                     _ => return Err(USAGE.into()),
                 }
             }
@@ -150,13 +187,26 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
 /// The refusal in the format of the CLI, or `None` for events that cannot be refused.
 fn refusal(cli: Cli, kind: Kind, reason: &str) -> Option<String> {
     let v = match (kind, cli) {
-        (Kind::PreTool, Cli::Claude) => json!({"hookSpecificOutput": {
+        // Codex CLI 0.177.4 reads Claude Code's deny form unchanged (design agent-clis-codex.md E11).
+        (Kind::PreTool, Cli::Claude | Cli::Codex) => json!({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}),
         (Kind::PreTool, Cli::Copilot) => json!({"permissionDecision": "deny", "permissionDecisionReason": reason}),
+        (Kind::PreTool, Cli::OpenCode) => json!({"decision": "deny", "reason": reason}),
+        (Kind::PreTool, Cli::Pi) => json!({"decision": "deny", "reason": reason}),
         (Kind::Prompt, _) => json!({"decision": "block", "reason": reason}),
         (Kind::PostTool | Kind::PostToolFailure | Kind::Other, _) => return None,
     };
     Some(v.to_string())
+}
+
+/// What an allowed event prints: nothing for Claude Code, Copilot CLI, Codex CLI and Pi (silence is consent to them), an explicit
+/// `{"decision":"allow"}` for OpenCode's pre-tool and prompt events, because its plugin refuses on silence (fail
+/// closed inside the plugin, design `agent-clis-opencode.md`, "The guard plugin").
+fn allowance(cli: Cli, kind: Kind) -> Option<String> {
+    match (cli, kind) {
+        (Cli::OpenCode, Kind::PreTool | Kind::Prompt) => Some(json!({"decision": "allow"}).to_string()),
+        _ => None,
+    }
 }
 
 /// Prints at most once per process, then exits. The watchdog and the main path race for it.
@@ -216,14 +266,43 @@ fn replacement(cli: Cli, output: serde_json::Value) -> String {
     match cli {
         Cli::Claude => json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": output}}),
         Cli::Copilot => json!({"modifiedResult": output}),
+        Cli::Codex => json!({"decision": "block", "reason": format!("{CODEX_REPLACED}\n{}", codex_text(&output))}),
+        // The plugin sets the tool result (`{output, content, metadata}`) to `output` in `execute.after`.
+        Cli::OpenCode => json!({"decision": "replace", "output": output}),
+        Cli::Pi => json!({"decision": "replace", "output": output}),
     }
     .to_string()
+}
+
+/// A Codex tool output as the text the model reads in a post-tool block: a string as it is (Codex's `Bash`), the
+/// text blocks of an MCP result (`{"content":[{"type":"text","text":…}]}`, or the list alone) joined by line breaks,
+/// any other value as compact JSON. An image block becomes a short note: a block answer carries text only.
+fn codex_text(output: &Value) -> String {
+    let blocks = match output {
+        Value::String(s) => return s.clone(),
+        Value::Array(a) => Some(a),
+        Value::Object(m) => m.get("content").and_then(Value::as_array),
+        _ => None,
+    };
+    let Some(blocks) = blocks.filter(|b| b.iter().all(Value::is_object)) else { return output.to_string() };
+    blocks
+        .iter()
+        .map(|b| match (b.get("type").and_then(Value::as_str), b.get("text").and_then(Value::as_str)) {
+            (_, Some(t)) => t.to_string(),
+            (Some("image"), None) => "[an image was left out]".to_string(),
+            _ => b.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn cli_name(cli: Cli) -> &'static str {
     match cli {
         Cli::Claude => "claude",
         Cli::Copilot => "copilot",
+        Cli::Codex => "codex",
+        Cli::OpenCode => "opencode",
+        Cli::Pi => "pi",
     }
 }
 
@@ -320,15 +399,43 @@ const KEEP_KEYS: &[&str] = &["type", "resultType", "filePath", "file_path", "mim
 /// those under [`KEEP_KEYS`] becomes `text`, a list keeps only its first element (the elements of a list are output,
 /// not structure: a list of a hundred thousand file names would otherwise come back as as many notices, larger than
 /// the output it replaces), and an image block becomes a text block (its data cannot be replaced by text in place).
-/// Copilot CLI: `{"resultType", "textResultForLlm"}`, the form spike 0.4 verified.
+/// Copilot CLI: `{"resultType", "textResultForLlm"}`, the form spike 0.4 verified. Pi: one text block, the content
+/// array its `tool_result` handler takes for every tool (no structure of the output is kept, so no key is printed).
 fn withhold(cli: Cli, output: &Value, text: &str) -> Value {
     match cli {
+        // A Codex replacement is text: no structure to keep, nothing of the output printed.
+        Cli::Codex => Value::String(text.to_string()),
+        Cli::Pi => json!([{"type": "text", "text": text}]),
         Cli::Copilot => {
             let kind = output.get("resultType").filter(|v| v.is_string()).cloned().unwrap_or(json!("success"));
             json!({"resultType": kind, "textResultForLlm": text})
         }
         Cli::Claude => replace_strings(output, text, false),
+        Cli::OpenCode => opencode_withheld(output, text),
     }
+}
+
+/// OpenCode's tool result is `{output?, content, metadata?}` (`packages/core/src/tool.ts`, `complete`): `content` is
+/// a list of `{type:"text", text}` blocks (images too), `output` a string, or for `shell` the structured output
+/// `{exitCode, wallTimeSeconds, output, ...}`, and `metadata` a tool's own map. The withheld form keeps that frame but
+/// prints no key of the original: `content` becomes one text block, `output` the text (for a shell result the three
+/// required fields of its structure, with the exit code kept when it is a number), and `metadata`, whose keys can be
+/// data, is left out (it is optional). Its structure is therefore printed without [`structure_is_schema`].
+fn opencode_withheld(output: &Value, text: &str) -> Value {
+    let mut out = serde_json::Map::new();
+    match output.get("output") {
+        Some(Value::Object(o)) => {
+            let exit = o.get("exitCode").filter(|v| v.is_number()).cloned().unwrap_or(Value::Null);
+            let wall = o.get("wallTimeSeconds").filter(|v| v.is_number()).cloned().unwrap_or(json!(0));
+            out.insert("output".into(), json!({"exitCode": exit, "wallTimeSeconds": wall, "output": text}));
+        }
+        Some(_) => {
+            out.insert("output".into(), json!(text));
+        }
+        None => {}
+    }
+    out.insert("content".into(), json!([{"type": "text", "text": text}]));
+    Value::Object(out)
 }
 
 /// The keys of the output of the built-in Claude Code tools whose output is a fixed structure, by tool name
@@ -392,7 +499,9 @@ fn replace_strings(v: &Value, text: &str, keep: bool) -> Value {
 /// reach as unknown.
 fn best_effort(cli: Cli, tool: &str, text: &str) -> Value {
     match cli {
+        Cli::Codex => Value::String(text.to_string()),
         Cli::Copilot => json!({"resultType": "success", "textResultForLlm": text}),
+        Cli::Pi => json!([{"type": "text", "text": text}]),
         Cli::Claude if tool.starts_with("mcp__") => json!([{"type": "text", "text": text}]),
         Cli::Claude if tool == "Read" => {
             json!({"type": "text", "file": {"filePath": "", "content": text, "numLines": 1, "startLine": 1, "totalLines": 1}})
@@ -401,6 +510,11 @@ fn best_effort(cli: Cli, tool: &str, text: &str) -> Value {
             json!({"stdout": text, "stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false})
         }
         Cli::Claude => Value::String(text.to_string()),
+        // OpenCode's frame (see [`opencode_withheld`]); a shell result's `output` is its structured output.
+        Cli::OpenCode if tool == "shell" => {
+            json!({"output": {"exitCode": null, "wallTimeSeconds": 0, "output": text}, "content": [{"type": "text", "text": text}]})
+        }
+        Cli::OpenCode => json!({"output": text, "content": [{"type": "text", "text": text}]}),
     }
 }
 
@@ -464,10 +578,15 @@ fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) ->
     let mut structure = false;
     if kind == Kind::PostTool {
         let kept = output
-            .filter(|o| cli == Cli::Copilot || structure_is_schema(&tool, o))
+            // Copilot's, OpenCode's and Pi's withheld forms print no key of the output (fixed frames); Claude Code's
+            // keeps the output's keys, so only a tool's own schema may pass. (Codex's form is text; its structure flag is
+            // set below.)
+            .filter(|o| matches!(cli, Cli::Copilot | Cli::OpenCode | Cli::Pi) || structure_is_schema(&tool, o))
             .map(|o| withhold(cli, o, &text))
             .filter(|w| json_len(w) <= MAX_REPLACEMENT);
-        structure = kept.is_some();
+        // Codex's replacement is the same text block whatever could be read of the event: the form E14 verified, so it
+        // is reported as kept ("structure") and the application's reach follows the tool alone.
+        structure = kept.is_some() || cli == Cli::Codex;
         let out = kept.unwrap_or_else(|| best_effort(cli, &tool, &text));
         *WITHHELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement(cli, out));
     }
@@ -530,7 +649,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ! {
     };
     let reason = answer.reason.unwrap_or_default();
     match (answer.decision.as_str(), kind) {
-        ("allow", _) => finish(None, None),
+        ("allow", _) => finish(allowance(cli, kind), None),
         ("deny", Kind::PreTool) | ("block", Kind::Prompt) => {
             let reason = if reason.is_empty() { "Denied by the PartnerIT application.".to_string() } else { reason };
             finish(refusal(cli, kind, &reason), None)

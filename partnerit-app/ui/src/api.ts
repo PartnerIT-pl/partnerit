@@ -687,7 +687,7 @@ export interface HoldView {
   sections: HoldSection[]
 }
 
-export type AgentCli = 'claude' | 'copilot'
+export type AgentCli = 'claude' | 'copilot' | 'codex' | 'opencode' | 'pi'
 
 /**
  * The state of one agent CLI on the core in use (the core's command `agent_clis`, crates/services/src/agents.rs).
@@ -1235,7 +1235,7 @@ export interface Incident {
   reached: { model: Reach; host: Reach; disk: Reach }
   state: IncidentState
   occurrences: number
-  cli: 'claude' | 'copilot' | null
+  cli: AgentCli | null
 }
 
 export interface IncidentCounts {

@@ -111,7 +111,7 @@ pub enum Decision {
     },
     /// Replace the tool output the model sees (post-tool events; work package 6.2). `output` is in the CLI's own
     /// shape: Claude Code's `tool_response` (printed as `updatedToolOutput`), Copilot CLI's `toolResult` (printed as
-    /// `modifiedResult`).
+    /// `modifiedResult`), Codex CLI's `tool_response` (printed as the text of a post-tool `block`, work package C1).
     Replace {
         /// The replacement output.
         output: serde_json::Value,
@@ -142,7 +142,8 @@ impl Decision {
 /// A tool use, read from a pre-tool or post-tool payload of either CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ToolUse {
-    /// Tool name as the CLI names it (`Bash`, `bash`, `mcp__partnerit__partnerit_status`, `partnerit-partnerit_status`, ...).
+    /// Tool name as the CLI names it (`Bash`, `bash`, `shell`, `mcp__partnerit__partnerit_status`, `partnerit-partnerit_status`,
+    /// OpenCode's `partnerit_partnerit_status`, ...).
     pub tool: String,
     /// The CLI's identifier of the call.
     pub call_id: Option<String>,
@@ -171,9 +172,15 @@ pub fn tool_use(payload: &Value) -> ToolUse {
         "Bash" | "bash" | "powershell" => field("command"),
         // Copilot sends input to a running asynchronous shell with `write_bash`: the input is a command line too.
         "write_bash" | "write_powershell" => field("input"),
+        // OpenCode's shell tool (`shell`, input `command`, `workdir`); neither Claude Code nor Copilot CLI has a tool of
+        // that name.
+        "shell" => field("command"),
         _ => None,
     };
-    ToolUse { tool, call_id, command, cwd: s("cwd") }
+    // OpenCode's plugin fills `cwd` from the shell's `workdir`; an absolute `workdir` still tells where the command
+    // runs when a payload has no `cwd`.
+    let cwd = s("cwd").or_else(|| (tool == "shell").then(|| field("workdir")).flatten().filter(|w| std::path::Path::new(w).is_absolute()));
+    ToolUse { tool, call_id, command, cwd }
 }
 
 /// On what grounds the pre-tool policy decided.
@@ -259,10 +266,84 @@ pub fn display_access(words: &[&str]) -> Option<String> {
     words[1..].iter().any(names_display).then(|| DISPLAY_PATH_LABEL.to_string())
 }
 
+/// The label prefix of a bare interactive shell or interpreter ([`interactive_program`]).
+pub const INTERACTIVE_LABEL: &str = "interactive ";
+
+/// Shells that read commands from their standard input when they get no script and no `-c`.
+const INTERACTIVE_SHELLS: &[&str] = &["bash", "sh", "zsh", "fish", "dash", "ksh", "mksh", "ash", "csh", "tcsh"];
+/// Interpreters that start a read-eval-print loop (or read a program from their standard input) when they get no script
+/// and no code option. `python` also matches `python3`, `python3.12`, ...
+const INTERACTIVE_INTERPRETERS: &[&str] =
+    &["python", "ipython", "node", "nodejs", "irb", "pry", "ruby", "perl", "php", "lua", "luajit", "R", "julia", "ghci"];
+/// Options that give these programs their code (`bash -c`, `python -c`, `python -m`, `node -e`, `perl -E`, `php -r`).
+const CODE_OPTIONS: &[&str] = &["-c", "-m", "-e", "-E", "-r", "-p", "--eval", "--print", "--command", "--check"];
+/// Options that ask for the loop even when a script or code is given (`python -i`, `node -i`).
+const FORCE_INTERACTIVE: &[&str] = &["-i", "--interactive"];
+/// Options of the shells and interpreters that take the next word as their value, so it is not a script.
+const VALUE_OPTIONS: &[&str] = &["-o", "+o", "-O", "+O", "--rcfile", "--init-file", "-W", "-X", "--require", "--import", "--loader", "-I", "-C"];
+
+/// A bare interactive shell or interpreter: `bash`, `sh -i`, `python3`, `node`, `irb` with no script and no code
+/// option, or with `-i`. Denied for Codex CLI launches (owner's decision 2026-12-15, Codex design open question 6):
+/// Codex's `write_stdin` tool types into a process the agent started, and no hook sees that input (design E20); with
+/// nothing interactive running there is nothing to type into. The launch also turns off Codex's terminal support
+/// (`unified_exec_tty`), which closes the process's standard input. The remaining gap: any other program that reads
+/// its standard input (a database client, a remote-access tool under another name, a script of the agent's own) is not
+/// recognised here.
+pub fn interactive_program(words: &[&str]) -> Option<String> {
+    let base = words.first()?.rsplit('/').next().unwrap_or("");
+    let label = || Some(format!("{INTERACTIVE_LABEL}{base}"));
+    let python = base.strip_prefix("python").is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    let shell = INTERACTIVE_SHELLS.contains(&base);
+    if base == "deno" {
+        // `deno` alone or `deno repl` is its loop; any other subcommand runs a program.
+        return if matches!(words.get(1), None | Some(&"repl")) { label() } else { None };
+    }
+    if !(shell || python || INTERACTIVE_INTERPRETERS.contains(&base)) {
+        return None;
+    }
+    let mut it = words[1..].iter();
+    let mut forced = false;
+    while let Some(w) = it.next() {
+        if *w == "--" {
+            // A word after `--` is the script; `--` alone leaves the standard input.
+            if it.next().is_some() {
+                return if forced { label() } else { None };
+            }
+            break;
+        }
+        if FORCE_INTERACTIVE.contains(w) {
+            forced = true;
+            continue;
+        }
+        if CODE_OPTIONS.contains(w) || w.starts_with("--eval=") || w.starts_with("--command=") {
+            return if forced { label() } else { None };
+        }
+        if VALUE_OPTIONS.contains(w) {
+            it.next();
+            continue;
+        }
+        // A shell's combined short options (`-lc`, `-ic`, `-ec`) carry `-c`; `-li`, `-il` ask for the loop.
+        if shell && w.len() > 2 && w.starts_with('-') && !w.starts_with("--") {
+            if w.contains('c') {
+                return if w.contains('i') { label() } else { None };
+            }
+            forced |= w.contains('i');
+            continue;
+        }
+        if w.starts_with('-') || w.starts_with('+') {
+            continue;
+        }
+        // A script, or a file to run.
+        return if forced { label() } else { None };
+    }
+    label()
+}
+
 /// The message the agent sees when a command is denied (English). `programs` are the labels of the detection: names
-/// from [`GUARDED_PROGRAMS`], or what [`browser_launch`] found.
+/// from [`GUARDED_PROGRAMS`], what [`browser_launch`] found, or an [`interactive_program`] label.
 pub fn denial_message(programs: &[String]) -> String {
-    let (guarded, rest): (Vec<&String>, Vec<&String>) = programs.iter().partition(|p| GUARDED_PROGRAMS.contains(&p.as_str()));
+    let (interactive, programs): (Vec<&String>, Vec<&String>) = programs.iter().partition(|p| p.starts_with(INTERACTIVE_LABEL));
+    let (guarded, rest): (Vec<&String>, Vec<&String>) = programs.into_iter().partition(|p| GUARDED_PROGRAMS.contains(&p.as_str()));
     let (display, browser): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|p| DISPLAY_PROGRAMS.contains(&p.as_str()) || p.as_str() == DISPLAY_PATH_LABEL);
     let list = |v: &[&String]| v.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
     let mut text = String::from("Denied by the PartnerIT application:");
@@ -292,16 +373,30 @@ pub fn denial_message(programs: &[String]) -> String {
             list(&browser)
         ));
     }
+    if !interactive.is_empty() {
+        let names: Vec<String> = interactive.iter().map(|p| format!("`{}`", p.trim_start_matches(INTERACTIVE_LABEL))).collect();
+        text.push_str(&format!(
+            " this command starts an interactive shell or interpreter ({}) with no script or command to run. Its input \
+             would bypass the application's checks. Run each command directly, give the shell or interpreter its \
+             command (`bash -c '...'`, `python3 -c '...'`) or a script file, and use the application's MCP tools \
+             (server `partnerit`) for remote sessions.",
+            names.join(", ")
+        ));
+    }
     text.push_str(" Do not retry the command in another form.");
     text
 }
 
 impl PreToolPolicy for ShellProgramPolicy {
-    fn decide(&self, _cli: CliKind, tool: &ToolUse) -> PolicyDecision {
+    fn decide(&self, cli: CliKind, tool: &ToolUse) -> PolicyDecision {
         let Some(command) = &tool.command else {
             return PolicyDecision { decision: Decision::Allow, basis: Basis::NotShell };
         };
-        match detect_with(command, &guarded_command) {
+        // Codex CLI only: its `write_stdin` could type into an interactive shell or interpreter unseen
+        // ([`interactive_program`]). The other CLIs have no tool that types into a running process.
+        let codex = |w: &[&str]| guarded_command(w).or_else(|| interactive_program(w));
+        let matcher: &dyn Fn(&[&str]) -> Option<String> = if cli == CliKind::Codex { &codex } else { &guarded_command };
+        match detect_with(command, matcher) {
             Detection::Runs(programs) => {
                 PolicyDecision { decision: Decision::Deny { reason: denial_message(&programs) }, basis: Basis::Runs(programs) }
             }
@@ -413,6 +508,67 @@ mod tests {
         assert_eq!(d.basis, Basis::NotShell);
     }
 
+    /// Owner's decision 2026-12-15 (Codex design, open question 6): for Codex a bare interactive shell or interpreter is
+    /// denied, so `write_stdin` has nothing to type into; with a script or a command it runs. Other CLIs are unchanged.
+    #[test]
+    fn codex_bare_interactive_shells_and_interpreters_are_denied() {
+        let deny = [
+            ("bash", "bash"),
+            ("sh -i", "sh"),
+            ("bash -l", "bash"),
+            ("/bin/zsh", "zsh"),
+            ("fish", "fish"),
+            ("bash -li", "bash"),
+            ("python3", "python3"),
+            ("python3.12 -q", "python3.12"),
+            ("python -i script.py", "python"),
+            ("node", "node"),
+            ("node --interactive", "node"),
+            ("irb", "irb"),
+            ("perl", "perl"),
+            ("deno", "deno"),
+            ("deno repl", "deno"),
+            ("sudo bash", "bash"),
+            ("env FOO=1 python3", "python3"),
+            ("cat setup.txt | bash", "bash"),
+            ("cd /srv && bash", "bash"),
+        ];
+        for (cmd, program) in deny {
+            let d = decide(CliKind::Codex, claude_bash(cmd));
+            let Decision::Deny { reason } = &d.decision else { panic!("{cmd}: {d:?}") };
+            assert!(reason.contains("interactive shell or interpreter") && reason.contains(&format!("`{program}`")), "{cmd}: {reason}");
+            assert_eq!(d.basis, Basis::Runs(vec![format!("{INTERACTIVE_LABEL}{program}")]), "{cmd}");
+        }
+        let allow = [
+            "bash -c 'ls -la'",
+            "bash -lc 'make test'",
+            "sh ./build.sh",
+            "bash -e deploy.sh",
+            "python3 -c 'print(1)'",
+            "python3 -m pytest",
+            "python3 manage.py migrate",
+            "node -e 'console.log(1)'",
+            "node server.js",
+            "ruby -e 'puts 1'",
+            "perl -E 'say 1'",
+            "deno run main.ts",
+            "echo bash",
+            "ls -la",
+        ];
+        for cmd in allow {
+            let d = decide(CliKind::Codex, claude_bash(cmd));
+            assert_eq!(d.decision, Decision::Allow, "{cmd}: {d:?}");
+        }
+        // `ssh` is still denied with its own text; a bare shell next to it adds its part.
+        let d = decide(CliKind::Codex, claude_bash("bash; ssh -V"));
+        let Decision::Deny { reason } = &d.decision else { panic!("{d:?}") };
+        assert!(reason.contains("ssh") && reason.contains("interactive shell"), "{reason}");
+        // The other CLIs: a bare shell is not denied (no tool of theirs types into it).
+        for cli in [CliKind::Claude, CliKind::Copilot, CliKind::OpenCode, CliKind::Pi] {
+            assert_eq!(decide(cli, claude_bash("bash")).decision, Decision::Allow, "{cli}");
+        }
+    }
+
     /// Work package 8.5: a browser or browser automation started from the agent's shell is denied in both payload
     /// shapes, with a message that points to `tmux_web_open`; fetching a URL stays allowed. The full set of forms is
     /// the corpus of `partnerit-classify` (`tests/fixtures/browser-corpus.json`).
@@ -501,6 +657,34 @@ mod tests {
         assert!(matches!(d.decision, Decision::Deny { .. }));
         let u = tool_use(&copilot_bash("ls"));
         assert_eq!((u.tool.as_str(), u.call_id.as_deref()), ("bash", Some("c1")));
+    }
+
+    /// OpenCode's plugin sends Claude-shaped payloads; its shell tool is `shell` with `command` and `workdir`.
+    #[test]
+    fn opencode_shell_is_classified_like_bash() {
+        let shell = |cmd: &str| json!({"hook_event_name":"PreToolUse","session_id":"ses_1","tool_name":"shell",
+            "tool_input":{"command":cmd,"workdir":"/srv/w","timeout":1000},"tool_use_id":"call_1","cwd":"/srv/w"});
+        for cmd in ["ssh -V", "env ssh -V", "bash -c 'ssh -V'", "/usr/bin/ssh -V", "bd list"] {
+            let d = decide(CliKind::OpenCode, shell(cmd));
+            assert!(matches!(d.decision, Decision::Deny { .. }) && matches!(d.basis, Basis::Runs(_)), "{cmd}: {d:?}");
+        }
+        let d = decide(CliKind::OpenCode, shell("ls -la"));
+        assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::No));
+        let u = tool_use(&shell("ls"));
+        assert_eq!(
+            (u.tool.as_str(), u.call_id.as_deref(), u.command.as_deref(), u.cwd.as_deref()),
+            ("shell", Some("call_1"), Some("ls"), Some("/srv/w"))
+        );
+        // Without `cwd`, an absolute `workdir` says where the command runs; a relative one does not.
+        let u = tool_use(&json!({"tool_name":"shell","tool_input":{"command":"ls","workdir":"/srv/x"}}));
+        assert_eq!(u.cwd.as_deref(), Some("/srv/x"));
+        let u = tool_use(&json!({"tool_name":"shell","tool_input":{"command":"ls","workdir":"sub"}}));
+        assert_eq!(u.cwd, None);
+        // OpenCode's MCP tools (`<server>_<tool>`) and its file tools are not shell tools.
+        for (tool, input) in [("partnerit_partnerit_status", json!({})), ("read", json!({"path":"/x/ssh"}))] {
+            let d = decide(CliKind::OpenCode, json!({"tool_name":tool,"tool_input":input}));
+            assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::NotShell), "{tool}");
+        }
     }
 
     #[test]

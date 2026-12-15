@@ -161,8 +161,10 @@ const LOAD_MARGIN: Duration = Duration::from_secs(10);
 
 /// Runs the hook bridge with a payload; returns stdout, the exit code and the time it took.
 async fn hook(cli: &str, event: &str, socket: &Path, key: &Path, payload: &Value, deadline_ms: u64) -> (String, Option<i32>, Duration) {
+    // The helper program is built on first use; the time is the bridge's only, so it starts after the build.
+    let program = program();
     let t = Instant::now();
-    let mut child = Command::new(program())
+    let mut child = Command::new(program)
         .args(["hook-bridge", "--cli", cli, "--event", event, "--deadline-ms", &deadline_ms.to_string()])
         .arg("--socket")
         .arg(socket)
@@ -349,6 +351,8 @@ async fn mcp_bridge_with_the_application_down_exits_with_a_message() {
     let dir = tempfile::tempdir().unwrap();
     let token = dir.path().join("t");
     std::fs::write(&token, "ab".repeat(32)).unwrap();
+    // Built before the clock starts: a cold build of the helper is not the bridge's time.
+    program();
     let t = Instant::now();
     let (code, err) = Bridge::spawn(&dir.path().join("absent.sock"), &token).finish().await;
     assert_eq!(code, Some(1));
@@ -520,6 +524,193 @@ async fn secret_hooks_through_the_bridge() {
     assert!(secrets.iter().all(|(c, _)| c.as_deref() == Some(claude.as_str()) || c.as_deref() == Some(copilot.as_str())));
     let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
     assert!(!raw.contains(&token[4..]), "the token is not in the audit log");
+}
+
+/// The text of a Codex post-tool replacement (`{"decision":"block","reason":…}`), checked to start with the fixed line.
+fn codex_replaced(out: &str) -> String {
+    let v: Value = serde_json::from_str(out).unwrap_or_else(|_| panic!("not JSON: {}", &out[..out.len().min(300)]));
+    assert_eq!(v["decision"], json!("block"), "{}", &out[..out.len().min(300)]);
+    let reason = v["reason"].as_str().unwrap_or_default();
+    let rest = reason.strip_prefix(partnerit_mcp::bridge::hook::CODEX_REPLACED).and_then(|r| r.strip_prefix('\n'));
+    rest.unwrap_or_else(|| panic!("no fixed first line: {}", &reason[..reason.len().min(300)])).to_string()
+}
+
+/// Work package C1 (design agent-clis-codex.md): the forms of `--cli codex` through the real bridge. Pre-tool deny and
+/// prompt block are Claude Code's (E11, E6); a replaced output is a post-tool block whose reason is the fixed first
+/// line and the redacted output as text (a string as it is, MCP text blocks joined; E14); an oversized output is
+/// withheld in the same form, also with the application down; the fail-closed answers are Claude Code's forms too.
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_forms_through_the_bridge() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (codex, _, key) = app.launch("conv-fake-codex-forms", CliKind::Codex);
+    let s = app.socket();
+
+    // Pre-tool: Codex names its shell `Bash` with `tool_input.command` (E11).
+    let (out, code, _) = hook("codex", "PreToolUse", &s, &key, &claude_pre("ssh -V"), 3000).await;
+    assert!(is_claude_deny(&out) && code == Some(0) && out.contains("application's MCP tools"), "{out}");
+    let (out, _, _) = hook("codex", "PreToolUse", &s, &key, &claude_pre("ls -la"), 3000).await;
+    assert_eq!(out, "");
+
+    // Prompt with a secret: blocked in the Claude Code form.
+    let (out, _, _) = hook("codex", "UserPromptSubmit", &s, &key, &json!({"hook_event_name":"UserPromptSubmit","prompt":format!("use {token}")}), 3000).await;
+    assert!(is_block(&out) && out.contains("text.secret.github.token") && !out.contains(&token[4..]), "{out}");
+
+    // `Bash`: `tool_response` is a string.
+    let p = json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"call_1","tool_input":{"command":"cat note.txt"},"tool_response":format!("line one\nvalue {token}\n")});
+    let (out, code, _) = hook("codex", "PostToolUse", &s, &key, &p, 3000).await;
+    assert_eq!(code, Some(0));
+    assert_eq!(codex_replaced(&out), "line one\nvalue ghp_[REDACTED:github-token:1]\n");
+    // An MCP tool: `{"content":[…]}`, its text blocks joined.
+    let p = json!({"hook_event_name":"PostToolUse","tool_name":"mcp__partnerit__tmux_ssh_run","tool_use_id":"call_2","tool_input":{},
+        "tool_response":{"content":[{"type":"text","text":"first"},{"type":"text","text":format!("second {token}")}]}});
+    let (out, _, _) = hook("codex", "PostToolUse", &s, &key, &p, 3000).await;
+    assert_eq!(codex_replaced(&out), "first\nsecond ghp_[REDACTED:github-token:1]");
+    assert!(!out.contains(&token[4..]));
+    // Nothing found: nothing printed.
+    let p = json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"call_3","tool_input":{"command":"ls"},"tool_response":"FAKE-CONTENT"});
+    let (out, _, _) = hook("codex", "PostToolUse", &s, &key, &p, 3000).await;
+    assert_eq!(out, "");
+
+    // Oversized: withheld in the same form, with the notice; also when the application is down.
+    let big = oversized_text(&token, 160_000);
+    let withheld = |t: &str| t.contains("Output withheld by the PartnerIT application") && !t.contains("FAKE-OVERSIZED") && !t.contains(&token[4..]);
+    let p = json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"call_big_1","tool_input":{"command":"cat big.txt"},"tool_response":big});
+    let (out, code, _) = hook("codex", "PostToolUse", &s, &key, &p, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(withheld(&codex_replaced(&out)), "{}", &out[..out.len().min(600)]);
+    let mcp = json!({"hook_event_name":"PostToolUse","tool_name":"mcp__partnerit__tmux_ssh_run","tool_use_id":"call_big_2","tool_input":{},"tool_response":{"content":[{"type":"text","text":big}]}});
+    let (out, _, _) = hook("codex", "PostToolUse", &s, &key, &mcp, 5000).await;
+    assert!(withheld(&codex_replaced(&out)), "{}", &out[..out.len().min(600)]);
+    let (out, code, _) = hook("codex", "PostToolUse", &app.dir.path().join("absent.sock"), &key, &p, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(withheld(&codex_replaced(&out)), "{}", &out[..out.len().min(600)]);
+    drop(big);
+
+    // Fail closed: the application down or stalled.
+    let dir = tempfile::tempdir().unwrap();
+    let stalled = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), None).await;
+    for (name, sock) in [("down", dir.path().join("absent.sock")), ("stalled", stalled)] {
+        let (out, code, took) = hook("codex", "PreToolUse", &sock, &key, &claude_pre("ls"), 800).await;
+        assert!(is_claude_deny(&out) && out.contains("fail-closed") && code == Some(0), "{name}: {out}");
+        assert!(took < Duration::from_millis(800) + LOAD_MARGIN, "{name}: took {took:?}");
+        let (out, _, _) = hook("codex", "UserPromptSubmit", &sock, &key, &json!({"prompt":"FAKE-CONTENT"}), 800).await;
+        assert!(is_block(&out) && out.contains("fail-closed"), "{name}: {out}");
+        for event in ["PostToolUse", "SessionStart", "Stop", "SessionEnd", "PermissionRequest"] {
+            let (out, code, _) = hook("codex", event, &sock, &key, &json!({"hook_event_name":event,"tool_name":"Bash"}), 800).await;
+            assert_eq!((out.as_str(), code), ("", Some(0)), "{name}: {event}");
+        }
+    }
+
+    // The records: the route, the reach (`Bash` and MCP tools verified), the oversized incidents.
+    let incidents: Vec<(String, String, String)> = app
+        .records()
+        .iter()
+        .filter(|r| matches!(r.event, Event::SecretDetected { .. }) && r.conversation.as_ref().map(|c| c.as_str()) == Some(codex.as_str()))
+        .map(|r| {
+            let d = serde_json::to_value(&r.event).unwrap()["data"].clone();
+            (d["route"].as_str().unwrap_or("").into(), d["reached"]["model"].as_str().unwrap_or("").into(), d["rule"].as_str().unwrap_or("").into())
+        })
+        .collect();
+    let too_large = partnerit_mcp::secret_hooks::UNCHECKED_TOO_LARGE;
+    let routes: Vec<(&str, &str)> = incidents.iter().map(|(r, m, _)| (r.as_str(), m.as_str())).collect();
+    assert_eq!(routes, vec![("user_prompt", "no"), ("codex_tool", "no"), ("codex_tool", "no"), ("codex_tool", "no"), ("codex_tool", "no")], "{incidents:?}");
+    assert!(incidents[3..].iter().all(|(_, _, rule)| rule == too_large), "{incidents:?}");
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(!raw.contains(&token[4..]) && !raw.contains("FAKE-OVERSIZED"));
+}
+
+fn pi_pre(tool: &str, input: Value) -> Value {
+    json!({"hook_event_name":"PreToolUse","session_id":"conv-fake-pi","cwd":"/w","tool_name":tool,"tool_input":input,"tool_use_id":"call_0"})
+}
+
+fn is_pi_deny(out: &str) -> bool {
+    let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
+    v["decision"] == json!("deny") && v["reason"].is_string() && v.as_object().is_some_and(|m| m.len() == 2)
+}
+
+/// job-oltp.1: Pi's formats through the real bridge, as the launch's generated extension reads them: a pre-tool
+/// refusal `{"decision":"deny","reason"}`, a prompt block, a replacement `{"decision":"replace","output":[…]}`, nothing
+/// for an allow; fail-closed answers in the same formats; an oversized output withheld as one text block.
+#[tokio::test(flavor = "multi_thread")]
+async fn pi_formats_through_the_bridge() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (conv, _, key) = app.launch("conv-fake-pi", CliKind::Pi);
+    let s = app.socket();
+
+    let (out, code, _) = hook("pi", "PreToolUse", &s, &key, &pi_pre("bash", json!({"command":"ssh -V"})), 3000).await;
+    assert!(is_pi_deny(&out) && code == Some(0), "{out}");
+    assert!(out.contains("application's MCP tools"), "{out}");
+    let (out, code, _) = hook("pi", "PreToolUse", &s, &key, &pi_pre("bash", json!({"command":"ls -la"})), 3000).await;
+    assert_eq!((out.as_str(), code), ("", Some(0)));
+    let (out, _, _) = hook("pi", "PreToolUse", &s, &key, &pi_pre("mcp__partnerit__partnerit_status", json!({})), 3000).await;
+    assert_eq!(out, "");
+    // Pi's credential file through its file tool `read`.
+    let (out, _, _) = hook("pi", "PreToolUse", &s, &key, &pi_pre("read", json!({"path":"/home/u/.pi/agent/auth.json"})), 3000).await;
+    assert!(is_pi_deny(&out) && out.contains("file.credential.token-file"), "{out}");
+
+    // Post-tool: the content array with its text redacted, for a shell result.
+    let payload = json!({"hook_event_name":"PostToolUse","tool_name":"bash","tool_use_id":"call_1","tool_input":{"command":"cat notes"},
+        "tool_response":[{"type":"text","text":format!("value {token}\n")}]});
+    let (out, _, _) = hook("pi", "PostToolUse", &s, &key, &payload, 3000).await;
+    let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+    assert_eq!(v, json!({"decision":"replace","output":[{"type":"text","text":"value ghp_[REDACTED:github-token:1]\n"}]}), "{out}");
+    let payload = json!({"hook_event_name":"PostToolUse","tool_name":"bash","tool_response":[{"type":"text","text":"FAKE-CONTENT"}]});
+    let (out, _, _) = hook("pi", "PostToolUse", &s, &key, &payload, 3000).await;
+    assert_eq!(out, "");
+
+    // A prompt with a secret is blocked.
+    let prompt = json!({"hook_event_name":"UserPromptSubmit","session_id":"conv-fake-pi","prompt":format!("use {token}")});
+    let (out, _, _) = hook("pi", "UserPromptSubmit", &s, &key, &prompt, 3000).await;
+    assert!(is_block(&out) && !out.contains(&token[4..]), "{out}");
+    let (out, _, _) = hook("pi", "UserPromptSubmit", &s, &key, &json!({"prompt":"FAKE-CONTENT"}), 3000).await;
+    assert_eq!(out, "");
+
+    // An oversized post-tool event: withheld by the bridge as one text block.
+    let payload = json!({"hook_event_name":"PostToolUse","tool_name":"bash","tool_use_id":"call_big",
+        "tool_response":[{"type":"text","text":oversized_text(&token, 160_000)}]});
+    let (out, _, _) = hook("pi", "PostToolUse", &s, &key, &payload, 8000).await;
+    let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+    assert_eq!(v["decision"], json!("replace"), "{}", &out[..out.len().min(300)]);
+    let blocks = v["output"].as_array().cloned().unwrap_or_default();
+    assert_eq!(blocks.len(), 1, "{v}");
+    assert_eq!(blocks[0]["type"], json!("text"));
+    assert!(blocks[0]["text"].as_str().unwrap_or_default().contains("Output withheld") && !out.contains("FAKE-OVERSIZED"), "{v}");
+
+    // Fail-closed in Pi's formats: the application is not reachable.
+    let down = app.dir.path().join("absent.sock");
+    let (out, code, _) = hook("pi", "PreToolUse", &down, &key, &pi_pre("bash", json!({"command":"ls"})), 800).await;
+    assert!(is_pi_deny(&out) && out.contains("fail-closed") && code == Some(0), "{out}");
+    let (out, _, _) = hook("pi", "UserPromptSubmit", &down, &key, &json!({"prompt":"FAKE-CONTENT"}), 800).await;
+    assert!(is_block(&out) && out.contains("fail-closed"), "{out}");
+    let (out, code, _) = hook("pi", "PostToolUse", &down, &key, &json!({"tool_name":"bash"}), 800).await;
+    assert_eq!((out.as_str(), code), ("", Some(0)));
+
+    // The records name the CLI; the secrets are on Pi's route (the audit type's "agent tool") and the prompt's.
+    let recs = app.records();
+    let hooks: Vec<Value> = recs
+        .iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conv.as_str()))
+        .filter_map(|r| match &r.event {
+            Event::AgentHook { .. } => Some(r.event.data()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((&hooks[0]["decision"], &hooks[0]["programs"], &hooks[0]["call_id"]), (&json!("deny"), &json!(["ssh"]), &json!("call_0")), "{hooks:?}");
+    let routes: Vec<(String, String)> = recs
+        .iter()
+        .filter(|r| matches!(r.event, Event::SecretDetected { .. }))
+        .map(|r| {
+            let d = serde_json::to_value(&r.event).unwrap()["data"].clone();
+            (d["route"].as_str().unwrap_or("").to_string(), d["reached"]["model"].as_str().unwrap_or("").to_string())
+        })
+        .collect();
+    let want: Vec<(String, String)> =
+        [("pi_tool", "no"), ("pi_tool", "no"), ("user_prompt", "no"), ("pi_tool", "no")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    assert_eq!(routes, want);
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(!raw.contains(&token[4..]) && !raw.contains("FAKE-CONTENT"));
 }
 
 /// job-5d5.6: the bridge reports the hook protocol, and it is the application's.
@@ -879,6 +1070,147 @@ async fn hook_bridge_fails_closed_in_both_formats() {
     assert!(is_claude_deny(&out), "{out}");
 }
 
+/// The payload OpenCode's guard plugin sends for a `shell` call (Claude-shaped, design `agent-clis-opencode.md`).
+fn opencode_pre(cmd: &str) -> Value {
+    json!({"session_id":"ses_fake","hook_event_name":"PreToolUse","tool_name":"shell","tool_input":{"command":cmd,"workdir":"/tmp","description":"FAKE-CONTENT"},
+        "tool_use_id":"call_1","cwd":"/tmp","agent":"build"})
+}
+
+fn opencode_line(out: &str) -> Value {
+    assert_eq!(out.lines().count(), 1, "one line: {out:?}");
+    serde_json::from_str(out).unwrap_or_else(|_| panic!("not JSON: {out:?}"))
+}
+
+fn is_opencode(out: &str, decision: &str) -> bool {
+    let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
+    v["decision"] == json!(decision) && (decision == "allow" || v["reason"].is_string())
+}
+
+/// job-oltp: `--cli opencode` prints one line of JSON with a `decision` for pre-tool and prompt events, an
+/// explicit `allow` among them (OpenCode's plugin refuses on silence), `replace` with the output for a post-tool
+/// event, and nothing for other events.
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_decisions_through_the_bridge() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (conv, _, key) = app.launch("conv-fake-opencode", CliKind::OpenCode);
+    let s = app.socket();
+
+    let (out, code, _) = hook("opencode", "SessionStart", &s, &key, &json!({"hook_event_name":"SessionStart","cwd":"/tmp"}), 3000).await;
+    assert_eq!((out.as_str(), code), ("", Some(0)), "other events print nothing");
+
+    // Pre-tool: a guarded program is denied, an ordinary command explicitly allowed.
+    let (out, code, _) = hook("opencode", "PreToolUse", &s, &key, &opencode_pre("env ssh -V"), 3000).await;
+    let v = opencode_line(&out);
+    assert!(is_opencode(&out, "deny") && code == Some(0), "{v}");
+    assert!(v["reason"].as_str().unwrap().contains("application's MCP tools"), "{v}");
+    let (out, _, _) = hook("opencode", "PreToolUse", &s, &key, &opencode_pre("ls -la"), 3000).await;
+    assert_eq!(opencode_line(&out), json!({"decision": "allow"}));
+    // A credential file read with OpenCode's `read` (path in `path`).
+    let read = json!({"hook_event_name":"PreToolUse","tool_name":"read","tool_input":{"path":"/home/u/.ssh/id_ed25519"},"tool_use_id":"call_2","cwd":"/tmp"});
+    let (out, _, _) = hook("opencode", "PreToolUse", &s, &key, &read, 3000).await;
+    assert!(is_opencode(&out, "deny") && out.contains("file.credential.ssh-private-key"), "{out}");
+    // The application's own MCP tool, named `<server>_<tool>`, is allowed.
+    let mcp = json!({"hook_event_name":"PreToolUse","tool_name":"partnerit_partnerit_status","tool_input":{},"tool_use_id":"call_3","cwd":"/tmp"});
+    let (out, _, _) = hook("opencode", "PreToolUse", &s, &key, &mcp, 3000).await;
+    assert_eq!(opencode_line(&out), json!({"decision": "allow"}));
+
+    // Prompt: allowed explicitly, blocked with a secret.
+    let (out, _, _) = hook("opencode", "UserPromptSubmit", &s, &key, &json!({"hook_event_name":"UserPromptSubmit","prompt":"FAKE-CONTENT"}), 3000).await;
+    assert_eq!(opencode_line(&out), json!({"decision": "allow"}));
+    let (out, _, _) = hook("opencode", "UserPromptSubmit", &s, &key, &json!({"hook_event_name":"UserPromptSubmit","prompt":format!("use {token}")}), 3000).await;
+    assert!(is_opencode(&out, "block") && out.contains("text.secret.github.token") && !out.contains(&token[4..]), "{out}");
+
+    // Post-tool: a result with a secret is replaced in its own structure; one without prints nothing.
+    let result = json!({"hook_event_name":"PostToolUse","tool_name":"partnerit_partnerit_status","tool_use_id":"call_4","tool_response":{
+        "output":format!("pong {token}"),"content":[{"type":"text","text":format!("pong {token}")}],"metadata":{"truncated":false}}});
+    let (out, _, _) = hook("opencode", "PostToolUse", &s, &key, &result, 3000).await;
+    let v = opencode_line(&out);
+    let r = "pong ghp_[REDACTED:github-token:1]";
+    assert_eq!(v, json!({"decision":"replace","output":{"output":r,"content":[{"type":"text","text":r}],"metadata":{"truncated":false}}}));
+    let shell = json!({"hook_event_name":"PostToolUse","tool_name":"shell","tool_use_id":"call_5","tool_response":{
+        "output":{"exitCode":0,"wallTimeSeconds":0.1,"output":"FAKE-CONTENT\n"},"content":[{"type":"text","text":"FAKE-CONTENT\n"}]}});
+    let (out, _, _) = hook("opencode", "PostToolUse", &s, &key, &shell, 3000).await;
+    assert_eq!(out, "");
+
+    let hooks: Vec<Value> = app
+        .records()
+        .iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(conv.as_str()))
+        .filter_map(|r| match &r.event {
+            Event::AgentHook { .. } => Some(r.event.data()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hooks.len(), 9, "{hooks:?}");
+    assert!(hooks.iter().all(|h| h["cli"] == json!("opencode")), "{hooks:?}");
+    assert_eq!((&hooks[1]["tool"], &hooks[1]["programs"], &hooks[1]["decision"]), (&json!("shell"), &json!(["ssh"]), &json!("deny")));
+    assert_eq!((&hooks[2]["basis"], &hooks[2]["decision"]), (&json!("no"), &json!("allow")));
+    assert_eq!(hooks[7]["output_replaced"], json!(true));
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(!raw.contains("FAKE-CONTENT") && !raw.contains(&token[4..]));
+}
+
+/// job-oltp: with `--cli opencode` the watchdog and every fail-closed path print OpenCode's refusal and block
+/// forms; a post-tool event prints nothing (the plugin then leaves the result unchanged).
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_hook_bridge_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("k");
+    std::fs::write(&key, "ab".repeat(32)).unwrap();
+    let down = dir.path().join("absent.sock");
+    let stalled = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), None).await;
+    let garbage = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), Some("garbage\n")).await;
+    let bound = 800;
+    for (name, sock) in [("down", &down), ("stalled (watchdog)", &stalled), ("garbage", &garbage)] {
+        let (out, code, took) = hook("opencode", "PreToolUse", sock, &key, &opencode_pre("ls"), bound).await;
+        let v = opencode_line(&out);
+        assert!(is_opencode(&out, "deny") && code == Some(0), "{name}: {v}");
+        assert!(v["reason"].as_str().unwrap().contains("fail-closed"), "{name}: {v}");
+        assert!(took < Duration::from_millis(bound) + LOAD_MARGIN, "{name}: took {took:?}");
+        let (out, _, _) = hook("opencode", "UserPromptSubmit", sock, &key, &json!({"prompt":"FAKE-CONTENT"}), bound).await;
+        assert!(is_opencode(&out, "block") && out.contains("fail-closed"), "{name}: {out}");
+        let (out, code, _) = hook("opencode", "PostToolUse", sock, &key, &json!({"tool_name":"shell","tool_response":{"content":[]}}), bound).await;
+        assert_eq!((out.as_str(), code), ("", Some(0)), "{name}");
+    }
+}
+
+/// job-oltp: an oversized OpenCode post-tool event is withheld in OpenCode's result frame, without any key or
+/// string of the original output.
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_oversized_results_are_withheld_in_its_frame() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (_, _, key) = app.launch("conv-fake-big-opencode", CliKind::OpenCode);
+    let s = app.socket();
+    let big = oversized_text(&token, 160_000);
+    let withheld = |t: &str| t.contains("Output withheld by the PartnerIT application") && !t.contains("FAKE-OVERSIZED") && !t.contains(&token[4..]);
+    let shell = json!({"tool_name":"shell","tool_use_id":"call_big_1","tool_input":{"command":"cat big.txt"},"tool_response":{
+        "output":{"exitCode":0,"wallTimeSeconds":1.5,"fullOutputPath":"/tmp/FAKE-OVERSIZED-path","output":big},
+        "content":[{"type":"text","text":big}],"metadata":{"FAKE-OVERSIZED-key":"x"}}});
+    let (out, code, _) = hook("opencode", "PostToolUse", &s, &key, &shell, 5000).await;
+    assert_eq!(code, Some(0));
+    assert!(withheld(&out), "{}", &out[..out.len().min(600)]);
+    let v = opencode_line(&out);
+    assert_eq!(v["decision"], json!("replace"));
+    let o = &v["output"];
+    assert_eq!((&o["output"]["exitCode"], &o["output"]["wallTimeSeconds"]), (&json!(0), &json!(1.5)), "{o}");
+    assert!(withheld(o["output"]["output"].as_str().unwrap_or_default()) && o.get("metadata").is_none(), "{o}");
+    assert!(o["content"].as_array().is_some_and(|a| a.len() == 1 && a[0]["type"] == json!("text")), "{o}");
+    let mcp = json!({"tool_name":"partnerit_tmux_ssh_run","tool_use_id":"call_big_2","tool_response":{"output":big,"content":[{"type":"text","text":big}]}});
+    let (out, _, _) = hook("opencode", "PostToolUse", &s, &key, &mcp, 5000).await;
+    let o = opencode_line(&out)["output"].clone();
+    assert!(withheld(o["output"].as_str().unwrap_or_default()) && withheld(o["content"][0]["text"].as_str().unwrap_or_default()), "{o}");
+    // The incidents: unchecked, and replaced in the structure OpenCode honours for every tool.
+    let reach: Vec<String> = app
+        .records()
+        .iter()
+        .filter(|r| matches!(r.event, Event::SecretDetected { .. }))
+        .map(|r| serde_json::to_value(&r.event).unwrap()["data"]["reached"]["model"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(reach, ["no", "no"]);
+}
+
 /// job-gpf: the launch's current directory follows the `cwd` its CLI reports with any hook event (Copilot CLI's `/cd`),
 /// the change is recorded and announced, and a held command is measured in the directory it would run in: the event's
 /// own `cwd`, or the last known one when a payload has none. job-4ga: the end of a launch says how it ended.
@@ -1207,6 +1539,38 @@ async fn a_client_with_initialize_is_counted_by_it_alone() {
     hook("copilot", "sessionStart", &app.socket(), &key, &json!({"source":"new"}), 3000).await;
     assert!(app.host.guard_state(&conv).unwrap().guarded());
     b.finish().await;
+}
+
+/// Work package C1 (job-oltp, design agent-clis-codex.md E11): Codex CLI 0.177.4 opens with `server/discover` (id 0,
+/// the 2026-07-28 lifecycle) and then speaks the standard lifecycle (`initialize`, `notifications/initialized`,
+/// `tools/list`). The lines are the ones Codex sent to a logging server (`codex debug prompt-input`, 2026-12-15). The
+/// host answers each request, closes nothing, and the tools work afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_opens_with_server_discover_and_then_initializes() {
+    let app = App::start(PeerCheck::default());
+    let (conv, token, _) = app.launch("conv-fake-codex-mcp", CliKind::Codex);
+    let mut b = Bridge::spawn(&app.socket(), &token);
+    let caps = json!({"experimental":{"codex/auth-change":{}},"extensions":{"codex/connection-lease":{}},"elicitation":{"form":{},"url":{}}});
+    let info = json!({"name":"codex-mcp-client","title":"Codex","version":"0.177.4"});
+    let discover = b
+        .request(
+            0,
+            "server/discover",
+            json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":info,"io.modelcontextprotocol/clientCapabilities":caps}}),
+        )
+        .await;
+    // A result or an error both let Codex go on to `initialize` (the spike's server answered an error); the host answers.
+    assert!(discover["result"].is_object() || discover["error"].is_object(), "{discover}");
+    let init = b.request(1, "initialize", json!({"protocolVersion":"2025-06-18","capabilities":caps,"clientInfo":info})).await;
+    assert_eq!(init["result"]["serverInfo"]["name"], json!("partnerit"), "{init}");
+    b.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+    let list = b.request(2, "tools/list", json!({"_meta":{"progressToken":0}})).await;
+    assert_eq!(list["result"]["tools"][0]["name"], json!("partnerit_status"), "{list}");
+    let (err, text) = b.call(3, "partnerit_status", json!({})).await;
+    assert!(!err && text.contains(conv.as_str()), "{text}");
+    assert!(app.host.guard_state(&conv).unwrap().mcp_initialized);
+    let (code, _) = b.finish().await;
+    assert_eq!(code, Some(0));
 }
 
 /// job-8vg.25: `/mcp` reconnect restarts the bridge with a token that was used. The token stays single-use; the second

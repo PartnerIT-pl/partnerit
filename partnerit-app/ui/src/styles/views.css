@@ -1110,6 +1110,29 @@
   font-size: var(--text-sm);
 }
 
+/* The five CLIs one under the other, each on one line: the button, the name, its state. The names share one width
+   (em, so it grows with the text scale), so the states start in a column; a long state wraps in its own column. */
+.agent-clis {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 0;
+}
+
+.agent-cli {
+  display: grid;
+  grid-template-columns: auto minmax(7.5em, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: var(--space-2);
+}
+
+.agent-cli > input {
+  align-self: center;
+}
+
+.agent-cli > .choice-note {
+  overflow-wrap: anywhere;
+}
+
 /* The agent CLIs of the core in use: a small titled list under the row's words; the icon and the words carry the
    state, the colour of the icon only repeats it. */
 .core-clis {

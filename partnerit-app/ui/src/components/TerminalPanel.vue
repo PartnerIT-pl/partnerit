@@ -3,12 +3,14 @@ import { computed, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError } from '../api'
 import { cliAdvice } from '../agent-clis'
+import { refusalTexts, warningParts } from '../launch-texts.ts'
 import { agentOf, endedOf, sessionOf } from '../services'
 import { elsewhere } from '../workspace'
 import CoreElsewhere from './CoreElsewhere.vue'
 import { agentEndText, closeText, errorText } from '../text'
 import { withKeys } from '../keyboard'
 import { closeTab, type Tab } from '../workspace'
+import CodeText from './ui/CodeText.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -60,12 +62,21 @@ const paused = computed(() => Boolean(viewed.value?.paused))
 const problem = ref<string | null>(null)
 // The question of ssh that this tab's session caused, when it is the one shown (ssh-questions.ts): over the terminal.
 const asked = computed(() => (currentTab.value === props.tab ? currentQuestion.value : null))
-// An agent launch the core refused for its CLI: what to do on the core's computer, under the refusal.
+// An agent launch the core refused for its CLI: what to do on the core's computer, under the refusal. A refusal of the
+// launch's preparation that the page knows (launch-texts.ts: Codex's keyring login, Codex's guard hooks) says itself
+// in the place of the generic error, with what to do under it.
+const refusal = computed(() => {
+  const e = session.state.status === 'error' ? session.state.error : null
+  const d = (e?.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
+  return e?.code === 'agent_start_failed' && typeof d.detail === 'string' ? refusalTexts(t, d.detail) : null
+})
 const cliFix = computed(() => {
   const e = session.state.status === 'error' ? session.state.error : null
+  if (refusal.value) return refusal.value.fix
   if (!e || (e.code !== 'agent_cli_missing' && e.code !== 'agent_cli_not_logged_in')) return null
   const d = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
   return cliAdvice(t, {
+    command: typeof d.command === 'string' ? d.command : null,
     installed: e.code === 'agent_cli_not_logged_in',
     outside_path: typeof d.outside_path === 'string' ? d.outside_path : null,
     login: e.code === 'agent_cli_not_logged_in' ? 'not_logged_in' : null,
@@ -161,8 +172,8 @@ watch(
         <PathText :path="agent.current_directory" />
       </span>
     </p>
-    <!-- The launch's warnings, folded under the bar until asked for: the texts come from the launch, in English, as the
-         window shows other backend messages (the sync panel's warnings). -->
+    <!-- The launch's warnings, folded under the bar until asked for: the launch sends them in English, and the page says
+         the ones it knows in the user's language, their paths and names as code (launch-texts.ts). -->
     <section
       v-if="!ended && agent && warnings.length"
       v-show="warningsOpen"
@@ -174,7 +185,7 @@ watch(
       data-testid="agent-warnings"
     >
       <ul class="term-warnings-list">
-        <li v-for="(w, i) in warnings" :key="i" data-testid="agent-warning">{{ w }}</li>
+        <li v-for="(w, i) in warnings" :key="i" data-testid="agent-warning"><CodeText :parts="warningParts(t, w)" /></li>
       </ul>
     </section>
     <div
@@ -216,10 +227,8 @@ watch(
     <p v-else-if="session.state.status === 'error' && session.state.error" class="term-status" data-tone="danger" role="alert">
       <Icon name="alert" />
       <span class="term-status-text">
-        <span data-testid="terminal-error">{{ errorText(t, te, session.state.error) }}</span>
-        <span v-if="cliFix" class="term-status-hint" data-testid="terminal-error-hint">
-          {{ cliFix.before }} <code class="core-literal">{{ cliFix.literal }}</code>{{ cliFix.after }}
-        </span>
+        <span data-testid="terminal-error">{{ refusal ? refusal.text : errorText(t, te, session.state.error) }}</span>
+        <span v-if="cliFix" class="term-status-hint" data-testid="terminal-error-hint"><CodeText :parts="cliFix" /></span>
       </span>
     </p>
     <!-- An agent's tab says how it ended in the bar above; while its launch is still listed, its end is being settled. -->

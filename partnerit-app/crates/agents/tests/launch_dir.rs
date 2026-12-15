@@ -2,7 +2,7 @@
 // Unix-only test: Unix permissions, sockets or shells (job-8vg.26).
 #![cfg(unix)]
 
-use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, CLAUDE_EVENTS, COPILOT_EVENTS, INSTRUCTIONS};
+use partnerit_agents::{codex, prepare, Bridges, LaunchRequest, Mode, CLAUDE_EVENTS, CODEX_EVENTS, COPILOT_EVENTS, INSTRUCTIONS};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::{CliKind, LaunchTable};
 use serde_json::Value;
@@ -45,8 +45,13 @@ struct Fx {
 /// rename does not help (the inode is the same), so the file is written under a temporary name, closed, and
 /// then probed until an `exec` succeeds, which means no stray copy of the descriptor is left (job-j8s).
 fn stand_in(path: &Path, version_line: &str) {
+    executable(path, &format!("#!/bin/sh\necho '{version_line}'\n"));
+}
+
+/// Writes an executable script (see [`stand_in`] for why it is probed until it can be run).
+fn executable(path: &Path, script: &str) {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, format!("#!/bin/sh\necho '{version_line}'\n")).unwrap();
+    std::fs::write(&tmp, script).unwrap();
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::rename(&tmp, path).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -59,6 +64,27 @@ fn stand_in(path: &Path, version_line: &str) {
     }
 }
 
+/// A stand-in for `codex app-server` (work package C1): answers `initialize`, and lists every trust key of the
+/// launch's `config.toml` with the trust status `trust` and `enabled: true`. Any other subcommand fails.
+fn fake_codex(path: &Path, trust: &str) {
+    executable(
+        path,
+        &format!(
+            r#"#!/bin/sh
+[ "$1" = app-server ] || exit 64
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{{"id":1,"result":{{}}}}' ;;
+    *'"method":"hooks/list"'*)
+      list=$(grep -o "$CODEX_HOME/config.toml:[a-z_]*:[0-9]*:[0-9]*" "$CODEX_HOME/config.toml" | sort -u | sed 's/.*/{{"key":"&","trustStatus":"{trust}","enabled":true}}/' | paste -sd, -)
+      printf '{{"id":2,"result":{{"data":[{{"hooks":[%s],"warnings":[],"errors":[]}}]}}}}\n' "$list" ;;
+  esac
+done
+"#
+        ),
+    );
+}
+
 impl Fx {
     fn new() -> Fx {
         let base = tempfile::Builder::new().prefix("partnerit-a-").tempdir().unwrap();
@@ -69,13 +95,17 @@ impl Fx {
         let helpers = base.path().join("opt-partnerit");
         std::fs::create_dir_all(&helpers).unwrap();
         stand_in(&helpers.join("partnerit-core"), &format!("partnerit-hook-bridge 0.0.0-fake protocol {}", partnerit_mcp::HOOK_PROTOCOL));
+        fake_codex(&helpers.join("codex"), "trusted");
+        // The working directory of `request`: Codex's hook check runs there.
+        std::fs::create_dir_all(base.path().join("work dir")).unwrap();
         Fx { base, home, table: LaunchTable::default(), helpers }
     }
 
     fn request(&self, cli: CliKind, mode: Mode, conv: &str) -> LaunchRequest {
         LaunchRequest {
             cli,
-            program: PathBuf::from(cli.as_str()),
+            // Codex launches run `codex app-server` before they are handed over: the stand-in answers for it.
+            program: if cli == CliKind::Codex { self.helpers.join("codex") } else { PathBuf::from(cli.as_str()) },
             workdir: self.base.path().join("work dir"),
             conversation: ConversationId::native(conv).unwrap(),
             mode,
@@ -707,4 +737,424 @@ fn copilot_warns_when_the_project_turns_all_hooks_off() {
         partnerit_agents::workspace_hooks_off(&sub),
         [sub.join(".claude/settings.json"), work.join(".github/copilot/settings.local.json")]
     );
+}
+
+// ---- Codex CLI (work package C1, design agent-clis-codex.md) ----
+
+fn read_toml(p: &Path) -> toml::Table {
+    std::fs::read_to_string(p).unwrap().parse::<toml::Table>().unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+/// The values of the `-c key=value` options of an argument list.
+fn overrides(args: &[String]) -> Vec<String> {
+    args.windows(2).filter(|w| w[0] == "-c").map(|w| w[1].clone()).collect()
+}
+
+/// The trust hash of design E9, computed by Codex 0.177.4 for this command (`hooks/list` `currentHash`).
+#[test]
+fn the_codex_hook_hash_matches_the_vector_codex_computed() {
+    assert_eq!(
+        codex::codex_hook_hash("pre_tool_use", "/tmp/claude-1000/s/164794050496/scratchpad/bin/loghook.sh PreToolUse", 30),
+        "sha256:9d3f401da962a812e6aaa6491960ac83bcc573c3193ce88525e1f35dceb30b89"
+    );
+}
+
+/// A print launch of Codex: its own home with the configuration, the hooks and their trust, the rules; the command
+/// line with the session flags and the prompt last; `CODEX_HOME`; nothing written under the user's home.
+#[test]
+fn codex_print_launch_directory() {
+    let fx = Fx::new();
+    let before = listing(&fx.home);
+    let req = fx.request(CliKind::Codex, Mode::Print { prompt: "say hi".into() }, "conv-fake-codex-1");
+    let secrets = fx.table.register(&req.conversation, CliKind::Codex).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert!(l.warnings().is_empty(), "{:?}", l.warnings());
+    let d = l.dir().to_path_buf();
+    let h = std::fs::canonicalize(d.join("codex-home")).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["codex-home", "hook.key", "mcp.json", "mcp.token"]);
+    for p in [&d, &h, &h.join("rules")] {
+        assert_eq!(mode(p), 0o700, "{}", p.display());
+    }
+    for p in [h.join("config.toml"), h.join("rules/partnerit.rules"), d.join("mcp.token"), d.join("hook.key")] {
+        assert_eq!(mode(&p), 0o600, "{}", p.display());
+    }
+    // No login file of the user's (the fake home has no ~/.codex): no link.
+    assert!(std::fs::symlink_metadata(h.join("auth.json")).is_err());
+
+    let c = read_toml(&h.join("config.toml"));
+    assert_eq!(c["developer_instructions"].as_str(), Some(INSTRUCTIONS.as_str()));
+    let server = &c["mcp_servers"]["partnerit"];
+    let bridge = fx.helpers.join("partnerit-core");
+    assert_eq!(server["command"].as_str(), Some(bridge.to_str().unwrap()));
+    let args: Vec<&str> = server["args"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(args, ["mcp-bridge", "--socket", req.bridges.socket.to_str().unwrap(), "--token-file", d.join("mcp.token").to_str().unwrap()]);
+    assert_eq!(server["default_tools_approval_mode"].as_str(), Some("approve"));
+    assert_eq!(server["startup_timeout_sec"].as_integer(), Some(30));
+    assert_eq!(server["tool_timeout_sec"].as_integer(), Some(codex::MCP_TOOL_TIMEOUT_S as i64));
+    let config_path = h.join("config.toml");
+    for ev in CODEX_EVENTS {
+        let groups = c["hooks"][*ev].as_array().unwrap_or_else(|| panic!("{ev}"));
+        assert_eq!(groups.len(), 1, "{ev}");
+        assert!(groups[0].get("matcher").is_none(), "{ev}: every tool");
+        let handler = &groups[0]["hooks"][0];
+        let cmd = handler["command"].as_str().unwrap();
+        let timeout: u64 = if *ev == "SessionEnd" { 3 } else { 30 };
+        assert_eq!((handler["type"].as_str(), handler["timeout"].as_integer()), (Some("command"), Some(timeout as i64)), "{ev}");
+        assert!(cmd.contains(&format!("{} hook-bridge --cli codex --event {ev} ", bridge.display())) && !cmd.contains(secrets.hook_key()), "{cmd}");
+        // Fail closed for the pre-tool and prompt hooks only (Codex lets a failed hook through).
+        let wrapped = matches!(*ev, "PreToolUse" | "UserPromptSubmit");
+        assert_eq!(cmd.starts_with("/bin/sh -c '") && cmd.contains("exit 2; }'"), wrapped, "{ev}: {cmd}");
+        assert_eq!(cmd.contains("--deadline-ms 2500"), *ev == "SessionEnd", "{ev}: {cmd}");
+        let label = codex::event_label(ev);
+        let key = format!("{}:{label}:0:0", config_path.display());
+        assert_eq!(c["hooks"]["state"][&key]["trusted_hash"].as_str(), Some(codex::codex_hook_hash(label, cmd, timeout).as_str()), "{key}");
+    }
+    assert_eq!(c["hooks"]["state"].as_table().unwrap().len(), CODEX_EVENTS.len());
+    for f in ["browser_use", "browser_use_external", "in_app_browser", "computer_use", "unified_exec_tty"] {
+        assert_eq!(c["features"][f].as_bool(), Some(false), "{f}");
+    }
+    assert_eq!(c["features"]["hooks"].as_bool(), Some(true));
+    assert_eq!((c["approval_policy"].as_str(), c["sandbox_mode"].as_str()), (Some("never"), Some("workspace-write")));
+    assert!(c.get("skills").is_none(), "the fake home has no ~/.agents/skills");
+
+    let rules = std::fs::read_to_string(h.join("rules/partnerit.rules")).unwrap();
+    assert!(rules.contains("prefix_rule(") && rules.contains("decision = \"forbidden\""), "{rules}");
+    for p in ["\"ssh\"", "\"scp\"", "\"bd\"", "\"partnerit-core\"", "\"chromium\"", "\"xdotool\""] {
+        assert!(rules.contains(p), "{p}: {rules}");
+    }
+
+    let a = l.args();
+    assert_eq!(&a[..3], ["exec", "--skip-git-repo-check", "--ephemeral"]);
+    assert!(has_pair(a, "--enable", "hooks"));
+    for f in ["browser_use", "browser_use_external", "in_app_browser", "computer_use", "unified_exec_tty"] {
+        assert!(has_pair(a, "--disable", f), "{f}");
+    }
+    let o = overrides(a);
+    let socket = req.bridges.socket.to_str().unwrap();
+    let token = d.join("mcp.token");
+    for want in [
+        format!("mcp_servers.partnerit.command=\"{}\"", bridge.display()),
+        format!("mcp_servers.partnerit.args=[\"mcp-bridge\", \"--socket\", \"{socket}\", \"--token-file\", \"{}\"]", token.display()),
+        "mcp_servers.partnerit.default_tools_approval_mode=\"approve\"".to_string(),
+        "mcp_servers.partnerit.startup_timeout_sec=30".to_string(),
+        format!("mcp_servers.partnerit.tool_timeout_sec={}", codex::MCP_TOOL_TIMEOUT_S),
+        "mcp_servers.partnerit.enabled=true".to_string(),
+    ] {
+        assert!(o.contains(&want), "{want}: {o:?}");
+    }
+    let instructions = o.iter().find_map(|v| v.strip_prefix("developer_instructions=")).unwrap();
+    let parsed: toml::Table = format!("x = {instructions}").parse().unwrap();
+    assert_eq!(parsed["x"].as_str(), Some(INSTRUCTIONS.as_str()), "the override is the instructions as a TOML string");
+    assert!(!a.contains(&"--no-daemon".to_string()));
+    assert!(has_pair(a, "--model", "haiku"));
+    assert_eq!(&a[a.len() - 3..], ["--output-format", "stream-json", "say hi"], "the prompt is last");
+    assert_eq!(l.env().get("CODEX_HOME").map(PathBuf::from), Some(h.clone()));
+    assert!(!l.describe().contains(secrets.mcp_token()) && !l.describe().contains(secrets.hook_key()));
+
+    drop(l);
+    assert!(!d.exists(), "the directory is removed at the end");
+    assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+}
+
+/// An interactive Codex launch: `--no-daemon` (design E17), no print-mode policy, no prompt of its own (a first prompt
+/// comes in the extra arguments, last).
+#[test]
+fn codex_interactive_launch() {
+    let fx = Fx::new();
+    let mut req = fx.request(CliKind::Codex, Mode::Interactive, "conv-fake-codex-2");
+    req.extra_args = vec!["first prompt".into()];
+    let secrets = fx.table.register(&req.conversation, CliKind::Codex).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    let a = l.args();
+    assert_eq!(a[0], "--no-daemon");
+    assert!(!a.contains(&"exec".to_string()) && has_pair(a, "--enable", "hooks"));
+    assert_eq!(a.last().map(String::as_str), Some("first prompt"));
+    let c = read_toml(&l.dir().join("codex-home/config.toml"));
+    assert!(c.get("approval_policy").is_none() && c.get("sandbox_mode").is_none(), "the user's own setting applies");
+}
+
+/// The enclosing Codex session's variables are removed from a launch; the Codex credentials are not.
+#[test]
+fn codex_session_variables_are_removed_and_credentials_kept() {
+    let fx = Fx::new();
+    let req = fx.request(CliKind::Codex, Mode::Interactive, "conv-fake-codex-env");
+    let secrets = fx.table.register(&req.conversation, CliKind::Codex).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    // Whatever of these this test process has (the names themselves are checked in the crate's unit test).
+    for (k, _) in std::env::vars() {
+        match k.as_str() {
+            "CODEX_THREAD_ID" | "CODEX_SANDBOX" | "CODEX_SANDBOX_NETWORK_DISABLED" => assert!(l.env_remove().contains(&k), "{k}"),
+            "CODEX_API_KEY" | "CODEX_ACCESS_TOKEN" => assert!(!l.env_remove().contains(&k), "{k}"),
+            _ => {}
+        }
+    }
+    // The launch's own home wins over a CODEX_HOME the process has.
+    assert_eq!(l.env().get("CODEX_HOME").map(PathBuf::from), Some(std::fs::canonicalize(l.dir().join("codex-home")).unwrap()));
+}
+
+/// Without the user's configuration (the test driver): the login link is made all the same (the login is needed), the
+/// user's settings stay out, and every skill of `~/.agents/skills` is turned off.
+#[test]
+fn codex_without_the_user_configuration_turns_off_the_agents_skills() {
+    if std::env::var_os("CODEX_HOME").is_some() {
+        eprintln!("skipped: CODEX_HOME is set in this environment, so the fake user home is not the Codex home");
+        return;
+    }
+    let fx = Fx::new();
+    let user = fx.home.join(".codex");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("auth.json"), "{\"fake\": true}").unwrap();
+    std::fs::write(user.join("config.toml"), "model = \"fake-model\"\ncli_auth_credentials_store = \"file\"\n").unwrap();
+    for s in ["tmux", "win-rdp"] {
+        std::fs::create_dir_all(fx.home.join(".agents/skills").join(s)).unwrap();
+        std::fs::write(fx.home.join(".agents/skills").join(s).join("SKILL.md"), "fake skill").unwrap();
+    }
+    std::fs::create_dir_all(fx.home.join(".agents/skills/not-a-skill")).unwrap();
+    let before = listing(&fx.home);
+    let req = fx.request(CliKind::Codex, Mode::Interactive, "conv-fake-codex-3");
+    let secrets = fx.table.register(&req.conversation, CliKind::Codex).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    let h = l.dir().join("codex-home");
+    assert!(std::fs::symlink_metadata(h.join("auth.json")).unwrap().is_symlink(), "a link, never a copy");
+    assert_eq!(std::fs::read_link(h.join("auth.json")).unwrap(), user.join("auth.json"));
+    let c = read_toml(&h.join("config.toml"));
+    assert!(c.get("model").is_none() && c.get("cli_auth_credentials_store").is_none(), "the user's settings stay out");
+    let rules: Vec<(String, bool)> = c["skills"]["config"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["path"].as_str().unwrap().to_string(), r["enabled"].as_bool().unwrap()))
+        .collect();
+    let skill = |s: &str| fx.home.join(".agents/skills").join(s).join("SKILL.md").to_string_lossy().into_owned();
+    assert_eq!(rules, [(skill("tmux"), false), (skill("win-rdp"), false)]);
+    assert!(l.warnings().is_empty(), "{:?}", l.warnings());
+    for e in ["hooks.json", "skills", "plugins"] {
+        assert!(std::fs::symlink_metadata(h.join(e)).is_err(), "{e}");
+    }
+    drop(l);
+    assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+}
+
+/// Owner's decision 2026-12-15 (Codex design, open question 1): a Codex login kept in the system keyring cannot be
+/// reached from a launch's own `CODEX_HOME`, so the launch is refused with the advice, and nothing is left behind.
+#[test]
+fn codex_with_a_keyring_login_is_refused_with_advice() {
+    if std::env::var_os("CODEX_HOME").is_some() || partnerit_agents::cli_state::CODEX_TOKEN_VARS.iter().any(|k| std::env::var_os(k).is_some()) {
+        eprintln!("skipped: CODEX_HOME or a Codex token variable is set in this environment");
+        return;
+    }
+    let fx = Fx::new();
+    let user = fx.home.join(".codex");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n").unwrap();
+    let before = listing(&fx.home);
+    let req = fx.request(CliKind::Codex, Mode::Interactive, "conv-fake-codex-keyring");
+    let secrets = fx.table.register(&req.conversation, CliKind::Codex).unwrap();
+    let e = prepare(&req, &secrets).err().expect("refused");
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+    let text = e.to_string();
+    assert!(text.contains("system keyring") && text.contains("cli_auth_credentials_store = \"file\"") && text.contains("CODEX_API_KEY"), "{text}");
+    assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+    assert!(std::fs::read_dir(&req.runtime_dir).map(|d| d.count() == 0).unwrap_or(true), "the launch directory is gone");
+
+    // Which stores count as a keyring login: `keyring`, and `auto` without an `auth.json`.
+    use partnerit_agents::codex::keyring_login;
+    assert!(keyring_login(Some("keyring"), true) && keyring_login(Some("auto"), false));
+    assert!(!keyring_login(Some("auto"), true) && !keyring_login(Some("file"), false) && !keyring_login(None, false));
+}
+
+/// With the user's configuration (the window): the user's `config.toml` is the base (instructions after the user's,
+/// their MCP servers kept, ours replacing one of the same name), the user's hooks keep their places and their trust
+/// under the launch's paths, other trust entries stay, `hooks.json` is copied, rule files, skills and plugins are linked
+/// per entry, and nothing is written under the user's home.
+#[test]
+fn codex_with_the_user_configuration_merges_the_users_config_and_links_their_pieces() {
+    if std::env::var_os("CODEX_HOME").is_some() {
+        eprintln!("skipped: CODEX_HOME is set in this environment, so the fake user home is not the Codex home");
+        return;
+    }
+    let fx = Fx::new();
+    let user = fx.home.join(".codex");
+    for d in ["rules", "skills/my-skill", "skills/.system/bundled", "plugins/fake-plugin"] {
+        std::fs::create_dir_all(user.join(d)).unwrap();
+    }
+    std::fs::write(user.join("auth.json"), "{\"fake\": true}").unwrap();
+    let user_key = format!("{}/config.toml:pre_tool_use:0:0", user.display());
+    let json_key = format!("{}/hooks.json:stop:0:0", user.display());
+    let plugin_key = "/srv/fake-plugin/hooks.json:stop:0:0";
+    std::fs::write(
+        user.join("config.toml"),
+        format!(
+            r#"model = "fake-model"
+developer_instructions = "FAKE user instructions"
+cli_auth_credentials_store = "auto"
+
+[mcp_servers.partnerit]
+command = "fake-own-server"
+
+[mcp_servers.mine]
+command = "fake-mine"
+
+[[hooks.PreToolUse]]
+matcher = "Bash"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "fake-user-hook"
+
+[hooks.state."{user_key}"]
+trusted_hash = "sha256:fake-user-hash"
+
+[hooks.state."{json_key}"]
+enabled = false
+
+[hooks.state."{plugin_key}"]
+trusted_hash = "sha256:fake-plugin-hash"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(user.join("hooks.json"), "{\"hooks\": {}}").unwrap();
+    std::fs::write(user.join("rules/mine.rules"), "# fake").unwrap();
+    std::fs::write(user.join("rules/partnerit.rules"), "# fake, named like ours").unwrap();
+    std::fs::write(user.join("rules/notes.txt"), "not a rules file").unwrap();
+    std::fs::write(user.join("AGENTS.md"), "fake personal instructions").unwrap();
+    let before = listing(&fx.home);
+
+    let mut req = fx.request(CliKind::Codex, Mode::Interactive, "conv-fake-codex-user");
+    req.user_config = true;
+    let secrets = fx.table.register(&req.conversation, CliKind::Codex).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    let h = std::fs::canonicalize(l.dir().join("codex-home")).unwrap();
+    assert_eq!(std::fs::read_link(h.join("auth.json")).unwrap(), user.join("auth.json"));
+    let c = read_toml(&h.join("config.toml"));
+    assert_eq!(c["model"].as_str(), Some("fake-model"));
+    assert_eq!(c["developer_instructions"].as_str().unwrap(), format!("FAKE user instructions\n\n{}", *INSTRUCTIONS));
+    assert_eq!(c["mcp_servers"]["mine"]["command"].as_str(), Some("fake-mine"));
+    assert_eq!(c["mcp_servers"]["partnerit"]["command"].as_str(), Some(fx.helpers.join("partnerit-core").to_str().unwrap()));
+    let pre = c["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre.len(), 2);
+    assert_eq!(pre[0]["hooks"][0]["command"].as_str(), Some("fake-user-hook"), "the user's group keeps its place");
+    let state = c["hooks"]["state"].as_table().unwrap();
+    let launch_config = h.join("config.toml");
+    assert_eq!(state[&format!("{}:pre_tool_use:0:0", launch_config.display())]["trusted_hash"].as_str(), Some("sha256:fake-user-hash"));
+    assert_eq!(state[&format!("{}/hooks.json:stop:0:0", h.display())]["enabled"].as_bool(), Some(false));
+    assert_eq!(state[plugin_key]["trusted_hash"].as_str(), Some("sha256:fake-plugin-hash"));
+    assert!(!state.contains_key(&user_key) && !state.contains_key(&json_key), "no key names the user's own files");
+    let ours = state[&format!("{}:pre_tool_use:1:0", launch_config.display())]["trusted_hash"].as_str().unwrap();
+    assert_eq!(ours, codex::codex_hook_hash("pre_tool_use", pre[1]["hooks"][0]["command"].as_str().unwrap(), 30));
+    assert!(c.get("skills").is_none(), "the user's skills stay on");
+
+    assert!(!std::fs::symlink_metadata(h.join("hooks.json")).unwrap().is_symlink() && mode(&h.join("hooks.json")) == 0o600);
+    assert_eq!(std::fs::read(h.join("hooks.json")).unwrap(), std::fs::read(user.join("hooks.json")).unwrap());
+    assert_eq!(std::fs::read_link(h.join("rules/mine.rules")).unwrap(), user.join("rules/mine.rules"));
+    assert!(!std::fs::symlink_metadata(h.join("rules/partnerit.rules")).unwrap().is_symlink(), "the application's own rules file");
+    assert!(std::fs::symlink_metadata(h.join("rules/notes.txt")).is_err());
+    assert_eq!(std::fs::read_link(h.join("skills/my-skill")).unwrap(), user.join("skills/my-skill"));
+    assert!(std::fs::symlink_metadata(h.join("skills/.system")).is_err(), "Codex writes its bundled skills into its own home");
+    assert!(!std::fs::symlink_metadata(h.join("skills")).unwrap().is_symlink(), "linked per entry, not as a directory");
+    assert_eq!(std::fs::read_link(h.join("plugins/fake-plugin")).unwrap(), user.join("plugins/fake-plugin"));
+    assert!(std::fs::symlink_metadata(h.join("AGENTS.md")).is_err(), "the user's personal instructions are not brought");
+
+    let w = l.warnings();
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!(w.iter().any(|x| x.contains("MCP server named partnerit is replaced")), "{w:?}");
+    assert!(w.iter().any(|x| x.contains("rules/partnerit.rules")), "{w:?}");
+    drop(l);
+    assert_eq!(listing(&fx.home), before, "nothing was written into the home directory");
+}
+
+/// The hook check refuses a launch whose hooks Codex would not run, and fails closed when it cannot ask: no answer in
+/// time, an error for `hooks/list` (a Codex without it), no program. A refused launch leaves no directory.
+#[test]
+fn codex_launch_is_refused_unless_codex_trusts_every_hook() {
+    let fx = Fx::new();
+    let mut req = fx.request(CliKind::Codex, Mode::Interactive, "conv-fake-codex-check");
+    let secrets = fx.table.register(&req.conversation, CliKind::Codex).unwrap();
+    let untrusted = fx.base.path().join("codex-untrusted");
+    fake_codex(&untrusted, "untrusted");
+    req.program = untrusted;
+    let e = prepare(&req, &secrets).expect_err("untrusted hooks").to_string();
+    assert!(e.contains("would not run the application's guard hooks") && e.contains("pre_tool_use: untrusted") && e.contains("refused"), "{e}");
+    assert!(std::fs::read_dir(&req.runtime_dir).unwrap().next().is_none(), "no launch directory is left");
+
+    let silent = fx.base.path().join("codex-silent");
+    // Only for `app-server`: `executable` runs the file once without arguments.
+    executable(&silent, "#!/bin/sh\n[ \"$1\" = app-server ] || exit 64\nexec sleep 30\n");
+    let failing = fx.base.path().join("codex-old");
+    executable(
+        &failing,
+        "#!/bin/sh\nwhile IFS= read -r line; do case \"$line\" in *'\"id\":1'*) echo '{\"id\":1,\"result\":{}}';; *'\"id\":2'*) echo '{\"id\":2,\"error\":{\"code\":-32600,\"message\":\"unknown variant hooks/list\"}}';; esac; done\n",
+    );
+    let env = std::collections::BTreeMap::new();
+    let keys = vec!["/fake/config.toml:pre_tool_use:0:0".to_string()];
+    let work = fx.base.path();
+    let t = std::time::Instant::now();
+    let e = codex::check_codex_hooks(&silent, &[], &env, &[], work, &keys, std::time::Duration::from_millis(500)).unwrap_err().to_string();
+    assert!(e.contains("did not list its hooks") && e.contains("could not check"), "{e}");
+    assert!(t.elapsed() < std::time::Duration::from_secs(10), "bounded: {:?}", t.elapsed());
+    let e = codex::check_codex_hooks(&failing, &[], &env, &[], work, &keys, std::time::Duration::from_secs(10)).unwrap_err().to_string();
+    assert!(e.contains("answered hooks/list with an error") && e.contains("unknown variant"), "{e}");
+    let e = codex::check_codex_hooks(&fx.base.path().join("no-codex"), &[], &env, &[], work, &keys, std::time::Duration::from_secs(10)).unwrap_err().to_string();
+    assert!(e.contains("could not be started"), "{e}");
+}
+
+/// The installed Codex CLI (skipped when `codex` is not on PATH; no model call, nothing paid, the user's `~/.codex` is
+/// not touched): a real launch home passes Codex's own hook check (every hook trusted, so a change of Codex's hash or
+/// key format fails here), Codex accepts every session flag and renders the instructions without the `tty` option of
+/// `exec_command`, and its rules check forbids `ssh`.
+#[test]
+fn the_installed_codex_trusts_the_launch_hooks_and_takes_the_flags() {
+    let Some(codex) = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("codex")).find(|c| c.is_file())) else {
+        eprintln!("skipped: no codex on PATH");
+        return;
+    };
+    let fx = Fx::new();
+    // Codex warns about a home under the system's temporary directory (design E1); the runtime directory is used when
+    // there is one.
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir());
+    let run = match &runtime {
+        Some(d) => tempfile::Builder::new().prefix("partnerit-codex-test-").tempdir_in(d).unwrap(),
+        None => tempfile::Builder::new().prefix("partnerit-codex-test-").tempdir().unwrap(),
+    };
+    let mut req = fx.request(CliKind::Codex, Mode::Interactive, "conv-fake-codex-installed");
+    req.program = codex.clone();
+    req.runtime_dir = run.path().join("partnerit");
+    req.model = None;
+    req.extra_args = Vec::new();
+    std::fs::create_dir_all(&req.workdir).unwrap();
+    let secrets = fx.table.register(&req.conversation, CliKind::Codex).unwrap();
+    let l = prepare(&req, &secrets).unwrap_or_else(|e| panic!("{e}"));
+
+    let flags: Vec<String> = l.args().iter().skip(1).cloned().collect();
+    assert_eq!(l.args()[0], "--no-daemon");
+    // The check reads Codex's real answer: a key Codex does not list is reported, the launch's own are not.
+    let home = std::fs::canonicalize(l.dir().join("codex-home")).unwrap();
+    let keys = [format!("{}/config.toml:pre_tool_use:0:0", home.display()), format!("{}/config.toml:pre_tool_use:9:0", home.display())];
+    let e = codex::check_codex_hooks(&codex, &flags, l.env(), l.env_remove(), l.workdir(), &keys, codex::HOOK_CHECK_WAIT).unwrap_err().to_string();
+    assert!(e.contains("(pre_tool_use: not loaded)"), "{e}");
+    let mut cmd = std::process::Command::new(&codex);
+    cmd.args(["debug", "prompt-input"]).args(&flags).current_dir(l.workdir()).envs(l.env());
+    for k in l.env_remove() {
+        cmd.env_remove(k);
+    }
+    let out = cmd.output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("PartnerIT: how to work in this session"), "the instructions reach the model");
+    assert!(text.contains("write_stdin") && !text.contains("tty?: boolean"), "exec_command has no tty option");
+
+    let rules = l.dir().join("codex-home/rules/partnerit.rules");
+    for (command, forbidden) in [(&["ssh", "-V"][..], true), (&["scp", "a", "b:"][..], true), (&["ls", "-la"][..], false)] {
+        let out = std::process::Command::new(&codex)
+            .args(["execpolicy", "check", "--rules"])
+            .arg(&rules)
+            .args(command)
+            .envs(l.env())
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        assert_eq!(v["decision"] == "forbidden", forbidden, "{command:?}: {v}");
+    }
 }
