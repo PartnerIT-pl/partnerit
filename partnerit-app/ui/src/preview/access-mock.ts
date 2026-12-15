@@ -18,8 +18,9 @@
 //                          a web panel an agent asks for; persontab=ssh|rdp|web shows that one's tab
 //   hostdiffers=1          with person=1: the SSH session's host key matched none of the host's recorded keys
 //   handover=1             Claude Code asks for the SSH session user-web01 (the notification); handover=answer the
-//                          person went to it from the notification; handovererr=command_line|program_running|shell the
-//                          grant is refused as not ready
+//                          person went to it from the notification; handover=timeout the question closed unanswered;
+//                          handovererr=command_line|program_running|shell the person granted it and the core could not
+//                          hand it over (`session-handover-outcome` not_ready with the core's English reason)
 import { nextTick } from 'vue'
 import { connectUi, openConnect, openEntryDialog, openAskAgent, type AccessEntry, type HostAccess, type Probed } from '../access'
 import { shownCore, type PersonView, type SessionRow } from '../api'
@@ -177,31 +178,48 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       person: person('requested', null, { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' }, K.WEB01),
     },
   ]
+  const asked_at_ms = Date.now() - 20_000
   const question: HandoverQuestion = {
     id: 7,
+    kind: 'session_handover',
     protocol: 'ssh',
     session: 'user-web01',
-    host: 'web01.example.test',
     target: 'deploy@web01.example.test:2222',
-    account: 'deploy',
-    agent: claude,
+    host_id: K.WEB01,
+    conversation: 'conv-dem-0000-4000-8000-000000000001',
+    asker: claude,
     purpose: 'The demo-app service fails after the update. I want to read its journal and restart it once I know why.',
+    inherits: 'shell',
     share_lines_asked: 50,
-    timeout_secs: 300,
+    share_lines_max: 1000,
+    asked_at_ms,
+    expires_at_ms: asked_at_ms + 300_000,
   }
   /** Copilot CLI asks for the person's web panel (its row says so from the start, with person=1). */
   const webQuestion: HandoverQuestion = {
     id: 8,
+    kind: 'session_handover',
     protocol: 'web',
     session: 'user-web01-proxmox',
-    host: 'web01.example.test',
     target: 'https://web01.example.test:8006/',
-    account: null,
-    agent: { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' },
+    host_id: K.WEB01,
+    conversation: 'conv-de2-0000-4000-8000-000000000002',
+    asker: { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' },
     purpose: 'Check whether the nightly backup job of VM 104 ran.',
-    share_lines_asked: null,
-    timeout_secs: 300,
+    inherits: 'page',
+    share_lines_asked: 0,
+    share_lines_max: 0,
+    asked_at_ms,
+    expires_at_ms: asked_at_ms + 300_000,
   }
+  /** The readiness check's fixed English sentences, as the core sends them (crates/ssh/src/manager/person.rs). */
+  const NOT_READY: Record<string, string> = {
+    command_line: 'text on the command line (typed since the last Enter): clear it with Ctrl-U or finish the command, then grant again',
+    program_running: 'a program is running (the terminal is not at a free shell prompt)',
+    shell: "the shell is not one the agents' tools work with (fish, csh or tcsh?): type bash or sh first, then grant again",
+  }
+  const outcome = (qn: HandoverQuestion, result: string, reason?: string) =>
+    void emit('session-handover-outcome', { id: qn.id, protocol: qn.protocol, session: qn.session, conversation: qn.asker.id, outcome: result, ...(reason ? { reason } : {}) })
   const setRow = (kind: string, name: string, change: Partial<SessionRow>) => rows.set(rows.get().map((s) => (s.kind === kind && s.name === name ? { ...s, ...change } : s)))
   let opened = 0
 
@@ -283,12 +301,25 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       case 'sessions_prompts_pending':
         return { value: { questions: asked } }
       case 'sessions_prompt_answer': {
-        const err = q.get('handovererr')
-        if (err && args.choice === 'grant') fail('not_ready', { reason: err })
+        // The core answers at once; the queue changes and the outcome follows as events.
+        if (args.choice === 'refuse' && args.shareLines !== undefined) fail('prompt_answer_kind', { detail: 'shareLines goes only with grant' })
         const i = asked.findIndex((x) => x.id === args.id)
+        if (i < 0) fail('prompt_not_found', { detail: `no open question ${String(args.id)}` })
         const qn = asked.splice(i, 1)[0]
-        if (qn) setRow(qn.protocol, qn.session, { person: args.choice === 'grant' ? person('with_agent', qn.agent, null, K.WEB01) : person('yours', null, null, K.WEB01), holder: args.choice === 'grant' ? qn.agent : null })
         void emit('sessions-prompts', { questions: asked })
+        const err = q.get('handovererr')
+        setTimeout(() => {
+          if (args.choice === 'grant' && err) {
+            setRow(qn.protocol, qn.session, { person: person('yours', null, null, K.WEB01), holder: null })
+            outcome(qn, 'not_ready', NOT_READY[err] ?? err)
+          } else if (args.choice === 'grant') {
+            setRow(qn.protocol, qn.session, { person: person('with_agent', qn.asker, null, K.WEB01), holder: qn.asker })
+            outcome(qn, 'granted')
+          } else {
+            setRow(qn.protocol, qn.session, { person: person('yours', null, null, K.WEB01), holder: null })
+            outcome(qn, 'refused')
+          }
+        }, 120)
         return { value: null }
       }
       default:
@@ -310,6 +341,14 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     input.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
+  /** Scrolls the nearest scrolling box of `target` so that it starts at the box's top; the page itself stays put. */
+  function scrollToTop(target: Element | null | undefined): void {
+    let box = target?.parentElement ?? null
+    while (box && !(box.scrollHeight > box.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(box).overflowY))) box = box.parentElement
+    if (!box || !target) return
+    box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top
+  }
+
   async function scenario(): Promise<void> {
     if (q.get('person') === '1') {
       rows.set([...rows.get(), ...personRows()])
@@ -326,7 +365,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         // The person's rows come after the agents' sessions: the panel is scrolled to the first of them.
         await until(() => el('[data-testid=session-person]'))
         await new Promise((r) => setTimeout(r, 150))
-        el('[data-testid=session-person]')?.closest('li, article, section')?.scrollIntoView({ block: 'start' })
+        scrollToTop(el('[data-testid=session-person]')?.closest('[data-testid=session-row]'))
       }
     }
     if (q.get('handover')) {
@@ -338,7 +377,13 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         await until(() => el('[data-testid=handover-grant]'))
         await new Promise((r) => setTimeout(r, 150))
         el<HTMLElement>('[data-testid=handover-grant]')?.click()
-        await until(() => el('[data-testid=handover-problem]'))
+        await until(() => el('[data-testid=toast-handover-not-ready]'))
+      }
+      if (q.get('handover') === 'timeout') {
+        asked.splice(asked.indexOf(question), 1)
+        void emit('sessions-prompts', { questions: asked })
+        outcome(question, 'timed_out')
+        await until(() => el('[data-testid=toast-handover-timed-out]'))
       }
     }
     // The ways into the host shown in the Systems view: what the automatic probe found, and the list scrolled into view.
@@ -346,7 +391,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       if (q.get('kbsel') === 'bare' && !q.get('probe')) await until(() => el('[data-testid=access-suggestions]') || el('[data-testid=access-probed-nothing]'))
       if (q.get('kbscroll') === 'access') {
         await until(() => el('[data-testid=access-entry]'))
-        el('[data-testid=access]')?.scrollIntoView({ block: 'start' })
+        scrollToTop(el('[data-testid=access]'))
       }
     }
     const want = q.get('connect') ?? q.get('ask') ?? (q.get('picker') ? 'any' : null) ?? (q.get('accessdialog') ? 'any' : null)

@@ -201,7 +201,8 @@
     "session_handed_over": "Sesja jest przekazana agentowi, więc Twoje klawisze do niej nie trafiają. Najpierw wstrzymaj agenta albo odbierz sesję.",
     "session_handing_over": "Sesja jest właśnie przekazywana agentowi; Twoje klawisze do niej nie dotarły.",
     "session_ended": "Sesja się zakończyła.",
-    "not_ready": "Nie udało się teraz przekazać sesji. Spróbuj za chwilę."
+    "not_ready": "Nie udało się teraz przekazać sesji. Spróbuj za chwilę.",
+    "services_not_running": "Usługi okna jeszcze nie działają. Poczekaj chwilę i odpowiedz ponownie."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -2923,10 +2924,9 @@
       "title": "{agent} prosi o {session}",
       "purpose": "Powód podany przez agenta, jego słowami:",
       "gets": {
-        "ssh": "Agent dostanie sesję w obecnym stanie: konto, na którym jest zalogowana (także po su lub sudo), bieżący katalog, uruchomione programy i przekazanego agenta SSH. W każdej chwili możesz ją odebrać.",
-        "rdp": "Agent dostanie pulpit w obecnym stanie: ekran, mysz i klawiaturę. W każdej chwili możesz go odebrać.",
-        "vnc": "Agent dostanie pulpit w obecnym stanie: ekran, mysz i klawiaturę. W każdej chwili możesz go odebrać.",
-        "web": "Agent dostanie stronę w obecnym stanie, zalogowaną tak jak u Ciebie. W każdej chwili możesz ją odebrać."
+        "shell": "Agent dostanie sesję w obecnym stanie: konto, na którym jest zalogowana (także po su lub sudo), bieżący katalog, uruchomione programy i przekazanego agenta SSH. W każdej chwili możesz ją odebrać.",
+        "desktop": "Agent dostanie pulpit w obecnym stanie: ekran, mysz i klawiaturę. W każdej chwili możesz go odebrać.",
+        "page": "Agent dostanie stronę w obecnym stanie, zalogowaną tak jak u Ciebie. W każdej chwili możesz ją odebrać."
       },
       "share": "Pokaż agentowi wcześniejsze wyjście",
       "shareNone": "Nic",
@@ -2937,9 +2937,17 @@
       "grant": "Przekaż",
       "waiting": "Pytania od agentów: {n}",
       "notReady": {
-        "program_running": "Nie przekazano: w sesji działa program. Poczekaj, aż się skończy, i przekaż ponownie.",
-        "command_line": "Nie przekazano: w wierszu poleceń jest tekst. Wyczyść go i przekaż ponownie.",
-        "shell": "Nie przekazano: aplikacja nie obsługuje tej powłoki. Najpierw wpisz bash, potem przekaż ponownie."
+        "commandLine": "W wierszu poleceń był tekst. Wyczyść go (Ctrl+U) albo dokończ polecenie; agent może wtedy poprosić ponownie.",
+        "paused": "Sesja była wstrzymana.",
+        "program": "Działał program: terminal nie czekał na polecenie. Poczekaj, aż program się zakończy; agent może wtedy poprosić ponownie.",
+        "fullscreen": "Działał program pełnoekranowy. Zamknij go; agent może wtedy poprosić ponownie.",
+        "login": "Logowanie jeszcze się nie zakończyło.",
+        "shell": "Narzędzia agentów nie działają z tą powłoką (fish, csh lub tcsh?). Najpierw wpisz bash albo sh; agent może wtedy poprosić ponownie.",
+        "shellSlow": "Powłoka nie odpowiedziała na czas na sprawdzenie aplikacji.",
+        "busy": "Na sesji trwała jeszcze inna operacja.",
+        "otherConversation": "W międzyczasie sesję przekazano innej rozmowie.",
+        "other": "Rdzeń podaje: {reason}",
+        "unknown": "Rdzeń nie podał powodu."
       }
     },
     "toast": {
@@ -2948,6 +2956,11 @@
       "answer": "Odpowiedz",
       "returned": "Sesja {session} znów jest Twoja (oddał ją {agent})."
     },
-    "hostDiffers": "Klucz hosta nie pasuje do żadnego klucza zapisanego dla tego hosta. Zanim wpiszesz coś poufnego, upewnij się, że to właściwy komputer."
+    "hostDiffers": "Klucz hosta nie pasuje do żadnego klucza zapisanego dla tego hosta. Zanim wpiszesz coś poufnego, upewnij się, że to właściwy komputer.",
+    "outcome": {
+      "notReady": "Nie przekazano sesji {session}",
+      "timedOut": "Pytanie o sesję {session} wygasło bez odpowiedzi",
+      "timedOutText": "Pytanie od: {agent}. Sesja zostaje u Ciebie."
+    }
   }
 }

@@ -9,12 +9,12 @@
 //   - `user_web_open {url, hostId?, entry?}` → `{session}`, then `web_view_open`
 //   - `web_open_external {url}` (a window command, only for the local core)
 //   - `session_take_back {kind, name}`
-//   - `sessions_prompts_pending` / `sessions_prompt_answer {id, choice: "grant"|"refuse", shareLines?}` and the event
-//     `sessions-prompts` `{questions}`: the hand-over questions of `session_request`.
-// `user_ssh_open` and `session_take_back` (SSH) are the core's (job-w646.3). The other shapes are the design's (section 10):
-// the RDP, VNC and web person sessions and the hand-over queue are stubs until their packages land; the field names of
-// a hand-over question below are this page's reading of section 7.2, until the package that builds the queue
-// (job-w646.4) writes them down.
+//   - `sessions_prompts_pending` / `sessions_prompt_answer {id, choice: "grant"|"refuse", shareLines?}` → `null` at once,
+//     the event `sessions-prompts` `{questions}` with the whole queue after every change, and the event
+//     `session-handover-outcome` `{id, protocol, session, conversation, outcome, reason?}` once per question when it
+//     ends (job-w646.4, landed): the hand-over questions of `session_request`.
+// `user_ssh_open`, `session_take_back` (SSH) and the hand-over queue are the core's (job-w646.3, job-w646.4). The RDP,
+// VNC and web person sessions follow the design's shapes (section 10) until their packages land.
 //
 // Owner's decision 3: a hand-over always starts with an agent's request. The window offers no "Hand to an agent" for a
 // person session; the person answers a question, takes the session back, or ends it.
@@ -94,25 +94,42 @@ export function personState(s: SessionRow): PersonState {
 
 // ---- the hand-over questions
 
-/** One hand-over question (design 7.2). Agent text (the purpose) arrives redacted for secrets. */
+/** One hand-over question (`sessions-prompts`, job-w646.4). Agent text (the purpose) arrives redacted for secrets. */
 export interface HandoverQuestion {
   /** The core of the question (set by the page). */
   core?: string
   id: number
+  kind: 'session_handover'
   protocol: PersonKind
   session: string
-  host: string
-  /** `account@host:port`, the desktop's address, or the page's origin. */
+  /** `account@host:port`, the desktop's address, or the page's address. */
   target: string
-  account: string | null
+  host_id?: string
+  /** The asking conversation's full identifier. */
+  conversation: string
   /** The conversation that asks: its CLI, short id and tab. */
-  agent: SessionHolder
-  /** What the agent wants the session for, in its own words. */
+  asker: SessionHolder
+  /** What the agent wants the session for, in its own words (at most 600 characters). */
   purpose: string
-  /** SSH: how many earlier lines the agent asked to see (it gets none unless the person chooses). */
-  share_lines_asked?: number | null
-  /** How long the question waits, in seconds, when it was sent. */
-  timeout_secs?: number | null
+  /** What the agent gets with the session: `shell`, `desktop` or `page`. */
+  inherits: 'shell' | 'desktop' | 'page'
+  /** How many earlier terminal lines the agent asked to see; the person's choice starts at none (owner's decision 7). */
+  share_lines_asked: number
+  /** The most lines the person may share: 0 when the protocol has no lines (the choice is not shown then). */
+  share_lines_max: number
+  asked_at_ms: number
+  expires_at_ms: number
+}
+
+/** How a question ended (`session-handover-outcome`): said once; `reason` (fixed English text) only for `not_ready`. */
+export interface HandoverOutcome {
+  id: number
+  protocol: PersonKind
+  session: string
+  /** The asking conversation's short identifier. */
+  conversation: string
+  outcome: string
+  reason?: string
 }
 
 export const handover = reactive({
@@ -131,15 +148,30 @@ export const questionFor = (kind: string, name: string, core: string | null | un
 /** The agent in words: "Claude Code" with its tab when open, else its short id. Set by the page (its translations). */
 let agentWords: (h: SessionHolder) => string = (h) => h.cli ?? h.id
 
+/** The questions seen lately, by key: the outcome event names only the conversation, the page words its agent. */
+const seenQuestions = new Map<string, HandoverQuestion>()
+
 function setQuestions(core: string, list: HandoverQuestion[]): void {
   const before = new Set(handover.questions.filter((q) => q.core === core).map(questionKey))
   const now = list.map((q) => ({ ...q, core }))
+  for (const q of now) seenQuestions.set(questionKey(q), q)
   handover.questions = [...handover.questions.filter((q) => q.core !== core), ...now]
   for (const key of before) if (!now.some((q) => questionKey(q) === key)) withdraw(`handover-${key}`)
   for (const q of now) if (!before.has(questionKey(q))) announceQuestion(q)
 }
 
-let texts: { asks: (agent: string, session: string) => string; purpose: (purpose: string) => string; answer: string; returned: (agent: string, session: string) => string } | null = null
+let texts: {
+  asks: (agent: string, session: string) => string
+  purpose: (purpose: string) => string
+  answer: string
+  returned: (agent: string, session: string) => string
+  /** A grant the core could not carry out: the title, and the reason in the person's language. */
+  notReady: (session: string) => string
+  why: (reason: string | undefined) => string
+  /** The question closed without an answer. */
+  timedOut: (session: string) => string
+  timedOutText: (agent: string) => string
+} | null = null
 let show: ((q: HandoverQuestion) => void) | null = null
 
 function announceQuestion(q: HandoverQuestion): void {
@@ -148,14 +180,39 @@ function announceQuestion(q: HandoverQuestion): void {
     key: `handover-${questionKey(q)}`,
     tone: 'info',
     icon: 'agent',
-    title: texts.asks(agentWords(q.agent), q.session),
+    title: texts.asks(agentWords(q.asker), q.session),
     text: q.purpose ? texts.purpose(q.purpose) : undefined,
     testid: 'toast-handover',
     action: { label: texts.answer, run: () => show?.(q), testid: 'toast-handover-answer' },
   })
 }
 
-/** Answers a question; a refusal of the grant (the terminal was not ready) stays under the question. */
+/**
+ * Says how a question ended, when the person needs to know: a grant that did not happen (`not_ready`, with the reason,
+ * so the person can fix it and the agent ask again) and a question that closed unanswered. A grant and a refusal are
+ * the person's own doing and the session's bar shows the result; a withdrawn question or an ended session needs no word.
+ */
+function announceOutcome(core: string, o: HandoverOutcome): void {
+  const key = `${core}\u0000${o.id}`
+  const q = seenQuestions.get(key)
+  seenQuestions.delete(key)
+  withdraw(`handover-${key}`)
+  if (!texts) return
+  if (o.outcome === 'not_ready')
+    notify({ key: `handover-end-${key}`, tone: 'warning', icon: 'alert', title: texts.notReady(o.session), text: texts.why(o.reason), testid: 'toast-handover-not-ready' })
+  else if (o.outcome === 'timed_out')
+    notify({
+      key: `handover-end-${key}`,
+      tone: 'info',
+      icon: 'clock',
+      title: texts.timedOut(o.session),
+      text: texts.timedOutText(q ? agentWords(q.asker) : o.conversation),
+      timeout: 15000,
+      testid: 'toast-handover-timed-out',
+    })
+}
+
+/** Answers a question. The core answers at once; how the hand-over ended comes with `session-handover-outcome`. */
 export async function answerQuestion(q: HandoverQuestion, choice: 'grant' | 'refuse', shareLines: number): Promise<boolean> {
   const key = questionKey(q)
   handover.sending = [...handover.sending, key]
@@ -182,6 +239,7 @@ export async function initPersonSessions(words: NonNullable<typeof texts> & { ag
   agentWords = words.agent
   show = showQuestion
   await listenCore<{ questions: HandoverQuestion[] }>('sessions-prompts', (view, core) => setQuestions(core, view.questions ?? []))
+  await listenCore<HandoverOutcome>('session-handover-outcome', (o, core) => announceOutcome(core, o))
   const read = async (core: string) => {
     try {
       setQuestions(core, (await personApi.promptsPending(core)).questions ?? [])
@@ -221,6 +279,7 @@ export function resetPersonSessions(): void {
   handover.sending = []
   handover.problems = {}
   handover.focusKey = null
+  seenQuestions.clear()
 }
 
 /** The row of a person session, when it exists. */

@@ -38,7 +38,7 @@ import { initTools } from './tools'
 import { initLink } from './link'
 import { resetAccess } from './access'
 import { handover, initPersonSessions, questionKey, resetPersonSessions, type HandoverQuestion } from './person-sessions'
-import { holderWords } from './person-text'
+import { holderWords, readinessWords } from './person-text'
 
 const { t, te } = useI18n()
 const failure = ref<string | null>(null)
@@ -86,6 +86,10 @@ onMounted(async () => {
         answer: t('person.toast.answer'),
         returned: (agent, session) => t('person.toast.returned', { agent, session }),
         agent: (h) => holderWords(t, h, shownCore()),
+        notReady: (session) => t('person.outcome.notReady', { session }),
+        why: (reason) => readinessWords(t, reason),
+        timedOut: (session) => t('person.outcome.timedOut', { session }),
+        timedOutText: (agent) => t('person.outcome.timedOutText', { agent }),
       },
       showQuestion,
     ).catch(() => {})

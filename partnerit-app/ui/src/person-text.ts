@@ -11,3 +11,25 @@ export function holderWords(t: T, h: SessionHolder | null | undefined, core: str
   const tab = h.terminal ? workspace.tabs.find((x) => x.session.id === h.terminal && x.session.core === (core ?? null)) : undefined
   return tab ? t('person.agentTab', { cli, tab: tab.number }) : t('person.agentConversation', { cli, id: h.id })
 }
+
+/**
+ * Why a grant did not happen (`not_ready`), in the person's language. The core sends the readiness check's fixed
+ * English sentence (crates/ssh/src/manager/person.rs, services/src/handover.rs); the known ones are matched by their
+ * start and said in the catalogue's words, any other is shown as the core wrote it.
+ */
+const READINESS: [string, string][] = [
+  ['text on the command line', 'commandLine'],
+  ['the session is paused', 'paused'],
+  ['a full-screen program', 'fullscreen'],
+  ['a program is running', 'program'],
+  ['the login has not finished', 'login'],
+  ['the shell is not one', 'shell'],
+  ['the shell did not answer', 'shellSlow'],
+  ['another operation on the session', 'busy'],
+  ['the session was handed to another conversation', 'otherConversation'],
+]
+export function readinessWords(t: T, reason: string | undefined): string {
+  if (!reason) return t('person.question.notReady.unknown')
+  const known = READINESS.find(([start]) => reason.startsWith(start))
+  return known ? t(`person.question.notReady.${known[1]}`) : t('person.question.notReady.other', { reason })
+}

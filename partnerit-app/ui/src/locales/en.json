@@ -201,7 +201,8 @@
     "session_handed_over": "The session is handed to an agent, so your keys do not reach it. Pause the agent or take the session back first.",
     "session_handing_over": "The session is being handed over to an agent right now; your keys did not reach it.",
     "session_ended": "The session has ended.",
-    "not_ready": "The session could not be handed over now. Try again in a moment."
+    "not_ready": "The session could not be handed over now. Try again in a moment.",
+    "services_not_running": "The window's services are not running yet. Wait a moment and answer again."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -2923,10 +2924,9 @@
       "title": "{agent} asks for {session}",
       "purpose": "The agent's reason, in its own words:",
       "gets": {
-        "ssh": "The agent gets the session as it is now: the account it is logged in as (also after su or sudo), the current directory, the running programs and a forwarded SSH agent. You can take it back at any time.",
-        "rdp": "The agent gets the desktop as it is now: the screen, the mouse and the keyboard. You can take it back at any time.",
-        "vnc": "The agent gets the desktop as it is now: the screen, the mouse and the keyboard. You can take it back at any time.",
-        "web": "The agent gets the page as it is now, logged in as you are. You can take it back at any time."
+        "shell": "The agent gets the session as it is now: the account it is logged in as (also after su or sudo), the current directory, the running programs and a forwarded SSH agent. You can take it back at any time.",
+        "desktop": "The agent gets the desktop as it is now: the screen, the mouse and the keyboard. You can take it back at any time.",
+        "page": "The agent gets the page as it is now, logged in as you are. You can take it back at any time."
       },
       "share": "Let the agent see earlier output",
       "shareNone": "None",
@@ -2937,9 +2937,17 @@
       "grant": "Hand it over",
       "waiting": "Questions from agents: {n}",
       "notReady": {
-        "program_running": "Not handed over: a program is running in the session. Wait until it finishes, then hand it over again.",
-        "command_line": "Not handed over: there is text on the command line. Clear it, then hand it over again.",
-        "shell": "Not handed over: the application cannot drive this shell. Type bash first, then hand it over again."
+        "commandLine": "There was text on the command line. Clear it (Ctrl+U) or finish the command; the agent can then ask again.",
+        "paused": "The session was paused.",
+        "program": "A program was running: the terminal was not at a free prompt. Wait until it finishes; the agent can then ask again.",
+        "fullscreen": "A full-screen program was running. Close it; the agent can then ask again.",
+        "login": "The login had not finished yet.",
+        "shell": "The agents' tools do not work with this shell (fish, csh or tcsh?). Type bash or sh first; the agent can then ask again.",
+        "shellSlow": "The shell did not answer the application's check in time.",
+        "busy": "Another operation on the session was still running.",
+        "otherConversation": "The session was handed to another conversation in the meantime.",
+        "other": "The core says: {reason}",
+        "unknown": "The core did not say why."
       }
     },
     "toast": {
@@ -2948,6 +2956,11 @@
       "answer": "Answer",
       "returned": "{session} is yours again: {agent} gave it back."
     },
-    "hostDiffers": "The host's key matches none of the keys recorded for this host. Check that this is the computer you meant before you type anything secret."
+    "hostDiffers": "The host's key matches none of the keys recorded for this host. Check that this is the computer you meant before you type anything secret.",
+    "outcome": {
+      "notReady": "{session} was not handed over",
+      "timedOut": "The question about {session} closed without an answer",
+      "timedOutText": "Asked by {agent}. The session stays yours."
+    }
   }
 }
