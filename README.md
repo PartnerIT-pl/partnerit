@@ -84,9 +84,9 @@ progress: their files are made and tested, but they are not on the AUR yet.
 <details>
 <summary><b>Windows</b></summary>
 
-Windows on x86_64 only. Since v0.2.3 each release has the window's installer,
-`PartnerIT_<version>_x64-setup.exe`, and the core alone as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip`
-(releases up to v0.2.2 carry only the core). The installer has been tested on a Windows 11 test machine (its Polish
+Windows on x86_64 only. A release has the window's installer, `PartnerIT_<version>_x64-setup.exe`, and the core
+alone as `partnerit-core-<version>-x86_64-pc-windows-msvc.zip` (v0.2.3 and later, except v0.2.4, which has no Windows
+files; releases up to v0.2.2 carry only the core). The installer has been tested on a Windows 11 test machine (its Polish
 texts not yet checked).
 
 The installer installs for the account that runs it, without administrator's rights, into `%LOCALAPPDATA%\Programs\PartnerIT`, and downloads WebView2 when
