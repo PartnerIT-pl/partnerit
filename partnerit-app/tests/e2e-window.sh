@@ -109,6 +109,17 @@
 # approved and run once; and Disconnect ends the session (ui/src/selftest-web.ts). It needs an installed Chromium-family browser. Afterwards the fake password
 # must be in no file of the window's data directory.
 #
+# The direct case (job-w646, the owner's request of 2026-12-16) drives the person's direct connections in the real window
+# against the four containers at once (sshd, xrdp, TigerVNC, the test pages; ui/src/selftest-direct.ts), free, in a data
+# directory of its own: an agent's connect records the host; the Systems view shows its ways in and the automatic probe of
+# the default ports; the person adds an SSH, an RDP, a VNC and a web way with Add... and an SSH way on a closed port, and
+# Check says what answers; Connect opens the person's terminal (the window asks the password), the RDP and VNC desktops
+# and the web panel (Ctrl+Shift+O and the picker for one of them); the Sessions panel lists the four as the person's; an
+# agent's `session_request` shows the hand-over question, Allow hands the SSH session over, the agent's command runs in it,
+# the person takes it back and the agent's next call is told so; Disconnect ends the four. Afterwards the script reads
+# the audit log (the checks, the person's sessions, the whole hand-over) and looks for the fake passwords and for what is
+# left on the containers.
+#
 # The display-window case (job-4lj.58) runs the separate windows of display sessions (src-tauri/src/display_windows.rs),
 # free and without a container: the self-test's core starts an agent's display session on this computer (its own Xvnc),
 # the page shows it in a separate window and reads the real windows through the test-only selftest_display_windows (their
@@ -117,7 +128,7 @@
 # destroyed, the session goes on). Afterwards the script checks that the core's display server (Xvnc) of the run is gone.
 #
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login-cancel login-timeout
-# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web display-window revoke agent-revoke
+# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web direct display-window revoke agent-revoke
 # offline expired login-grace single-instance) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs. The paid agent cases are named "agent-paid" (every CLI
 # of PARTNERIT_E2E_CLIS) or "<cli>-agent" (one CLI); each adds the free "agent" case it needs, and "agent" alone is the free case.
@@ -817,6 +828,43 @@ PY
   if docker exec "$SSHD" pgrep -u tester >/dev/null; then fail "kb: a session of the test account is left on the container"; else pass "kb: no session is left on the container"; fi
 }
 
+# After the direct case: the audit log holds what the person did and the whole hand-over, no fake password is in a file of
+# the run, and nothing of the test account is left on the sshd container.
+check_direct_case() {
+  local private found
+  private=$(core_run_dir)
+  python3 - "$PARTNERIT_SELFTEST_DIR/data/audit" <<'PY' && pass "direct: the audit log holds the checks, the person's four sessions and the hand-over" || fail "direct: the audit log is missing records of the direct case"
+import json, pathlib, sys
+recs = [json.loads(l) for f in sorted(pathlib.Path(sys.argv[1]).glob("*.jsonl")) for l in f.read_text().splitlines() if l.strip().startswith("{")]
+d = lambda r: r.get("data", {})
+text = lambda r: json.dumps(r)
+ok = True
+def has(pred, what, n=1):
+    global ok
+    found = sum(1 for r in recs if pred(r))
+    if found < n:
+        print(f"  missing: {what} (found {found}, need {n})"); ok = False
+has(lambda r: r["kind"] == "access_checked", "access_checked", 5)
+has(lambda r: r["kind"] == "access_probed", "access_probed")
+for k in ("ssh_connected", "rdp_connected", "vnc_connected"):
+    has(lambda r, k=k: r["kind"] == k and d(r).get("opened_by") == "user", f"{k} with opened_by user")
+has(lambda r: r["kind"] == "web_opened" and d(r).get("opened_by") == "user", "web_opened with opened_by user")
+has(lambda r: r["kind"] == "web_opened_externally", "web_opened_externally (web_open_external returned the address)")
+has(lambda r: r["kind"] == "session_handover_requested", "session_handover_requested")
+has(lambda r: r["kind"] == "session_handover_answered" and "granted" in text(r), "session_handover_answered granted")
+has(lambda r: r["kind"] == "session_handed_over", "session_handed_over")
+has(lambda r: r["kind"] == "session_taken_back", "session_taken_back")
+# The agent's command ran in the person's session after the hand-over.
+has(lambda r: "delegate-ran-it" in text(r) and r["kind"].startswith("tool_call"), "the agent's command in the handed-over session")
+print(f"  {len(recs)} records")
+sys.exit(0 if ok else 1)
+PY
+  found=$(grep -rlF -e "$1" -e "$2" -e "$3" "$WORK" "$private" "$PARTNERIT_SELFTEST_DIR" 2>/dev/null)
+  if [ -z "$found" ]; then pass "direct: no fake password is in a file of the run"
+  else fail "direct: a fake password was found in: $found"; fi
+  if docker exec "$SSHD" pgrep -u tester >/dev/null; then fail "direct: a session of the test account is left on the sshd container"; else pass "direct: no session is left on the sshd container"; fi
+}
+
 audit_file() { ls "$PARTNERIT_SELFTEST_DIR"/data/audit/*.jsonl 2>/dev/null | head -1; }
 # `grep -c` prints 0 and fails on an empty file, so `|| echo 0` alone would print two lines.
 audit_lines() { local f; f=$(audit_file); if [ -n "$f" ]; then grep -c . "$f" || true; else echo 0; fi; }
@@ -1265,6 +1313,31 @@ if want web; then                               # job-1sj.5: the new-site questi
     run_case web en_US.UTF-8
     unset PARTNERIT_SELFTEST_WEB_URL
     check_web_case FAKE-password-123              # visibly fake, from tests/web/server.py
+    docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1 && WEBPAGES_PORT="" WEBPAGES_TLS_PORT=""
+  else
+    FAILS=$((FAILS+1))
+  fi
+fi
+if want direct; then                            # job-w646: the person's direct connections, four containers at once (free)
+  if start_sshd && start_xrdp && start_vnc && start_web_pages; then
+    MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-direct"      # a registry of its own: the container's host must be new to it
+    mkdir -p "$PARTNERIT_SELFTEST_DIR"
+    reseed
+    SSH_PASSWORD=fake-ssh-password-0001; RDP_PASSWORD=test-only-fake-password; VNC_PASSWORD=test-only-fake-vnc-pw   # visibly fake, from the images
+    export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
+    export PARTNERIT_SELFTEST_RDP_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_RDP_PORT=$XRDP_PORT PARTNERIT_SELFTEST_RDP_PASSWORD=$RDP_PASSWORD
+    export PARTNERIT_SELFTEST_VNC_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_VNC_PORT=$VNC_PORT PARTNERIT_SELFTEST_VNC_PASSWORD=$VNC_PASSWORD
+    export PARTNERIT_SELFTEST_WEB_URL="http://127.0.0.1:$WEBPAGES_PORT https://127.0.0.1:$WEBPAGES_TLS_PORT"
+    run_case direct en_US.UTF-8
+    unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD PARTNERIT_SELFTEST_RDP_TARGET PARTNERIT_SELFTEST_RDP_PORT PARTNERIT_SELFTEST_RDP_PASSWORD
+    unset PARTNERIT_SELFTEST_VNC_TARGET PARTNERIT_SELFTEST_VNC_PORT PARTNERIT_SELFTEST_VNC_PASSWORD PARTNERIT_SELFTEST_WEB_URL
+    check_direct_case "$SSH_PASSWORD" "$RDP_PASSWORD" "$VNC_PASSWORD"
+    export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
+    docker stop -t 1 "$SSHD" >/dev/null 2>&1 && SSHD_PORT=""
+    docker stop -t 1 "$XRDP" >/dev/null 2>&1 && XRDP_PORT=""
+    docker stop -t 1 "$VNC" >/dev/null 2>&1 && VNC_PORT=""
+    docker stop -t 1 "$VNCSSH" >/dev/null 2>&1 && VNCSSH_PORT=""
     docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1 && WEBPAGES_PORT="" WEBPAGES_TLS_PORT=""
   else
     FAILS=$((FAILS+1))

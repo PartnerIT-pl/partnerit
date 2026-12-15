@@ -104,6 +104,8 @@
 //   web      start with the stored login; the question about a new site, the panel's web row, the page in a tab with the
 //            user's control and typed keys, and the password question, against the local test pages container (free,
 //            no agent): see selftest-web.ts
+//   direct   start with the stored login; the direct connections against the local sshd, xrdp, TigerVNC and test pages
+//            containers (free, no agent): see selftest-direct.ts
 //   display-window  start with the stored login; the separate windows of display sessions (src-tauri/src/display_windows.rs):
 //            an agent's display session shown in a real window display-<n> with its program in the title, the window
 //            following the desktop's size and display_window_fit, display_move to a tab and back, and the person's close
@@ -130,6 +132,7 @@ import { rdpCase } from './selftest-rdp'
 import { vncCase } from './selftest-vnc'
 import { webCase } from './selftest-web'
 import { displayCase } from './selftest-display'
+import { directCase } from './selftest-direct'
 
 type I18n = Awaited<ReturnType<typeof setupI18n>>
 
@@ -2885,6 +2888,18 @@ Then report the exact output of step 2.`
       break
     case 'web':
       await webCase({ step, call, waitFor, waitForAsync, tr, report, workspaceOpens })
+      break
+    case 'direct':
+      await directCase({
+        step,
+        call,
+        waitFor,
+        waitForAsync,
+        report,
+        workspaceOpens,
+        terminalText: (tab) => bufferLines(tab.session.term).join('\n'),
+        type: (tab, text) => type(tab.session, text),
+      })
       break
     case 'display-window':
       await displayCase({ step, call, waitFor, waitForAsync, tr, report, workspaceOpens })

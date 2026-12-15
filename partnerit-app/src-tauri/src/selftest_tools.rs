@@ -90,6 +90,19 @@ pub fn selftest_rdp_target() -> Result<SshTarget, ApiError> {
     })
 }
 
+/// The direct case's VNC target (`PARTNERIT_SELFTEST_VNC_TARGET`, `_PORT`, `_PASSWORD`): the TigerVNC container of the
+/// test, reached directly. The password is the image's visibly fake one.
+#[tauri::command]
+pub fn selftest_vnc_target() -> Result<SshTarget, ApiError> {
+    enabled()?;
+    let get = |k: &str| std::env::var(k).map_err(|_| ApiError::with("not_available", json!({ "detail": k })));
+    Ok(SshTarget {
+        target: get("PARTNERIT_SELFTEST_VNC_TARGET")?,
+        port: get("PARTNERIT_SELFTEST_VNC_PORT")?.parse().map_err(|_| ApiError::new("not_available"))?,
+        password: get("PARTNERIT_SELFTEST_VNC_PASSWORD")?,
+    })
+}
+
 #[derive(Serialize)]
 pub struct WebTarget {
     /// The address of the test pages (`http://127.0.0.1:<port>`), as the page opens it through `tmux_web_open`.

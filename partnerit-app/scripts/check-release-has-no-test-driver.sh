@@ -160,8 +160,9 @@ check_package() {
       # themselves have no test-only code (no `test-driver` feature, no PARTNERIT_SELFTEST_ variables).
       if grep -a -q -e 'selftest_ssh_target' -e 'PARTNERIT_SELFTEST_SSH_TARGET' \
         -e 'selftest_rdp_target' -e 'PARTNERIT_SELFTEST_RDP_TARGET' -e 'PARTNERIT_SELFTEST_RDP_PORT' -e 'PARTNERIT_SELFTEST_RDP_PASSWORD' \
+        -e 'selftest_vnc_target' -e 'PARTNERIT_SELFTEST_VNC_TARGET' -e 'PARTNERIT_SELFTEST_VNC_PORT' -e 'PARTNERIT_SELFTEST_VNC_PASSWORD' \
         -e 'selftest_web_target' -e 'PARTNERIT_SELFTEST_WEB_URL' "$binary"; then
-        echo "FAIL: the executable $binary contains a test-only target of the self-test (SSH, RDP or web)"
+        echo "FAIL: the executable $binary contains a test-only target of the self-test (SSH, RDP, VNC or web)"
         bad=1
       fi
       # The restart test of the work mode (tests/e2e-mode.sh): the switch and its files.

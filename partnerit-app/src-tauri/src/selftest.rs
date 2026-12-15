@@ -37,6 +37,10 @@ const LIMIT_AGENT_PAID: Duration = Duration::from_secs(420);
 #[cfg(feature = "ui-selftest")]
 const LIMIT_RDP: Duration = Duration::from_secs(300);
 
+/// The direct case opens four kinds of session in the window and hands one over to an agent.
+#[cfg(feature = "ui-selftest")]
+const LIMIT_DIRECT: Duration = Duration::from_secs(480);
+
 /// The web case starts a browser per session and answers several questions.
 #[cfg(feature = "ui-selftest")]
 const LIMIT_WEB: Duration = Duration::from_secs(240);
@@ -139,6 +143,7 @@ pub fn setup(app: &tauri::App) {
         Ok("ssh") => LIMIT_SSH,
         Ok("rdp") => LIMIT_RDP,
         Ok("web") => LIMIT_WEB,
+        Ok("direct") => LIMIT_DIRECT,
         Ok("agent") => LIMIT_AGENT,
         Ok("agent-paid") => LIMIT_AGENT_PAID,
         Ok("login-grace") => LIMIT_GRACE,
