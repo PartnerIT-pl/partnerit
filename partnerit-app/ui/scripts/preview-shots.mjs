@@ -1278,7 +1278,7 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelectorAll('[data-testid=audit-row]').length > 0`)
     // A launch's warnings are summed up in words (job-ptw): their count and the first one cut to a line, not raw JSON.
     const launchSummary = `document.querySelector('[data-testid=audit-row][data-kind=agent_launch_warnings] [data-testid=audit-summary]')`
-    ok(await evaluate(`(() => { const c = ${launchSummary}; const s = c?.textContent.trim() ?? ''; return Boolean(c) && !c.querySelector('code') && s.startsWith('Warnings: 2. The first: the project settings file') && s.endsWith('…') })()`), 'a launch\'s warnings are summed up as their count and the first one', await evaluate(`${launchSummary}?.innerHTML`))
+    ok(await evaluate(`(() => { const c = ${launchSummary}; const s = c?.textContent.trim() ?? ''; return Boolean(c) && !c.querySelector('code') && s.startsWith('Warnings: 2. The first: The project settings file') && s.endsWith('…') })()`), 'a launch\'s warnings are summed up as their count and the first one', await evaluate(`${launchSummary}?.innerHTML`))
     const pages = await count('audit_page')
     await evaluate(`(() => { const s = document.querySelector('[data-testid=audit-filter-session]'); s.value = 'ssh-2'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
     await sleep(500)
