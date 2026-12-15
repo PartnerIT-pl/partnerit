@@ -34,6 +34,20 @@
 //!   `host_access` again). A probe of any kind (automatic or by request) turns `probe` to `done` for that host on this
 //!   core, for good: the automatic one does not repeat.
 //!
+//! # Through another core (job-w646.15)
+//!
+//! Host ids belong to one core's registry, so `access_check` and `access_probe_defaults` run only on the core that
+//! lists the host. To check or probe from another core (design section 5: the person chose it for the connection), the
+//! window sends that core the address and not the host id, and brings the findings back to the core that lists the host:
+//! - `access_check_target {protocol, address?, port?, display?, url?, viaTunnel?}` → `{protocol, target, checked,
+//!   last_check}`: the check of `access_check`, from the core it is sent to, for what the entry says. It reads no
+//!   registry and stores nothing; the window shows `last_check` with the entry.
+//! - `access_probe_target {addresses, protocols?}` → `{core, results}`: the probe of the default ports for at most 8
+//!   given addresses, from the core it is sent to, and nothing else.
+//! - `access_probe_suggest {hostId, core, results}` (sent to the core that lists the host) → `Probed`: the suggestions
+//!   for the host's entries from those results (`core` goes into their basis), and the host counts as probed.
+//!   Only results of the default ports are taken.
+//!
 //! # Audit
 //!
 //! `access_checked` (`{core, protocol, entry, target, status, detail}`) and `access_probed` (`{core, auto,
@@ -59,7 +73,7 @@ use tokio_rustls::rustls::client::danger::{HandshakeSignatureValid, ServerCertVe
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio_rustls::rustls::{DigitallySignedStruct, SignatureScheme};
 
-use crate::access::{audit, find, host_of};
+use crate::access::{audit, audit_without_host, find, host_of};
 use crate::error::ApiError;
 use crate::kb_view::{context, detail};
 use crate::rt;
@@ -609,19 +623,24 @@ fn port_of(value: Option<i64>) -> Result<Option<u16>, ApiError> {
     }
 }
 
+/// The TCP target of an entry's address: the port, else (VNC) 5900 plus the display, else the protocol's default.
+fn tcp_target(protocol: &'static str, address: String, port: Option<i64>, display: Option<i64>, default: u16) -> Result<Target, ApiError> {
+    let port = match port_of(port)? {
+        Some(p) => p,
+        None => match (protocol, port_of(display)?) {
+            ("vnc", Some(d)) => 5900u16.checked_add(d).ok_or_else(|| detail("kb_invalid", "the display number is too large"))?,
+            _ => default,
+        },
+    };
+    Ok(Target::Tcp { protocol, address, port })
+}
+
 /// What to connect to for an entry. `Ok(None)`: an entry that is not checked from here (VNC through a tunnel).
 fn target_of(entry: &AccessEntry, host: &Host) -> Result<Option<Target>, ApiError> {
     let no_target = |why: &str| detail("access_check_no_target", why.to_string());
     let tcp = |protocol: &'static str, default: u16| -> Result<Option<Target>, ApiError> {
         let address = address_of(entry, host).ok_or_else(|| no_target("the entry has no address and the host has none recorded"))?;
-        let port = match port_of(entry.port)? {
-            Some(p) => p,
-            None => match (protocol, port_of(entry.display)?) {
-                ("vnc", Some(d)) => 5900u16.checked_add(d).ok_or_else(|| detail("kb_invalid", "the display number is too large"))?,
-                _ => default,
-            },
-        };
-        Ok(Some(Target::Tcp { protocol, address, port }))
+        Ok(Some(tcp_target(protocol, address, entry.port, entry.display, default)?))
     };
     match entry.protocol.as_str() {
         "ssh" => tcp("ssh", 22),
@@ -690,10 +709,63 @@ pub async fn check_entry(registry: &Registry, kb: &Kb, state: &ProbeState, core:
     Ok(Checked { host_id: host.id, protocol, entry: entry.id, target: Some(check.target.clone()), checked: true, last_check: Some(check) })
 }
 
+/// The outcome of `access_check_target`: the same as [`Checked`] without a host or entry of this core's registry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckedTarget {
+    pub protocol: String,
+    pub target: Option<String>,
+    pub checked: bool,
+    pub last_check: Option<LastCheck>,
+}
+
+/// The address a window sends: a host name or IP address, no scheme, path or space.
+fn plain_address(address: &str) -> Result<String, ApiError> {
+    let a = address.trim();
+    let plain = !a.is_empty() && a.len() <= 253 && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
+    match host_part(a) {
+        Some(h) if plain => Ok(h),
+        _ => Err(detail("kb_invalid", "the address is not a host name or IP address")),
+    }
+}
+
+/// Checks an address the window names, from this core (job-w646.15, design 3.5 and 5). Host ids belong to one core's
+/// registry, so a check through another core than the one that lists the host carries what the entry says (address and
+/// port, display or URL) and not the host's id: nothing here reads or writes a registry, a fact or the per-core state.
+/// `via_tunnel` (a VNC entry with `via`) is not checked from here, as `access_check` does not.
+pub async fn check_target(core: &str, protocol: &str, address: Option<&str>, port: Option<i64>, display: Option<i64>, url: Option<&str>, via_tunnel: bool, timeouts: Timeouts) -> Result<CheckedTarget, ApiError> {
+    let protocol = protocol.trim().to_ascii_lowercase();
+    let target = match protocol.as_str() {
+        "ssh" | "rdp" | "vnc" if protocol == "vnc" && via_tunnel => None,
+        "ssh" | "rdp" | "vnc" => {
+            let address = plain_address(address.ok_or_else(|| detail("access_check_no_target", "the entry has no address".to_string()))?)?;
+            let (name, default): (&'static str, u16) = match protocol.as_str() {
+                "ssh" => ("ssh", 22),
+                "rdp" => ("rdp", 3389),
+                _ => ("vnc", 5900),
+            };
+            Some(tcp_target(name, address, port, display, default)?)
+        }
+        "web" => {
+            let text = url.ok_or_else(|| detail("access_check_no_target", "a web entry needs a url".to_string()))?;
+            let url = WebUrl::parse(text).ok_or_else(|| detail("access_check_no_target", "the entry's url is not an http or https address".to_string()))?;
+            let shown = url.text();
+            Some(Target::Web(url, shown))
+        }
+        _ => return Err(ApiError::new("access_check_unsupported")),
+    };
+    let Some(target) = target else {
+        return Ok(CheckedTarget { protocol, target: None, checked: false, last_check: None });
+    };
+    let reply = greet(&target, timeouts).await;
+    let status = judge(&protocol, &reply);
+    let check = LastCheck { status: status.into(), detail: detail_of(&protocol, status, &reply), date: now_rfc3339(), target: target.text(), core: core.to_string() };
+    Ok(CheckedTarget { protocol, target: Some(check.target.clone()), checked: true, last_check: Some(check) })
+}
+
 // ---- the probe of the default ports
 
 /// One port of the probe.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortResult {
     pub address: String,
     pub port: u16,
@@ -786,10 +858,15 @@ pub async fn probe_defaults(registry: &Registry, kb: &Kb, state: &ProbeState, co
         set.insert(key.clone());
         RunningGuard(key)
     };
+    let results = probe_ports(&probe_addresses(&host), protocols, timeouts).await?;
+    finish_probe(&host, kb, state, core, auto, results)
+}
+
+/// Reads the greeting on the default ports (the ones `protocols` names, else all three) of each address.
+pub async fn probe_ports(addresses: &[String], protocols: Option<&[String]>, timeouts: Timeouts) -> Result<Vec<PortResult>, ApiError> {
     let wanted: Vec<(u16, &str)> = DEFAULT_PORTS.iter().copied().filter(|(_, p)| protocols.is_none_or(|l| l.iter().any(|x| x.trim().eq_ignore_ascii_case(p)))).collect();
-    let addresses = probe_addresses(&host);
     let mut tasks = Vec::new();
-    for address in &addresses {
+    for address in addresses {
         for (port, protocol) in &wanted {
             let (address, port, protocol) = (address.clone(), *port, *protocol);
             tasks.push(rt::spawn(async move {
@@ -804,6 +881,12 @@ pub async fn probe_defaults(registry: &Registry, kb: &Kb, state: &ProbeState, co
     for t in tasks {
         results.push(t.await.map_err(|_| ApiError::new("unknown"))?);
     }
+    Ok(results)
+}
+
+/// Turns the findings into suggestions for `host` and records that the host was probed (the person confirms the
+/// suggestions; nothing else is written).
+fn finish_probe(host: &Host, kb: &Kb, state: &ProbeState, core: &str, auto: bool, results: Vec<PortResult>) -> Result<Probed, ApiError> {
     let now = now_rfc3339();
     let existing = kb.access_entries(&host.id, &host.systems, false);
     let own: Vec<String> = host.addresses.iter().filter_map(|a| host_part(&a.address)).collect();
@@ -811,6 +894,24 @@ pub async fn probe_defaults(registry: &Registry, kb: &Kb, state: &ProbeState, co
     let suggestions = suggestions_for(&results, &existing, &own, &host.id, &basis);
     state.set_probed(&host.id, &now).map_err(|e| detail("kb_error", format!("the probe could not be recorded: {e}")))?;
     Ok(Probed { host_id: host.id.clone(), core: core.to_string(), auto, skipped: false, probe: "done", probed_at: Some(now), results, suggestions })
+}
+
+/// The probe of another core's findings for a host of this core's registry (job-w646.15): the other core ran
+/// [`probe_ports`] on addresses this core's registry gave the window, and the window brings the results back; this core
+/// knows the host's entries, so it makes the suggestions and records that the host was probed. `core` is the label of
+/// the core that probed (it goes into the basis of a suggestion). The results are the window's, not an agent's.
+pub fn probe_suggestions(registry: &Registry, kb: &Kb, state: &ProbeState, core: &str, host_id: &str, results: Vec<PortResult>) -> Result<Probed, ApiError> {
+    let host = host_of(registry, host_id)?;
+    let core: String = core.chars().filter(|c| !c.is_control()).take(200).collect();
+    if results.len() > MAX_ADDRESSES * DEFAULT_PORTS.len() {
+        return Err(detail("kb_invalid", "too many results"));
+    }
+    // A finding is only a suggestion for what the shown core's registry knows: a protocol and port pair of the probe.
+    let known = |r: &PortResult| DEFAULT_PORTS.iter().any(|(p, name)| *p == r.port && *name == r.protocol);
+    if results.iter().any(|r| !known(r) || plain_address(&r.address).is_err()) {
+        return Err(detail("kb_invalid", "a result is not of a default port"));
+    }
+    finish_probe(&host, kb, state, &core, false, results)
 }
 
 // ---- host_access overlay
@@ -882,6 +983,57 @@ pub async fn access_probe_defaults(services: &Arc<Services>, host_id: String, pr
         audit(services, &r.host_id, PROBED, json!({ "core": core, "auto": auto, "addresses": addresses, "ports": ports }));
     }
     Ok(r)
+}
+
+/// `access_check_target`: a check of an address from this core, for a host of another core's registry.
+#[allow(clippy::too_many_arguments)]
+pub async fn access_check_target(services: &Arc<Services>, protocol: String, address: Option<String>, port: Option<i64>, display: Option<i64>, url: Option<String>, via_tunnel: bool) -> Result<CheckedTarget, ApiError> {
+    services.require_login()?;
+    let core = core_of(services);
+    let r = check_target(&core, &protocol, address.as_deref(), port, display, url.as_deref(), via_tunnel, Timeouts::default()).await?;
+    if let Some(c) = &r.last_check {
+        audit_without_host(services, CHECKED, json!({ "core": core, "protocol": r.protocol, "entry": null, "target": c.target, "status": c.status, "detail": c.detail }));
+    }
+    Ok(r)
+}
+
+/// The outcome of `access_probe_target`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProbedTarget {
+    pub core: String,
+    pub results: Vec<PortResult>,
+}
+
+/// `access_probe_target`: the default ports of the given addresses (at most [`MAX_ADDRESSES`]), from this core.
+pub async fn access_probe_target(services: &Arc<Services>, addresses: Vec<String>, protocols: Option<Vec<String>>) -> Result<ProbedTarget, ApiError> {
+    services.require_login()?;
+    let mut list: Vec<String> = Vec::new();
+    for a in addresses.iter().take(MAX_ADDRESSES) {
+        let a = plain_address(a)?;
+        if !list.contains(&a) {
+            list.push(a);
+        }
+    }
+    if list.is_empty() {
+        return Err(detail("kb_invalid", "no address to probe"));
+    }
+    let core = core_of(services);
+    let results = probe_ports(&list, protocols.as_deref(), Timeouts::default()).await?;
+    let ports: Vec<serde_json::Value> = results.iter().map(|p| json!({ "address": p.address, "port": p.port, "status": p.status, "protocol": p.protocol })).collect();
+    audit_without_host(services, PROBED, json!({ "core": core, "auto": false, "addresses": list, "ports": ports }));
+    Ok(ProbedTarget { core, results })
+}
+
+/// `access_probe_suggest`: the suggestions for a host of this core's registry from the results another core found.
+pub async fn access_probe_suggest(services: &Arc<Services>, host_id: String, core: String, results: Vec<PortResult>) -> Result<Probed, ApiError> {
+    let s = services.clone();
+    let state = ProbeState::new(services.data_dir());
+    rt::spawn_blocking(move || {
+        let (registry, kb, _) = context(&s)?;
+        probe_suggestions(&registry, &kb, &state, &core, &host_id, results)
+    })
+    .await
+    .map_err(|_| ApiError::new("unknown"))?
 }
 
 /// `host_access`: the entries with this core's last checks and the state of the automatic probe.
@@ -1174,6 +1326,56 @@ mod tests {
         crate::access::retire(&f.registry, &f.kb, "alice.example", &host.id, "ssh", "22").unwrap();
         let existing = f.kb.access_entries(&host.id, &host.systems, false);
         assert_eq!(suggestions_for(&results, &existing, &own, &host.id, "b").len(), 3);
+    }
+
+    /// Job-w646.15: a check or a probe through another core carries the address, never the host id.
+    #[test]
+    fn a_check_through_another_core_names_the_address_and_needs_no_host() {
+        rt::block_on(async {
+            let ssh = serve(Some(SSH_LINE), None).await;
+            let http = serve(None, Some(HTTP_COCKPIT)).await;
+            let core = "bob@other-example (core-bbbb)";
+            let r = check_target(core, "ssh", Some("127.0.0.1"), Some(i64::from(ssh)), None, None, false, fast()).await.unwrap();
+            let c = r.last_check.clone().unwrap();
+            assert!(r.checked && c.status == "answers" && c.core == core && c.target == format!("127.0.0.1:{ssh}"), "{r:?}");
+            let r = check_target(core, "web", None, None, None, Some(&format!("http://127.0.0.1:{http}/")), false, fast()).await.unwrap();
+            assert_eq!(r.last_check.unwrap().detail, "HTTP 200, title: Cockpit - web01");
+            // An RDP check of an SSH port: something answers, not as RDP.
+            let r = check_target(core, "rdp", Some("127.0.0.1"), Some(i64::from(ssh)), None, None, false, fast()).await.unwrap();
+            assert_eq!(r.last_check.unwrap().status, "other");
+            // A tunnelled VNC entry is not checked from here; the display gives the port otherwise.
+            let r = check_target(core, "vnc", Some("127.0.0.1"), None, Some(1), None, true, fast()).await.unwrap();
+            assert!(!r.checked && r.last_check.is_none());
+            let r = check_target(core, "vnc", Some("127.0.0.1"), None, Some(1), None, false, fast()).await.unwrap();
+            assert_eq!(r.target.as_deref(), Some("127.0.0.1:5901"));
+            assert_eq!(check_target(core, "ssh", None, None, None, None, false, fast()).await.unwrap_err().code, "access_check_no_target");
+            assert_eq!(check_target(core, "telnet", Some("127.0.0.1"), None, None, None, false, fast()).await.unwrap_err().code, "access_check_unsupported");
+            for bad in ["", "ssh://host", "a b", "host/path", "host?x=1"] {
+                assert_eq!(check_target(core, "ssh", Some(bad), None, None, None, false, fast()).await.unwrap_err().code, "kb_invalid", "{bad:?}");
+            }
+            // The default ports of given addresses (a closed loopback port answers nothing).
+            let results = probe_ports(&["127.0.0.1".to_string()], Some(&["ssh".to_string()]), fast()).await.unwrap();
+            assert_eq!(results.len(), 1);
+            assert_eq!((results[0].port, results[0].protocol.as_str()), (22, "ssh"));
+        });
+    }
+
+    #[test]
+    fn another_cores_findings_become_suggestions_for_the_host_of_this_registry() {
+        let (f, host) = fixture("127.0.0.1");
+        let core = "bob@other-example (core-bbbb)";
+        let r = |address: &str, port: u16, protocol: &str, status: &str| PortResult { address: address.into(), port, protocol: protocol.into(), status: status.into(), detail: "d".into() };
+        let before = fact_count(&f, &host);
+        let p = probe_suggestions(&f.registry, &f.kb, &f.state, core, &host.id, vec![r("127.0.0.1", 22, "ssh", "answers"), r("127.0.0.1", 5900, "vnc", "no_answer")]).unwrap();
+        assert_eq!((p.core.as_str(), p.skipped, p.probe), (core, false, "done"));
+        assert_eq!(p.suggestions.len(), 1);
+        assert!(p.suggestions[0].set["basis"].as_str().unwrap().starts_with(&format!("checked from {core} on ")), "{:?}", p.suggestions[0].set);
+        assert_eq!(fact_count(&f, &host), before, "nothing is written until the person confirms");
+        assert!(f.state.probed_at(&host.id).is_some(), "the host counts as probed");
+        // What is not a default-port result is refused, and so is an unknown host.
+        assert_eq!(probe_suggestions(&f.registry, &f.kb, &f.state, core, &host.id, vec![r("127.0.0.1", 2222, "ssh", "answers")]).unwrap_err().code, "kb_invalid");
+        assert_eq!(probe_suggestions(&f.registry, &f.kb, &f.state, core, &host.id, vec![r("not a host", 22, "ssh", "answers")]).unwrap_err().code, "kb_invalid");
+        assert_eq!(probe_suggestions(&f.registry, &f.kb, &f.state, core, "nope", vec![]).unwrap_err().code, "kb_unknown_host");
     }
 
     #[test]

@@ -282,6 +282,16 @@ pub(crate) fn audit(services: &Services, host_id: &str, kind: &'static str, data
     }
 }
 
+/// A record of this core for a check or probe of an address (job-w646.15): no host, because the host's id belongs to
+/// the registry of the core that lists it, not of this one.
+pub(crate) fn audit_without_host(services: &Services, kind: &'static str, data: serde_json::Value) {
+    let Ok(running) = services.require_login() else { return };
+    let ctx = Context { user_id: Some(services.user_label()), ..Context::default() };
+    if let Err(e) = running.audit().append(&ctx, Event::Unknown { kind: kind.into(), data }) {
+        eprintln!("[PartnerIT] the record {kind} could not be written to the audit log: {e}");
+    }
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, ApiError> + Send + 'static) -> Result<T, ApiError> {
     rt::spawn_blocking(f).await.map_err(|_| ApiError::new("unknown"))?
 }

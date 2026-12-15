@@ -146,6 +146,9 @@ pub const COMMANDS: &[&str] = &[
     "kb_access_retire",
     "access_check",
     "access_probe_defaults",
+    "access_check_target",
+    "access_probe_target",
+    "access_probe_suggest",
     "incidents_list",
     "incidents_counts",
     "incident_confirm",
@@ -737,6 +740,47 @@ impl Commands {
                 }
                 let a: A = args(raw)?;
                 done(access_probe::access_probe_defaults(s, a.host_id, a.protocols, a.auto).await)
+            }
+            "access_check_target" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    protocol: String,
+                    #[serde(default)]
+                    address: Option<String>,
+                    #[serde(default)]
+                    port: Option<i64>,
+                    #[serde(default)]
+                    display: Option<i64>,
+                    #[serde(default)]
+                    url: Option<String>,
+                    #[serde(default)]
+                    via_tunnel: bool,
+                }
+                let a: A = args(raw)?;
+                done(access_probe::access_check_target(s, a.protocol, a.address, a.port, a.display, a.url, a.via_tunnel).await)
+            }
+            "access_probe_target" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    addresses: Vec<String>,
+                    #[serde(default)]
+                    protocols: Option<Vec<String>>,
+                }
+                let a: A = args(raw)?;
+                done(access_probe::access_probe_target(s, a.addresses, a.protocols).await)
+            }
+            "access_probe_suggest" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    core: String,
+                    results: Vec<access_probe::PortResult>,
+                }
+                let a: A = args(raw)?;
+                done(access_probe::access_probe_suggest(s, a.host_id, a.core, a.results).await)
             }
             "incidents_list" => {
                 #[derive(Deserialize)]
