@@ -117,12 +117,14 @@ depends = "libc6"
 # reason. The front listener starts an account's core through polkit.
 recommends = "tigervnc-standalone-server, polkitd"
 # The front listener's units are plain assets, installed disabled: no `systemd-units` section, which would enable and
-# start them. The postinst only creates the front's user and reloads systemd's unit files.
+# start them. The postinst creates the front's user, reloads systemd's unit files and, on an upgrade, restarts the running
+# cores (packaging/restart-cores.sh).
 maintainer-scripts = "packaging/debian/"
 assets = [
     ["target/release/partnerit-core", "usr/bin/", "755"],
     ["target/release/bd-stage/**/bd", "usr/lib/partnerit-core/sidecars/bin/", "755"],
     ["packaging/core.toml", "etc/partnerit-core/core.toml", "644"],
+    ["packaging/restart-cores.sh", "usr/lib/partnerit-core/restart-cores", "755"],
     ["packaging/jumphost.md", "usr/share/doc/partnerit-core/jumphost.md", "644"],
     ["../LICENSE", "usr/share/doc/partnerit-core/LICENSE", "644"],
     ["packaging/partnerit-core-front.service", "usr/lib/systemd/system/", "644"],
@@ -138,12 +140,15 @@ summary = "The PartnerIT core: pseudo-terminals, the services and the link to a 
 url = "https://github.com/PartnerIT-pl/partnerit"
 vendor = "PartnerIT"
 auto-req = "no"
-# The front listener's user; its units stay disabled.
-post_install_script = "systemd-sysusers partnerit-core-front.conf || :; [ -d /run/systemd/system ] && systemctl daemon-reload || :"
+# The front listener's user; its units stay disabled. On an upgrade ($1 is 2 or more; 1 is a first install) the running cores
+# are restarted, so that they run the new version (owner's decision, 2026-12-15: after an upgrade the window got
+# version_mismatch from the old core that kept running; see packaging/restart-cores.sh).
+post_install_script = "systemd-sysusers partnerit-core-front.conf || :; [ -d /run/systemd/system ] && systemctl daemon-reload || :; if [ \"$1\" -ge 2 ] 2>/dev/null && [ -x /usr/lib/partnerit-core/restart-cores ]; then /usr/lib/partnerit-core/restart-cores || :; fi"
 assets = [
     { source = "target/release/partnerit-core", dest = "/usr/bin/partnerit-core", mode = "755" },
     { source = "target/release/bd-stage/**/bd", dest = "/usr/lib/partnerit-core/sidecars/", mode = "755" },
     { source = "packaging/core.toml", dest = "/etc/partnerit-core/core.toml", mode = "644", config = true },
+    { source = "packaging/restart-cores.sh", dest = "/usr/lib/partnerit-core/restart-cores", mode = "755" },
     { source = "packaging/jumphost.md", dest = "/usr/share/doc/partnerit-core/jumphost.md", mode = "644", doc = true },
     { source = "../LICENSE", dest = "/usr/share/doc/partnerit-core/LICENSE", mode = "644", doc = true },
     { source = "packaging/partnerit-core-front.service", dest = "/usr/lib/systemd/system/partnerit-core-front.service", mode = "644" },

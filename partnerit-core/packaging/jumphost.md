@@ -8,6 +8,7 @@ enables and starts nothing: no service runs after the installation.
 - `/usr/bin/partnerit-core`: the one program (the core, `stdio`, the front listener, `pair`, `config`). It also
   answers `ssh`'s questions in its own askpass mode and runs the agents' MCP and hook bridges as the subcommands
   `mcp-bridge` and `hook-bridge`: there are no helper programs beside it.
+- `/usr/lib/partnerit-core/restart-cores`: run by the package on an upgrade (see "Upgrading" below).
 - `/usr/lib/partnerit-core/sidecars/bin/<target>/bd`: the pinned `bd` of the knowledge base and the task lists.
 - `/etc/partnerit-core/core.toml`: the system configuration. SSH links are on and WSS links are off.
 - `partnerit-core-front.service`, `partnerit-core@.service`, a polkit rule and a `sysusers.d` file for the front
@@ -17,6 +18,15 @@ enables and starts nothing: no service runs after the installation.
 
 No core runs until a link needs it. The window runs `ssh <account>@<jumphost> partnerit-core stdio`; `stdio` attaches
 to the account's core or starts it detached. The account needs no service and no `sudo`.
+
+## Upgrading
+
+A core is one long-lived process, so an old core would keep running after the package is upgraded and the window (the
+new version) would be refused with `version_mismatch`. The upgrade therefore restarts the running cores itself: the
+front listener and every active `partnerit-core@<account>.service` are restarted through systemd, and a core started
+outside systemd (by a window or by `partnerit-core start`) is stopped like `partnerit-core stop` does. This ends the
+terminals and agents of those cores; the next link starts the new version. A first installation and a removal restart
+nothing, and a failed restart never fails the upgrade.
 
 ## A core that outlives the login
 

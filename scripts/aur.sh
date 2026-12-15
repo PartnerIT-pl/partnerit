@@ -56,6 +56,8 @@ for pkg in partnerit-bin partnerit-core-bin; do
   name="${pkg%-bin}"
   dir="$out/$pkg"; rm -rf "$dir"; mkdir -p "$dir"
   cp "$ROOT/packaging/aur/$pkg/PKGBUILD" "$dir/PKGBUILD"
+  # The core's pacman install script (restarts the running cores on an upgrade) is shared with the project's own package.
+  [ "$pkg" != partnerit-core-bin ] || cp "$ROOT/packaging/arch/partnerit-core/partnerit-core.install" "$dir/partnerit-core.install"
   sed -i -e "s/^pkgver=.*/pkgver=$pkgver/" -e "s/^pkgrel=.*/pkgrel=1/" -e "s/^sha256sums=.*/sha256sums=('$lic_sha')/" "$dir/PKGBUILD"
   for a in x86_64 aarch64; do
     case "$a" in x86_64) da=amd64 ;; aarch64) da=arm64 ;; esac

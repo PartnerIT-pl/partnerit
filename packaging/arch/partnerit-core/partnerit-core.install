@@ -1,0 +1,9 @@
+# pacman's install script of partnerit-core (also used by the AUR package partnerit-core-bin, scripts/aur.sh copies it).
+# On an upgrade, once the new files are in place, the running cores are restarted so that they run the new version (owner's
+# decision, 2026-12-15: after an upgrade the window got version_mismatch from the old core that kept running). The helper
+# is part of the package; see partnerit-core/packaging/restart-cores.sh. A failed restart never fails the upgrade.
+post_upgrade() {
+  if [ -x /usr/lib/partnerit-core/restart-cores ]; then
+    /usr/lib/partnerit-core/restart-cores || true
+  fi
+}

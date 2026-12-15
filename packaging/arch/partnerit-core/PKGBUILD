@@ -17,6 +17,8 @@ license=('AGPL-3.0-only')
 depends=('glibc')
 optdepends=('tigervnc: display sessions for programs with a graphical interface (Xvnc)' 'polkit: lets the front listener start the core of an account')
 backup=('etc/partnerit-core/core.toml')
+# Restarts the running cores on an upgrade (post_upgrade).
+install=partnerit-core.install
 options=('!strip' '!debug')
 source=('LICENSE')
 source_x86_64=("partnerit-core_${pkgver}_amd64.deb")

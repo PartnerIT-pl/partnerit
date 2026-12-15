@@ -36,7 +36,8 @@ recommends the core and does not require it, because a window's cores can all be
 | macOS | | not published: nothing has been tested on a Mac |
 
 The Linux packages need glibc 2.35 or newer (Ubuntu 22.04 and later); after installing, the system's updater keeps
-them current.
+them current. An upgrade of `partnerit-core` restarts the running cores of the machine (through systemd, or by
+stopping a core that a window started), which ends their terminals and agents; the next link starts the new version.
 
 <details>
 <summary><b>Fedora, RHEL, Rocky, Alma</b> (dnf)</summary>

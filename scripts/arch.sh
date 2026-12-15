@@ -142,6 +142,8 @@ build_packages() { # <version> <assets> <out> [arch]
       dir="$TMP/build/$arch/$pkg"
       rm -rf "$dir"; mkdir -p "$dir"
       cp "$ROOT/packaging/arch/$pkg/PKGBUILD" "$dir/PKGBUILD"
+      # The core's install script (restarts the running cores on an upgrade) sits next to its PKGBUILD.
+      [ ! -f "$ROOT/packaging/arch/$pkg/$pkg.install" ] || cp "$ROOT/packaging/arch/$pkg/$pkg.install" "$dir/$pkg.install"
       cp "$ROOT/LICENSE" "$dir/LICENSE"
       cp "$deb" "$dir/${pkg}_${pkgver}_$(debarch_of "$arch").deb"
       ( cd "$dir" && PARTNERIT_PKGVER="$pkgver" PKGDEST="$out" PACKAGER="PartnerIT <https://github.com/PartnerIT-pl/partnerit>" \
