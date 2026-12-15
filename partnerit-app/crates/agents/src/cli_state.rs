@@ -591,6 +591,11 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
 /// Logged in when `pi --list-models` lists at least one model; the method is the first provider (the first column of
 /// the first row after the header line).
 pub fn pi_models_answer(out: &str) -> LoginRead {
+    // Pi (1.8 and 1.10, Linux and Windows) answers with no provider by "No models available. Use /login …" on stdout
+    // and the paths of its documentation on the next lines, which are not model rows.
+    if out.trim_start().starts_with("No models available") {
+        return (Login::NotLoggedIn, None, None);
+    }
     match out.lines().skip(1).find_map(|l| l.split_whitespace().next()) {
         Some(p) => (Login::LoggedIn, sanitised_method(p), None),
         None => (Login::NotLoggedIn, None, None),
@@ -1134,6 +1139,9 @@ else exit 9; fi"#,
         assert_eq!((l, m.as_deref()), (Login::LoggedIn, Some("openai")));
         assert_eq!(pi_models_answer("provider  model  context\n").0, Login::NotLoggedIn);
         assert_eq!(pi_models_answer("").0, Login::NotLoggedIn);
+        // Pi 1.8 and 1.10 without a provider: the notice and its documentation paths are not model rows.
+        let none = "No models available. Use /login to log into a provider via OAuth or API key. See:\n  C:\\Users\\u\\.pi\\docs\\providers.md\n  /usr/lib/pi-coding-agent/docs/models.md\n";
+        assert_eq!(pi_models_answer(none), (Login::NotLoggedIn, None, None));
     }
 
     #[test]
