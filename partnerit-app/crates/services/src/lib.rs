@@ -44,6 +44,7 @@ pub mod vnc;
 pub mod vnc_prompts;
 pub mod vnc_view;
 pub mod web;
+pub mod web_person;
 pub mod web_prompts;
 pub mod web_relay;
 pub mod web_view;
