@@ -177,6 +177,16 @@ def check(name, st, args):
         keys = [h.get("key") for h in hits]
         say(f"keys: {keys[:8]}")
         return any((k or "").startswith("net.listen[tcp/22]") for k in keys)
+    if name == "access":
+        # linux.access ran complete, and the facts are those of the seeded configuration (never of the listening port).
+        cols = result(st_.get("collect")).get("collectors") or []
+        mine = [c for c in cols if c.get("collector") == "linux.access"]
+        keys = {fam: [h.get("key") for h in (result(st_.get(f"search-access-{fam}-b")).get("hits") or [])] for fam in ("ssh", "rdp", "vnc", "web")}
+        say(f"linux.access: {mine}; keys: {keys}")
+        want = {"ssh": ["access.ssh[22].port", "access.ssh[2222].port"], "rdp": ["access.rdp[33890].port"],
+                "web": ["access.web[cockpit].url", "access.web[webmin].url"]}
+        have = all(k in keys[fam] for fam, ks in want.items() for k in ks)
+        return len(mine) == 1 and mine[0].get("status") == "run" and mine[0].get("complete") is True and have and not keys["vnc"]
     if name == "search-version":
         hits = result(st_.get("search-version-b")).get("hits") or []
         found = [(h.get("key"), h.get("excerpt"), h.get("source"), h.get("date")) for h in hits if h.get("key") == "os.release.version_id"]

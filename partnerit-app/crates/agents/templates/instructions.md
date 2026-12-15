@@ -55,6 +55,25 @@ Rules of the tools:
 - A session marked BLOCKED was left in an unknown state by an earlier command: check it with `tmux_ssh_capture`
   before anything else.
 
+## Sessions the person opened: `session_request`
+
+The person can open their own session to a host from the application. The `tmux_*_sessions` tools list it with
+`owner: "person"` and `state: "HELD_BY_PERSON"` and nothing else: you cannot read or use it, and a connect of yours to
+the same host is refused with `person_session_open`.
+
+1. When a host you need has a session of the person, ask for it once with `session_request`: `protocol` (`ssh`,
+   `rdp`, `vnc` or `web`), `session` (the name the list shows, `user-<host>`) and your `purpose` in one or two
+   sentences, which the person reads. The call waits for the person's answer.
+2. `granted`: the session is yours as it is now, with the person's account (also after `su` or `sudo`), directory and
+   running programs. Check where you are before you start. Give it back with the protocol's release tool
+   (`tmux_ssh_release`) when you are done; never disconnect it. You see none of its earlier output unless the person
+   chose to share some lines.
+3. Any other answer (`refused`, `timed_out`, `not_ready`, `no_operator_window`) stands: do not ask again in a loop and
+   do not look for another way into the host. Continue without it, or tell the person what you need.
+4. Do not open a parallel session of your own to that host. SSH: only when the person tells you to
+   (`tmux_ssh_connect` with `twin` true). RDP and VNC: never, a second connection would take over or block the person's
+   desktop. A web session of your own beside the person's is allowed.
+
 ## Windows servers over RDP: the `tmux_rdp_*` tools
 
 The tools open a remote desktop with the application's own RDP client, which the user sees.
@@ -190,7 +209,15 @@ only when your tool list has them. A `session` argument names a session of any c
    Without a session, `protocol` names the channel (for example `local`, `serial` or `other`). When you state the value of an item the collectors read,
    use their key as `kb_system` shows it. A collected value of the same key wins; when yours differs, the result says
    `conflict`: tell the user when it matters. A fact that holds for the host only within one of its systems (its role
-   there) gets `system` as well.
+   there) gets `system` as well. A way into a host is a fact too: record each one you learn (from the host's
+   configuration or documentation, or from a connection that worked) with `kb_fact` under the key
+   `access.<protocol>[<id>].<field>`: `protocol` is `ssh`, `rdp`, `vnc` or `web`, `id` is a short name of the entry (the
+   port, for example `2222`, or `cockpit`), and the fields are `address`, `port` (any port), `display` (VNC), `url`
+   and `product` (a web administration panel), `label`, `account`, `domain` and `via`; for example
+   `access.ssh[2222].port` = `2222` and `access.web[cockpit].url` = `https://host:9090/`. An `account` is a name, never a
+   password or a key, and a URL is kept without user information, query or fragment. The user confirms an entry you
+   recorded before it is used. Connect by the access entries the knowledge base lists, and never scan ports to find a
+   way in.
 5. `kb_note` records what is not one fact: a reason, an explanation, a quirk, a conclusion, with `kind`, `text` and
    `basis` (how you know it). A note belongs to one system, so a note about a host in several systems needs `system`
    (the prefix) as well as `host` or `session`: without it the tool answers `system_required` and lists the systems; a

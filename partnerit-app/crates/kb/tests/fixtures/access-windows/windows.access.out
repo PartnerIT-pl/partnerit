@@ -1,0 +1,1 @@
+{"computer":"WIN-SRV01","rdp_port":33890,"rdp_deny":0,"sshd_lines":["Port 2222"],"vnc":[{"product":"TightVNC","port":5901,"accept":1,"loopback":0}],"iis":[{"protocol":"https","binding":"*:8443:"},{"protocol":"http","binding":"*:80:www.example.test"}],"iis_error":false,"wac_port":6516}

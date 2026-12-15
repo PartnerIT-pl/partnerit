@@ -93,6 +93,8 @@ const AGENTS_END_LIMIT: Duration = Duration::from_secs(15);
 const REGISTRY_RELEASE: Duration = Duration::from_secs(3);
 /// The tool whose success makes the registry observe the session's host evidence.
 const CONNECT_TOOL: &str = "tmux_ssh_connect";
+/// The tools whose success means a session logged in: after one of them the knowledge layer records the way in.
+const LOGIN_TOOLS: [&str; 4] = ["tmux_ssh_connect", "tmux_rdp_connect", "tmux_vnc_connect", "tmux_web_open"];
 /// The audit record of "end all" on this core ([`Services::end_all_work`]).
 pub const CORE_ENDED_ALL: &str = "core_ended_all";
 /// The audit record kind of a change of the work mode.
@@ -108,6 +110,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The services of one login.
 pub struct Running {
+    /// The agents' requests for the person's own sessions and their questions (`handover.rs`).
+    pub handover: Arc<crate::handover::HandOver>,
     /// The RDP layer (`rdp.rs`): the manager of the agents' RDP sessions, the window's questions and the views.
     pub rdp: Arc<crate::rdp::RdpLayer>,
     /// The VNC layer (`vnc.rs`): the manager of the agents' VNC sessions, the window's question and the views.
@@ -133,6 +137,8 @@ pub struct Running {
     pub knowledge: Option<Arc<partnerit_kb_tools::KnowledgeLayer>>,
     /// Sends the `kb_changed` event when the knowledge base changes.
     kb_watcher: Option<tokio::task::JoinHandle<()>>,
+    /// Records the way in (an access entry) of every session after an agent's successful connect.
+    connection_recorder: Option<tokio::task::JoinHandle<()>>,
     /// The MCP socket; taken (and so stopped) first when the services stop.
     server: Mutex<Option<ServerHandle>>,
     pub mcp_dir: PathBuf,
@@ -550,6 +556,11 @@ impl Services {
     }
 
     /// The data directory (the login's ticket file is there).
+    /// The core these services run in.
+    pub fn core(&self) -> &CoreContext {
+        &self.core
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -883,6 +894,14 @@ impl Services {
         ssh.set_approvals(approvals.clone());
         partnerit_ssh::register_tools(host.registry(), &ssh).map_err(|e| format!("the SSH tools: {e:?}"))?;
 
+        // The agents' requests for the person's own sessions (`handover.rs`, job-w646.4): one tool for every protocol,
+        // dispatched to the families added here (SSH now; RDP, VNC and web add theirs with their packages).
+        let handover = crate::handover::HandOver::new(audit.clone(), user.clone(), self.ui.clone());
+        handover.set_operator(self.operator.clone());
+        let ssh_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = ssh.clone();
+        handover.add_family(Arc::downgrade(&ssh_persons));
+        crate::handover::register_tool(host.registry(), &handover).map_err(|e| format!("the tool session_request: {e:?}"))?;
+
         // RDP (work package 2.3, `rdp.rs`): the same approvals as SSH; the incident sink is set below with SSH's.
         let rdp = {
             let ui = self.ui.clone();
@@ -1015,7 +1034,16 @@ impl Services {
                 None
             }
         };
+        // The person's own SSH sessions (job-w646.3): their host is recorded at login (narrowly) and at the hand-over.
+        ssh.set_person_hook(Arc::new(crate::ssh_person::PersonRecorder {
+            services: self.me.clone(),
+            ssh: Arc::downgrade(&ssh),
+            systems: systems.as_ref().map(Arc::downgrade),
+            knowledge: knowledge.as_ref().map(Arc::downgrade),
+            core: core_ref(&self.core),
+        }));
         let kb_watcher = kb.as_ref().map(|kb| crate::kb_view::watch(self.ui.clone(), kb));
+        let connection_recorder = knowledge.as_ref().map(|layer| record_connections(&host, layer));
 
         // The MCP socket of the agents, in its own 0700 directory. Only this program's own executable, run as the
         // bridge subcommands, may connect (the peer check, as in the test driver); a program that cannot be found
@@ -1043,6 +1071,14 @@ impl Services {
             self.hooks.test_conversation.clone(),
         );
         agents.set_displays(display.clone());
+        // The end of a launch returns the person's sessions handed to its conversation (job-w646.3) and closes its open
+        // requests, which ends their questions (`handover.rs`).
+        agents.set_person_sessions(vec![Arc::downgrade(&ssh_persons)]);
+        {
+            // The question names the asking conversation as the sessions rows name a holder: its CLI and its tab.
+            let agents = Arc::downgrade(&agents);
+            handover.set_asker(Arc::new(move |c| agents.upgrade().map(|a| crate::sessions::holder_view(&a, c))));
+        }
 
         let watcher = {
             let ui = self.ui.clone();
@@ -1082,6 +1118,7 @@ impl Services {
             _ => None,
         };
         Ok(Arc::new(Running {
+            handover,
             rdp,
             vnc,
             web,
@@ -1094,6 +1131,7 @@ impl Services {
             kb,
             knowledge,
             kb_watcher,
+            connection_recorder,
             server: Mutex::new(Some(server)),
             mcp_dir,
             panel,
@@ -1185,6 +1223,9 @@ impl Services {
             r.watcher.abort();
             r.sessions_watcher.abort();
             if let Some(w) = &r.kb_watcher {
+                w.abort();
+            }
+            if let Some(w) = &r.connection_recorder {
                 w.abort();
             }
             if let Some(o) = &r.observer {
@@ -1288,6 +1329,7 @@ impl Services {
         r.rdp.prompts.refuse_open();
         r.vnc.prompts.refuse_open();
         r.web.prompts.refuse_open();
+        r.handover.refuse_open();
         let cancelled = r.panel.cancel_pending_without_window();
         if cancelled > 0 {
             eprintln!("[PartnerIT] {cancelled} held command(s) cancelled: the window detached");
@@ -1353,10 +1395,29 @@ fn core_ref(core: &CoreContext) -> partnerit_systems::CoreRef {
 }
 
 /// Records that this core connected to the host (a first connection, or one after the refresh period, is a change).
-fn record_reach(systems: &Registry, host: &partnerit_systems::Host, core: &partnerit_systems::CoreRef) {
+pub(crate) fn record_reach(systems: &Registry, host: &partnerit_systems::Host, core: &partnerit_systems::CoreRef) {
     if let Err(e) = systems.record_reach(&host.id, core) {
         eprintln!("[PartnerIT] the core could not be recorded for host {}: {e}", host.short_id());
     }
+}
+
+/// After every successful connect tool of an agent ([`LOGIN_TOOLS`]) the knowledge layer records how each open session
+/// came in as an access entry of its host (`partnerit_kb_tools::KnowledgeLayer::record_open_connections`); what is
+/// already recorded writes nothing. A session the person opens is recorded by the code that opens it.
+fn record_connections(host: &Host, layer: &Arc<partnerit_kb_tools::KnowledgeLayer>) -> tokio::task::JoinHandle<()> {
+    let mut rx = host.subscribe();
+    let layer = Arc::downgrade(layer);
+    rt::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(HostEvent::ToolFinished { tool: Some(tool), ok: true, .. }) if LOGIN_TOOLS.contains(&tool.as_str()) => {}
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            }
+            let Some(layer) = layer.upgrade() else { return };
+            let _ = rt::spawn_blocking(move || layer.record_open_connections()).await;
+        }
+    })
 }
 
 /// After every successful `tmux_ssh_connect`, the registry observes the host evidence of every session that has it
@@ -1378,27 +1439,34 @@ fn observe_connects(services: &Weak<Services>, host: &Host, ssh: &Arc<SshManager
             let (Some(ssh), Some(systems)) = (ssh.upgrade(), systems.upgrade()) else { return };
             for session in ssh.list() {
                 let Some(evidence) = ssh.host_evidence(&session.name) else { continue };
-                match systems.observe(&evidence) {
-                    Ok(partnerit_systems::Observation::New { host }) => {
-                        record_reach(&systems, &host, &core);
-                        announce_recorded(&services, host)
-                    }
-                    Ok(partnerit_systems::Observation::KeyChanged { host }) => eprintln!(
-                        "[PartnerIT] the host key of {} changed (known host {}); nothing recorded",
-                        evidence.address,
-                        host.short_id()
-                    ),
-                    Ok(partnerit_systems::Observation::Known { name_changed: Some(_), host, .. }) => eprintln!(
-                        "[PartnerIT] host {} reports another machine name; nothing recorded",
-                        host.short_id()
-                    ),
-                    Ok(partnerit_systems::Observation::Known { host, .. }) => record_reach(&systems, &host, &core),
-                    Ok(_) => {}
-                    Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
-                }
+                observe_one(&services, &systems, &evidence, &core);
             }
         }
     })
+}
+
+/// The registry observes one session's host evidence: a new host is recorded with the core's reach and announced, a
+/// known one gets the core's reach, a changed key or machine name is only logged. Also the hand-over of a person
+/// session without the knowledge layer (`ssh_person.rs`).
+pub(crate) fn observe_one(services: &Weak<Services>, systems: &Registry, evidence: &partnerit_systems::Evidence, core: &partnerit_systems::CoreRef) {
+    match systems.observe(evidence) {
+        Ok(partnerit_systems::Observation::New { host }) => {
+            record_reach(systems, &host, core);
+            announce_recorded(services, host)
+        }
+        Ok(partnerit_systems::Observation::KeyChanged { host }) => eprintln!(
+            "[PartnerIT] the host key of {} changed (known host {}); nothing recorded",
+            evidence.address,
+            host.short_id()
+        ),
+        Ok(partnerit_systems::Observation::Known { name_changed: Some(_), host, .. }) => eprintln!(
+            "[PartnerIT] host {} reports another machine name; nothing recorded",
+            host.short_id()
+        ),
+        Ok(partnerit_systems::Observation::Known { host, .. }) => record_reach(systems, &host, core),
+        Ok(_) => {}
+        Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
+    }
 }
 
 #[cfg(unix)]
@@ -1671,6 +1739,7 @@ mod tests {
             created_ms: 0,
             paused: None,
             last_command: None,
+            person: None,
         }
     }
 

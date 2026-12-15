@@ -171,6 +171,88 @@ def check(name, st, args):
         leaked = "fake-not-secret-e2e-0001" in log
         say(f"secret_detected: {[d.get('rule') for d in recs]}; secret text in the audit log: {leaked}")
         return bool(recs) and all(d.get("rule") for d in recs) and not leaked
+    # ---- the person's own session (job-w646.3, `ssh-person-cases`)
+    if name == "person-step-error":
+        # step, error kind (a person step has no exit code)
+        x = st_.get(args[0])
+        r = (x or {}).get("result") or {}
+        say(f"{args[0]}: is_error={x and x['is_error']} error={r.get('error')} detail={str(r.get('detail'))[:160]!r}")
+        return bool(x) and x["is_error"] and r.get("error") == args[1]
+    if name == "person-open-recorded":
+        # The open and the login name the person, no conversation; nothing is typed before the first hand-over.
+        recs = audit(st)
+        opened = [r for r in recs if r["kind"] == "ssh_connect" and r["data"].get("opened_by") == "user"]
+        connected = [r for r in recs if r["kind"] == "ssh_connected" and r["data"].get("opened_by") == "user"]
+        first_hand_over = next((i for i, r in enumerate(recs) if r["kind"] == "session_handed_over"), len(recs))
+        typed = [r["data"].get("text") for r in recs[:first_hand_over] if r["kind"] == "ssh_command_sent"]
+        say(f"ssh_connect by the user: {len(opened)}, ssh_connected: {len(connected)}, conversations: "
+            f"{[r.get('conversation') for r in opened + connected]}, sent before the hand-over: {typed}")
+        return (bool(opened) and bool(connected) and all(r.get("conversation") is None for r in opened + connected)
+                and not typed)
+    if name == "person-custody-recorded":
+        recs = audit(st)
+        kinds = lambda k: [r["data"] for r in recs if r["kind"] == k]
+        handed, taken, returned, refused = kinds("session_handed_over"), kinds("session_taken_back"), kinds("session_returned"), kinds("ssh_person_refused")
+        say(f"handed over: {[d.get('how') for d in handed]}, taken back: {len(taken)}, returned: {[d.get('reason') for d in returned]}, refused: {len(refused)}")
+        return (len(handed) == 2 and all(d.get("how") == "request" for d in handed) and len(taken) == 1
+                and any(d.get("reason") == "released" for d in returned) and len(refused) >= 4)
+    if name == "person-sessions-listing":
+        # The agents' list names the person's session, its target and how to ask; no identity, no screen.
+        x = st_.get("agent-sessions") or {}
+        rows = ((x.get("result") or {}).get("sessions") or [])
+        mine = [r for r in rows if r.get("owner") == "person"]
+        say(f"person rows: {mine}")
+        return (len(mine) == 1 and mine[0].get("state") == "HELD_BY_PERSON" and mine[0].get("request") == "session_request"
+                and "identity" not in mine[0] and "last_command" not in mine[0])
+    if name == "person-marker-hidden":
+        # The delegate's capture shows its own command, never the line the person typed before the hand-over; the
+        # person's typing is not in the audit log.
+        x = st_.get("delegate-capture") or {}
+        screen = (x.get("result") or {}).get("screen") or ""
+        log = (st / "audit.jsonl").read_text(errors="replace") if (st / "audit.jsonl").exists() else ""
+        marker = "fake-person-marker-e2e-0001"
+        say(f"capture has agent-ok: {'agent-ok' in screen}, capture has the marker: {marker in screen}, audit has the marker: {marker in log}")
+        return bool(x) and not x["is_error"] and "agent-ok" in screen and marker not in screen and marker not in log
+    if name == "handover-question":
+        # The question the window answered for the granted hand-over (job-w646.4): its kind, session and conversation,
+        # the agent's purpose as given, and no earlier lines shared (owner's decision 7).
+        x = st_.get("hand-over") or {}
+        q = (x.get("window") or {}).get("question") or {}
+        r = x.get("result") or {}
+        say(f"question: {json.dumps(q)[:300]}; result share_lines={r.get('share_lines')}")
+        return (bool(q) and q.get("kind") == "session_handover" and q.get("protocol") == "ssh"
+                and q.get("session") == s.get("person_session") and q.get("conversation") == x.get("conversation")
+                and q.get("purpose") == (x.get("arguments") or {}).get("purpose") and q.get("share_lines_asked") == 0
+                and q.get("inherits") == "shell" and r.get("outcome") == "granted" and r.get("share_lines") == 0
+                and x.get("questions_after") == 0)
+    if name == "handover-recorded":
+        # Design step 3. For the granted request: its record, the hand-over and the answer, in that order (the answer
+        # follows the hand-over because its outcome is known only after the readiness check; partnerit-services'
+        # handover.rs). Every request and answer names the conversation; the answers are those of the case's requests.
+        c1 = (s.get("conversations") or [None])[0]
+        kinds = ("session_handover_requested", "session_handed_over", "session_handover_answered")
+        recs = [r for r in audit(st) if r["kind"] in kinds]
+        seq = [(r["kind"], r["data"].get("outcome"), r.get("conversation") if r["kind"] != "session_handed_over" else r["data"].get("to")) for r in recs]
+        say(f"hand-over records: {seq}")
+        granted = any(seq[i][0] == kinds[0] and seq[i + 1][0] == kinds[1] and seq[i + 2][:2] == (kinds[2], "granted")
+                      for i in range(len(seq) - 2))
+        outcomes = [o for k, o, _ in seq if k == kinds[2]]
+        return (granted and all(c == c1 for _, _, c in seq)
+                and outcomes == ["not_ready", "granted", "refused", "granted", "no_operator_window"])
+    if name == "request-no-window":
+        # Design step 7: refused at once, nothing put to the person (no event of the question queue), no lease
+        # request left (the next answer list shows nothing open).
+        x = st_.get("request-no-window") or {}
+        r = x.get("result") or {}
+        say(f"error={r.get('error')} exit_code={r.get('exit_code')} operator_window={r.get('operator_window')} "
+            f"elapsed_ms={x.get('elapsed_ms')} handover_events={x.get('handover_events')} questions_after={x.get('questions_after')}")
+        return (bool(x) and x["is_error"] and r.get("error") == "no_operator_window" and r.get("exit_code") == 6
+                and r.get("operator_window") == "none" and (x.get("elapsed_ms") or 10**9) < 3000
+                and x.get("handover_events") == 0 and x.get("questions_after") == 0)
+    if name == "person-ended-without-last-line":
+        ended = [r["data"] for r in audit(st) if r["kind"] == "ssh_connection_ended"]
+        say(f"ssh_connection_ended: {ended}")
+        return len(ended) == 1 and ended[0].get("opened_by") == "user" and "last_line" not in ended[0]
     say(f"unknown check {name}")
     return False
 

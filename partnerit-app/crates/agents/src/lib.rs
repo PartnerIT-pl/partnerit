@@ -1418,7 +1418,11 @@ mod tests {
             // The display session of work package 9.17c: what it is for, how a program is started, the screenshot loop,
             // approvals, credentials, and that the shell must not drive the display.
             "tmux_display_open", "tmux_display_run", "tmux_display_screenshot", "tmux_display_click", "tmux_display_close", "display_session_disconnected",
-            "every program you want to operate", "Your shell must not drive the display itself", "`xdotool`"] {
+            "every program you want to operate", "Your shell must not drive the display itself", "`xdotool`",
+            // The person's own sessions (job-w646.4, design job-w646.1 7.1 and the owner's decisions 2 and 3): ask once,
+            // accept a refusal, no parallel session except an SSH twin the person agreed to, never for RDP or VNC.
+            "session_request", "HELD_BY_PERSON", "person_session_open", "ask for it once", "do not ask again in a loop",
+            "never disconnect it", "only when the person tells you to", "RDP and VNC: never", "A web session of your own"] {
             assert!(INSTRUCTIONS.contains(needle), "{needle}");
         }
     }

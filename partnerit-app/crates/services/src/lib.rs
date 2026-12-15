@@ -7,6 +7,8 @@
 //! Tauri appears here. The program `partnerit-core` composes them with the pseudo-terminals of its own process
 //! ([`pty_host`]) and implements the port on its link to a window; [`dispatch`] reaches every command by name.
 
+pub mod access;
+pub mod access_probe;
 pub mod agents;
 pub mod audit_view;
 pub mod clipboard;
@@ -17,6 +19,7 @@ pub mod display;
 pub mod error;
 pub mod files;
 pub mod gate;
+pub mod handover;
 pub mod inbox;
 pub mod kb_sources;
 pub mod kb_view;
@@ -32,6 +35,7 @@ pub mod registry_refresh;
 pub mod rt;
 pub mod services;
 pub mod sessions;
+pub mod ssh_person;
 pub mod sync;
 pub mod terminals;
 pub mod tools_status;

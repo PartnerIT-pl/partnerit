@@ -9,11 +9,14 @@
 //!   the redaction of one tool result with its incidents ([`shield::Shield`], over [`shield::ShieldCtx`] and
 //!   [`shield::ToolFail`]) and the cut of a redacted text ([`shield::cut_redacted`]).
 //! - [`lease`]: the lease bookkeeping with concurrent calls of one conversation ([`lease::LeaseBook`], over
-//!   [`lease::LeaseCtx`]).
+//!   [`lease::LeaseCtx`]), including the hand-over of a person session ([`lease::LeaseBook::hand_over`]).
+//! - [`person`]: what the hand-over tool `session_request` asks of each family ([`person::PersonSessions`], design
+//!   job-w646.1 7.2).
 //!
 //! What stays with a family: its audit record kinds and texts (`ssh_…`, `rdp_…`, `vnc_…`, `web_…`), its exit codes,
 //! the message of a refused lease and of a takeover, and the SSH tools' terminal-specific cuts (`cut_tail`, `screen`,
 //! `job_log`).
 
 pub mod lease;
+pub mod person;
 pub mod shield;

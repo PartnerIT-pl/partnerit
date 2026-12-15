@@ -1,0 +1,13 @@
+== host
+bsd01.example.test
+== sshd
+# file /etc/ssh/sshd_config
+Port 22
+Port 2200
+== xrdp
+== webmin
+# file /usr/local/etc/webmin/miniserv.conf
+port=10000
+ssl=0
+bind=192.0.2.10
+== end

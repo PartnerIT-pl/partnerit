@@ -376,13 +376,13 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   // The agents' current fact of each (host, key) as it holds in this system: a fact of this placement or of the host in every
   // system (the nil system id); of the two the later wins (the order of the manager's fact list).
   const currentAgent = db
-    .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key], getTableColumns(kbAgentFact))
+    .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], getTableColumns(kbAgentFact))
     .from(kbAgentFact)
     .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED])))
-    .orderBy(kbAgentFact.hostId, kbAgentFact.key, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
+    .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
     .as('current_agent_fact')
   const [agentFacts, [agentTotal]] = await Promise.all([
-    db.select().from(currentAgent).orderBy(asc(currentAgent.hostId), asc(currentAgent.key)).limit(agentLimit).offset((agentPage - 1) * agentLimit),
+    db.select().from(currentAgent).orderBy(asc(currentAgent.hostId), asc(currentAgent.key), asc(currentAgent.person)).limit(agentLimit).offset((agentPage - 1) * agentLimit),
     db.select({ n: count() }).from(currentAgent),
   ])
   // The notes of this system's document and the notes the hosts have in this system; never notes of another system.

@@ -9,10 +9,11 @@
 //!   `terminal_ack`, `terminals.rs`), a desktop view a frame stream (`<kind>_view_open`, `_ack`, `_input`, `_close`,
 //!   `views.rs`).
 //! - The answers to the core's questions (`prompt_answer`, `prompt_notice_dismiss`, `rdp_prompt_answer`,
-//!   `vnc_prompt_answer`, `web_prompt_answer`, `approval_decide`) become the answers of the link questions they belong
-//!   to ([`crate::core_link::CoreLink::answer_queue`]), so a typed value travels only in the link's zeroed answer frame.
-//!   A web answer that also changes the account goes as the command itself, since the link's answer has no field for
-//!   the account (`partnerit-core/src/link_ui.rs`).
+//!   `vnc_prompt_answer`, `web_prompt_answer`, `sessions_prompt_answer`, `approval_decide`) become the answers of the
+//!   link questions they belong to ([`crate::core_link::CoreLink::answer_queue`]), so a typed value travels only in the
+//!   link's zeroed answer frame. A web answer that also changes the account, and a hand-over grant that shares earlier
+//!   terminal lines (`shareLines` above 0), go as the command itself, since the link's answer has no field for the
+//!   account or the number (`partnerit-core/src/link_ui.rs`).
 //! - `approval_picture` answers the page with the picture's bytes (the core answers `{png: <base64>}`).
 //! - The window's own RDP questions (the logon of an RDP link, `rdp_link.rs`) use the commands of a core's RDP
 //!   questions: `rdp_prompt_answer` for one of their ids is answered in the window, and the window adds them to the
@@ -126,6 +127,7 @@ fn answer_of(command: &str, args: &Value) -> Option<(&'static str, String)> {
         "rdp_prompt_answer" => Some(("rdp", choice()?)),
         "vnc_prompt_answer" => Some(("vnc", choice()?)),
         "web_prompt_answer" if args.get("account").is_none_or(Value::is_null) => Some(("web", choice()?)),
+        "sessions_prompt_answer" if args.get("shareLines").is_none_or(|n| n.is_null() || n.as_u64() == Some(0)) => Some(("sessions", choice()?)),
         "approval_decide" => Some(("approvals", args.get("decision").and_then(Value::as_str)?.to_string())),
         _ => None,
     }
@@ -164,6 +166,9 @@ mod tests {
         assert_eq!(answer_of("approval_decide", &json!({"id": "a1", "decision": "approve"})), Some(("approvals", "approve".into())));
         assert_eq!(answer_of("web_prompt_answer", &json!({"id": 5, "choice": "ok", "account": null})), Some(("web", "ok".into())));
         assert_eq!(answer_of("web_prompt_answer", &json!({"id": 5, "choice": "ok", "account": "a"})), None, "the account goes with the command");
+        assert_eq!(answer_of("sessions_prompt_answer", &json!({"id": 6, "choice": "grant"})), Some(("sessions", "grant".into())));
+        assert_eq!(answer_of("sessions_prompt_answer", &json!({"id": 6, "choice": "grant", "shareLines": 0})), Some(("sessions", "grant".into())));
+        assert_eq!(answer_of("sessions_prompt_answer", &json!({"id": 6, "choice": "grant", "shareLines": 20})), None, "the number goes with the command");
         assert_eq!(answer_of("sessions_list", &json!({})), None);
     }
 }

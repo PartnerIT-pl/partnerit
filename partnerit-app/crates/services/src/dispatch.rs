@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{agents, audit_view, display, inbox, kb_view, rdp, rdp_view, registry, services, sessions, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use crate::{access, access_probe, agents, audit_view, display, handover, inbox, kb_view, rdp, rdp_view, registry, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,10 @@ pub const COMMANDS: &[&str] = &[
     "session_resume",
     "session_disconnect",
     "session_view",
+    "session_take_back",
+    "user_ssh_open",
+    "sessions_prompts_pending",
+    "sessions_prompt_answer",
     "rdp_prompts_pending",
     "rdp_prompt_answer",
     "rdp_session_pause",
@@ -132,6 +136,12 @@ pub const COMMANDS: &[&str] = &[
     "kb_facts",
     "kb_settings_get",
     "kb_settings_set",
+    "host_access",
+    "kb_access_set",
+    "kb_access_confirm",
+    "kb_access_retire",
+    "access_check",
+    "access_probe_defaults",
     "incidents_list",
     "incidents_counts",
     "incident_confirm",
@@ -321,6 +331,30 @@ impl Commands {
             "session_resume" => done(sessions::session_resume(s, args::<Name>(raw)?.name)),
             "session_disconnect" => done(sessions::session_disconnect(s, m, args::<Name>(raw)?.name).await),
             "session_view" => done(sessions::session_view(s, m, args::<Name>(raw)?.name)),
+            "session_take_back" => {
+                #[derive(Deserialize)]
+                struct A {
+                    kind: String,
+                    name: String,
+                }
+                let a: A = args(raw)?;
+                done(sessions::session_take_back(s, a.kind, a.name))
+            }
+            "user_ssh_open" => done(ssh_person::user_ssh_open(s, m, args::<ssh_person::UserSshOpen>(raw)?).await),
+            // The agents' requests for the person's sessions (`handover.rs`).
+            "sessions_prompts_pending" => ok(handover::sessions_prompts_pending(s)),
+            "sessions_prompt_answer" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    id: u64,
+                    choice: handover::HandoverChoice,
+                    #[serde(default)]
+                    share_lines: Option<u32>,
+                }
+                let a: A = args(raw)?;
+                done(handover::sessions_prompt_answer(s, a.id, a.choice, a.share_lines))
+            }
 
             // ---- RDP
             "rdp_prompts_pending" => ok(rdp::rdp_prompts_pending(s)),
@@ -622,6 +656,80 @@ impl Commands {
                 let a: A = args(raw)?;
                 done(kb_view::kb_settings_set(s, a.kind, a.id, a.disabled, a.collection_disabled))
             }
+            "host_access" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    #[serde(default)]
+                    include_retired: bool,
+                }
+                let a: A = args(raw)?;
+                done(access_probe::host_access_command(s, a.host_id, a.include_retired).await)
+            }
+            "kb_access_set" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    protocol: String,
+                    #[serde(default)]
+                    id: Option<String>,
+                    #[serde(default)]
+                    basis: Option<String>,
+                    #[serde(flatten)]
+                    fields: access::Fields,
+                }
+                let a: A = args(raw)?;
+                done(access::kb_access_set(s, a.host_id, a.protocol, a.id, a.fields, a.basis).await)
+            }
+            "kb_access_confirm" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    protocol: String,
+                    id: String,
+                    fact_ids: Vec<String>,
+                }
+                let a: A = args(raw)?;
+                done(access::kb_access_confirm(s, a.host_id, a.protocol, a.id, a.fact_ids).await)
+            }
+            "kb_access_retire" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    protocol: String,
+                    id: String,
+                }
+                let a: A = args(raw)?;
+                done(access::kb_access_retire(s, a.host_id, a.protocol, a.id).await)
+            }
+            "access_check" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    protocol: String,
+                    id: String,
+                }
+                let a: A = args(raw)?;
+                done(access_probe::access_check(s, a.host_id, a.protocol, a.id).await)
+            }
+            "access_probe_defaults" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    #[serde(default)]
+                    protocols: Option<Vec<String>>,
+                    #[serde(default)]
+                    auto: bool,
+                }
+                let a: A = args(raw)?;
+                done(access_probe::access_probe_defaults(s, a.host_id, a.protocols, a.auto).await)
+            }
             "incidents_list" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -668,13 +776,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 104 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 114 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 104);
+        assert_eq!(COMMANDS.len(), 114);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 104);
+        assert_eq!(unique.len(), 114);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

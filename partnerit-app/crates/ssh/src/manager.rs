@@ -40,7 +40,7 @@ use partnerit_term_proto::SendKind;
 use partnerit_audit::{Event, Writer};
 use partnerit_core_client::{AttachOptions, Client, HistoryPolicy, RunSpec};
 use partnerit_identity::ConversationId;
-use partnerit_lease::{Consent, LeaseError, LeaseState, ReleaseOutcome};
+use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
 use partnerit_tool_common::lease::LeaseBook;
 use partnerit_term_proto::{Baseline, ModelStatus, PaneState, PromptPatterns, RunOptions, SessionConfig, TermError, TermSession};
 use regex::Regex;
@@ -52,7 +52,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod forward;
+mod person;
 pub use forward::{Forward, ForwardInfo, LocalEnd};
+pub use person::{PersonHook, PersonInfo, PersonOpen, PersonOpened, WindowInputError};
 
 /// Exit codes of the original (`tmux.sh:83-93`), as reported to agents.
 pub use partnerit_term_proto::exit_code as code;
@@ -279,6 +281,9 @@ pub struct SshSession {
     /// Serialises the operations that type a `run`-kind line into the terminal or depend on the session's per-send
     /// state (job-4lj.137); taken through [`SshManager::operation`]. See there.
     ops: tokio::sync::Mutex<()>,
+    /// Set for a session the person opened from the window (design job-w646.1, 6.2; [`SshManager::open_person`]);
+    /// `None` for an agent's session.
+    person: Option<person::PersonState>,
 }
 
 /// The user's pause of a session: the agents may read it but not type into it; the user has the keyboard.
@@ -359,8 +364,19 @@ impl SshSession {
     /// terminal's text after it was redacted as a whole ([`crate::shield::cut_tail`], job-5d5.6). The original quoted
     /// the pane's lines as they were.
     fn shown_tail(&self, sink: &SinkSlot, field: &str, n: usize) -> Vec<String> {
-        let lines = self.term.with_model(lead_lines);
+        let lines = self.screen_lines();
         crate::shield::cut_tail(&self.ctx, sink, field, &lines, n)
+    }
+
+    /// The terminal's text the shown cuts are taken from: the screen and the history above it ([`lead_lines`]). For a
+    /// session the person opened, only the lines after the baseline of the conversation the person handed it to, and
+    /// nothing without one (design job-w646.1, 7.5: `status`'s last line, the failure texts and the `gone` lines are
+    /// cut from the baseline there). No counterpart in the original, which quoted the pane as it was.
+    fn screen_lines(&self) -> Vec<String> {
+        if self.person.is_some() {
+            return self.person_lines();
+        }
+        self.term.with_model(lead_lines)
     }
 
     /// The screen's last non-blank line as an agent or the audit log gets it (see [`SshSession::shown_tail`]); empty
@@ -407,6 +423,9 @@ pub struct SessionInfo {
     pub paused: Option<Paused>,
     /// The last command an agent typed (redacted summary), with its time and result.
     pub last_command: Option<LastCommand>,
+    /// A session the person opened from the window: its custody (design job-w646.1, 6.4). `None` for an agent's
+    /// session.
+    pub person: Option<PersonInfo>,
 }
 
 /// A background job started through the tools (plan, assumption 4: the jobs outlive the session; after a reconnect the
@@ -468,6 +487,11 @@ pub struct SshManager {
     forwards: Mutex<Vec<Arc<forward::ForwardInner>>>,
     /// The system `ssh` passed [`SshManager::ensure_ssh_client`].
     ssh_client_ok: AtomicBool,
+    /// Added in job-w646.3: the manager itself, for the tasks that follow a person session (its login and its end).
+    me: std::sync::Weak<SshManager>,
+    /// Added in job-w646.3: what the application records when a person session logs in or is handed over
+    /// ([`SshManager::set_person_hook`]).
+    person_hook: std::sync::OnceLock<Arc<dyn PersonHook>>,
 }
 
 /// The future a [`ConnectHook`] returns.
@@ -593,7 +617,9 @@ impl SshManager {
     /// `client` is a connection to the application's private core session; `askpass` its password endpoint.
     pub fn new(client: Client, askpass: Arc<AskpassService>, audit: Arc<Writer>, settings: SshSettings) -> Arc<SshManager> {
         let incidents = SinkSlot::new(Arc::new(partnerit_secrets::AuditSink::new(audit.clone())));
-        Arc::new(SshManager {
+        Arc::new_cyclic(|me| SshManager {
+            me: me.clone(),
+            person_hook: std::sync::OnceLock::new(),
             incidents,
             client,
             askpass,
@@ -766,9 +792,14 @@ impl SshManager {
         }
     }
 
-    /// Port of `lease_busy_exit`: the session is held by another conversation; nothing was sent.
+    /// Port of `lease_busy_exit`: the session is held by another conversation, or by the person; nothing was sent.
     fn busy(&self, s: &SshSession, who: &ConversationId, e: LeaseError) -> Fail {
-        let LeaseError::HeldByOther { holder, idle_secs, requester_lost_it } = e;
+        let (holder, idle_secs, requester_lost_it) = match e {
+            LeaseError::HeldByOther { holder, idle_secs, requester_lost_it } => (holder, idle_secs, requester_lost_it),
+            LeaseError::HeldByPerson { delegated_to, requester_lost_it, .. } => {
+                return self.person_refused(s, who, delegated_to, requester_lost_it);
+            }
+        };
         record(&self.audit, &s.ctx_for(who), "ssh_lease_refused", json!({"holder": holder, "idle_secs": idle_secs}));
         let ttl = self.settings.lease_ttl.as_secs();
         let first = if requester_lost_it {
@@ -795,6 +826,30 @@ impl SshManager {
         .with("idle_secs", json!(idle_secs))
     }
 
+    /// The session is the person's (design job-w646.1, 7.1): nothing was sent and nothing was read, also by the reading
+    /// tools. No counterpart in the original, whose sessions are all held by conversations. The text offers neither
+    /// waiting (a person session does not pass on idle) nor the panel's takeover (the owner's decisions of 2026-12-15:
+    /// a hand-over only answers the agent's request), and a twin session only when the person agrees.
+    fn person_refused(&self, s: &SshSession, who: &ConversationId, delegated_to: Option<String>, taken_back: bool) -> Fail {
+        record(&self.audit, &s.ctx_for(who), "ssh_person_refused", json!({"taken_back": taken_back, "delegated": delegated_to.is_some()}));
+        let n = s.name();
+        let first = match (&delegated_to, taken_back) {
+            (_, true) => format!("The person took session '{n}' back from this conversation. NOTHING was sent and nothing was read."),
+            (Some(d), false) => format!("Session '{n}' is the person's own session; the person handed it to another agent conversation ({d}). NOTHING was sent and nothing was read."),
+            (None, false) => format!("Session '{n}' is the person's own session, opened in the application's window. NOTHING was sent and nothing was read."),
+        };
+        Fail::new(
+            code::NOT_OWNER,
+            "person_session_open",
+            format!(
+                "session={n} state=HELD_BY_PERSON\n{first}\nDo not look for another way into this host. If you need this session, ask the person once with session_request (protocol \"ssh\", session \"{n}\", and your purpose) and accept a refusal; do not ask again in a loop. Connect a separate session of your own (tmux_ssh_connect with twin true) only when the person says so."
+            ),
+        )
+        .with("session", json!(n))
+        .with("state", json!("HELD_BY_PERSON"))
+        .with("request", json!("session_request"))
+    }
+
     /// The user's takeover from the sessions panel (`cmd_takeover`), with the human's consent. Not a tool.
     pub fn takeover(&self, name: &str, who: &ConversationId, consent: Consent) -> Result<Option<ConversationId>, LeaseError> {
         let Some(s) = self.by_name(name) else { return Ok(None) };
@@ -815,6 +870,11 @@ impl SshManager {
     /// Returns `false` when the session was already paused (nothing changes, nothing is recorded).
     pub fn pause(&self, name: &str, by: &str) -> Result<bool, Fail> {
         let s = self.named(name)?;
+        // Added in job-w646.3: a person session the person has not handed over has no agent to pause (and a pause would
+        // let the window's input through after a hand-over).
+        if s.person.is_some() && self.book.leases().person_hold(&s.id()).is_some_and(|h| h.delegate.is_none()) {
+            return Err(Fail::new(code::USAGE, "person_session_yours", format!("Session '{}' is the person's own and no agent has it: there is nothing to pause.", s.name())));
+        }
         {
             let mut p = s.paused.lock().unwrap_or_else(|p| p.into_inner());
             if p.is_some() {
@@ -869,6 +929,13 @@ impl SshManager {
 
     /// The result of a call that sent something: after a resume it says that the user had the session.
     fn after_send(&self, s: &SshSession, mut v: Value) -> Value {
+        // Job-w646.3: the first sending call after the person's hand-over says whose shell state it is (design 7.3).
+        if let Some(note) = self.handed_note(s) {
+            match v.get_mut("notes").and_then(Value::as_array_mut) {
+                Some(n) => n.push(json!(note)),
+                None => v["notes"] = json!([note]),
+            }
+        }
         if s.resumed_notice.swap(false, Ordering::SeqCst) {
             let note = "NOTE: the user had this session while it was paused and handed it back. The terminal was checked (no dirty mark, a free prompt) before this was sent, but the directory, the variables or the shell may have been changed by the user: check them if they matter.";
             match v.get_mut("notes").and_then(Value::as_array_mut) {
@@ -923,18 +990,29 @@ impl SshManager {
             };
             return Err(Fail::new(code::NO_TERMINAL, "no_session", msg));
         }
-        let mine: Vec<_> = all.iter().filter(|s| self.book.leases().describe(&s.id(), who) == LeaseState::ThisConversation).cloned().collect();
+        let mine: Vec<_> = all.iter().filter(|s| self.book.leases().describe(&s.id(), who).is_this_conversation()).cloned().collect();
         if mine.len() == 1 {
             return Ok(mine[0].clone());
         }
+        // Design job-w646.1, 7.1: without a name, the person's sessions are never picked (unless handed to `who`, which
+        // `mine` covers); they are only named, so the agent can ask for one.
+        let (persons, all): (Vec<_>, Vec<_>) = all.into_iter().partition(|s| s.person.is_some() && !self.book.leases().describe(&s.id(), who).is_this_conversation());
+        let persons_note = if persons.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " The person has their own session(s) open: {}; ask for one with session_request if you need it.",
+                persons.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ")
+            )
+        };
         match all.len() {
-            0 => Err(Fail::new(code::NO_TERMINAL, "no_session", format!("There is no SSH session. {}", Self::setup_instructions()))),
+            0 => Err(Fail::new(code::NO_TERMINAL, "no_session", format!("There is no SSH session of the agents.{persons_note} {}", Self::setup_instructions()))),
             1 => Ok(all[0].clone()),
             _ => Err(Fail::new(
                 code::NOT_READY,
                 "several_sessions",
                 format!(
-                    "There are several sessions; name one in the `session` parameter (do not take one held by another conversation): {}",
+                    "There are several sessions; name one in the `session` parameter (do not take one held by another conversation): {}.{persons_note}",
                     all.iter().map(|s| format!("{} [{}]", s.name(), self.book.leases().describe(&s.id(), who))).collect::<Vec<_>>().join(", ")
                 ),
             )),
@@ -989,7 +1067,17 @@ impl SshManager {
         let guard = self.connect_lock.lock().await;
         // The target already has a session: find it by target, not by name (`@ai_cel`).
         if !twin {
-            let existing = self.all().into_iter().find(|s| s.target == target && name.as_ref().is_none_or(|n| *n == s.name()));
+            // Job-w646.3: the join skips the person's sessions, unless the person handed that one to `who`; a person
+            // session to the same host refuses the connect (design job-w646.1, 7.1; the owner's decision 2).
+            let existing = self.all().into_iter().find(|s| {
+                s.target == target && name.as_ref().is_none_or(|n| *n == s.name()) && (s.person.is_none() || self.book.leases().describe(&s.id(), who).is_this_conversation())
+            });
+            if existing.is_none() {
+                if let Some(p) = self.person_session_to(&target, who) {
+                    drop(guard);
+                    return Err(self.person_session_open(&p, who));
+                }
+            }
             if let Some(s) = existing {
                 if s.term.with_model(|m| matches!(m.status(), ModelStatus::Closed(_))) {
                     self.close_session(&s, "the SSH connection had ended").await;
@@ -1055,11 +1143,12 @@ impl SshManager {
             paused: Mutex::new(None),
             resumed_notice: AtomicBool::new(false),
             ops: tokio::sync::Mutex::new(()),
+            person: None,
         });
         // The observer's records that quote the terminal read it through this (job-5d5.6).
         let weak = Arc::downgrade(&s);
         s.ctx.set_screen(crate::audit::ScreenSource {
-            read: Box::new(move || weak.upgrade().map(|s| s.term.with_model(lead_lines))),
+            read: Box::new(move || weak.upgrade().map(|s| s.screen_lines())),
             sink: self.incidents.clone(),
         });
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
@@ -1190,6 +1279,26 @@ impl SshManager {
         started: &str,
         failed: &str,
     ) -> Result<(TermSession, String, AskpassLaunch), Fail> {
+        self.launch_ssh_sized(ctx, target, name, id, kind, pre, launch, started, failed, (self.settings.cols, self.settings.rows), json!({})).await
+    }
+
+    /// [`SshManager::launch_ssh`] with the terminal's size and more fields for the record written before the start
+    /// (added in job-w646.3: a person session has the size of the window's tab and `opened_by: "user"`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn launch_ssh_sized(
+        &self,
+        ctx: &Arc<SessionCtx>,
+        target: &Target,
+        name: &str,
+        id: u64,
+        kind: &str,
+        pre: &[String],
+        launch: AskpassLaunch,
+        started: &str,
+        failed: &str,
+        (cols, rows): (u16, u16),
+        extra: Value,
+    ) -> Result<(TermSession, String, AskpassLaunch), Fail> {
         let mut argv = vec![self.settings.program.to_string_lossy().into_owned()];
         argv.extend(pre.iter().cloned());
         argv.extend(self.ssh_options(target));
@@ -1200,17 +1309,22 @@ impl SshManager {
         let mut labels = BTreeMap::new();
         labels.insert("partnerit.kind".into(), kind.into());
         labels.insert("partnerit.session".into(), name.to_string());
-        let spec = RunSpec { argv, cwd: env.get("HOME").cloned(), env, labels, size: Some((self.settings.cols, self.settings.rows)), name: Some(format!("partnerit-{kind}-{id}")) };
+        let spec = RunSpec { argv, cwd: env.get("HOME").cloned(), env, labels, size: Some((cols, rows)), name: Some(format!("partnerit-{kind}-{id}")) };
         // The core's terminal name is fixed and unique (the core has no rename); the session's name, which changes
         // after login, is the `partnerit.session` label.
         let mut data = json!({"target": target.destination(), "port": target.port, "askpass": true});
         if !pre.is_empty() {
             data["options"] = json!(pre);
         }
+        if let Value::Object(m) = extra {
+            for (k, v) in m {
+                data[k] = v;
+            }
+        }
         record(&self.audit, ctx, started, data);
         let t = self.client.run(spec).await.map_err(|e| Fail::new(code::USAGE, "terminal_failed", format!("could not start ssh in a terminal: {e}")))?;
         let address = t.address.clone();
-        let (att, sub) = match self.client.attach(&address, AttachOptions::new(self.settings.cols, self.settings.rows)).await {
+        let (att, sub) = match self.client.attach(&address, AttachOptions::new(cols, rows)).await {
             Ok(x) => x,
             // `ssh` may end before the attach (a refused port, a refused host key answered at once).
             Err(e) => return Err(self.early_failure(ctx, target, &address, launch, &e.to_string(), failed).await),
@@ -1218,7 +1332,7 @@ impl SshManager {
         let mut cfg = self.settings.term.clone();
         cfg.pre_send = Arc::new(SshGuard { audit: self.audit.clone(), ctx: ctx.clone(), incidents: self.incidents.clone() });
         cfg.observer = Arc::new(AuditObserver { audit: self.audit.clone(), ctx: ctx.clone() });
-        let term = match TermSession::open(self.client.clone(), att, sub, self.settings.cols, self.settings.rows, cfg).await {
+        let term = match TermSession::open(self.client.clone(), att, sub, cols, rows, cfg).await {
             Ok(t) => t,
             Err(e) => return Err(self.early_failure(ctx, target, &address, launch, &e.to_string(), failed).await),
         };
@@ -1340,7 +1454,9 @@ impl SshManager {
             s2.term.wait_screen(Duration::from_secs(365 * 86_400), |m| matches!(m.status(), ModelStatus::Closed(_)).then_some(())).await;
             // Dropping the launch dismisses its pending questions (the window closes).
             let had = s2.launch.lock().unwrap_or_else(|p| p.into_inner()).take().is_some();
-            if had && s2.phase() == Phase::Ready {
+            // A person session's end is recorded by the task that follows it, without the screen's last line
+            // (design job-w646.1, 6.3; `person::watch`).
+            if had && s2.phase() == Phase::Ready && s2.person.is_none() {
                 record(&audit, &s2.ctx, "ssh_connection_ended", json!({"last_line": s2.shown_last_line(&incidents, "last_line")}));
             }
         });
@@ -1707,6 +1823,20 @@ impl SshManager {
             .list()
             .into_iter()
             .map(|i| {
+                // Design job-w646.1, 7.1: the person's session as a name, its target and how to ask, nothing else (no
+                // screen, no last line or command, no identity); in full only for the conversation it is handed to.
+                if let Some(p) = &i.person {
+                    if p.delegate.as_ref() != Some(who) {
+                        let (_, host) = i.target.split_once('@').unwrap_or(("", &i.target));
+                        let host = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
+                        return json!({"session": i.name, "owner": "person", "target": i.target, "host": host, "state": "HELD_BY_PERSON", "request": "session_request"});
+                    }
+                    let mut v = json!({"session": i.name, "owner": "person", "state": i.state, "target": i.target, "identity": i.identity, "lease": "this conversation (handed over by the person)"});
+                    if i.paused.is_some() {
+                        v["paused_by_user"] = json!(true);
+                    }
+                    return v;
+                }
                 let lease = match &i.holder {
                     None => "free".to_string(),
                     Some(h) if h == who => "this conversation".to_string(),
@@ -1721,7 +1851,7 @@ impl SshManager {
             .collect();
         json!({
             "sessions": list,
-            "note": "Name the session in the `session` parameter when there are several. Do not use a session held by another conversation: ask the user (twin session / wait / takeover by the user).",
+            "note": "Name the session in the `session` parameter when there are several. Do not use a session held by another conversation: ask the user (twin session / wait / takeover by the user). A session with owner \"person\" and state HELD_BY_PERSON is the person's own: ask for it once with session_request and accept a refusal; never look for another way into its host.",
         })
     }
 
@@ -1758,6 +1888,7 @@ impl SshManager {
                     created_ms: s.created_ms,
                     paused: s.paused(),
                     last_command: s.ctx.last_command(),
+                    person: self.person_info(&s),
                 }
             })
             .collect()
@@ -2020,6 +2151,12 @@ impl SshManager {
                 event(&self.audit, &s.ctx, Event::LeaseReleased {});
                 Ok(json!({"session": s.name(), "lease": "released"}))
             }
+            ReleaseOutcome::ReturnedToPerson => {
+                s.ctx.set_actor(who);
+                self.back_with_person(&s);
+                record(&self.audit, &s.ctx, "session_returned", json!({"reason": "released", "from": who.as_str()}));
+                Ok(json!({"session": s.name(), "lease": "released; the session is back with the person"}))
+            }
             ReleaseOutcome::NotHolder { state } => {
                 Ok(json!({"session": s.name(), "lease": format!("not held by this conversation ({state})")}))
             }
@@ -2029,6 +2166,19 @@ impl SshManager {
     /// Closes the session (`ssh` is ended, the terminal removed). Refused while another conversation holds it.
     pub async fn disconnect(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
+        // Design job-w646.1, 6.1: an agent never ends the person's connection, not even the conversation the person
+        // handed it to; the others meet the person's custody in the lease below.
+        if s.person.is_some() && self.book.leases().person_hold(&s.id()).is_some_and(|h| h.delegate.as_ref() == Some(who)) {
+            return Err(Fail::new(
+                code::NOT_OWNER,
+                "person_session",
+                format!(
+                    "Session '{}' belongs to the person, who handed it to this conversation: an agent does not end it. NOTHING was done. When you are done, give it back with tmux_ssh_release; the person ends it.",
+                    s.name()
+                ),
+            )
+            .with("session", json!(s.name())));
+        }
         {
             let _t = self.lease(&s, who, Duration::ZERO)?;
         }

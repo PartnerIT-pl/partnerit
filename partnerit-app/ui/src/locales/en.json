@@ -1259,7 +1259,8 @@
       "accounts": "Accounts",
       "firewall": "Firewall",
       "ssh_host_keys": "SSH host keys",
-      "firewall_rules": "Firewall rules"
+      "firewall_rules": "Firewall rules",
+      "access": "Ways to connect"
     },
     "purpose": {
       "linux_identity": "Reads the operating system name and version, the kernel, the host name, the virtualisation, the boot time and the time zone.",
@@ -1292,7 +1293,10 @@
       "windows_updates": "Counts the installed updates (hotfixes) and reads the date of the newest one.",
       "windows_accounts": "Counts the enabled local accounts and the members of the local Administrators group (counts only, no names).",
       "windows_firewall": "Reads whether each Windows Firewall profile is enabled.",
-      "windows_ssh_host_keys": "Asks the machine's own OpenSSH server for its public host keys (ssh-keyscan on the loopback address) and prints their SHA-256 fingerprints; no key file is opened."
+      "windows_ssh_host_keys": "Asks the machine's own OpenSSH server for its public host keys (ssh-keyscan on the loopback address) and prints their SHA-256 fingerprints; no key file is opened.",
+      "linux_access": "Reads the SSH, RDP, VNC and web panel ports that the host's own configuration files name (never a port guessed from a listening socket or a product).",
+      "freebsd_access": "Reads the SSH, RDP and web panel ports that the host's own configuration files name (never a port guessed from a listening socket or a product).",
+      "windows_access": "Reads the SSH, Remote Desktop, VNC, IIS and Windows Admin Center ports that the host's own configuration names (never a port guessed from a listening socket or a product)."
     },
     "errors": {
       "kb_unavailable": "The knowledge base is not open now. Log in again or restart the application.",

@@ -510,7 +510,10 @@ level is `1 - f + f * q`, `q` the quality's relative JPEG size (`crates/services
 ```
 
 The core asks; `id` is unique on the link, `kind` is one of `ssh_password`, `host_key`, `su_password`,
-`rdp_certificate`, `rdp_password`, `vnc_password`, the web kinds, `approval`, `pairing` (another window proved a
+`rdp_certificate`, `rdp_password`, `vnc_password`, the web kinds, `session_handover` (an agent's `session_request`
+for a session the person opened: the payload is the question of the services' `sessions-prompts` queue, the choices
+are `grant` and `refuse`; a grant that lets the agent see earlier terminal lines is sent as the `ui.call` command
+`sessions_prompt_answer {id, choice, shareLines}` instead, since an answer carries no number), `approval`, `pairing` (another window proved a
 pairing code while this one is attached; the payload is `{key, window, transport}` and the choices are `confirm` and
 `decline`), `refresh_token` (section 5.6) and `web_browser` (section 5.9; the window answers it itself and never shows
 it); `payload` is what the window shows. The

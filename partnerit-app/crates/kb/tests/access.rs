@@ -1,0 +1,326 @@
+//! Access entries (job-w646.7): the key family `access.<protocol>[<id>].<field>`, its check, the grouping into entries
+//! with the precedence person > collected > agent, conflicts, outdated marks, retiring, connection facts and the
+//! synchronisation through the existing import. All values are fake.
+
+mod common;
+
+use common::*;
+use partnerit_kb::{
+    AccessEntry, AgentFactInput, ConnectionInput, Error, ImportSet, ImportedAgentFact, ImportedFact, Kb, ParseResult, ParsedFact, PersonFactInput, SourceKind, Subject, Value, Confidence,
+};
+
+fn agent(key: &str, value: &str) -> AgentFactInput {
+    AgentFactInput {
+        subject: Subject::Network,
+        name: None,
+        key: Some(key.into()),
+        value: value.into(),
+        basis: "read from the runbook page".into(),
+        protocol: "web".into(),
+        session: None,
+        author: "claude:conv-example".into(),
+    }
+}
+
+fn person(key: &str, value: Value) -> PersonFactInput {
+    PersonFactInput { key: key.into(), value, basis: "entered in the Systems view".into(), label: "alice.example".into() }
+}
+
+fn connection(protocol: &str, address: &str, port: i64, account: &str) -> ConnectionInput {
+    ConnectionInput {
+        protocol: protocol.into(),
+        id: None,
+        address: Some(address.into()),
+        port: Some(port),
+        display: None,
+        url: None,
+        account: Some(account.into()),
+        domain: None,
+        via: None,
+        core: "alice@jump-example (core-aaaa)".into(),
+        command: format!("connected to {address}:{port} from jump-example"),
+    }
+}
+
+fn entries(kb: &Kb) -> Vec<AccessEntry> {
+    kb.access_entries(HOST_A, &[], false)
+}
+
+#[test]
+fn the_key_check_accepts_the_family_and_refuses_what_does_not_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-15T10:00:00Z"));
+    // Any port, as text from an agent; stored as an integer.
+    let out = kb.add_agent_fact(HOST_A, None, &agent("access.ssh[2222].port", "2222")).unwrap();
+    assert_eq!(out.fact.value, Value::Int(2222));
+    kb.add_agent_fact(HOST_A, None, &agent("access.vnc[5903].display", "3")).unwrap();
+    // A URL is reduced to scheme, host, port and path.
+    let out = kb.add_agent_fact(HOST_A, None, &agent("access.web[cockpit].url", "HTTPS://admin@Panel.Example.Test:9090/ui/?next=/x#top")).unwrap();
+    assert_eq!(out.fact.value, Value::Text("https://panel.example.test:9090/ui".into()));
+
+    let refused = |key: &str, value: &str| kb.add_agent_fact(HOST_A, None, &agent(key, value)).unwrap_err().to_string();
+    assert!(refused("access.ssh[2222]", "x").contains("access.<protocol>[<id>].<field>"));
+    assert!(refused("access.ssh[Bad Id].port", "22").contains("the id must be"));
+    assert!(refused("access.ssh[22].colour", "red").contains("the field must be"));
+    assert!(refused("access.ssh[22].port", "70000").contains("port from 1 to 65535"));
+    assert!(refused("access.ssh[22].url", "https://x.example.test").contains("only a web entry"));
+    assert!(refused("access.web[x].port", "443").contains("a web entry has a url"));
+    assert!(refused("access.ssh[22].display", "1").contains("only a vnc entry"));
+    assert!(refused("access.web[x].url", "ftp://host.example.test/").contains("http or https"));
+    assert!(refused("access.ssh[22].account", "a b;rm -rf /").contains("account name"));
+    // The person's and the connections' fields are not for agents.
+    assert!(refused("access.ssh[22].retired", "true").contains("only the person"));
+    assert!(refused("access.ssh[22].reached_from", "x").contains("successful connection"));
+    assert!(refused("access.ssh[22].last_used", "2026-12-15").contains("successful connection"));
+    // An agent cannot sign as the person.
+    let mut a = agent("access.ssh[22].port", "22");
+    a.author = "user:alice.example".into();
+    assert!(kb.add_agent_fact(HOST_A, None, &a).unwrap_err().to_string().contains("belongs to the person"));
+    // Nothing of the refused was stored.
+    assert_eq!(kb.agent_facts(HOST_A, &[]).len(), 3);
+}
+
+#[test]
+fn a_secret_in_an_entry_is_refused_wherever_it_hides() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-15T10:00:00Z"));
+    let token = fake_token();
+    for (key, value) in [
+        ("access.ssh[22].account", token.clone()),
+        ("access.ssh[22].label", format!("jump host {token}")),
+        ("access.web[x].url", format!("https://panel.example.test/?token={token}")),
+        ("access.web[x].product", token.clone()),
+    ] {
+        let err = kb.add_agent_fact(HOST_A, None, &agent(key, &value)).unwrap_err();
+        assert!(matches!(err, Error::SecretInFact { .. }), "{key}: {err}");
+        let err = kb.add_person_fact(HOST_A, &person(key, Value::text(&value))).unwrap_err();
+        assert!(matches!(err, Error::SecretInFact { .. }), "{key}: {err}");
+    }
+    assert!(kb.agent_facts(HOST_A, &[]).is_empty());
+    // A connection with such an account records the rest and names the field it left out.
+    let mut c = connection("ssh", "web.example.test", 22, &token);
+    c.core = "alice@jump-example (core-aaaa)".into();
+    let out = kb.record_connection(HOST_A, &c, None).unwrap();
+    assert_eq!(out.refused, vec!["account".to_string()]);
+    assert!(kb.facts(HOST_A).iter().all(|f| !f.value.display().contains(&token)));
+}
+
+#[test]
+fn the_person_wins_the_collected_fact_beats_the_agent_and_conflicts_are_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-15T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    // An agent suggests port 2222 for SSH; the person has not confirmed it.
+    kb.add_agent_fact(HOST_A, None, &agent("access.ssh[2222].port", "2222")).unwrap();
+    kb.add_agent_fact(HOST_A, None, &agent("access.ssh[2222].address", "web.example.test")).unwrap();
+    let e = entries(&kb);
+    assert_eq!(e.len(), 1);
+    assert_eq!((e[0].protocol.as_str(), e[0].id.as_str(), e[0].port), ("ssh", "2222", Some(2222)));
+    assert!(e[0].needs_confirmation && e[0].winner == Some(SourceKind::Agent) && !e[0].conflict, "{:?}", e[0]);
+
+    // The person confirms (a person fact with the same value) and adds an account: the agent's fact stays in the history.
+    clock.set("2026-12-15T10:05:00Z");
+    kb.add_person_fact(HOST_A, &person("access.ssh[2222].port", Value::Int(2222))).unwrap();
+    kb.add_person_fact(HOST_A, &person("access.ssh[2222].account", Value::text("admin"))).unwrap();
+    let e = entries(&kb);
+    assert_eq!(e[0].winner, Some(SourceKind::Person));
+    assert!(!e[0].needs_confirmation || e[0].address.is_some());
+    assert_eq!(e[0].account.as_deref(), Some("admin"));
+    let port_sources: Vec<_> = e[0].sources.iter().filter(|s| s.field == "port").collect();
+    assert_eq!(port_sources.len(), 2, "the person's and the agent's fact of the same key both stay");
+    assert_eq!(port_sources[0].kind, SourceKind::Person);
+    assert_eq!(port_sources[1].kind, SourceKind::Agent);
+    assert!(!e[0].conflict, "the same value is not a conflict");
+
+    // A later agent fact with another value does not replace the person's; it is listed as a difference.
+    clock.set("2026-12-15T10:10:00Z");
+    kb.add_agent_fact(HOST_A, None, &agent("access.ssh[2222].port", "2200")).unwrap();
+    let e = entries(&kb);
+    assert_eq!(e[0].port, Some(2222), "the person's value wins");
+    assert!(e[0].conflict);
+    assert_eq!(e[0].differs.len(), 1);
+    assert_eq!((e[0].differs[0].field.as_str(), e[0].differs[0].kind, e[0].differs[0].value.clone()), ("port", SourceKind::Agent, Value::Int(2200)));
+    // The person's fact is also what a reopened store shows.
+    drop(kb);
+    let kb = open(dir.path(), &clock);
+    assert_eq!(entries(&kb)[0].port, Some(2222));
+    assert_eq!(kb.agent_facts(HOST_A, &[]).len(), 4, "port twice (person, agent), address, account");
+}
+
+#[test]
+fn a_connection_records_the_way_in_once_and_ssh_on_2222_becomes_an_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-15T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    let c = connection("ssh", "web.example.test", 2222, "admin");
+    let out = kb.record_connection(HOST_A, &c, None).unwrap();
+    assert_eq!(out.id, "2222");
+    assert!(out.written >= 5, "{out:?}");
+    let e = entries(&kb);
+    assert_eq!(e.len(), 1);
+    let e = &e[0];
+    assert_eq!((e.protocol.as_str(), e.id.as_str(), e.port, e.address.as_deref(), e.account.as_deref()), ("ssh", "2222", Some(2222), Some("web.example.test"), Some("admin")));
+    assert_eq!(e.winner, Some(SourceKind::Connection));
+    assert_eq!(e.reached_from, vec!["alice@jump-example (core-aaaa)".to_string()]);
+    assert_eq!(e.last_used.as_deref(), Some("2026-12-15"));
+    assert!(!e.needs_confirmation && !e.conflict && e.outdated.is_none());
+    let fact = kb.facts(HOST_A).into_iter().find(|f| f.key == "access.ssh[2222].port").unwrap();
+    assert_eq!((fact.collector.as_str(), fact.confidence), ("connection.ssh", Confidence::Read));
+    assert!(fact.command.contains("connected to web.example.test:2222 from jump-example"));
+
+    // The same login again changes nothing; the next day only the day; another core joins the list.
+    assert_eq!(kb.record_connection(HOST_A, &c, None).unwrap().written, 0);
+    clock.set("2026-12-16T09:00:00Z");
+    assert_eq!(kb.record_connection(HOST_A, &c, None).unwrap().written, 1);
+    let mut other = c.clone();
+    other.core = "bob@laptop-example (core-bbbb)".into();
+    assert_eq!(kb.record_connection(HOST_A, &other, None).unwrap().written, 1);
+    let e = &entries(&kb)[0];
+    assert_eq!(e.reached_from.len(), 2);
+    assert_eq!(e.last_used.as_deref(), Some("2026-12-16"));
+
+    // The same port at another address is another way in.
+    let mut second = connection("ssh", "10.0.5.7", 2222, "admin");
+    second.core = c.core.clone();
+    assert_eq!(kb.record_connection(HOST_A, &second, None).unwrap().id, "10-0-5-7-2222");
+    assert_eq!(entries(&kb).len(), 2);
+
+    // Other protocols: RDP with a domain, VNC by display through a tunnel, a web page.
+    let mut rdp = connection("rdp", "win.example.test", 33890, "svc.admin");
+    rdp.domain = Some("EXAMPLE".into());
+    assert_eq!(kb.record_connection(HOST_A, &rdp, None).unwrap().id, "33890");
+    let mut vnc = connection("vnc", "127.0.0.1", 5903, "unused");
+    vnc.account = None;
+    vnc.via = Some("admin@web.example.test:22".into());
+    assert_eq!(kb.record_connection(HOST_A, &vnc, None).unwrap().id, "5903");
+    let web = ConnectionInput { url: Some("https://panel.example.test:4443/admin?x=1".into()), port: None, account: None, ..connection("web", "panel.example.test", 4443, "x") };
+    assert_eq!(kb.record_connection(HOST_A, &web, None).unwrap().id, "https-4443-admin");
+    let all = entries(&kb);
+    let protocols: Vec<&str> = all.iter().map(|e| e.protocol.as_str()).collect();
+    assert_eq!(protocols, ["ssh", "ssh", "rdp", "vnc", "web"], "grouped by protocol");
+    assert_eq!(all[4].url.as_deref(), Some("https://panel.example.test:4443/admin"));
+    assert_eq!(all[2].domain.as_deref(), Some("EXAMPLE"));
+    assert_eq!(all[3].via.as_deref(), Some("admin@web.example.test:22"));
+}
+
+#[test]
+fn a_connection_does_not_overwrite_what_the_person_said_and_the_person_can_retire_an_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-15T10:00:00Z"));
+    kb.add_person_fact(HOST_A, &person("access.ssh[22].port", Value::Int(22))).unwrap();
+    kb.add_person_fact(HOST_A, &person("access.ssh[22].account", Value::text("ops"))).unwrap();
+    // A login as another account: the person's account stays the winner, the used one is listed as a difference.
+    kb.record_connection(HOST_A, &connection("ssh", "web.example.test", 22, "root"), None).unwrap();
+    let e = &entries(&kb)[0];
+    assert_eq!(e.account.as_deref(), Some("ops"));
+    assert!(e.conflict && e.differs[0].kind == SourceKind::Connection && e.differs[0].value == Value::text("root"));
+
+    kb.add_person_fact(HOST_A, &person("access.ssh[22].retired", Value::Bool(true))).unwrap();
+    assert!(entries(&kb).is_empty(), "a retired entry is hidden");
+    let all = kb.access_entries(HOST_A, &[], true);
+    assert!(all.len() == 1 && all[0].retired, "its history stays");
+    // Adding it again brings it back.
+    kb.add_person_fact(HOST_A, &person("access.ssh[22].retired", Value::Bool(false))).unwrap();
+    assert_eq!(entries(&kb).len(), 1);
+}
+
+#[test]
+fn a_configuration_fact_that_a_later_collection_no_longer_finds_makes_the_entry_outdated() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-15T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    // A collector of this build that the family can borrow: record two keys of the family through a parse result of
+    // an existing collector, as the configuration collectors of w646.9 will.
+    let def = partnerit_kb::collectors().first().unwrap().id.to_string();
+    let parsed = |keys: &[(&str, Value)]| ParseResult {
+        collector: def.clone(),
+        facts: keys.iter().map(|(k, v)| ParsedFact { key: (*k).into(), value: v.clone(), confidence: Confidence::Read }).collect(),
+        complete: true,
+        unparsed: vec![],
+        secrets: vec![],
+    };
+    kb.record(HOST_A, &parsed(&[("access.ssh[2222].port", Value::Int(2222)), ("access.ssh[2222].address", Value::text("web.example.test"))]), Some(0), None).unwrap();
+    let e = &entries(&kb)[0];
+    assert_eq!(e.winner, Some(SourceKind::Configuration));
+    assert!(e.outdated.is_none());
+
+    clock.set("2026-12-15T11:00:00Z");
+    kb.record(HOST_A, &parsed(&[("access.ssh[22].port", Value::Int(22))]), Some(0), None).unwrap();
+    let all = entries(&kb);
+    assert_eq!(all.len(), 2);
+    // The current entry first, the one the configuration no longer names last, with its last known values.
+    assert_eq!(all[0].id, "22");
+    let gone = &all[1];
+    assert_eq!((gone.id.as_str(), gone.port), ("2222", Some(2222)));
+    let o = gone.outdated.as_ref().expect("marked outdated");
+    assert_eq!((o.reason.as_str(), o.since.as_str()), ("gone", "2026-12-15T11:00:00.000Z"));
+    assert!(gone.sources.iter().all(|s| s.gone_at.is_some()));
+    // After a reopen the mark is the same.
+    drop(kb);
+    let kb = open(dir.path(), &clock);
+    assert!(entries(&kb)[1].outdated.is_some());
+    // When the configuration names it again it is current again.
+    kb.record(HOST_A, &parsed(&[("access.ssh[22].port", Value::Int(22)), ("access.ssh[2222].port", Value::Int(2222))]), Some(0), None).unwrap();
+    assert!(entries(&kb).iter().all(|e| e.outdated.is_none()));
+}
+
+#[test]
+fn entries_travel_through_the_existing_import_with_the_persons_fact_kept_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-15T10:00:00Z"));
+    let agent_fact = |id: &str, key: &str, value: Value, author: &str, at: &str| ImportedAgentFact {
+        id: id.into(),
+        key: key.into(),
+        value,
+        subject: Some("network".into()),
+        basis: "from another core".into(),
+        protocol: if author.starts_with("user:") { "other".into() } else { "web".into() },
+        session: None,
+        author: author.into(),
+        recorded_at: at.into(),
+        placement: false,
+        device: Some("device-example".into()),
+        remote_host: None,
+    };
+    let set = ImportSet {
+        from: "server".into(),
+        facts: vec![ImportedFact {
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            key: "access.ssh[2222].port".into(),
+            value: Value::Int(2222),
+            collector: "connection.ssh".into(),
+            command: "connected to web.example.test:2222 from jump-example".into(),
+            collected_at: "2026-12-14T09:00:00Z".into(),
+            confidence: Confidence::Read,
+            device: Some("device-example".into()),
+            remote_host: None,
+        }],
+        notes: vec![],
+        agent_facts: vec![
+            agent_fact("00000000-0000-4000-8000-000000000002", "access.ssh[2222].port", Value::Int(2200), "claude:conv-example", "2026-12-14T09:30:00Z"),
+            agent_fact("00000000-0000-4000-8000-000000000003", "access.ssh[2222].port", Value::Int(2222), "user:bob.example", "2026-12-14T10:00:00Z"),
+            agent_fact("00000000-0000-4000-8000-000000000004", "access.ssh[2222].colour", Value::text("red"), "claude:conv-example", "2026-12-14T10:00:00Z"),
+        ],
+    };
+    let report = kb.import(HOST_A, SYSTEM, &set).unwrap();
+    assert_eq!((report.facts_added, report.agent_facts_added), (1, 2), "{report:?}");
+    assert_eq!(report.agent_facts_rejected.len(), 1, "an invalid field of the family is not taken");
+    let e = &entries(&kb)[0];
+    assert_eq!(e.winner, Some(SourceKind::Person), "{e:?}");
+    assert_eq!(e.sources.iter().filter(|s| s.field == "port").count(), 3, "the person's, the connection's and the agent's");
+    assert!(e.differs.iter().any(|d| d.kind == SourceKind::Agent));
+}
+
+#[test]
+fn the_documents_still_render_with_entries_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-15T10:00:00Z"));
+    kb.record_connection(HOST_A, &connection("ssh", "web.example.test", 2222, "admin"), None).unwrap();
+    kb.add_person_fact(HOST_A, &person("access.ssh[2222].label", Value::text("management VLAN"))).unwrap();
+    kb.add_agent_fact(HOST_A, None, &agent("access.web[cockpit].url", "https://web.example.test:9090/")).unwrap();
+    let cat = catalog();
+    let doc = kb.render(&partnerit_kb::Target::host(HOST_A).unwrap(), &cat).unwrap();
+    assert!(doc.contains("2222"), "{doc}");
+    assert!(doc.contains("management VLAN") && doc.contains("https://web.example.test:9090"), "{doc}");
+    assert!(kb.system_digest(&partnerit_kb::Target::host(HOST_A).unwrap(), &cat, 4000).is_ok());
+}

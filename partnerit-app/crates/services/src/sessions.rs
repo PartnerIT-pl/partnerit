@@ -13,7 +13,10 @@
 //! SSH and RDP sessions may have the same `name` (`ai-<host>`): the page keys rows by `kind` and `name` (a VNC session
 //! and its tunnel have the same name and kinds `vnc` and `tunnel`).
 //! - `ssh` (SSH sessions): commands `session_pause`, `session_resume`, `session_disconnect`, `session_view` (a terminal
-//!   tab, `terminals.rs`). `desktop` is absent.
+//!   tab, `terminals.rs`). `desktop` is absent. The person's own sessions (`user-<host>`, opened with `user_ssh_open`,
+//!   job-w646.3) carry `person` ([`PersonView`]: whose it is, who asked for it, whom it was handed to) and the command
+//!   `session_take_back`; their terminal tab takes the person's input while the person holds the session. `person` is
+//!   null on every other row.
 //! - `rdp` (RDP sessions of the agents, work package 2.3): commands `rdp_session_pause`, `rdp_session_resume`,
 //!   `rdp_session_takeover`, `rdp_session_disconnect` (`rdp.rs`), and the desktop view `rdp_view_open` /
 //!   `rdp_view_ack` / `rdp_view_input` / `rdp_view_close` (`rdp_view.rs`). How the fields are filled:
@@ -188,6 +191,47 @@ pub struct TunnelView {
     pub remote: String,
 }
 
+/// The custody of the person's own SSH session (design job-w646.1, 6.4).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PersonView {
+    /// `yours` (the person holds it and nobody asked), `requested` (a conversation asked for it: `request`) or
+    /// `with_agent` (the person handed it to `delegate`; `session_take_back` ends that).
+    pub custody: &'static str,
+    /// The person who holds it (the window's signed-in user).
+    pub by: String,
+    pub delegate: Option<HolderView>,
+    /// The oldest open request.
+    pub request: Option<HolderView>,
+    /// How many requests are open.
+    pub requests: usize,
+    /// The registry host the person opened it from, when they did.
+    pub host_id: Option<String>,
+    /// The host's key is not among the registry's fingerprints for the chosen host: a warning, not a refusal.
+    pub host_differs: bool,
+    /// The login finished (a prompt was seen or the person typed).
+    pub logged_in: bool,
+}
+
+fn person_view(agents: &Agents, p: &partnerit_ssh::PersonInfo) -> PersonView {
+    let custody = if p.delegate.is_some() {
+        "with_agent"
+    } else if !p.requests.is_empty() {
+        "requested"
+    } else {
+        "yours"
+    };
+    PersonView {
+        custody,
+        by: p.by.clone(),
+        delegate: p.delegate.as_ref().map(|c| holder_view(agents, c)),
+        request: p.requests.first().map(|c| holder_view(agents, c)),
+        requests: p.requests.len(),
+        host_id: p.host_id.clone(),
+        host_differs: p.host_differs,
+        logged_in: p.logged_in,
+    }
+}
+
 /// One session as the panel shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionRow {
@@ -224,6 +268,8 @@ pub struct SessionRow {
     pub web: Option<WebPageView>,
     /// Tunnel rows only: the two ends.
     pub tunnel: Option<TunnelView>,
+    /// The person's own SSH sessions only: the custody.
+    pub person: Option<PersonView>,
 }
 
 /// `uid:account@machine` (the identity the remote shell reported) in its parts.
@@ -239,7 +285,7 @@ fn target_parts(target: &str) -> (&str, &str) {
     (user, host)
 }
 
-fn holder_view(agents: &Agents, c: &ConversationId) -> HolderView {
+pub(crate) fn holder_view(agents: &Agents, c: &ConversationId) -> HolderView {
     let id = c.short().to_string();
     if let Some((cli, terminal)) = agents.launch_of(c) {
         return HolderView { kind: "agent", id, cli: Some(cli), terminal: Some(terminal) };
@@ -278,6 +324,8 @@ fn place(ssh: &SshManager, systems: Option<&Registry>, i: &SessionInfo) -> (Stri
                 || h.addresses.iter().any(|a| a.address == ev.address)
         })
     });
+    // A person session has no host evidence before the hand-over (job-w646.3): the host the person chose names it.
+    let record = record.or_else(|| systems.zip(i.person.as_ref().and_then(|p| p.host_id.as_deref())).and_then(|(reg, id)| reg.host(id)));
     let host = record
         .as_ref()
         .and_then(|h| h.machine_name.clone())
@@ -328,6 +376,7 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
                 vnc: None,
                 web: None,
                 tunnel: None,
+                person: i.person.as_ref().map(|p| person_view(agents, p)),
                 name: i.name,
                 target: i.target,
             }
@@ -368,6 +417,7 @@ fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         vnc: None,
         web: None,
         tunnel: None,
+        person: None,
         name: i.name,
         target: i.target,
     }
@@ -403,6 +453,7 @@ fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         vnc: Some(VncView { tunnelled: i.via.is_some(), via: i.via, security: i.security }),
         web: None,
         tunnel: None,
+        person: None,
         name: i.name,
         target: i.target,
     }
@@ -462,6 +513,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         vnc: None,
         web: Some(WebPageView { origin: i.origin.clone(), url: i.url, title: i.title, purpose: i.purpose, tabs, dialog, placement: i.placement }),
         tunnel: None,
+        person: None,
         name: i.name,
         target: i.origin,
     }
@@ -492,6 +544,7 @@ fn tunnel_row(f: ForwardInfo) -> SessionRow {
         vnc: None,
         web: None,
         tunnel: Some(TunnelView { local: f.local, remote: f.remote }),
+        person: None,
         name: f.name,
         target: f.target,
     }
@@ -612,6 +665,26 @@ pub async fn session_disconnect(services: &Arc<Services>, manager: &Manager, nam
     Ok(())
 }
 
+/// The person takes back a session they handed to an agent (design job-w646.1, 7.6). `kind` is `ssh` (the other
+/// protocols' person sessions come with their own work packages). The agent's next call is refused and says so.
+pub fn session_take_back(services: &Arc<Services>, kind: String, name: String) -> Result<(), ApiError> {
+    use partnerit_tool_common::person::PersonSessions as _;
+    let r = services.require()?;
+    if kind != "ssh" {
+        return Err(ApiError::with("session_failed", json!({ "kind": "unsupported", "detail": format!("Taking back a {kind} session is not supported yet.") })));
+    }
+    r.ssh.take_back(&name, &services.user_label()).map_err(|e| {
+        let kind = match e {
+            partnerit_lease::CustodyError::NoHold => "no_session",
+            partnerit_lease::CustodyError::NotDelegated => "not_delegated",
+            _ => "custody",
+        };
+        ApiError::with("session_failed", json!({ "kind": kind, "detail": e.to_string() }))
+    })?;
+    emit(services.ui(), rows_of(&r));
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub struct Opened {
     /// The terminal's address, for `terminal_subscribe`, `terminal_input` and `terminal_close`.
@@ -637,10 +710,12 @@ pub fn session_view(services: &Arc<Services>, manager: &Manager, name: String) -
             .ssh
             .terminal_handle(&name)
             .ok_or_else(|| ApiError::with("session_failed", json!({ "kind": "no_session", "detail": format!("There is no session '{name}'.") })))?;
-        core.insert(info.terminal.clone(), Arc::new(Term::session_view(attached, info.id)));
+        core.insert(info.terminal.clone(), Arc::new(Term::session_view(attached, info.id, &r.ssh)));
     }
+    // A person session's size follows its tab (job-w646.3), so the terminal's own size, not the SSH layer's setting.
     let settings = r.ssh.settings();
-    Ok(Opened { terminal: info.terminal, cols: settings.cols, rows: settings.rows })
+    let (cols, rows) = r.ssh.terminal_size(&name).unwrap_or((settings.cols, settings.rows));
+    Ok(Opened { terminal: info.terminal, cols, rows })
 }
 
 #[cfg(test)]
@@ -757,6 +832,7 @@ mod tests {
             vnc: None,
             web: None,
             tunnel: None,
+            person: None,
         };
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["holder"]["cli"], "claude");

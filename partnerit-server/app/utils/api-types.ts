@@ -244,6 +244,53 @@ export interface AgentFact {
 
 export type FactValueType = string | number | boolean | string[] | null
 
+/** Where one value of an access entry comes from. */
+export type AccessSourceKind = 'person' | 'configuration' | 'connection' | 'agent'
+
+/** A fact that gives a field of an access entry. */
+export interface AccessSource {
+  field: string
+  kind: AccessSourceKind
+  value: FactValueType
+  date: string
+  basis: string | null
+  confidence: string | null
+  fact_id: string
+  author: string | null
+  gone_at: string | null
+}
+
+/** One way into a host (GET .../systems/<id>/access): the winning value of each field and every source. */
+export interface AccessEntry {
+  protocol: string
+  id: string
+  address: string | null
+  port: number | null
+  display: number | null
+  url: string | null
+  product: string | null
+  label: string | null
+  account: string | null
+  domain: string | null
+  via: string | null
+  reached_from: string[]
+  last_used: string | null
+  retired: boolean
+  sources: AccessSource[]
+  winner: AccessSourceKind | null
+  conflict: boolean
+  differs: Array<{ field: string; value: FactValueType; kind: AccessSourceKind; date: string; basis: string | null }>
+  outdated: { reason: 'gone'; since: string } | null
+  needs_confirmation: boolean
+  updated: string
+}
+
+export interface HostAccess {
+  host_id: string
+  machine_name: string | null
+  entries: AccessEntry[]
+}
+
 export interface Fact {
   /** `collected`: a collector's fact (it wins for display); `agent`: a key only an agent recorded. */
   source?: 'collected' | 'agent'

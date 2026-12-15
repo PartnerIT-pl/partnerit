@@ -29,6 +29,8 @@
 //! Names and roles of systems and hosts, and the systems each host is placed in, are not owned here: the caller passes
 //! a [`Catalog`] built from its registry (`partnerit-systems`).
 
+mod access;
+mod access_store;
 mod changes;
 pub mod collect;
 mod error;
@@ -49,9 +51,10 @@ pub use error::{Error, Result};
 pub use history::{Compaction, COMPACT_MIN_RECORDS};
 pub use import::{ImportReport, ImportSet, ImportedAgentFact, ImportedFact, ImportedNote, NoteDocument, Rejected, MAX_IMPORTED_COMMAND_BYTES, MAX_IMPORT_ITEMS};
 pub use merge::HostMerge;
-pub use kb::{AgentFactInput, AgentFactOutcome, CollectorRun, DocumentWrite, Kb, NoteInput, RunOutcome, StoredDocument};
+pub use access::{reduce_url as reduce_access_url, check_person_fact, default_id as default_access_id, is_access_key, parse_access_key, valid_account, valid_address, valid_id as valid_access_id, AccessDiffers, AccessEntry, AccessKey, AccessOutdated, AccessSource, SourceKind, ACCESS_FIELDS, ACCESS_PREFIX, ACCESS_PROTOCOLS, MAX_ACCESS_ID};
+pub use kb::{AgentFactInput, AgentFactOutcome, CollectorRun, ConnectionInput, ConnectionOutcome, DocumentWrite, Kb, NoteInput, PersonFactInput, RunOutcome, StoredDocument};
 pub use model::{
-    short_id, AgentFact, Catalog, Confidence, Fact, Gone, HostInfo, Note, NoteKind, Origin, Record, Run, Subject, SystemInfo, Target, Value, is_channel_name, AGENT_SOURCE, KNOWN_CHANNELS,
+    short_id, AgentFact, Catalog, Confidence, Fact, Gone, HostInfo, Note, NoteKind, Origin, Record, Run, Subject, SystemInfo, Target, Value, is_channel_name, AGENT_SOURCE, CONNECTION_COLLECTOR_PREFIX, KNOWN_CHANNELS, PERSON_AUTHOR_PREFIX, is_connection_collector,
     MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_LIST_ITEMS, MAX_LIST_ITEM_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS, MAX_TEXT_BYTES, TRUNCATED_MARK,
 };
 pub use render::NOTES_MARKER;

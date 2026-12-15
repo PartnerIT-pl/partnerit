@@ -6,9 +6,11 @@
 // its own, an agent's fact of a key a collector has stands beside the collector's, and a differing value is marked as a
 // conflict with both values shown. The counts of facts (per system, per host) are the collected facts only: the API
 // counts no agents' facts, and a count made from one page of the list would be wrong, so the headers say "collected".
+// The ways into the hosts (the access entries: SSH, RDP, VNC and web panels) are listed in their own section, read-only
+// (GET .../systems/<system>/access), each with its sources and the marks of a conflict, an outdated or an unconfirmed entry.
 // A host may be in several systems: the other systems of each host (`system_ids`, `shared`) come in the system's own
 // answer and are shown as information, "also in". The collision badge means only that another system uses the prefix.
-import type { Fact, Page, SystemDetail } from '~/utils/api-types'
+import type { Fact, HostAccess, Page, SystemDetail } from '~/utils/api-types'
 import type { AlsoIn } from '~/utils/knowledge'
 
 const { t, n } = useI18n()
@@ -22,6 +24,8 @@ const list = useListQuery({ filters: ['host', 'prefix', 'q', 'history', 'include
 const facts = useApi<Page<Fact>>(() => ({ path: `${api.value}/facts`, query: list.apiQuery.value }), {
   announce: (page) => (page.total ? t('knowledge.factsFound', { count: n(page.total) }) : t('knowledge.factsEmpty')),
 })
+
+const access = useApi<{ v: number; hosts: HostAccess[] }>(() => ({ path: `${api.value}/access` }))
 
 const system = computed(() => data.value?.system ?? null)
 const title = computed(() => {
@@ -124,6 +128,16 @@ function otherSystems(hostId: string): AlsoIn[] {
             </tbody>
           </table>
         </div>
+      </section>
+
+      <section class="section" aria-labelledby="system-access">
+        <div class="section-head">
+          <h2 id="system-access">{{ t('knowledge.access.title') }}</h2>
+        </div>
+        <p class="muted">{{ t('knowledge.access.lead') }}</p>
+        <ViewState v-if="access.state.value !== 'ready'" :state="access.state.value" :detail="access.detail.value" @retry="access.reload" />
+        <HostAccess v-else-if="access.data.value?.hosts.length" :hosts="access.data.value.hosts" />
+        <p v-else class="muted">{{ t('knowledge.access.empty') }}</p>
       </section>
 
       <section class="section" aria-labelledby="system-facts">

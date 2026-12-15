@@ -131,6 +131,9 @@ pub(crate) async fn cmd_kb_cases(o: Opts) -> R<()> {
     cases.call("system-b", &b, "kb_system", json!({"system": TEST_PREFIX})).await;
     cases.call("search-port-b", &b, "kb_search", json!({"query": "tcp/22"})).await;
     cases.call("search-version-b", &b, "kb_search", json!({"query": "os.release.version_id"})).await;
+    for family in ["ssh", "rdp", "vnc", "web"] {
+        cases.call(&format!("search-access-{family}-b"), &b, "kb_search", json!({"query": format!("access.{family}")})).await;
+    }
     cases
         .call(
             "note-a",

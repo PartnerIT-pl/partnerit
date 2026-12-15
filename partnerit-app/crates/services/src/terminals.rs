@@ -65,6 +65,9 @@ pub struct Term {
     /// and an agent may be using it, so the page's input reaches it only while the user has paused the session, its
     /// size is not changed from the page, and closing the tab only forgets the view.
     view_of: Option<u64>,
+    /// The SSH layer the session belongs to (job-w646.3): the custody of a person session decides about the window's
+    /// input and size there.
+    ssh: std::sync::Weak<partnerit_ssh::SshManager>,
     /// The first subscription carries the first paint; the first `terminal_subscribe` takes it.
     first: Mutex<Option<Subscription>>,
     page: Mutex<Option<PageSub>>,
@@ -73,8 +76,16 @@ pub struct Term {
 
 impl Term {
     /// The page's view of an SSH session's terminal, on the attach the SSH layer already holds.
-    pub fn session_view(attached: AttachedTerminal, session_id: u64) -> Term {
-        Term { attached, view_of: Some(session_id), first: Mutex::new(None), page: Mutex::new(None), next_generation: Mutex::new(0) }
+    pub fn session_view(attached: AttachedTerminal, session_id: u64, ssh: &Arc<partnerit_ssh::SshManager>) -> Term {
+        Term { attached, view_of: Some(session_id), ssh: Arc::downgrade(ssh), first: Mutex::new(None), page: Mutex::new(None), next_generation: Mutex::new(0) }
+    }
+
+    /// The SSH layer's answer for the window's input or size, as the window's error.
+    fn ssh_error(e: partnerit_ssh::WindowInputError) -> ApiError {
+        match e {
+            partnerit_ssh::WindowInputError::Ended(ref why) => ApiError::with(e.code(), serde_json::json!({ "detail": why })),
+            other => ApiError::new(other.code()),
+        }
     }
 
     /// The shared attach handle: more subscribers (the end of an agent's program, later the guard's screen model) are
@@ -98,31 +109,39 @@ impl Term {
         }
     }
 
-    /// Whether the window's typed input may reach this terminal now: the view of an SSH session takes it only while the
-    /// person has paused the session (an agent may be using it otherwise).
-    pub fn input_allowed(&self, services: &crate::services::Services) -> Result<(), ApiError> {
+    /// Whether the window's typed input may reach this terminal now: the view of an agent's SSH session takes it only
+    /// while the person has paused the session (an agent may be using it otherwise); the view of the person's own
+    /// session while the person holds it, or has paused the agent it was handed to (job-w646.3,
+    /// `SshManager::window_input_allowed`).
+    pub fn input_allowed(&self, _services: &crate::services::Services) -> Result<(), ApiError> {
         if let Some(session) = self.view_of {
-            let paused = services.running().is_some_and(|r| r.ssh.list().iter().any(|i| i.id == session && i.paused.is_some()));
-            if !paused {
-                return Err(ApiError::new("session_not_paused"));
-            }
+            let ssh = self.ssh.upgrade().ok_or_else(|| ApiError::new("session_ended"))?;
+            ssh.window_input_allowed(session).map_err(Self::ssh_error)?;
         }
         Ok(())
     }
 
-    /// The window's typed input, when [`Term::input_allowed`] lets it through, in frames the core takes.
-    pub fn input(&self, services: &crate::services::Services, data: &[u8]) -> Result<(), ApiError> {
-        self.input_allowed(services)?;
+    /// The window's typed input, when [`Term::input_allowed`] lets it through, in frames the core takes. For an SSH
+    /// session the check and the send are one step of the SSH layer, so a hand-over that starts in between stops it.
+    pub fn input(&self, _services: &crate::services::Services, data: &[u8]) -> Result<(), ApiError> {
+        if let Some(session) = self.view_of {
+            let ssh = self.ssh.upgrade().ok_or_else(|| ApiError::new("session_ended"))?;
+            return ssh.window_input(session, data, INPUT_FRAME).map_err(Self::ssh_error);
+        }
         for piece in pieces(data, INPUT_FRAME) {
             self.attached.send_input(piece)?;
         }
         Ok(())
     }
 
-    /// The window's size for the terminal. The view of an SSH session keeps the size the SSH layer gave it (the agent's
-    /// screen model depends on it).
+    /// The window's size for the terminal. The view of an agent's SSH session keeps the size the SSH layer gave it (the
+    /// agent's screen model depends on it); the person's own session follows the tab while the person holds it.
     pub fn resize_from_window(&self, cols: u16, rows: u16) -> Result<(), ApiError> {
-        if self.view_of.is_some() {
+        if let Some(session) = self.view_of {
+            let (cols, rows) = clamp_size(cols, rows);
+            if let Some(ssh) = self.ssh.upgrade() {
+                ssh.window_resize(session, cols, rows).map_err(Self::ssh_error)?;
+            }
             return Ok(());
         }
         let (cols, rows) = clamp_size(cols, rows);
@@ -359,6 +378,7 @@ pub async fn open_spec_reporting_exit(manager: &Manager, gate: &Gate, spec: RunS
             let term = Term {
                 attached,
                 view_of: None,
+                ssh: std::sync::Weak::new(),
                 first: Mutex::new(Some(first)),
                 page: Mutex::new(None),
                 next_generation: Mutex::new(0),

@@ -1,0 +1,30 @@
+== host
+web01
+== sshd
+# file /etc/ssh/sshd_config
+Port 2222
+# file /etc/ssh/sshd_config.d/10-local.conf
+ListenAddress 10.0.5.7
+Match User backup
+== ssh-socket
+== xrdp
+# file /etc/xrdp/xrdp.ini
+[Globals]
+port=tcp://.:33890
+[Xorg]
+port=-1
+== vnc-users
+# file /etc/tigervnc/vncserver.users
+:3=alice
+== vnc-config
+# file /etc/tigervnc/vncserver-config-defaults
+localhost
+== cockpit
+# file /etc/systemd/system/cockpit.socket.d/listen.conf
+ListenStream=
+ListenStream=9443
+== webmin
+# file /etc/webmin/miniserv.conf
+port=10443
+ssl=1
+== end

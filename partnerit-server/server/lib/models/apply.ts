@@ -6,7 +6,8 @@
 //  - the knowledge-base tables are shared between devices, so their writes do not depend on the order across devices:
 //    inserts that ignore a repeat, LEAST / GREATEST for times, and "latest (time, item id) wins" for each placement of
 //    a host in a system (registry_placement: one row per pair, so a host may be in several systems);
-//  - agents' facts (kb_agent_fact) likewise: per (host, system, key) the latest (time, item id) wins;
+//  - agents' facts (kb_agent_fact) likewise: per (host, system, key, person) the latest (time, item id) wins (the person's
+//    own facts have their own slot);
 //  - the registry tables likewise (server/lib/models/registry.ts).
 import { and, asc, eq, getTableColumns, inArray, lt, sql } from 'drizzle-orm'
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres'
@@ -16,6 +17,7 @@ import { auditRecord, beadsDatabase, beadsIssue, incident, kbAgentFact, kbDocume
 import { foldAudit } from './audit'
 import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState, type IssueState } from './beads'
 import { foldIncident, type IncidentRow } from './incidents'
+import { checkAccessFact, isAccessKey, isConnectionCollector } from './access'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
 import { applyRegistry, EPOCH, upsertPlacements, type PlacementWrite } from './registry'
 import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
@@ -206,10 +208,17 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
         const hostId = clip(fact?.host_id) ?? clip(p.host_id)
         const key = clip(fact?.key, 500)
         if (!fact || !factId || !hostId || !key) break
+        // A way into a host is checked as the application checks it (a connection fact or a configuration collector's); an invalid one is ignored.
+        const collector = clip(fact.collector, 100)
+        let value: unknown = fact.value ?? null
+        if (isAccessKey(key)) {
+          value = checkAccessFact(key, value, isConnectionCollector(collector) ? 'connection' : 'configuration')
+          if (value === null) break
+        }
         touchHost(hostId, true)
         facts.push({
-          factId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, hostId, key, value: { v: fact.value ?? null },
-          collector: clip(fact.collector, 100), command: clip(fact.command, 2000), collectedAt: when(fact.collected_at) ?? seen,
+          factId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, hostId, key, value: { v: value },
+          collector, command: clip(fact.command, 2000), collectedAt: when(fact.collected_at) ?? seen,
           confidence: clip(fact.confidence, 32), supersedes: clip(fact.supersedes),
         })
         break
