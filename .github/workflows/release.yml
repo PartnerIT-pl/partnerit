@@ -1,20 +1,21 @@
 # Builds the window and the terminal core on each operating system with scripts/release.sh, and the server's container
 # image, all of a release. The maintainer's workstation builds nothing for a release: scripts/release.sh <version> --publish
-# checks, tags, creates the GitHub release, starts this workflow for every requested system and for the image, waits for
-# it, and then writes the notes and starts repos.yml (scripts/release.sh --local still builds its own system on the
-# workstation, for development).
+# checks, tags and pushes the tag (which starts this workflow, once), creates the GitHub release, waits for the tag's run,
+# and then writes the notes (scripts/release.sh --local still builds its own system on the workstation, for development,
+# and then starts repos.yml itself).
 #
 # Runs:
-#   - workflow_dispatch (started by scripts/release.sh, or by hand): builds <version> from <sha>; with publish=true
+#   - workflow_dispatch (scripts/release.sh without --publish, a development build; or by hand): builds <version> from <sha>; with publish=true
 #     the files go to the GitHub release of <version> (the script creates it), otherwise they stay as run artifacts;
-#   - a pushed tag vMAJOR.MINOR.PATCH (the manual route): builds the tagged commit for every system and the image and
-#     attaches the files to the release, which it creates when it is missing. It does nothing when a dispatched run of the same
-#     version is already going, so the script's own tag push does not start a second build.
+#   - a pushed tag vMAJOR.MINOR.PATCH: the route of every release (scripts/release.sh --publish pushes the tag and does not
+#     dispatch, so a release has exactly one run). The annotation of the tag says what to build, in the lines release-os,
+#     release-only and release-repos that the script writes; a tag pushed by hand without them builds every system and the
+#     image. The files go to the release, which the run creates when it is missing.
 #
 # Package repositories (DNF on GitHub Pages, APT as the release "apt"; repos.yml): the rpm files of the Linux jobs are signed
 # with the project key (secret PARTNERIT_GPG_PRIVATE_KEY, PARTNERIT_GPG_PASSPHRASE) before they are uploaded, and the job
 # "repositories" adds the version to both indexes once every build job is done, in the same run, so it does not depend on the
-# maintainer's workstation staying on. A dispatched run does so with the input repos=true (scripts/release.sh --publish);
+# maintainer's workstation staying on. A tag run does so when its annotation says release-repos: true (scripts/release.sh --publish), a dispatched one with the input repos=true;
 # with --local the script passes repos=false and starts repos.yml after the files of its own machine are uploaded too.
 #
 # linux (x86_64) runs on ubuntu-22.04 and linux-arm64 (Raspberry Pi 4/5) on GitHub's native arm64 runner ubuntu-22.04-arm,
@@ -116,6 +117,17 @@ jobs:
           set -eu
           if [ "$EVENT" = push ]; then
             version="$REF_NAME"; sha="$GITHUB_SHA_"; oses="linux,linux-arm64,windows,macos"; only="app,core,server"; publish=true; repos=true
+            # What scripts/release.sh asked for, from the tag's annotation (a lightweight tag has none).
+            read -r otype osha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$REF_NAME" --jq '.object.type + " " + .object.sha')
+            if [ "$otype" = tag ]; then
+              msg="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$osha" --jq .message)"
+              line() { printf '%s\n' "$msg" | sed -n "s/^$1: *//p" | head -n 1; }
+              if printf '%s\n' "$msg" | grep -q '^release-only:'; then
+                oses="$(line release-os)"; only="$(line release-only)"; repos="$(line release-repos)"
+                [ "$only" != none ] || only=""
+                echo "From the tag's annotation: systems '${oses}', components '${only}', repositories ${repos}"
+              fi
+            fi
           else
             version="$IN_VERSION"; sha="${IN_SHA:-$GITHUB_SHA_}"; oses="$IN_OS"; only="$IN_ONLY"; publish="$IN_PUBLISH"; repos="$IN_REPOS"
           fi
@@ -128,11 +140,6 @@ jobs:
           systems=false
           case ",$only," in *,app,*|*,core,*) systems=true ;; esac
           skip=false
-          if [ "$EVENT" = push ]; then
-            running="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event workflow_dispatch --limit 20 \
-              --json displayTitle,status --jq "[.[] | select(.displayTitle == \"Release $version\" and (.status == \"in_progress\" or .status == \"queued\" or .status == \"waiting\" or .status == \"pending\"))] | length")"
-            if [ "$running" != 0 ]; then skip=true; echo "A dispatched run of $version is already going; this tag run does nothing."; fi
-          fi
           matrix='['
           sep=''
           for os in ${oses//,/ }; do
@@ -275,7 +282,7 @@ jobs:
           # The checksum file of this system, from the final bytes (the signatures are done). The aarch64 Arch packages are
           # made later by the job arch-aarch64, which adds them to SHA256SUMS-linux-arm64.
           "$GITHUB_WORKSPACE/scripts/checksums.sh" write . "SHA256SUMS-${{ matrix.os }}"
-          # The release is made by scripts/release.sh (dispatched run) or here (tag run); wait for it for up to an hour.
+          # The release is made by scripts/release.sh, or here when it is still missing (a tag pushed by hand); wait for it for up to an hour.
           if [ "${{ github.event_name }}" = push ]; then
             gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes || true
           fi
@@ -490,8 +497,8 @@ jobs:
           gh release upload "$VERSION" --clobber -- *
 
   # The DNF and APT indexes need the files of every system, so this waits for all the build jobs (always(): one system's
-  # failure must not leave the Linux packages out of them). A dispatched run does not do this (scripts/release.sh starts repos.yml itself, after its own
-  # machine's files are uploaded as well).
+  # failure must not leave the Linux packages out of them). A run with repositories off (scripts/release.sh --local, which starts repos.yml itself after its
+  # own machine's files are uploaded as well) does not do this.
   repositories:
     needs: [plan, build, arch-aarch64]
     if: ${{ always() && needs.plan.outputs.systems == 'true' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.repos == 'true' }}

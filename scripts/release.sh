@@ -20,8 +20,10 @@
 #   --os        operating systems to build for (default: linux,linux-arm64,windows,macos). linux is Linux x86_64 and
 #               linux-arm64 is Linux aarch64 (Raspberry Pi 4/5 with a 64-bit system).
 #   --publish   publish: the tag (pushed), the GitHub release, and the build of every requested system and of the image by the
-#               GitHub Actions workflow .github/workflows/release.yml, which this script starts and waits for (needs gh and
-#               the commit pushed to origin/main). The machine that runs the script builds nothing: its checks, the tag, the
+#               GitHub Actions workflow .github/workflows/release.yml (needs gh and the commit pushed to origin/main). The
+#               pushed tag starts that workflow, once: the script does not dispatch it. The tag's annotation carries what the
+#               run builds (lines release-os, release-only, release-repos), and the script finds the run of the tag and waits
+#               for it. Without --publish (a development build, no tag) the script dispatches the workflow itself. The machine that runs the script builds nothing: its checks, the tag, the
 #               release, the notes and the repositories are all it does (SHA256SUMS only when --local built files here).
 #               Refused when the working tree is dirty, when the commit is not on origin/main or when the version is not
 #               greater than the last tag.
@@ -479,6 +481,33 @@ build_server() {
 
 # ---------------------------------------------------------------- workflow for the other systems
 RUN_ID=""
+TAG_PUSHED=0
+
+# A release starts the workflow by its tag alone (owner's decision, 2026-12-15: one run per release). The annotation tells the
+# tag run what to build; a tag pushed by hand without these lines builds the workflow's defaults.
+push_tag() { # <systems> <components>
+  local list="$1" comps="$2" msg
+  msg="PartnerIT $version"$'\n\n'"release-os: ${list}"$'\n'"release-only: ${comps:-none}"$'\n'"release-repos: $(repos_in_workflow && echo true || echo false)"
+  echo "== tag $version (starts the workflow: systems ${list:-none}; components ${comps:-none})"
+  if [ "$dry" = 0 ] && ! git -C "$ROOT" rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+    git -C "$ROOT" tag -a "$version" -F - "$publish_commit" <<<"$msg" || return 1
+    echo "  + git tag -a $version $publish_commit (annotation: $(printf '%s' "$msg" | tail -n 3 | tr '\n' ';'))"
+  elif [ "$dry" = 1 ]; then echo "  + git tag -a $version <commit> with the annotation: $(printf '%s' "$msg" | tail -n 3 | tr '\n' ';')"; fi
+  local before; before="$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)"
+  step git -C "$ROOT" push origin "refs/tags/$version" || return 1
+  TAG_PUSHED=1
+  [ -n "$comps" ] || return 0
+  [ "$dry" = 0 ] || { echo "  + find the run of the tag push; gh run watch it --exit-status; then report each system"; return 0; }
+  local i
+  for i in $(seq 1 45); do
+    sleep 4
+    RUN_ID="$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --event push --limit 10 --json databaseId,headBranch,createdAt --jq "[.[] | select(.headBranch == \"$version\" and .createdAt >= \"$before\")] | last | .databaseId // empty" 2>/dev/null)"
+    [ -z "$RUN_ID" ] || break
+  done
+  [ -n "$RUN_ID" ] || { echo "  the run of the tag push did not appear" >&2; return 1; }
+  echo "  run $RUN_ID: https://github.com/$REPO/actions/runs/$RUN_ID"
+}
+
 dispatch_remote() { # <systems> <components>
   local list="$1" comps="$2" sha ref=main before
   echo "== GitHub Actions workflow (systems: ${list:-none}; components: $comps)"
@@ -552,7 +581,10 @@ fi
 wf_components=""
 [ -z "$start_list" ] || wf_components="$workflow_only"
 [ "$image_remote" = 0 ] || wf_components="${wf_components:+$wf_components,}server"
-if [ -n "$wf_components" ]; then
+if [ "$publish" = 1 ]; then
+  # The tag goes first, so the workflow builds while this machine builds its own system (--local).
+  if ! push_tag "$start_list" "$wf_components"; then record "workflow (${start_list:-image})" FAILED "could not push the tag or find its run"; fi
+elif [ -n "$wf_components" ]; then
   if ! dispatch_remote "$start_list" "$wf_components"; then record "workflow (${start_list:-image})" FAILED "could not start"; fi
 fi
 
@@ -659,17 +691,21 @@ publish_all() {
   if [ "$dry" = 0 ] && [ "$any_ok" = 0 ]; then echo "  nothing was built successfully and no workflow run was started: not publishing" >&2; return 1; fi
   [ "$dry" = 1 ] || make_notes
   sign_local_rpms || return 1
-  if [ "$dry" = 0 ] && ! git -C "$ROOT" rev-parse -q --verify "refs/tags/$version" >/dev/null; then
-    step git -C "$ROOT" tag -a "$version" -m "PartnerIT $version" "$publish_commit" || return 1
-  elif [ "$dry" = 1 ]; then echo "  + git tag -a $version -m 'PartnerIT $version' <commit> (when it does not exist)"; fi
-  step git -C "$ROOT" push origin "refs/tags/$version" || return 1
+  [ "$TAG_PUSHED" = 1 ] || { echo "  the tag $version was not pushed" >&2; return 1; }
   checksums
   local assets=() f
   if [ "$dry" = 0 ]; then for f in "$OUT"/*; do [ -f "$f" ] && assets+=("$f"); done
   elif [ "$build_here" = 1 ]; then assets=("${OUT#"$ROOT"/}/*"); fi
   local pre=(); case "$version" in *-*) pre=(--prerelease) ;; esac
   [ "$dry" = 1 ] && [ "$build_here" = 0 ] && echo "  (no files are uploaded from this machine: the workflow attaches its files to the release)"
-  step gh release create "$version" --repo "$REPO" --verify-tag --title "PartnerIT $version" --notes-file "${notes_file:-<notes from git log>}" ${pre[@]+"${pre[@]}"} ${assets[@]+"${assets[@]}"} || return 1
+  # The tag run creates the release itself when it is missing at upload time (a tag pushed by hand); then the notes and
+  # files from here are put on it.
+  if [ "$dry" = 0 ] && gh release view "$version" --repo "$REPO" >/dev/null 2>&1; then
+    step gh release edit "$version" --repo "$REPO" --title "PartnerIT $version" --notes-file "$notes_file" || return 1
+    [ "${#assets[@]}" = 0 ] || step gh release upload "$version" --repo "$REPO" --clobber -- "${assets[@]}" || return 1
+  else
+    step gh release create "$version" --repo "$REPO" --verify-tag --title "PartnerIT $version" --notes-file "${notes_file:-<notes from git log>}" ${pre[@]+"${pre[@]}"} ${assets[@]+"${assets[@]}"} || return 1
+  fi
 }
 
 published=0
