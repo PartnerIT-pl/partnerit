@@ -16,4 +16,4 @@ pi.svg
   Pi's logo, https://pi.dev/logo-auto.svg (downloaded 2026-12-15).
 
 Every file is plain SVG: paths and shapes with fill colours, no script, no event attribute, no link and no external
-reference (scripts/check-cli-marks.mjs checks it in every build).
+reference (partnerit-app/ui/scripts/check-cli-marks.mjs checks it in every build).

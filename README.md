@@ -143,7 +143,7 @@ and a destructive command waits in Approvals.
 
 ## Status
 
-PartnerIT is in pre-release (v0.2.5). On Linux, SSH work, approvals, secret redaction, the audit log and the server
+PartnerIT is in pre-release (v0.2.6). On Linux, SSH work, approvals, secret redaction, the audit log and the server
 work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
 are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
 production servers. The PartnerIT core runs on Windows; launching agents there is in progress: OpenCode passes its
@@ -283,7 +283,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | in progress: linking, pairing and routing tested; the window's screens checked in its preview, not yet in a window test with two linked cores |
 | Installing the core on another computer | from "Add a core": probe the computer, ask how to install, run the installation with you watching | in progress: tested against containers and the Windows 11 VM; the screens checked in the preview |
 | Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | works on Linux and Windows; macOS not tested |
-| System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems, shared through the server | works |
+| System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted), shared through the server | works |
 | Knowledge base | collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | in progress: tested end to end against test containers, locally and through a jumphost core; the window's screens checked in its preview only |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
@@ -574,8 +574,8 @@ which core to use.
 The Linux collectors are verified in Debian and Rocky Linux containers; the FreeBSD ones were not run on a real host;
 the Windows ones were run on Windows 11 without administrator's rights (`windows.features`, which needs them, not yet).
 The Systems view shows each system's generated `ARCHITECTURE.md`, its facts, its notes and the collection settings.
-A system can be deleted for good, whatever it holds (the core command `registry_system_delete`, which needs the system's
-name typed as confirmation; the window's dialog for it is in progress): its hosts go back to "Hosts without a system",
+A system can be deleted for good, whatever it holds: in the Systems view, choose **Delete system…** and type the
+system's name to confirm (the core command is `registry_system_delete`). Its hosts go back to "Hosts without a system",
 and its notes, generated document, collection settings and issue database are removed on the core and, through the
 synchronisation, on the server, which also refuses later uploads about it. Another core that still holds the system
 keeps its own copy.
@@ -583,13 +583,15 @@ keeps its own copy.
 Direct connections (in progress). A host in the Systems view lists its ways in: SSH, RDP, VNC and web panels, as you
 entered them, as its configuration or a connection showed them, or as an agent suggested them, with where each comes
 from and when, and the marks "to be confirmed", "values differ", "gone from the configuration" and "did not answer".
-Check asks the core whether the address answers as that protocol; the first time a host is shown, the core checks its
+Check asks the core whether the address answers as that protocol. With more than one core linked, a list chooses the
+core that Check and the probe run through (by default the core that lists the host); a result from another core is
+shown marked "not stored" and is gone at the next reading; the first time a host is shown, the core checks its
 default ports once and offers what answered (a host name is looked up as `ssh` would, so an alias of your `~/.ssh/config` works); when
 it has nothing to add it says why: what answered is already listed, the name does not resolve from that core, the host
 has no address, or nothing answered. **Add…** records a way in yourself (no password field: the window asks for the
 password when it connects), and "Ask an agent to find it" sends a prepared task, which you can edit first, to an agent
-running in a tab, as if you typed it and pressed Enter; or it starts a new agent (the CLI and directory last chosen in
-Start agent) and sends the task when its prompt is ready. A question the CLI itself shows (such as folder trust) holds
+running in a tab on any linked core, as if you typed it and pressed Enter; or it starts a new agent on the core in use
+(the CLI and directory last chosen in Start agent) and sends the task when its prompt is ready. A question the CLI itself shows (such as folder trust) holds
 the task until you answer it.
 Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own session through the core you choose:
 only your keys reach it, and no agent can use it. An agent that needs it asks; you answer in the session's tab or the
@@ -609,8 +611,8 @@ The terminal is the content; the rest is a thin frame: tabs and tools at the top
 Incidents and Systems, each with a count), the terminal of the selected tab, and a status bar with the synchronisation
 state and the shortcuts. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
-server; a host-key question has the keyboard on Refuse. Checked on Linux (WebKitGTK). On Windows (WebView2) it starts and links its core, but its screens were not
-checked there; not yet in WKWebView (macOS) or with a screen reader.
+server; a host-key question has the keyboard on Refuse. Checked on Linux (WebKitGTK). On Windows (WebView2) it starts and links its core, and its first start, work mode and
+login were used there; its other screens were not checked there; not yet in WKWebView (macOS) or with a screen reader.
 
 A terminal keeps its own keys: Tab, Escape, the function keys and every Ctrl or Alt combination go to the program in
 it. The window takes only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down and Ctrl+F6.
@@ -782,5 +784,6 @@ PartnerIT is free software under the GNU Affero General Public License, version 
 The marks of the agent CLIs (`partnerit-app/ui/src/assets/cli-icons/`) are their owners' trademarks, used only to name
 each CLI. Claude Code, Copilot and OpenCode come from
 [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT, © 2025 Material
-Extensions), Pi's from [pi.dev](https://pi.dev/logo-auto.svg); the sources and the licence text are in that folder's
+Extensions), Pi's from [pi.dev](https://pi.dev/logo-auto.svg), and Codex's is a drawing from the herdr repository
+(Apache-2.0); the sources and the licence text are in that folder's
 `NOTICE`.
