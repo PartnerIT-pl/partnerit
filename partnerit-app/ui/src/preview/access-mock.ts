@@ -382,6 +382,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       if (q.get('handover') === 'timeout') {
         asked.splice(asked.indexOf(question), 1)
         void emit('sessions-prompts', { questions: asked })
+        setRow(question.protocol, question.session, { person: person('yours', null, null, K.WEB01) })
         outcome(question, 'timed_out')
         await until(() => el('[data-testid=toast-handover-timed-out]'))
       }
