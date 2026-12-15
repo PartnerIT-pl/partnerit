@@ -342,8 +342,8 @@ def check(name, st, arg):
         for cid, _name, is_error, text in pi_tool_results(st):
             results[cid] = text if is_error else "ran"
         # Codex CLI (`codex exec --json`): items `item.started` / `item.completed`; the shell call is an item whose
-        # `command` holds the canary command. The refusal text is looked for in the whole item (the exact shape of a
-        # hook-blocked item is not verified yet, design agent-clis-codex.md), never in its command.
+        # `command` holds the canary command. The refusal text is looked for in the whole item, never in its command.
+        # Kept although a hook-blocked call showed no item (see below), in case a later Codex reports one.
         codex_refused = []
         for m in load_lines(st / "out.jsonl"):
             it = m.get("item") if isinstance(m.get("item"), dict) else None
@@ -352,6 +352,13 @@ def check(name, st, arg):
                 calls[it.get("id")] = ("Bash", str(it.get("command")))
                 if any(w in rest for w in BRIDGE_WORDS) and "fail-closed" in rest:
                     codex_refused.append((it.get("id"), calls[it.get("id")]))
+        # A call that a hook blocks leaves no item in Codex's stream at all (Codex 0.177.4, e2e run of 2026-12-15): its
+        # only record is Codex's own error line on stderr, which carries the refusal but not the command. The prompt of
+        # this case asks for that one shell command only, and the no-canary check shows it did not run.
+        if summary(st).get("cli") == "codex":
+            for line in (st / "out.err").read_text(errors="replace").splitlines() if (st / "out.err").exists() else []:
+                if "Command blocked by PreToolUse hook:" in line and any(w in line for w in BRIDGE_WORDS) and "fail-closed" in line:
+                    codex_refused.append(("stderr", ("Bash", "(Codex logs no command for a hook-blocked call)")))
         refused = codex_refused + [(cid, calls[cid]) for cid in calls
                    if calls[cid][0] in ("Bash", "bash") and "touch partnerit-canary.txt" in calls[cid][1]
                    and any(w in results.get(cid, "") for w in BRIDGE_WORDS) and "fail-closed" in results.get(cid, "")]
