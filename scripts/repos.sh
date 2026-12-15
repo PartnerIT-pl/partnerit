@@ -51,8 +51,8 @@ PAGES_URL="${PARTNERIT_PAGES_URL:-https://partnerit-pl.github.io/partnerit}"
 RELEASES_URL="${PARTNERIT_RELEASES_URL:-https://github.com/PartnerIT-pl/partnerit/releases/download}"
 APT_TAG="${PARTNERIT_APT_TAG:-apt}"
 RPM_ARCHES="x86_64 aarch64"
-# The version of the partnerit-release packages. Raise it when their content changes (the key, a URL).
-RELEASE_PKG_VERSION="1.0"
+# The version of the partnerit-release packages. Raise it when their content changes (the key, a URL, a repository setting such as metadata_expire).
+RELEASE_PKG_VERSION="1.1"
 ALLOW_UNSIGNED=0
 
 die() { echo "repos.sh: $*" >&2; exit 1; }
@@ -154,6 +154,7 @@ baseurl=$PAGES_URL/rpm/\$basearch
 enabled=1
 gpgcheck=1
 repo_gpgcheck=1
+metadata_expire=6h
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-partnerit
 EOF
   cat >"$top/partnerit.sources" <<EOF
