@@ -3689,3 +3689,125 @@
     inset-inline-end: calc(var(--side-panel-size) + var(--space-3));
   }
 }
+
+/* ---- the person's own sessions (PersonBar.vue, HandoverQuestion.vue): the bar is a term-bar like the others; the
+   question of an agent for the session waits over the top of the tab's content, just under its bars, without changing
+   the terminal's size (a resize would reach the remote session), and the person may go on typing under it. */
+.person-bar-actions {
+  flex-wrap: wrap;
+}
+
+.person-bar-problem {
+  display: flex;
+  flex-basis: 100%;
+  gap: var(--space-1);
+  align-items: flex-start;
+  color: var(--danger);
+}
+
+.term-bar[data-tone='info'] {
+  border-inline-start-color: var(--accent);
+}
+
+.term-bar[data-tone='info'] > .icon {
+  color: var(--accent);
+}
+
+.handover-tab {
+  position: relative;
+  z-index: 2;
+  block-size: 0;
+}
+
+.handover-tab > .handover-card {
+  position: absolute;
+  inset-block-start: var(--space-2);
+  inset-inline: 0;
+  box-sizing: border-box;
+  inline-size: min(34rem, calc(100% - 2 * var(--space-3)));
+  max-block-size: 70vh;
+  margin: 0 auto;
+  padding: var(--space-3) var(--space-4);
+  overflow: auto;
+  border: var(--border-width) solid var(--border-strong);
+  border-inline-start: var(--mark-width) solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 0.25rem 0.75rem var(--shadow);
+}
+
+.handover-panel > .handover-card {
+  margin-block: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-inline-start: var(--mark-width) solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.handover-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.handover-card > p,
+.handover-purpose > p {
+  margin: 0;
+}
+
+.handover-title {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  margin: 0;
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.handover-title > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+  color: var(--accent);
+}
+
+.handover-where,
+.handover-label {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.handover-label {
+  color: var(--text-muted);
+}
+
+/* The agent's words: a quotation, set off by a rule on its start edge, never styled as the application's own text. */
+.handover-quote {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--mark-width) solid var(--border-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.handover-quote > p {
+  margin: 0;
+}
+
+.handover-card > .actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.person-holder > .icon {
+  align-self: center;
+  color: var(--text-muted);
+}
+
+@media (forced-colors: active) {
+  .handover-tab > .handover-card,
+  .handover-panel > .handover-card {
+    border-color: CanvasText;
+  }
+}

@@ -61,6 +61,9 @@ const PATHS = {
   globe: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z', 'M3.5 12h17', 'M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9', 'M12 3c-2.4 2.5-3.6 5.5-3.6 9s1.2 6.5 3.6 9'],
   arrowLeft: ['M19 12H5', 'M11 6l-6 6 6 6'],
   arrowRight: ['M5 12h14', 'M13 6l6 6-6 6'],
+  // Connect: a plug, its two pins up and its cable down.
+  plug: ['M9 3.5v4.5', 'M15 3.5v4.5', 'M6.5 8h11v3a5.5 5.5 0 0 1-11 0z', 'M12 16.5v4'],
+  search: ['M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13z', 'M15.5 15.5L20 20'],
   message: ['M4 5h16v11H10l-4 3.5V16H4z'],
 } as const
 

@@ -1137,3 +1137,295 @@
     border-color: CanvasText;
   }
 }
+
+/* ---- the ways into a host (AccessList.vue): one row per entry between two rules like the systems above it; the way
+   in on the first line (protocol, the person's name for it, the target, the account), where it comes from under it,
+   the marks in words with an icon, and the actions at the end, wrapping under the text when the pane is narrow. */
+.access-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.access-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: flex-start;
+  justify-content: space-between;
+  padding-block: var(--space-2);
+}
+
+.access-entry + .access-entry {
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.access-entry[data-retired] .access-main {
+  color: var(--text-muted);
+}
+
+.access-main {
+  display: flex;
+  flex: 1 1 18rem;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.access-main > p,
+.access-differs {
+  margin: 0;
+}
+
+.access-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+
+.access-line > .icon {
+  flex: none;
+  align-self: center;
+  color: var(--text-muted);
+}
+
+.access-protocol {
+  font-weight: var(--weight-strong);
+}
+
+.access-target {
+  min-inline-size: 0;
+}
+
+.access-meta,
+.access-account,
+.access-differs,
+.access-check {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.access-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+}
+
+.access-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.access-differs {
+  padding-inline-start: var(--space-4);
+}
+
+.access-check {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+
+.access-check > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+}
+
+.access-check[data-status='answers'] > .icon {
+  color: var(--success);
+}
+
+.access-check[data-status='no_answer'] > .icon,
+.access-check[data-status='other'] > .icon {
+  color: var(--warning);
+}
+
+.access-actions {
+  flex: 0 1 auto;
+  justify-content: flex-end;
+}
+
+.access-probing {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.access-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.access-suggest-title {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+.access-suggestions > .field-hint,
+.access > .field-hint {
+  margin: 0;
+}
+
+.access-tools {
+  margin-block-start: var(--space-1);
+}
+
+/* ---- the connection dialog (ConnectDialog.vue), the access-entry dialog and the picker */
+.connect-ways .choice {
+  padding-block: var(--space-1);
+}
+
+.connect-way-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+
+.connect-way-line > .icon {
+  flex: none;
+  align-self: center;
+  color: var(--text-muted);
+}
+
+.connect-ways .access-marks {
+  margin-block-start: var(--space-1);
+}
+
+.connect-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+/* The fields side by side while they fit, each at least as wide as its label needs; one under another when not. */
+.connect-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: var(--space-3);
+}
+
+.connect-port {
+  max-inline-size: 9rem;
+}
+
+.connect-url {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.connect-core-line {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.modal .actions.connect-empty-actions {
+  justify-content: flex-start;
+}
+
+.connect-dialog .actions,
+.access-entry-dialog .actions,
+.ask-agent .actions {
+  flex-wrap: wrap;
+}
+
+.access-entry-fixed {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.access-entry-protocols {
+  flex-flow: row wrap;
+  gap: var(--space-1) var(--space-4);
+}
+
+.ask-agent textarea {
+  resize: vertical;
+  font: inherit;
+  line-height: var(--leading);
+}
+
+/* The picker: the field, the count, and the hosts as one list of rows like the Systems list. */
+.picker-count {
+  min-block-size: calc(1em * var(--leading));
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.picker-list {
+  max-block-size: min(22rem, 50vh);
+  margin: 0;
+  padding: var(--space-1);
+  overflow: auto;
+  list-style: none;
+  border-block: var(--border-width) solid var(--border);
+}
+
+.picker-host {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  inline-size: 100%;
+  min-block-size: var(--target-size);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.picker-host:hover {
+  background: var(--surface-2);
+}
+
+.picker-host > .icon {
+  flex: none;
+  margin-block-start: 0.2em;
+  color: var(--text-muted);
+}
+
+.picker-host-text {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.picker-host-name {
+  font-weight: var(--weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.picker-host-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}

@@ -20,6 +20,10 @@
 //     the agents' facts beside the collected ones, conflicts marked), the notes and the settings of the collection.
 // A compact window shows one pane at a time, with a way back to the list.
 //
+// A host's detail also has Connect (design direct-connect.md 15: the connection dialog, ConnectDialog.vue; Ctrl+Shift+O on
+// a host's row or with a host shown goes straight there) and the host's ways in (AccessList.vue), between its systems
+// and the tabs.
+//
 // This component also hosts what the registry asks of the user, because it lives as long as the workspace: the
 // notification of a new host (it never opens the question by itself: an agent is connecting at that moment) and the
 // question itself, HostSystemDialog.vue, opened from the notification or from here.
@@ -38,6 +42,8 @@ import { hostName, openHostDialog, pruneWaiting, registry, showInKb, unassignHos
 import { useRoving } from '../roving'
 import { formatSize } from '../text'
 import { focusActiveTerminal } from '../workspace'
+import { openConnect } from '../access'
+import AccessList from './AccessList.vue'
 import HostSystemDialog from './HostSystemDialog.vue'
 import KbCollection from './KbCollection.vue'
 import KbFacts from './KbFacts.vue'
@@ -202,7 +208,7 @@ async function unassign(h: HostRow, system: { id: string; name: string }): Promi
     status.value = { tone: 'info', text: t(left ? 'kb.detail.unassigned' : 'kb.detail.unassignedLast', { host: hostLabel(h), system: system.name }) + doc }
   }
   await nextTick()
-  detailActions.value?.querySelector<HTMLElement>('button')?.focus()
+  detailActions.value?.querySelector<HTMLElement>('[data-testid="kb-choose-system"],[data-testid="kb-add-system"]')?.focus()
 }
 
 // ---- tabs
@@ -333,6 +339,7 @@ watch(() => kb.unassigned, pruneWaiting)
                     class="kb-item kb-item-host"
                     data-kb-item
                     data-testid="kb-host"
+                    aria-keyshortcuts="Control+Shift+O"
                     :data-id="h.host_id"
                     :data-system="s.id"
                     :data-systems="h.system_ids.length"
@@ -362,6 +369,7 @@ watch(() => kb.unassigned, pruneWaiting)
                 class="kb-item kb-item-host"
                 data-kb-item
                 data-testid="kb-unassigned-host"
+                aria-keyshortcuts="Control+Shift+O"
                 :data-id="h.host_id"
                 :data-clones="h.duplicate_of?.length || undefined"
                 :aria-current="current({ kind: 'host', id: h.host_id }) ? 'true' : undefined"
@@ -451,6 +459,18 @@ watch(() => kb.unassigned, pruneWaiting)
             </template>
           </dl>
           <div v-if="selHost" ref="detailActions" class="actions">
+            <button
+              v-tip="withKeys(t('connect.action.connectHost'), 'connect')"
+              type="button"
+              class="btn"
+              :class="{ 'btn-primary': hostSystems.length }"
+              aria-haspopup="dialog"
+              aria-keyshortcuts="Control+Shift+O"
+              data-testid="kb-connect"
+              @click="openConnect(selHost.host_id)"
+            >
+              <Icon name="plug" />{{ t('connect.action.connectHost') }}
+            </button>
             <button v-if="!hostSystems.length" type="button" class="btn btn-primary" aria-haspopup="dialog" data-testid="kb-choose-system" @click="chooseSystem(selHost)">
               <Icon name="layers" />{{ t('kb.detail.choose') }}
             </button>
@@ -479,6 +499,7 @@ watch(() => kb.unassigned, pruneWaiting)
           </ul>
           <p id="kb-placements-hint" class="field-hint">{{ t('kb.placements.hint') }}</p>
         </section>
+        <AccessList v-if="selHost" :key="selHost.host_id" :host="selHost" />
         <p v-if="status" class="message" :data-tone="status.tone" role="status" data-testid="kb-status"><Icon :name="status.tone === 'danger' ? 'alert' : 'check'" /><span>{{ status.text }}</span></p>
 
         <div ref="tablist" class="kb-tabs" role="tablist" :aria-label="t('kb.tabs.label')" data-testid="kb-tabs">

@@ -27,6 +27,12 @@ export function errorText(t: T, te: Te, e: ApiError): string {
   if (e.code === 'session_failed' && typeof data.kind === 'string' && te(`errors.session_failed_kind.${data.kind}`)) {
     return t(`errors.session_failed_kind.${data.kind}`, { ...data })
   }
+  // The person's own SSH session did not open (job-w646.3): the reason's own words where the window has them (no
+  // address, no account, a bad target, no such entry), else ssh's own failure with its detail.
+  if (e.code === 'user_ssh_open_failed') {
+    const kind = `errors.user_ssh_open_failed_kind.${String(data.kind ?? '')}`
+    return te(kind) ? t(kind) : t(key, { detail: String(data.detail ?? data.kind ?? '') })
+  }
   // A connection of a session's browser on this computer the core did not open: the relay rule's reason, in words.
   if (e.code === 'relay_refused') return t(key, { reason: relayReasonText(t, te, data.reason) })
   // A size limit is a count of bytes: said in the window's units (`file_too_large`, `clipboard_too_large`).

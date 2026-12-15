@@ -1,0 +1,371 @@
+// The ways into a host (design `direct-connect.md` sections 3 and 5, job-w646.7 and job-w646.10): the access entries the
+// knowledge base keeps for each host of the registry (SSH, RDP, VNC and web administration panels on any port), the
+// check of one entry, and the probe of the default ports (22, 3389, 5900). The commands are the core's
+// (crates/services/src/access.rs, access_probe.rs: their top comments are the contract); this module adds nothing to
+// it. Host ids belong to the core whose registry lists the host, so every command here goes to that core, the active
+// one (the Systems view shows its registry), whichever core a connection then goes through.
+//
+// The automatic probe (owner's decision 9, 2026-12-15): when the window shows a host's ways in and the core says
+// `probe: "pending"`, it asks once for `access_probe_defaults {auto: true}`; the core probes a host once per core and
+// answers `skipped` otherwise. What it finds is only a suggestion: it becomes an entry when the person adds it.
+//
+// The core the person chose last for a host is kept in the page's local storage, keyed by host id: the design wants a
+// window setting (section 5), which the window does not have yet.
+import { invoke } from '@tauri-apps/api/core'
+import { reactive } from 'vue'
+import { asApiError, shownCore, type ApiError } from './api'
+
+export type Protocol = 'ssh' | 'rdp' | 'vnc' | 'web'
+export const PROTOCOLS: readonly Protocol[] = ['ssh', 'rdp', 'vnc', 'web']
+/** The protocols the default-port probe knows (no web panel is ever searched for). */
+export const PROBED: readonly Protocol[] = ['ssh', 'rdp', 'vnc']
+export const DEFAULT_PORT: Record<Exclude<Protocol, 'web'>, number> = { ssh: 22, rdp: 3389, vnc: 5900 }
+
+export type SourceKind = 'person' | 'configuration' | 'connection' | 'agent'
+export type FactValue = boolean | number | string | string[]
+
+export interface AccessSource {
+  field: string
+  kind: SourceKind
+  value: FactValue
+  date: string
+  basis: string
+  confidence: 'read' | 'to_confirm' | null
+  fact_id: string
+  author?: string
+  gone_at?: string
+}
+
+export interface AccessDiffers {
+  field: string
+  value: FactValue
+  kind: SourceKind
+  date: string
+  basis: string
+}
+
+/** The result of the last check of an entry from this core, while its target is unchanged. */
+export interface LastCheck {
+  status: 'answers' | 'other' | 'no_answer'
+  /** The greeting in a few words ("SSH-2.0-OpenSSH_9.2", "HTTP 200, title: Cockpit"), or why nothing answered. */
+  detail: string
+  date: string
+  target: string
+  /** `<account>@<computer> (<instance>)`. */
+  core: string
+}
+
+export interface AccessEntry {
+  protocol: Protocol | string
+  id: string
+  address: string | null
+  port: number | null
+  display: number | null
+  url: string | null
+  product: string | null
+  label: string | null
+  account: string | null
+  domain: string | null
+  via: string | null
+  reached_from: string[]
+  last_used: string | null
+  retired: boolean
+  sources: AccessSource[]
+  winner: SourceKind | null
+  conflict: boolean
+  differs: AccessDiffers[]
+  /** `gone`: a later collection no longer finds it in the host's configuration. */
+  outdated: { reason: string; since: string } | null
+  needs_confirmation: boolean
+  updated: string
+  last_check?: LastCheck | null
+}
+
+export interface HostFingerprint {
+  kind: string
+  algorithm: string
+  value: string
+}
+
+export interface HostAccess {
+  host_id: string
+  entries: AccessEntry[]
+  fingerprints: HostFingerprint[]
+  probe?: 'pending' | 'done'
+  probed_at?: string | null
+}
+
+export interface ProbeSuggestion {
+  protocol: Protocol
+  address: string
+  port: number
+  id: string
+  detail: string
+  /** The arguments of `kb_access_set`, ready to send. */
+  set: Record<string, unknown>
+}
+
+export interface Probed {
+  host_id: string
+  core: string
+  auto: boolean
+  skipped: boolean
+  probe: 'pending' | 'done'
+  probed_at: string | null
+  results: { address: string; port: number; protocol: Protocol; status: string; detail: string }[]
+  suggestions: ProbeSuggestion[]
+}
+
+export interface Checked {
+  host_id: string
+  protocol: string
+  entry: string
+  target: string | null
+  checked: boolean
+  last_check: LastCheck | null
+}
+
+/** The fields of an entry the person writes (`kb_access_set`); absent fields are left as they are. */
+export interface EntryFields {
+  address?: string
+  port?: number
+  display?: number
+  url?: string
+  product?: string
+  label?: string
+  account?: string
+  domain?: string
+  via?: string
+}
+
+const on = (core: string | null) => (core ? { coreId: core } : {})
+
+export const accessApi = {
+  hostAccess: (hostId: string, includeRetired: boolean, core: string | null) => invoke<HostAccess>('host_access', { hostId, includeRetired, ...on(core) }),
+  set: (hostId: string, protocol: string, id: string | null, fields: EntryFields, core: string | null) =>
+    invoke<AccessEntry>('kb_access_set', { hostId, protocol, ...(id ? { id } : {}), ...fields, ...on(core) }),
+  setRaw: (set: Record<string, unknown>, core: string | null) => invoke<AccessEntry>('kb_access_set', { ...set, ...on(core) }),
+  confirm: (hostId: string, protocol: string, id: string, factIds: string[], core: string | null) =>
+    invoke<AccessEntry>('kb_access_confirm', { hostId, protocol, id, factIds, ...on(core) }),
+  retire: (hostId: string, protocol: string, id: string, core: string | null) => invoke<AccessEntry>('kb_access_retire', { hostId, protocol, id, ...on(core) }),
+  check: (hostId: string, protocol: string, id: string, core: string | null) => invoke<Checked>('access_check', { hostId, protocol, id, ...on(core) }),
+  probe: (hostId: string, protocols: Protocol[] | null, auto: boolean, core: string | null) =>
+    invoke<Probed>('access_probe_defaults', { hostId, ...(protocols ? { protocols } : {}), ...(auto ? { auto: true } : {}), ...on(core) }),
+}
+
+/** What the page holds about the ways into one host of one core. */
+export interface HostWays {
+  loading: boolean
+  data: HostAccess | null
+  problem: ApiError | null
+  includeRetired: boolean
+  /** The probe of the default ports runs now (automatic or asked for). */
+  probing: boolean
+  probeProblem: ApiError | null
+  /** What the last probe found and the person has neither added nor put aside. */
+  suggestions: ProbeSuggestion[]
+  /** The last probe found nothing to add (said once under the list). */
+  probedNothing: boolean
+  /** Entries being checked now, by `<protocol>:<id>`. */
+  checking: string[]
+}
+
+/** By `<core>\u0000<hostId>`. */
+const store = reactive(new Map<string, HostWays>())
+/** The automatic probe was asked once in this login for these hosts (the core keeps the real once-per-core state). */
+const autoAsked = new Set<string>()
+
+const keyOf = (hostId: string, core: string | null) => `${core ?? ''}\u0000${hostId}`
+
+export function waysOf(hostId: string, core: string | null = shownCore()): HostWays {
+  const key = keyOf(hostId, core)
+  let w = store.get(key)
+  if (!w) {
+    store.set(key, { loading: false, data: null, problem: null, includeRetired: false, probing: false, probeProblem: null, suggestions: [], probedNothing: false, checking: [] })
+    w = store.get(key)!
+  }
+  return w
+}
+
+/** Reads a host's ways in again; when the core has not probed its default ports yet, asks for that once. */
+export async function loadWays(hostId: string, core: string | null = shownCore()): Promise<void> {
+  const w = waysOf(hostId, core)
+  w.loading = true
+  try {
+    w.data = await accessApi.hostAccess(hostId, w.includeRetired, core)
+    w.problem = null
+  } catch (e) {
+    w.problem = asApiError(e)
+  } finally {
+    w.loading = false
+  }
+  const key = keyOf(hostId, core)
+  if (w.data?.probe === 'pending' && !autoAsked.has(key)) {
+    autoAsked.add(key)
+    void probeDefaults(hostId, null, true, core)
+  }
+}
+
+/** The probe of the default ports, from the core; its findings wait as suggestions. */
+export async function probeDefaults(hostId: string, protocols: Protocol[] | null, auto: boolean, core: string | null = shownCore()): Promise<Probed | null> {
+  const w = waysOf(hostId, core)
+  w.probing = true
+  w.probeProblem = null
+  w.probedNothing = false
+  try {
+    const r = await accessApi.probe(hostId, protocols, auto, core)
+    if (r.skipped) return r
+    w.suggestions = r.suggestions
+    w.probedNothing = !r.suggestions.length
+    if (w.data) {
+      w.data.probe = r.probe
+      w.data.probed_at = r.probed_at
+    }
+    return r
+  } catch (e) {
+    // An automatic probe that fails says nothing: the button is there for a check the person asks for.
+    if (!auto) w.probeProblem = asApiError(e)
+    return null
+  } finally {
+    w.probing = false
+  }
+}
+
+/** The person adds a suggestion of the probe as an entry of their own. */
+export async function addSuggestion(hostId: string, s: ProbeSuggestion, core: string | null = shownCore()): Promise<AccessEntry> {
+  const entry = await accessApi.setRaw(s.set, core)
+  const w = waysOf(hostId, core)
+  w.suggestions = w.suggestions.filter((x) => x !== s)
+  await loadWays(hostId, core)
+  return entry
+}
+
+export function dropSuggestion(hostId: string, s: ProbeSuggestion, core: string | null = shownCore()): void {
+  const w = waysOf(hostId, core)
+  w.suggestions = w.suggestions.filter((x) => x !== s)
+}
+
+/** Checks one entry; the result comes back as the entry's `last_check`. */
+export async function checkEntry(hostId: string, e: AccessEntry, core: string | null = shownCore()): Promise<Checked> {
+  const w = waysOf(hostId, core)
+  const k = `${e.protocol}:${e.id}`
+  w.checking = [...w.checking, k]
+  try {
+    const r = await accessApi.check(hostId, e.protocol, e.id, core)
+    const shown = w.data?.entries.find((x) => x.protocol === e.protocol && x.id === e.id)
+    if (shown) shown.last_check = r.last_check
+    return r
+  } finally {
+    w.checking = w.checking.filter((x) => x !== k)
+  }
+}
+
+export const isChecking = (w: HostWays, e: AccessEntry) => w.checking.includes(`${e.protocol}:${e.id}`)
+
+/** The current (not retired) entries of a protocol. */
+export const entriesOf = (w: HostWays, p: string) => (w.data?.entries ?? []).filter((e) => e.protocol === p)
+
+/** The protocols of the default-port probe that have no current entry. */
+export function missingProbed(w: HostWays): Protocol[] {
+  const have = new Set((w.data?.entries ?? []).filter((e) => !e.retired).map((e) => e.protocol))
+  return PROBED.filter((p) => !have.has(p))
+}
+
+/** The facts of an entry the person has to confirm before the first connection: the agent's and the `to_confirm` ones
+ *  of the identifying fields that no fact of the person's backs. */
+export function toConfirm(e: AccessEntry): string[] {
+  if (!e.needs_confirmation) return []
+  const mine = new Set(e.sources.filter((s) => s.kind === 'person').map((s) => s.field))
+  return e.sources.filter((s) => !mine.has(s.field) && (s.kind === 'agent' || s.confidence === 'to_confirm')).map((s) => s.fact_id)
+}
+
+/** The source of the entry's identifying field, whose kind the entry shows ("yours", "in the configuration"). */
+export function winnerSource(e: AccessEntry): AccessSource | undefined {
+  const field = e.protocol === 'web' ? 'url' : e.port !== null ? 'port' : e.display !== null ? 'display' : 'address'
+  return e.sources.find((s) => s.field === field && s.kind === e.winner) ?? e.sources[0]
+}
+
+/** The host part of an address the registry keeps with its port (`web01.example.test:22`, `[fd00::1]:22`). */
+export function hostPart(address: string | null | undefined): string | null {
+  if (!address) return null
+  const a = address.trim()
+  const v6 = a.match(/^\[([^\]]+)\](?::\d+)?$/)
+  if (v6) return v6[1]
+  const m = a.match(/^([^:]+):\d+$/)
+  return m ? m[1] : a
+}
+
+/** Where the entry leads, as one line: `address:port`, the display, or the URL. */
+export function targetText(e: AccessEntry, fallbackAddress: string | null): string {
+  if (e.protocol === 'web') return e.url ?? ''
+  const address = e.address ?? fallbackAddress ?? '?'
+  const shown = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address
+  if (e.protocol === 'vnc' && e.display !== null && e.port === null) return `${shown}:${e.display + 5900} (:${e.display})`
+  return e.port !== null ? `${shown}:${e.port}` : shown
+}
+
+// ---- the core a host is reached through (design section 5)
+
+const LAST_CORE = 'partnerit.connect.core.'
+
+export function rememberedCore(hostId: string): string | null {
+  try {
+    return localStorage.getItem(LAST_CORE + hostId)
+  } catch {
+    return null
+  }
+}
+
+export function rememberCore(hostId: string, core: string): void {
+  try {
+    localStorage.setItem(LAST_CORE + hostId, core)
+  } catch {
+    // A WebView without storage: the default is chosen again next time.
+  }
+}
+
+/** The login ended: nothing of the ways in stays in the page. */
+export function resetAccess(): void {
+  store.clear()
+  autoAsked.clear()
+  connectUi.connect = null
+  connectUi.entry = null
+  connectUi.ask = null
+  connectUi.picker = false
+}
+
+// ---- the dialogs of the ways in (mounted once, in the workspace: TerminalWorkspace.vue)
+
+export const connectUi = reactive({
+  /** The connection dialog: the host and, from a row of the ways in, the entry chosen (`<protocol>:<id>`). */
+  connect: null as { hostId: string; entry: string | null; key: number } | null,
+  /** The access-entry dialog: a new entry (with a protocol chosen or not) or an existing one to edit. */
+  entry: null as { hostId: string; protocol: Protocol | null; edit: AccessEntry | null; key: number } | null,
+  /** "Ask an agent to find it". */
+  ask: null as { hostId: string; key: number } | null,
+  /** The global picker "Connect to a host". */
+  picker: false,
+})
+let dialogKey = 0
+
+export function openConnect(hostId: string, entry: string | null = null): void {
+  connectUi.connect = { hostId, entry, key: ++dialogKey }
+}
+export function openEntryDialog(hostId: string, protocol: Protocol | null, edit: AccessEntry | null = null): void {
+  connectUi.entry = { hostId, protocol, edit, key: ++dialogKey }
+}
+export function openAskAgent(hostId: string): void {
+  connectUi.ask = { hostId, key: ++dialogKey }
+}
+
+/**
+ * Ctrl+Shift+O (keyboard.ts): on a host's row of the Systems view, or with a host shown there, the connection dialog of
+ * that host; anywhere else the picker "Connect to a host".
+ */
+export function connectFromHere(): void {
+  const row = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-testid="kb-host"],[data-testid="kb-unassigned-host"]')
+  if (row?.dataset.id) return openConnect(row.dataset.id)
+  const shown = document.querySelector<HTMLElement>('[data-testid="kb-detail"][data-kind="host"]')
+  if (shown?.dataset.id && shown.getClientRects().length) return openConnect(shown.dataset.id)
+  connectUi.picker = true
+}

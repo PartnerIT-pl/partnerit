@@ -16,11 +16,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { userHasControl } from '../services'
+import { asApiError } from '../api'
 import { errorText } from '../text'
 import { keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
 import { closeTab, elsewhere, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
 import CoreElsewhere from './CoreElsewhere.vue'
+import HandoverQuestion from './HandoverQuestion.vue'
+import { delegated, heldByPerson, personApi, questionFor } from '../person-sessions'
+import { holderWords } from '../person-text'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -40,6 +44,21 @@ const away = computed(() => elsewhere(desktop.core))
 const ended = computed(() => state.status === 'ended' || (state.status === 'running' && !row.value && !away.value))
 const control = computed<'user' | 'agent' | 'none'>(() => (ended.value || away.value || state.status !== 'running' ? 'none' : userHasControl(row.value) ? 'user' : 'agent'))
 const byAgent = computed(() => row.value?.paused?.by === 'agent')
+// The person's own desktop (design direct-connect.md 6.4): theirs from the start, with nobody to give control back to;
+// once handed over, like an agent's, plus Take back. An agent's question for it waits under the bar.
+const personHeld = computed(() => heldByPerson(row.value))
+const personDelegated = computed(() => delegated(row.value))
+const personAgent = computed(() => holderWords(t, personDelegated.value ? row.value?.person?.delegate : row.value?.person?.request, desktop.core))
+const personAsked = computed(() => (props.tab.kind === 'display' ? undefined : questionFor(props.tab.kind, props.tab.name, desktop.core)))
+async function takeBack(): Promise<void> {
+  if (props.tab.kind === 'display') return
+  state.problem = null
+  try {
+    await personApi.takeBack(props.tab.kind, props.tab.name, desktop.core)
+  } catch (e) {
+    state.problem = asApiError(e)
+  }
+}
 
 /** The keys of the bar: what the local system would catch, sent as one combination (the names of `tmux_rdp_key` and
  * `tmux_vnc_key`, which are the same). */
@@ -147,8 +166,11 @@ function sendCombo(name: string): void {
       <CoreElsewhere v-else-if="away" :core="desktop.core" embedded />
       <template v-else-if="control === 'user'">
         <Icon name="keyboard" />
-        <span class="term-bar-text" data-testid="desktop-control-user">
-          <strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('rdp.view.userByAgent', { name: tab.name }) : t('rdp.view.user', { name: tab.name }) }}
+        <span class="term-bar-text" data-testid="desktop-control-user" :data-person="personHeld ? (row?.person?.request ? 'requested' : 'yours') : personDelegated ? 'delegated' : undefined">
+          <template v-if="personHeld && row?.person?.request"><strong>{{ t('person.bar.requestedTitle', { agent: personAgent }) }}</strong> {{ t('person.bar.requested') }}</template>
+          <template v-else-if="personHeld"><strong>{{ t('person.bar.yoursTitle') }}</strong> {{ t(`person.bar.yours.${tab.kind}`, { name: tab.name }) }}</template>
+          <template v-else-if="personDelegated"><strong>{{ t('person.bar.delegatedTitle', { agent: personAgent }) }}</strong> {{ t(`person.bar.paused.${tab.kind}`) }}</template>
+          <template v-else><strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('rdp.view.userByAgent', { name: tab.name }) : t('rdp.view.user', { name: tab.name }) }}</template>
         </span>
         <div class="term-bar-end desktop-actions">
           <div ref="keysBar" class="desktop-keys" role="toolbar" :aria-label="t('rdp.view.keys')" data-testid="desktop-keys">
@@ -164,25 +186,31 @@ function sendCombo(name: string): void {
               @click="sendCombo(c.name)"
             >{{ c.label }}</button>
           </div>
-          <button v-tip="withKeys(t('rdp.control.giveBack'), 'desktopControl')" type="button" class="btn btn-sm btn-primary" data-testid="desktop-give-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
-            <Icon name="play" />{{ t('rdp.control.giveBack') }}
+          <button v-if="!personHeld" v-tip="withKeys(t('rdp.control.giveBack'), 'desktopControl')" type="button" class="btn btn-sm" :class="{ 'btn-primary': !personDelegated }" data-testid="desktop-give-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
+            <Icon name="play" />{{ personDelegated ? t('person.bar.resume') : t('rdp.control.giveBack') }}
           </button>
+          <button v-if="personDelegated" type="button" class="btn btn-sm btn-primary" data-testid="person-take-back" @click="takeBack()"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
         </div>
       </template>
       <template v-else-if="control === 'agent'">
         <Icon name="eye" />
-        <span class="term-bar-text" data-testid="desktop-control-agent">
-          <strong>{{ t('rdp.view.agentTitle') }}</strong> {{ t('rdp.view.agent', { name: tab.name }) }}
+        <span class="term-bar-text" data-testid="desktop-control-agent" :data-person="personDelegated ? 'delegated' : undefined">
+          <template v-if="personDelegated"><strong>{{ t('person.bar.delegatedTitle', { agent: personAgent }) }}</strong> {{ t(`person.bar.delegated.${tab.kind}`, { name: tab.name }) }}</template>
+          <template v-else><strong>{{ t('rdp.view.agentTitle') }}</strong> {{ t('rdp.view.agent', { name: tab.name }) }}</template>
         </span>
-        <button v-tip="withKeys(t('rdp.control.take'), 'desktopControl')" type="button" class="btn btn-sm term-bar-end" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">
-          <Icon name="keyboard" />{{ t('rdp.control.take') }}
-        </button>
+        <span class="term-bar-end desktop-actions">
+          <button v-tip="withKeys(personDelegated ? t('person.bar.pause') : t('rdp.control.take'), 'desktopControl')" type="button" class="btn btn-sm" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">
+            <Icon name="keyboard" />{{ personDelegated ? t('person.bar.pause') : t('rdp.control.take') }}
+          </button>
+          <button v-if="personDelegated" type="button" class="btn btn-sm btn-primary" data-testid="person-take-back" @click="takeBack()"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
+        </span>
       </template>
       <template v-else>
         <Icon name="monitor" />
         <span class="term-bar-text">{{ t('rdp.view.opening', { name: tab.name }) }}</span>
       </template>
     </div>
+    <HandoverQuestion v-if="personAsked && !ended" :key="`${personAsked.core}:${personAsked.id}`" :q="personAsked" place="tab" />
     <p v-if="problemText" class="term-status" data-tone="danger" role="alert" data-testid="desktop-problem"><Icon name="alert" /><span>{{ problemText }}</span></p>
     <div ref="stage" class="desktop-stage" data-testid="desktop-stage">
       <div

@@ -18,6 +18,9 @@ import PathText from './ui/PathText.vue'
 import TabQuestion from './TabQuestion.vue'
 import { currentQuestion, currentTab } from '../ssh-questions'
 import { itemKey } from '../cores'
+import { personRow, personTypes, questionFor } from '../person-sessions'
+import HandoverQuestion from './HandoverQuestion.vue'
+import PersonBar from './PersonBar.vue'
 
 const props = defineProps<{ tab: Tab; active: boolean }>()
 const { t, te } = useI18n()
@@ -86,6 +89,24 @@ const cliFix = computed(() => {
 watchEffect(() => {
   if (props.tab.view) session.term.options.disableStdin = !paused.value
 })
+
+// The person's own SSH session (design direct-connect.md 6.2, 6.4): its row once the core named it, the bar that says
+// whose it is, and an agent's question for it under the bar. The person's keys reach it while it is theirs, or while
+// they paused the conversation they handed it to (the core refuses them otherwise as well).
+const personName = computed(() => props.tab.person?.name ?? null)
+const personSession = computed(() => (props.tab.person ? personRow('ssh', personName.value, session.core) : undefined))
+const personAsked = computed(() => (personName.value ? questionFor('ssh', personName.value, session.core) : undefined))
+watchEffect(() => {
+  if (props.tab.person && personSession.value) session.term.options.disableStdin = !personTypes(personSession.value)
+})
+async function personAct(fn: () => Promise<void>): Promise<void> {
+  problem.value = null
+  try {
+    await fn()
+  } catch (e) {
+    problem.value = errorText(t, te, asApiError(e))
+  }
+}
 
 async function act(fn: () => Promise<void>): Promise<void> {
   if (!props.tab.view) return
@@ -214,6 +235,19 @@ watch(
         </button>
       </template>
     </div>
+    <template v-if="tab.person">
+      <PersonBar
+        v-if="personSession"
+        :row="personSession"
+        kind="ssh"
+        @pause="personAct(() => api.sessionPause(personSession!.name, session.core))"
+        @resume="personAct(() => api.sessionResume(personSession!.name, session.core))"
+      />
+      <p v-else-if="session.state.status !== 'error'" class="term-bar" data-tone="neutral" data-testid="person-opening">
+        <Icon name="user" /><span class="term-bar-text">{{ t('person.bar.opening', { host: tab.person.host }) }}</span>
+      </p>
+      <HandoverQuestion v-if="personAsked" :key="itemKey(personAsked.core, personAsked.id)" :q="personAsked" place="tab" />
+    </template>
     <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="view-problem"><Icon name="alert" />{{ problem }}</p>
     <!-- The terminal, and over its top the question its ssh asks (TabQuestion.vue); the terminal waits meanwhile. -->
     <div class="term-stage">

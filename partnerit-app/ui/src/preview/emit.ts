@@ -28,6 +28,7 @@ const CORE_EVENTS = new Set([
   'display_sessions',
   'core-x11-notice',
   'windows-session',
+  'sessions-prompts',
 ])
 
 export function emit(event: string, payload?: unknown, core?: string): Promise<void> {

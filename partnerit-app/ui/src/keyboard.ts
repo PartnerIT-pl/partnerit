@@ -9,6 +9,7 @@
 import { closeTab, activateNeighbour, desktopControllable, focusActiveTerminal, openTab, toggleDesktopControl, workspace } from './workspace'
 import { side, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
+import { connectFromHere } from './access'
 
 export interface Shortcut {
   id: string
@@ -45,6 +46,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'audit', keys: ['Ctrl', 'Shift', 'L'], match: ctrlShift('KeyL'), run: () => toggleView('audit') },
   { id: 'incidents', keys: ['Ctrl', 'Shift', 'X'], match: ctrlShift('KeyX'), run: () => toggleView('incidents') },
   { id: 'knowledge', keys: ['Ctrl', 'Shift', 'K'], match: ctrlShift('KeyK'), run: () => toggleView('kb') },
+  { id: 'connect', keys: ['Ctrl', 'Shift', 'O'], match: ctrlShift('KeyO'), run: connectFromHere },
   { id: 'sync', keys: ['Ctrl', 'Shift', 'Y'], match: ctrlShift('KeyY'), run: () => toggleSide('sync'), available: syncShown },
   // Only while a remote desktop is shown: otherwise the key goes to the terminal like any other. Also the way out of a
   // desktop whose keys all go to the session.

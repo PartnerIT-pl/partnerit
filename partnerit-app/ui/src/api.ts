@@ -886,6 +886,29 @@ export interface SessionRow {
   tunnel?: TunnelEnds | null
   /** Web rows only: the page. */
   web?: WebPage | null
+  /** The person's own session (`user-<host>`, design `direct-connect.md` 6.4, job-w646.3): whose it is. Null (or absent,
+   * from a core without person sessions) on every other row. */
+  person?: PersonView | null
+}
+
+/** The custody of the person's own session (crates/services/src/sessions.rs `PersonView`). */
+export interface PersonView {
+  /** `yours`: the person holds it and nobody asked; `requested`: a conversation asked for it (`request`); `with_agent`:
+   * the person handed it to `delegate` (`session_take_back` ends that). */
+  custody: 'yours' | 'requested' | 'with_agent'
+  /** The person who holds it (the window's signed-in user). */
+  by: string
+  delegate: SessionHolder | null
+  /** The oldest open request. */
+  request: SessionHolder | null
+  /** How many requests are open. */
+  requests: number
+  /** The registry host the person opened it from, when they did. */
+  host_id: string | null
+  /** The host's key matched none of the registry's fingerprints for the chosen host: a warning, not a refusal. */
+  host_differs: boolean
+  /** The login finished (a prompt was seen or the person typed). */
+  logged_in: boolean
 }
 
 /** One RDP question (src-tauri/src/rdp_prompts.rs). Public data only: never a password. */

@@ -129,7 +129,10 @@
     "session_failed_kind": {
       "view_not_open": "Widok tej sesji nie jest już otwarty, więc klawisze i ruchy myszy do niej nie dotarły. Otwórz widok ponownie.",
       "no_session": "Ta sesja już nie istnieje.",
-      "not_paused": "Najpierw przejmij sesję: sterują nią jeszcze agenci."
+      "not_paused": "Najpierw przejmij sesję: sterują nią jeszcze agenci.",
+      "unsupported": "Odbieranie sesji tego rodzaju nie jest jeszcze możliwe.",
+      "not_delegated": "Sesja nie jest przekazana agentowi, więc nie ma czego odbierać.",
+      "custody": "Nie udało się odebrać sesji: {detail}"
     },
     "agent_cli_not_logged_in": "{name} nie jest zalogowany na komputerze rdzenia PartnerIT, więc agent nie został uruchomiony.",
     "file_too_large": "Plik jest większy, niż przyjmuje rdzeń (limit: {limit}).",
@@ -186,7 +189,19 @@
     "install_not_running": "Instalacja nie trwa.",
     "windows_probe_incomplete": "Sprawdzenie w sesji Windows nie zostało dokończone.",
     "install_session_not_shown": "Sesja Windows tej instalacji nie jest otwarta, więc nie można jej pokazać.",
-    "install_view_bad_input": "Sesja nie przyjęła tego zdarzenia klawiatury lub myszy."
+    "install_view_bad_input": "Sesja nie przyjęła tego zdarzenia klawiatury lub myszy.",
+    "person_session_open": "Masz już przez ten rdzeń otwartą sesję z tym hostem. Przejdź do jej karty albo najpierw ją zamknij.",
+    "user_ssh_open_failed": "Sesja się nie otworzyła: {detail}",
+    "user_ssh_open_failed_kind": {
+      "no_address": "Droga dostępu nie ma adresu, a host też nie ma zapisanego. Dodaj adres do drogi dostępu.",
+      "no_account": "Wpisz nazwę konta: droga dostępu jej nie ma.",
+      "bad_target": "Tego adresu, portu albo nazwy konta nie da się użyć do połączenia SSH.",
+      "no_entry": "Tej drogi dostępu nie ma już w zapisie hosta."
+    },
+    "session_handed_over": "Sesja jest przekazana agentowi, więc Twoje klawisze do niej nie trafiają. Najpierw wstrzymaj agenta albo odbierz sesję.",
+    "session_handing_over": "Sesja jest właśnie przekazywana agentowi; Twoje klawisze do niej nie dotarły.",
+    "session_ended": "Sesja się zakończyła.",
+    "not_ready": "Nie udało się teraz przekazać sesji. Spróbuj za chwilę."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -445,7 +460,7 @@
       "cli": "Agent",
       "directory": "Katalog roboczy",
       "directoryHelp": "Agent pracuje w tym katalogu. ~ to Twój katalog domowy.",
-      "guardHelp": "Agent działa w nowej karcie z narzędziami i zabezpieczeniami aplikacji, bez Twoich własnych umiejętności, wtyczek i instrukcji.",
+      "guardHelp": "Agent działa w nowej karcie z Twoją własną konfiguracją swojego narzędzia. Aplikacja dokłada do niej swoje zabezpieczenia, narzędzia i instrukcje, a ustawienia, które projekt wniósłby bez Twojej zgody, zostają poza nią.",
       "submit": "Uruchom",
       "cancel": "Anuluj",
       "options": "Agent i katalog",
@@ -992,6 +1007,7 @@
     "copy": "Kopiuj zaznaczenie w terminalu",
     "paste": "Wklej do terminala",
     "knowledge": "Otwórz lub zamknij systemy",
+    "connect": "Połącz z hostem",
     "desktopControl": "Przejmij lub oddaj sterowanie widocznym pulpitem zdalnym",
     "remoteCtrlAltDel": "Ctrl+Alt+Del na pulpicie zdalnym, którym sterujesz",
     "remoteSwitch": "Przełączanie programów na pulpicie zdalnym, którym sterujesz",
@@ -1303,7 +1319,12 @@
       "kb_invalid": "Aplikacja nie przyjęła żądania.",
       "kb_unknown_system": "Tego systemu nie ma już w rejestrze.",
       "kb_unknown_host": "Tego hosta nie ma już w rejestrze.",
-      "kb_error": "Nie udało się odczytać ani zapisać bazy wiedzy. Spróbuj ponownie."
+      "kb_error": "Nie udało się odczytać ani zapisać bazy wiedzy. Spróbuj ponownie.",
+      "kb_access_secret": "To wygląda na hasło, klucz albo token. Droga dostępu nie przechowuje sekretów: okno zapyta o hasło przy łączeniu.",
+      "kb_access_unknown_entry": "Tej drogi dostępu już nie ma w zapisie: w międzyczasie ktoś ją wycofał albo zmienił.",
+      "kb_access_unknown_fact": "Ta wartość zmieniła się w międzyczasie. Obejrzyj wpis jeszcze raz i potwierdź go ponownie.",
+      "access_check_unsupported": "Tego rodzaju wpisu nie da się sprawdzić; czy działa, pokaże połączenie.",
+      "access_check_no_target": "Wpis nie ma adresu do sprawdzenia. Dodaj mu adres albo zapisz własny adres hosta."
     },
     "placements": {
       "title": "Systemy tego hosta",
@@ -2694,5 +2715,239 @@
       "cancel": "Anuluj",
       "ok": "Otwórz sesję"
     }
+  },
+  "connect": {
+    "protocol": {
+      "ssh": "SSH",
+      "rdp": "Pulpit zdalny (RDP)",
+      "vnc": "VNC",
+      "web": "Panel WWW",
+      "other": "{protocol}"
+    },
+    "kind": {
+      "person": "od Ciebie",
+      "configuration": "z konfiguracji",
+      "connection": "z połączenia",
+      "agent": "od agenta"
+    },
+    "source": {
+      "person": "Twój wpis, {date}",
+      "configuration": "Z konfiguracji, {date}",
+      "configurationToConfirm": "Z konfiguracji, do potwierdzenia, {date}",
+      "connectionFrom": "Użyta do połączenia przez rdzeń {core}, {date}",
+      "connection": "Użyta do połączenia, {date}",
+      "agentBy": "Zaproponował: {agent}, {date}",
+      "agent": "Propozycja agenta, {date}"
+    },
+    "check": {
+      "answers": "Odpowiada zgodnie z oczekiwaniem ({detail}). Sprawdzone przez rdzeń {core}, {date}",
+      "other": "Odpowiada coś innego ({detail}). Sprawdzone przez rdzeń {core}, {date}",
+      "noAnswer": "Brak odpowiedzi. Sprawdzone przez rdzeń {core}, {date}",
+      "notFromHere": "Tego wpisu nie da się sprawdzić stąd: czy VNC przez SSH działa, pokaże dopiero połączenie."
+    },
+    "mark": {
+      "retired": "Wycofana",
+      "confirm": "Do potwierdzenia",
+      "conflict": "Rozbieżne wartości",
+      "gone": "Zniknęła z konfiguracji {date}",
+      "silent": "Nie odpowiada"
+    },
+    "field": {
+      "address": "Adres",
+      "port": "Port",
+      "display": "Ekran",
+      "url": "URL",
+      "product": "Produkt",
+      "label": "Twoja nazwa",
+      "account": "Nazwa konta",
+      "domain": "Domena",
+      "via": "Przez SSH"
+    },
+    "list": {
+      "title": "Drogi dostępu",
+      "none": "Dla tego hosta nie zapisano jeszcze żadnej drogi dostępu.",
+      "account": "konto {account}",
+      "via": "przez SSH {via}",
+      "domain": "domena {domain}",
+      "differs": "Inna wartość pola „{field}”: {value} ({source}, {date})",
+      "confirmed": "Potwierdzono: {target}. Ten wpis jest teraz Twój.",
+      "retired": "Wycofano: {target}. Zostaje w historii; „Pokaż wycofane” znów go wyświetli.",
+      "hint": "Drogi dostępu są zapisane w bazie wiedzy tego rdzenia i synchronizowane. Hasła nigdy nie są tu zapisywane."
+    },
+    "action": {
+      "connect": "Połącz",
+      "connectHost": "Połącz",
+      "confirm": "Potwierdź",
+      "check": "Sprawdź",
+      "checking": "Sprawdzanie…",
+      "edit": "Edytuj",
+      "retire": "Wycofaj",
+      "add": "Dodaj…",
+      "probe": "Sprawdź domyślne porty",
+      "ask": "Poproś agenta o ustalenie",
+      "showRetired": "Pokaż wycofane"
+    },
+    "suggest": {
+      "probing": "Sprawdzanie domyślnych portów przez rdzeń {core}…",
+      "probingShort": "Sprawdzanie domyślnych portów…",
+      "title": "Znalezione na domyślnych portach",
+      "line": "{protocol} na {target}: {detail}",
+      "add": "Dodaj",
+      "drop": "Odrzuć",
+      "added": "Dodano: {protocol} na {target}.",
+      "found": "Znalezione na domyślnych portach: {n}",
+      "nothing": "Na domyślnych portach nic nie odpowiedziało.",
+      "nothingFrom": "Na domyślnych portach nic nie odpowiedziało (sprawdzone przez rdzeń {core}).",
+      "hint": "Sprawdzone przez rdzeń {core}; inny rdzeń może widzieć inne porty. Dodaj to, co chcesz zachować, reszta przepadnie."
+    },
+    "dialog": {
+      "title": "Połącz z {host}",
+      "way": "Droga dostępu",
+      "none": "Dla tego hosta nie zapisano jeszcze żadnej drogi dostępu. Dodaj ją, sprawdź domyślne porty albo poproś agenta, żeby ją ustalił.",
+      "hint": "Hasła tu nie podajesz: okno zapyta o nie, gdy połączenie będzie go wymagać.",
+      "accountHint": "Tylko dla tego połączenia; wpis się nie zmienia.",
+      "portInvalid": "Wpisz liczbę całkowitą: port od 1 do 65535, ekran od 0 do 99.",
+      "core": "Przez rdzeń",
+      "coresReached": "Łączyły się już z tym hostem",
+      "coresOther": "Jeszcze nie łączyły się z tym hostem",
+      "coreUsed": "{core} (ostatnio {date})",
+      "coreNever": "{core}",
+      "coreOnly": "Rdzeń: {core}",
+      "coreHint": "Rdzeń, którego rejestr właśnie przeglądasz.",
+      "coreOtherHint": "Inny rdzeń: dostaje adres, port i nazwę konta, a klucze hosta porównuje z zapisanymi tutaj.",
+      "confirmAgent": "{agent} zaproponował tę drogę dostępu {date}: „{basis}”. Połączenie potwierdzi ją jako Twoją.",
+      "confirmConfiguration": "Odczytana z konfiguracji {date}, jeszcze niepotwierdzona. Połączenie potwierdzi ją jako Twoją.",
+      "confirmConnect": "Potwierdź i połącz",
+      "connect": "Połącz",
+      "cancel": "Anuluj",
+      "external": "Otwórz w przeglądarce",
+      "openedExternally": "Otwarto w przeglądarce: {url}",
+      "vncUnencrypted": "VNC nie jest szyfrowane: obraz i wszystko, co wpisujesz, idzie przez sieć otwartym tekstem. Używaj go tylko w zaufanej sieci albo zapisz drogę dostępu przez SSH.",
+      "vncVia": "Przez SSH {via}: ruch VNC jest szyfrowany.",
+      "webLocal": "Otworzy się w karcie tego okna, przez lokalny rdzeń.",
+      "webCore": "Otworzy się w karcie tego okna, przez wybrany rdzeń: strona widzi sieć tego rdzenia."
+    },
+    "entry": {
+      "addTitle": "Nowa droga dostępu do {host}",
+      "editTitle": "Zmiana drogi dostępu do {host}",
+      "noSecret": "Nie wpisuj tu hasła, klucza ani tokenu: okno zapyta o hasło przy łączeniu.",
+      "protocol": "Protokół",
+      "addressHint": "Zostaw puste, żeby użyć własnego adresu hosta: {address}.",
+      "addressHintNone": "Nazwa hosta albo adres IP.",
+      "portHintVnc": "Albo zamiast portu numer ekranu: ekran 1 to port 5901.",
+      "accountHint": "Sama nazwa konta.",
+      "urlHint": "Pełny adres panelu, razem z https://",
+      "productHint": "Co to za panel, na przykład Proxmox albo iDRAC.",
+      "labelHint": "Twoja własna nazwa, widoczna na liście.",
+      "viaHint": "Serwer SSH, który ma dostęp do serwera VNC, zapisany jak w przykładzie. Ruch VNC idzie wtedy zaszyfrowany.",
+      "portInvalid": "Port to liczba całkowita od 1 do 65535.",
+      "displayInvalid": "Ekran to liczba całkowita od 0 do 99.",
+      "urlInvalid": "Wpisz adres zaczynający się od http:// albo https://.",
+      "urlNeeded": "Wpisz adres panelu.",
+      "viaInvalid": "Zapisz jak w przykładzie: nazwa konta, host i w razie potrzeby port.",
+      "portOrDisplay": "Wpisz port albo numer ekranu.",
+      "portNeeded": "Wpisz port.",
+      "save": "Zapisz",
+      "add": "Dodaj",
+      "saved": "Zapisano: {protocol} dla {host}.",
+      "added": "Dodano: {protocol} dla {host}."
+    },
+    "picker": {
+      "title": "Połącz z hostem",
+      "label": "Host",
+      "hint": "Wpisz fragment nazwy, adresu albo systemu. Enter wybiera pierwszy host, strzałka w dół przenosi do listy.",
+      "count": "Hosty: {n}",
+      "list": "Hosty",
+      "none": "Rejestr tego rdzenia nie ma jeszcze hostów. Host pojawia się tu po pierwszym połączeniu."
+    },
+    "ask": {
+      "title": "Poproś agenta o drogi dostępu do {host}",
+      "text": "Zadanie poniżej zostanie wpisane w prompt agenta bez Entera: przeczytasz je tam i sam wyślesz.",
+      "task": "Zadanie dla agenta",
+      "taskHint": "Po angielsku, jak wszystko, co aplikacja przekazuje agentom. Możesz je dowolnie zmienić.",
+      "to": "Agent",
+      "new": "Uruchom nowego agenta",
+      "start": "Uruchom agenta",
+      "type": "Wpisz w jego prompt",
+      "typed": "Zadanie jest w prompcie agenta. Przeczytaj je i naciśnij Enter, żeby je wysłać.",
+      "readyTitle": "Uruchomiono: {agent}",
+      "readyText": "Wpisać mu zadanie dotyczące {host}?",
+      "typeNow": "Wpisz zadanie"
+    }
+  },
+  "person": {
+    "agentTab": "{cli}, karta {tab}",
+    "agentConversation": "{cli} (rozmowa {id})",
+    "agentUnknown": "Agent",
+    "takeBack": "Odbierz",
+    "bar": {
+      "yoursTitle": "Twoja sesja.",
+      "yours": {
+        "ssh": "Do sesji {name} trafiają tylko Twoje klawisze; żaden agent nie może jej użyć.",
+        "rdp": "Tylko Ty sterujesz sesją {name}; żaden agent nie może jej użyć.",
+        "vnc": "Tylko Ty sterujesz sesją {name}; żaden agent nie może jej użyć.",
+        "web": "Tylko Ty korzystasz ze strony {name}; żaden agent nie może jej użyć."
+      },
+      "requestedTitle": "{agent} prosi o tę sesję.",
+      "requested": "Pytanie jest poniżej. Nic się nie zmieni, dopóki nie odpowiesz.",
+      "delegatedTitle": "Przekazana: {agent}.",
+      "delegated": {
+        "ssh": "Sesja {name} jest przekazana: agent w niej pisze, a Ty patrzysz.",
+        "rdp": "Sesja {name} jest przekazana: agent nią steruje, a Ty patrzysz.",
+        "vnc": "Sesja {name} jest przekazana: agent nią steruje, a Ty patrzysz.",
+        "web": "Strona {name} jest przekazana: agent z niej korzysta, a Ty patrzysz."
+      },
+      "paused": {
+        "ssh": "Wstrzymane: teraz do sesji trafiają Twoje klawisze. „Wznów agenta” oddaje mu ją z powrotem.",
+        "rdp": "Wstrzymane: teraz Ty sterujesz. „Wznów agenta” oddaje mu sesję z powrotem.",
+        "vnc": "Wstrzymane: teraz Ty sterujesz. „Wznów agenta” oddaje mu sesję z powrotem.",
+        "web": "Wstrzymane: teraz Ty sterujesz. „Wznów agenta” oddaje mu stronę z powrotem."
+      },
+      "pause": "Wstrzymaj agenta",
+      "resume": "Wznów agenta",
+      "opening": "Otwieranie Twojej sesji z {host}…"
+    },
+    "row": {
+      "yours": "Twoja",
+      "requested": "Prosi o nią: {agent}",
+      "delegated": "Przekazana przez Ciebie: {agent}",
+      "show": "Pokaż"
+    },
+    "tab": {
+      "asks": "Prośba",
+      "asksTip": "Agent prosi o tę sesję",
+      "with": "U agenta",
+      "withTip": "Sesja przekazana agentowi"
+    },
+    "question": {
+      "title": "{agent} prosi o {session}",
+      "purpose": "Powód podany przez agenta, jego słowami:",
+      "gets": {
+        "ssh": "Agent dostanie sesję w obecnym stanie: konto, na którym jest zalogowana (także po su lub sudo), bieżący katalog, uruchomione programy i przekazanego agenta SSH. W każdej chwili możesz ją odebrać.",
+        "rdp": "Agent dostanie pulpit w obecnym stanie: ekran, mysz i klawiaturę. W każdej chwili możesz go odebrać.",
+        "vnc": "Agent dostanie pulpit w obecnym stanie: ekran, mysz i klawiaturę. W każdej chwili możesz go odebrać.",
+        "web": "Agent dostanie stronę w obecnym stanie, zalogowaną tak jak u Ciebie. W każdej chwili możesz ją odebrać."
+      },
+      "share": "Pokaż agentowi wcześniejsze wyjście",
+      "shareNone": "Nic",
+      "shareLines": "Ostatnie wiersze: {n}",
+      "shareAsked": "Agent prosi o wiersze: {n}.",
+      "shareHint": "Sekrety w nich są ukryte.",
+      "refuse": "Odmów",
+      "grant": "Przekaż",
+      "waiting": "Pytania od agentów: {n}",
+      "notReady": {
+        "program_running": "Nie przekazano: w sesji działa program. Poczekaj, aż się skończy, i przekaż ponownie.",
+        "command_line": "Nie przekazano: w wierszu poleceń jest tekst. Wyczyść go i przekaż ponownie.",
+        "shell": "Nie przekazano: aplikacja nie obsługuje tej powłoki. Najpierw wpisz bash, potem przekaż ponownie."
+      }
+    },
+    "toast": {
+      "asks": "{agent} prosi o {session}",
+      "purpose": "„{purpose}”",
+      "answer": "Odpowiedz",
+      "returned": "Sesja {session} znów jest Twoja (oddał ją {agent})."
+    },
+    "hostDiffers": "Klucz hosta nie pasuje do żadnego klucza zapisanego dla tego hosta. Zanim wpiszesz coś poufnego, upewnij się, że to właściwy komputer."
   }
 }

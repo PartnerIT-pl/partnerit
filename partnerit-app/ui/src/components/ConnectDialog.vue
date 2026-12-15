@@ -1,0 +1,353 @@
+<script setup lang="ts">
+// "Connect to <host>" (design `direct-connect.md` 3.6, 4.2, 5, 6.2 and 15): a blocking form in a native modal dialog
+// (ui-components/dialog, Rule 1; forms/forms: one radio group for a choice among few, a select for the core). The
+// person picks a way in (one radio per current access entry: the arrow keys move, Enter connects), adjusts the fields
+// prefilled from it for this connection only (the account name, the port or display, the RDP domain), picks the core
+// the connection goes through, and connects. Nothing here asks for a password: the window asks when the client needs
+// one, as for every connection. An entry an agent suggested, or one to be confirmed, says so and is confirmed (it
+// becomes the person's fact) by Connect itself. VNC without an SSH tunnel carries the warning that VNC is not
+// encrypted (owner's decision 5). A web panel opens in a tab of the window through the chosen core; "Open in your
+// browser" is offered only when that core is the local one (owner's decision 4).
+// The core (design 5): the cores of the window's list that reached the host, newest first, then the others ("has not
+// connected to this host yet"); the default is the one chosen last for the host, else the core whose registry is
+// shown when it reached the host, else the newest that did. Host ids are each core's own: through another core the
+// window sends the address, port and account and the host's expected fingerprints, never the host id.
+// A host with no way in recorded offers what the ways-in list offers: Add, Check the default ports, Ask an agent.
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import {
+  accessApi,
+  addSuggestion,
+  connectUi,
+  hostPart,
+  loadWays,
+  missingProbed,
+  openAskAgent,
+  openEntryDialog,
+  probeDefaults,
+  rememberCore,
+  rememberedCore,
+  targetText,
+  toConfirm,
+  waysOf,
+  type AccessEntry,
+} from '../access'
+import { day, entrySource, protocolName } from '../access-text'
+import { asApiError, shownCore, type CoreRow } from '../api'
+import { coreLabel, cores } from '../cores'
+import { hostRow } from '../kb'
+import { kbErrorText } from '../kb-text'
+import { announce } from '../notify'
+import { personApi } from '../person-sessions'
+import { showView } from '../panels'
+import { hostName } from '../registry'
+import { app } from '../state'
+import { errorText } from '../text'
+import { openDesktopTab, openPersonTerminal } from '../workspace'
+import { authorText } from '../kb-text'
+import FormField from './ui/FormField.vue'
+import Icon, { type IconName } from './ui/Icon.vue'
+import LoadingState from './ui/LoadingState.vue'
+import ModalDialog from './ui/ModalDialog.vue'
+import StatusBadge from './ui/StatusBadge.vue'
+
+const props = defineProps<{ hostId: string; entry: string | null }>()
+const { t, te } = useI18n()
+const shown = shownCore()
+const host = computed(() => hostRow(props.hostId))
+const name = computed(() => (host.value ? hostName(host.value) : props.hostId.slice(0, 8)))
+const ways = computed(() => waysOf(props.hostId, shown))
+const entries = computed(() => (ways.value.data?.entries ?? []).filter((e) => !e.retired))
+const fallback = computed(() => hostPart(host.value?.address))
+const keyOf = (e: AccessEntry) => `${e.protocol}:${e.id}`
+const ICON: Record<string, IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe' }
+
+const chosen = ref<string>(props.entry ?? '')
+const entry = computed(() => entries.value.find((e) => keyOf(e) === chosen.value))
+const account = ref('')
+const port = ref('')
+const domain = ref('')
+const problem = ref<string | null>(null)
+const busy = ref(false)
+const portInvalid = ref(false)
+
+onMounted(async () => {
+  await loadWays(props.hostId, shown)
+  if (!entry.value) chosen.value = entries.value[0] ? keyOf(entries.value[0]) : ''
+  // The dialog opened while the ways in were still being read, so the keyboard went to the first button there was
+  // (Cancel). Once they are here it goes to the way chosen, or to Add when there is none, unless the person moved it.
+  await nextTick()
+  const box = document.querySelector<HTMLElement>('[data-testid=connect-dialog]')
+  const now = document.activeElement
+  if (box && (!box.contains(now) || now === box || (now as HTMLElement | null)?.dataset.testid === 'connect-cancel'))
+    box.querySelector<HTMLElement>('input[name=connect-way]:checked, [data-testid=connect-add]')?.focus()
+})
+
+// The fields follow the entry chosen; what the person changes counts for this connection only.
+watch(
+  entry,
+  (e) => {
+    account.value = e?.account ?? ''
+    port.value = e ? String(e.port ?? (e.display !== null ? e.display : '')) : ''
+    domain.value = e?.domain ?? ''
+    portInvalid.value = false
+    problem.value = null
+  },
+  { immediate: true },
+)
+
+// ---- the cores
+
+interface CoreChoice {
+  row: CoreRow
+  label: string
+  /** The newest connection of this core to the host, when it has one. */
+  used: string | null
+}
+const linked = computed(() => (cores.view?.cores ?? []).filter((c) => c.link?.state === 'linked' || c.id === shown))
+const reach = computed(() => host.value?.reachable_from ?? [])
+function usedBy(row: CoreRow): string | null {
+  const active = app.state?.core?.state === 'linked' ? app.state.core.instance : null
+  const r = reach.value.find((x) => row.core?.instance === x.instance || (row.id === shown && active === x.instance))
+  return r?.last_connected ?? null
+}
+const choices = computed<CoreChoice[]>(() => linked.value.map((row) => ({ row, label: coreLabel(t, row), used: usedBy(row) })))
+const reached = computed(() => choices.value.filter((c) => c.used).sort((a, b) => (b.used ?? '').localeCompare(a.used ?? '')))
+const others = computed(() => choices.value.filter((c) => !c.used))
+const defaultCore = computed(() => {
+  const remembered = rememberedCore(props.hostId)
+  if (remembered && choices.value.some((c) => c.row.id === remembered)) return remembered
+  if (reached.value.some((c) => c.row.id === shown)) return shown
+  return reached.value[0]?.row.id ?? shown ?? choices.value[0]?.row.id ?? null
+})
+const core = ref<string | null>(null)
+watch(defaultCore, (d) => (core.value ??= d), { immediate: true })
+const coreRowOf = (id: string | null) => choices.value.find((c) => c.row.id === id)?.row
+const isLocal = computed(() => coreRowOf(core.value)?.transport === 'local')
+
+// ---- what the chosen entry needs
+
+const needsConfirm = computed(() => Boolean(entry.value?.needs_confirmation))
+/** The agent's (or the configuration's to-be-confirmed) fact the confirmation is about. */
+const suggestion = computed(() => {
+  const e = entry.value
+  if (!e?.needs_confirmation) return null
+  return e.sources.find((s) => toConfirm(e).includes(s.fact_id)) ?? null
+})
+const unencrypted = computed(() => entry.value?.protocol === 'vnc' && !entry.value.via)
+const portLabel = computed(() => (entry.value?.protocol === 'vnc' && entry.value.display !== null && entry.value.port === null ? t('connect.field.display') : t('connect.field.port')))
+
+function readPort(): number | null {
+  const v = port.value.trim()
+  if (!v) return null
+  const n = Number(v)
+  const max = portLabel.value === t('connect.field.display') ? 99 : 65535
+  return Number.isInteger(n) && n >= (max === 99 ? 0 : 1) && n <= max ? n : NaN
+}
+
+async function connect(external = false): Promise<void> {
+  const e = entry.value
+  if (!e || busy.value) return
+  problem.value = null
+  const p = readPort()
+  if (Number.isNaN(p)) {
+    portInvalid.value = true
+    return
+  }
+  const via = core.value
+  const sameCore = via === shown
+  const address = e.address ?? fallback.value ?? ''
+  const fingerprints = sameCore ? undefined : (ways.value.data?.fingerprints ?? []).map((f) => f.value)
+  const hostId = sameCore ? props.hostId : undefined
+  busy.value = true
+  try {
+    if (needsConfirm.value) await accessApi.confirm(props.hostId, e.protocol, e.id, toConfirm(e), shown)
+    if (via) rememberCore(props.hostId, via)
+    const acc = account.value.trim() || null
+    if (e.protocol === 'ssh') {
+      openPersonTerminal({ address, port: p ?? 22, account: acc, expectFingerprints: fingerprints, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined }, name.value, via)
+    } else if (e.protocol === 'rdp') {
+      const r = await personApi.rdpOpen({ address, port: p ?? 3389, account: acc, domain: domain.value.trim() || null, expectFingerprints: fingerprints, hostId }, via)
+      openDesktopTab(r.session, 'rdp', via)
+    } else if (e.protocol === 'vnc') {
+      const byDisplay = e.display !== null && e.port === null
+      const r = await personApi.vncOpen({ address, ...(byDisplay ? { display: p ?? e.display! } : { port: p ?? 5900 }), via: e.via, hostId }, via)
+      openDesktopTab(r.session, 'vnc', via)
+    } else if (e.protocol === 'web' && e.url) {
+      if (external) {
+        await personApi.webOpenExternal(e.url)
+        announce(t('connect.dialog.openedExternally', { url: e.url }))
+      } else {
+        const r = await personApi.webOpen({ url: e.url, hostId, entry: hostId ? e.id : undefined }, via)
+        openDesktopTab(r.session, 'web', via)
+      }
+    }
+    // The new tab is where the person goes: the Systems view (or any other view over the tabs) steps aside, and the
+    // dialog gives the keyboard to the active tab, since the button it came from is gone with the view.
+    if (!external) showView(null)
+    connectUi.connect = null
+  } catch (err) {
+    problem.value = errorText(t, te, asApiError(err))
+  } finally {
+    busy.value = false
+  }
+}
+
+function close(): void {
+  connectUi.connect = null
+}
+
+// ---- no way in yet
+
+async function probe(): Promise<void> {
+  const missing = missingProbed(ways.value)
+  await probeDefaults(props.hostId, missing.length ? missing : null, false, shown)
+}
+async function addFound(i: number): Promise<void> {
+  const s = ways.value.suggestions[i]
+  if (!s) return
+  try {
+    const added = await addSuggestion(props.hostId, s, shown)
+    chosen.value = keyOf(added)
+    await nextTick()
+  } catch (err) {
+    problem.value = kbErrorText(t, te, asApiError(err))
+  }
+}
+function add(): void {
+  close()
+  openEntryDialog(props.hostId, null)
+}
+function ask(): void {
+  close()
+  openAskAgent(props.hostId)
+}
+</script>
+
+<template>
+  <ModalDialog labelledby="connect-title" describedby="connect-hint" @cancel="close()" @dismissed="close()">
+    <form class="modal-body connect-dialog" data-testid="connect-dialog" :data-host="hostId" @submit.prevent="connect()">
+      <div class="modal-head">
+        <Icon name="plug" />
+        <h2 id="connect-title">{{ t('connect.dialog.title', { host: name }) }}</h2>
+      </div>
+      <LoadingState v-if="ways.loading && !ways.data" :label="t('common.loading')" :text="t('common.loading')" />
+      <p v-else-if="ways.problem" class="message" data-tone="danger" data-testid="connect-load-problem"><Icon name="alert" /><span>{{ kbErrorText(t, te, ways.problem) }}</span></p>
+
+      <!-- The ways in: one radio group (the arrow keys choose, Enter connects). -->
+      <fieldset v-if="entries.length" class="choice-list connect-ways">
+        <legend>{{ t('connect.dialog.way') }}</legend>
+        <label
+          v-for="(e, i) in entries"
+          :key="keyOf(e)"
+          class="choice connect-way"
+          data-testid="connect-way"
+          :data-protocol="e.protocol"
+          :data-id="e.id"
+          :data-confirm="e.needs_confirmation || undefined"
+        >
+          <input v-model="chosen" type="radio" name="connect-way" :value="keyOf(e)" :autofocus="entry ? keyOf(e) === chosen : i === 0" />
+          <span class="choice-text">
+            <span class="connect-way-line">
+              <Icon :name="ICON[e.protocol] ?? 'server'" />
+              <span class="access-protocol">{{ protocolName(t, e.protocol) }}</span>
+              <span v-if="e.label ?? e.product">{{ e.label ?? e.product }}</span>
+              <code class="access-target">{{ targetText(e, fallback) }}</code>
+            </span>
+            <span class="muted choice-detail">
+              {{ entrySource(t, te, e) }}<template v-if="e.account"> · {{ t('connect.list.account', { account: e.account }) }}</template>
+            </span>
+            <span v-if="e.needs_confirmation || e.conflict || e.outdated || e.last_check?.status === 'no_answer'" class="access-marks">
+              <StatusBadge v-if="e.needs_confirmation" tone="warning" icon="question">{{ t('connect.mark.confirm') }}</StatusBadge>
+              <StatusBadge v-if="e.conflict" tone="warning" icon="alert">{{ t('connect.mark.conflict') }}</StatusBadge>
+              <StatusBadge v-if="e.outdated" icon="clock">{{ t('connect.mark.gone', { date: day(e.outdated.since) }) }}</StatusBadge>
+              <StatusBadge v-if="e.last_check?.status === 'no_answer'" tone="warning" icon="ban">{{ t('connect.mark.silent') }}</StatusBadge>
+            </span>
+          </span>
+        </label>
+      </fieldset>
+
+      <!-- No way in recorded: add one, check the default ports, or ask an agent. -->
+      <template v-else-if="ways.data">
+        <p class="message" data-tone="info" data-testid="connect-none"><Icon name="info" /><span>{{ t('connect.dialog.none') }}</span></p>
+        <p v-if="ways.probing" class="access-probing muted" role="status"><Icon name="clock" /><span>{{ t('connect.suggest.probingShort') }}</span></p>
+        <ul v-if="ways.suggestions.length" class="kb-placement-list" data-testid="connect-suggestions">
+          <li v-for="(s, i) in ways.suggestions" :key="`${s.protocol}:${s.id}`" class="kb-placement">
+            <span class="kb-placement-name"><Icon :name="ICON[s.protocol] ?? 'server'" /><span>{{ t('connect.suggest.line', { protocol: protocolName(t, s.protocol), target: `${s.address}:${s.port}`, detail: s.detail }) }}</span></span>
+            <button type="button" class="btn btn-sm btn-primary" data-testid="connect-suggestion-add" @click="addFound(i)"><Icon name="plus" />{{ t('connect.suggest.add') }}</button>
+          </li>
+        </ul>
+        <div class="actions connect-empty-actions">
+          <button type="button" class="btn btn-sm" data-testid="connect-add" @click="add()"><Icon name="plus" />{{ t('connect.action.add') }}</button>
+          <button type="button" class="btn btn-sm" :aria-disabled="ways.probing" data-testid="connect-probe" @click="probe()"><Icon name="refresh" />{{ t('connect.action.probe') }}</button>
+          <button type="button" class="btn btn-sm" data-testid="connect-ask" @click="ask()"><Icon name="agent" />{{ t('connect.action.ask') }}</button>
+        </div>
+      </template>
+
+      <!-- The chosen entry's fields, for this connection. -->
+      <div v-if="entry" class="connect-fields" data-testid="connect-fields" :data-protocol="entry.protocol">
+        <p v-if="suggestion" class="message" data-tone="warning" data-testid="connect-confirm-note">
+          <Icon name="question" />
+          <span>{{
+            suggestion.kind === 'agent'
+              ? t('connect.dialog.confirmAgent', { agent: suggestion.author ? authorText(t, te, suggestion.author) : t('connect.kind.agent'), date: day(suggestion.date), basis: suggestion.basis })
+              : t('connect.dialog.confirmConfiguration', { date: day(suggestion.date) })
+          }}</span>
+        </p>
+        <p v-if="unencrypted" class="message" data-tone="warning" data-testid="connect-vnc-warning"><Icon name="alert" /><span>{{ t('connect.dialog.vncUnencrypted') }}</span></p>
+        <p v-else-if="entry.protocol === 'vnc' && entry.via" class="session-note"><Icon name="lock" /><span>{{ t('connect.dialog.vncVia', { via: entry.via }) }}</span></p>
+        <template v-if="entry.protocol === 'web'">
+          <p class="connect-url"><span class="muted">{{ t('connect.field.url') }}</span> <code data-testid="connect-url">{{ entry.url }}</code></p>
+          <p class="field-hint">{{ isLocal ? t('connect.dialog.webLocal') : t('connect.dialog.webCore') }}</p>
+        </template>
+        <div v-else class="connect-grid">
+          <FormField v-if="entry.protocol !== 'vnc'" id="connect-account" :label="t('connect.field.account')" :hint="t('connect.dialog.accountHint')">
+            <template #default="{ describedby }">
+              <input class="input" id="connect-account" v-model="account" type="text" name="account" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" data-testid="connect-account" />
+            </template>
+          </FormField>
+          <FormField v-if="entry.protocol === 'rdp'" id="connect-domain" :label="t('connect.field.domain')">
+            <template #default="{ describedby }">
+              <input class="input" id="connect-domain" v-model="domain" type="text" name="domain" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" data-testid="connect-domain" />
+            </template>
+          </FormField>
+          <FormField id="connect-port" :label="portLabel" :error="portInvalid ? t('connect.dialog.portInvalid') : null">
+            <template #default="{ describedby, invalid }">
+              <input id="connect-port" v-model="port" type="text" inputmode="numeric" name="port" autocomplete="off" class="input connect-port" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-port" @input="portInvalid = false" />
+            </template>
+          </FormField>
+        </div>
+      </div>
+
+      <!-- The core the connection goes through. -->
+      <div v-if="entry && choices.length > 1" class="field">
+        <label for="connect-core">{{ t('connect.dialog.core') }}</label>
+        <span class="select-wrap">
+        <select id="connect-core" v-model="core" name="core" class="input" data-testid="connect-core" aria-describedby="connect-core-hint">
+          <optgroup v-if="reached.length" :label="t('connect.dialog.coresReached')">
+            <option v-for="c in reached" :key="c.row.id" :value="c.row.id">{{ t('connect.dialog.coreUsed', { core: c.label, date: day(c.used) }) }}</option>
+          </optgroup>
+          <optgroup v-if="others.length" :label="t('connect.dialog.coresOther')">
+            <option v-for="c in others" :key="c.row.id" :value="c.row.id">{{ t('connect.dialog.coreNever', { core: c.label }) }}</option>
+          </optgroup>
+        </select>
+          <Icon name="chevronDown" />
+        </span>
+        <p id="connect-core-hint" class="field-hint">{{ core === shown ? t('connect.dialog.coreHint') : t('connect.dialog.coreOtherHint') }}</p>
+      </div>
+      <p v-else-if="entry && choices.length === 1" class="connect-core-line muted" data-testid="connect-core-line"><Icon name="server" /><span>{{ t('connect.dialog.coreOnly', { core: choices[0].label }) }}</span></p>
+
+      <p id="connect-hint" class="field-hint">{{ t('connect.dialog.hint') }}</p>
+      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="connect-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+      <div class="actions">
+        <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
+        <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy" data-testid="connect-external" @click="connect(true)">
+          <Icon name="appWindow" />{{ t('connect.dialog.external') }}
+        </button>
+        <button v-if="entry" type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="connect-ok">
+          <Icon name="plug" />{{ needsConfirm ? t('connect.dialog.confirmConnect') : t('connect.dialog.connect') }}
+        </button>
+      </div>
+    </form>
+  </ModalDialog>
+</template>
