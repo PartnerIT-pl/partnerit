@@ -135,6 +135,15 @@ $k += [pscustomobject]@{ type = $p[1]; fingerprint = 'SHA256:' + [Convert]::ToBa
             ssh_host_keys,
         ),
         c(
+            "windows.access",
+            "Reads the SSH, Remote Desktop, VNC, IIS and Windows Admin Center ports that the host's own configuration names (never a port guessed from a listening socket or a product).",
+            &cmd(super::access::WINDOWS_BODY),
+            false,
+            45,
+            32 * K,
+            super::access::parse_windows,
+        ),
+        c(
             "windows.firewall",
             "Reads whether each Windows Firewall profile is enabled.",
             &cmd("[pscustomobject]@{ profiles = @(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ name = $_.Name; enabled = $_.Enabled.ToString() } }) } | \

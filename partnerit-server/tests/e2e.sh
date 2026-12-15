@@ -142,6 +142,9 @@ fg_run "${LIM[@]}" npx tsx tests/registry-fold.ts
 # Agents' facts: the fold and the fact list over them, also in rolled-back transactions.
 fg_run "${LIM[@]}" npx tsx tests/agent-facts-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# Access entries: the check of a fact of the family access.*, the person's and an agent's fact of one key, and the entries on the read side.
+fg_run "${LIM[@]}" npx tsx tests/access-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" fg_run "${LIM[@]}" node tests/e2e-manager.mjs
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 

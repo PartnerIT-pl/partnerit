@@ -38,6 +38,24 @@ pub enum FarEnd {
     Unknown { reason: String },
 }
 
+/// How a logged-in session came in, as its source knows it: what a connection fact records (names, ports and
+/// addresses only; `partnerit_kb::Kb::record_connection` checks every field).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Connection {
+    /// The host name or address connected to (the far end of the tunnel, for VNC).
+    pub address: Option<String>,
+    pub port: Option<u16>,
+    pub display: Option<u16>,
+    /// The page the session opened (web), `scheme://host:port/path`.
+    pub url: Option<String>,
+    /// The account name used (never a password).
+    pub account: Option<String>,
+    /// The Windows domain of the account (RDP).
+    pub domain: Option<String>,
+    /// `account@host:port` of the SSH end of the tunnel a VNC session runs through.
+    pub via: Option<String>,
+}
+
 /// A failure of a source's command channel: the kind word (`no_worker`, `paused`, `held_by_other_conversation`,
 /// `timeout`, ...) and the message for the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +82,11 @@ pub trait SessionSource: Send + Sync {
     fn held_by(&self, who: &ConversationId) -> Vec<String>;
     /// The far end of the named session; `None` when there is no such session.
     fn far_end(&self, session: &str) -> Option<FarEnd>;
+    /// How the named session came in, for the access entry it used; `None` when the source cannot say. Called after a
+    /// successful login, never for a session that is still connecting.
+    fn connection(&self, _session: &str) -> Option<Connection> {
+        None
+    }
     /// The fixed audit key of the session, for the records of the knowledge layer.
     fn session_key(&self, _session: &str) -> Option<String> {
         None

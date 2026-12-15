@@ -1,0 +1,234 @@
+// Unit checks of the access entries (how a host is reached: facts of the key family `access.<protocol>[<id>].<field>`):
+//  - the check of one fact (server/lib/models/access.ts, a port of crates/kb/src/access.rs): a malformed key, a field the writer
+//    may not write, a secret and a bad value are refused, a URL is reduced;
+//  - the fold against the test database: the person's fact and an agent's fact of the SAME key are two rows (kb_agent_fact has a slot
+//    for the person), a connection fact and a configuration fact are collected facts, an invalid access fact is ignored, and the rows
+//    do not depend on the order or the cut of the batches;
+//  - the read side: the manager's list of access entries (listAccess) puts the person first, then the collected fact, then the
+//    agent, marks a conflict and an outdated entry and hides a retired one; the manager's fact list shows the person's fact beside
+//    the collector's; the download of a system (`describe`) carries the person's and the agent's fact of one key as two rows.
+// Every run happens in a transaction that is rolled back. Run by tests/e2e.sh as `npx tsx tests/access-unit.ts` (DATABASE_URL set);
+// one PASS/FAIL line per assertion.
+import { inArray } from 'drizzle-orm'
+import { createDb } from '../server/lib/db'
+import { applyItems } from '../server/lib/models/apply'
+import { checkAccessFact, groupAccess, parseAccessKey, reduceUrl, type AccessWriter } from '../server/lib/models/access'
+import { listAccess, listFacts } from '../server/lib/manager/knowledge'
+import type { Scope } from '../server/lib/manager/common'
+import type { ModelItem } from '../server/lib/models/util'
+import { describe } from '../server/lib/registry'
+import type { Db } from '../server/lib/db'
+import { kbAgentFact, kbFact, registryHost, registrySystem, syncItem } from '../server/db/schema'
+
+let fails = 0
+const check = (ok: boolean, message: string, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}: ${message}${!ok && detail ? ` (${detail.slice(0, 600)})` : ''}`)
+  if (!ok) fails++
+}
+
+// ---- the check of one fact (no database)
+const ok = (key: string, value: unknown, writer: AccessWriter, expected: unknown, message: string) =>
+  check(JSON.stringify(checkAccessFact(key, value, writer)) === JSON.stringify(expected), message, JSON.stringify(checkAccessFact(key, value, writer)))
+const refused = (key: string, value: unknown, writer: AccessWriter, message: string) =>
+  check(checkAccessFact(key, value, writer) === null, message, JSON.stringify(checkAccessFact(key, value, writer)))
+
+check(JSON.stringify(parseAccessKey('access.ssh[2222].port')) === JSON.stringify({ protocol: 'ssh', id: '2222', field: 'port' }), 'a key of the family splits into protocol, id and field')
+check(
+  parseAccessKey('access.ssh.port') === null && parseAccessKey('access.SSH[1].port') === null && parseAccessKey('access.ssh[A].port') === null && parseAccessKey('access.ssh[1].colour') === null
+    && parseAccessKey(`access.ssh[${'a'.repeat(33)}].port`) === null && parseAccessKey('net.hostname') === null,
+  'a key without the shape, with a protocol that is not a channel name, an id that is not valid or an unknown field does not parse',
+)
+ok('access.ssh[2222].port', '2222', 'person', 2222, 'a port given as text is stored as an integer')
+ok('access.ssh[22].port', 22, 'configuration', 22, 'a collector that read the configuration writes a port')
+refused('access.ssh[22].port', 70000, 'agent', 'a port above 65535 is refused')
+refused('access.web[x].port', 443, 'agent', 'a web entry has a url, not a port')
+refused('access.ssh[22].url', 'https://h/', 'agent', 'only a web entry has a url')
+refused('access.ssh[22].retired', true, 'agent', 'an agent cannot retire an entry')
+refused('access.ssh[22].retired', true, 'connection', 'a connection cannot retire an entry')
+refused('access.ssh[22].retired', true, 'configuration', 'a collector cannot retire an entry')
+ok('access.ssh[22].retired', 'true', 'person', true, 'the person retires an entry')
+refused('access.ssh[22].reached_from', ['ann@jump'], 'person', 'only a connection writes reached_from')
+ok('access.ssh[22].reached_from', ['ann@jump (a1)'], 'connection', ['ann@jump (a1)'], 'a connection writes the cores it came from')
+refused('access.ssh[22].account', 'root:hunter2', 'agent', 'a password in the account is refused')
+refused('access.ssh[22].account', 'x'.repeat(65), 'agent', 'an account longer than 64 characters is refused')
+ok('access.ssh[22].account', 'deploy', 'agent', 'deploy', 'an account name passes')
+refused('access.web[panel].product', 'key -----BEGIN RSA PRIVATE KEY----- abc', 'person', 'a private key in a text is refused')
+ok('access.web[panel].url', 'HTTPS://admin:pw@Host.example:8443/ui/?token=abc#frag', 'person', 'https://host.example:8443/ui', 'a URL is reduced: no user information, query or fragment, lowercase scheme and host')
+check(reduceUrl('ftp://host/') === null && reduceUrl('https://host:abc/') === null && reduceUrl('https://exa mple/') === null, 'a URL of another scheme, with a port that is no number or with a space is refused')
+ok('access.vnc[5903].display', 3, 'person', 3, 'a VNC display is an integer')
+ok('access.vnc[x].via', 'jump@gw.example:22', 'person', 'jump@gw.example:22', 'the SSH end of a VNC tunnel is account@host:port')
+refused('access.vnc[x].via', 'jump@gw.example', 'person', 'the SSH end of a tunnel needs a port')
+ok('access.rdp[3389].domain', 'CORP', 'person', 'CORP', 'an RDP entry has a domain')
+refused('access.ssh[22].domain', 'CORP', 'person', 'only an RDP entry has a domain')
+ok('access.ssh[22].address', '[::1]', 'person', '::1', 'an IPv6 address loses its brackets')
+refused('access.ssh[22].address', 'host name', 'person', 'an address with a space is refused')
+
+// ---- the fold and the read side (test database)
+const url = process.env.DATABASE_URL?.trim()
+if (!url) throw new Error('DATABASE_URL is not set')
+const { db, pool } = createDb(url)
+
+const SA = 'ac010000-0000-4000-8000-000000000001'
+const HA = 'ac010000-0000-4000-8000-0000000000a1'
+const fid = (n: number) => `ac010000-0000-4000-8000-0000000000${n.toString(16).padStart(2, '0')}`
+
+interface Draft { device: string; kind: string; payload: Record<string, unknown> }
+const DEVICE = 'dev-ac-a'
+const agentFact = (n: number, key: string, value: unknown, at: string, extra: Record<string, unknown> = {}): Draft => ({
+  device: DEVICE,
+  kind: 'agent_fact_added',
+  payload: {
+    seq: n, at, system_id: SA, fact_id: fid(n), host_id: HA,
+    fact: { id: fid(n), host_id: HA, subject: 'other', key, value, basis: 'read from the panel on the host', protocol: 'ssh', session: 'ai-web01', author: 'claude:conv-1', recorded_at: at, ...extra },
+  },
+})
+const person = (n: number, key: string, value: unknown, at: string): Draft => agentFact(n, key, value, at, { author: 'user:ann', protocol: 'other', session: null, basis: 'entered in the Systems view' })
+const collected = (n: number, key: string, value: unknown, at: string, collector: string): Draft => ({
+  device: DEVICE,
+  kind: 'fact_added',
+  payload: { seq: n, at, system_id: SA, fact_id: fid(n), host_id: HA, fact: { id: fid(n), host_id: HA, key, value, collector, command: `read ${key}`, collected_at: at, confidence: 'read' } },
+})
+const gone = (n: number, factId: string, at: string): Draft => ({ device: DEVICE, kind: 'fact_gone', payload: { seq: n, at, system_id: SA, fact_id: factId, host_id: HA, key: 'x', collector: 'linux.access', gone_at: at } })
+
+const drafts: Draft[] = [
+  // The same key from the person (earlier), an agent (later) and a connection: three sources.
+  person(0, 'access.ssh[2222].port', 2222, '2026-12-12T09:00:00Z'),
+  agentFact(1, 'access.ssh[2222].port', 2200, '2026-12-12T10:00:00Z'),
+  collected(2, 'access.ssh[2222].port', 2222, '2026-12-12T11:00:00Z', 'connection.ssh'),
+  person(3, 'access.ssh[2222].label', 'management VLAN', '2026-12-12T09:00:00Z'),
+  collected(4, 'access.ssh[2222].account', 'deploy', '2026-12-12T11:00:00Z', 'connection.ssh'),
+  collected(5, 'access.ssh[2222].reached_from', ['ann@jump (a1)'], '2026-12-12T11:00:00Z', 'connection.ssh'),
+  collected(6, 'access.ssh[2222].last_used', '2026-12-12', '2026-12-12T11:00:00Z', 'connection.ssh'),
+  // A panel the host's configuration names, which a later run no longer finds, and an agent's suggestion for it (its query is cut).
+  collected(7, 'access.web[cockpit].url', 'http://web01:9090/', '2026-12-12T08:00:00Z', 'linux.access'),
+  gone(8, fid(7), '2026-12-12T12:00:00Z'),
+  agentFact(9, 'access.web[cockpit].url', 'https://web01:9090/panel?token=abc', '2026-12-12T10:00:00Z', { protocol: 'web' }),
+  // An entry the person retired.
+  person(10, 'access.ssh[2201].port', 2201, '2026-12-12T09:00:00Z'),
+  person(11, 'access.ssh[2201].retired', true, '2026-12-12T09:30:00Z'),
+  // Not valid: a field an agent may not write, a key without the shape, a port out of range, a connection that retires, a URL with a secret.
+  agentFact(12, 'access.ssh[2222].retired', true, '2026-12-12T10:00:00Z'),
+  agentFact(13, 'access.ssh.port', 22, '2026-12-12T10:00:00Z'),
+  agentFact(14, 'access.rdp[3389].port', 99999, '2026-12-12T10:00:00Z'),
+  collected(15, 'access.ssh[22].retired', true, '2026-12-12T11:00:00Z', 'connection.ssh'),
+  agentFact(16, 'access.ssh[22].account', 'root password hunter2 -----BEGIN RSA PRIVATE KEY-----', '2026-12-12T10:00:00Z'),
+  // An agent's fact that is not about access: the same as before the family existed.
+  agentFact(17, 'svc[nginx].role', 'web server', '2026-12-12T10:00:00Z'),
+]
+
+class Rollback extends Error {}
+async function inRollback<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+  let out: T | undefined
+  try {
+    await db.transaction(async (tx) => {
+      out = await fn(tx)
+      throw new Rollback()
+    })
+  } catch (error) {
+    if (!(error instanceof Rollback)) throw error
+  }
+  return out!
+}
+
+const counters = new Map<string, number>()
+async function store(tx: any, list: Draft[]): Promise<ModelItem[]> {
+  const out: ModelItem[] = []
+  for (const d of list) {
+    const key = `${d.device}/kb`
+    const number = (counters.get(key) ?? 0) + 1
+    counters.set(key, number)
+    const [row] = await tx.insert(syncItem).values({
+      deviceId: d.device, userId: `user-of-${d.device}`, stream: 'kb', number, sha256: 'c'.repeat(64), kind: d.kind, subject: String(d.payload.host_id), payload: { kind: d.kind, ...d.payload },
+    }).returning()
+    out.push(row as ModelItem)
+  }
+  return out
+}
+
+const manager = (tx: any): Scope => ({ db: tx, userId: 'user-of-manager', all: true })
+
+async function run(cut: (items: ModelItem[]) => ModelItem[][]) {
+  return inRollback(async (tx) => {
+    for (const batch of cut(await store(tx, drafts))) await applyItems(tx, batch)
+    const agentRows = await tx.select().from(kbAgentFact).where(inArray(kbAgentFact.hostId, [HA])).orderBy(kbAgentFact.key, kbAgentFact.person)
+    const factRows = await tx.select().from(kbFact).where(inArray(kbFact.hostId, [HA])).orderBy(kbFact.key)
+    // the ids of items differ between runs: compare what the fold decided
+    const strip = (rows: any[]) => JSON.stringify(rows.map(({ itemId: _item, ...row }: any) => row))
+    const access = await listAccess(manager(tx), SA, {})
+    const withRetired = await listAccess(manager(tx), SA, { include_retired: '1' })
+    const mine = await listAccess({ db: tx, userId: 'user-of-nobody', all: false }, SA, {}).then((r) => r.hosts.length, () => -1)
+    const facts = await listFacts(manager(tx), SA, { prefix: 'access.' })
+    // The download of a system: what a core on another computer merges.
+    const old = new Date('2026-12-01T00:00:00Z')
+    await tx.insert(registrySystem).values({ systemId: SA, name: 'Billing', nameRank: 1, nameAt: old, nameItem: 1, prefix: 'bil', createdRank: 1, createdAt: old, createdItem: 1, firstSeenAt: old, lastSeenAt: old })
+    await tx.insert(registryHost).values({ hostId: HA, machineName: 'web01', nameAt: old, nameItem: 1, firstSeenAt: old, lastSeenAt: old, lastSeenItem: 1, lastSeenUserId: 'user-of-old', lastSeenDeviceId: 'dev-old' })
+    const downloaded = await describe(tx as unknown as Db, { userId: 'user-of-manager', deviceId: 'dev-ac-manager' }, SA, {})
+    return { agentRows, factRows, decided: strip(agentRows) + strip(factRows), access, withRetired, mine, facts, downloaded, listedText: JSON.stringify([access, withRetired, facts]) }
+  })
+}
+
+const forward = await run((items) => [items])
+const orders: Array<[string, (items: ModelItem[]) => ModelItem[][]]> = [
+  ['every item reversed', (items) => [[...items].reverse()]],
+  ['one item per batch', (items) => items.map((i) => [i])],
+  ['one item per batch, reversed', (items) => [...items].reverse().map((i) => [i])],
+]
+for (const [name, cut] of orders) {
+  const other = await run(cut)
+  check(other.decided === forward.decided && other.listedText === forward.listedText, `the rows and the entries do not depend on the order or the cut of the batches (${name})`, `${forward.decided}\n${other.decided}`)
+}
+
+const agentRow = (key: string, isPerson: boolean) => forward.agentRows.find((r: any) => r.key === key && r.person === isPerson)
+check(agentRow('access.ssh[2222].port', true)?.value?.v === 2222 && agentRow('access.ssh[2222].port', true)?.author === 'user:ann' && agentRow('access.ssh[2222].port', false)?.value?.v === 2200 && agentRow('access.ssh[2222].port', false)?.author === 'claude:conv-1',
+  'the person\'s fact and an agent\'s fact of the same key are two rows, though the agent\'s is the later: neither replaces the other', forward.agentRows.map((r: any) => `${r.key}/${r.person}`).join())
+check(forward.agentRows.length === 7 && forward.agentRows.every((r: any) => r.person === r.author.startsWith('user:')),
+  'the person flag of a row is the author\'s prefix; the other rows are the valid ones (the person\'s 4, the agent\'s port, panel and role)', forward.agentRows.map((r: any) => `${r.key}/${r.person}`).join())
+check(['access.ssh[2222].retired', 'access.ssh.port', 'access.rdp[3389].port', 'access.ssh[22].account'].every((k) => !forward.agentRows.some((r: any) => r.key === k)),
+  'an agent\'s fact that retires an entry, has no shape, has a port out of range or holds a secret is ignored')
+check(agentRow('access.web[cockpit].url', false)?.value?.v === 'https://web01:9090/panel', 'a URL is stored reduced (the query is cut)', JSON.stringify(agentRow('access.web[cockpit].url', false)?.value))
+check(forward.factRows.length === 5 && forward.factRows.some((r: any) => r.key === 'access.ssh[2222].port' && r.collector === 'connection.ssh') && !forward.factRows.some((r: any) => r.key === 'access.ssh[22].retired'),
+  'a connection fact and a configuration fact are stored as collected facts; a connection that retires an entry is ignored', forward.factRows.map((r: any) => `${r.key}/${r.collector}`).join())
+
+const hosts = forward.access.hosts as any[]
+const entries = hosts[0]?.entries as any[]
+const entry = (protocol: string, id: string, list = entries) => list.find((e) => e.protocol === protocol && e.id === id)
+check(hosts.length === 1 && hosts[0].host_id === HA && entries.length === 2, 'the host has two entries; the retired one is left out', entries?.map((e) => `${e.protocol}/${e.id}`).join())
+const ssh = entry('ssh', '2222')
+check(ssh?.port === 2222 && ssh.winner === 'person' && ssh.account === 'deploy' && ssh.label === 'management VLAN' && ssh.last_used === '2026-12-12' && JSON.stringify(ssh.reached_from) === '["ann@jump (a1)"]' && ssh.retired === false,
+  'the person\'s port wins over the connection and the agent although the agent\'s is the later; the fields of the other sources fill in', JSON.stringify(ssh));
+const portSources = ssh?.sources.filter((s: any) => s.field === 'port') ?? []
+check(portSources.map((s: any) => s.kind).join() === 'person,connection,agent' && portSources[0].author === 'user:ann' && portSources[2].author === 'claude:conv-1',
+  'the port has three sources in the order person, connection, agent, each with its author and date', JSON.stringify(portSources))
+check(ssh?.conflict === true && ssh.differs.length === 1 && ssh.differs[0].kind === 'agent' && ssh.differs[0].value === 2200 && ssh.needs_confirmation === false && ssh.outdated === null,
+  'the agent\'s different port is a conflict and is listed as the value that differs; the entry does not need confirmation', JSON.stringify(ssh?.differs))
+const cockpit = entry('web', 'cockpit')
+check(cockpit?.url === 'https://web01:9090/panel' && cockpit.winner === 'agent' && cockpit.needs_confirmation === true && cockpit.conflict === true && cockpit.outdated?.reason === 'gone' && cockpit.outdated.since === '2026-12-12T12:00:00.000Z',
+  'a panel a collector no longer finds is outdated, rests on the agent\'s suggestion and needs confirmation', JSON.stringify(cockpit))
+const retired = entry('ssh', '2201', forward.withRetired.hosts[0].entries)
+check(retired?.retired === true && retired.port === 2201 && forward.withRetired.hosts[0].entries.length === 3, 'with include_retired the retired entry is listed, marked retired')
+check(forward.mine === -1, 'an operator whose device uploaded nothing is told there is no such system (the entries are not readable)')
+
+const factItems = forward.facts.items as any[]
+const listedPort = factItems.find((i) => i.key === 'access.ssh[2222].port')
+check(listedPort?.source === 'collected' && listedPort.agent?.author === 'user:ann' && listedPort.conflict === false,
+  'in the manager\'s fact list the person\'s fact is the one attached to the collector\'s (not the agent\'s), and the same value is no conflict', JSON.stringify(listedPort))
+
+const dl = (forward.downloaded.agent_facts as any[]).filter((f) => f.key === 'access.ssh[2222].port')
+check(dl.length === 2 && dl[0].author === 'claude:conv-1' && dl[0].value === 2200 && dl[1].author === 'user:ann' && dl[1].value === 2222,
+  'the download of the system carries the agent\'s and the person\'s fact of one key as two rows (agent first, then the person), so another core keeps both', JSON.stringify(dl))
+const dlFacts = (forward.downloaded.facts.items as any[]).filter((f) => f.key.startsWith('access.'))
+check(dlFacts.some((f) => f.key === 'access.ssh[2222].port' && f.collector === 'connection.ssh' && f.value === 2222) && !dlFacts.some((f) => f.key === 'access.web[cockpit].url'),
+  'the connection fact is in the download of the collected facts (with its collector); the fact reported gone is not', JSON.stringify(dlFacts.map((f) => f.key)))
+
+// ---- the grouping on its own
+const at = (s: string) => new Date(s)
+const one = groupAccess([
+  { key: 'access.ssh[22].port', value: 22, kind: 'configuration', at: at('2026-12-01T00:00:00Z'), basis: 'sshd_config', confidence: 'to_confirm', factId: 'f1', author: null, goneAt: null },
+  { key: 'access.ssh[22].port', value: 2222, kind: 'agent', at: at('2026-12-02T00:00:00Z'), basis: 'saw it', confidence: null, factId: 'f2', author: 'claude:x', goneAt: null },
+])
+check(one[0]?.port === 22 && one[0].winner === 'configuration' && one[0].needs_confirmation === true && one[0].conflict === true, 'an unconfirmed collected fact ranks above an agent\'s, and still needs confirmation')
+const none = groupAccess([{ key: 'net.hostname', value: 'a', kind: 'configuration', at: at('2026-12-01T00:00:00Z'), basis: 'x', confidence: 'read', factId: 'f3', author: null, goneAt: null }])
+check(none.length === 0, 'a fact outside the family makes no entry')
+
+await pool.end()
+process.exit(fails > 0 ? 1 : 0)

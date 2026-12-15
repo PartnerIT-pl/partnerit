@@ -10,6 +10,8 @@ const { t, te } = useI18n()
 
 /** A known channel by its usual name (SSH, RDP); a new one as the core sent it. */
 const channel = computed(() => (te(`knowledge.channel.${props.agent.channel}`) ? t(`knowledge.channel.${props.agent.channel}`) : props.agent.channel))
+/** A fact the person wrote in the window has the author `user:<label>`. */
+const byPerson = computed(() => props.agent.author.startsWith('user:'))
 /** The author is `<cli>:<conversation>`: the program by its name, the conversation as an identifier to copy. */
 const author = computed(() => {
   const at = props.agent.author.indexOf(':')
@@ -21,7 +23,7 @@ const author = computed(() => {
 
 <template>
   <div class="agent-source" data-agent-fact :data-channel="agent.channel">
-    <span class="state-text"><AppIcon name="user" /><span>{{ also ? t('knowledge.agentAlso') : t('knowledge.agentRecorded') }}</span></span>
+    <span class="state-text"><AppIcon name="user" /><span>{{ byPerson ? (also ? t('knowledge.personAlso') : t('knowledge.personRecorded')) : also ? t('knowledge.agentAlso') : t('knowledge.agentRecorded') }}</span></span>
     <span class="cell-sub">
       {{ t('knowledge.agentChannel', { channel }) }}<template v-if="agent.session">, {{ t('knowledge.agentSession') }} <code>{{ agent.session }}</code></template>
     </span>

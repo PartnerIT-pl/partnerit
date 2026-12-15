@@ -197,8 +197,8 @@ export const kbFact = pgTable(
 )
 
 /**
- * The facts agents recorded (`kb_fact` of the application, change kind `agent_fact_added`), one row per host, system and
- * key: `system_id` is the placement the fact holds in, or the nil UUID for a fact of the host in every system. The row of
+ * The facts agents and the person recorded (`kb_fact` of the application, change kind `agent_fact_added`), one row per host,
+ * system, key and `person` (the person's fact of a key and an agent's fact of the same key are both kept): `system_id` is the placement the fact holds in, or the nil UUID for a fact of the host in every system. The row of
  * the latest (`recorded_at`, `item_id`) wins, so it does not depend on the order in which devices' batches arrive. Kept
  * apart from `kb_fact`: a collector's fact of the same key wins for display and a difference is a conflict (read side).
  */
@@ -222,9 +222,11 @@ export const kbAgentFact = pgTable(
     session: text('session'),
     /** `<cli>:<conversation>`. */
     author: text('author').notNull(),
+    /** The person's own fact (author `user:<label>`): it has its own slot, so an agent's fact of the same key does not replace it. */
+    person: boolean('person').notNull().default(false),
     recordedAt: timestamp('recorded_at').notNull(),
   },
-  (t) => [primaryKey({ columns: [t.hostId, t.systemId, t.key] }), index('kb_agent_fact_system_idx').on(t.systemId), index('kb_agent_fact_user_idx').on(t.userId)],
+  (t) => [primaryKey({ columns: [t.hostId, t.systemId, t.key, t.person] }), index('kb_agent_fact_system_idx').on(t.systemId), index('kb_agent_fact_user_idx').on(t.userId)],
 )
 
 /**

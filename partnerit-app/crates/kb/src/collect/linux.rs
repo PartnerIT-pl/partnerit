@@ -145,6 +145,15 @@ elif command -v dnf >/dev/null 2>&1; then echo '== dnf'; LC_ALL=C dnf -q -C chec
             updates,
         ),
         c(
+            "linux.access",
+            "Reads the SSH, RDP, VNC and web panel ports that the host's own configuration files name (never a port guessed from a listening socket or a product).",
+            super::access::posix_command(true),
+            false,
+            30,
+            64 * K,
+            super::access::parse_posix,
+        ),
+        c(
             "linux.firewall",
             "Reads which firewall tools are installed and which firewall services are active.",
             "echo '== tools'; for t in firewall-cmd ufw nft iptables; do command -v $t >/dev/null 2>&1 && echo $t; done; echo '== active'; \

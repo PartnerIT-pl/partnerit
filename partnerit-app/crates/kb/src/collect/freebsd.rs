@@ -51,6 +51,15 @@ grep -E '^(nameserver|search|domain)[[:space:]]' /etc/resolv.conf 2>/dev/null; e
             network,
         ),
         c(
+            "freebsd.access",
+            "Reads the SSH, RDP and web panel ports that the host's own configuration files name (never a port guessed from a listening socket or a product).",
+            super::access::posix_command(false),
+            false,
+            30,
+            64 * K,
+            super::access::parse_posix,
+        ),
+        c(
             "freebsd.listening",
             "Reads the listening TCP and UDP ports with the name of the program that owns each (never its arguments).",
             "echo '== sockstat'; sockstat -46 -l; echo '== end'".into(),

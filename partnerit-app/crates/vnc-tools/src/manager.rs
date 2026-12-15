@@ -30,7 +30,7 @@ use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
 use partnerit_desktop_tools::shield::{Shield, SinkSlot};
 use partnerit_desktop_tools::{code, now_ms, shown, valid_session_name, DesktopCtx, Fail, Transport};
 use partnerit_identity::ConversationId;
-use partnerit_lease::{Consent, LeaseError, LeaseState, ReleaseOutcome};
+use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
 use partnerit_secrets::IncidentSink;
 use partnerit_vnc::{
     ConnectError, ConnectInfo, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialKind, CredentialRequest, CredentialSource, Credentials, MouseButton, Secret,
@@ -323,9 +323,14 @@ impl VncManager {
             .map_err(|e| self.busy(s, who, e))
     }
 
-    /// Held by another conversation, nothing was sent.
+    /// Held by another conversation, nothing was sent. Also the person's custody: see `person_refused`.
     fn busy(&self, s: &VncSession, who: &ConversationId, e: LeaseError) -> Fail {
-        let LeaseError::HeldByOther { holder, idle_secs, requester_lost_it } = e;
+        let (holder, idle_secs, requester_lost_it) = match e {
+            LeaseError::HeldByOther { holder, idle_secs, requester_lost_it } => (holder, idle_secs, requester_lost_it),
+            LeaseError::HeldByPerson { delegated_to, requester_lost_it, .. } => {
+                return self.person_refused(s, who, delegated_to, requester_lost_it);
+            }
+        };
         record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "vnc_lease_refused", json!({"holder": holder, "idle_secs": idle_secs}));
         let ttl = self.settings.lease_ttl.as_secs();
         let first = if requester_lost_it {
@@ -348,6 +353,29 @@ impl VncManager {
         .with("state", json!("HELD_BY_AGENT"))
         .with("holder", json!(holder))
         .with("idle_secs", json!(idle_secs))
+    }
+
+    /// The session is the person's (design job-w646.1, 7.1): nothing was sent and nothing was read, also by the reading
+    /// tools (status, screenshots, snapshots). The text offers neither waiting (a person session does not pass on idle)
+    /// nor the panel's takeover (the owner's decisions of 2026-12-15: a hand-over only answers the agent's request).
+    fn person_refused(&self, s: &VncSession, who: &ConversationId, delegated_to: Option<String>, taken_back: bool) -> Fail {
+        record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "vnc_person_refused", json!({"taken_back": taken_back, "delegated": delegated_to.is_some()}));
+        let n = s.name();
+        let first = match (&delegated_to, taken_back) {
+            (_, true) => format!("The person took VNC session '{n}' back from this conversation. NOTHING was sent and nothing was read."),
+            (Some(d), false) => format!("VNC session '{n}' is the person's own session; the person handed it to another agent conversation ({d}). NOTHING was sent and nothing was read."),
+            (None, false) => format!("VNC session '{n}' is the person's own session, opened in the application's window. NOTHING was sent and nothing was read."),
+        };
+        Fail::new(
+            code::NOT_OWNER,
+            "person_session_open",
+            format!(
+                "session={n} state=HELD_BY_PERSON\n{first}\nDo not look for another way into the desktop. If you need this session, ask the person once with session_request (protocol \"vnc\", session \"{n}\", and your purpose) and accept a refusal; do not ask again in a loop. Do not open your own connection to this desktop: a second VNC connection can disconnect the person's view."
+            ),
+        )
+        .with("session", json!(n))
+        .with("state", json!("HELD_BY_PERSON"))
+        .with("request", json!("session_request"))
     }
 
     /// The user's takeover from the sessions panel. Not a tool. Returns the previous holder.
@@ -385,7 +413,7 @@ impl VncManager {
             };
             return Err(Fail::new(code::NOT_AVAILABLE, "no_session", msg));
         }
-        let mine: Vec<_> = all.iter().filter(|s| self.book.leases().describe(&s.id(), who) == LeaseState::ThisConversation).cloned().collect();
+        let mine: Vec<_> = all.iter().filter(|s| self.book.leases().describe(&s.id(), who).is_this_conversation()).cloned().collect();
         if mine.len() == 1 {
             return Ok(mine[0].clone());
         }
@@ -826,6 +854,11 @@ impl VncManager {
                 s.ctx.set_actor(who);
                 event(&self.audit, &s.ctx, Event::LeaseReleased {});
                 Ok(json!({"session": s.name(), "lease": "released"}))
+            }
+            ReleaseOutcome::ReturnedToPerson => {
+                s.ctx.set_actor(who);
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "session_returned", json!({"reason": "released"}));
+                Ok(json!({"session": s.name(), "lease": "released; the session is back with the person"}))
             }
             ReleaseOutcome::NotHolder { state } => Ok(json!({"session": s.name(), "lease": format!("not held by this conversation ({state})")})),
         }

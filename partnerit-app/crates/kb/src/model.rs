@@ -452,7 +452,40 @@ pub fn short_id(uuid: &str) -> String {
     uuid.chars().filter(|c| *c != '-').take(8).collect()
 }
 
+/// The prefix of the author of a fact the person wrote (`user:<label>`). Such a fact is written only by the window's
+/// commands ([`crate::Kb::add_person_fact`]), never by a tool, and takes precedence over every other source of its key.
+pub const PERSON_AUTHOR_PREFIX: &str = "user:";
+
+/// The prefix of the collector of a connection fact (`connection.ssh`): a fact written after a successful login, not
+/// read by a command ([`crate::Kb::record_connection`]).
+pub const CONNECTION_COLLECTOR_PREFIX: &str = "connection.";
+
+/// Whether `collector` is the collector id of a connection fact: `connection.` and a channel name.
+pub fn is_connection_collector(collector: &str) -> bool {
+    collector.strip_prefix(CONNECTION_COLLECTOR_PREFIX).is_some_and(is_channel_name)
+}
+
+/// The slot of a fact in the current-facts map of its place: the key; for a fact the person wrote, the key behind a
+/// marker, so that the person's fact and an agent's fact of the same key are both kept (the person's takes precedence
+/// for display, see [`crate::AccessEntry`]) and a later agent's fact never replaces the person's.
+pub(crate) fn fact_slot(key: &str, author: &str) -> String {
+    if author.starts_with(PERSON_AUTHOR_PREFIX) {
+        format!("\u{1}person\u{1}{key}")
+    } else {
+        key.to_string()
+    }
+}
+
 impl AgentFact {
+    /// Whether the person wrote this fact (see [`PERSON_AUTHOR_PREFIX`]).
+    pub fn is_person(&self) -> bool {
+        self.author.starts_with(PERSON_AUTHOR_PREFIX)
+    }
+
+    pub(crate) fn slot(&self) -> String {
+        fact_slot(&self.key, &self.author)
+    }
+
     /// Whether a collector's fact of the same key disagrees with this fact's value. The collected value wins for
     /// display; this is the one rule behind the conflict mark of the document, the digest, the outcome of recording
     /// a fact and the structured facts of the page.

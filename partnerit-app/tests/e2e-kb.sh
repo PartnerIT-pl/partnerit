@@ -18,6 +18,10 @@
 #                    note for a system it is not in are refused, a note for the second system is stored in that
 #                    placement, and the connect gives one digest per system. The project's own .beads is untouched
 #                    (temporary Beads databases only).
+#   access   (free)  the driver case's outputs (it seeds the container with files that name a second SSH port, an xrdp port, a
+#                    Webmin port and a Cockpit override; the collector linux.access must record exactly these, and no VNC
+#                    entry where no VNC configuration exists). PARTNERIT_E2E_ONLY="access" runs the driver case (reused when
+#                    saved and current) and only the checks named "access: ...".
 #   <cli>-answer (paid)  a new conversation, given a copy of the free case's knowledge base and registry, is asked which
 #                    OS version the described host runs and what listens on it, and told not to connect. Exactly one
 #                    run per CLI, only after the free case passed.
@@ -41,13 +45,19 @@ e2e_require_bd
 LIMIT="$ROOT/scripts/run-limited.sh"
 OUT="$APP/tmp/e2e-kb"
 CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: driver case only
+[ -n "${PARTNERIT_E2E_ONLY:-}" ] && CLIS=""
 FRESH="${PARTNERIT_E2E_FRESH:-}"
 IMAGE=partnerit-test-sshd:local
 mkdir -p "$OUT"
 fails=0; passes=0
 pass() { echo "PASS: $*"; passes=$((passes+1)); }
 fail() { echo "FAIL: $*"; fails=$((fails+1)); }
-check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
+ONLY="${PARTNERIT_E2E_ONLY:-}"   # "access": the driver case (reused when saved) and only the checks named "access: ..."
+check() {
+  local name="$1"; shift
+  [ -n "$ONLY" ] && [[ "$name" != "$ONLY: "* ]] && return 0
+  if "$@"; then pass "$name"; else fail "$name"; fi
+}
 py() { python3 "$APP/tests/e2e_kb_assert.py" "$@"; }
 workdir() { mktemp -d "/tmp/partnerit-e2e-kb-$1-XXXXXX"; }
 
@@ -98,6 +108,14 @@ if needs driver; then
   start_container
   fresh_state "$st"
   echo "$HOSTNAME_E2E" > "$st/container-hostname.txt"
+  # Configuration that names ways in (case "access"): a second SSH port, xrdp, Webmin and a Cockpit override. Only files are
+  # written: nothing listens on these ports, because the collectors read the configuration, never the listening sockets.
+  docker exec "$NAME" sh -c 'printf "Port 22\nPort 2222\n" > /etc/ssh/sshd_config.d/60-partnerit-access.conf
+    mkdir -p /etc/xrdp /etc/webmin /etc/systemd/system/cockpit.socket.d
+    printf "[Globals]\nport=tcp://.:33890\n" > /etc/xrdp/xrdp.ini
+    printf "port=10443\nssl=1\n" > /etc/webmin/miniserv.conf
+    printf "[Socket]\nListenStream=\nListenStream=9443\n" > /etc/systemd/system/cockpit.socket.d/listen.conf' \
+    || { echo "FAIL: writing the access configuration into the container"; exit 1; }
   # The real values, read from the container itself (not through the tested path).
   docker exec "$NAME" sh -c '. /etc/os-release; echo "$VERSION_ID"' > "$st/os-version-id.txt"
   docker exec "$NAME" sh -c '. /etc/os-release; echo "$PRETTY_NAME"' > "$st/os-pretty-name.txt"
@@ -118,6 +136,7 @@ check "driver: a note for the host's second system is stored in that placement, 
 check "driver: the connect of a host in two systems gives one digest per system and none of its own" py connect-two-systems "$st"
 check "driver: B finds the listening port with kb_search" py search-port "$st"
 check "driver: B finds the OS version with kb_search, with its source and date" py search-version "$st"
+check "access: the collector linux.access ran complete and its facts name the SSH ports 22 and 2222 from sshd_config and its include, the xrdp port, Cockpit and Webmin, and no VNC entry" py access "$st"
 check "driver: B made no tmux_ssh_* call" py b-never-connected "$st"
 check "driver: A's note is found by B, signed with A's conversation" py note-found "$st"
 check "driver: a note with a fake secret is refused (secret_refused) with one incident (route command)" py note-secret-refused "$st"

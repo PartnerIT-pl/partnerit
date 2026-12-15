@@ -12,6 +12,7 @@ import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNull, lik
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
 import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, registryPlacement, registrySystem } from '../../db/schema'
+import { ACCESS_PREFIX, groupAccess, isConnectionCollector, type AccessEntry, type AccessFactInput } from '../models/access'
 import { isRecord } from '../models/util'
 import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, registryOf } from '../registry'
 import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
@@ -44,14 +45,16 @@ function currentFacts(scope: Scope, where: SQL | undefined) {
 
 /**
  * The agents' current fact of every (host, key) of the hosts in `where` (a condition on `kb_agent_fact.host_id`) as shown in
- * `systemId`: a fact of that placement, or a fact of the host in every system (the nil system id); of the two the later wins.
+ * `systemId`: a fact of that placement, or a fact of the host in every system (the nil system id); of the two the later wins,
+ * except that the person's own fact of a key wins over an agent's (the access entries of a host show every source).
  */
 function currentAgentFacts(scope: Scope, systemId: string, where: SQL | undefined) {
   return scope.db
     .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key], getTableColumns(kbAgentFact))
     .from(kbAgentFact)
     .where(and(inArray(kbAgentFact.systemId, systemId === UNASSIGNED_SYSTEM_ID ? [systemId] : [systemId, UNASSIGNED_SYSTEM_ID]), own(scope, kbAgentFact.userId), where))
-    .orderBy(kbAgentFact.hostId, kbAgentFact.key, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
+    // The person's own fact of a key comes before an agent's (their precedence, as in the application), then the later one.
+    .orderBy(kbAgentFact.hostId, kbAgentFact.key, desc(kbAgentFact.person), desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
     .as('current_agent_fact')
 }
 
@@ -467,5 +470,49 @@ export async function documentVersion(scope: Scope, documentId: string, version:
     // The application uploads the hash and the size of a regenerated document, not its text.
     text: null,
     notes: notes.map(presentNote),
+  }
+}
+
+/**
+ * The ways into the hosts of a system (the access entries, key family `access.<protocol>[<id>].<field>`), grouped per host with the
+ * sources of each field: the person's own facts, the facts of the collectors (a host's configuration, or a successful connection)
+ * and the agents'. The precedence, the conflict and the outdated marks are those of the application (server/lib/models/access.ts).
+ * Only hosts that have an entry are listed; a retired entry only with `include_retired=1`.
+ */
+export async function listAccess(scope: Scope, systemId: string, query: Query) {
+  known(query, ['include_retired'])
+  const includeRetired = flag(query, 'include_retired')
+  const [system] = await scope.db.select().from(kbSystem).where(and(eq(kbSystem.systemId, systemId), systemVisible(scope, systemId)))
+  if (!system) throw new NotFound('system not found')
+  const hostRows = await scope.db.select({ id: kbHost.hostId }).from(kbHost).where(hostsWhere(scope, systemId)).orderBy(asc(kbHost.hostId)).limit(1000)
+  const ids = hostRows.map((h) => h.id)
+  if (!ids.length) return { v: 1, hosts: [] as Array<{ host_id: string; machine_name: string | null; entries: AccessEntry[] }> }
+  const accessKey = (column: PgColumn) => like(column, `${ACCESS_PREFIX}%`)
+  // Collected facts: one current fact per host and key (a configuration fact and a connection fact of one key take the place of each other).
+  const cur = currentFacts(scope, and(inArray(kbFact.hostId, ids), accessKey(kbFact.key)))
+  const collected = await scope.db.select().from(cur)
+  // The agents' and the person's: one per host, key and author kind, as they hold in this system or for the host in every system.
+  const agents = await scope.db
+    .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], getTableColumns(kbAgentFact))
+    .from(kbAgentFact)
+    .where(and(inArray(kbAgentFact.hostId, ids), accessKey(kbAgentFact.key), inArray(kbAgentFact.systemId, systemId === UNASSIGNED_SYSTEM_ID ? [systemId] : [systemId, UNASSIGNED_SYSTEM_ID]), own(scope, kbAgentFact.userId)))
+    .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
+  const perHost = new Map<string, AccessFactInput[]>()
+  const add = (hostId: string, input: AccessFactInput) => perHost.set(hostId, [...(perHost.get(hostId) ?? []), input])
+  for (const f of collected) {
+    add(f.hostId, {
+      key: f.key, value: valueOf(f.value), kind: isConnectionCollector(f.collector) ? 'connection' : 'configuration', at: f.collectedAt, basis: f.command, confidence: f.confidence, factId: f.factId, author: null, goneAt: f.goneAt,
+    })
+  }
+  for (const f of agents) {
+    add(f.hostId, { key: f.key, value: valueOf(f.value), kind: f.person ? 'person' : 'agent', at: f.recordedAt, basis: f.basis, confidence: null, factId: f.factId, author: f.author, goneAt: null })
+  }
+  const info = await hostsOf(scope.db, [...perHost.keys()])
+  return {
+    v: 1,
+    hosts: ids
+      .filter((id) => perHost.has(id))
+      .map((id) => ({ host_id: id, machine_name: info(id).machine_name, entries: groupAccess(perHost.get(id)!, includeRetired) }))
+      .filter((h) => h.entries.length > 0),
   }
 }
