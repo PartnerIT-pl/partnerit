@@ -80,6 +80,13 @@ pub trait SessionSource: Send + Sync {
     fn sessions(&self) -> Vec<String>;
     /// The sessions `who` holds now.
     fn held_by(&self, who: &ConversationId) -> Vec<String>;
+    /// Whether the named session is the person's own (opened from the window, in the person's custody): `Some(delegate)`,
+    /// where `delegate` is the conversation the person handed it to; `None` for an agent's session or no such session.
+    /// The knowledge tools read nothing of a person session (its far end names the host the person is working on) for
+    /// a conversation other than the delegate (design job-w646.1, 7.1).
+    fn person_custody(&self, _session: &str) -> Option<Option<ConversationId>> {
+        None
+    }
     /// The far end of the named session; `None` when there is no such session.
     fn far_end(&self, session: &str) -> Option<FarEnd>;
     /// How the named session came in, for the access entry it used; `None` when the source cannot say. Called after a

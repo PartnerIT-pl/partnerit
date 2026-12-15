@@ -34,11 +34,13 @@ struct Fake {
     admin: bool,
     labels: Mutex<Vec<String>>,
     connection: Mutex<Option<Connection>>,
+    /// The sessions in the person's custody and the conversation each was handed to.
+    person: Mutex<Vec<(String, Option<ConversationId>)>>,
 }
 
 impl Fake {
     fn new(protocol: &'static str, sessions: Vec<(&str, FarEnd)>) -> Arc<Fake> {
-        Arc::new(Fake { protocol, sessions: Mutex::new(sessions.into_iter().map(|(n, f)| (n.to_string(), f)).collect()), admin: false, labels: Mutex::new(Vec::new()), connection: Mutex::new(None) })
+        Arc::new(Fake { protocol, sessions: Mutex::new(sessions.into_iter().map(|(n, f)| (n.to_string(), f)).collect()), admin: false, labels: Mutex::new(Vec::new()), connection: Mutex::new(None), person: Mutex::new(Vec::new()) })
     }
 }
 
@@ -55,6 +57,9 @@ impl SessionSource for Fake {
     }
     fn held_by(&self, _who: &ConversationId) -> Vec<String> {
         Vec::new()
+    }
+    fn person_custody(&self, session: &str) -> Option<Option<ConversationId>> {
+        self.person.lock().unwrap().iter().find(|(n, _)| n == session).map(|(_, d)| d.clone())
     }
     fn far_end(&self, session: &str) -> Option<FarEnd> {
         self.sessions.lock().unwrap().iter().find(|(n, _)| n == session).map(|(_, f)| f.clone())
@@ -231,6 +236,52 @@ async fn a_name_two_protocols_share_needs_the_protocol() {
     assert!(!err, "{text}");
     let (text, err) = host.call_tool_direct(&conv(74), CliKind::Claude, "kb_system", json!({"session": "ai-twin", "protocol": "telnet"}).as_object().cloned()).await;
     assert!(err, "an unknown protocol is refused: {text}");
+    fx.finish().await;
+}
+
+/// Job-w646.16: the far end of a person's RDP or VNC session (certificate, computer name, tunnel host key) is not read
+/// for an agent unless the person handed the session to that agent; nothing is recorded in the registry either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_session_is_read_only_after_the_hand_over() {
+    let script = Script::new();
+    let fx = Fx::new(script, |_| {}).await;
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    let rdp = Fake::new("rdp", vec![("user-win-example", rdp_far_end("win-example.example.test", 3389, Some("WIN-EXAMPLE"), &"ab".repeat(32)))]);
+    let tunnel_fps = vec!["SHA256:dm5jZmFrZWtleQ (ED25519)".to_string()];
+    let vnc = Fake::new("vnc", vec![("user-vnc-tunnel", vnc_far_end(Some(("admin@vnc-host.example.test:22", "localhost:5901", &tunnel_fps))))]);
+    rdp.person.lock().unwrap().push(("user-win-example".into(), None));
+    vnc.person.lock().unwrap().push(("user-vnc-tunnel".into(), None));
+    layer.add_session_source(rdp.clone());
+    layer.add_session_source(vnc.clone());
+    let call = |who: u32, session: &'static str, protocol: &'static str| {
+        let host = host.clone();
+        async move { host.call_tool_direct(&conv(who), CliKind::Claude, "kb_system", json!({"session": session, "protocol": protocol}).as_object().cloned()).await }
+    };
+
+    // Without the hand-over: refused, nothing read, no host recorded.
+    for (session, protocol) in [("user-win-example", "rdp"), ("user-vnc-tunnel", "vnc")] {
+        let (text, err) = call(75, session, protocol).await;
+        assert!(err && text.starts_with("person_session_open: ") && text.contains("session_request"), "{text}");
+        assert!(!text.contains("WIN-EXAMPLE") && !text.contains("win-example.example.test") && !text.contains("vnc-host"), "the refusal names no far end: {text}");
+    }
+    assert!(systems.hosts().is_empty(), "a refused read records no host");
+
+    // Handed to conversation 76: it reads, the others (75, 77) are still refused.
+    rdp.person.lock().unwrap()[0].1 = Some(conv(76));
+    let (text, err) = call(76, "user-win-example", "rdp").await;
+    assert!(!err, "the delegate reads its session: {text}");
+    assert_eq!(systems.hosts().len(), 1, "the delegate's read identifies the host");
+    let (text, err) = call(77, "user-win-example", "rdp").await;
+    assert!(err && text.starts_with("person_session_open: ") && text.contains("handed to another"), "{text}");
+    // The VNC session was not handed over: still refused for the RDP delegate.
+    let (text, err) = call(76, "user-vnc-tunnel", "vnc").await;
+    assert!(err && text.starts_with("person_session_open: "), "{text}");
     fx.finish().await;
 }
 

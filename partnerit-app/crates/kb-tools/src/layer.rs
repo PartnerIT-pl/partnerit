@@ -240,6 +240,41 @@ impl KnowledgeLayer {
     /// conversation holds, or the only one), else the one session of another protocol this conversation holds, else
     /// the only session of the named `protocol`. Errors are `(code, message)`.
     pub(crate) fn find_session(&self, who: &partnerit_identity::ConversationId, name: Option<&str>, protocol: Option<&str>) -> Result<SessionRef, (&'static str, String)> {
+        let found = self.find_session_any(who, name, protocol)?;
+        self.refuse_person_session(who, &found)?;
+        Ok(found)
+    }
+
+    /// A session in the person's custody is not read for a conversation the person has not handed it to (design
+    /// job-w646.1, 7.1; job-w646.16): its far end (certificate, server name, host key) tells what the person is working
+    /// on, and the tools that read the host would record it. The agent asks with `session_request`.
+    fn refuse_person_session(&self, who: &partnerit_identity::ConversationId, s: &SessionRef) -> Result<(), (&'static str, String)> {
+        let delegate = match &s.source {
+            None => match self.ssh().and_then(|m| m.list().into_iter().find(|i| i.name == s.name)).and_then(|i| i.person) {
+                Some(p) => p.delegate,
+                None => return Ok(()),
+            },
+            Some(src) => match src.person_custody(&s.name) {
+                Some(d) => d,
+                None => return Ok(()),
+            },
+        };
+        if delegate.as_ref() == Some(who) {
+            return Ok(());
+        }
+        let n = clean(&s.name);
+        Err((
+            "person_session_open",
+            format!(
+                "Session '{n}' ({}) is the person's own session{}. NOTHING of it was read and nothing was recorded. Do not look for another way into this host. If you need this session, ask the person once with session_request (protocol \"{}\", session \"{n}\", and your purpose) and accept a refusal; do not ask again in a loop.",
+                s.protocol,
+                if delegate.is_some() { ", handed to another agent conversation" } else { "" },
+                s.protocol
+            ),
+        ))
+    }
+
+    fn find_session_any(&self, who: &partnerit_identity::ConversationId, name: Option<&str>, protocol: Option<&str>) -> Result<SessionRef, (&'static str, String)> {
         let protocol = protocol.map(str::trim).filter(|p| !p.is_empty()).map(str::to_ascii_lowercase);
         let known: Vec<&str> = std::iter::once("ssh").chain(self.sources().iter().map(|s| s.protocol())).collect::<Vec<_>>();
         if let Some(p) = &protocol {

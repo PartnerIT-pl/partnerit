@@ -45,6 +45,11 @@ impl SessionSource for RdpSource {
         m.list().into_iter().filter(|s| s.state != ENDED && s.holder.as_ref() == Some(who)).map(|s| s.name).collect()
     }
 
+    fn person_custody(&self, session: &str) -> Option<Option<ConversationId>> {
+        let m = self.0.upgrade()?;
+        m.list().into_iter().find(|s| s.name == session && s.state != ENDED).and_then(|s| s.person).map(|p| p.delegate)
+    }
+
     fn far_end(&self, session: &str) -> Option<FarEnd> {
         let Some(m) = self.0.upgrade() else { return None };
         let s = m.session(session)?;
@@ -98,6 +103,11 @@ impl SessionSource for VncSource {
         m.list().into_iter().filter(|s| s.state != ENDED && s.holder.as_ref() == Some(who)).map(|s| s.name).collect()
     }
 
+    fn person_custody(&self, session: &str) -> Option<Option<ConversationId>> {
+        let m = self.0.upgrade()?;
+        m.list().into_iter().find(|s| s.name == session && s.state != ENDED).and_then(|s| s.person).map(|p| p.delegate)
+    }
+
     fn far_end(&self, session: &str) -> Option<FarEnd> {
         let Some(m) = self.0.upgrade() else { return None };
         let s = m.session(session)?;
@@ -143,6 +153,11 @@ impl SessionSource for WebSource {
     fn held_by(&self, who: &ConversationId) -> Vec<String> {
         let Some(m) = self.0.upgrade() else { return Vec::new() };
         m.list().into_iter().filter(|s| s.state != ENDED && s.holder.as_ref() == Some(who)).map(|s| s.name).collect()
+    }
+
+    fn person_custody(&self, session: &str) -> Option<Option<ConversationId>> {
+        let m = self.0.upgrade()?;
+        m.list().into_iter().find(|s| s.name == session && s.state != ENDED).and_then(|s| s.person).map(|p| p.delegate)
     }
 
     fn far_end(&self, session: &str) -> Option<FarEnd> {

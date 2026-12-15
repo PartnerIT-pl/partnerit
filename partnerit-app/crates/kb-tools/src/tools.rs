@@ -149,7 +149,7 @@ impl KnowledgeLayer {
             };
         }
         let session = self.find_session(who, str_arg(a, "session"), str_arg(a, "protocol")).map_err(|(code, why)| match code {
-            "usage" | "session_ambiguous" => fail(code, why),
+            "usage" | "session_ambiguous" | "person_session_open" => fail(code, why),
             _ => fail("unknown_target", format!("{why} Name a `system`, `host` or `session`. {}", self.known_targets(who))),
         })?;
         match self.host_of(&session) {
@@ -446,7 +446,7 @@ impl KnowledgeLayer {
             }
             None => {
                 let session = self.find_session(&ctx.conversation, str_arg(&a, "session"), protocol_arg.as_deref().filter(|p| !matches!(*p, "local" | "other"))).map_err(|(code, why)| match code {
-                    "usage" | "session_ambiguous" => fail(code, why),
+                    "usage" | "session_ambiguous" | "person_session_open" => fail(code, why),
                     _ => fail("unknown_target", format!("{why} A fact belongs to a host: name the `host`, or the `session` you learned it in. What holds for a whole system goes into kb_note with `system`. {}", self.known_targets(&ctx.conversation))),
                 })?;
                 match self.host_of(&session) {
