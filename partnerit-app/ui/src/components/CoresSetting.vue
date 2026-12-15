@@ -34,7 +34,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow, type EndAllAndStopResult, type SetForwardingResult } from '../api'
-import { agentClis, cliAdvice, cliStateText, cliTone, readAgentClis } from '../agent-clis'
+import { agentClis, cliAdvice, cliStateParts, cliTone, readAgentClis } from '../agent-clis'
 import { coreAddress, coreErrorText, coreLabel, coreLogin, namedText, cores, delegationOf, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
 import type { CoreLinkState } from '../api'
 import { ui } from '../panels'
@@ -43,6 +43,7 @@ import CoreAddDialog from './CoreAddDialog.vue'
 import CoreForwardingDialog from './CoreForwardingDialog.vue'
 import CoreRemoveConfirm from './CoreRemoveConfirm.vue'
 import CoreStopConfirm from './CoreStopConfirm.vue'
+import CodeText from './ui/CodeText.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 
 const emit = defineEmits<{ under: [open: boolean] }>()
@@ -440,10 +441,8 @@ async function cancelAdd(): Promise<void> {
               <li v-for="c in agentClis.list" :key="c.cli" class="core-cli" data-testid="core-cli" :data-cli="c.cli" :data-tone="cliTone(c)">
                 <Icon :name="CLI_ICON[cliTone(c)]" />
                 <span class="core-cli-text">
-                  <span><span class="core-cli-name">{{ t(`agent.cli.${c.cli}`) }}</span>: {{ cliStateText(t, c) }}</span>
-                  <span v-if="cliAdvice(t, c)" class="core-cli-advice">
-                    {{ cliAdvice(t, c)!.before }} <code class="core-literal">{{ cliAdvice(t, c)!.literal }}</code>{{ cliAdvice(t, c)!.after }}
-                  </span>
+                  <span><span class="core-cli-name">{{ t(`agent.cli.${c.cli}`) }}</span>: <CodeText :parts="cliStateParts(t, c)" /></span>
+                  <span v-if="cliAdvice(t, c)" class="core-cli-advice"><CodeText :parts="cliAdvice(t, c)!" /></span>
                 </span>
               </li>
             </ul>

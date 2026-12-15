@@ -47,6 +47,13 @@
 //   tabs=many             eight more terminals, to see the tab strip overflow
 //   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
 //   tab=last              the tab opened last is shown (with tabs=mixed: the view of ai-127-0-0-1-vnc-5902)
+//   agentcli=codex|opencode|pi  the third tab (tab=3, Copilot CLI by default) is an agent of that CLI; the agenterror=
+//                         and agent= cases below that name the Copilot tab apply to it, and its incident (the
+//                         unchecked output) names that CLI's route
+//   agenterror=keyring|codexhooks|codexcheck  the third tab is refused by Codex's preparation: the login is in the
+//                         system keyring, Codex would not run the guard hooks, the hooks could not be checked
+//   agent=newwarnings     the agent of the third tab was launched with two warnings of its CLI's preparation (with
+//                         agentcli=codex|opencode|pi)
 //   agenterror=1          the Copilot tab (tab=3) fails to start with a long error
 //   agenterror=notloggedin|missing|outside  the Copilot tab (tab=3) is refused: its CLI is not logged in on the core,
 //                         not installed, or found only outside the core's search path
@@ -189,7 +196,7 @@ import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
-import type { AgentEnded, AgentView, AppState, AuditFilter, CoreRow, HoldView, Incident, InstallOutcome, InstallPlan, InstallProbe, PromptsView, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
+import type { AgentCli, AgentEnded, AgentView, AppState, AuditFilter, CoreRow, HoldView, Incident, InstallOutcome, InstallPlan, InstallProbe, PromptsView, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
 import { services } from '../services'
 import { setShownCore, shownCore } from '../api'
 import { itemKey } from '../cores'
@@ -307,14 +314,24 @@ if (userControl)
 let rdpPrompts: RdpQuestion[] = dialog?.startsWith('rdp-') && F.rdpQuestions[dialog.slice(4)] ? [F.rdpQuestions[dialog.slice(4)]] : []
 let linkPrompts: SshLinkQuestion[] = dialog?.startsWith('link-') && F.linkQuestions[dialog.slice(5)] ? [F.linkQuestions[dialog.slice(5)]] : []
 let vncPrompts: VncQuestion[] =dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []
-let incidents: Incident[] = empty ? [] : structuredClone(F.incidents)
+/** The CLI of the third tab (`agentcli=`). */
+const thirdCli: AgentCli = (['codex', 'opencode', 'pi'] as const).find((c) => c === q.get('agentcli')) ?? 'copilot'
+let incidents: Incident[] = empty
+  ? []
+  : structuredClone(F.incidents).map((i) =>
+      i.cli === 'copilot' && thirdCli !== 'copilot'
+        ? { ...i, cli: thirdCli, route: `${thirdCli}_tool`, location: { ...i.location, origin: { ...i.location.origin, cli: thirdCli } } }
+        : i,
+    )
 const agentParam = new Set((q.get('agent') ?? '').split(','))
 let agents: AgentView[] = empty
   ? []
   : F.agents.map((a) => {
+      if (a.cli === 'copilot' && thirdCli !== 'copilot') a = { ...a, cli: thirdCli }
+      if (a.terminal === 'term-agent-2' && agentParam.has('newwarnings')) a = { ...a, launch_warnings: [...(F.NEW_CLI_WARNINGS[thirdCli] ?? [])] }
       if (a.cli === 'claude' && q.get('cd') === '1') a = { ...a, current_directory: F.MOVED_DIRECTORY }
       if (a.cli === 'claude' && agentParam.has('warnings')) a = { ...a, launch_warnings: [...F.LAUNCH_WARNINGS] }
-      if (a.cli === 'copilot' && agentParam.has('waiting')) a = { ...a, ...F.waitingCopilot }
+      if (a.terminal === 'term-agent-2' && agentParam.has('waiting')) a = { ...a, ...F.waitingCopilot }
       return a
     })
 /** How many more times the next answered text question is asked again (what ssh does after a wrong password). */
@@ -827,15 +844,19 @@ mockIPC(
         return { id: `term-shell-${++terminals}` }
       case 'agent_start': {
         const r = args.request as { cli: string }
-        if (r.cli === 'copilot' && q.get('agenterror') === '1') throw { code: 'agent_start_failed', data: { detail: F.AGENT_START_ERROR } }
-        if (r.cli === 'copilot' && q.get('agenterror') === 'notloggedin')
-          throw { code: 'agent_cli_not_logged_in', data: { name: 'GitHub Copilot CLI', command: 'copilot', login_command: 'copilot login' } }
-        if (r.cli === 'copilot' && (q.get('agenterror') === 'missing' || q.get('agenterror') === 'outside'))
+        const third = r.cli === thirdCli
+        const state = F.agentClis(null).find((c) => c.cli === r.cli)!
+        const err = q.get('agenterror') ?? ''
+        if (third && err === '1') throw { code: 'agent_start_failed', data: { detail: F.AGENT_START_ERROR } }
+        if (third && F.CODEX_REFUSALS[err]) throw { code: 'agent_start_failed', data: { detail: F.CODEX_REFUSALS[err] } }
+        if (third && err === 'notloggedin')
+          throw { code: 'agent_cli_not_logged_in', data: { name: state.name, command: state.command, login_command: state.login_command } }
+        if (third && (err === 'missing' || err === 'outside'))
           throw {
             code: 'agent_cli_missing',
-            data: { name: 'GitHub Copilot CLI', command: 'copilot', outside_path: q.get('agenterror') === 'outside' ? '/home/operator/.nvm/versions/node/v22.12.0/bin/copilot' : null },
+            data: { name: state.name, command: state.command, outside_path: err === 'outside' ? `/home/operator/.nvm/versions/node/v22.12.0/bin/${state.command}` : null },
           }
-        if (r.cli === 'copilot' && q.get('agenterror') === 'tools') throw { code: 'tools_failed', data: F.toolsFailures.audit_locked }
+        if (third && err === 'tools') throw { code: 'tools_failed', data: F.toolsFailures.audit_locked }
         return agents.find((a) => a.cli === r.cli) ?? F.agents[0]
       }
       case 'session_view':
@@ -1292,7 +1313,7 @@ async function workspaceScenario(): Promise<void> {
   await until(() => workspace.tabs.length > 0)
   if (x11Param?.startsWith('nodisplay')) void emit('core-x11-notice', { kind: 'no_display', trust: x11Param.endsWith('trusted') ? 'trusted' : 'untrusted' }, F.coreSsh.id)
   openAgentTab('claude', '~/projects/demo-site')
-  openAgentTab('copilot', '~/projects/demo-infra')
+  openAgentTab(thirdCli, '~/projects/demo-infra')
   openSessionTab('ssh-2')
   if (q.get('tabs') === 'many') for (let i = 0; i < 8; i++) openTab()
   if (q.get('coretabs') === '1') {

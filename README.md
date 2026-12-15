@@ -195,8 +195,8 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 server, hooks and instructions generated for that launch. Supported today: Claude Code and GitHub Copilot CLI,
 installed and logged in on the computer where the core runs (not bundled). PartnerIT has no agent loop of its own.
 Codex CLI, OpenCode and the Pi coding agent (`pi`) are in progress: the core reads their login state and prepares
-their launches with the same MCP server, hooks and instructions, tested with the headless test driver; their
-end-to-end runs with the real CLIs are still to pass, and the window cannot start them yet.
+their launches with the same MCP server, hooks and instructions, tested with the headless test driver, and "Start
+agent" lists them with their login state; their end-to-end runs with the real CLIs are still to pass.
 
 ## Protection limits
 

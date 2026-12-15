@@ -434,7 +434,10 @@
   "agent": {
     "cli": {
       "claude": "Claude Code",
-      "copilot": "Copilot CLI"
+      "copilot": "Copilot CLI",
+      "codex": "Codex CLI",
+      "opencode": "OpenCode",
+      "pi": "Pi"
     },
     "start": {
       "entry": "Start agent",
@@ -447,7 +450,8 @@
       "cancel": "Cancel",
       "options": "Agent and directory",
       "notInstalled": "{cli} is not installed on the core in use, so the start will be refused.",
-      "notLoggedIn": "{cli} is not logged in on the core in use, so the start will be refused."
+      "notLoggedIn": "{cli} is not logged in on the core in use, so the start will be refused.",
+      "freeOnly": "{cli} has no provider connected on the core in use, so the agent will run on OpenCode's free models only."
     },
     "starting": "Starting the agent…",
     "guard": {
@@ -494,20 +498,62 @@
       "notLoggedIn": "Not logged in",
       "missing": "Not installed",
       "outsidePath": "Outside the core's search path",
-      "unknown": "Login state unknown"
+      "unknown": "Login state unknown",
+      "freeOnly": "Free models only"
     },
     "cliAdvice": {
-      "outsideBefore": "It was found at",
-      "outsideAfter": ", which is not on the core's search path. Put that directory on PATH in the login profile (~/.profile) of the core's account.",
-      "missingBefore": "Install it on the core's computer where the login shell of the core's account finds it, for example in",
-      "missingAfter": ".",
-      "loginBefore": "Log in on the core's computer, under the core's account, with",
-      "loginAfter": "."
+      "outside": "It was found at {path}, which is not on the core's search path. Put that directory on PATH in the login profile (~/.profile) of the core's account.",
+      "missing": "Install it on the core's computer where the login shell of the core's account finds it, for example in {path}.",
+      "login": "Log in on the core's computer, under the core's account, with {command}.",
+      "loginPi": "Log in on the core's computer, under the core's account, with {command}, or with {inside} inside Pi.",
+      "loginOpencode": "To use your own providers, log in on the core's computer, under the core's account, with {command}."
     },
     "cliList": {
       "title": "Agent CLIs",
       "unread": "The core did not report the state of its agent CLIs.",
       "reading": "Reading the agent CLIs…"
+    },
+    "cliMethod": {
+      "chatgpt": "ChatGPT account",
+      "api_key": "API key",
+      "access_token": "access token",
+      "oauth": "OAuth",
+      "stored_login": "stored login",
+      "credential": "saved credentials",
+      "environment": "environment variable",
+      "variable": "variable {name}",
+      "provider": "provider {name}"
+    },
+    "refusal": {
+      "codexKeyring": "Codex keeps its login in the system keyring, which a launch cannot reach, so the agent was not started.",
+      "codexKeyringFix": "Switch Codex to the file store with {setting} in your Codex {file} and log in again, or set {variable} in the environment of the PartnerIT core.",
+      "codexHooks": "Codex would not run the application's guard hooks ({problems}), so the agent would not be guarded and was not started.",
+      "codexHooksFix": "Codex skips such hooks without a word. An untrusted or modified hook means this Codex computes hook trust differently from the version PartnerIT knows (Codex CLI {version}); a hook that is not loaded or disabled is turned off by a managed or other setting.",
+      "codexSaid": "Codex said: {notes}",
+      "codexHookCheck": "PartnerIT could not check that Codex will run its guard hooks ({why}), so the agent was not started.",
+      "codexHookCheckFix": "Check that Codex CLI works on the core's computer ({command}), then start the agent again."
+    },
+    "warning": {
+      "claudeSettingsUnread": "Your Claude Code settings file {path} could not be read, so plugins and MCP servers the project brings are turned off, even those you chose.",
+      "claudeProjectSettingsUnread": "The project settings file {path} could not be read, so its plugins are not turned off; Claude Code may load them.",
+      "claudeProjectMcpUnread": "The project MCP file {path} could not be read, so its servers are not turned off; Claude Code may load them.",
+      "claudeHooksOff": "Your Claude Code settings turn off all hooks (disableAllHooks), the application's guard hooks too, so the agent is not guarded.",
+      "copilotConfigUnread": "The Copilot config.json at {path} could not be read as JSON, so the working directory is not trusted in advance; Copilot will ask whether to trust it.",
+      "copilotMcpClash": "The project defines an MCP server with the name of your own server {name}; both are turned off in this launch.",
+      "copilotWorkspaceMcpUnread": "The workspace MCP file {path} could not be read, so its servers are not turned off; Copilot may load them.",
+      "copilotHooksOff": "The project settings file {path} turns off all hooks (disableAllHooks), and Copilot CLI has no launch setting that outranks it: in a folder Copilot trusts, the application's guard hooks do not run and the agent is not guarded.",
+      "copilotHookFileName": "Your Copilot hook file {path} has the name of the application's own hook file, so it is not loaded in this launch.",
+      "codexConfigUnread": "Your Codex config.toml at {path} could not be read as TOML, so this launch runs without your Codex settings.",
+      "codexMcpReplaced": "Your Codex MCP server named {name} is replaced in this launch by the application's own server of that name.",
+      "codexRulesFileName": "Your Codex rules file {path} has the name of the application's own rules file, so it is not loaded in this launch.",
+      "opencodeConfigUnread": "Your OpenCode configuration file {path} could not be read ({why}), so this launch runs without it.",
+      "opencodeMcpClash": "The project defines an MCP server with the name of your own OpenCode server {name}; both are turned off in this launch.",
+      "opencodeProjectConfigUnread": "The project's OpenCode configuration file {path} could not be read, so its MCP servers and plugins are not turned off; OpenCode may load them.",
+      "opencodeAllowPolicy": "The project's OpenCode configuration file {path} has a policy that allows {action} for {resource}. In OpenCode a project's policies outrank the launch's, so it can bring back a plugin or MCP server the launch turns off.",
+      "piSettingsUnread": "Your Pi settings file {path} could not be read ({why}), so this launch runs without your Pi settings.",
+      "piMcpReplaced": "Your Pi MCP file {path} defines a server named {name}, which would replace the application's own server, so it is left out of this launch.",
+      "piMcpUnread": "Your Pi MCP file {path} could not be read ({why}), so your own MCP servers are not loaded in this launch.",
+      "noDisplay": "Programs with a graphical interface cannot be shown: {detail}"
     }
   },
   "sessions": {
@@ -728,6 +774,9 @@
       "agent_tool": "tool of the agent",
       "claude_code_tool": "tool of Claude Code",
       "copilot_tool": "tool of Copilot CLI",
+      "codex_tool": "tool of Codex CLI",
+      "opencode_tool": "tool of OpenCode",
+      "pi_tool": "tool of Pi",
       "user_prompt": "prompt of the user",
       "audit_field": "text for the log"
     },

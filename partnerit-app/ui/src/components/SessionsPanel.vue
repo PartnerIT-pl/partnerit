@@ -45,6 +45,8 @@ import { displayTab, openDesktopTab, openSessionTab, workspace } from '../worksp
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { linkDown } from '../link'
 import { app } from '../state'
+import { warningParts } from '../launch-texts.ts'
+import CodeText from './ui/CodeText.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -497,11 +499,11 @@ async function handOver(): Promise<void> {
         <StatusBadge v-else-if="a.guard === 'checking'" icon="clock">{{ t('agent.guard.checkingBadge') }}</StatusBadge>
         <StatusBadge v-else tone="danger" icon="shieldOff">{{ t('agent.guard.notGuardedBadge') }}</StatusBadge>
       </div>
-      <!-- The launch's warnings as the launch wrote them (English), like the sync panel's warnings. -->
+      <!-- The launch's warnings in the user's language where the page knows them (launch-texts.ts), else as sent. -->
       <section v-if="a.launch_warnings.length" class="agent-warnings" :aria-labelledby="`agent-warnings-${a.terminal}`" data-testid="sessions-agent-warnings">
         <h4 :id="`agent-warnings-${a.terminal}`" class="agent-warnings-title"><Icon name="alert" />{{ t('agent.warnings.title') }}</h4>
         <ul>
-          <li v-for="(w, i) in a.launch_warnings" :key="i" data-testid="sessions-agent-warning">{{ w }}</li>
+          <li v-for="(w, i) in a.launch_warnings" :key="i" data-testid="sessions-agent-warning"><CodeText :parts="warningParts(t, w)" /></li>
         </ul>
       </section>
       <p v-if="a.used.length" class="meta">{{ t('sessions.agentUsed', { tools: a.used.join(', ') }) }}</p>

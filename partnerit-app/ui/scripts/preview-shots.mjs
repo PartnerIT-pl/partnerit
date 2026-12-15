@@ -288,7 +288,9 @@ const LINT = `(() => {
   if (strip && scope === document) {
     for (const title of strip.querySelectorAll('.tab-title')) {
       const w = title.getBoundingClientRect().width
-      if (w < parseFloat(getComputedStyle(title).fontSize) * 1.4) out.push('a tab title is squeezed to ' + Math.round(w) + ' px: "' + (title.textContent || '').trim() + '"')
+      // A title that is short in itself ("Pi", job-oltp.2) is narrow without being cut: only a cut one counts.
+      const cut = title.scrollWidth > title.clientWidth + 1
+      if (cut && w < parseFloat(getComputedStyle(title).fontSize) * 1.4) out.push('a tab title is squeezed to ' + Math.round(w) + ' px: "' + (title.textContent || '').trim() + '"')
     }
     // A tab cut by an end of the strip is under that end's fade, so no sliver of it (a lone letter, half an icon) shows.
     const s = strip.getBoundingClientRect()
@@ -729,6 +731,20 @@ const VIEWS = [
   ['agent-start-clis', 'dialog=agent&clis=missing'],
   ['agent-refused-login', 'tab=3&agenterror=notloggedin'],
   ['agent-refused-outside', 'tab=3&agenterror=outside'],
+  // The five agent CLIs (job-oltp.2): the start dialog with every login state, Pi not logged in and OpenCode without a
+  // provider chosen in it, the settings' list, Codex's refusals and Pi's in the tab, the new CLIs' launch warnings in the
+  // tab and in the sessions panel, an incident of a Codex tool.
+  ['clis5-start', 'dialog=agent'],
+  ['clis5-start-mixed', 'dialog=agent&clis=mixed'],
+  ['clis5-start-pi', 'dialog=agent&clis=pi'],
+  ['clis5-start-opencode', 'dialog=agent&clis=opencode'],
+  ['clis5-cores-mixed', 'dialog=cores&clis=mixed'],
+  ['clis5-refused-keyring', 'tab=3&agentcli=codex&agenterror=keyring'],
+  ['clis5-refused-hooks', 'tab=3&agentcli=codex&agenterror=codexhooks'],
+  ['clis5-refused-pi', 'tab=3&agentcli=pi&agenterror=notloggedin'],
+  ['clis5-warnings-codex', 'tab=3&agentcli=codex&agent=newwarnings'],
+  ['clis5-sessions-pi', 'panel=sessions&agentcli=pi&agent=newwarnings&scroll=agents'],
+  ['clis5-incidents-codex', 'view=incidents&agentcli=codex'],
   // A core over SSH (9.7): ssh's questions on the starting screen, over the registration and over the workspace; its
   // notice in the three places a link is made; the link's failures; the settings' row of a core that forwards.
   ['sshlink-hostkey', 'screen=starting&cores=ssh&dialog=link-hostkey'],
@@ -836,7 +852,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
+const CRAMPED = new Set(['install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused'])
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -915,7 +931,12 @@ if (!args.includes('--no-shots')) {
         for (const type of ['keyDown', 'keyUp']) await page('Input.dispatchKeyEvent', { type, windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter', text: type === 'keyDown' ? '\r' : undefined })
         await sleep(400)
       }
-      if (view === 'agent-warnings-open') {
+      // A CLI chosen in the start dialog: its state's message under the choices.
+      if (view === 'clis5-start-pi' || view === 'clis5-start-opencode') {
+        await evaluate(`document.querySelector('[data-testid=agent-cli-${view.slice(12)}]')?.click()`)
+        await sleep(200)
+      }
+      if (view === 'agent-warnings-open' || view === 'clis5-warnings-codex') {
         await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings-toggle]')?.click()`)
         await sleep(200)
       }

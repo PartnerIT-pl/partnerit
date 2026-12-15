@@ -5,9 +5,10 @@
 // only while open; Escape, a click outside and Cancel close it.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { agentClis, cliAdvice, cliStateText, cliTone, readAgentClis } from '../agent-clis'
+import { AGENT_CLIS, agentClis, cliAdvice, cliStateParts, cliTone, readAgentClis, runsWithoutLogin } from '../agent-clis'
 import type { AgentCliState } from '../api'
 import { openAgentTab } from '../workspace'
+import CodeText from './ui/CodeText.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -22,12 +23,16 @@ const directory = choice.directory
 
 // The state of each CLI on the core in use, read as the dialog opens. A CLI the core would refuse (not installed, not
 // logged in) is said under the choice with what to do; the start is still offered, and the tab says the refusal.
+// OpenCode without a provider is not refused: it runs on its free models, which is said as information.
 void readAgentClis()
 const stateOf = (c: AgentCli): AgentCliState | undefined => agentClis.list?.find((s) => s.cli === c)
-const refusal = computed(() => {
+const note = computed(() => {
   const state = stateOf(cli.value)
   const advice = state ? cliAdvice(t, state) : null
-  return state && advice ? { state, advice } : null
+  if (!state || !advice) return null
+  const name = t(`agent.cli.${cli.value}`)
+  if (runsWithoutLogin(state)) return { refused: false, text: t('agent.start.freeOnly', { cli: name }), advice }
+  return { refused: true, text: t(state.installed ? 'agent.start.notLoggedIn' : 'agent.start.notInstalled', { cli: name }), advice }
 })
 
 function start(): void {
@@ -52,22 +57,17 @@ const choice = { cli: ref<AgentCli>('claude'), directory: ref('~') }
         <h2 id="agent-start-title">{{ t('agent.start.title') }}</h2>
       </div>
       <ScrollArea :label="t('agent.start.options')">
-      <fieldset class="choices">
+      <fieldset class="choices agent-clis">
         <legend>{{ t('agent.start.cli') }}</legend>
-        <label v-for="c in (['claude', 'copilot'] as const)" :key="c" class="choice">
+        <label v-for="c in AGENT_CLIS" :key="c" class="choice agent-cli">
           <input v-model="cli" type="radio" name="agent-cli" :value="c" :data-testid="`agent-cli-${c}`" />
-          <span>
-            {{ t(`agent.cli.${c}`) }}
-            <span v-if="stateOf(c)" class="choice-note" :data-tone="cliTone(stateOf(c)!)" :data-testid="`agent-cli-state-${c}`">{{ cliStateText(t, stateOf(c)!) }}</span>
-          </span>
+          <span class="agent-cli-name">{{ t(`agent.cli.${c}`) }}</span>
+          <span v-if="stateOf(c)" class="choice-note" :data-tone="cliTone(stateOf(c)!)" :data-testid="`agent-cli-state-${c}`"><CodeText :parts="cliStateParts(t, stateOf(c)!)" /></span>
         </label>
       </fieldset>
-      <p v-if="refusal" class="message" data-tone="warning" data-testid="agent-cli-refusal">
-        <Icon name="alert" />
-        <span>
-          {{ t(refusal.state.installed ? 'agent.start.notLoggedIn' : 'agent.start.notInstalled', { cli: t(`agent.cli.${cli}`) }) }}
-          {{ refusal.advice.before }} <code class="core-literal">{{ refusal.advice.literal }}</code>{{ refusal.advice.after }}
-        </span>
+      <p v-if="note" class="message" :data-tone="note.refused ? 'warning' : 'info'" :data-testid="note.refused ? 'agent-cli-refusal' : 'agent-cli-limited'">
+        <Icon :name="note.refused ? 'alert' : 'info'" />
+        <span>{{ note.text }} <CodeText :parts="note.advice" /></span>
       </p>
       <FormField id="agent-directory" :label="t('agent.start.directory')" :hint="t('agent.start.directoryHelp')">
         <template #default="{ describedby }">
