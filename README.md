@@ -527,7 +527,8 @@ travels, and a slow link gets a coarser picture until it recovers. When Windows 
 another account is signed in, the agent is told why and asks you first.
 
 **Web** (`tmux_web_*`): PartnerIT starts an installed Chrome, Chromium or Edge headless with a fresh profile that is
-removed when the session ends. Every site new to a session, a certificate, a password, a one-time code and an HTTP
+removed when the session ends. Sites see the browser's ordinary user agent, not its headless one, because some
+sign-in pages give a headless browser no session cookie and then ask you to allow cookies. Every site new to a session, a certificate, a password, a one-time code and an HTTP
 login are questions in the window, and their answers never reach the agent. The agents read the page as text and
 click, type, select and answer dialogs; a click on Delete and the like waits for approval with a picture of the
 element; secrets on a page are redacted. "Show page" opens the page in a tab where you can take control. On Windows the
