@@ -40,7 +40,7 @@ use partnerit_web::{
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -160,6 +160,10 @@ pub struct Session {
     relay_asks: Mutex<HashMap<String, watch::Receiver<Option<bool>>>>,
     /// The suggested name of each download, for a kept download of a local session (its file is the window's).
     download_names: Mutex<HashMap<String, (String, u64)>>,
+    /// The person's own session (`person.rs`, job-w646.6); `None` for an agent's session.
+    person: Option<person::PersonState>,
+    /// Questions about the page open now (a new origin, a certificate, an HTTP login): a hand-over waits for none.
+    questions_open: AtomicUsize,
 }
 
 impl Session {
@@ -272,6 +276,8 @@ pub struct SessionInfo {
     pub view: (u32, u32),
     /// Where the browser runs: `core` or `local`.
     pub placement: &'static str,
+    /// The person's own session: the custody (`person.rs`); `None` for an agent's session.
+    pub person: Option<person::PersonInfo>,
 }
 
 /// A held call through the gate.
@@ -299,6 +305,12 @@ pub enum WaitFor {
     Load,
     Text(String),
     Element { role: Option<String>, name: Option<String> },
+}
+
+/// Who opens a session.
+enum Opener<'a> {
+    Agent(&'a ConversationId),
+    Person(&'a person::PersonOpen),
 }
 
 /// All web sessions of the agents.
@@ -527,6 +539,10 @@ impl WebManager {
                 )
             })
             .map_err(|e| self.busy(s, who, e))
+            .map(|mut t| {
+                t.notes.extend(self.handed_note(s));
+                t
+            })
     }
 
     /// Held by another conversation: nothing was done. Also the person's custody: see `person_refused`.
@@ -622,6 +638,9 @@ impl WebManager {
         if mine.len() == 1 {
             return Ok(mine[0].clone());
         }
+        // Without a name, the person's own sessions are skipped unless handed to the caller (design 7.1): they are named
+        // only on purpose, and then refused with the way to ask for them.
+        let all: Vec<_> = all.into_iter().filter(|s| !self.person_not_for(s, who)).collect();
         match all.len() {
             0 => Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no web session. {}", Self::setup_instructions()))),
             1 => Ok(all[0].clone()),
@@ -858,6 +877,30 @@ impl WebManager {
                 .with("session", json!(name)));
             }
         }
+        let s = self.start_session(&name, url, &origin, purpose, placement, Opener::Agent(who)).await?;
+        let (web, tab) = (s.web.clone(), s.current_tab());
+        let t = self.lease(&s, who, self.settings.load_wait + Duration::from_secs(30))?;
+        s.ctx.note_send();
+        let nav = web.navigate(&tab, url, self.settings.load_wait).await;
+        let mut v = json!({"session": s.name(), "state": "READY", "purpose": purpose, "placement": placement.as_str()});
+        match nav {
+            Ok(n) => {
+                self.navigated_json(&s, &mut v, &n);
+            }
+            Err(e) => {
+                v["load_error"] = json!(self.fail(&s, e).message);
+            }
+        }
+        let mut notes = t.notes.clone();
+        notes.extend(self.person_session_note(&origin, who));
+        self.after(&s, &mut v, None, None, &notes).await;
+        v["next"] = json!("Take a snapshot (tmux_web_snapshot) to read the page and get the references of its elements.");
+        Ok(v)
+    }
+
+    /// Starts the browser of a new session `name` and lists the session (no navigation yet): the agent's open, or the
+    /// person's own session (`person.rs`), which the person holds from the start.
+    async fn start_session(&self, name: &str, url: &str, origin: &str, purpose: &str, placement: Placement, opener: Opener<'_>) -> Result<Arc<Session>, Fail> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let downloads = self.settings.download_root().join(format!("web-{id}"));
         make_private_dir(&self.settings.download_root()).and_then(|_| make_private_dir(&downloads)).map_err(|e| Fail::new(code::NOT_AVAILABLE, "io_error", format!("The session's download directory could not be made: {e}")))?;
@@ -868,7 +911,7 @@ impl WebManager {
         let opts = SessionOptions { launch, download_dir: downloads.clone(), viewport: self.settings.viewport };
         let launched = match placement {
             Placement::Core => WebSession::launch(opts).await.map(|(w, rx)| (w, rx, None)),
-            Placement::Local => match self.local.launch(&name, call_timeout).await {
+            Placement::Local => match self.local.launch(name, call_timeout).await {
                 Ok((browser, events, token)) => match WebSession::start(browser, events, opts).await {
                     Ok((w, rx)) => Ok((w, rx, Some(token))),
                     Err(e) => {
@@ -894,8 +937,10 @@ impl WebManager {
                 return Err(Fail::new(c, kind, format!("The browser could not be started: {e}. {advice}")));
             }
         };
-        let ctx = Arc::new(crate::ctx::new_ctx(id, &name, self.settings.user_id.clone(), &origin));
-        ctx.set_actor(who);
+        let ctx = Arc::new(crate::ctx::new_ctx(id, name, self.settings.user_id.clone(), origin));
+        if let Opener::Agent(who) = &opener {
+            ctx.set_actor(who);
+        }
         let tab = web.first_tab().unwrap_or_default();
         let s = Arc::new(Session {
             ctx: ctx.clone(),
@@ -921,42 +966,46 @@ impl WebManager {
             relay_hosts: Mutex::new(HashMap::new()),
             relay_asks: Mutex::new(HashMap::new()),
             download_names: Mutex::new(HashMap::new()),
+            person: match &opener {
+                Opener::Agent(_) => None,
+                Opener::Person(p) => Some(person::PersonState::new(p)),
+            },
+            questions_open: AtomicUsize::new(0),
         });
         let exe = web.browser().executable().clone();
         event(&self.audit, &ctx, Event::SessionOpened { transport: "web".into() });
-        record(
-            &self.audit,
-            &ctx,
-            "web_opened",
-            json!({"url": origin_and_path(url), "origin": origin, "purpose": purpose, "browser": format!("{:?}", exe.kind).to_lowercase(), "version": web.browser().version(), "placement": placement.as_str()}),
-        );
+        let mut opened = json!({"url": origin_and_path(url), "origin": origin, "purpose": purpose, "browser": format!("{:?}", exe.kind).to_lowercase(), "version": web.browser().version(), "placement": placement.as_str()});
+        if let Opener::Person(p) = &opener {
+            // The person's own session (design 6.3): `opened_by: "user"` and no conversation.
+            opened["opened_by"] = json!("user");
+            opened["by"] = json!(p.by);
+            if let Some(h) = &p.host_id {
+                opened["host_id"] = json!(h);
+            }
+        }
+        record_with(&self.audit, &ctx.audit_context(), name, "web_opened", opened);
         // The application's known certificates, decided ahead (a changed one is asked again).
         for (o, fp) in self.known.all() {
             web.decide_certificate(&o, &fp, true);
         }
-        // The starting origin: the agent named it.
-        web.decide_origin(&origin, true);
-        record(&self.audit, &ctx, "web_origin_allowed", json!({"origin": origin, "by": "agent", "cause": "open", "top_level": true}));
+        // The starting origin: the agent named it, or the person chose the panel (the chosen panel counts as an address
+        // the person typed, design 4.2).
+        web.decide_origin(origin, true);
+        let by = if matches!(opener, Opener::Person(_)) { "user" } else { "agent" };
+        record_with(&self.audit, &ctx.audit_context(), name, "web_origin_allowed", json!({"origin": origin, "by": by, "cause": "open", "top_level": true}));
+        if let Opener::Person(p) = &opener {
+            // A new key: no lease exists for it, so the hold cannot be refused. The person has control from the start
+            // (the pause of work package 8.3, which lets the window's input, address bar and tabs through).
+            let _ = self.book.leases().hold_for_person(&s.id(), &p.by);
+            s.paused.store(true, Ordering::SeqCst);
+            *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some((p.by.clone(), now_ms()));
+        }
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
-        self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
+        self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(name);
         self.spawn_events(&s, rx);
         self.watch_end(&s);
         self.bump();
-        let t = self.lease(&s, who, self.settings.load_wait + Duration::from_secs(30))?;
-        s.ctx.note_send();
-        let nav = web.navigate(&tab, url, self.settings.load_wait).await;
-        let mut v = json!({"session": s.name(), "state": "READY", "purpose": purpose, "placement": placement.as_str()});
-        match nav {
-            Ok(n) => {
-                self.navigated_json(&s, &mut v, &n);
-            }
-            Err(e) => {
-                v["load_error"] = json!(self.fail(&s, e).message);
-            }
-        }
-        self.after(&s, &mut v, None, None, &t.notes).await;
-        v["next"] = json!("Take a snapshot (tmux_web_snapshot) to read the page and get the references of its elements.");
-        Ok(v)
+        Ok(s)
     }
 
     fn navigated_json(&self, s: &Session, v: &mut Value, n: &Navigated) {
@@ -1035,7 +1084,7 @@ impl WebManager {
                 }
             }
             SessionEvent::Dialog(d) => {
-                record(&self.audit, &s.ctx, "web_dialog", json!({"kind": d.kind, "outcome": "opened", "by": "page"}));
+                record_with(&self.audit, &self.context_now(s), &s.name(), "web_dialog", json!({"kind": d.kind, "outcome": "opened", "by": "page"}));
                 self.bump();
             }
             SessionEvent::DialogClosed { .. } => self.bump(),
@@ -1078,7 +1127,7 @@ impl WebManager {
                 } else {
                     path
                 };
-                record(&self.audit, &s.ctx, "web_download", json!({"outcome": if refused { "removed" } else if completed { "completed" } else { "failed" }}));
+                record_with(&self.audit, &self.context_now(s), &s.name(), "web_download", json!({"outcome": if refused { "removed" } else if completed { "completed" } else { "failed" }}));
                 if let (false, true, Some(p)) = (refused, completed, path) {
                     // A small download can finish before the user has answered: it waits for the answer.
                     let decided = s.download_decisions.lock().unwrap_or_else(|p| p.into_inner()).get(&id).copied();
@@ -1097,7 +1146,7 @@ impl WebManager {
                 }
             }
             SessionEvent::Crashed { .. } => {
-                record(&self.audit, &s.ctx, "web_crashed", json!({}));
+                record_with(&self.audit, &self.context_now(s), &s.name(), "web_crashed", json!({}));
                 self.bump();
             }
             SessionEvent::BrowserEnded { .. } => {}
@@ -1114,6 +1163,7 @@ impl WebManager {
     }
 
     async fn ask_origin(&self, s: &Arc<Session>, n: partnerit_web::NavigationRequest) {
+        let _open = person::QuestionOpen::new(s);
         let q = OriginQuestion {
             session: s.name(),
             purpose: s.purpose.clone(),
@@ -1140,6 +1190,7 @@ impl WebManager {
     }
 
     async fn ask_certificate(&self, s: &Arc<Session>, c: partnerit_web::CertificateQuestion) {
+        let _open = person::QuestionOpen::new(s);
         let Some(fp) = c.fingerprint.clone() else {
             // The application's own connection could not read the certificate: nothing to show the user or to
             // remember, so it is refused (deliberate: accepting an unseen certificate would be a blind exception).
@@ -1175,6 +1226,7 @@ impl WebManager {
     }
 
     async fn ask_auth(&self, s: &Arc<Session>, a: partnerit_web::AuthRequest) {
+        let _open = person::QuestionOpen::new(s);
         let q = AuthQuestion { session: s.name(), purpose: s.purpose.clone(), origin: a.origin.clone(), url: a.url.clone(), realm: a.realm.clone(), scheme: a.scheme.clone(), proxy: a.proxy };
         let outcome = match self.ask(self.responder.auth(q)).await {
             Some(AuthAnswer::Provide { username, password }) => {
@@ -1343,7 +1395,11 @@ impl WebManager {
         if let Some(t) = &s.local_token {
             self.local.forget(t);
         }
-        record(&self.audit, &s.ctx, "web_ended", json!({"code": code, "reason": reason}));
+        let mut ended = json!({"code": code, "reason": reason});
+        if s.person.is_some() {
+            ended["opened_by"] = json!("user");
+        }
+        record_with(&self.audit, &self.context_now(s), &s.name(), "web_ended", ended);
         event(&self.audit, &s.ctx, Event::SessionClosed { reason: reason.to_string() });
         let _ = std::fs::remove_dir_all(&s.downloads);
         for h in std::mem::take(&mut *s.tasks.lock().unwrap_or_else(|p| p.into_inner())) {
@@ -2113,6 +2169,9 @@ impl WebManager {
             .list()
             .into_iter()
             .map(|i| {
+                if let Some(row) = self.person_row(&i, who) {
+                    return row;
+                }
                 let lease = match &i.holder {
                     None => "free".to_string(),
                     Some(h) if h == who => "this conversation".to_string(),
@@ -2156,6 +2215,7 @@ impl WebManager {
                     paused_since_ms: paused.map(|p| p.1),
                     view: ((f64::from(w) * d).round() as u32, (f64::from(h) * d).round() as u32),
                     placement: s.placement.as_str(),
+                    person: self.person_info(&s),
                 }
             })
             .collect()
@@ -2172,8 +2232,8 @@ impl WebManager {
                 Ok(json!({"session": s.name(), "lease": "released"}))
             }
             ReleaseOutcome::ReturnedToPerson => {
-                s.ctx.set_actor(who);
-                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "session_returned", json!({"reason": "released"}));
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "session_returned", json!({"reason": "released", "from": who.as_str()}));
+                self.back_with_person(&s);
                 self.bump();
                 Ok(json!({"session": s.name(), "lease": "released; the session is back with the person"}))
             }
@@ -2187,6 +2247,9 @@ impl WebManager {
         let s = self.resolve(who, name)?;
         {
             let _t = self.lease(&s, who, Duration::ZERO)?;
+        }
+        if s.person.is_some() {
+            return Err(self.person_close_refused(&s, who));
         }
         let n = s.name();
         record_with(&self.audit, &s.ctx.context_for(who), &n, "web_disconnect", json!({"by": "agent"}));
@@ -2235,6 +2298,11 @@ impl WebManager {
     pub async fn resume_by_user(&self, name: &str) -> Option<usize> {
         let s = self.by_name(name)?;
         if !s.paused() {
+            return None;
+        }
+        // The person's own session that nobody holds for them stays in the person's control: only a hand-over (the
+        // agent's request, granted) ends it.
+        if self.book.leases().person_hold(&s.id()).is_some_and(|h| h.delegate.is_none()) {
             return None;
         }
         let mut edits = Vec::new();
@@ -2530,6 +2598,9 @@ pub fn find_element(snapshot: &str, role: Option<&str>, name: Option<&str>) -> O
     }
     None
 }
+
+mod person;
+pub use person::{PersonInfo, PersonOpen, PersonOpened};
 
 #[cfg(test)]
 mod gate_tests;

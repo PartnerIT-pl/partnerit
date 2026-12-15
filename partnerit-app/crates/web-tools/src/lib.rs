@@ -26,7 +26,7 @@ pub mod relay_rule;
 pub mod responder;
 pub mod tools;
 
-pub use manager::{default_name, find_element, DownloadListener, KeptDownload, RelayRefusal, Session, SessionInfo, WaitFor, WebManager, WebSettings};
+pub use manager::{default_name, find_element, DownloadListener, KeptDownload, PersonInfo, PersonOpen, PersonOpened, RelayRefusal, Session, SessionInfo, WaitFor, WebManager, WebSettings};
 pub use local::{LocalBrowsers, Placement, Plugged, WindowLink};
 pub use partnerit_desktop_tools::{code, Fail};
 pub use responder::*;

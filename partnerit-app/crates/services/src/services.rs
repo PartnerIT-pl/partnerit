@@ -933,6 +933,9 @@ impl Services {
         }
         web.mgr.set_approvals(approvals.clone());
         partnerit_web_tools::register_tools(host.registry(), &web.mgr).map_err(|e| format!("the web tools: {e:?}"))?;
+        // The person's own web sessions for `session_request` (`web_person.rs`, job-w646.6).
+        let web_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = web.mgr.clone();
+        handover.add_family(Arc::downgrade(&web_persons));
 
         // VNC (work package 3.3, `vnc.rs`): the same approvals as SSH and RDP; a remote server is reached through a tunnel
         // the SSH layer opens (`via`); the incident sink is set below with SSH's.
@@ -1804,6 +1807,7 @@ mod tests {
             paused_since_ms: None,
             view: (1280, 800),
             placement: "core",
+            person: None,
         };
         let v = hold_view(&status(Some("web-2")), None, &[], &[], &[], &[web]);
         assert_eq!(v.origin, OriginView::Web { session: "ai-web-panel".into(), origin: Some("https://panel.example.test".into()) });

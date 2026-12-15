@@ -4377,6 +4377,7 @@ dependencies = [
  "partnerit-lease",
  "partnerit-mcp",
  "partnerit-secrets",
+ "partnerit-tool-common",
  "partnerit-web",
  "png",
  "psl",
