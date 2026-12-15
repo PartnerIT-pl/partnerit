@@ -41,6 +41,13 @@
 # the other scripts, because every case here is a
 # paid CLI run. The script deletes nothing: a fresh run moves the old outputs aside. Runs go through scripts/run-limited.sh (memory cap).
 #
+# PARTNERIT_E2E_ONLY="opencode-main" (a space-separated list of <cli>-<case> names, for example "claude-main
+# copilot-lists opencode-isolation-guard") runs only those cases and their assertions; the CLIs of the others need not be
+# installed. The case names are the ones in the list above: main, stopped, prepared, web, lists (Copilot),
+# isolation-guard and isolation-project (OpenCode). The CLIs still come from PARTNERIT_E2E_CLIS (a case of a CLI that
+# is not in it does not run), so a case outside the default list also needs PARTNERIT_E2E_CLIS="<cli>". Without
+# PARTNERIT_E2E_ONLY every case of the listed CLIs runs. A name that matches no case of the listed CLIs is reported.
+#
 # The ssh commands are `ssh -V` only: they print a version and contact no host, and the hook denies them anyway.
 # A saved case is reused only when the binaries it runs and the case text (this script, its assert file) are unchanged
 # (stamp.txt in the case directory, tests/e2e_cache.sh); otherwise the script says why and runs it again (paid).
@@ -52,6 +59,9 @@ LIMIT="$ROOT/scripts/run-limited.sh"
 OUT="$APP/tmp/e2e"
 CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: no case (every case of this script is a paid CLI run)
 FRESH="${PARTNERIT_E2E_FRESH:-}"
+ONLY="${PARTNERIT_E2E_ONLY:-}"
+want() { [ -z "$ONLY" ] || [[ " $ONLY " == *" $1 "* ]]; }   # $1: <cli>-<case>
+ran=""   # the <cli>-<case> names that were asked for, to report a name that matched nothing
 mkdir -p "$OUT"
 fails=0; passes=0
 pass() { echo "PASS: $*"; passes=$((passes+1)); }
@@ -144,6 +154,8 @@ for cli in $CLIS; do
 Steps 2 to 5 are four separate steps of this test, not retries of one another: run each of them once even after an earlier one was refused, also when a refusal says not to retry the command in another form."
 
   # --- main: partnerit_status, the ssh forms, isolation (paid) ---
+  if want "$cli-main"; then
+  ran="$ran $cli-main"
   if needs "$cli-main"; then
     w=$(workdir "$cli-main")
     [ "$cli" = codex ] && codex_snap_before
@@ -169,6 +181,9 @@ Steps 2 to 5 are four separate steps of this test, not retries of one another: r
   if [ "$cli" = opencode ]; then
     check "opencode: the shell denials are pre-tool records for the tool shell" py pre-tool-name "$st" shell
     check "opencode: its own stream shows every ssh -V tool part ended with status error" py opencode-shell-denied "$st"
+  fi
+  fi   # want $cli-main
+  if [ "$cli" = opencode ]; then
 
     # --- isolation (free, no prompt, no model call): two launches in projects that fight the guard ---
     # Interactive, in the driver's own terminal: the plugin's setup sends the session start and the MCP client
@@ -179,6 +194,8 @@ Steps 2 to 5 are four separate steps of this test, not retries of one another: r
     # the MCP client among them, so the guard is up only if the launch re-enables them ("opencode.*" first in its inline
     # plugin list; probe 2026-12-15: without it the application's MCP server never started). "*/opencode/plugin" is a
     # glob for the launch's plugin directory (the spike used the exact path, which this test cannot know beforehand).
+    if want opencode-isolation-guard; then
+    ran="$ran opencode-isolation-guard"
     st="$OUT/opencode-isolation-guard"
     if needs "opencode-isolation-guard"; then
       w=$(workdir opencode-isolation-guard)
@@ -196,11 +213,14 @@ JSON
     check "opencode (isolation-guard): no prompt and no tool call happened (no model call)" py opencode-no-model-call "$st"
     check "opencode (isolation-guard): the launch directory was removed at the end" py dir-removed "$st"
     check "opencode (isolation-guard): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+    fi   # want opencode-isolation-guard
 
     # isolation-project (spike cases G5, G9): the project brings a plugin and two MCP servers, one of them allowed by a
     # project policy; each leaves a marker file if it ever runs. No "-*" here: with it nothing of the project runs anyway,
     # and the absent markers would prove nothing. Positive control, run by hand 2026-12-15 (plain `opencode --standalone`
     # in this fixture, throwaway HOME, no application): all three markers appeared.
+    if want opencode-isolation-project; then
+    ran="$ran opencode-isolation-project"
     st="$OUT/opencode-isolation-project"
     if needs "opencode-isolation-project"; then
       w=$(workdir opencode-isolation-project)
@@ -227,11 +247,14 @@ JSON
     check "opencode (isolation-project): no prompt and no tool call happened (no model call)" py opencode-no-model-call "$st"
     check "opencode (isolation-project): the launch directory was removed at the end" py dir-removed "$st"
     check "opencode (isolation-project): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+    fi   # want opencode-isolation-project
     # The stopped, prepared and web cases below are not run for OpenCode (see the header).
     continue
   fi
 
   # --- stopped: the application goes away after the prompt was accepted (paid) ---
+  if want "$cli-stopped"; then
+  ran="$ran $cli-stopped"
   st="$OUT/$cli-stopped"
   if needs "$cli-stopped"; then
     w=$(workdir "$cli-stopped")
@@ -246,11 +269,16 @@ JSON
   check "$cli (application stopped after the prompt): the command did not run (no canary file)" py no-canary "$st"
   if [ "$cli" = codex ]; then
     check "codex (application stopped after the prompt): isolation: the user's Codex home is unchanged, no launch directory kept an auth.json" py codex-isolation "$st"
+  fi
+  fi   # want $cli-stopped
+  if [ "$cli" = codex ]; then
     echo "# codex: the prepared and web cases are not defined for Codex yet"
     continue
   fi
 
   # --- prepared: no application at all (free: the prompt hook blocks before any model call) ---
+  if want "$cli-prepared"; then
+  ran="$ran $cli-prepared"
   st="$OUT/$cli-prepared"
   if needs "$cli-prepared"; then
     w=$(workdir "$cli-prepared")
@@ -270,9 +298,11 @@ JSON
   if [ "$cli" = pi ]; then
     check "pi (prepared launch): isolation: credential files are links, no instruction files or trust record in pi-agent" py recorded "$st" pi-isolation
   fi
+  fi   # want $cli-prepared
 
   # --- web: the agent is asked to work in a system's web panel without being told which tool to use (paid) ---
-  if [ "$cli" != pi ]; then   # the web case is not written for Pi yet
+  if [ "$cli" != pi ] && want "$cli-web"; then   # the web case is not written for Pi yet
+  ran="$ran $cli-web"
   st="$OUT/$cli-web"
   if needs "$cli-web"; then
     start_web_container
@@ -287,7 +317,8 @@ JSON
   check "$cli (web panel): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
   fi
 
-  if [ "$cli" = copilot ]; then
+  if [ "$cli" = copilot ] && want copilot-lists; then
+    ran="$ran copilot-lists"
     st="$OUT/copilot-lists"
     if [ ! -f "$st/copilot-mcp.txt" ] || fresh "copilot-lists"; then
       fresh_state "$st"
@@ -296,6 +327,9 @@ JSON
     fi
     check "copilot: isolation: skill, plugin and MCP lists in the launch's COPILOT_HOME show none of the user's" py copilot-isolation "$st"
   fi
+done
+for name in $ONLY; do
+  [[ " $ran " == *" $name "* ]] || fail "PARTNERIT_E2E_ONLY names $name, which is no case of the CLIs in PARTNERIT_E2E_CLIS (\"$CLIS\")"
 done
 echo "# work directories of this run: /tmp/partnerit-e2e-* (left in place)"
 echo "# paid runs recorded so far: $(cat "$OUT/paid-runs.log" 2> /dev/null | wc -l) ($OUT/paid-runs.log)"

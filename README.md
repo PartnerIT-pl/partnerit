@@ -691,6 +691,10 @@ are not in the default list of CLIs (`claude copilot`); their cases run with, fo
 `PARTNERIT_E2E_CLIS="codex opencode pi" PARTNERIT_E2E_FRESH=1 bash partnerit-app/tests/e2e-agents.sh` (Codex with its
 default model, OpenCode with a free model, Pi with `anthropic/claude-haiku-4-5`). Copilot CLI runs on its default model;
 `PARTNERIT_E2E_COPILOT_MODEL=<provider>/<model id>` runs its cases on another one, for example a BYOK model of your own.
+In `e2e-agents.sh`, `PARTNERIT_E2E_ONLY` names cases as `<cli>-<case>` (`claude-main`, `codex-stopped`, `copilot-web`,
+`opencode-isolation-guard`, ...), so one CLI case runs without the paid cases of the others, for example
+`PARTNERIT_E2E_CLIS=opencode PARTNERIT_E2E_ONLY="opencode-main" bash partnerit-app/tests/e2e-agents.sh` (a free model).
+The CLI must also be in `PARTNERIT_E2E_CLIS`; a name that matches no case there is reported as a failure.
 
 | Script | What it covers |
 |---|---|
