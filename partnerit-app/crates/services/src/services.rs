@@ -132,6 +132,9 @@ pub struct Running {
     pub systems: Option<Arc<Registry>>,
     /// The knowledge base; `None` when it could not be opened. Used by the attach command (`registry.rs`).
     pub kb: Option<Arc<Kb>>,
+    /// The Beads databases; `None` when the bundled `bd` or the data root is not usable. Used by the deletion of a system
+    /// (`registry.rs`) to remove the system's database.
+    pub beads: Option<partnerit_beads::Beads>,
     /// The knowledge layer of the agents' tools (settings of the collection); `None` when the registry or the knowledge
     /// base is not open.
     pub knowledge: Option<Arc<partnerit_kb_tools::KnowledgeLayer>>,
@@ -992,6 +995,7 @@ impl Services {
         };
         let observer = systems.as_ref().map(|s| observe_connects(&self.me, &host, &ssh, s, core_ref(&self.core)));
         let kb_beads = beads.clone();
+        let beads_store = beads.clone();
 
         // The synchronisation, then the sink chain of the incident routes: the queue first, then the store with its audit
         // record. Without a login (the development build) or when the synchronisation cannot start, the store alone.
@@ -1143,6 +1147,7 @@ impl Services {
             agents,
             systems,
             kb,
+            beads: beads_store,
             knowledge,
             kb_watcher,
             connection_recorder,

@@ -87,12 +87,32 @@
 //!   (`data.prefix`), `registry_unknown_host`, `registry_unknown_system`, `registry_error` (anything else, for example a file
 //!   that cannot be written). The error `registry_host_in_other_system` no longer exists.
 //!
+//! - `registry_system_rename {system, name}` -> `SystemHead`: renames a local system (the name rule of `partnerit-systems`;
+//!   a name that looks like a secret is refused). The system's generated document is written again with the new name
+//!   when the knowledge base is open (a failure there does not undo the rename). Errors: `system_not_found`,
+//!   `registry_invalid` (`data.field` = `system name`), `registry_unavailable`, `registry_error`.
+//! - `registry_system_delete {system, confirmName}` -> `{system, unassignedHosts:[hostId], removed:{knowledge, issues}}`:
+//!   deletes a system for good (owner's decision, 2026-12-15), whatever it holds. `confirmName` must be the system's
+//!   current name exactly (the window has the person type it): otherwise `system_name_mismatch`, and nothing changes.
+//!   In this order: the system's issue database is removed (`system_busy` when a `bd` command of this core is running on
+//!   it: nothing changed yet); every host is taken out of the system (the hosts stay, in "hosts without a system"); the
+//!   registry entry is removed and a tombstone kept, so that no later attach, adoption or upload brings it back; the
+//!   system's knowledge (generated document, notes, agents' facts of its placements, the content of its changes) and
+//!   its collection settings are removed; the documents of the hosts that left are written again. The registry's change
+//!   list carries `host_unassigned` for each host and `system_deleted`, which the synchronisation uploads: the server
+//!   then removes what it holds of the system (registry, knowledge, issues) and refuses later items about it.
+//!   `removed.knowledge` is true when the knowledge base or the settings held anything of the system, `removed.issues`
+//!   when an issue database existed. The audit log gets `system_deleted` (`system_id`, `data.name`, `data.hosts`; no
+//!   content). Other cores that still hold the system keep their copy: it is not deleted from a distance. Errors:
+//!   `system_not_found`, `system_name_mismatch`, `system_busy`, `registry_unavailable`, `registry_error` (`data.detail`).
+//!
 //! What the library records stays as it is: the registry keeps its own change list (`system_created`,
 //! `host_assigned`, `host_unassigned`) and the knowledge base records `host_placed` and `document_regenerated`; the
 //! audit log gets nothing from these commands.
 
 use std::sync::Arc;
 
+use partnerit_audit::{Context, Event};
 use partnerit_feed::partnerit_kb::{DocumentWrite, Kb, Target};
 use partnerit_feed::partnerit_systems::{Host, Registry, System};
 use partnerit_feed::{AttachError, Lookup};
@@ -379,7 +399,7 @@ pub fn registry_error(e: partnerit_feed::partnerit_systems::Error) -> ApiError {
         E::Invalid { what, reason, .. } => ApiError::with("registry_invalid", json!({ "detail": format!("{what} is not valid: {reason}"), "field": what })),
         E::DuplicatePrefix(p) => ApiError::with("registry_prefix_taken", json!({ "prefix": p })),
         E::UnknownHost(_) => ApiError::new("registry_unknown_host"),
-        E::UnknownSystem(_) => ApiError::new("registry_unknown_system"),
+        E::UnknownSystem(_) | E::DeletedSystem(_) => ApiError::new("registry_unknown_system"),
         other => detail("registry_error", other),
     }
 }
@@ -440,6 +460,90 @@ pub fn host_unassign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system
     Ok(Placement { system: system.as_ref().map(head_of), host: host_row(&host, &registry.clones()), documents })
 }
 
+/// What [`system_delete`] removed (see the module documentation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemDeletion {
+    pub system: String,
+    pub unassigned_hosts: Vec<String>,
+    pub removed: Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Removed {
+    pub knowledge: bool,
+    pub issues: bool,
+}
+
+/// The name of a deleted system, for the audit record.
+pub struct DeletedInfo {
+    pub name: String,
+}
+
+fn io_detail(what: &str, e: impl std::fmt::Display) -> ApiError {
+    detail("registry_error", format!("{what}: {e}"))
+}
+
+/// Deletes a system (see the module documentation). Every store is optional: a store that is not open has nothing to remove.
+pub fn system_delete(
+    registry: &Registry,
+    kb: Option<&Kb>,
+    settings: Option<&partnerit_kb_tools::Settings>,
+    beads: Option<&partnerit_beads::Beads>,
+    system_id: &str,
+    confirm_name: &str,
+    by: &str,
+) -> Result<(SystemDeletion, DeletedInfo), ApiError> {
+    let system = registry.system(system_id).ok_or_else(|| ApiError::new("system_not_found"))?;
+    if confirm_name.trim() != system.name {
+        return Err(ApiError::new("system_name_mismatch"));
+    }
+    // The issue database first: a command running on it refuses the whole deletion while nothing has changed. The
+    // registry's write is the commit point; a failure of it (the disk) after this step leaves the system without its issues.
+    let issues = match beads {
+        Some(b) => b.remove_system_database(&system.id).map_err(|e| match e {
+            partnerit_beads::Error::Busy(_) => ApiError::new("system_busy"),
+            other => io_detail("the issue database could not be removed", other),
+        })?,
+        None => false,
+    };
+    let deletion = registry.delete_system(&system.id, by).map_err(registry_error)?;
+    let mut knowledge = false;
+    if let Some(kb) = kb {
+        knowledge |= kb.delete_system(&system.id).map_err(|e| io_detail("the knowledge of the system could not be removed", e))?;
+    }
+    if let Some(settings) = settings {
+        knowledge |= settings
+            .remove(&partnerit_kb_tools::SettingsTarget::System(system.id.clone()))
+            .map_err(|e| io_detail("the collection settings could not be removed", e))?;
+    }
+    // The documents of the hosts that left no longer list the system. A failure does not undo the deletion.
+    if let Some(kb) = kb {
+        let catalog = partnerit_feed::catalog_of(registry);
+        for host in &deletion.unassigned_hosts {
+            if let Ok(target) = Target::host(host) {
+                if let Err(e) = kb.write_document(&target, &catalog) {
+                    eprintln!("[PartnerIT] the document of a host that left a deleted system could not be written again: {e}");
+                }
+            }
+        }
+    }
+    Ok((SystemDeletion { system: system.id, unassigned_hosts: deletion.unassigned_hosts, removed: Removed { knowledge, issues } }, DeletedInfo { name: system.name }))
+}
+
+/// Renames a system and writes its document again (a failure of that is only logged).
+pub fn system_rename(registry: &Registry, kb: Option<&Kb>, system_id: &str, name: &str) -> Result<SystemHead, ApiError> {
+    registry.system(system_id).ok_or_else(|| ApiError::new("system_not_found"))?;
+    registry.rename_system(system_id, name).map_err(registry_error)?;
+    let system = registry.system(system_id).ok_or_else(|| ApiError::new("system_not_found"))?;
+    if let (Some(kb), Ok(target)) = (kb, Target::system(system_id)) {
+        if let Err(e) = kb.write_document(&target, &partnerit_feed::catalog_of(registry)) {
+            eprintln!("[PartnerIT] the document of a renamed system could not be written again: {e}");
+        }
+    }
+    Ok(head_of(&system))
+}
+
 fn local(services: &Services) -> Result<(Arc<Registry>, Option<Arc<Kb>>), ApiError> {
     let running = services.require_login()?;
     let systems = running.systems.clone().ok_or_else(|| detail("registry_unavailable", "the registry of hosts and systems is not open"))?;
@@ -490,6 +594,44 @@ pub async fn registry_host_unassign(services: &Arc<Services>, host_id: String, s
     rt::spawn_blocking(move || {
         let (registry, kb) = local(&services)?;
         host_unassign(&registry, kb.as_deref(), &host_id, &system_id)
+    })
+    .await
+    .map_err(|_| ApiError::new("unknown"))?
+}
+
+/// Renames a local system.
+pub async fn registry_system_rename(services: &Arc<Services>, system: String, name: String) -> Result<SystemHead, ApiError> {
+    let services = services.clone();
+    rt::spawn_blocking(move || {
+        let (registry, kb) = local(&services)?;
+        system_rename(&registry, kb.as_deref(), &system, &name)
+    })
+    .await
+    .map_err(|_| ApiError::new("unknown"))?
+}
+
+/// The audit record of a deleted system: `system_id` of the context, `data.name`, `data.hosts` (the number of hosts that left).
+pub const SYSTEM_DELETED: &str = "system_deleted";
+
+/// Deletes a system for good (see the module documentation).
+pub async fn registry_system_delete(services: &Arc<Services>, system: String, confirm_name: String) -> Result<SystemDeletion, ApiError> {
+    let services = services.clone();
+    rt::spawn_blocking(move || {
+        let (registry, kb) = local(&services)?;
+        let running = services.require_login()?;
+        let settings = running.knowledge.as_ref().map(|k| k.settings());
+        let by = services.user_label();
+        let (done, info) = system_delete(&registry, kb.as_deref(), settings, running.beads.as_ref(), &system, &confirm_name, &by)?;
+        // The deletion is stored; a log that cannot be written must not turn it into an error for the user.
+        let ctx = Context { user_id: Some(by), system_id: Some(done.system.clone()), ..Context::default() };
+        let data = json!({ "name": info.name, "hosts": done.unassigned_hosts.len() });
+        if let Err(e) = running.audit().append(&ctx, Event::Unknown { kind: SYSTEM_DELETED.into(), data }) {
+            eprintln!("[PartnerIT] the record {SYSTEM_DELETED} could not be written to the audit log: {e}");
+        }
+        if let Some(kb) = &kb {
+            crate::kb_view::send(&**services.ui(), crate::kb_view::Changed { kb_seq: kb.last_change(), settings: true, ..Default::default() });
+        }
+        Ok(done)
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?
@@ -723,6 +865,80 @@ mod tests {
         let p = system_create(&f.registry, None, &a.id, "Shop", "shop", None, BY).unwrap();
         assert_eq!(p.host.duplicate_of.len(), 1);
         assert_eq!(systems_list(&f.registry)[0].hosts[0].duplicate_of[0].host_id, b.id);
+    }
+
+    #[test]
+    fn a_system_is_deleted_with_its_knowledge_after_its_name_is_typed() {
+        use partnerit_feed::partnerit_kb::{NoteInput, NoteKind};
+        use partnerit_kb_tools::{Settings, SettingsTarget, Switches, SETTINGS_FILE};
+        let f = fixture();
+        let settings = Settings::new(f.kb.root().join(SETTINGS_FILE));
+        let a = host(&f.registry, 1, "web01");
+        let b = host(&f.registry, 2, "db01");
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
+        host_assign(&f.registry, Some(&f.kb), &b.id, &shop.id).unwrap();
+        let other = f.registry.create_system("Other", "other", None, BY).unwrap();
+        host_assign(&f.registry, Some(&f.kb), &a.id, &other.id).unwrap();
+        let input = NoteInput { kind: NoteKind::Conclusion, text: "nginx terminates TLS.".into(), basis: "config".into(), author: "claude:conv-example".into(), refs: vec![] };
+        f.kb.add_note(&Target::host(&a.id).unwrap(), Some(&shop.id), &input).unwrap();
+        settings.set(&SettingsTarget::System(shop.id.clone()), Switches { disabled: vec!["linux.packages".into()], collection_disabled: false }).unwrap();
+        let system_dir = f.kb.root().join("systems").join(&shop.id);
+        assert!(system_dir.is_dir());
+
+        // Not the name, not the system: refused with nothing changed.
+        let e = system_delete(&f.registry, Some(&f.kb), Some(&settings), None, &shop.id, "shop", BY).err().unwrap();
+        assert_eq!(e.code, "system_name_mismatch");
+        let e = system_delete(&f.registry, Some(&f.kb), Some(&settings), None, &shop.id, "", BY).err().unwrap();
+        assert_eq!(e.code, "system_name_mismatch");
+        let e = system_delete(&f.registry, Some(&f.kb), Some(&settings), None, "0b0e4c1a-5f2d-4c3b-9a1e-7d6c5b4a3f21", "Shop", BY).err().unwrap();
+        assert_eq!(e.code, "system_not_found");
+        assert_eq!(f.registry.systems().len(), 2);
+        assert!(system_dir.is_dir());
+        assert!(!f.registry.is_deleted(&shop.id));
+
+        let (done, info) = system_delete(&f.registry, Some(&f.kb), Some(&settings), None, &shop.id, " Shop ", BY).unwrap();
+        assert_eq!(done.system, shop.id);
+        assert_eq!(done.unassigned_hosts, [a.id.clone(), b.id.clone()]);
+        assert_eq!(done.removed, Removed { knowledge: true, issues: false });
+        assert_eq!(info.name, "Shop");
+        let json = serde_json::to_value(&done).unwrap();
+        assert_eq!(json["unassignedHosts"].as_array().unwrap().len(), 2);
+        assert_eq!(json["removed"], serde_json::json!({"knowledge": true, "issues": false}));
+        assert!(!system_dir.exists());
+        assert_eq!(settings.switches(&a.id, Some(&shop.id)), Switches::default());
+        // The registry: the system is gone, its hosts stay, the host in another system keeps that.
+        assert_eq!(systems_list(&f.registry).iter().map(|s| s.system.id.clone()).collect::<Vec<_>>(), [other.id.clone()]);
+        assert_eq!(f.registry.host(&a.id).unwrap().systems, [other.id.clone()]);
+        assert_eq!(hosts_unassigned(&f.registry).iter().map(|h| h.host_id.clone()).collect::<Vec<_>>(), [b.id.clone()]);
+        // Again: gone.
+        let e = system_delete(&f.registry, Some(&f.kb), Some(&settings), None, &shop.id, "Shop", BY).err().unwrap();
+        assert_eq!(e.code, "system_not_found");
+        // The host's document no longer names the system.
+        let doc = f.kb.read_document(&Target::host(&b.id).unwrap()).unwrap();
+        if let Some(doc) = doc {
+            assert!(!doc.text.contains("Shop"), "{}", doc.text);
+        }
+        // A new system may reuse the prefix.
+        system_create(&f.registry, Some(&f.kb), &b.id, "Shop again", "shop", None, BY).unwrap();
+    }
+
+    #[test]
+    fn a_system_without_stores_is_deleted_and_a_rename_changes_the_name_and_the_document() {
+        let f = fixture();
+        let a = host(&f.registry, 1, "web01");
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
+        let head = system_rename(&f.registry, Some(&f.kb), &shop.id, " Example shop ").unwrap();
+        assert_eq!((head.id.as_str(), head.name.as_str()), (shop.id.as_str(), "Example shop"));
+        assert_eq!(f.registry.system(&shop.id).unwrap().name, "Example shop");
+        let doc = f.kb.read_document(&Target::system(&shop.id).unwrap()).unwrap().unwrap();
+        assert!(doc.text.contains("Example shop"), "{}", doc.text);
+        assert_eq!(system_rename(&f.registry, None, "0b0e4c1a-5f2d-4c3b-9a1e-7d6c5b4a3f21", "X").err().unwrap().code, "system_not_found");
+        assert_eq!(system_rename(&f.registry, None, &shop.id, "  ").err().unwrap().code, "registry_invalid");
+        // The old name no longer confirms; the new one does. No stores: nothing to remove, the registry still changes.
+        assert_eq!(system_delete(&f.registry, None, None, None, &shop.id, "Shop", BY).err().unwrap().code, "system_name_mismatch");
+        let (done, _) = system_delete(&f.registry, None, None, None, &shop.id, "Example shop", BY).unwrap();
+        assert_eq!(done.removed, Removed { knowledge: false, issues: false });
+        assert!(f.registry.systems().is_empty());
     }
 
     #[test]

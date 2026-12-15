@@ -134,6 +134,8 @@ pub const COMMANDS: &[&str] = &[
     "registry_system_create",
     "registry_host_assign",
     "registry_host_unassign",
+    "registry_system_rename",
+    "registry_system_delete",
     "kb_overview",
     "kb_document",
     "kb_notes",
@@ -631,6 +633,25 @@ impl Commands {
                 let a: HostSystem = args(raw)?;
                 done(registry::registry_host_unassign(s, a.host_id, a.system_id).await)
             }
+            "registry_system_rename" => {
+                #[derive(Deserialize)]
+                struct A {
+                    system: String,
+                    name: String,
+                }
+                let a: A = args(raw)?;
+                done(registry::registry_system_rename(s, a.system, a.name).await)
+            }
+            "registry_system_delete" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    system: String,
+                    confirm_name: String,
+                }
+                let a: A = args(raw)?;
+                done(registry::registry_system_delete(s, a.system, a.confirm_name).await)
+            }
             "kb_overview" => done(kb_view::kb_overview(s).await),
             "kb_document" => {
                 let a: Target = args(raw)?;
@@ -828,13 +849,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 121 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 123 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 121);
+        assert_eq!(COMMANDS.len(), 123);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 121);
+        assert_eq!(unique.len(), 123);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

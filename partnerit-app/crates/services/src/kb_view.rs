@@ -782,7 +782,7 @@ pub fn summarise(changes: &[Change]) -> Changed {
         match &c.event {
             ChangeEvent::DocumentRegenerated { document_id, .. } => out.documents.push(document_id.clone()),
             ChangeEvent::NoteAdded { document_id, .. } => out.notes.push(document_id.clone()),
-            ChangeEvent::FactAdded { .. } | ChangeEvent::FactSuperseded { .. } | ChangeEvent::FactGone { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::HostPlaced { .. } => {
+            ChangeEvent::FactAdded { .. } | ChangeEvent::FactSuperseded { .. } | ChangeEvent::FactGone { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::HostPlaced { .. } | ChangeEvent::SystemPurged { .. } => {
                 out.facts = true
             }
         }
@@ -794,7 +794,7 @@ pub fn summarise(changes: &[Change]) -> Changed {
     out
 }
 
-fn send(ui: &dyn UiPort, mut event: Changed) {
+pub(crate) fn send(ui: &dyn UiPort, mut event: Changed) {
     event.revision = REVISION.fetch_add(1, Ordering::SeqCst) + 1;
     ui::emit(ui, EVENT, event);
 }
