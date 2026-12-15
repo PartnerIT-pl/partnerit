@@ -25,5 +25,5 @@ pub mod tools;
 
 pub use askpass::{AskpassConfig, AskpassService, PromptAnswer, PromptKind, PromptRequest, PromptResponder, Secret};
 pub use audit::{CommandLabel, LastCommand};
-pub use manager::{ConnectHook, Fail, Forward, ForwardInfo, HookFuture, LocalEnd, JobRecord, LabelledOutput, Paused, Phase, SessionInfo, SshManager, SshSettings, Target, CONNECT_HOOK_WAIT};
+pub use manager::{ConnectHook, Fail, Forward, ForwardInfo, HookFuture, LocalEnd, JobRecord, LabelledOutput, Paused, PersonHook, PersonInfo, PersonOpen, PersonOpened, Phase, SessionInfo, SshManager, SshSettings, Target, WindowInputError, CONNECT_HOOK_WAIT};
 pub use tools::{register_tools, TOOL_NAMES};
