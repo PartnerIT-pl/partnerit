@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, agents, audit_view, display, inbox, kb_view, rdp, rdp_view, registry, services, sessions, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use crate::{access, access_probe, agents, audit_view, display, inbox, kb_view, rdp, rdp_view, registry, services, sessions, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -136,6 +136,8 @@ pub const COMMANDS: &[&str] = &[
     "kb_access_set",
     "kb_access_confirm",
     "kb_access_retire",
+    "access_check",
+    "access_probe_defaults",
     "incidents_list",
     "incidents_counts",
     "incident_confirm",
@@ -635,7 +637,7 @@ impl Commands {
                     include_retired: bool,
                 }
                 let a: A = args(raw)?;
-                done(access::host_access_command(s, a.host_id, a.include_retired).await)
+                done(access_probe::host_access_command(s, a.host_id, a.include_retired).await)
             }
             "kb_access_set" => {
                 #[derive(Deserialize)]
@@ -675,6 +677,30 @@ impl Commands {
                 }
                 let a: A = args(raw)?;
                 done(access::kb_access_retire(s, a.host_id, a.protocol, a.id).await)
+            }
+            "access_check" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    protocol: String,
+                    id: String,
+                }
+                let a: A = args(raw)?;
+                done(access_probe::access_check(s, a.host_id, a.protocol, a.id).await)
+            }
+            "access_probe_defaults" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    #[serde(default)]
+                    protocols: Option<Vec<String>>,
+                    #[serde(default)]
+                    auto: bool,
+                }
+                let a: A = args(raw)?;
+                done(access_probe::access_probe_defaults(s, a.host_id, a.protocols, a.auto).await)
             }
             "incidents_list" => {
                 #[derive(Deserialize)]
@@ -726,9 +752,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 108);
+        assert_eq!(COMMANDS.len(), 110);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 108);
+        assert_eq!(unique.len(), 110);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

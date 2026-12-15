@@ -8,6 +8,7 @@
 //! ([`pty_host`]) and implements the port on its link to a window; [`dispatch`] reaches every command by name.
 
 pub mod access;
+pub mod access_probe;
 pub mod agents;
 pub mod audit_view;
 pub mod clipboard;

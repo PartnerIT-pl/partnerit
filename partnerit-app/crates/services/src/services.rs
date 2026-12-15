@@ -554,6 +554,11 @@ impl Services {
     }
 
     /// The data directory (the login's ticket file is there).
+    /// The core these services run in.
+    pub fn core(&self) -> &CoreContext {
+        &self.core
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
