@@ -534,7 +534,15 @@ dispatch_remote() { # <systems> <components>
 
 watch_remote() {
   [ -n "$RUN_ID" ] || return 0
-  gh run watch "$RUN_ID" --repo "$REPO" --interval 30 --exit-status >/dev/null 2>&1
+  # Polls the run's status instead of trusting `gh run watch`, which returned early once (v0.2.5) while jobs were still
+  # running, so they were reported as failed. Up to 3 hours; a transient API error only costs one round.
+  local n status=""
+  for n in $(seq 1 360); do
+    status="$(gh run view "$RUN_ID" --repo "$REPO" --json status --jq .status 2>/dev/null)"
+    [ "$status" = completed ] && break
+    sleep 30
+  done
+  [ "$status" = completed ] || { record "workflow run $RUN_ID" FAILED "still ${status:-unknown} after 3 hours; see gh run view $RUN_ID"; return 0; }
   local name conclusion what
   while IFS=$'\t' read -r name conclusion; do
     case "$name" in
