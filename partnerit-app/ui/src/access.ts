@@ -14,6 +14,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { reactive } from 'vue'
 import { asApiError, shownCore, type ApiError } from './api'
+import { hostRow } from './kb'
 
 export type Protocol = 'ssh' | 'rdp' | 'vnc' | 'web'
 export const PROTOCOLS: readonly Protocol[] = ['ssh', 'rdp', 'vnc', 'web']
@@ -125,6 +126,29 @@ export interface Checked {
   last_check: LastCheck | null
 }
 
+/** What an entry says about where to connect, for a check from another core. */
+export interface CheckTarget {
+  protocol: string
+  address?: string
+  port?: number
+  display?: number
+  url?: string
+  viaTunnel?: boolean
+}
+
+export interface CheckedTarget {
+  protocol: string
+  target: string | null
+  checked: boolean
+  last_check: LastCheck | null
+}
+
+export interface ProbedTarget {
+  /** The label of the core that probed. */
+  core: string
+  results: Probed['results']
+}
+
 /** The fields of an entry the person writes (`kb_access_set`); absent fields are left as they are. */
 export interface EntryFields {
   address?: string
@@ -151,6 +175,13 @@ export const accessApi = {
   check: (hostId: string, protocol: string, id: string, core: string | null) => invoke<Checked>('access_check', { hostId, protocol, id, ...on(core) }),
   probe: (hostId: string, protocols: Protocol[] | null, auto: boolean, core: string | null) =>
     invoke<Probed>('access_probe_defaults', { hostId, ...(protocols ? { protocols } : {}), ...(auto ? { auto: true } : {}), ...on(core) }),
+  // Through another core than the one that lists the host (job-w646.15): host ids belong to one core's registry, so
+  // the other core is sent the address and never the id (crates/services/src/access_probe.rs, "Through another core").
+  checkTarget: (target: CheckTarget, core: string | null) => invoke<CheckedTarget>('access_check_target', { ...target, ...on(core) }),
+  probeTarget: (addresses: string[], protocols: Protocol[] | null, core: string | null) =>
+    invoke<ProbedTarget>('access_probe_target', { addresses, ...(protocols ? { protocols } : {}), ...on(core) }),
+  probeSuggest: (hostId: string, results: ProbedTarget['results'], fromCore: string, core: string | null) =>
+    invoke<Probed>('access_probe_suggest', { hostId, core: fromCore, results, ...on(core) }),
 }
 
 /** What the page holds about the ways into one host of one core. */
@@ -207,13 +238,13 @@ export async function loadWays(hostId: string, core: string | null = shownCore()
 }
 
 /** The probe of the default ports, from the core; its findings wait as suggestions. */
-export async function probeDefaults(hostId: string, protocols: Protocol[] | null, auto: boolean, core: string | null = shownCore()): Promise<Probed | null> {
+export async function probeDefaults(hostId: string, protocols: Protocol[] | null, auto: boolean, core: string | null = shownCore(), via: string | null = null): Promise<Probed | null> {
   const w = waysOf(hostId, core)
   w.probing = true
   w.probeProblem = null
   w.probedNothing = false
   try {
-    const r = await accessApi.probe(hostId, protocols, auto, core)
+    const r = await probeVia(hostId, protocols, auto, core, via)
     if (r.skipped) return r
     w.suggestions = r.suggestions
     w.probedNothing = !r.suggestions.length
@@ -231,6 +262,15 @@ export async function probeDefaults(hostId: string, protocols: Protocol[] | null
   }
 }
 
+/** The probe from the core `via` when that is another core than `core`, which lists the host: `via` probes the
+ *  addresses of the host, and `core` makes the suggestions of the findings. */
+async function probeVia(hostId: string, protocols: Protocol[] | null, auto: boolean, core: string | null, via: string | null): Promise<Probed> {
+  if (!via || via === core) return accessApi.probe(hostId, protocols, auto, core)
+  const addresses = (hostRow(hostId)?.addresses ?? []).map((a) => hostPart(a)).filter((a): a is string => !!a)
+  const found = await accessApi.probeTarget(addresses, protocols, via)
+  return accessApi.probeSuggest(hostId, found.results, found.core, core)
+}
+
 /** The person adds a suggestion of the probe as an entry of their own. */
 export async function addSuggestion(hostId: string, s: ProbeSuggestion, core: string | null = shownCore()): Promise<AccessEntry> {
   const entry = await accessApi.setRaw(s.set, core)
@@ -246,18 +286,37 @@ export function dropSuggestion(hostId: string, s: ProbeSuggestion, core: string 
 }
 
 /** Checks one entry; the result comes back as the entry's `last_check`. */
-export async function checkEntry(hostId: string, e: AccessEntry, core: string | null = shownCore()): Promise<Checked> {
+export async function checkEntry(hostId: string, e: AccessEntry, core: string | null = shownCore(), via: string | null = null): Promise<Checked> {
   const w = waysOf(hostId, core)
   const k = `${e.protocol}:${e.id}`
   w.checking = [...w.checking, k]
   try {
-    const r = await accessApi.check(hostId, e.protocol, e.id, core)
+    const r = await checkVia(hostId, e, core, via)
     const shown = w.data?.entries.find((x) => x.protocol === e.protocol && x.id === e.id)
     if (shown) shown.last_check = r.last_check
     return r
   } finally {
     w.checking = w.checking.filter((x) => x !== k)
   }
+}
+
+/** The check from the core `via` when that is another core than `core`, which lists the host: `via` is sent what the
+ *  entry says (its address, or the host's last one) and not the host's id; the result is not stored, only shown. */
+async function checkVia(hostId: string, e: AccessEntry, core: string | null, via: string | null): Promise<Checked> {
+  if (!via || via === core) return accessApi.check(hostId, e.protocol, e.id, core)
+  const address = e.address ?? hostRow(hostId)?.address ?? undefined
+  const r = await accessApi.checkTarget(
+    {
+      protocol: e.protocol,
+      ...(address ? { address: hostPart(address) ?? address } : {}),
+      ...(e.port !== null ? { port: e.port } : {}),
+      ...(e.display !== null ? { display: e.display } : {}),
+      ...(e.url ? { url: e.url } : {}),
+      viaTunnel: e.via !== null,
+    },
+    via,
+  )
+  return { host_id: hostId, protocol: e.protocol, entry: e.id, target: r.target, checked: r.checked, last_check: r.last_check }
 }
 
 export const isChecking = (w: HostWays, e: AccessEntry) => w.checking.includes(`${e.protocol}:${e.id}`)
