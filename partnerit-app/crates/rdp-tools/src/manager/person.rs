@@ -72,9 +72,9 @@ pub struct PersonInfo {
 
 /// The person's part of an [`RdpSession`].
 pub(crate) struct PersonState {
-    by: String,
-    host_id: Option<String>,
-    host_differs: bool,
+    pub(super) by: String,
+    pub(super) host_id: Option<String>,
+    pub(super) host_differs: bool,
     /// Held while the person's input is checked and sent, and by the hand-over's first step.
     input: tokio::sync::Mutex<()>,
     /// A hand-over is being checked: the person's input stops.
@@ -137,14 +137,6 @@ impl RdpManager {
         if let Some(n) = session.logon_notice() {
             notes.push(n.message().to_string());
         }
-        let mut data = json!({
-            "target": target.label(), "opened_by": "user", "server_name": info.server_name, "certificate_fingerprint": hex,
-            "host_differs": host_differs, "nla": info.nla, "drive": format!("{:?}", session.drive_status()),
-        });
-        if let Some(h) = &o.host_id {
-            data["host_id"] = json!(h);
-        }
-        record(&self.audit, &s.ctx, "rdp_connected", data);
         Ok(PersonOpened { session: s.name(), id: s.id(), target: target.label(), server_name: info.server_name, desktop: session.size(), certificate_fingerprint: hex, host_differs, notes })
     }
 

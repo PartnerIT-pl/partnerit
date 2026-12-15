@@ -748,7 +748,9 @@ impl RdpManager {
     /// A connected session joins the list (its end is watched from here on).
     #[allow(clippy::too_many_arguments)]
     fn add_session(&self, ctx: Arc<RdpCtx>, target: &Target, account: &str, domain: Option<&str>, session: Arc<Session>, dir: PathBuf, person: Option<person::PersonState>) -> Arc<RdpSession> {
-        self.observer.bind(session.id(), ctx.clone());
+        // The person's own session: its `rdp_connected` record says who opened it (design job-w646.1, 6.3).
+        let extra = person.as_ref().map_or(Value::Null, |p| json!({"opened_by": "user", "by": p.by, "host_id": p.host_id, "host_differs": p.host_differs}));
+        self.observer.bind_with(session.id(), ctx.clone(), extra);
         let created = time::OffsetDateTime::now_utc();
         let name = ctx.name();
         let s = Arc::new(RdpSession {
