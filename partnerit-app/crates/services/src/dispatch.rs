@@ -828,13 +828,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 118 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 121 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 118);
+        assert_eq!(COMMANDS.len(), 121);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 118);
+        assert_eq!(unique.len(), 121);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is
