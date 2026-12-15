@@ -315,6 +315,16 @@ impl SshManager {
     /// `ssh` gave. `name` names it in the password window, the terminal's labels and the audit records; `who` is the
     /// conversation that asked.
     pub async fn open_forward(&self, who: &ConversationId, target: Target, remote_host: &str, remote_port: u16, name: &str) -> Result<Forward, Fail> {
+        self.open_forward_as(Some(who), target, remote_host, remote_port, name).await
+    }
+
+    /// [`SshManager::open_forward`] in the person's name (the tunnel of the person's own VNC session, job-w646.5): its
+    /// records name no conversation, and its password window names none.
+    pub async fn open_forward_for_person(&self, target: Target, remote_host: &str, remote_port: u16, name: &str) -> Result<Forward, Fail> {
+        self.open_forward_as(None, target, remote_host, remote_port, name).await
+    }
+
+    async fn open_forward_as(&self, who: Option<&ConversationId>, target: Target, remote_host: &str, remote_port: u16, name: &str) -> Result<Forward, Fail> {
         let host_ok = Regex::new(r"^([A-Za-z0-9][A-Za-z0-9.-]*|[0-9A-Fa-f]*:[0-9A-Fa-f:]+)$").unwrap().is_match(remote_host);
         if !host_ok || remote_host.len() > 253 {
             return Err(Fail::usage(format!("bad remote host for the tunnel: '{}' (a DNS name or an IP address, as seen from the SSH host)", super::shown(remote_host))));
@@ -329,10 +339,14 @@ impl SshManager {
         #[cfg(not(unix))]
         let local = tcp_local_end()?;
         let ctx = Arc::new(SessionCtx::new(id, name, self.settings.user_id.clone(), &target.host));
-        ctx.set_actor(who);
+        if let Some(who) = who {
+            ctx.set_actor(who);
+        }
         let remote = format!("{}:{remote_port}", host_spec(remote_host));
         let launch = self.askpass.register(name, &format!("ssh {} port {}, tunnel to {remote}", target.destination(), target.port));
-        launch.set_conversation(who.as_str());
+        if let Some(who) = who {
+            launch.set_conversation(who.as_str());
+        }
         let mut pre: Vec<String> = vec!["-N".into()];
         // `StreamLocalBindUnlink` replaces a stale socket file; `StreamLocalBindMask=0177` (OpenSSH's default, given here
         // so that a configuration file cannot widen it) makes the socket 0600. Both only concern a Unix local end.

@@ -43,6 +43,11 @@
 //! - `rdp-cases --rdp-script FILE --rdp-standin SCRIPT --rdp-host H --rdp-port N --rdp-account A --rdp-container C`:
 //!   driver-only cases of the RDP tools against the local xrdp container C, through the host's tool calls, with two
 //!   conversations (see `rdp.rs`). Writes `<state>/rdp-cases.json` and the screenshots under `<state>/frames/`.
+//! - `rdp-person-cases --rdp-script FILE --rdp-standin SCRIPT --rdp-host H --rdp-port N --rdp-account A`: the person's
+//!   own RDP session (job-w646.5): opened in the person's custody without the worker, refused to the conversations
+//!   (also their own connect to the same server), handed over through `session_request` (answered as the window does),
+//!   taken back, handed over again and released, refused by the person, refused without a window, ended by the person
+//!   (see `desktop_person.rs`). Writes `<state>/rdp-person-cases.json`; the checks are in `summary.json`.
 //!
 //! VNC (`tmux_vnc_*` tools, work package 3.2, see `vnc.rs`): `run` with `--vnc-script FILE` also starts the VNC layer
 //! and registers the tools; with `--ssh-script` the tunnels of `via` go through the SSH layer. FILE (JSON,
@@ -53,6 +58,10 @@
 //!   conversations, directly against the TigerVNC container C (port N with VNC authentication, the other without) and
 //!   through an SSH tunnel to the container T. Writes `<state>/vnc-cases.json` and the screenshots under
 //!   `<state>/frames/`.
+//! - `vnc-person-cases --vnc-script FILE --vnc-port N --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: the
+//!   person's own VNC sessions (job-w646.5): directly to 127.0.0.1:N the same steps as `rdp-person-cases`, then one
+//!   through an SSH tunnel opened in the person's name (see `desktop_person.rs`). Writes `<state>/vnc-person-cases.json`;
+//!   the checks are in `summary.json`.
 //!
 //! Web (`tmux_web_*` tools, work package 8.2, see `web.rs`): `run` with `--web-script FILE` also starts the web layer
 //! (the installed Chromium-family browser, a fresh profile per session) and registers the tools. FILE (JSON, kept outside
@@ -116,6 +125,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod beads;
+mod desktop_person;
 mod gate;
 mod kb;
 mod pty;
@@ -165,7 +175,7 @@ struct Opts {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases|web-cases|web-person-cases> --state DIR [--cli claude|copilot|codex|opencode|pi] [options]; see the source header");
+    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases|web-cases|web-person-cases|rdp-person-cases|vnc-person-cases> --state DIR [--cli claude|copilot|codex|opencode|pi] [options]; see the source header");
     std::process::exit(2)
 }
 
@@ -736,6 +746,8 @@ async fn async_main() {
         "vnc-cases" => vnc::cmd_vnc_cases(o).await,
         "web-cases" => web::cmd_web_cases(o).await,
         "web-person-cases" => web_person::cmd_web_person_cases(o).await,
+        "rdp-person-cases" => desktop_person::cmd_rdp_person_cases(o).await,
+        "vnc-person-cases" => desktop_person::cmd_vnc_person_cases(o).await,
         _ => usage(),
     };
     if let Err(e) = r {

@@ -631,6 +631,134 @@ mod tests {
         SshSide { mgr, client, pty, askpass, page, told, dir }
     }
 
+    /// The container's address on docker's bridge network: a VNC server that is not on a loopback address.
+    fn bridge_address(container: &Container) -> Option<String> {
+        let out = docker(&["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", &container.name]).ok()?;
+        String::from_utf8_lossy(&out.stdout).split_whitespace().next().map(str::to_string)
+    }
+
+    /// The person's own VNC session (job-w646.5) against the TigerVNC container: opened in the person's custody, the
+    /// agents' tools refused, the hand-over and its readiness, the person's input stopped and back, take back, release,
+    /// the end of a conversation; and an agent's direct connection to an address that is not loopback (the owner's
+    /// decision 5 of 2026-12-15).
+    #[test]
+    fn the_person_holds_a_vnc_session_until_an_agent_asks_and_gets_it_back() {
+        if !docker_ready("the person's VNC session") {
+            return;
+        }
+        build(VNC_IMAGE, "vnc").expect("image");
+        let container = Container::start(VNC_IMAGE, &["5901", "5902"]).expect("container");
+        let auth = container.port(5901).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(run_person(&container, auth));
+    }
+
+    async fn run_person(container: &Container, auth: u16) {
+        use partnerit_tool_common::person::{HandOverError, PersonSessions};
+        listening(auth, "the VNC server").await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (audit, audit_path) = audit_writer(dir.path());
+        let (layer, page) = layer_with_page(audit);
+        let (a, b) = (ConversationId::native("test-window-conversation-a").unwrap(), ConversationId::native("test-window-conversation-b").unwrap());
+        let mgr = &layer.mgr;
+
+        // 1. The person opens it: no lease, the person's custody, the view starts in the person's control.
+        let o = mgr
+            .open_person(partnerit_vnc_tools::PersonOpen { host: Some("127.0.0.1".into()), port: Some(i64::from(auth)), by: "user-test".into(), ..Default::default() })
+            .await
+            .expect("the person's session opens");
+        let name = o.session.clone();
+        assert_eq!(name, format!("user-127-0-0-1-vnc-{auth}"));
+        assert_eq!((o.route.as_str(), o.encrypted, o.security), ("direct (loopback)", false, "VNC authentication"));
+        assert!(mgr.user_has_control(&name), "the person controls a session they hold");
+        let row = vnc_rows_with(mgr, other).remove(0);
+        let p = row.person.clone().expect("a person session's row has `person`");
+        assert_eq!((p.custody, p.by.as_str(), p.requests, p.logged_in), ("yours", "user-test", 0, true));
+        assert!(row.holder.is_none(), "no conversation holds it");
+
+        // 2. The person's input passes; an agent's tools are refused, nothing is read.
+        let click = [VncInput::Move { x: 10, y: 10 }];
+        assert_eq!(crate::vnc_view::user_input(mgr, &name, &click).await.unwrap(), 0, "the person's input passes while they hold it");
+        let f = mgr.status(&a, Some(&name)).await.unwrap_err();
+        assert_eq!((f.kind, f.data["state"].as_str()), ("person_session_open", Some("HELD_BY_PERSON")));
+        assert_eq!(mgr.screenshot(&a, Some(&name), None, true).await.unwrap_err().kind, "person_session_open");
+        assert_eq!(mgr.pause(&a, Some(&name)).await.unwrap_err().kind, "person_session_open", "an agent cannot pause the person's session");
+        assert_eq!(mgr.status(&a, None).await.unwrap_err().kind, "no_session", "without a name the person's session is not picked");
+        let f = mgr.connect(&a, Some("127.0.0.1"), Some(i64::from(auth)), None, None, None, None).await.unwrap_err();
+        assert_eq!(f.kind, "person_session_open", "no agent connection to the person's desktop: {}", f.message);
+        let listed = mgr.sessions(&a);
+        assert_eq!(listed["sessions"][0], json!({"session": name, "owner": "person", "target": format!("127.0.0.1:{auth}"), "host": "127.0.0.1", "state": "HELD_BY_PERSON", "request": "session_request"}));
+        assert_eq!(page.asked.lock().unwrap().len(), 1, "the refused connect asked nothing");
+
+        // 3. The hand-over answers a request; the person's input stops; the delegate works and cannot disconnect.
+        assert!(matches!(PersonSessions::hand_over(&**mgr, &name, &a, 0).await, Err(HandOverError::Custody(_))), "no hand-over without a request");
+        PersonSessions::request(&**mgr, &name, &a).unwrap();
+        assert_eq!(vnc_rows_with(mgr, other)[0].person.as_ref().map(|p| p.custody), Some("requested"));
+        let h = PersonSessions::hand_over(&**mgr, &name, &a, 40).await.expect("granted");
+        assert!(h.notes[0].contains("tmux_vnc_release"), "{:?}", h.notes);
+        assert!(!mgr.user_has_control(&name));
+        assert_eq!(crate::vnc_view::user_input(mgr, &name, &click).await.unwrap_err().data["kind"], "session_handed_over");
+        mgr.screenshot(&a, Some(&name), None, false).await.expect("the delegate's screenshot");
+        mgr.status(&a, None).await.expect("without a name the delegate finds its session");
+        assert_eq!(mgr.status(&b, Some(&name)).await.unwrap_err().kind, "person_session_open", "another conversation is refused");
+        assert_eq!(mgr.disconnect(&a, Some(&name)).await.unwrap_err().kind, "person_session", "the delegate does not end the person's connection");
+        let row = vnc_rows_with(mgr, other).remove(0);
+        assert_eq!(row.person.as_ref().and_then(|p| p.delegate.as_ref()).map(|d| d.id.as_str()), Some(a.id8()));
+        assert_eq!(row.holder.as_ref().map(|h| h.id.as_str()), Some(a.id8()));
+        // The person takes control for a moment (the pause), then hands it back to the delegate.
+        assert!(mgr.pause_by_user(&name, "user-test").await);
+        assert_eq!(crate::vnc_view::user_input(mgr, &name, &click).await.unwrap(), 0, "the person's input passes while they paused the delegate");
+        assert!(mgr.resume_by_user(&name));
+
+        // 4. Take back: the delegate's next call is refused and says so; the person's input works again.
+        assert_eq!(PersonSessions::take_back(&**mgr, &name, "user-test").unwrap(), a);
+        let f = mgr.screenshot(&a, Some(&name), None, false).await.unwrap_err();
+        assert!(f.kind == "person_session_open" && f.message.contains("took VNC session"), "{}", f.message);
+        assert_eq!(crate::vnc_view::user_input(mgr, &name, &click).await.unwrap(), 0);
+
+        // 5. A second hand-over, then the delegate releases: back with the person.
+        PersonSessions::request(&**mgr, &name, &a).unwrap();
+        PersonSessions::hand_over(&**mgr, &name, &a, 0).await.expect("granted again");
+        let r = mgr.release(&a, Some(&name)).unwrap();
+        assert!(r["lease"].as_str().unwrap().contains("back with the person"), "{r}");
+        assert!(mgr.user_has_control(&name));
+        // 6. A third, then the conversation ends.
+        PersonSessions::request(&**mgr, &name, &b).unwrap();
+        PersonSessions::hand_over(&**mgr, &name, &b, 0).await.expect("granted to the second conversation");
+        assert_eq!(PersonSessions::release_to_person(&**mgr, &b), vec![name.clone()]);
+        assert_eq!(vnc_rows_with(mgr, other)[0].person.as_ref().map(|p| p.custody), Some("yours"));
+
+        // 7. The owner's decision 5: an agent connects directly to an address that is not loopback (the container on
+        //    docker's bridge), through this core, and is told that it is not encrypted.
+        if let Some(ip) = bridge_address(container) {
+            let v = mgr.connect(&a, Some(&ip), Some(5901), None, None, None, None).await.expect("a direct connection to a non-loopback address");
+            assert_eq!((v["route"].as_str(), v["encrypted"].as_bool()), (Some("direct (not encrypted)"), Some(false)));
+            assert!(v["facts"].to_string().contains("NOT encrypted"), "{v}");
+            mgr.disconnect(&a, v["session"].as_str()).await.unwrap();
+        } else {
+            println!("SKIP the direct non-loopback connection: no bridge address");
+        }
+
+        // 8. The person disconnects.
+        assert!(mgr.disconnect_by_user(&name, "user-test").await);
+        assert!(mgr.list().is_empty());
+        nothing_left(&layer).await;
+        page.task.abort();
+
+        let audit_text = std::fs::read_to_string(&audit_path).unwrap();
+        assert!(!audit_text.contains(PASSWORD) && !audit_text.contains("test-onl"), "the audit log has no password");
+        let lines: Vec<serde_json::Value> = audit_text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let of = |kind: &str| lines.iter().filter(|l| l.to_string().contains(&format!("\"{kind}\""))).cloned().collect::<Vec<_>>();
+        let opened = of("vnc_connected");
+        assert!(opened.iter().any(|l| l.to_string().contains("\"opened_by\":\"user\"") && !l.to_string().contains(a.as_str())), "the open names the person, no conversation: {opened:?}");
+        for kind in ["vnc_person_refused", "session_handed_over", "session_taken_back", "session_returned"] {
+            assert!(!of(kind).is_empty(), "the audit log records {kind}");
+        }
+        assert_eq!(of("session_returned").len(), 2, "the release and the end of the conversation");
+        assert!(of("vnc_connect").iter().any(|l| l.to_string().contains("direct_unencrypted")) || bridge_address(container).is_none());
+    }
+
     #[test]
     fn a_tunnelled_vnc_session_ends_before_the_ssh_layer_at_the_end_of_the_login() {
         if !docker_ready("the tunnelled VNC session") {

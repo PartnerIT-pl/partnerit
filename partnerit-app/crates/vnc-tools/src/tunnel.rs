@@ -35,6 +35,12 @@ pub trait Tunnels: Send + Sync {
     /// A local forward through `ssh_target` (`account@host`, port `ssh_port` or 22) to `remote_host:remote_port` as
     /// seen from the SSH host. `name` names it (the VNC session's name).
     fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+
+    /// [`Tunnels::open`] in the person's name (the tunnel of the person's own VNC session, job-w646.5): its records and
+    /// its password window name no conversation. Refused where the opener has no such variant.
+    fn open_for_person<'a>(&'a self, _ssh_target: &'a str, _ssh_port: Option<i64>, _remote_host: &'a str, _remote_port: u16, _name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
+        Box::pin(async { Err(Fail::new(partnerit_desktop_tools::code::NOT_AVAILABLE, "no_tunnel", "SSH tunnels in the person's name are not available here.")) })
+    }
 }
 
 /// What a session's tunnel connects, for a reader outside the VNC tools (see `VncSession::tunnel_view`).
@@ -79,6 +85,14 @@ mod ssh {
             Box::pin(async move {
                 let target = Target::parse(ssh_target, ssh_port).map_err(fail)?;
                 let f = self.open_forward(who, target, remote_host, remote_port, name).await.map_err(fail)?;
+                Ok(Box::new(f) as Box<dyn Tunnel>)
+            })
+        }
+
+        fn open_for_person<'a>(&'a self, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
+            Box::pin(async move {
+                let target = Target::parse(ssh_target, ssh_port).map_err(fail)?;
+                let f = self.open_forward_for_person(target, remote_host, remote_port, name).await.map_err(fail)?;
                 Ok(Box::new(f) as Box<dyn Tunnel>)
             })
         }

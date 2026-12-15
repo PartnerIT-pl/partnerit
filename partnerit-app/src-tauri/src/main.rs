@@ -27,6 +27,7 @@ mod selftest_tools;
 mod settings;
 mod sidecar;
 mod ssh_link;
+mod system_browser;
 mod terminals;
 mod sso;
 mod token_copy;
@@ -118,6 +119,7 @@ macro_rules! commands {
             links::core_questions_open,
             ssh_link::ssh_link_prompt_answer,
             ssh_link::ssh_link_prompts_open,
+            system_browser::open_in_system_browser,
             cores::cores_list,
             cores::cores_detect,
             cores::core_register_wss,
