@@ -18,7 +18,7 @@ import PathText from './ui/PathText.vue'
 import TabQuestion from './TabQuestion.vue'
 import { currentQuestion, currentTab } from '../ssh-questions'
 import { itemKey } from '../cores'
-import { personRow, personTypes, questionFor } from '../person-sessions'
+import { delegated, personRow, personTypes, questionFor } from '../person-sessions'
 import HandoverQuestion from './HandoverQuestion.vue'
 import PersonBar from './PersonBar.vue'
 
@@ -95,6 +95,14 @@ watchEffect(() => {
 // they paused the conversation they handed it to (the core refuses them otherwise as well).
 const personName = computed(() => props.tab.person?.name ?? null)
 const personSession = computed(() => (props.tab.person ? personRow('ssh', personName.value, session.core) : undefined))
+// The core keeps the size of a session handed to an agent (terminal-session.ts `sizeFrozen`): once it is back with the
+// person, the terminal fits its tab again.
+watch(
+  () => delegated(personSession.value),
+  (now, before) => {
+    if (before && !now) session.resumeFit()
+  },
+)
 const personAsked = computed(() => (personName.value ? questionFor('ssh', personName.value, session.core) : undefined))
 watchEffect(() => {
   if (props.tab.person && personSession.value) session.term.options.disableStdin = !personTypes(personSession.value)

@@ -165,6 +165,12 @@ export class TerminalSession {
    * as well, `terminal_input`).
    */
   inputAllowed: () => boolean = () => true
+  /**
+   * Whether the terminal keeps its size for now: a person's own session handed to an agent, whose size the core keeps
+   * frozen while the agent works in it (job-w646.3). The grid is not fitted to the tab and no size is sent meanwhile;
+   * `resumeFit` fits it again once the session is back with the person.
+   */
+  sizeFrozen: () => boolean = () => false
 
   private subscription: number | null = null
   private acks = 0
@@ -260,8 +266,13 @@ export class TerminalSession {
   /** Fits to the host when it is visible (a hidden tab has no size). */
   fitNow(): void {
     const h = this.host
-    if (this.fixedSize || !h || h.clientWidth < 20 || h.clientHeight < 20) return
+    if (this.fixedSize || this.sizeFrozen() || !h || h.clientWidth < 20 || h.clientHeight < 20) return
     this.fit.fit()
+  }
+
+  /** Fits to the tab and sends the size again: the size is no longer frozen (`sizeFrozen`). */
+  resumeFit(): void {
+    this.scheduleFit()
   }
 
   /** Ends the program (when it still runs), forgets the terminal and releases the view. */
@@ -361,7 +372,7 @@ export class TerminalSession {
 
   private sendSize(): void {
     const size = `${this.term.cols}x${this.term.rows}`
-    if (!this.id || this.fixedSize || size === this.lastSize || this.disposed) return
+    if (!this.id || this.fixedSize || this.sizeFrozen() || size === this.lastSize || this.disposed) return
     this.lastSize = size
     void api.resize(this.id, this.term.cols, this.term.rows, this.core).catch(() => {})
   }

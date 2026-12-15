@@ -6,7 +6,7 @@ import { api, asApiError, shownCore, type AgentCli, type OpenRequest } from './a
 import { DesktopSession } from './desktop-session'
 import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type ControlKind, type DesktopKind } from './services'
 import { TerminalSession } from './terminal-session'
-import { heldByPerson, personApi, personRow, personTypes, type SshOpen } from './person-sessions'
+import { delegated, heldByPerson, personApi, personRow, personTypes, type SshOpen } from './person-sessions'
 import { app } from './state'
 
 export interface Tab {
@@ -242,6 +242,7 @@ export function openPersonTerminal(open: SshOpen, host: string, core: string | n
     const row = personRow('ssh', person.name, core)
     return !row || personTypes(row)
   }
+  session.sizeFrozen = () => delegated(personRow('ssh', person.name, core))
   const tab: Tab = markRaw({ key, number: key, session, person })
   workspace.tabs.push(tab)
   workspace.activeKey = key
@@ -261,6 +262,7 @@ export function openPersonView(name: string, host: string, core: string | null):
   const opener = async () => ({ id: (await api.sessionView(name, core)).terminal })
   const session = new TerminalSession(opener, core)
   session.inputAllowed = () => personTypes(personRow('ssh', name, core))
+  session.sizeFrozen = () => delegated(personRow('ssh', name, core))
   const tab: Tab = markRaw({ key, number: key, session, person })
   workspace.tabs.push(tab)
   workspace.activeKey = key
