@@ -1,4 +1,4 @@
-//! An OpenCode launch with the user's configuration (job-oltp, package oc-2): the user's OpenCode directory is
+//! An OpenCode launch with the user's configuration (job-oltp): the user's OpenCode directory is
 //! brought in by copies and links, its instructions and the service password stay out, and nothing is written under it.
 //!
 //! The user's directory is found through `XDG_CONFIG_HOME` of the process, so this test sets that variable; it is the

@@ -53,6 +53,140 @@ pub const COPILOT_TOKEN_VARS: &[&str] = &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "G
 /// (Codex 0.177.4).
 pub const CODEX_TOKEN_VARS: &[&str] = &["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
 
+/// The provider credential variables with which Pi is logged in without `auth.json`: the table of Pi 1.8.0's
+/// `docs/providers.md` ("Environment variables"), its Anthropic token variables, and the credentials of its Azure
+/// OpenAI, Amazon Bedrock, Cloudflare and Google Vertex sections. Only the presence of one is read; its name is the
+/// login method, its value is never kept.
+pub const PI_KEY_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_OAUTH_TOKEN",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANT_LING_API_KEY",
+    "OPENAI_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "NVIDIA_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_CLOUD_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "COPILOT_GITHUB_TOKEN",
+    "MISTRAL_API_KEY",
+    "GROQ_API_KEY",
+    "CEREBRAS_API_KEY",
+    "XAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "AI_GATEWAY_API_KEY",
+    "ZAI_API_KEY",
+    "ZAI_CODING_CN_API_KEY",
+    "OPENCODE_API_KEY",
+    "RADIUS_API_KEY",
+    "TYPESAFE_API_KEY",
+    "HF_TOKEN",
+    "FIREWORKS_API_KEY",
+    "TOGETHER_API_KEY",
+    "BASETEN_API_KEY",
+    "KIMI_API_KEY",
+    "META_API_KEY",
+    "MINIMAX_API_KEY",
+    "MINIMAX_CN_API_KEY",
+    "MOONSHOT_API_KEY",
+    "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+    "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+    "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+    "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+    "XIAOMI_API_KEY",
+    "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+    "XIAOMI_TOKEN_PLAN_AMS_API_KEY",
+    "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_ACCESS_KEY_ID",
+    "CLOUDFLARE_API_KEY",
+];
+
+/// The provider credential variables with which OpenCode is logged in without its database. OpenCode 2.5.1 takes a
+/// provider's variables from the models.dev catalogue it loads at run time (330 providers on 2026-12-15); this list
+/// keeps the providers whose variable names are also built into the OpenCode binary, that is the ones it ships
+/// support for. A provider's non-secret settings (region, project, account) are not counted, only its credential.
+/// Only the presence of one is read; its name is the login method, its value is never kept.
+pub const OPENCODE_KEY_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENCODE_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_ACCESS_KEY_ID",
+    "AZURE_API_KEY",
+    "AZURE_COGNITIVE_SERVICES_API_KEY",
+    "COPILOT_GITHUB_TOKEN",
+    "GITLAB_TOKEN",
+    "OPENROUTER_API_KEY",
+    "GROQ_API_KEY",
+    "MISTRAL_API_KEY",
+    "XAI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "CEREBRAS_API_KEY",
+    "COHERE_API_KEY",
+    "DEEPINFRA_API_KEY",
+    "FIREWORKS_API_KEY",
+    "TOGETHER_API_KEY",
+    "BASETEN_API_KEY",
+    "MINIMAX_API_KEY",
+    "MOONSHOT_API_KEY",
+    "VENICE_API_KEY",
+    "AI_GATEWAY_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "BYTEPLUS_API_KEY",
+    "ARK_API_KEY",
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_API_KEY",
+    "DATABRICKS_TOKEN",
+    "DIGITALOCEAN_ACCESS_TOKEN",
+    "MODAL_PROXY_TOKEN",
+    "AICORE_SERVICE_KEY",
+    "SNOWFLAKE_CORTEX_PAT",
+];
+
+/// The provider settings that go with those credentials and that the providers need to work (Pi's
+/// `docs/providers.md`, the models.dev entries of OpenCode's built-in providers): regions, projects, accounts,
+/// resource names and the AWS session parts. They are not secrets and are not counted as a login; the agent's
+/// terminal gets them with [`PI_KEY_VARS`] and [`OPENCODE_KEY_VARS`] (see [`PROVIDER_ENV`]).
+pub const PROVIDER_SETTINGS: &[&str] = &[
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "AZURE_OPENAI_BASE_URL",
+    "AZURE_OPENAI_RESOURCE_NAME",
+    "AZURE_OPENAI_DEPLOYMENT_NAME_MAP",
+    "AZURE_OPENAI_API_VERSION",
+    "AZURE_RESOURCE_NAME",
+    "AZURE_COGNITIVE_SERVICES_RESOURCE_NAME",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_VERTEX_PROJECT",
+    "GOOGLE_VERTEX_LOCATION",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CLOUDFLARE_GATEWAY_ID",
+    "DATABRICKS_HOST",
+    "SNOWFLAKE_ACCOUNT",
+];
+
+/// Every provider variable the agent's terminal gets from the core's environment: Pi's and OpenCode's credentials,
+/// then their settings. Passed to the process only, never written to a file, the audit or a log.
+pub fn provider_env() -> impl Iterator<Item = &'static str> {
+    let mut seen = std::collections::BTreeSet::new();
+    PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(PROVIDER_SETTINGS).copied().filter(move |k| seen.insert(*k))
+}
+
+/// The first of `vars` that is set and not blank in `env`, as a login: its name is the method.
+fn key_var_login(vars: &[&str], env: &BTreeMap<String, String>) -> Option<LoginRead> {
+    vars.iter().find(|k| env.get(**k).is_some_and(|v| !v.trim().is_empty())).map(|k| (Login::LoggedIn, Some((*k).to_string()), None))
+}
+
 /// Whether a CLI is logged in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Login {
@@ -306,6 +440,10 @@ fn sanitised_method(m: &str) -> Option<String> {
 ///   that has no files Pi creates `auth.json` and `models-store.json`, so it runs in a scratch directory (0700) that
 ///   holds links to the user's `auth.json` and `models.json`; the user's own directory is not touched.
 fn pi_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    // A provider variable is a login, as CODEX_TOKEN_VARS are for Codex (owner's decision, 2026-12-15).
+    if let Some(l) = key_var_login(PI_KEY_VARS, env) {
+        return l;
+    }
     let unknown = |d: String| (Login::Unknown, None, Some(d));
     let dir = match env.get("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
@@ -460,6 +598,10 @@ pub const OPENCODE_FREE_ONLY: &str = "free models only";
 /// its install and the user's database is the one read) and a throwaway `TMPDIR`, removed afterwards: OpenCode's
 /// default `/tmp/opencode` is shared by every account.
 fn opencode_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    // A provider variable is a login, as CODEX_TOKEN_VARS are for Codex (owner's decision, 2026-12-15).
+    if let Some(l) = key_var_login(OPENCODE_KEY_VARS, env) {
+        return l;
+    }
     let unknown = |d: String| (Login::Unknown, None, Some(d));
     let parent = env.get("TMPDIR").filter(|t| Path::new(t).is_absolute()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let tmp = match throwaway_dir(&parent) {
@@ -1027,6 +1169,53 @@ esac"#,
         env.insert("CODEX_ACCESS_TOKEN".into(), "fake-token-not-real".into());
         let s = cli_state(CliKind::Codex, &env);
         assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("CODEX_ACCESS_TOKEN")));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pi_and_opencode_provider_variables_log_in_without_running_the_cli_and_only_the_name_is_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        // Neither CLI is logged in if it is asked.
+        script(&bin, "pi", "exit 1");
+        script(&bin, "opencode", "echo 'No authenticated integrations'");
+        let mut env = env_of(t.path(), &bin);
+        assert_ne!(cli_state(CliKind::Pi, &env).login, Some(Login::LoggedIn));
+        assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::NotLoggedIn));
+        env.insert("OPENROUTER_API_KEY".into(), " ".into());
+        assert_ne!(cli_state(CliKind::Pi, &env).login, Some(Login::LoggedIn), "a blank variable is no login");
+        assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::NotLoggedIn));
+        env.insert("OPENROUTER_API_KEY".into(), "fake-key-not-real".into());
+        for cli in [CliKind::Pi, CliKind::OpenCode] {
+            let s = cli_state(cli, &env);
+            assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("OPENROUTER_API_KEY")), "{cli:?}");
+            assert!(!format!("{s:?}").contains("fake-key-not-real"));
+        }
+        // Each CLI counts only its own providers' variables.
+        env.remove("OPENROUTER_API_KEY");
+        env.insert("COHERE_API_KEY".into(), "fake-key-not-real".into());
+        assert_ne!(cli_state(CliKind::Pi, &env).login, Some(Login::LoggedIn), "Pi has no Cohere provider");
+        assert_eq!(cli_state(CliKind::OpenCode, &env).method.as_deref(), Some("COHERE_API_KEY"));
+        env.insert("HF_TOKEN".into(), "fake-token-not-real".into());
+        assert_eq!(cli_state(CliKind::Pi, &env).method.as_deref(), Some("HF_TOKEN"));
+        // A provider setting is not a credential.
+        env.remove("COHERE_API_KEY");
+        env.remove("HF_TOKEN");
+        env.insert("AWS_REGION".into(), "eu-central-1".into());
+        assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::NotLoggedIn));
+    }
+
+    #[test]
+    fn the_provider_variables_are_passed_once_each_and_name_no_other_cli() {
+        let all: Vec<&str> = provider_env().collect();
+        let unique: std::collections::BTreeSet<&str> = all.iter().copied().collect();
+        assert_eq!(all.len(), unique.len());
+        for k in PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(PROVIDER_SETTINGS) {
+            assert!(unique.contains(k), "{k}");
+            assert!(k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'), "{k}");
+        }
+        // The core's own variables and the CLIs' homes stay out: the launch sets those.
+        assert!(!all.iter().any(|k| k.starts_with("PARTNERIT_") || k.starts_with("PI_") || k.ends_with("_HOME")));
     }
 
     #[test]

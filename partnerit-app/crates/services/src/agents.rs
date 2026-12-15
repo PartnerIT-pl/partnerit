@@ -223,7 +223,8 @@ pub fn new_conversation() -> Result<ConversationId, ApiError> {
 /// runtime directory (Copilot CLI keeps its login in the system keyring), the XDG directories, the CLIs' own login
 /// variables and proxies. The headless driver passes its whole environment minus the stripped prefixes of
 /// `partnerit-agents`; the window passes an allow-list instead (its environment may carry the variables of whatever started
-/// it), so the list names what the CLIs need.
+/// it), so the list names what the CLIs need. Pi's and OpenCode's provider variables are added from
+/// [`partnerit_agents::cli_state::provider_env`].
 const AGENT_ENV: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
     "XDG_RUNTIME_DIR",
@@ -253,9 +254,10 @@ const AGENT_ENV: &[&str] = &[
 /// The environment of an agent's terminal: the shell terminal's list, [`AGENT_ENV`], then the launch's own variables.
 pub fn agent_env(get: impl Fn(&str) -> Option<String>, launch: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut env = crate::terminals::terminal_env(&get);
-    for k in AGENT_ENV {
+    // Pi's and OpenCode's provider variables (owner's decision, 2026-12-15): into the process only, as CODEX_API_KEY.
+    for k in AGENT_ENV.iter().copied().chain(partnerit_agents::cli_state::provider_env()) {
         if let Some(v) = get(k).filter(|v| !v.is_empty()) {
-            env.insert((*k).to_string(), v);
+            env.insert(k.to_string(), v);
         }
     }
     env.extend(launch.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -1047,6 +1049,22 @@ mod tests {
         assert_eq!(env.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str), Some("unix:path=/run/user/1/bus"));
         assert_eq!(env.get("COPILOT_HOME").map(String::as_str), Some("/run/x/copilot-home"));
         assert!(!env.contains_key("TMUX") && !env.contains_key("CLAUDE_CODE_SESSION_ID"));
+    }
+
+    #[test]
+    fn pi_and_opencode_provider_variables_reach_the_agent_environment() {
+        let env = agent_env(
+            |k| match k {
+                "OPENROUTER_API_KEY" => Some("fake-key-not-real".into()),
+                "AWS_REGION" => Some("eu-central-1".into()),
+                "SOME_OTHER_API_KEY" => Some("fake-key-not-real".into()),
+                _ => None,
+            },
+            &BTreeMap::new(),
+        );
+        assert_eq!(env.get("OPENROUTER_API_KEY").map(String::as_str), Some("fake-key-not-real"));
+        assert_eq!(env.get("AWS_REGION").map(String::as_str), Some("eu-central-1"));
+        assert!(!env.contains_key("SOME_OTHER_API_KEY"), "only the named providers' variables pass");
     }
 
     #[test]

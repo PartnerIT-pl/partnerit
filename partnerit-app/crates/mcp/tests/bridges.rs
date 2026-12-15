@@ -1086,7 +1086,7 @@ fn is_opencode(out: &str, decision: &str) -> bool {
     v["decision"] == json!(decision) && (decision == "allow" || v["reason"].is_string())
 }
 
-/// job-oltp oc-1: `--cli opencode` prints one line of JSON with a `decision` for pre-tool and prompt events, an
+/// job-oltp: `--cli opencode` prints one line of JSON with a `decision` for pre-tool and prompt events, an
 /// explicit `allow` among them (OpenCode's plugin refuses on silence), `replace` with the output for a post-tool
 /// event, and nothing for other events.
 #[tokio::test(flavor = "multi_thread")]
@@ -1151,7 +1151,7 @@ async fn opencode_decisions_through_the_bridge() {
     assert!(!raw.contains("FAKE-CONTENT") && !raw.contains(&token[4..]));
 }
 
-/// job-oltp oc-1: with `--cli opencode` the watchdog and every fail-closed path print OpenCode's refusal and block
+/// job-oltp: with `--cli opencode` the watchdog and every fail-closed path print OpenCode's refusal and block
 /// forms; a post-tool event prints nothing (the plugin then leaves the result unchanged).
 #[tokio::test(flavor = "multi_thread")]
 async fn opencode_hook_bridge_fails_closed() {
@@ -1175,7 +1175,7 @@ async fn opencode_hook_bridge_fails_closed() {
     }
 }
 
-/// job-oltp oc-1: an oversized OpenCode post-tool event is withheld in OpenCode's result frame, without any key or
+/// job-oltp: an oversized OpenCode post-tool event is withheld in OpenCode's result frame, without any key or
 /// string of the original output.
 #[tokio::test(flavor = "multi_thread")]
 async fn opencode_oversized_results_are_withheld_in_its_frame() {

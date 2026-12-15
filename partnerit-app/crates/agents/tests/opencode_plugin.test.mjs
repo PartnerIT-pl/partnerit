@@ -1,5 +1,5 @@
 // The OpenCode guard plugin (templates/opencode-plugin.js) with a fake OpenCode context and a fake hook bridge
-// (job-oltp, package oc-2). Run by tests/opencode_plugin.rs (`node --test`), or directly:
+// (job-oltp). Run by tests/opencode_plugin.rs (`node --test`), or directly:
 //   node --test crates/agents/tests/opencode_plugin.test.mjs
 import { test } from "node:test"
 import assert from "node:assert/strict"

@@ -1,4 +1,4 @@
-//! The OpenCode launch (job-oltp, package oc-2): command lines, environment, the inline configuration, the files of
+//! The OpenCode launch (job-oltp): command lines, environment, the inline configuration, the files of
 //! the launch directory, and what the project's configuration brings. Design: `docs/design/agent-clis-opencode.md`.
 // Unix-only test: Unix permissions (job-8vg.26).
 #![cfg(unix)]
