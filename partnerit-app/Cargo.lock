@@ -4167,6 +4167,8 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
+ "x509-cert",
 ]
 
 [[package]]

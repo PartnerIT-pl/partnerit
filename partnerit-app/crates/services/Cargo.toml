@@ -47,6 +47,10 @@ partnerit-picture = { path = "../picture" }
 # The web view's pictures: the browser's screencast is PNG, decoded here so the view codes the changes. The version in
 # the workspace's lock.
 png = "0.18"
+# The check of a web panel reads the greeting over TLS without trusting the certificate (src/access_probe.rs): the
+# versions and the provider of the whole application (partnerit-rdp), the certificate's subject through x509-cert.
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+x509-cert = { version = "=0.3.1", default-features = false, features = ["std"] }
 # The time of a decision on an incident (the version partnerit-secrets uses).
 time = { version = "=0.3.55", default-features = false, features = ["std"] }
 # The conversation identity of an agent launch (the same version as partnerit-mcp and partnerit-systems use).

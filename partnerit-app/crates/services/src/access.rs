@@ -9,7 +9,9 @@
 //!
 //! # Commands
 //!
-//! - `host_access {hostId, includeRetired?}` → `{host_id, entries:[Entry], fingerprints:[{kind, algorithm, value}]}`.
+//! - `host_access {hostId, includeRetired?}` → `{host_id, entries:[Entry], fingerprints:[{kind, algorithm, value}], probe,
+//!   probed_at}`; each `Entry` also has `last_check`, and `probe` is the state of the automatic probe (both are added by
+//!   the command in `access_probe`).
 //!   `Entry` is `partnerit_kb::AccessEntry`: `{protocol, id, address|null, port|null, display|null, url|null,
 //!   product|null, label|null, account|null, domain|null, via|null, reached_from:[string], last_used|null, retired,
 //!   sources:[Source], winner:"person"|"configuration"|"connection"|"agent"|null, conflict, differs:[Differs],
@@ -122,7 +124,7 @@ pub struct Written {
     pub facts: Vec<(String, String, String)>,
 }
 
-fn host_of(registry: &Registry, id: &str) -> Result<Host, ApiError> {
+pub(crate) fn host_of(registry: &Registry, id: &str) -> Result<Host, ApiError> {
     registry.host(&id.trim().to_ascii_lowercase()).ok_or_else(|| ApiError::new("kb_unknown_host"))
 }
 
@@ -138,7 +140,7 @@ fn entries_of(kb: &Kb, host: &Host, include_retired: bool) -> Vec<AccessEntry> {
     kb.access_entries(&host.id, &host.systems, include_retired)
 }
 
-fn find(kb: &Kb, host: &Host, protocol: &str, id: &str) -> Option<AccessEntry> {
+pub(crate) fn find(kb: &Kb, host: &Host, protocol: &str, id: &str) -> Option<AccessEntry> {
     entries_of(kb, host, true).into_iter().find(|e| e.protocol == protocol && e.id == id)
 }
 
@@ -271,7 +273,7 @@ fn fields_json(fields: &[(String, Value)]) -> serde_json::Value {
     serde_json::Value::Object(m)
 }
 
-fn audit(services: &Services, host_id: &str, kind: &'static str, data: serde_json::Value) {
+pub(crate) fn audit(services: &Services, host_id: &str, kind: &'static str, data: serde_json::Value) {
     let Ok(running) = services.require_login() else { return };
     let ctx = Context { user_id: Some(services.user_label()), host_id: Some(host_id.to_string()), ..Context::default() };
     // The change is already stored; a log that cannot be written must not turn it into an error for the user.
@@ -282,16 +284,6 @@ fn audit(services: &Services, host_id: &str, kind: &'static str, data: serde_jso
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, ApiError> + Send + 'static) -> Result<T, ApiError> {
     rt::spawn_blocking(f).await.map_err(|_| ApiError::new("unknown"))?
-}
-
-/// `host_access`.
-pub async fn host_access_command(services: &Arc<Services>, host_id: String, include_retired: bool) -> Result<HostAccess, ApiError> {
-    let services = services.clone();
-    blocking(move || {
-        let (registry, kb, _) = context(&services)?;
-        host_access(&registry, &kb, &host_id, include_retired)
-    })
-    .await
 }
 
 /// `kb_access_set`.
