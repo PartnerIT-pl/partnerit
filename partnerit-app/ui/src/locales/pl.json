@@ -237,7 +237,8 @@
     "url_scheme_not_allowed": "W Twojej przeglądarce otwierają się tylko adresy http i https.",
     "url_has_userinfo": "Adres zawiera nazwę konta lub hasło, więc nie trafi do Twojej przeglądarki.",
     "url_no_host": "Adres nie wskazuje żadnego hosta.",
-    "open_failed": "Nie udało się uruchomić przeglądarki. Otwórz adres samodzielnie."
+    "open_failed": "Nie udało się uruchomić przeglądarki. Otwórz adres samodzielnie.",
+    "not_paused": "Sesja jest przekazana agentowi, więc Twoje klawisze docierają do niej tylko wtedy, gdy agent jest wstrzymany. Wstrzymaj agenta albo odbierz sesję."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",

@@ -237,7 +237,8 @@
     "url_scheme_not_allowed": "Only http and https addresses open in your browser.",
     "url_has_userinfo": "The address holds an account name or password, so it is not handed to your browser.",
     "url_no_host": "The address names no host.",
-    "open_failed": "Your browser could not be started. Open the address yourself."
+    "open_failed": "Your browser could not be started. Open the address yourself.",
+    "not_paused": "The session is handed to an agent, so your keys reach it only while the agent is paused. Pause the agent, or take the session back."
   },
   "account": {
     "signedIn": "Signed in as {id}",
