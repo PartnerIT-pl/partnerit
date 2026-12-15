@@ -895,7 +895,7 @@ impl Services {
         partnerit_ssh::register_tools(host.registry(), &ssh).map_err(|e| format!("the SSH tools: {e:?}"))?;
 
         // The agents' requests for the person's own sessions (`handover.rs`, job-w646.4): one tool for every protocol,
-        // dispatched to the families added here (SSH now; RDP, VNC and web add theirs with their packages).
+        // dispatched to the families added here (SSH here; RDP, VNC and web below, with their layers).
         let handover = crate::handover::HandOver::new(audit.clone(), user.clone(), self.ui.clone());
         handover.set_operator(self.operator.clone());
         let ssh_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = ssh.clone();
@@ -910,6 +910,9 @@ impl Services {
         };
         rdp.prompts.set_operator(self.operator.clone());
         rdp.mgr.set_approvals(approvals.clone());
+        // The person's own RDP sessions (job-w646.5) answer `session_request` too.
+        let rdp_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = rdp.mgr.clone();
+        handover.add_family(Arc::downgrade(&rdp_persons));
         partnerit_rdp_tools::register_tools(host.registry(), &rdp.mgr).map_err(|e| format!("the RDP tools: {e:?}"))?;
 
         // Web (work package 8.3, `web.rs`): the same approvals; the incident sink is set below with SSH's. The manager
@@ -948,6 +951,9 @@ impl Services {
         vnc.mgr.set_approvals(approvals.clone());
         #[cfg(unix)]
         vnc.mgr.set_tunnels(ssh.clone());
+        // The person's own VNC sessions (job-w646.5) answer `session_request` too.
+        let vnc_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = vnc.mgr.clone();
+        handover.add_family(Arc::downgrade(&vnc_persons));
         partnerit_vnc_tools::register_tools(host.registry(), &vnc.mgr).map_err(|e| format!("the VNC tools: {e:?}"))?;
 
         // The display sessions (`display.rs`), in the private runtime directory; the sweep removes what a killed core
@@ -1076,7 +1082,7 @@ impl Services {
         agents.set_displays(display.clone());
         // The end of a launch returns the person's sessions handed to its conversation (job-w646.3) and closes its open
         // requests, which ends their questions (`handover.rs`).
-        agents.set_person_sessions(vec![Arc::downgrade(&ssh_persons)]);
+        agents.set_person_sessions(vec![Arc::downgrade(&ssh_persons), Arc::downgrade(&rdp_persons), Arc::downgrade(&vnc_persons)]);
         {
             // The question names the asking conversation as the sessions rows name a holder: its CLI and its tab.
             let agents = Arc::downgrade(&agents);
@@ -1781,6 +1787,7 @@ mod tests {
             paused_since_ms: None,
             desktop: (1024, 768),
             via: None,
+            person: None,
         };
         let v = hold_view(&status(Some("vnc-4")), None, &[], &[], &[vnc], &[]);
         assert_eq!(v.origin, OriginView::Vnc { session: "ai-127-0-0-1-vnc-5901".into(), target: Some("127.0.0.1:5901".into()) });

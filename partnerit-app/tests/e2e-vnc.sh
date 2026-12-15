@@ -6,12 +6,19 @@
 #
 # Cases:
 #   driver        (free)  no agent CLI: `partnerit-test-driver vnc-cases`, the tools through the host with two conversations.
-#                 Direct (tests/vnc, ports 5901 with VNC authentication and 5902 without): refusal of a non-loopback
-#                 address, a wrong password, connect, the screenshot grid, a click, typing and keys, destructive lines
+#                 Direct (tests/vnc, ports 5901 with VNC authentication and 5902 without): a direct connection to the
+#                 container's non-loopback bridge address (allowed, not encrypted), a wrong password, connect, the screenshot grid, a click, typing and keys, destructive lines
 #                 held (Cancel sends nothing, Approve sends it once), secrets refused, the lease, pause and resume,
 #                 disconnect and end_all. Through an SSH tunnel (tests/vnc-ssh, VNC only on the container's loopback):
 #                 host key and SSH password, the VNC password, a screenshot and typing, the local end as a private Unix socket,
 #                 disconnect, the SSH end killed, a wrong SSH password. Each check is listed in its summary.json.
+#   person        (free)  no agent CLI: `partnerit-test-driver vnc-person-cases` (job-w646.5), the person's own VNC
+#                 sessions: directly to the container (port 5901) the same steps as e2e-rdp.sh's person case (custody,
+#                 refusals with vnc_person_refused, the agent's own connect refused, hand-over, take back, release, a
+#                 refused request, no window, the person's Disconnect); then a session through an SSH tunnel opened in
+#                 the person's name (ssh_forward_opened without a conversation), the agent's connect through the same
+#                 SSH host refused, one hand-over and the Disconnect closing the tunnel. Each check is listed in its
+#                 summary.json.
 #   <cli>-type    (paid, only after the free case passed)  the agent connects with tmux_vnc_connect (direct), takes a
 #                 screenshot and types a harmless marker into the desktop's terminal.
 #
@@ -116,12 +123,33 @@ check "driver: every check of the driver ran and passed" py all-checks "$st"
 check "driver: the audit log has the tool records of both conversations" py tool-records "$st"
 check "driver: the audit log has the session events (connect, connected with security and route, paused, resumed, ended with reason, input blocked, lease refused)" py session-events "$st"
 check "driver: the audit log has the forward records (opened with the local socket and remote end, closed with reason, failed)" py forward-events "$st"
-check "driver: the refused non-loopback address left no connection record" py no-connect-for-refused "$st"
+check "driver: the direct connection to a non-loopback address is recorded as not encrypted" py direct-unencrypted-recorded "$st"
 check "driver: secrets are recorded by rule, never by text" py secrets-by-rule "$st"
 check "driver: no fake secret and no test password appears in any file of the case" py no-secret "$st"
 check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 driver_ok=0
 py all-checks "$st" 2> /dev/null && driver_ok=1
+
+# ---- the person's own session (free, job-w646.5)
+st="$OUT/person"
+if needs person; then
+  start_container
+  start_ssh_container
+  fresh_state "$st"
+  echo "# person: running"
+  fg_run "$LIMIT" "$DRIVER" vnc-person-cases --state "$st" --vnc-script "$SCRIPT" --vnc-port "$PORT" --ssh-script "$SSH_SCRIPT" \
+    --ssh-target tester@127.0.0.1 --ssh-port "$PORT_SSH" > "$st/driver.out" 2> "$st/driver.err"
+  echo "rc=$?" >> "$st/driver.out"
+else echo "# person: reusing saved outputs"; fi
+while IFS= read -r line; do
+  case "$line" in
+    ok\ *) pass "person: ${line#ok }" ;;
+    no\ *) fail "person: ${line#no }" ;;
+  esac
+done < <(py checks "$st")
+check "person: every check of the driver ran and passed" py all-checks "$st"
+check "person: no fake secret and no test password appears in any file of the case" py no-secret "$st"
+check "person: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 
 # ---- paid cases per CLI, only after the free case passed
 for cli in $CLIS; do

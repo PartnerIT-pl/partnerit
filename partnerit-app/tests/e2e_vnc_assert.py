@@ -109,10 +109,13 @@ def check(name, st, args):
                 and all(d.get("host_fingerprints") for d in opened)
                 and len(closed) >= 2 and all(d.get("reason") for d in closed)
                 and any(d.get("reason") == "authentication_failed" for d in failed))
-    if name == "no-connect-for-refused":
-        recs = [d for d in data_of(st, "vnc_connect") if "192.0.2.10" in json.dumps(d) or d.get("target", "").startswith("localhost:") and not d.get("via")]
-        say(f"connect records of refused targets: {recs}")
-        return not recs
+    if name == "direct-unencrypted-recorded":
+        # The owner's decision 5 (2026-12-15): a direct connection to a non-loopback address is allowed and recorded so.
+        recs = [d for d in data_of(st, "vnc_connect") if d.get("direct_unencrypted")]
+        targets = {d.get("target") for d in recs}
+        conn = [d for d in data_of(st, "vnc_connected") if d.get("target") in targets and d.get("tunnelled") is False]
+        say(f"direct unencrypted connect records: {recs}; connected: {conn}")
+        return len(recs) >= 1 and len(conn) >= 1
     if name == "secrets-by-rule":
         recs = data_of(st, "secret_detected")
         log = (st / "audit.jsonl").read_text(errors="replace") if (st / "audit.jsonl").exists() else ""

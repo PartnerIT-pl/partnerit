@@ -254,13 +254,17 @@ pub(crate) async fn cmd_vnc_cases(o: Opts) -> R<()> {
     let _ = tunnel_c.root("true").await;
     let base_sockets = sockets();
 
-    // ---- refusals before any connection
-    let a = k.call("non-loopback", &c1, "tmux_vnc_connect", json!({"host": "192.0.2.10", "display": 1})).await;
-    let b = k.call("localhost-name", &c1, "tmux_vnc_connect", json!({"host": "localhost", "port": port})).await;
+    // ---- a direct connection to an address that is not loopback (the owner's decision 5 of 2026-12-15, job-w646.5):
+    // the direct container's address on docker's bridge, through this core, reported as not encrypted. Until then such
+    // an address without `via` was refused (`unencrypted_refused`).
+    let bridge = direct.root("hostname -i").await.split_whitespace().next().unwrap_or_default().to_string();
+    let a = k.call("direct-not-loopback", &c1, "tmux_vnc_connect", json!({"host": bridge, "port": 5901})).await;
+    let a_name = a["session"].as_str().unwrap_or_default().to_string();
+    let d = k.call("direct-not-loopback-end", &c1, "tmux_vnc_disconnect", json!({"session": a_name})).await;
     k.check(
-        "connect: a non-loopback address (and a name) without `via` is refused before any connection, pointing at `via`",
-        [&a, &b].iter().all(|x| err_kind(x) == "unencrypted_refused" && x["exit_code"] == 6 && x["message"].as_str().unwrap_or("").contains("`via`")) && vnc.asked().is_empty(),
-        json!({"a": a["message"], "b": b["error"], "asked": vnc.asked()}),
+        "connect: a non-loopback address without `via` connects directly through the core, says it is not encrypted and points at `via`",
+        !bridge.is_empty() && a["route"] == "direct (not encrypted)" && a["encrypted"] == false && a["facts"].to_string().contains("NOT encrypted") && a["facts"].to_string().contains("via") && d.get("error").is_none() && vnc.mgr.list().is_empty(),
+        json!({"bridge": bridge, "connect": a, "disconnect": d}),
     );
 
     // ---- a wrong password

@@ -11,6 +11,15 @@
 #                 worker's protocol with the stand-in worker (tests/xrdp/standin-worker.sh): exec, time limit, busy
 #                 worker, log, a held exec, redaction; put/read and path escapes; the lease and the user's takeover;
 #                 pause and resume; disconnect and end_all leave nothing. Each check is listed in its summary.json.
+#   person        (free)  no agent CLI: `partnerit-test-driver rdp-person-cases` (job-w646.5), the person's own RDP
+#                 session: opened in the person's custody without the worker (one rdp_connected with opened_by user,
+#                 the host and host_differs, no conversation), a conversation's screenshot, click, pause, worker and
+#                 its own connect to the same server refused (person_session_open, rdp_person_refused), not picked
+#                 without a name, listed as the person's; the hand-over through session_request answered as the window
+#                 does (requested, handed over with share_lines 0, answered), the person's input stopped, the delegate's
+#                 screenshot, its disconnect refused, a second conversation refused; take back; a second hand-over and
+#                 the release (session_returned); a refused request; no window: no_operator_window at once; the person's
+#                 Disconnect. Each check is listed in its summary.json.
 #   <cli>-type    (paid, only after the free case passed)  the agent connects with tmux_rdp_connect, takes a
 #                 screenshot and types a harmless marker into the session's terminal.
 #
@@ -104,6 +113,26 @@ check "driver: no fake secret and no test password appears in any file of the ca
 check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 driver_ok=0
 py all-checks "$st" 2> /dev/null && driver_ok=1
+
+# ---- the person's own session (free, job-w646.5)
+st="$OUT/person"
+if needs person; then
+  start_container
+  fresh_state "$st"
+  echo "# person: running"
+  fg_run "$LIMIT" "$DRIVER" rdp-person-cases --state "$st" --rdp-script "$SCRIPT" --rdp-standin "$STANDIN" --rdp-host 127.0.0.1 \
+    --rdp-port "$PORT" --rdp-account tester > "$st/driver.out" 2> "$st/driver.err"
+  echo "rc=$?" >> "$st/driver.out"
+else echo "# person: reusing saved outputs"; fi
+while IFS= read -r line; do
+  case "$line" in
+    ok\ *) pass "person: ${line#ok }" ;;
+    no\ *) fail "person: ${line#no }" ;;
+  esac
+done < <(py checks "$st")
+check "person: every check of the driver ran and passed" py all-checks "$st"
+check "person: no fake secret and no test password appears in any file of the case" py no-secret "$st"
+check "person: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 
 # ---- paid cases per CLI, only after the free case passed
 for cli in $CLIS; do

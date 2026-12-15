@@ -213,7 +213,8 @@ mod tests {
             if !out.status.success() {
                 return Err(format!("docker build: {}", String::from_utf8_lossy(&out.stderr)));
             }
-            let name = format!("partnerit-rdp-window-test-{}", std::process::id());
+            static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let name = format!("partnerit-rdp-window-test-{}-{}", std::process::id(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
             let out = docker(&["run", "-d", "--name", &name, "--device", "/dev/fuse", "--cap-add", "SYS_ADMIN", "-p", "127.0.0.1::3389", IMAGE])
                 .map_err(|e| e.to_string())?;
             let mut c = Container { name, port: 0 };
@@ -253,6 +254,134 @@ mod tests {
         println!("container {} on 127.0.0.1:{}", container.name, container.port);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         rt.block_on(run(&container));
+    }
+
+    /// The person's own RDP session (job-w646.5) against the xrdp container: opened in the person's custody without
+    /// the PowerShell worker, the agents' tools refused (also a connect to the same server with another account), the
+    /// hand-over, the person's input stopped and back, take back, release.
+    #[test]
+    fn the_person_holds_an_rdp_session_until_an_agent_asks_and_gets_it_back() {
+        if docker(&["version"]).map(|o| !o.status.success()).unwrap_or(true) {
+            println!("SKIP: docker is not available");
+            return;
+        }
+        let container = Container::start().expect("container");
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(run_person(&container));
+    }
+
+    async fn run_person(container: &Container) {
+        use partnerit_tool_common::person::PersonSessions;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while tokio::net::TcpStream::connect(("127.0.0.1", container.port)).await.is_err() {
+            assert!(Instant::now() < deadline, "xrdp did not listen");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let audit_path = dir.path().join("audit.jsonl");
+        let audit = Arc::new(
+            Writer::open(&audit_path, WriterConfig { device_id: "device-test-rdp-person".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap(),
+        );
+        // The window's setting: the worker would start with Win+R after an agent's connect. A person's connect must
+        // not start it.
+        let st = settings(&dir.path().join("run"), &dir.path().join("data"), Some("user-test".into()));
+        assert_ne!(st.worker, WorkerStart::Disabled);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RdpPromptsView>();
+        let layer = Arc::new(RdpLayer::new(audit.clone(), st, move |v| {
+            let _ = tx.send(v);
+        })
+        .unwrap());
+        let page = {
+            let layer = Arc::downgrade(&layer);
+            tokio::spawn(async move {
+                let mut answered = Vec::new();
+                while let Some(v) = rx.recv().await {
+                    let Some(q) = v.questions.first().cloned() else { continue };
+                    if answered.contains(&q.id) {
+                        continue;
+                    }
+                    answered.push(q.id);
+                    let Some(layer) = layer.upgrade() else { return };
+                    let r = if q.kind == "password" {
+                        layer.prompts.answer(q.id, RdpChoice::Text, Some(serde_json::from_value(json!(PASSWORD)).unwrap()))
+                    } else {
+                        layer.prompts.answer(q.id, RdpChoice::Accept, None)
+                    };
+                    r.unwrap();
+                }
+            })
+        };
+        let mgr = &layer.mgr;
+        let (a, b) = (ConversationId::native("test-window-conversation-a").unwrap(), ConversationId::native("test-window-conversation-b").unwrap());
+
+        // 1. The person opens it; the expected certificate is not this server's: a warning, not a refusal.
+        let o = mgr
+            .open_person(partnerit_rdp_tools::PersonOpen {
+                host: "127.0.0.1".into(),
+                port: Some(i64::from(container.port)),
+                account: "tester".into(),
+                by: "user-test".into(),
+                label: Some("xrdp-test.example.test".into()),
+                expect: vec![format!("SHA256:{}", "0".repeat(64))],
+                ..Default::default()
+            })
+            .await
+            .expect("the person's session opens");
+        let name = o.session.clone();
+        assert_eq!(name, "user-xrdp-test");
+        assert!(o.host_differs, "another certificate than the expected one is reported");
+        assert!(mgr.user_has_control(&name));
+        let row = rdp_rows_with(mgr, other).remove(0);
+        let p = row.person.clone().expect("a person session's row has `person`");
+        assert_eq!((p.custody, p.host_differs, row.holder.is_none()), ("yours", true, true));
+        let keys = [UserInput::Key { code: "ShiftLeft".into(), down: true }, UserInput::Key { code: "ShiftLeft".into(), down: false }];
+        assert_eq!(crate::rdp_view::user_input(mgr, &name, &keys).await.unwrap(), 0, "the person's input passes");
+
+        // 2. The agents are refused, also a connect to the same server with another account.
+        assert_eq!(mgr.status(&a, Some(&name)).await.unwrap_err().kind, "person_session_open");
+        assert_eq!(mgr.screenshot(&a, Some(&name), None, true).await.unwrap_err().kind, "person_session_open");
+        assert_eq!(mgr.log(&a, Some(&name), 10).await.unwrap_err().kind, "person_session_open");
+        assert_eq!(mgr.read(&a, Some(&name), "x.txt").await.unwrap_err().kind, "person_session_open");
+        assert_eq!(mgr.pause(&a, Some(&name)).await.unwrap_err().kind, "person_session_open");
+        assert_eq!(mgr.status(&a, None).await.unwrap_err().kind, "no_session");
+        let f = mgr.connect(&a, "127.0.0.1", Some(i64::from(container.port)), "other", None, None).await.unwrap_err();
+        assert_eq!(f.kind, "person_session_open", "{}", f.message);
+        assert_eq!(mgr.sessions(&a)["sessions"][0]["state"], "HELD_BY_PERSON");
+        assert!(mgr.takeover(&name, &a, partnerit_lease::Consent::Granted).is_err(), "no takeover of a person session from the panel");
+
+        // 3. The hand-over; the person's input stops; the delegate works but does not disconnect.
+        PersonSessions::request(&**mgr, &name, &a).unwrap();
+        let h = PersonSessions::hand_over(&**mgr, &name, &a, 0).await.expect("granted");
+        assert!(h.notes[0].contains("tmux_rdp_worker"), "the delegate is told how to start the worker: {:?}", h.notes);
+        assert_eq!(crate::rdp_view::user_input(mgr, &name, &keys).await.unwrap_err().data["kind"], "session_handed_over");
+        mgr.screenshot(&a, Some(&name), None, false).await.expect("the delegate's screenshot");
+        assert_eq!(mgr.status(&b, Some(&name)).await.unwrap_err().kind, "person_session_open");
+        assert_eq!(mgr.disconnect(&a, Some(&name)).await.unwrap_err().kind, "person_session");
+
+        // 4. Take back, then a second hand-over and the delegate's release.
+        assert_eq!(PersonSessions::take_back(&**mgr, &name, "user-test").unwrap(), a);
+        assert!(mgr.status(&a, Some(&name)).await.unwrap_err().message.contains("took RDP session"));
+        assert_eq!(crate::rdp_view::user_input(mgr, &name, &keys).await.unwrap(), 0);
+        PersonSessions::request(&**mgr, &name, &a).unwrap();
+        PersonSessions::hand_over(&**mgr, &name, &a, 0).await.expect("granted again");
+        assert!(mgr.release(&a, Some(&name)).unwrap()["lease"].as_str().unwrap().contains("back with the person"));
+        assert!(mgr.user_has_control(&name));
+
+        // 5. The person disconnects.
+        assert!(mgr.disconnect_by_user(&name, "user-test").await);
+        assert!(mgr.list().is_empty());
+        layer.end("the test ended").await;
+        page.abort();
+
+        let audit_text = std::fs::read_to_string(&audit_path).unwrap();
+        assert!(!audit_text.contains(PASSWORD), "the audit log has no password");
+        assert!(!audit_text.contains("rdp_worker"), "the person's connect started no worker");
+        let connected: Vec<&str> = audit_text.lines().filter(|l| l.contains("\"rdp_connected\"")).collect();
+        assert!(connected.len() == 1 && connected[0].contains("\"opened_by\":\"user\"") && !connected[0].contains(a.as_str()), "{connected:?}");
+        for kind in ["rdp_person_refused", "session_handed_over", "session_taken_back", "session_returned"] {
+            assert!(audit_text.contains(&format!("\"{kind}\"")), "the audit log records {kind}");
+        }
     }
 
     async fn run(container: &Container) {

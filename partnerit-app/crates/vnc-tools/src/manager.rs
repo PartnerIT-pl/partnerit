@@ -8,9 +8,10 @@
 //!   better way to run commands when one exists.
 //! - No certificate: VNC has none. The password question goes to [`VncResponder`]; a server without authentication is
 //!   reported as such in the result.
-//! - VNC is not encrypted. The tools connect directly only to a literal loopback address (a local server, or a port the
-//!   user forwarded); a remote server is reached with `via`, through an SSH tunnel the application opens
-//!   ([`crate::tunnel`]). The tools never set the library's `allow_unencrypted`.
+//! - VNC is not encrypted. A remote server is best reached with `via`, through an SSH tunnel the application opens
+//!   ([`crate::tunnel`]). A direct connection to any address is allowed too (the owner's decision 5 of 2026-12-15,
+//!   which replaced the earlier "loopback or tunnel only" rule), always opened by the core: the library's
+//!   `allow_unencrypted` is set only for such a direct connection, and the result says that it is not encrypted.
 //! - Typed text is checked as a command line of both a POSIX shell and PowerShell (VNC does not tell which system the
 //!   desktop runs; `partnerit_desktop_tools::guard::decide_typed_any`).
 //! - No clipboard tools: the RDP tools have none either, and the brief follows them.
@@ -44,6 +45,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 pub use partnerit_desktop_tools::code as exit_code;
+
+mod person;
+pub use person::{PersonInfo, PersonOpen, PersonOpened};
 
 /// Longest wait for another action on the same session (the RDP tools' 180 s).
 pub const LOCK_WAIT: Duration = Duration::from_secs(180);
@@ -140,6 +144,16 @@ pub struct VncSession {
     /// The reason the application gives before it ends the session itself (disconnect, end of all), so the end
     /// watcher records it instead of the client's generic one.
     end_note: Mutex<Option<String>>,
+    /// The person's part of a session the person opened from the window (job-w646.5); `None` for an agent's session.
+    pub(crate) person: Option<person::PersonState>,
+}
+
+/// What [`VncManager::client_connect`] connected.
+struct Connected {
+    session: Arc<Session>,
+    tunnel: Option<Arc<dyn Tunnel>>,
+    /// Where the VNC client connected: the server, or the tunnel's local end on Windows.
+    connect_to: Target,
 }
 
 impl VncSession {
@@ -160,10 +174,11 @@ impl VncSession {
         self.paused.load(Ordering::SeqCst)
     }
 
-    /// `direct (loopback)` or `ssh tunnel through account@host:port`.
+    /// `direct (loopback)`, `direct (not encrypted)` or `ssh tunnel through account@host:port`.
     pub fn route(&self) -> String {
         match &self.tunnel {
-            None => "direct (loopback)".into(),
+            None if self.target.is_loopback() => "direct (loopback)".into(),
+            None => "direct (not encrypted)".into(),
             Some(t) => format!("ssh tunnel through {}", t.ssh_target()),
         }
     }
@@ -198,7 +213,7 @@ pub struct SessionInfo {
     /// The fixed audit key (`<transport>-<uid>`): what a held call's `session` carries.
     pub key: String,
     pub target: String,
-    /// `direct (loopback)` or `ssh tunnel through …`.
+    /// `direct (loopback)`, `direct (not encrypted)` or `ssh tunnel through …`.
     pub route: String,
     /// `READY`, `PAUSED`, `ENDED`.
     pub state: &'static str,
@@ -214,6 +229,8 @@ pub struct SessionInfo {
     pub desktop: (u16, u16),
     /// `account@host:port` of the SSH end when the session runs through a tunnel.
     pub via: Option<String>,
+    /// The custody of the person's own session (job-w646.5); `None` for an agent's session.
+    pub person: Option<PersonInfo>,
 }
 
 /// The tunnel of `connect`: the SSH destination and port.
@@ -417,6 +434,9 @@ impl VncManager {
         if mine.len() == 1 {
             return Ok(mine[0].clone());
         }
+        // Design job-w646.1, 7.1: without a name, the person's sessions are not "the only session there is" (unless
+        // handed to this conversation, which `mine` found).
+        let all: Vec<_> = all.into_iter().filter(|s| self.visible_to(s, who)).collect();
         match all.len() {
             0 => Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no VNC session. {}", Self::setup_instructions()))),
             1 => Ok(all[0].clone()),
@@ -488,7 +508,8 @@ impl VncManager {
 
     // ---- connect
 
-    /// Connects with the application's VNC client, directly to a loopback address or through an SSH tunnel (`via`).
+    /// Connects with the application's VNC client, directly (any address, not encrypted unless it is loopback) or
+    /// through an SSH tunnel (`via`).
     /// The human answers the password question (and the tunnel's SSH questions) in the window; the agent never sees
     /// them.
     #[allow(clippy::too_many_arguments)]
@@ -511,8 +532,9 @@ impl VncManager {
         self.done(sh, r)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn connect_raw(&self, who: &ConversationId, host: Option<&str>, port: Option<i64>, display: Option<i64>, via: Option<Via>, account: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
+    /// The VNC server and its port of a connect, checked (the agent's `tmux_vnc_connect` and the person's
+    /// `open_person`).
+    fn checked_target(host: Option<&str>, port: Option<i64>, display: Option<i64>, via: Option<&Via>, account: Option<&str>) -> Result<Target, Fail> {
         let port = match (port, display) {
             (Some(_), Some(_)) => return Err(Fail::usage("give `port` or `display`, not both")),
             (None, None) => VNC_PORT,
@@ -521,46 +543,43 @@ impl VncManager {
             (None, Some(d)) if (0..=99).contains(&d) => VNC_PORT + d as u16,
             (None, Some(d)) => return Err(Fail::usage(format!("display out of range 0-99: {d}"))),
         };
-        let host = match (host, &via) {
+        let host = match (host, via) {
             (Some(h), _) => h,
             (None, Some(_)) => "localhost",
             (None, None) => return Err(Fail::usage("parameter `host` is required (or `via` with the SSH host to tunnel through)")),
         };
         let target = Target::new(host, port).map_err(|e| Fail::usage(format!("{}. Ask the user for the host (a DNS name or an IP address).", ConnectError::from(e).message())))?;
-        if via.is_none() && !target.is_loopback() {
-            // Before any connection: VNC is not encrypted. The library would refuse it too; the tool says what to do.
-            return Err(Fail::new(
-                code::BLOCKED,
-                "unencrypted_refused",
-                format!(
-                    "Refused, nothing was sent: VNC is not encrypted (its password check is weak, and the desktop and every key typed cross the network readable), so the application connects directly only to a loopback address such as 127.0.0.1 or ::1 (a name such as localhost does not count). '{}' is not one. Connect through an SSH tunnel with `via` ({{\"target\": \"<account>@<ssh host>\", \"port\": 22}}; then `host` is the VNC server as the SSH host sees it, by default localhost), or ask the user how to reach the server. Do not look for another route.",
-                    shown(host)
-                ),
-            )
-            .with("target", json!(target.label())));
-        }
         if let Some(a) = account {
             if a.is_empty() || a.len() > 104 || a.chars().any(|c| c.is_control() || c.is_whitespace()) {
                 return Err(Fail::usage(format!("bad account name: '{}'", shown(a))));
             }
         }
-        let tunnels = match &via {
-            None => None,
-            Some(_) => match self.tunnels.get() {
-                Some(t) => Some(t.clone()),
-                None => return Err(Fail::new(code::NOT_AVAILABLE, "no_tunnel", "SSH tunnels are not available in this application, so `via` cannot be used. Tell the user; do not look for another route to the server.")),
-            },
-        };
-        let base_host = match &via {
+        Ok(target)
+    }
+
+    /// The host part of a session's name and records: the SSH host's with a tunnel, else the VNC server's.
+    fn base_host(target: &Target, via: Option<&Via>) -> String {
+        match via {
             Some(v) => v.target.rsplit('@').next().unwrap_or(&v.target).to_string(),
             None => target.host.clone(),
-        };
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn connect_raw(&self, who: &ConversationId, host: Option<&str>, port: Option<i64>, display: Option<i64>, via: Option<Via>, account: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
+        let target = Self::checked_target(host, port, display, via.as_ref(), account)?;
+        let base_host = Self::base_host(&target, via.as_ref());
         let name = match name {
             Some(n) if valid_session_name(n) => n.to_string(),
             Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
-            None => default_name(&base_host, port),
+            None => default_name(&base_host, target.port),
         };
         let _one = self.connect_lock.lock().await;
+        // Design job-w646.1, 7.1 and the owner's decision 2 of 2026-12-15: no connection of an agent to the desktop the
+        // person has open (a second, non-shared VNC connection can disconnect the person's view).
+        if let Some(p) = self.person_session_to(&target, via.as_ref(), who) {
+            return Err(self.person_session_open(&p, who, "tmux_vnc_connect"));
+        }
         if let Some(s) = self.by_name(&name) {
             if !s.ended() {
                 return Err(Fail::new(
@@ -574,17 +593,71 @@ impl VncManager {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let ctx = Arc::new(DesktopCtx::new(transport(), id, &name, self.settings.user_id.clone(), &base_host));
         ctx.set_actor(who);
-        let via_label = via.as_ref().map(|v| format!("{}{}", v.target, v.port.map(|p| format!(":{p}")).unwrap_or_default()));
-        record(&self.audit, &ctx, "vnc_connect", json!({"target": target.label(), "via": via_label}));
-        let tunnel: Option<Arc<dyn Tunnel>> = match (&via, tunnels) {
-            (Some(v), Some(t)) => match t.open(who, &v.target, v.port, &target.host, port, &name).await {
-                Ok(t) => Some(Arc::from(t)),
-                Err(f) => {
-                    record(&self.audit, &ctx, "vnc_connect_failed", json!({"target": target.label(), "via": via_label, "reason": format!("ssh tunnel: {}", f.kind)}));
-                    let msg = format!("The VNC connection to {} was not attempted: the SSH tunnel failed.\n{}", target.label(), f.message);
-                    return Err(Fail { message: msg, ..f }.with("target", json!(target.label())));
-                }
+        let c = self.client_connect(&ctx, &target, via.as_ref(), account, Some(who), json!({})).await?;
+        let session = c.session.clone();
+        let s = self.add_session(ctx, &target, c.session, c.tunnel.clone(), None);
+        self.record_connected(&s, &c.connect_to, json!({}));
+        let t = self.lease(&s, who, Duration::from_secs(60))?;
+        let mut notes = t.notes.clone();
+        if let Err(e) = session.wait_ready(self.settings.ready_wait).await {
+            notes.push(format!("NOTE: the desktop was not painted whole within {} s ({}); take a screenshot.", self.settings.ready_wait.as_secs(), e.message()));
+        }
+        drop(t);
+        let info = session.info();
+        let (w, h) = session.size();
+        let mut v = json!({
+            "session": s.name(), "state": "READY", "target": target.label(), "server_name": info.server_name, "desktop": format!("{w}x{h}"),
+            "rfb_version": info.rfb_version, "security": info.security.as_str(), "route": s.route(), "connected_to": c.connect_to.label(),
+            "encrypted": c.tunnel.is_some(),
+        });
+        connect_facts(&mut v, &info, c.tunnel.as_deref(), &target);
+        if !notes.is_empty() {
+            v["notes"] = json!(notes);
+        }
+        Ok(v)
+    }
+
+    /// The connection itself, for the agent's connect (`who`) and the person's (`None`): the tunnel of `via` (opened in
+    /// that name), then the VNC client with the password question in the window. Records `vnc_connect` (with `extra`)
+    /// and, on failure, `vnc_connect_failed`; nothing is left then.
+    ///
+    /// The owner's decision 5 of 2026-12-15 replaces the earlier "loopback or SSH tunnel only" rule: a direct connection
+    /// to any address is allowed, always opened by this core (the window never connects to VNC itself), for agents and
+    /// the person alike. VNC is not encrypted, and the result's facts, the record and the tool's description say so.
+    async fn client_connect(&self, ctx: &Arc<DesktopCtx>, target: &Target, via: Option<&Via>, account: Option<&str>, who: Option<&ConversationId>, extra: Value) -> Result<Connected, Fail> {
+        let tunnels = match via {
+            None => None,
+            Some(_) => match self.tunnels.get() {
+                Some(t) => Some(t.clone()),
+                None => return Err(Fail::new(code::NOT_AVAILABLE, "no_tunnel", "SSH tunnels are not available in this application, so `via` cannot be used. Tell the user; do not look for another route to the server.")),
             },
+        };
+        let name = ctx.name();
+        let via_label = via.map(|v| format!("{}{}", v.target, v.port.map(|p| format!(":{p}")).unwrap_or_default()));
+        let unencrypted = via.is_none() && !target.is_loopback();
+        let mut data = json!({"target": target.label(), "via": via_label});
+        if unencrypted {
+            data["direct_unencrypted"] = json!(true);
+        }
+        if let (Value::Object(d), Value::Object(e)) = (&mut data, extra) {
+            d.extend(e);
+        }
+        record(&self.audit, ctx, "vnc_connect", data);
+        let tunnel: Option<Arc<dyn Tunnel>> = match (via, tunnels) {
+            (Some(v), Some(t)) => {
+                let opened = match who {
+                    Some(who) => t.open(who, &v.target, v.port, &target.host, target.port, &name).await,
+                    None => t.open_for_person(&v.target, v.port, &target.host, target.port, &name).await,
+                };
+                match opened {
+                    Ok(t) => Some(Arc::from(t)),
+                    Err(f) => {
+                        record(&self.audit, ctx, "vnc_connect_failed", json!({"target": target.label(), "via": via_label, "reason": format!("ssh tunnel: {}", f.kind)}));
+                        let msg = format!("The VNC connection to {} was not attempted: the SSH tunnel failed.\n{}", target.label(), f.message);
+                        return Err(Fail { message: msg, ..f }.with("target", json!(target.label())));
+                    }
+                }
+            }
             _ => None,
         };
         // Through a tunnel the VNC client connects to its local end: a Unix socket in the application's private
@@ -595,8 +668,9 @@ impl VncManager {
             _ => target.clone(),
         };
         let mut options = self.settings.connect.clone();
-        // Never from the settings either: a non-loopback address goes through a tunnel.
-        options.allow_unencrypted = false;
+        // Never from the settings: only a direct connection the core opens itself to an address that is not loopback
+        // (the owner's decision 5); a tunnel's local end is loopback anyway.
+        options.allow_unencrypted = unencrypted;
         let purpose = match &tunnel {
             Some(t) => format!("VNC {} through {}", target.label(), t.ssh_target()),
             None => format!("VNC {}", target.label()),
@@ -620,14 +694,14 @@ impl VncManager {
             Some(TunnelEnd::Unix(_)) => Err(ConnectError::Unreachable("a Unix socket tunnel on a system without Unix sockets".into())),
             _ => self.vnc.connect(&connect_to, &options, &creds).await,
         };
-        let session = match connected {
-            Ok(s) => s,
+        match connected {
+            Ok(session) => Ok(Connected { session, tunnel, connect_to }),
             Err(e) => {
                 if let Some(t) = &tunnel {
                     t.close("the VNC connection through the tunnel failed").await;
                 }
                 if matches!(e, ConnectError::Cancelled) && no_operator.load(Ordering::SeqCst) {
-                    record(&self.audit, &ctx, "vnc_connect_failed", json!({"target": target.label(), "via": via_label, "reason": NO_OPERATOR_WINDOW}));
+                    record(&self.audit, ctx, "vnc_connect_failed", json!({"target": target.label(), "via": via_label, "reason": NO_OPERATOR_WINDOW}));
                     return Err(Fail::new(
                         code::BUSY,
                         NO_OPERATOR_WINDOW,
@@ -640,7 +714,7 @@ impl VncManager {
                     .with("target", json!(target.label()))
                     .with(operator::FIELD, json!("none")));
                 }
-                record(&self.audit, &ctx, "vnc_connect_failed", json!({"target": target.label(), "via": via_label, "reason": e.message()}));
+                record(&self.audit, ctx, "vnc_connect_failed", json!({"target": target.label(), "via": via_label, "reason": e.message()}));
                 let (c, kind) = match &e {
                     ConnectError::Cancelled => (code::BUSY, "cancelled"),
                     ConnectError::TimedOut { .. } => (code::TIMEOUT, "connect_timed_out"),
@@ -656,54 +730,47 @@ impl VncManager {
                     _ if tunnel.is_some() => format!("The tunnel worked, but the VNC server did not answer at {} as the SSH host sees it: check the host and the port or display with the user.", target.label()),
                     _ => "Tell the user what failed.".to_string(),
                 };
-                return Err(Fail::new(c, kind, format!("VNC connection to {} failed: {}. {advice}", target.label(), e.message())).with("target", json!(target.label())));
+                Err(Fail::new(c, kind, format!("VNC connection to {} failed: {}. {advice}", target.label(), e.message())).with("target", json!(target.label())))
             }
-        };
+        }
+    }
+
+    /// A connected session joins the list (its end is watched from here on).
+    fn add_session(&self, ctx: Arc<DesktopCtx>, target: &Target, session: Arc<Session>, tunnel: Option<Arc<dyn Tunnel>>, person: Option<person::PersonState>) -> Arc<VncSession> {
         self.observer.bind(session.id(), ctx.clone());
+        let name = ctx.name();
         let s = Arc::new(VncSession {
-            ctx: ctx.clone(),
+            ctx,
             target: target.clone(),
-            vnc: session.clone(),
-            tunnel: tunnel.clone(),
+            vnc: session,
+            tunnel,
             paused: AtomicBool::new(false),
             paused_by: Mutex::new(None),
             action: tokio::sync::Mutex::new(()),
             created_ms: now_ms(),
             last_screenshot: Mutex::new(None),
             end_note: Mutex::new(None),
+            person,
         });
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
         self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
         self.watch_end(&s);
-        let info = session.info();
-        event(&self.audit, &ctx, Event::SessionOpened { transport: "vnc".into() });
-        record(
-            &self.audit,
-            &ctx,
-            "vnc_connected",
-            json!({
-                "target": target.label(), "connected_to": connect_to.label(), "security": info.security.as_str(), "password_truncated": info.password_truncated,
-                "tunnelled": tunnel.is_some(), "via": tunnel.as_ref().map(|t| t.ssh_target()), "desktop": format!("{}x{}", info.width, info.height),
-                "server_name": info.server_name, "rfb_version": info.rfb_version, "shared": info.shared,
-            }),
-        );
-        let t = self.lease(&s, who, Duration::from_secs(60))?;
-        let mut notes = t.notes.clone();
-        if let Err(e) = session.wait_ready(self.settings.ready_wait).await {
-            notes.push(format!("NOTE: the desktop was not painted whole within {} s ({}); take a screenshot.", self.settings.ready_wait.as_secs(), e.message()));
-        }
-        drop(t);
-        let (w, h) = session.size();
-        let mut v = json!({
-            "session": s.name(), "state": "READY", "target": target.label(), "server_name": info.server_name, "desktop": format!("{w}x{h}"),
-            "rfb_version": info.rfb_version, "security": info.security.as_str(), "route": s.route(), "connected_to": connect_to.label(),
-            "encrypted": tunnel.is_some(),
+        s
+    }
+
+    /// `session_opened` and `vnc_connected` (with `extra`) for a session that connected.
+    fn record_connected(&self, s: &VncSession, connect_to: &Target, extra: Value) {
+        let info = s.vnc.info();
+        event(&self.audit, &s.ctx, Event::SessionOpened { transport: "vnc".into() });
+        let mut data = json!({
+            "target": s.target.label(), "connected_to": connect_to.label(), "security": info.security.as_str(), "password_truncated": info.password_truncated,
+            "tunnelled": s.tunnel.is_some(), "via": s.tunnel.as_ref().map(|t| t.ssh_target()), "desktop": format!("{}x{}", info.width, info.height),
+            "server_name": info.server_name, "rfb_version": info.rfb_version, "shared": info.shared,
         });
-        connect_facts(&mut v, &info, tunnel.as_deref());
-        if !notes.is_empty() {
-            v["notes"] = json!(notes);
+        if let (Value::Object(d), Value::Object(e)) = (&mut data, extra) {
+            d.extend(e);
         }
-        Ok(v)
+        record(&self.audit, &s.ctx, "vnc_connected", data);
     }
 
     /// When the session ends (server, network, tunnel, disconnect, end of all), its tunnel and lease go.
@@ -804,6 +871,15 @@ impl VncManager {
             .list()
             .into_iter()
             .map(|i| {
+                // Design job-w646.1, 7.1: the person's session as a name, its target and how to ask, nothing else; in
+                // full only for the conversation it is handed to.
+                if let Some(p) = &i.person {
+                    if p.delegate.as_ref() != Some(who) {
+                        let host = i.target.rsplit_once(':').map(|(h, _)| h).unwrap_or(&i.target).trim_matches(['[', ']']).to_string();
+                        return json!({"session": i.name, "owner": "person", "target": i.target, "host": host, "state": "HELD_BY_PERSON", "request": "session_request"});
+                    }
+                    return json!({"session": i.name, "owner": "person", "state": i.state, "target": i.target, "route": i.route, "server_name": i.server_name, "lease": "this conversation (handed over by the person)"});
+                }
                 let lease = match &i.holder {
                     None => "free".to_string(),
                     Some(h) if h == who => "this conversation".to_string(),
@@ -814,7 +890,7 @@ impl VncManager {
             .collect();
         json!({
             "sessions": list,
-            "note": "Name the session in the `session` parameter when there are several. Do not use a session held by another conversation: ask the user (wait, or a takeover by the user).",
+            "note": "Name the session in the `session` parameter when there are several. Do not use a session held by another conversation: ask the user (wait, or a takeover by the user). A session with owner \"person\" and state HELD_BY_PERSON is the person's own desktop: ask for it once with session_request and accept a refusal; never connect to its desktop yourself.",
         })
     }
 
@@ -842,6 +918,7 @@ impl VncManager {
                     paused_since_ms: paused_by.map(|p| p.1),
                     desktop: s.vnc.size(),
                     via: s.tunnel.as_ref().map(|t| t.ssh_target()),
+                    person: self.person_info(&s),
                 }
             })
             .collect()
@@ -857,7 +934,8 @@ impl VncManager {
             }
             ReleaseOutcome::ReturnedToPerson => {
                 s.ctx.set_actor(who);
-                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "session_returned", json!({"reason": "released"}));
+                self.back_with_person(&s);
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "session_returned", json!({"reason": "released", "from": who.as_str()}));
                 Ok(json!({"session": s.name(), "lease": "released; the session is back with the person"}))
             }
             ReleaseOutcome::NotHolder { state } => Ok(json!({"session": s.name(), "lease": format!("not held by this conversation ({state})")})),
@@ -870,6 +948,20 @@ impl VncManager {
         let s = self.resolve(who, name)?;
         {
             let _t = self.lease(&s, who, Duration::ZERO)?;
+        }
+        // Design job-w646.1, 6.1: an agent never ends the person's connection, not even the conversation the person
+        // handed it to (the others met the person's custody in the lease above).
+        if s.person.is_some() {
+            record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "vnc_person_refused", json!({"tool": "tmux_vnc_disconnect", "taken_back": false, "delegated": true}));
+            return Err(Fail::new(
+                code::NOT_OWNER,
+                "person_session",
+                format!(
+                    "VNC session '{}' belongs to the person, who handed it to this conversation: an agent does not end it. NOTHING was done. When you are done, give it back with tmux_vnc_release; the person ends it.",
+                    s.name()
+                ),
+            )
+            .with("session", json!(s.name())));
         }
         let n = s.name();
         record(&self.audit, &s.ctx, "vnc_disconnect", json!({"by": "agent"}));
@@ -1096,6 +1188,7 @@ impl VncManager {
     /// The user takes over: every key is released, input tools refuse until the user resumes. Needs no lease.
     pub async fn pause(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
+        self.refuse_foreign_person(&s, who, "tmux_vnc_pause")?;
         if !s.paused.swap(true, Ordering::SeqCst) {
             *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some(("agent".to_string(), now_ms()));
         }
@@ -1114,6 +1207,7 @@ impl VncManager {
     /// The agent cannot take control back from the user.
     pub fn resume(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
+        self.refuse_foreign_person(&s, who, "tmux_vnc_resume")?;
         if s.paused() {
             return Err(Fail::new(
                 code::BUSY,
@@ -1159,9 +1253,9 @@ impl VncManager {
         let Some(s) = self.by_name(name) else {
             return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no VNC session '{}'.", shown(name))));
         };
-        if !s.paused() {
-            return Err(Fail::new(code::BUSY, "not_paused", "The agents control this session: take control (pause) before sending input.").with("session", json!(s.name())));
-        }
+        // The person's own session: while the person holds it (or has paused the agent it was handed to), under the
+        // lock the hand-over's first step takes (job-w646.5).
+        let _person = self.user_may_act(&s, "input").await?;
         if events.is_empty() {
             return Ok(());
         }
@@ -1177,9 +1271,7 @@ impl VncManager {
         let Some(s) = self.by_name(name) else {
             return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no VNC session '{}'.", shown(name))));
         };
-        if !s.paused() {
-            return Err(Fail::new(code::BUSY, "not_paused", "The agents control this session: take control (pause) before sending the clipboard.").with("session", json!(s.name())));
-        }
+        let _person = self.user_may_act(&s, "the clipboard").await?;
         if let Err(rule) = partnerit_desktop_tools::clipboard::check_to_session(&self.audit, &self.incidents, &s.ctx, text, guard::ANY_SHELL) {
             return Err(Fail::new(code::BLOCKED, "clipboard_secret", format!("The clipboard text holds a secret (rule {rule}); nothing was sent.")).with("rule", json!(rule)));
         }
@@ -1202,7 +1294,11 @@ impl VncManager {
     /// released, the connection closed, the tunnel ended, the lease forgotten. False when there is no such session.
     pub async fn disconnect_by_user(&self, name: &str, by: &str) -> bool {
         let Some(s) = self.by_name(name) else { return false };
-        record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "vnc_disconnect", json!({"by": "user", "user": by}));
+        match &s.person {
+            // The person's own session: the record names the person, not the conversation it was last handed to.
+            Some(_) => record_with(&self.audit, &s.ctx.user_context(), &s.name(), "vnc_disconnect", json!({"by": "user", "user": by, "opened_by": "user"})),
+            None => record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "vnc_disconnect", json!({"by": "user", "user": by})),
+        }
         *s.end_note.lock().unwrap_or_else(|p| p.into_inner()) = Some("disconnected by the user".into());
         let _ = s.vnc.disconnect().await;
         self.cleanup(&s, "disconnected by the user").await;
@@ -1212,7 +1308,7 @@ impl VncManager {
 
 /// What the connection told, as facts for the agent: no authentication, the 8-character limit of VNC passwords, the
 /// encryption of the route.
-fn connect_facts(v: &mut Value, info: &ConnectInfo, tunnel: Option<&dyn Tunnel>) {
+fn connect_facts(v: &mut Value, info: &ConnectInfo, tunnel: Option<&dyn Tunnel>, target: &Target) {
     let mut facts = Vec::new();
     match info.security {
         Security::None => facts.push("The server asked for no password: anyone who can reach its port has this desktop.".to_string()),
@@ -1225,7 +1321,11 @@ fn connect_facts(v: &mut Value, info: &ConnectInfo, tunnel: Option<&dyn Tunnel>)
         Security::AppleArd => {}
     }
     match tunnel {
-        None => facts.push("Direct connection on this machine's loopback; VNC itself is not encrypted.".to_string()),
+        None if target.is_loopback() => facts.push("Direct connection on this machine's loopback; VNC itself is not encrypted.".to_string()),
+        None => facts.push(format!(
+            "Direct connection from this machine to {}: VNC is NOT encrypted, so the desktop and every key typed cross the network readable, and its password check is weak. Do not type secrets; prefer an SSH tunnel (`via`) when the host has SSH.",
+            target.label()
+        )),
         Some(t) => {
             v["tunnel"] = json!({"ssh": t.ssh_target(), "remote": t.remote(), "local": t.local_end().to_string(), "host_fingerprints": t.host_fingerprints()});
             facts.push(format!("The connection runs through an SSH tunnel to {} (encrypted between this machine and the SSH host; from there to {} it is plain VNC).", t.ssh_target(), t.remote()));

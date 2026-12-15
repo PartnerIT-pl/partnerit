@@ -10,6 +10,9 @@ pub mod tools;
 pub mod tunnel;
 
 pub use partnerit_desktop_tools::Fail;
-pub use manager::{default_name, PasswordAnswer, PasswordFuture, PasswordRequest, SessionInfo, Via, VncManager, VncResponder, VncSession, VncSettings, LOCK_WAIT, VNC_PORT};
+pub use manager::{
+    default_name, PasswordAnswer, PasswordFuture, PasswordRequest, PersonInfo, PersonOpen, PersonOpened, SessionInfo, Via, VncManager, VncResponder, VncSession, VncSettings, LOCK_WAIT,
+    VNC_PORT,
+};
 pub use tools::{register_tools, summarise_args, TOOL_NAMES};
 pub use tunnel::{Tunnel, TunnelEnd, TunnelView, Tunnels};

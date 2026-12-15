@@ -5,7 +5,7 @@
 //! |---|---|---|
 //! | `rdp_connect` | `POŁĄCZENIE` | session, target, account, domain |
 //! | `rdp_certificate_prompt`, `rdp_password_prompt` | — | session, fingerprint, changed, chain_valid, outcome (never the password) |
-//! | `rdp_connected` | `WYNIK połączono` | session, target, server name, certificate fingerprint, NLA, TLS, desktop |
+//! | `rdp_connected` | `WYNIK połączono` | session, target, server name, certificate fingerprint, NLA, TLS, desktop; for the person's own session also `opened_by: "user"`, by, host id, host_differs |
 //! | `rdp_connect_failed` | `WYNIK połączenie nieudane` | session, target, reason |
 //! | `session_opened` / `session_closed` | `EKRAN-START` / `ROZŁĄCZONO`, `EKRAN-STOP` | transport `rdp`, reason |
 //! | `rdp_resized`, `rdp_drive` | — | desktop size; the drive's status |
@@ -39,15 +39,26 @@ pub type RdpCtx = partnerit_desktop_tools::DesktopCtx;
 pub struct AuditObserver {
     audit: Arc<Writer>,
     bound: Mutex<HashMap<u64, Arc<RdpCtx>>>,
+    /// Fields added to a session's `rdp_connected` record (the person's own session: `opened_by`, job-w646.5).
+    extra: Mutex<HashMap<u64, serde_json::Value>>,
     pending: Mutex<HashMap<u64, Vec<RdpEvent>>>,
 }
 
 impl AuditObserver {
     pub fn new(audit: Arc<Writer>) -> Arc<AuditObserver> {
-        Arc::new(AuditObserver { audit, bound: Mutex::new(HashMap::new()), pending: Mutex::new(HashMap::new()) })
+        Arc::new(AuditObserver { audit, bound: Mutex::new(HashMap::new()), extra: Mutex::new(HashMap::new()), pending: Mutex::new(HashMap::new()) })
     }
 
     /// Binds `partnerit-rdp`'s session `rdp_id` to its audit context and writes what it reported so far.
+    /// As [`AuditObserver::bind`], with fields added to the session's `rdp_connected` record (an object; `Null` adds
+    /// nothing).
+    pub(crate) fn bind_with(&self, rdp_id: u64, ctx: Arc<RdpCtx>, extra: serde_json::Value) {
+        if extra.is_object() {
+            self.extra.lock().unwrap_or_else(|p| p.into_inner()).insert(rdp_id, extra);
+        }
+        self.bind(rdp_id, ctx);
+    }
+
     pub(crate) fn bind(&self, rdp_id: u64, ctx: Arc<RdpCtx>) {
         let earlier = {
             let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
@@ -55,29 +66,30 @@ impl AuditObserver {
             pending.remove(&rdp_id).unwrap_or_default()
         };
         for e in earlier {
-            self.write(&ctx, &e);
+            self.write(rdp_id, &ctx, &e);
         }
     }
 
     pub(crate) fn unbind(&self, rdp_id: u64) {
         self.bound.lock().unwrap_or_else(|p| p.into_inner()).remove(&rdp_id);
+        self.extra.lock().unwrap_or_else(|p| p.into_inner()).remove(&rdp_id);
         self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&rdp_id);
     }
 
-    fn write(&self, ctx: &RdpCtx, e: &RdpEvent) {
+    fn write(&self, rdp_id: u64, ctx: &RdpCtx, e: &RdpEvent) {
         match e {
             RdpEvent::Connected { info } => {
                 event(&self.audit, ctx, Event::SessionOpened { transport: "rdp".into() });
-                record(
-                    &self.audit,
-                    ctx,
-                    "rdp_connected",
-                    json!({
-                        "target": info.target.label(), "server_name": info.server_name, "fingerprint": info.fingerprint.hex(),
-                        "nla": info.nla, "tls": info.tls_version, "desktop": format!("{}x{}", info.desktop.0, info.desktop.1),
-                        "trust": format!("{:?}", info.trust), "retries": info.retries.len(),
-                    }),
-                );
+                let mut data = json!({
+                    "target": info.target.label(), "server_name": info.server_name, "fingerprint": info.fingerprint.hex(),
+                    "nla": info.nla, "tls": info.tls_version, "desktop": format!("{}x{}", info.desktop.0, info.desktop.1),
+                    "trust": format!("{:?}", info.trust), "retries": info.retries.len(),
+                });
+                let extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).remove(&rdp_id);
+                if let (Some(d), Some(serde_json::Value::Object(x))) = (data.as_object_mut(), extra) {
+                    d.extend(x);
+                }
+                record(&self.audit, ctx, "rdp_connected", data);
             }
             RdpEvent::Resized { width, height } => record(&self.audit, ctx, "rdp_resized", json!({"desktop": format!("{width}x{height}")})),
             RdpEvent::Drive(status) => record(&self.audit, ctx, "rdp_drive", json!({"status": format!("{status:?}")})),
@@ -93,7 +105,7 @@ impl SessionObserver for AuditObserver {
     fn event(&self, session: u64, e: &RdpEvent) {
         let ctx = self.bound.lock().unwrap_or_else(|p| p.into_inner()).get(&session).cloned();
         match ctx {
-            Some(c) => self.write(&c, e),
+            Some(c) => self.write(session, &c, e),
             None => self.pending.lock().unwrap_or_else(|p| p.into_inner()).entry(session).or_default().push(e.clone()),
         }
     }

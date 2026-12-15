@@ -58,6 +58,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+mod person;
+pub use person::{PersonInfo, PersonOpen, PersonOpened};
+
 /// The exit codes and the error of the tools, in `partnerit-desktop-tools` since work package 3.2 (shared with the VNC tools).
 pub use partnerit_desktop_tools::{code, Fail};
 
@@ -201,6 +204,8 @@ pub struct RdpSession {
     created_ms: u64,
     ps_log: String,
     last_screenshot: Mutex<Option<Instant>>,
+    /// The person's part of a session the person opened from the window (job-w646.5); `None` for an agent's session.
+    pub(crate) person: Option<person::PersonState>,
 }
 
 impl RdpSession {
@@ -262,6 +267,8 @@ pub struct SessionInfo {
     pub paused_since_ms: Option<u64>,
     /// The desktop size (width, height).
     pub desktop: (u16, u16),
+    /// The custody of the person's own session (job-w646.5); `None` for an agent's session.
+    pub person: Option<PersonInfo>,
 }
 
 fn now_ms() -> u64 {
@@ -471,6 +478,9 @@ impl RdpManager {
         if mine.len() == 1 {
             return Ok(mine[0].clone());
         }
+        // Design job-w646.1, 7.1: without a name, the person's sessions are not "the only session there is" (unless
+        // handed to this conversation, which `mine` found).
+        let all: Vec<_> = all.into_iter().filter(|s| self.visible_to(s, who)).collect();
         match all.len() {
             0 => Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no RDP session. {}", Self::setup_instructions()))),
             1 => Ok(all[0].clone()),
@@ -574,7 +584,9 @@ impl RdpManager {
         self.done(sh, r)
     }
 
-    async fn connect_raw(&self, who: &ConversationId, host: &str, port: Option<i64>, account: &str, domain: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
+    /// The target, the account and the domain of a connect, checked (the agent's `tmux_rdp_connect` and the person's
+    /// `open_person`).
+    fn checked_target(host: &str, port: Option<i64>, account: &str, domain: Option<&str>) -> Result<Target, Fail> {
         let port = match port {
             None => RDP_PORT,
             Some(p) if (1..=65535).contains(&p) => p as u16,
@@ -589,12 +601,23 @@ impl RdpManager {
                 return Err(Fail::usage(format!("bad domain: '{}'", shown(d))));
             }
         }
+        Ok(target)
+    }
+
+    async fn connect_raw(&self, who: &ConversationId, host: &str, port: Option<i64>, account: &str, domain: Option<&str>, name: Option<&str>) -> Result<Value, Fail> {
+        let target = Self::checked_target(host, port, account, domain)?;
         let name = match name {
             Some(n) if valid_session_name(n) => n.to_string(),
             Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
             None => default_name(&target),
         };
         let _one = self.connect_lock.lock().await;
+        // Design job-w646.1, 7.1 and the owner's decision 2 of 2026-12-15: no session of an agent beside the person's
+        // own desktop on the same server, whatever the account (a second logon takes over or blocks the person's
+        // Windows session), and no twin.
+        if let Some(p) = self.person_session_to(&target, who) {
+            return Err(self.person_session_open(&p, who, "tmux_rdp_connect"));
+        }
         if let Some(s) = self.by_name(&name) {
             if !s.ended() {
                 return Err(Fail::new(
@@ -612,76 +635,8 @@ impl RdpManager {
         let ctx = Arc::new(RdpCtx::new(Transport::Rdp, id, &name, self.settings.user_id.clone(), &target.host));
         ctx.set_actor(who);
         record(&self.audit, &ctx, "rdp_connect", json!({"target": target.label(), "account": account, "domain": domain}));
-        let dir = self.make_drive_dir(id).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The drive directory could not be created: {e}")))?;
-        let mut options = self.settings.connect.clone();
-        options.drive = Some(DriveOptions::new(dir.clone()));
-        let purpose = format!("RDP {}{}@{}", domain.map(|d| format!("{d}\\")).unwrap_or_default(), account, target.label());
-        // Set when a question of this connect was refused because no operator window is attached.
-        let no_operator = Arc::new(AtomicBool::new(false));
-        let creds = Creds {
-            no_operator: no_operator.clone(),
-            responder: self.responder.clone(),
-            audit: self.audit.clone(),
-            ctx: ctx.clone(),
-            purpose: purpose.clone(),
-            account: account.to_string(),
-            domain: domain.map(str::to_string),
-        };
-        let trust = Trust { store: KnownHostsFile::new(&self.settings.known_hosts), responder: self.responder.clone(), audit: self.audit.clone(), ctx: ctx.clone(), purpose, no_operator: no_operator.clone() };
-        let session = match self.rdp.connect(&target, &options, &creds, &trust).await {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                if matches!(e, ConnectError::Cancelled) && no_operator.load(Ordering::SeqCst) {
-                    record(&self.audit, &ctx, "rdp_connect_failed", json!({"target": target.label(), "reason": NO_OPERATOR_WINDOW}));
-                    return Err(Fail::new(
-                        code::BUSY,
-                        NO_OPERATOR_WINDOW,
-                        format!(
-                            "RDP connection to {} failed. {}",
-                            target.label(),
-                            refusal_text("The connection needs the person (the account's password, or a decision about the server's certificate), so the question was refused and the connection ended.")
-                        ),
-                    )
-                    .with("target", json!(target.label()))
-                    .with(operator::FIELD, json!("none")));
-                }
-                record(&self.audit, &ctx, "rdp_connect_failed", json!({"target": target.label(), "reason": e.message()}));
-                let (c, kind) = match &e {
-                    ConnectError::Cancelled => (code::BUSY, "cancelled"),
-                    ConnectError::TimedOut { .. } => (code::TIMEOUT, "connect_timed_out"),
-                    ConnectError::InvalidTarget(_) | ConnectError::InvalidOptions(_) => (code::USAGE, "usage"),
-                    _ => (code::BUSY, "connect_failed"),
-                };
-                let advice = match &e {
-                    ConnectError::Cancelled => "The user cancelled the window; do not connect again unless they ask.",
-                    ConnectError::AuthenticationFailed { .. } => "Ask the user to check the account name and try again; never ask for the password.",
-                    ConnectError::CertificateChanged { .. } => "The server's certificate changed. Tell the user; only they can accept the change.",
-                    ConnectError::LogonHeld { .. } => "Tell the user; connect again only when they say the other account has signed out or may be signed out.",
-                    _ => "Tell the user what failed.",
-                };
-                return Err(Fail::new(c, kind, format!("RDP connection to {} failed: {}. {advice}", target.label(), e.message())).with("target", json!(target.label())));
-            }
-        };
-        self.observer.bind(session.id(), ctx.clone());
-        let created = time::OffsetDateTime::now_utc();
-        let s = Arc::new(RdpSession {
-            ctx: ctx.clone(),
-            target: target.clone(),
-            account: account.to_string(),
-            domain: domain.map(str::to_string),
-            rdp: session.clone(),
-            share: Share::new(dir),
-            paused: AtomicBool::new(false),
-            paused_by: Mutex::new(None),
-            action: tokio::sync::Mutex::new(()),
-            created_ms: now_ms(),
-            ps_log: worker::ps_log_name(created),
-            last_screenshot: Mutex::new(None),
-        });
-        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
-        self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
-        self.watch_end(&s);
+        let (session, dir) = self.client_connect(&ctx, &target, account, domain).await?;
+        let s = self.add_session(ctx, &target, account, domain, session.clone(), dir, None);
         let t = self.lease(&s, who, Duration::from_secs(60))?;
         let mut notes = t.notes.clone();
         let ready = session.wait_ready(self.settings.ready_wait).await;
@@ -731,6 +686,92 @@ impl RdpManager {
             v["notes"] = json!(notes);
         }
         Ok(v)
+    }
+
+    /// The connection itself (the drive directory, the certificate question and the password in the window), for the
+    /// agent's connect and the person's: the records name `ctx`'s actor (none for the person). On failure the drive
+    /// directory is removed and `rdp_connect_failed` recorded.
+    async fn client_connect(&self, ctx: &Arc<RdpCtx>, target: &Target, account: &str, domain: Option<&str>) -> Result<(Arc<Session>, PathBuf), Fail> {
+        let dir = self.make_drive_dir(ctx.id).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The drive directory could not be created: {e}")))?;
+        let mut options = self.settings.connect.clone();
+        options.drive = Some(DriveOptions::new(dir.clone()));
+        let purpose = format!("RDP {}{}@{}", domain.map(|d| format!("{d}\\")).unwrap_or_default(), account, target.label());
+        // Set when a question of this connect was refused because no operator window is attached.
+        let no_operator = Arc::new(AtomicBool::new(false));
+        let creds = Creds {
+            no_operator: no_operator.clone(),
+            responder: self.responder.clone(),
+            audit: self.audit.clone(),
+            ctx: ctx.clone(),
+            purpose: purpose.clone(),
+            account: account.to_string(),
+            domain: domain.map(str::to_string),
+        };
+        let trust = Trust { store: KnownHostsFile::new(&self.settings.known_hosts), responder: self.responder.clone(), audit: self.audit.clone(), ctx: ctx.clone(), purpose, no_operator: no_operator.clone() };
+        match self.rdp.connect(target, &options, &creds, &trust).await {
+            Ok(s) => Ok((s, dir)),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                if matches!(e, ConnectError::Cancelled) && no_operator.load(Ordering::SeqCst) {
+                    record(&self.audit, ctx, "rdp_connect_failed", json!({"target": target.label(), "reason": NO_OPERATOR_WINDOW}));
+                    return Err(Fail::new(
+                        code::BUSY,
+                        NO_OPERATOR_WINDOW,
+                        format!(
+                            "RDP connection to {} failed. {}",
+                            target.label(),
+                            refusal_text("The connection needs the person (the account's password, or a decision about the server's certificate), so the question was refused and the connection ended.")
+                        ),
+                    )
+                    .with("target", json!(target.label()))
+                    .with(operator::FIELD, json!("none")));
+                }
+                record(&self.audit, ctx, "rdp_connect_failed", json!({"target": target.label(), "reason": e.message()}));
+                let (c, kind) = match &e {
+                    ConnectError::Cancelled => (code::BUSY, "cancelled"),
+                    ConnectError::TimedOut { .. } => (code::TIMEOUT, "connect_timed_out"),
+                    ConnectError::InvalidTarget(_) | ConnectError::InvalidOptions(_) => (code::USAGE, "usage"),
+                    _ => (code::BUSY, "connect_failed"),
+                };
+                let advice = match &e {
+                    ConnectError::Cancelled => "The user cancelled the window; do not connect again unless they ask.",
+                    ConnectError::AuthenticationFailed { .. } => "Ask the user to check the account name and try again; never ask for the password.",
+                    ConnectError::CertificateChanged { .. } => "The server's certificate changed. Tell the user; only they can accept the change.",
+                    ConnectError::LogonHeld { .. } => "Tell the user; connect again only when they say the other account has signed out or may be signed out.",
+                    _ => "Tell the user what failed.",
+                };
+                Err(Fail::new(c, kind, format!("RDP connection to {} failed: {}. {advice}", target.label(), e.message())).with("target", json!(target.label())))
+            }
+        }
+    }
+
+    /// A connected session joins the list (its end is watched from here on).
+    #[allow(clippy::too_many_arguments)]
+    fn add_session(&self, ctx: Arc<RdpCtx>, target: &Target, account: &str, domain: Option<&str>, session: Arc<Session>, dir: PathBuf, person: Option<person::PersonState>) -> Arc<RdpSession> {
+        // The person's own session: its `rdp_connected` record says who opened it (design job-w646.1, 6.3).
+        let extra = person.as_ref().map_or(Value::Null, |p| json!({"opened_by": "user", "by": p.by, "host_id": p.host_id, "host_differs": p.host_differs}));
+        self.observer.bind_with(session.id(), ctx.clone(), extra);
+        let created = time::OffsetDateTime::now_utc();
+        let name = ctx.name();
+        let s = Arc::new(RdpSession {
+            ctx,
+            target: target.clone(),
+            account: account.to_string(),
+            domain: domain.map(str::to_string),
+            rdp: session,
+            share: Share::new(dir),
+            paused: AtomicBool::new(false),
+            paused_by: Mutex::new(None),
+            action: tokio::sync::Mutex::new(()),
+            created_ms: now_ms(),
+            ps_log: worker::ps_log_name(created),
+            last_screenshot: Mutex::new(None),
+            person,
+        });
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
+        self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
+        self.watch_end(&s);
+        s
     }
 
     fn make_drive_dir(&self, id: u64) -> std::io::Result<PathBuf> {
@@ -986,6 +1027,15 @@ impl RdpManager {
             .list()
             .into_iter()
             .map(|i| {
+                // Design job-w646.1, 7.1: the person's session as a name, its target and how to ask, nothing else (no
+                // server name, no account); in full only for the conversation it is handed to.
+                if let Some(p) = &i.person {
+                    if p.delegate.as_ref() != Some(who) {
+                        let host = i.target.rsplit_once(':').map(|(h, _)| h).unwrap_or(&i.target).trim_matches(['[', ']']).to_string();
+                        return json!({"session": i.name, "owner": "person", "target": i.target, "host": host, "state": "HELD_BY_PERSON", "request": "session_request"});
+                    }
+                    return json!({"session": i.name, "owner": "person", "state": i.state, "target": i.target, "account": i.account, "server_name": i.server_name, "lease": "this conversation (handed over by the person)"});
+                }
                 let lease = match &i.holder {
                     None => "free".to_string(),
                     Some(h) if h == who => "this conversation".to_string(),
@@ -996,7 +1046,7 @@ impl RdpManager {
             .collect();
         json!({
             "sessions": list,
-            "note": "Name the session in the `session` parameter when there are several. Do not use a session held by another conversation: ask the user (wait, or a takeover by the user).",
+            "note": "Name the session in the `session` parameter when there are several. Do not use a session held by another conversation: ask the user (wait, or a takeover by the user). A session with owner \"person\" and state HELD_BY_PERSON is the person's own desktop: ask for it once with session_request and accept a refusal; never connect to its server yourself.",
         })
     }
 
@@ -1022,6 +1072,7 @@ impl RdpManager {
                     paused_by: paused.as_ref().map(|p| p.0.clone()),
                     paused_since_ms: paused.map(|p| p.1),
                     desktop: s.rdp.size(),
+                    person: self.person_info(&s),
                 }
             })
             .collect()
@@ -1038,7 +1089,8 @@ impl RdpManager {
             }
             ReleaseOutcome::ReturnedToPerson => {
                 s.ctx.set_actor(who);
-                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "session_returned", json!({"reason": "released"}));
+                self.back_with_person(&s);
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "session_returned", json!({"reason": "released", "from": who.as_str()}));
                 Ok(json!({"session": s.name(), "lease": "released; the session is back with the person"}))
             }
             ReleaseOutcome::NotHolder { state } => Ok(json!({"session": s.name(), "lease": format!("not held by this conversation ({state})")})),
@@ -1051,6 +1103,20 @@ impl RdpManager {
         let s = self.resolve(who, name)?;
         {
             let _t = self.lease(&s, who, Duration::ZERO)?;
+        }
+        // Design job-w646.1, 6.1: an agent never ends the person's connection, not even the conversation the person
+        // handed it to (the others met the person's custody in the lease above).
+        if s.person.is_some() {
+            record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_person_refused", json!({"tool": "tmux_rdp_disconnect", "taken_back": false, "delegated": true}));
+            return Err(Fail::new(
+                code::NOT_OWNER,
+                "person_session",
+                format!(
+                    "RDP session '{}' belongs to the person, who handed it to this conversation: an agent does not end it. NOTHING was done. When you are done, give it back with tmux_rdp_release; the person ends it.",
+                    s.name()
+                ),
+            )
+            .with("session", json!(s.name())));
         }
         let n = s.name();
         record(&self.audit, &s.ctx, "rdp_disconnect", json!({"by": "agent"}));
@@ -1272,6 +1338,7 @@ impl RdpManager {
     /// resumes. Needs no lease (as the original): handing the desktop to the human is always allowed.
     pub async fn pause(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
+        self.refuse_foreign_person(&s, who, "tmux_rdp_pause")?;
         if !s.paused.swap(true, Ordering::SeqCst) {
             *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some(("agent".into(), now_ms()));
         }
@@ -1290,6 +1357,7 @@ impl RdpManager {
     /// Port of `cmd_resume` without `--czlowiek`: the agent cannot take control back from the user.
     pub fn resume(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
+        self.refuse_foreign_person(&s, who, "tmux_rdp_resume")?;
         if s.paused() {
             return Err(Fail::new(
                 code::BUSY,
@@ -1336,9 +1404,9 @@ impl RdpManager {
         let Some(s) = self.by_name(name) else {
             return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no RDP session '{}'.", shown(name))));
         };
-        if !s.paused() {
-            return Err(Fail::new(code::BUSY, "not_paused", "The agents control this session: take control (pause) before sending input.").with("session", json!(s.name())));
-        }
+        // The person's own session: while the person holds it (or has paused the agent it was handed to), under the
+        // lock the hand-over's first step takes (job-w646.5).
+        let _person = self.user_may_act(&s, "input").await?;
         if events.is_empty() {
             return Ok(());
         }
@@ -1353,9 +1421,7 @@ impl RdpManager {
         let Some(s) = self.by_name(name) else {
             return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no RDP session '{}'.", shown(name))));
         };
-        if !s.paused() {
-            return Err(Fail::new(code::BUSY, "not_paused", "The agents control this session: take control (pause) before sending the clipboard.").with("session", json!(s.name())));
-        }
+        let _person = self.user_may_act(&s, "the clipboard").await?;
         if let Err(rule) = partnerit_desktop_tools::clipboard::check_to_session(&self.audit, &self.incidents, &s.ctx, text, partnerit_desktop_tools::guard::POWERSHELL) {
             return Err(Fail::new(code::BLOCKED, "clipboard_secret", format!("The clipboard text holds a secret (rule {rule}); nothing was sent.")).with("rule", json!(rule)));
         }
@@ -1379,7 +1445,11 @@ impl RdpManager {
     /// session.
     pub async fn disconnect_by_user(&self, name: &str, by: &str) -> bool {
         let Some(s) = self.by_name(name) else { return false };
-        record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "rdp_disconnect", json!({"by": "user", "user": by}));
+        match &s.person {
+            // The person's own session: the record names the person, not the conversation it was last handed to.
+            Some(_) => record_with(&self.audit, &s.ctx.user_context(), &s.name(), "rdp_disconnect", json!({"by": "user", "user": by, "opened_by": "user"})),
+            None => record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "rdp_disconnect", json!({"by": "user", "user": by})),
+        }
         let reason = s.rdp.disconnect().await;
         self.cleanup(&s, &reason.message());
         true

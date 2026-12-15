@@ -505,8 +505,9 @@ account and NLA; not tested: Windows Server, domain accounts (Kerberos).
   <img alt="The window with the Windows 11 desktop of the RDP session ai-192-168-122-232 in a tab, view only: the bar says the agents have control, with the button Take control. The Sessions panel shows the session's card: desktop 1280 × 800, account User, the badge Agents have control, held by the window self-test, and the buttons View desktop, Audit, Take control and Disconnect" src="branding/screenshot-rdp-light.png" width="720">
 </picture>
 
-**VNC** (on `vnc-rs`): VNC authentication or none. It refuses a non-loopback address unless told otherwise, because
-VNC is not encrypted; for a remote server PartnerIT opens an SSH tunnel. VeNCrypt and TLS servers are not supported.
+**VNC** (on `vnc-rs`): VNC authentication or none. VNC is not encrypted. PartnerIT connects from the core directly to
+any address, and says that the desktop and every key cross the network readable; for a server that has SSH it opens an
+SSH tunnel instead (`via`), which the agents are told to prefer. VeNCrypt and TLS servers are not supported.
 
 In the Sessions panel each desktop has **View desktop** (a tab where nothing you type is sent while the agents have
 control), **Take control** (Ctrl+Shift+D; the agents pause and your mouse and keyboard go to the session; Ctrl+Alt+End
