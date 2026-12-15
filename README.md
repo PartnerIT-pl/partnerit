@@ -432,8 +432,9 @@ The local core keeps its refresh token in the workstation's key store (Secret Se
 and user for a one-time code, signed with the window's key, and hands it to the new core. The server records every
 delegation (`/audit/delegations`).
 
-**While you work.** The core renews the ticket in the background, also with no window attached. An expired ticket
-that cannot be renewed refuses new work and ends nothing; an administrator's revocation and "Log out" end everything
+**While you work.** The core renews the ticket in the background, also with no window attached. When the server
+cannot be reached, an expired ticket is retried for ten minutes; after them the window asks you to log in and new work
+is refused, while what runs goes on and the next successful renewal needs no password; an administrator's revocation and "Log out" end everything
 the core runs. Closing the window ends nothing: the core keeps its terminals, sessions and agents.
 </details>
 
