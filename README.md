@@ -212,6 +212,9 @@ like the core and its terminals. A launch without working guards is visible in t
   stay there; headless launches use `--no-session-persistence`. Copilot CLI writes its session log into a launch
   directory under `$XDG_RUNTIME_DIR/partnerit/launches/` that only you can read and that is removed when the launch
   ends (`--sync-session=off`). Export commands such as `/share` write wherever you tell them.
+- **What Codex CLI types into a running program is not checked.** Its `write_stdin` tool bypasses the hooks; PartnerIT
+  denies starting a bare shell or interpreter (`bash`, `python3`, `node` without a script or command) in a Codex launch,
+  but any other program that reads its input can still receive commands unseen.
 - **Secret detection reads text only.** A secret visible in an image reaches the model unchecked and is not recorded:
   that includes the screenshots of `tmux_rdp_screenshot`, `tmux_vnc_screenshot` and `tmux_display_screenshot`, a PDF
   page returned as a picture, and text drawn in a picture or canvas of a web page (`tmux_web_screenshot` is refused
