@@ -692,9 +692,13 @@ publish_all() {
   [ "$dry" = 1 ] || make_notes
   sign_local_rpms || return 1
   [ "$TAG_PUSHED" = 1 ] || { echo "  the tag $version was not pushed" >&2; return 1; }
-  checksums
+  # Only files built on this machine (--local) are checksummed and uploaded from here. With the workflow alone, $OUT may still
+  # hold files of an earlier attempt at this version (a development build's artifacts, unsigned rpm files): they must neither
+  # land in SHA256SUMS (in v0.2.4 it named two rpm files by their unsigned hashes) nor be uploaded over the workflow's own files.
+  [ "$build_here" = 0 ] || checksums
   local assets=() f
-  if [ "$dry" = 0 ]; then for f in "$OUT"/*; do [ -f "$f" ] && assets+=("$f"); done
+  if [ "$dry" = 0 ]; then
+    if [ "$build_here" = 1 ]; then for f in "$OUT"/*; do [ -f "$f" ] && assets+=("$f"); done; fi
   elif [ "$build_here" = 1 ]; then assets=("${OUT#"$ROOT"/}/*"); fi
   local pre=(); case "$version" in *-*) pre=(--prerelease) ;; esac
   [ "$dry" = 1 ] && [ "$build_here" = 0 ] && echo "  (no files are uploaded from this machine: the workflow attaches its files to the release)"

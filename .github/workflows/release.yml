@@ -187,9 +187,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ !matrix.blocked }}
 
+      # A run of a tag saves its cache under the tag's own ref, which no later run can read (a run restores the caches of its
+      # ref and of the default branch), so only the runs on main (development builds) save: they keep the cache that the
+      # tag runs restore fresh, and the tag runs skip a 1 GB upload and do not push useful caches out of the 10 GB limit.
       - uses: Swatinem/rust-cache@v2
         if: ${{ !matrix.blocked }}
         with:
+          save-if: ${{ github.event_name != 'push' }}
           workspaces: |
             partnerit-app
             partnerit-core
@@ -284,7 +288,9 @@ jobs:
           "$GITHUB_WORKSPACE/scripts/checksums.sh" write . "SHA256SUMS-${{ matrix.os }}"
           # The release is made by scripts/release.sh, or here when it is still missing (a tag pushed by hand); wait for it for up to an hour.
           if [ "${{ github.event_name }}" = push ]; then
-            gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes || true
+            pre=""; case "$VERSION" in *-*) pre="--prerelease" ;; esac
+            gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes $pre \
+              || echo "gh release create failed (another job or scripts/release.sh may have made the release first); waiting for it below"
           fi
           for _ in $(seq 1 120); do
             gh release view "$VERSION" >/dev/null 2>&1 && break
@@ -297,7 +303,7 @@ jobs:
   # with CARCH=aarch64: nothing is executed for the target). Skipped when that system was not built or nothing is published.
   arch-aarch64:
     needs: [plan, build]
-    if: ${{ always() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && contains(needs.plan.outputs.oses, 'linux-arm64') && needs.plan.outputs.systems == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && contains(needs.plan.outputs.oses, 'linux-arm64') && needs.plan.outputs.systems == 'true' }}
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -488,7 +494,9 @@ jobs:
           set -eu
           cd "$RUNNER_TEMP/compose"
           if [ "${{ github.event_name }}" = push ]; then
-            gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes || true
+            pre=""; case "$VERSION" in *-*) pre="--prerelease" ;; esac
+            gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes $pre \
+              || echo "gh release create failed (another job or scripts/release.sh may have made the release first); waiting for it below"
           fi
           for _ in $(seq 1 120); do
             gh release view "$VERSION" >/dev/null 2>&1 && break
@@ -496,12 +504,13 @@ jobs:
           done
           gh release upload "$VERSION" --clobber -- *
 
-  # The DNF and APT indexes need the files of every system, so this waits for all the build jobs (always(): one system's
-  # failure must not leave the Linux packages out of them). A run with repositories off (scripts/release.sh --local, which starts repos.yml itself after its
+  # The DNF and APT indexes need the files of every system, so this waits for all the build jobs (!cancelled(): one system's
+  # failure must not leave the Linux packages out of them, but a cancelled run publishes nothing). A pre-release does not
+  # enter the repositories (scripts/repos.sh would only report it), so the job is not started for one. A run with repositories off (scripts/release.sh --local, which starts repos.yml itself after its
   # own machine's files are uploaded as well) does not do this.
   repositories:
     needs: [plan, build, arch-aarch64]
-    if: ${{ always() && needs.plan.outputs.systems == 'true' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.repos == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.systems == 'true' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.repos == 'true' && !contains(needs.plan.outputs.version, '-') }}
     permissions:
       contents: write
     uses: ./.github/workflows/repos.yml

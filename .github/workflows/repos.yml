@@ -138,11 +138,22 @@ jobs:
         run: |
           set -eu
           mkdir -p arch-assets arch-repo
-          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir arch-assets --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.zst.sig' || echo "No Arch packages on the release $VERSION."
+          # A download that fails is an error, not "no packages": the asset names are listed first, so only a release that
+          # really has none is skipped. (A silent failure would leave the pacman repository without the version, or start
+          # its database anew and drop the packages that are not in this release.)
+          names="$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if grep -q '\.pkg\.tar\.zst$' <<<"$names"; then
+            gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir arch-assets --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.zst.sig'
+          else
+            echo "No Arch packages on the release $VERSION."
+          fi
           for arch in x86_64 aarch64; do
             mkdir -p "arch-repo/$arch"
             if gh release view "arch-$arch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              gh release download "arch-$arch" --repo "$GITHUB_REPOSITORY" --dir "arch-repo/$arch" --pattern 'partnerit.db' --pattern 'partnerit.files' || true
+              repo_names="$(gh release view "arch-$arch" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+              if grep -qxF partnerit.db <<<"$repo_names"; then
+                gh release download "arch-$arch" --repo "$GITHUB_REPOSITORY" --dir "arch-repo/$arch" --pattern 'partnerit.db' --pattern 'partnerit.files'
+              fi
             fi
           done
           scripts/arch.sh update "$VERSION" --assets "$PWD/arch-assets" --repo "$PWD/arch-repo"
