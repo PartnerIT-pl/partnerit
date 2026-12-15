@@ -276,7 +276,8 @@ pub fn no_session(name: &str) -> ApiError {
 pub async fn rdp_view_open(services: &Arc<Services>, name: String, on_frame: Arc<dyn FrameSink>) -> Result<ViewOpened, ApiError> {
     let r = services.require()?;
     let s = r.rdp.mgr.session(&name).ok_or_else(|| no_session(&name))?;
-    Ok(r.rdp.views.open(s.rdp().clone(), s.paused(), on_frame))
+    // The person's own session (job-w646.5) starts with the person in control.
+    Ok(r.rdp.views.open(s.rdp().clone(), r.rdp.mgr.user_has_control(&name), on_frame))
 }
 
 pub async fn rdp_view_ack(services: &Arc<Services>, view: u64, count: u32) -> Result<(), ApiError> {

@@ -58,6 +58,8 @@ pub const COMMANDS: &[&str] = &[
     "session_view",
     "session_take_back",
     "user_ssh_open",
+    "user_rdp_open",
+    "user_vnc_open",
     "sessions_prompts_pending",
     "sessions_prompt_answer",
     "rdp_prompts_pending",
@@ -341,6 +343,8 @@ impl Commands {
                 done(sessions::session_take_back(s, a.kind, a.name))
             }
             "user_ssh_open" => done(ssh_person::user_ssh_open(s, m, args::<ssh_person::UserSshOpen>(raw)?).await),
+            "user_rdp_open" => done(crate::desktop_person::user_rdp_open(s, args::<crate::desktop_person::UserRdpOpen>(raw)?).await),
+            "user_vnc_open" => done(crate::desktop_person::user_vnc_open(s, args::<crate::desktop_person::UserVncOpen>(raw)?).await),
             // The agents' requests for the person's sessions (`handover.rs`).
             "sessions_prompts_pending" => ok(handover::sessions_prompts_pending(s)),
             "sessions_prompt_answer" => {
@@ -776,13 +780,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 114 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the 116 commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 114);
+        assert_eq!(COMMANDS.len(), 116);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 114);
+        assert_eq!(unique.len(), 116);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

@@ -910,6 +910,9 @@ impl Services {
         };
         rdp.prompts.set_operator(self.operator.clone());
         rdp.mgr.set_approvals(approvals.clone());
+        // The person's own RDP sessions (job-w646.5) answer `session_request` too.
+        let rdp_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = rdp.mgr.clone();
+        handover.add_family(Arc::downgrade(&rdp_persons));
         partnerit_rdp_tools::register_tools(host.registry(), &rdp.mgr).map_err(|e| format!("the RDP tools: {e:?}"))?;
 
         // Web (work package 8.3, `web.rs`): the same approvals; the incident sink is set below with SSH's. The manager
@@ -945,6 +948,9 @@ impl Services {
         vnc.mgr.set_approvals(approvals.clone());
         #[cfg(unix)]
         vnc.mgr.set_tunnels(ssh.clone());
+        // The person's own VNC sessions (job-w646.5) answer `session_request` too.
+        let vnc_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = vnc.mgr.clone();
+        handover.add_family(Arc::downgrade(&vnc_persons));
         partnerit_vnc_tools::register_tools(host.registry(), &vnc.mgr).map_err(|e| format!("the VNC tools: {e:?}"))?;
 
         // The display sessions (`display.rs`), in the private runtime directory; the sweep removes what a killed core
@@ -1073,7 +1079,7 @@ impl Services {
         agents.set_displays(display.clone());
         // The end of a launch returns the person's sessions handed to its conversation (job-w646.3) and closes its open
         // requests, which ends their questions (`handover.rs`).
-        agents.set_person_sessions(vec![Arc::downgrade(&ssh_persons)]);
+        agents.set_person_sessions(vec![Arc::downgrade(&ssh_persons), Arc::downgrade(&rdp_persons), Arc::downgrade(&vnc_persons)]);
         {
             // The question names the asking conversation as the sessions rows name a holder: its CLI and its tab.
             let agents = Arc::downgrade(&agents);
@@ -1778,6 +1784,7 @@ mod tests {
             paused_since_ms: None,
             desktop: (1024, 768),
             via: None,
+            person: None,
         };
         let v = hold_view(&status(Some("vnc-4")), None, &[], &[], &[vnc], &[]);
         assert_eq!(v.origin, OriginView::Vnc { session: "ai-127-0-0-1-vnc-5901".into(), target: Some("127.0.0.1:5901".into()) });

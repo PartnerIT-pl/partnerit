@@ -161,6 +161,13 @@ impl RdpManager {
         })
     }
 
+    /// Whether the person controls session `name` in the window's view now: an agent's session the person paused, or a
+    /// person session the person holds (not handed over) or whose delegate the person paused.
+    pub fn user_has_control(&self, name: &str) -> bool {
+        let Some(s) = self.by_name(name) else { return false };
+        s.paused() || (s.person.is_some() && self.book.leases().person_hold(&s.id()).is_some_and(|h| h.delegate.is_none()))
+    }
+
     /// Whether `who` may pick `s` without naming it: an agent's session, or a person session handed to `who`.
     pub(crate) fn visible_to(&self, s: &RdpSession, who: &ConversationId) -> bool {
         s.person.is_none() || self.book.leases().describe(&s.id(), who).is_this_conversation()

@@ -13,6 +13,7 @@ pub mod agents;
 pub mod audit_view;
 pub mod clipboard;
 pub mod core_identity;
+pub mod desktop_person;
 pub mod desktop_view;
 pub mod dispatch;
 pub mod display;

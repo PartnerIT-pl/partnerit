@@ -26,7 +26,11 @@
 //!   ended session leaves the list); `state` is `READY`, `PAUSED` (the user has control; `paused` says who and since
 //!   when; an agent may pause itself, then `by` is `agent`) or `ENDED`; `holder` and `lease_left_secs` as for SSH;
 //!   `jobs` is empty and `last_command` absent (an `exec` runs in the PowerShell worker and is not listed yet);
-//!   `desktop` is the desktop size.
+//!   `desktop` is the desktop size. The person's own RDP sessions (`user-<host>`, opened with `user_rdp_open`,
+//!   job-w646.5) carry `person` as SSH's do (`logged_in` is always true: a desktop is listed once connected;
+//!   `host_differs` when the certificate is not the registry's for the chosen host) and the command
+//!   `session_take_back` with `kind: "rdp"`; their view takes the person's input while the person holds the session.
+//!   `rdp_session_takeover` refuses them (a hand-over only answers an agent's `session_request`).
 //! - `vnc` (VNC sessions of the agents, work package 3.3): commands `vnc_session_pause`, `vnc_session_resume`,
 //!   `vnc_session_takeover`, `vnc_session_disconnect` (`vnc.rs`), and the desktop view `vnc_view_open` / `vnc_view_ack` /
 //!   `vnc_view_input` / `vnc_view_close` (`vnc_view.rs`). `name` is `ai-<host>-vnc-<port>` (with a tunnel, the host is
@@ -37,7 +41,10 @@
 //!   (absent) and `desktop` as for RDP. `vnc` says how the session is protected: `tunnelled` (the route to the SSH host
 //!   is encrypted; VNC itself never is), `via` (`account@host:port` of the SSH end) and `security` (what the server
 //!   asked for: `None`, `VNC authentication` or `Apple Remote Desktop`; the page should warn about `None` and about a
-//!   direct, unencrypted connection to loopback).
+//!   direct, unencrypted connection: `route` is `direct (loopback)` or, since the owner's decision 5 of 2026-12-15
+//!   allows a direct connection to any address through the core, `direct (not encrypted)`). The person's own VNC
+//!   sessions (`user-<host>-vnc-<port>`, opened with `user_vnc_open`, job-w646.5) carry `person` (`host_differs` is
+//!   always false) and `session_take_back` with `kind: "vnc"`, as the RDP ones.
 //! - `web` (web sessions of the agents, work package 8.3): commands `web_session_pause`, `web_session_resume`,
 //!   `web_session_takeover`, `web_session_disconnect` (`web.rs`), the page's view `web_view_open` / `web_view_ack` /
 //!   `web_view_input` / `web_view_resize` / `web_view_close` and the window's own drop-down list and dialog answers
@@ -191,7 +198,7 @@ pub struct TunnelView {
     pub remote: String,
 }
 
-/// The custody of the person's own SSH session (design job-w646.1, 6.4).
+/// The custody of the person's own SSH, RDP or VNC session (design job-w646.1, 6.4).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PersonView {
     /// `yours` (the person holds it and nobody asked), `requested` (a conversation asked for it: `request`) or
@@ -213,22 +220,36 @@ pub struct PersonView {
 }
 
 fn person_view(agents: &Agents, p: &partnerit_ssh::PersonInfo) -> PersonView {
-    let custody = if p.delegate.is_some() {
+    custody_view(&|c| holder_view(agents, c), &p.by, p.host_id.as_ref(), p.delegate.as_ref(), &p.requests, p.host_differs, p.logged_in)
+}
+
+/// The custody of a person session of any kind (job-w646.5: RDP and VNC as SSH). A desktop counts as logged in once it
+/// is listed (it joins the list only after the connection is up).
+fn custody_view(
+    holder: &dyn Fn(&ConversationId) -> HolderView,
+    by: &str,
+    host_id: Option<&String>,
+    delegate: Option<&ConversationId>,
+    requests: &[ConversationId],
+    host_differs: bool,
+    logged_in: bool,
+) -> PersonView {
+    let custody = if delegate.is_some() {
         "with_agent"
-    } else if !p.requests.is_empty() {
+    } else if !requests.is_empty() {
         "requested"
     } else {
         "yours"
     };
     PersonView {
         custody,
-        by: p.by.clone(),
-        delegate: p.delegate.as_ref().map(|c| holder_view(agents, c)),
-        request: p.requests.first().map(|c| holder_view(agents, c)),
-        requests: p.requests.len(),
-        host_id: p.host_id.clone(),
-        host_differs: p.host_differs,
-        logged_in: p.logged_in,
+        by: by.to_string(),
+        delegate: delegate.map(holder),
+        request: requests.first().map(holder),
+        requests: requests.len(),
+        host_id: host_id.cloned(),
+        host_differs,
+        logged_in,
     }
 }
 
@@ -268,7 +289,7 @@ pub struct SessionRow {
     pub web: Option<WebPageView>,
     /// Tunnel rows only: the two ends.
     pub tunnel: Option<TunnelView>,
-    /// The person's own SSH sessions only: the custody.
+    /// The person's own sessions only (SSH, RDP and VNC): the custody.
     pub person: Option<PersonView>,
 }
 
@@ -417,7 +438,7 @@ fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         vnc: None,
         web: None,
         tunnel: None,
-        person: None,
+        person: i.person.as_ref().map(|p| custody_view(holder, &p.by, p.host_id.as_ref(), p.delegate.as_ref(), &p.requests, p.host_differs, true)),
         name: i.name,
         target: i.target,
     }
@@ -453,7 +474,7 @@ fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         vnc: Some(VncView { tunnelled: i.via.is_some(), via: i.via, security: i.security }),
         web: None,
         tunnel: None,
-        person: None,
+        person: i.person.as_ref().map(|p| custody_view(holder, &p.by, p.host_id.as_ref(), p.delegate.as_ref(), &p.requests, false, true)),
         name: i.name,
         target: i.target,
     }
@@ -665,15 +686,18 @@ pub async fn session_disconnect(services: &Arc<Services>, manager: &Manager, nam
     Ok(())
 }
 
-/// The person takes back a session they handed to an agent (design job-w646.1, 7.6). `kind` is `ssh` (the other
-/// protocols' person sessions come with their own work packages). The agent's next call is refused and says so.
+/// The person takes back a session they handed to an agent (design job-w646.1, 7.6). `kind` is `ssh`, `rdp` or `vnc`
+/// (job-w646.5). The agent's next call is refused and says so.
 pub fn session_take_back(services: &Arc<Services>, kind: String, name: String) -> Result<(), ApiError> {
-    use partnerit_tool_common::person::PersonSessions as _;
+    use partnerit_tool_common::person::PersonSessions;
     let r = services.require()?;
-    if kind != "ssh" {
-        return Err(ApiError::with("session_failed", json!({ "kind": "unsupported", "detail": format!("Taking back a {kind} session is not supported yet.") })));
-    }
-    r.ssh.take_back(&name, &services.user_label()).map_err(|e| {
+    let family: &dyn PersonSessions = match kind.as_str() {
+        "ssh" => &*r.ssh,
+        "rdp" => &*r.rdp.mgr,
+        "vnc" => &*r.vnc.mgr,
+        _ => return Err(ApiError::with("session_failed", json!({ "kind": "unsupported", "detail": format!("Taking back a {kind} session is not supported yet.") }))),
+    };
+    family.take_back(&name, &services.user_label()).map_err(|e| {
         let kind = match e {
             partnerit_lease::CustodyError::NoHold => "no_session",
             partnerit_lease::CustodyError::NotDelegated => "not_delegated",
@@ -785,6 +809,7 @@ mod tests {
             paused_since_ms: Some(77),
             desktop: (1024, 768),
             via: via.map(str::to_string),
+            person: None,
         };
         let holder = |c: &ConversationId| HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None };
         let row = vnc_row(info(None), 120, &holder);
