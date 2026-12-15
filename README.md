@@ -142,7 +142,7 @@ and a destructive command waits in Approvals.
 
 ## Status
 
-PartnerIT is in pre-release (v0.2.3). On Linux, SSH work, approvals, secret redaction, the audit log and the server
+PartnerIT is in pre-release (v0.2.4). On Linux, SSH work, approvals, secret redaction, the audit log and the server
 work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
 are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
 production servers. The PartnerIT core runs on Windows, but launching an agent there is not implemented yet. macOS
@@ -197,8 +197,9 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 server, hooks and instructions generated for that launch. Supported: Claude Code, GitHub Copilot CLI, Codex CLI,
 OpenCode and the Pi coding agent (`pi`), installed and logged in on the computer where the core runs (not bundled).
 PartnerIT has no agent loop of its own.
-Copilot CLI with your own model providers (BYOK, `~/.copilot/providers.json`) works too: each launch names that file
-for Copilot, without reading or copying it, so its models can be used with `--model <provider>/<model id>`.
+Copilot CLI with your own model providers (BYOK, `~/.copilot/providers.json`) works too: when that file exists, each
+launch names it for Copilot (unless `COPILOT_PROVIDERS_CONFIG` is already set), without reading or copying it, so
+its models can be used with `--model <provider>/<model id>`.
 Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions; their launches pass the end-to-end runs
 with the real CLIs through the headless test driver, and "Start agent" lists them with their login state. The window's
 own end-to-end test starts Claude Code and Copilot CLI only.
@@ -217,9 +218,10 @@ like the core and its terminals. A launch without working guards is visible in t
   stay there; headless launches use `--no-session-persistence`. Copilot CLI writes its session log into a launch
   directory under `$XDG_RUNTIME_DIR/partnerit/launches/` that only you can read and that is removed when the launch
   ends (`--sync-session=off`). Export commands such as `/share` write wherever you tell them.
-- **What Codex CLI types into a running program is not checked.** Its `write_stdin` tool bypasses the hooks; PartnerIT
-  denies starting a bare shell or interpreter (`bash`, `python3`, `node` without a script or command) in a Codex launch,
-  but any other program that reads its input can still receive commands unseen.
+- **Codex CLI's shell has no terminal.** Its `write_stdin` tool would type into a running program past the hooks, so
+  each launch turns off the terminal mode of `exec_command`: a started program gets no input, and `write_stdin` can only
+  read its output or interrupt it. Programs that need a terminal do not run in Codex's shell. A Codex launch also denies
+  starting a bare shell or interpreter (`bash`, `python3`, `node` without a script or command).
 - **Secret detection reads text only.** A secret visible in an image reaches the model unchecked and is not recorded:
   that includes the screenshots of `tmux_rdp_screenshot`, `tmux_vnc_screenshot` and `tmux_display_screenshot`, a PDF
   page returned as a picture, and text drawn in a picture or canvas of a web page (`tmux_web_screenshot` is refused
@@ -443,7 +445,7 @@ closing the window does not, because the agent runs in the core.
 
 The core reports for each CLI whether it is installed (on the `PATH` of the account's login shell) and logged in,
 without a model call and without reading a credential. A launch of a CLI that is not logged in is refused with the
-command to run on that computer (`claude auth login`, `copilot login`).
+command to run on that computer (for example `claude auth login`, `copilot login`, `codex login --device-auth`).
 
 An agent started from the window works as when you start the CLI yourself, with your plugins, hooks, permissions,
 skills and MCP servers; PartnerIT adds its own on top. Your global `~/.claude/CLAUDE.md` and Claude Code's auto memory
@@ -568,7 +570,7 @@ Direct connections (in progress). A host in the Systems view lists its ways in: 
 entered them, as its configuration or a connection showed them, or as an agent suggested them, with where each comes
 from and when, and the marks "to be confirmed", "values differ", "gone from the configuration" and "did not answer".
 Check asks the core whether the address answers as that protocol; the first time a host is shown, the core checks its
-default ports once and offers what answered. Add records a way in yourself (no password field: the window asks for the
+default ports once and offers what answered. **Add…** records a way in yourself (no password field: the window asks for the
 password when it connects), and "Ask an agent to find it" types a prepared task into an agent's prompt for you to send.
 Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own session through the core you choose:
 only your keys reach it, and no agent can use it. An agent that needs it asks; you answer in the session's tab or the
