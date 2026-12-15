@@ -9,6 +9,10 @@
 //!
 //! Pi has no hook file: its generated extension spawns the bridge itself, so the command is the one the extension
 //! builds from its embedded configuration (program, subcommand, `--cli pi`, socket, key file, deadline).
+//!
+//! Unix only: the hook commands are run with `sh -c`. The Windows launch's hooks are in exec form and are run the same
+//! way by `tests/windows_launch.rs`.
+#![cfg(unix)]
 
 use partnerit_agents::{prepare, sq, Bridges, LaunchRequest, Mode};
 use partnerit_audit::{Event, Filter, Record, RecordReader, SystemClock, Writer, WriterConfig};

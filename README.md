@@ -145,7 +145,8 @@ and a destructive command waits in Approvals.
 PartnerIT is in pre-release (v0.2.4). On Linux, SSH work, approvals, secret redaction, the audit log and the server
 work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
 are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
-production servers. The PartnerIT core runs on Windows, but launching an agent there is not implemented yet. macOS
+production servers. The PartnerIT core runs on Windows; launching agents there is in progress: OpenCode passes its
+end-to-end run on a Windows 11 virtual machine, and the other CLIs were checked there only without a login. macOS
 builds are not published: nothing has been tested on a Mac. The [feature table](#features) gives the status of each
 part. The guards prevent mistakes; they are not a security boundary (see [Protection limits](#protection-limits)).
 
@@ -266,7 +267,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server) or "Multi-user (server)", chosen at the first start, changeable in Settings | works on Linux |
-| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; not on a Windows core |
+| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core in progress: OpenCode's launch passes its end-to-end run on the Windows 11 test VM (MCP tool call and guard denial in the audit log); Claude Code, Copilot CLI, Codex CLI and Pi were checked there only without a login (found, login state read, guard hooks deny `ssh` when run as the CLI runs them) |
 | `tmux_ssh_*` | SSH in a visible session that one conversation holds at a time, prompt detection, background jobs, `su` with a password question | works on Linux (Unix targets); a takeover of the lease by the user is not built |
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell |
 | Secret-leak control | detection, redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
@@ -728,6 +729,12 @@ not published, and their installers are not signed.
 - An agent CLI installed with nvm or a per-user npm prefix is found only when your login profile (`~/.profile`,
   `~/.bash_profile`, `~/.zprofile`) puts it on `PATH`: the core reads `PATH` from a non-interactive login shell, so a
   line in `~/.bashrc` behind its interactive guard does not count. Override it with `path = "..."` in `core.toml`.
+- On a Windows core, install an agent CLI with its official installer or with npm. PartnerIT reads npm's `.cmd`
+  launcher (and Pi installer's `pi.cmd`) and starts the program behind it, never through `cmd.exe`, so it refuses a
+  batch file of any other shape. Claude Code's installer puts `claude.exe` in `%USERPROFILE%\.local\bin`; add that
+  folder to your user `PATH` as the installer says, or the core reports it as found outside the search path. The
+  launch links your CLI files with junctions and hard links (no developer mode needed), so they must be on the same
+  local drive as `%LOCALAPPDATA%`.
 - A core with no window attached keeps its agents working but refuses what needs you (passwords, host keys, approvals)
   with `no_operator_window`. Reconnect, read the refused steps in the band over the workspace, and answer what they
   need. To stop everything, use "End all and stop…" on the core's row in Settings → PartnerIT cores.

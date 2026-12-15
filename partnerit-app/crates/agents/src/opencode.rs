@@ -73,7 +73,7 @@ pub fn user_config_dir_from(home: &Path, opencode_config_dir: Option<OsString>, 
     }
     match absolute(xdg_config_home) {
         Some(x) => x.join("opencode"),
-        None => home.join(".config/opencode"),
+        None => home.join(".config").join("opencode"),
     }
 }
 
@@ -185,6 +185,11 @@ pub fn project_configuration(workdir: &Path) -> ProjectConfiguration {
 /// A `plugins` entry as OpenCode resolves it (`packages/core/src/config/plugin/source.ts`).
 fn plugin_target(spec: &str, base: &Path) -> String {
     if let Some(path) = spec.strip_prefix("file://") {
+        // Windows (job-213): `file:///C:/x` is `C:\x`, as Node's `fileURLToPath` gives it.
+        if cfg!(windows) {
+            let p = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(path);
+            return p.replace('/', "\\");
+        }
         return path.to_string();
     }
     if spec.starts_with("./") || spec.starts_with("../") {
@@ -566,22 +571,37 @@ pub(crate) fn prepare(
 mod tests {
     use super::*;
 
+    /// An absolute path on this system (`/a/b` on Unix, `C:\a\b` on Windows).
+    fn abs(p: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{}", p.replace('/', "\\")))
+        } else {
+            PathBuf::from(p)
+        }
+    }
+
     #[test]
     fn the_users_configuration_directory_follows_opencode() {
-        let home = Path::new("/home/u");
-        assert_eq!(user_config_dir_from(home, None, None), PathBuf::from("/home/u/.config/opencode"));
-        assert_eq!(user_config_dir_from(home, None, Some("/x/cfg".into())), PathBuf::from("/x/cfg/opencode"));
-        assert_eq!(user_config_dir_from(home, Some("/y/oc".into()), Some("/x/cfg".into())), PathBuf::from("/y/oc"));
+        let home = abs("/home/u");
+        let home = home.as_path();
+        assert_eq!(user_config_dir_from(home, None, None), abs("/home/u/.config/opencode"));
+        assert_eq!(user_config_dir_from(home, None, Some(abs("/x/cfg").into())), abs("/x/cfg/opencode"));
+        assert_eq!(user_config_dir_from(home, Some(abs("/y/oc").into()), Some(abs("/x/cfg").into())), abs("/y/oc"));
         // Relative or empty values do not count.
-        assert_eq!(user_config_dir_from(home, Some("".into()), Some("rel".into())), PathBuf::from("/home/u/.config/opencode"));
+        assert_eq!(user_config_dir_from(home, Some("".into()), Some("rel".into())), abs("/home/u/.config/opencode"));
     }
 
     #[test]
     fn plugin_entries_resolve_as_opencode_does() {
-        let base = Path::new("/p/.opencode");
-        assert_eq!(plugin_target("./x", base), "/p/.opencode/x");
-        assert_eq!(plugin_target("../y/z", base), "/p/y/z");
-        assert_eq!(plugin_target("file:///abs/q", base), "/abs/q");
-        assert_eq!(plugin_target("some-npm-plugin@1.2", base), "some-npm-plugin@1.2");
+        let base = abs("/p/.opencode");
+        let s = |p: &str| abs(p).to_string_lossy().into_owned();
+        assert_eq!(plugin_target("./x", &base), s("/p/.opencode/x"));
+        assert_eq!(plugin_target("../y/z", &base), s("/p/y/z"));
+        if cfg!(windows) {
+            assert_eq!(plugin_target("file:///C:/abs/q", &base), r"C:\abs\q");
+        } else {
+            assert_eq!(plugin_target("file:///abs/q", &base), "/abs/q");
+        }
+        assert_eq!(plugin_target("some-npm-plugin@1.2", &base), "some-npm-plugin@1.2");
     }
 }

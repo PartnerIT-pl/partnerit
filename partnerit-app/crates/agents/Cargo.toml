@@ -24,6 +24,21 @@ toml = "1.2"
 # The trust hash of a Codex hook (`sha256:` over its canonical JSON); the version partnerit-mcp already uses.
 sha2 = "0.10"
 
+[target.'cfg(windows)'.dependencies]
+# The user's SID for the launch directory's access list (job-213); without the asynchronous server.
+partnerit-pipe = { path = "../pipe", default-features = false }
+# The launch directory's access list, junctions and hard links, the process check and the job object (job-213); the
+# version tokio and partnerit-pipe already use.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 tempfile = "3"
 # The instructions name only web tools that exist (work package 8.5).

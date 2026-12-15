@@ -41,7 +41,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use toml::{Table, Value as Toml};
@@ -140,8 +140,48 @@ pub fn hook_timeout(event: &str) -> u64 {
 /// 4: whatever shell Codex itself uses). Not `Stop`: a blocking stop would keep the agent running, as for Claude Code.
 /// The bridge's own deadline (5 s) is far below the hook timeout (30 s), so a hanging application is refused too.
 pub fn hook_command(event: &str, bridges: &Bridges, key_file: &Path) -> String {
-    let deadline = if event == "SessionEnd" { SESSION_END_DEADLINE_MS } else { HOOK_DEADLINE_MS };
-    let bridge = crate::hook_command_with_deadline(CliKind::Codex, event, bridges, key_file, deadline);
+    if cfg!(windows) {
+        powershell_hook_command(event, bridges, key_file)
+    } else {
+        sh_hook_command(event, bridges, key_file)
+    }
+}
+
+/// The deadline the bridge of `event` gets.
+fn hook_deadline(event: &str) -> u64 {
+    if event == "SessionEnd" {
+        SESSION_END_DEADLINE_MS
+    } else {
+        HOOK_DEADLINE_MS
+    }
+}
+
+/// The hook command on Windows (job-213), for PowerShell. Codex runs a hook's command string with the session's shell:
+/// `<pwsh|powershell> -NoProfile -Command "<command>` followed by its own lines that turn `$?` and `$LASTEXITCODE` into
+/// the exit code (`hooks/src/engine/command_runner.rs`, `build_command`; the shell is `default_user_shell`, which
+/// finds Windows PowerShell in `System32` when nothing else is installed). So the bridge is called with PowerShell's
+/// call operator and every word in single quotes (nothing in them is expanded), and the events that fail closed end
+/// with `exit 2` and the reason on stderr when the bridge fails or cannot be started, like the `/bin/sh` form.
+/// Deliberate difference: Codex falls back to `cmd.exe` only when no PowerShell is found at all, which a supported
+/// Windows does not allow (Windows PowerShell 5.1 is part of the system); such a hook would fail and Codex would let
+/// the call through, so the design document lists it. Only `command` is written, not `commandWindows`: the trust hash
+/// is over the command Codex uses, and each launch is written for the system it runs on.
+pub fn powershell_hook_command(event: &str, bridges: &Bridges, key_file: &Path) -> String {
+    use crate::launcher::ps_quote;
+    let program = bridges.program.to_string_lossy();
+    let args = crate::hook_args(CliKind::Codex, event, bridges, key_file, hook_deadline(event));
+    let words: Vec<String> = std::iter::once(program.as_ref()).chain(args.iter().map(String::as_str)).map(ps_quote).collect();
+    let call = format!("& {}", words.join(" "));
+    if HookEventKind::from_name(event).fails_closed() {
+        format!("{call}; if (-not $?) {{ [Console]::Error.WriteLine({}); exit 2 }}", ps_quote(BRIDGE_FAILED))
+    } else {
+        call
+    }
+}
+
+/// The hook command on Unix: see [`hook_command`].
+pub fn sh_hook_command(event: &str, bridges: &Bridges, key_file: &Path) -> String {
+    let bridge = crate::hook_command_with_deadline(CliKind::Codex, event, bridges, key_file, hook_deadline(event));
     if HookEventKind::from_name(event).fails_closed() {
         let inner = format!("{bridge} || {{ printf '%s\\n' {} >&2; exit 2; }}", sq(BRIDGE_FAILED));
         format!("/bin/sh -c {}", sq(&inner))
@@ -265,9 +305,9 @@ pub fn rewrite_trust_key(key: &str, user_homes: &[PathBuf], launch_home: &Path) 
     };
     for user in user_homes {
         for file in ["config.toml", "hooks.json"] {
-            let from = format!("{}/{file}:", user.display());
+            let from = format!("{}:", user.join(file).display());
             if let Some(tail) = rest.strip_prefix(&from) {
-                return Some(format!("{prefix}{}/{file}:{tail}", launch_home.display()));
+                return Some(format!("{prefix}{}:{tail}", launch_home.join(file).display()));
             }
         }
     }
@@ -276,7 +316,7 @@ pub fn rewrite_trust_key(key: &str, user_homes: &[PathBuf], launch_home: &Path) 
 
 /// The `SKILL.md` files of the skills in `<home>/.agents/skills`, sorted.
 fn agents_skills(home: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(home.join(".agents/skills"))
+    let mut v: Vec<PathBuf> = std::fs::read_dir(home.join(".agents").join("skills"))
         .into_iter()
         .flatten()
         .flatten()
@@ -427,10 +467,10 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
     private_dir(&home)?;
     // Codex names its config file by the home it was given; the trust keys must name the same path, so the launch
     // gives Codex the canonical one and uses it everywhere.
-    let home = std::fs::canonicalize(&home)?;
+    let home = crate::launcher::canonical(&home)?;
     let user_home = default_codex_home(&req.home);
     let mut user_homes = vec![user_home.clone()];
-    if let Ok(c) = std::fs::canonicalize(&user_home) {
+    if let Ok(c) = crate::launcher::canonical(&user_home) {
         if c != user_home {
             user_homes.push(c);
         }
@@ -640,13 +680,17 @@ fn hooks_list(
     if !workdir.is_dir() {
         return Err(format!("the working directory {} does not exist", workdir.display()));
     }
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::launcher::command(program);
     cmd.arg("app-server").args(flags).current_dir(&workdir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     for k in env_remove {
         cmd.env_remove(k);
     }
     cmd.envs(env);
     let mut child = cmd.spawn().map_err(|e| format!("{} could not be started ({e})", program.display()))?;
+    // Windows (job-213): through npm's launcher the child is Node.js, which starts Codex's own program; the job ends
+    // both when the check is over.
+    #[cfg(windows)]
+    let _job = crate::win::KillOnDrop::contain(&child).ok();
     let started = Instant::now();
     let result = (|| {
         let mut stdin = child.stdin.take().ok_or("no input to Codex")?;

@@ -102,6 +102,14 @@ pub use partnerit_agents::cli_state::find_program;
 /// directory's).
 pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
     let mut env = agent_env(&get, &BTreeMap::new());
+    // Windows (job-213): the status commands run with exactly this environment, and a Windows program needs the
+    // variables of a logon (`SystemRoot`, `USERPROFILE`, `APPDATA`, …), which an agent's terminal gets from the core's
+    // own environment of the terminals.
+    for k in WINDOWS_LOGON_ENV.iter().filter(|_| cfg!(windows)) {
+        if let Some(v) = get(k).filter(|v| !v.is_empty()) {
+            env.entry((*k).to_string()).or_insert(v);
+        }
+    }
     for k in ["COPILOT_HOME", "CODEX_HOME", "PI_CODING_AGENT_DIR"] {
         if let Some(h) = get(k).filter(|h| !h.is_empty()) {
             env.insert(k.into(), h);
@@ -194,13 +202,14 @@ pub fn resolve_directory(input: &str, home: Option<&Path>) -> Result<PathBuf, Ap
     let path = match (input, home) {
         ("", Some(h)) | ("~", Some(h)) => h.to_path_buf(),
         ("", None) | ("~", None) => return Err(invalid("")),
-        (s, Some(h)) if s.starts_with("~/") => h.join(&s[2..]),
+        (s, Some(h)) if s.starts_with("~/") || (cfg!(windows) && s.starts_with("~\\")) => h.join(&s[2..]),
         (s, _) => PathBuf::from(s),
     };
     if !path.is_absolute() {
         return Err(invalid(&path.display().to_string()));
     }
-    let canonical = std::fs::canonicalize(&path).map_err(|_| invalid(&path.display().to_string()))?;
+    // Without Windows' extended-length prefix (`\\?\C:\…`), which many CLIs do not take as a working directory (job-213).
+    let canonical = partnerit_agents::launcher::canonical(&path).map_err(|_| invalid(&path.display().to_string()))?;
     if !canonical.is_dir() {
         return Err(invalid(&path.display().to_string()));
     }
@@ -251,6 +260,20 @@ const AGENT_ENV: &[&str] = &[
     "no_proxy",
 ];
 
+/// The Windows variables of a logon that the core gives every terminal's program (`partnerit-core-client`'s allow-list
+/// of the terminals' environment), so the status commands of [`probe_env`] get them too.
+const WINDOWS_LOGON_ENV: &[&str] = &[
+    "USERPROFILE", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "HOMEDRIVE", "HOMEPATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir",
+    "ComSpec", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
+    "CommonProgramFiles", "ALLUSERSPROFILE", "PUBLIC", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+];
+
+/// The account's home directory in this process: `HOME`; on Windows, where `HOME` is usually not set, `USERPROFILE`.
+fn home_dir() -> Option<PathBuf> {
+    let get = |k: &str| std::env::var_os(k).filter(|h| !h.is_empty()).map(PathBuf::from);
+    get("HOME").or_else(|| if cfg!(windows) { get("USERPROFILE") } else { None })
+}
+
 /// The environment of an agent's terminal: the shell terminal's list, [`AGENT_ENV`], then the launch's own variables.
 pub fn agent_env(get: impl Fn(&str) -> Option<String>, launch: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut env = crate::terminals::terminal_env(&get);
@@ -283,8 +306,15 @@ impl ProcessId {
     }
 }
 
+/// (start time, state) on Windows (job-213): the process's creation time, and `R` while it runs, `Z` once it has
+/// exited (a handle someone still holds keeps an exited process's record, like a zombie).
+#[cfg(windows)]
+fn stat_of(pid: u32) -> Option<(u64, char)> {
+    partnerit_agents::windows_process_state(pid).map(|(start, running)| (start, if running { 'R' } else { 'Z' }))
+}
+
 /// (start time, state) from `/proc/<pid>/stat`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn stat_of(pid: u32) -> Option<(u64, char)> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The command name is in parentheses and may contain spaces: fields are counted after the last `)`.
@@ -682,7 +712,7 @@ impl Agents {
         size: (u16, u16),
         extra: Extra,
     ) -> Result<AgentView, ApiError> {
-        let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+        let home = home_dir();
         let workdir = resolve_directory(directory, home.as_deref())?;
         let waits_for_prompt = deadline_waits_for_prompt(cli, extra.prompt.as_deref());
         // The CLI must be installed and logged in under the core's account: a CLI that is not would stop at its own
@@ -1006,6 +1036,45 @@ pub fn agents_ended(services: &Arc<crate::services::Services>) -> Vec<AgentEnded
 mod tests {
     use super::*;
 
+    /// job-213, on a Windows test account with the five CLIs installed and none of them logged in: the core finds each
+    /// (npm's `.cmd` launchers included), reads its state with the environment the launch's status commands get, and
+    /// refuses or launches as on Linux: OpenCode is launched (free models), the others are refused with the login
+    /// command to run. `#[ignore]`d and SKIP unless `PARTNERIT_WIN_CLIS=1`; it prints each CLI's state.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "needs the five agent CLIs installed and not logged in: set PARTNERIT_WIN_CLIS=1"]
+    fn installed_clis_are_found_and_read_as_not_logged_in() {
+        if std::env::var("PARTNERIT_WIN_CLIS").as_deref() != Ok("1") {
+            println!("SKIP: PARTNERIT_WIN_CLIS is not 1");
+            return;
+        }
+        let env = probe_env(|k| std::env::var(k).ok());
+        for c in CliKind::ALL {
+            let s = cli_state(c, &env);
+            let verdict = launchable(&s).map(|p| p.display().to_string()).map_err(|e| format!("{} {}", e.code, e.data));
+            println!(
+                "{}: program={:?} outside_path={:?} login={:?} method={:?} detail={:?} login_command={:?} -> {verdict:?}",
+                c.as_str(),
+                s.program,
+                s.outside_path,
+                s.login,
+                s.method,
+                s.detail,
+                s.login_command()
+            );
+            assert!(s.program.is_some(), "{} is not found", c.as_str());
+            assert_ne!(s.login, Some(Login::LoggedIn), "{}: no CLI is logged in on the test account", c.as_str());
+            match c {
+                CliKind::OpenCode => assert!(verdict.is_ok(), "OpenCode runs on its free models without a login: {verdict:?}"),
+                _ if s.login == Some(Login::NotLoggedIn) => {
+                    let e = verdict.unwrap_err();
+                    assert!(e.starts_with("agent_cli_not_logged_in") && e.contains("login_command"), "{e}");
+                }
+                _ => println!("  {}: the login state could not be read; the launch is not refused for it (as on Linux)", c.as_str()),
+            }
+        }
+    }
+
     #[test]
     #[cfg(unix)]
     fn the_cli_is_found_on_path_only_as_an_executable_file() {
@@ -1032,7 +1101,8 @@ mod tests {
         let home = d.path().join("home");
         std::fs::create_dir_all(home.join("work")).unwrap();
         std::fs::write(home.join("file"), "x").unwrap();
-        let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
+        // Without the extended-length prefix on Windows (job-213); the same as canonicalize elsewhere.
+        let canon = |p: &Path| partnerit_agents::launcher::canonical(p).unwrap();
         assert_eq!(resolve_directory("", Some(&home)).unwrap(), canon(&home));
         assert_eq!(resolve_directory("  ~ ", Some(&home)).unwrap(), canon(&home));
         assert_eq!(resolve_directory("~/work", Some(&home)).unwrap(), canon(&home.join("work")));
@@ -1091,7 +1161,7 @@ mod tests {
         let me = ProcessId::of(std::process::id()).unwrap();
         assert!(me.alive());
         assert!(!ProcessId { start: me.start + 1, ..me }.alive(), "another start time is another process");
-        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let mut child = if cfg!(windows) { std::process::Command::new("cmd.exe").args(["/c", "exit 0"]).spawn() } else { std::process::Command::new("true").spawn() }.unwrap();
         let p = ProcessId::of(child.id());
         child.wait().unwrap();
         assert!(p.is_none_or(|p| !p.alive()), "a reaped child is gone");

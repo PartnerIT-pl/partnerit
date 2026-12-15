@@ -262,13 +262,21 @@ pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|c| is_executable(c))
 }
 
-/// Windows has no execute bit: the program is `<name>.exe` (job-8vg.26; launching an agent stops earlier there,
-/// [`crate::prepare`]).
+/// Windows has no execute bit: in each directory of `path`, in order, `<name>.exe`, then `<name>.cmd` and `<name>.bat`
+/// (the order of the default `PATHEXT` among the kinds a CLI comes as). An npm-installed CLI is a `.cmd` launcher,
+/// which a launch replaces by what it starts ([`crate::launcher`], job-213).
 #[cfg(not(unix))]
 pub fn find_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let path = path?;
-    std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(format!("{name}.exe"))).find(|c| c.is_file())
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .flat_map(|d| WINDOWS_EXTENSIONS.iter().map(move |x| d.join(format!("{name}.{x}"))))
+        .find(|c| c.is_file())
 }
+
+/// The file kinds [`find_program`] looks for on Windows, in order.
+#[cfg(not(unix))]
+const WINDOWS_EXTENSIONS: &[&str] = &["exe", "cmd", "bat"];
 
 #[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
@@ -284,6 +292,7 @@ fn is_executable(p: &Path) -> bool {
 /// The usual install places of the CLIs that the core's search path does not contain: npm with a prefix in the home
 /// directory, pnpm, bun, Volta, nvm (every installed Node version), Claude Code's older per-user installation and the
 /// native installer's versions, `~/bin`, Homebrew and snap.
+#[cfg(not(windows))]
 pub fn places_outside_path(home: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = [".npm-global/bin", ".local/share/pnpm", ".bun/bin", ".volta/bin", ".claude/local", "bin"]
         .iter()
@@ -297,6 +306,40 @@ pub fn places_outside_path(home: &Path) -> Vec<PathBuf> {
     }
     dirs.extend(["/home/linuxbrew/.linuxbrew/bin", "/opt/homebrew/bin", "/snap/bin"].iter().map(PathBuf::from));
     dirs
+}
+
+/// Windows (job-213): the places the official installers and the usual package managers put a CLI for one account,
+/// when the core's search path does not contain them ([`windows_places`]).
+#[cfg(windows)]
+pub fn places_outside_path(home: &Path) -> Vec<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    windows_places(home, var("APPDATA"), var("LOCALAPPDATA"), var("ProgramData"))
+}
+
+/// The Windows install places for an account with home `home` and its `%APPDATA%`, `%LOCALAPPDATA%` and
+/// `%ProgramData%` (each defaulting to its usual place): npm's global prefix (`%APPDATA%\npm`, the `.cmd` launchers of
+/// `npm install -g`), Claude Code's native installer (`%USERPROFILE%\.local\bin\claude.exe`, its setup page), the links
+/// of WinGet's portable packages (`%LOCALAPPDATA%\Microsoft\WinGet\Links`), Codex's installer
+/// (`%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`, `chatgpt.com/codex/install.ps1`), Pi's installer
+/// (`%USERPROFILE%\.pi\agent\bin\pi.cmd`, `pi.dev/install.ps1`), Scoop's shims, pnpm, bun, Volta, OpenCode's own
+/// installer directory and Chocolatey's shims.
+pub fn windows_places(home: &Path, appdata: Option<PathBuf>, localappdata: Option<PathBuf>, programdata: Option<PathBuf>) -> Vec<PathBuf> {
+    let appdata = appdata.unwrap_or_else(|| home.join("AppData").join("Roaming"));
+    let local = localappdata.unwrap_or_else(|| home.join("AppData").join("Local"));
+    let programdata = programdata.unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    vec![
+        appdata.join("npm"),
+        home.join(".local").join("bin"),
+        local.join("Microsoft").join("WinGet").join("Links"),
+        local.join("Programs").join("OpenAI").join("Codex").join("bin"),
+        home.join(".pi").join("agent").join("bin"),
+        home.join("scoop").join("shims"),
+        local.join("pnpm"),
+        home.join(".bun").join("bin"),
+        local.join("Volta").join("bin"),
+        home.join(".opencode").join("bin"),
+        programdata.join("chocolatey").join("bin"),
+    ]
 }
 
 /// The newest file of Claude Code's native installer (`~/.local/share/claude/versions/<version>`), used when
@@ -327,7 +370,7 @@ pub fn find_outside_path(cli: CliKind, home: &Path) -> Option<PathBuf> {
 /// `PATH` among them, and `COPILOT_HOME` when the core has it). Runs `claude auth status` for Claude Code (bounded by
 /// [`STATUS_WAIT`]); call it off the async runtime.
 pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
-    let home = env.get("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    let home = home_of(env);
     let program = find_program(command_name(cli), env.get("PATH").map(OsStr::new));
     let Some(program) = program else {
         return CliState {
@@ -351,10 +394,17 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
 
 type LoginRead = (Login, Option<String>, Option<String>);
 
+/// The account's home directory in `env`: `HOME`; on Windows, where `HOME` is usually not set, `USERPROFILE`
+/// (job-213).
+pub fn home_of(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let get = |k: &str| env.get(k).filter(|h| !h.is_empty()).map(PathBuf::from);
+    get("HOME").or_else(|| if cfg!(windows) { get("USERPROFILE") } else { None })
+}
+
 /// Claude Code's own `auth status --json`, run with exactly the launch's environment.
 fn claude_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
     let unknown = |d: String| (Login::Unknown, None, Some(d));
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::launcher::command(program);
     cmd.args(["auth", "status", "--json"]).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(h) = home.filter(|h| h.is_dir()) {
         cmd.current_dir(h);
@@ -373,7 +423,7 @@ fn codex_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Pat
         return (Login::LoggedIn, Some((*var).to_string()), None);
     }
     let unknown = |d: String| (Login::Unknown, None, Some(d));
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::launcher::command(program);
     cmd.args(["login", "status"]).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(h) = home.filter(|h| h.is_dir()) {
         cmd.current_dir(h);
@@ -448,7 +498,7 @@ fn pi_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>)
     let dir = match env.get("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => match home {
-            Some(h) => h.join(".pi/agent"),
+            Some(h) => h.join(".pi").join("agent"),
             None => return unknown("the core's account has no home directory".into()),
         },
     };
@@ -456,7 +506,7 @@ fn pi_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>)
         Ok(p) => p,
         Err(d) => return unknown(d),
     };
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::launcher::command(program);
     cmd.env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(h) = home.filter(|h| h.is_dir()) {
         cmd.current_dir(h);
@@ -511,15 +561,13 @@ fn pi_list_models_login(mut cmd: Command, user_dir: &Path) -> LoginRead {
         Ok(s) => s,
         Err(e) => return unknown(format!("a scratch directory for `pi --list-models` could not be made: {e}")),
     };
-    #[cfg(unix)]
+    // Links as in a launch's agent directory: symbolic links on Unix, hard links on Windows (job-213).
     for name in ["auth.json", "models.json"] {
         let real = user_dir.join(name);
         if real.exists() {
-            let _ = std::os::unix::fs::symlink(&real, scratch.join(name));
+            let _ = crate::symlink(&real, &scratch.join(name));
         }
     }
-    #[cfg(not(unix))]
-    let _ = user_dir;
     cmd.env("PI_OFFLINE", "1").env_remove("PI_CODING_AGENT_DIR").arg("--list-models").arg("--agent-dir").arg(&scratch);
     let out = run_bounded(cmd, STATUS_WAIT);
     // Removes the links, not what they point to.
@@ -536,10 +584,7 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
     static N: AtomicU32 = AtomicU32::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     let p = std::env::temp_dir().join(format!("partnerit-pi-state-{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let mut b = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(&p)?;
+    crate::create_private(&p)?;
     Ok(p)
 }
 
@@ -560,7 +605,7 @@ fn copilot_login(env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRe
     let config = match env.get("COPILOT_HOME").filter(|h| !h.is_empty()) {
         Some(h) => PathBuf::from(h).join("config.json"),
         None => match home {
-            Some(h) => h.join(".copilot/config.json"),
+            Some(h) => h.join(".copilot").join("config.json"),
             None => return (Login::Unknown, None, Some("the core's account has no home directory".into())),
         },
     };
@@ -608,7 +653,7 @@ fn opencode_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&
         Ok(t) => t,
         Err(e) => return unknown(format!("no temporary directory for `opencode auth list`: {e}")),
     };
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::launcher::command(program);
     cmd.args(["auth", "list", "--standalone", "--format", "json"])
         .env_clear()
         .envs(env)
@@ -633,7 +678,7 @@ fn throwaway_dir(parent: &Path) -> std::io::Result<PathBuf> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     for n in 0..100u32 {
         let d = parent.join(format!("partnerit-opencode-status-{}-{:08x}", std::process::id(), nanos.wrapping_add(n)));
-        match crate::private_dir_builder().create(&d) {
+        match crate::create_private(&d) {
             Ok(()) => return Ok(d),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -707,6 +752,10 @@ fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<Bounded> {
             r => break r?,
         }
     };
+    // Windows (job-213): npm's launcher makes Node.js the child, which starts the CLI's own program; the job ends both,
+    // also a program the CLI left behind, before the output is collected.
+    #[cfg(windows)]
+    let job = crate::win::KillOnDrop::contain(&child).ok();
     let stdout = read_capped(child.stdout.take());
     let stderr = read_capped(child.stderr.take());
     let started = Instant::now();
@@ -721,6 +770,8 @@ fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<Bounded> {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    #[cfg(windows)]
+    drop(job);
     Ok(Bounded { code: status.code(), stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
 }
 
@@ -739,6 +790,25 @@ mod tests {
         p
     }
 
+    /// job-213: the Windows install places, each under the account's folder it belongs to.
+    #[test]
+    fn the_windows_install_places_follow_the_accounts_folders() {
+        let home = Path::new("/u");
+        let p = windows_places(home, Some(PathBuf::from("/roaming")), None, None);
+        assert_eq!(p[0], Path::new("/roaming/npm"), "npm's global launchers first");
+        assert!(p.contains(&home.join(".local").join("bin")), "Claude Code's native installer");
+        assert!(p.contains(&home.join("AppData").join("Local").join("Programs").join("OpenAI").join("Codex").join("bin")), "Codex's installer");
+        assert!(p.contains(&home.join(".pi").join("agent").join("bin")), "Pi's installer");
+        assert!(p.contains(&PathBuf::from(r"C:\ProgramData").join("chocolatey").join("bin")));
+        // HOME first; on Windows USERPROFILE when HOME is not set.
+        let mut env = BTreeMap::new();
+        env.insert("USERPROFILE".to_string(), "/profile".to_string());
+        assert_eq!(home_of(&env), cfg!(windows).then(|| PathBuf::from("/profile")));
+        env.insert("HOME".to_string(), "/home/x".to_string());
+        assert_eq!(home_of(&env), Some(PathBuf::from("/home/x")));
+    }
+
+    #[cfg(unix)]
     fn env_of(home: &Path, bin: &Path) -> BTreeMap<String, String> {
         let mut env = BTreeMap::new();
         env.insert("HOME".to_string(), home.display().to_string());

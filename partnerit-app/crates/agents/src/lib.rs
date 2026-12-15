@@ -62,8 +62,11 @@
 
 pub mod cli_state;
 pub mod codex;
+pub mod launcher;
 pub mod opencode;
 pub mod pi;
+#[cfg(windows)]
+mod win;
 
 pub use codex::CODEX_EVENTS;
 
@@ -226,7 +229,7 @@ pub struct LaunchRequest {
 pub fn default_claude_user_settings(home: &Path) -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d).join("settings.json"),
-        _ => home.join(".claude/settings.json"),
+        _ => home.join(".claude").join("settings.json"),
     }
 }
 
@@ -234,7 +237,7 @@ pub fn default_claude_user_settings(home: &Path) -> PathBuf {
 pub fn default_copilot_config(home: &Path) -> PathBuf {
     match std::env::var_os("COPILOT_HOME") {
         Some(h) if !h.is_empty() => PathBuf::from(h).join("config.json"),
-        _ => home.join(".copilot/config.json"),
+        _ => home.join(".copilot").join("config.json"),
     }
 }
 
@@ -343,21 +346,19 @@ pub fn sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Agent launching is Unix-only for now. The bridges reach the core on Windows too (named pipes), but the launch's
-/// files are written for Unix: hook commands in `sh` quoting and links to the user's own CLI files.
-#[cfg(unix)]
-fn ensure_supported() -> io::Result<()> {
-    Ok(())
+/// Creates the directory `dir` for this user only: mode 0700 on Unix; on Windows an access list with one entry, full
+/// access for this user, inherited by everything created inside (job-213, [`win::create_private_dir`]). Its parent
+/// must exist. An existing directory is an `AlreadyExists` error.
+fn create_private(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return win::create_private_dir(dir);
+    #[cfg(not(windows))]
+    return private_dir_builder().create(dir);
 }
 
-/// On Windows a launch stops here with a clear error instead of preparing files the bridges could not use.
-#[cfg(not(unix))]
-fn ensure_supported() -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "launching an agent is not supported on Windows yet"))
-}
-
-/// A directory builder for directories only this user may open (mode 0700; on Windows the profile's default access,
-/// since a launch never gets that far there, see [`ensure_supported`]).
+/// A directory builder for directories only this user may open (mode 0700). On Windows directories are made by
+/// [`create_private`] instead.
+#[cfg(not(windows))]
 fn private_dir_builder() -> std::fs::DirBuilder {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
@@ -366,23 +367,27 @@ fn private_dir_builder() -> std::fs::DirBuilder {
     b
 }
 
-#[cfg(unix)]
+/// Links `link` to the user's own `original` (a file or a directory): a symbolic link.
+#[cfg(not(windows))]
 fn symlink(original: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(original, link)
 }
 
-#[cfg(not(unix))]
-fn symlink(_original: &Path, _link: &Path) -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "launching an agent is not supported on Windows yet"))
+/// Windows (job-213): a symbolic link needs developer mode or administrator rights, so a directory gets a junction and
+/// a file a hard link ([`win::link`]). Both behave like the symbolic link for what a launch does with them: the CLI
+/// reads them and writes into them in place, and removing the launch directory leaves the user's files alone.
+#[cfg(windows)]
+fn symlink(original: &Path, link: &Path) -> io::Result<()> {
+    win::link(original, link)
 }
 
 fn private_dir(dir: &Path) -> io::Result<()> {
-    match private_dir_builder().recursive(false).create(dir) {
+    match create_private(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             std::fs::create_dir_all(dir.parent().unwrap_or(dir))?;
-            private_dir_builder().create(dir)?;
+            create_private(dir)?;
         }
         Err(e) => return Err(e),
     }
@@ -413,7 +418,7 @@ fn new_launch_dir(parent: &Path, conversation: &ConversationId) -> io::Result<Pa
     for n in 0..100u32 {
         let name = format!("launch-{}-{}-{:08x}", conversation.id8(), std::process::id(), nanos.wrapping_add(n));
         let d = parent.join(name);
-        match private_dir_builder().create(&d) {
+        match create_private(&d) {
             Ok(()) => return Ok(d),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -430,15 +435,48 @@ fn hook_command(cli: CliKind, event: &str, bridges: &Bridges, key_file: &Path) -
 /// The hook command for one event with the bridge's deadline in milliseconds (Codex's `SessionEnd` hook gets a shorter
 /// one, see [`codex::hook_command`]).
 fn hook_command_with_deadline(cli: CliKind, event: &str, bridges: &Bridges, key_file: &Path, deadline_ms: u64) -> String {
-    format!(
-        "{} {HOOK_SUBCOMMAND} --cli {} --event {} --socket {} --key-file {} --deadline-ms {deadline_ms}",
-        sq(&bridges.program.to_string_lossy()),
-        cli.as_str(),
-        event,
-        sq(&bridges.socket.to_string_lossy()),
-        sq(&key_file.to_string_lossy()),
-    )
+    std::iter::once(bridges.program.to_string_lossy().into_owned())
+        .chain(hook_args(cli, event, bridges, key_file, deadline_ms))
+        .map(|w| sq(&w))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
+
+/// The arguments of the hook bridge for one event, after the program: `hook-bridge --cli <cli> --event <event>
+/// --socket <socket> --key-file <key file> --deadline-ms <ms>`. The shell form ([`hook_command`]) quotes each for `sh`;
+/// the exec form of a Windows launch passes them as they are.
+pub fn hook_args(cli: CliKind, event: &str, bridges: &Bridges, key_file: &Path, deadline_ms: u64) -> Vec<String> {
+    vec![
+        HOOK_SUBCOMMAND.to_string(),
+        "--cli".into(),
+        cli.as_str().into(),
+        "--event".into(),
+        event.into(),
+        "--socket".into(),
+        bridges.socket.to_string_lossy().into_owned(),
+        "--key-file".into(),
+        key_file.to_string_lossy().into_owned(),
+        "--deadline-ms".into(),
+        deadline_ms.to_string(),
+    ]
+}
+
+/// How a hook entry names its command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookForm {
+    /// One command line run by a shell: `sh -c` on Linux and macOS.
+    Shell,
+    /// The program and its argument list, started without a shell. Windows (job-213): the shell there is Git Bash or
+    /// PowerShell for Claude Code and PowerShell for Copilot CLI, each with its own quoting of a path such as
+    /// `C:\Program Files\…` or `\\.\pipe\…`; the exec form needs none. Claude Code takes `command` with `args` (since
+    /// 2.1.139: "spawns the command directly without a shell"), Copilot CLI `exec` with `args` ("run directly without a
+    /// shell. CLI only").
+    Exec,
+}
+
+/// The form of this system's hook entries: [`HookForm::Exec`] on Windows, [`HookForm::Shell`] elsewhere (the Linux
+/// launch files stay as they were checked).
+pub const HOOK_FORM: HookForm = if cfg!(windows) { HookForm::Exec } else { HookForm::Shell };
 
 /// Claude Code hook events the launch registers.
 pub const CLAUDE_EVENTS: &[&str] = &[
@@ -502,9 +540,30 @@ pub fn claude_settings(
     disabled_mcp: &[String],
     force_hooks: bool,
 ) -> Value {
+    claude_settings_in(HOOK_FORM, bridges, key_file, home, disabled_plugins, disabled_mcp, force_hooks)
+}
+
+/// [`claude_settings`] with the hook entries in `form`.
+pub fn claude_settings_in(
+    form: HookForm,
+    bridges: &Bridges,
+    key_file: &Path,
+    home: &Path,
+    disabled_plugins: &[String],
+    disabled_mcp: &[String],
+    force_hooks: bool,
+) -> Value {
     let mut hooks = serde_json::Map::new();
     for ev in CLAUDE_EVENTS {
-        let mut entry = json!({"type": "command", "command": hook_command(CliKind::Claude, ev, bridges, key_file), "timeout": HOOK_TIMEOUT_S});
+        let mut entry = match form {
+            HookForm::Shell => json!({"type": "command", "command": hook_command(CliKind::Claude, ev, bridges, key_file), "timeout": HOOK_TIMEOUT_S}),
+            HookForm::Exec => json!({
+                "type": "command",
+                "command": bridges.program,
+                "args": hook_args(CliKind::Claude, ev, bridges, key_file, HOOK_DEADLINE_MS),
+                "timeout": HOOK_TIMEOUT_S,
+            }),
+        };
         if *ev != "Stop" {
             entry["onFailure"] = json!("block");
         }
@@ -517,7 +576,8 @@ pub fn claude_settings(
     }
     // The user's global CLAUDE.md. With `--setting-sources project` it still loads; only `claudeMdExcludes` drops it
     // (spike 0.4, runs iso1 and iso5). An account wrapper may move the configuration with CLAUDE_CONFIG_DIR.
-    let mut excludes = vec![home.join(".claude/CLAUDE.md").to_string_lossy().into_owned()];
+    // Joined by component, so a Windows path has one kind of separator (the same text on Unix).
+    let mut excludes = vec![home.join(".claude").join("CLAUDE.md").to_string_lossy().into_owned()];
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         excludes.push(PathBuf::from(d).join("CLAUDE.md").to_string_lossy().into_owned());
     }
@@ -639,12 +699,24 @@ impl ClaudeUserChoices {
 /// The `hooks/partnerit.json` of a Copilot CLI launch. Copilot fails closed on a crashed hook but lets the call run on a
 /// timeout; the bridge's own deadline covers that.
 pub fn copilot_hooks(bridges: &Bridges, key_file: &Path) -> Value {
+    copilot_hooks_in(HOOK_FORM, bridges, key_file)
+}
+
+/// [`copilot_hooks`] with the entries in `form`. The exec form has no `bash` or `powershell` key: Copilot's reference
+/// says not to combine `exec` with them.
+pub fn copilot_hooks_in(form: HookForm, bridges: &Bridges, key_file: &Path) -> Value {
     let mut hooks = serde_json::Map::new();
     for ev in COPILOT_EVENTS {
-        hooks.insert(
-            ev.to_string(),
-            json!([{"type": "command", "bash": hook_command(CliKind::Copilot, ev, bridges, key_file), "timeoutSec": HOOK_TIMEOUT_S}]),
-        );
+        let entry = match form {
+            HookForm::Shell => json!({"type": "command", "bash": hook_command(CliKind::Copilot, ev, bridges, key_file), "timeoutSec": HOOK_TIMEOUT_S}),
+            HookForm::Exec => json!({
+                "type": "command",
+                "exec": bridges.program,
+                "args": hook_args(CliKind::Copilot, ev, bridges, key_file, HOOK_DEADLINE_MS),
+                "timeoutSec": HOOK_TIMEOUT_S,
+            }),
+        };
+        hooks.insert(ev.to_string(), json!([entry]));
     }
     json!({"version": 1, "hooks": hooks})
 }
@@ -917,7 +989,17 @@ fn program_version_line(path: &Path) -> io::Result<String> {
 /// First checks that the hook bridge speaks this application's hook protocol ([`check_hook_bridge`]); a mismatch is
 /// an error and nothing is created.
 pub fn prepare(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<PreparedLaunch> {
-    ensure_supported()?;
+    // On Windows an npm batch launcher is replaced by what it starts (job-213, [`launcher`]); refused here, before
+    // anything is written, when it cannot be read. Elsewhere the program is started as it is.
+    let (exe, prefix) = launcher::launcher(&req.program, std::env::var_os("PATH").as_deref())?;
+    let mut launch = prepare_files(req, secrets)?;
+    launch.program = exe;
+    launch.args.splice(0..0, prefix);
+    Ok(launch)
+}
+
+/// [`prepare`] with the CLI's program as it was found.
+fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<PreparedLaunch> {
     check_hook_bridge(&req.bridges.program)?;
     // The CLI runs in the project directory, so every generated path must be absolute.
     let dir = new_launch_dir(&std::path::absolute(&req.runtime_dir)?, &req.conversation)?;
@@ -1305,8 +1387,8 @@ fn copilot_user_configuration(
     if user_home.join("skills").is_dir() {
         skills.push(user_home.join("skills").to_string_lossy().into_owned());
     }
-    if user_home == home.join(".copilot") && home.join(".agents/skills").is_dir() {
-        skills.push(home.join(".agents/skills").to_string_lossy().into_owned());
+    if user_home == home.join(".copilot") && home.join(".agents").join("skills").is_dir() {
+        skills.push(home.join(".agents").join("skills").to_string_lossy().into_owned());
     }
     if let Some(v) = std::env::var("COPILOT_SKILLS_DIRS").ok().filter(|v| !v.is_empty()) {
         skills.push(v);
@@ -1361,11 +1443,18 @@ fn process_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
-/// Windows (job-8vg.26): no launch directory is made there, and without a check every directory counts as in use, so
-/// nothing is removed.
-#[cfg(not(unix))]
-fn process_alive(_pid: u32) -> bool {
-    true
+/// Windows (job-213): the process can be opened and has not exited, or it cannot be opened for lack of access (it runs
+/// under another user).
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    win::process_alive(pid)
+}
+
+/// Windows: the creation time of process `pid` and whether it still runs (`None` when it cannot be opened), for the
+/// window's record of the agent programs it started (`partnerit-services`, job-213).
+#[cfg(windows)]
+pub fn windows_process_state(pid: u32) -> Option<(u64, bool)> {
+    win::process_state(pid)
 }
 
 #[cfg(test)]
@@ -1472,6 +1561,55 @@ mod tests {
         for n in partnerit_display_tools::TOOL_NAMES {
             assert!(named.iter().any(|x| x == n), "{n}");
         }
+    }
+
+    /// job-213: the Windows hook entries name the program and its arguments without a shell, so a path with spaces and
+    /// a pipe name pass as they are; the shell form stays the command line `sh` reads.
+    #[test]
+    fn hook_entries_in_exec_form_pass_the_bridge_arguments_without_a_shell() {
+        let bridges = Bridges {
+            program: PathBuf::from(r"C:\Program Files\PartnerIT\partnerit-core.exe"),
+            socket: PathBuf::from(r"\\.\pipe\partnerit-agents-0123"),
+        };
+        let key = PathBuf::from(r"C:\Users\Jan O'Neil\AppData\Local\PartnerIT\core\runtime\launches\launch-x\hook.key");
+        let args = |cli: &str, ev: &str| {
+            json!(["hook-bridge", "--cli", cli, "--event", ev, "--socket", r"\\.\pipe\partnerit-agents-0123", "--key-file", key.to_string_lossy(), "--deadline-ms", "5000"])
+        };
+        let c = claude_settings_in(HookForm::Exec, &bridges, &key, Path::new(r"C:\Users\Jan O'Neil"), &[], &[], true);
+        let pre = &c["hooks"]["PreToolUse"][0];
+        assert_eq!(pre["matcher"], "*");
+        let h = &pre["hooks"][0];
+        assert_eq!(h["command"], r"C:\Program Files\PartnerIT\partnerit-core.exe");
+        assert_eq!(h["args"], args("claude", "PreToolUse"));
+        assert_eq!((h["onFailure"].as_str(), h["timeout"].as_u64(), h.get("shell")), (Some("block"), Some(HOOK_TIMEOUT_S), None));
+        assert!(c["hooks"]["Stop"][0]["hooks"][0].get("onFailure").is_none(), "a blocking Stop hook would keep the agent running");
+        let p = copilot_hooks_in(HookForm::Exec, &bridges, &key);
+        let e = &p["hooks"]["preToolUse"][0];
+        assert_eq!(e["exec"], r"C:\Program Files\PartnerIT\partnerit-core.exe");
+        assert_eq!(e["args"], args("copilot", "preToolUse"));
+        assert!(e.get("bash").is_none() && e.get("powershell").is_none() && e.get("command").is_none(), "{e}");
+        assert_eq!(p["version"], 1);
+        // The shell form is the same command line as before the exec form existed.
+        let unix = Bridges { program: PathBuf::from("/opt/partnerit core/partnerit-core"), socket: PathBuf::from("/run/u/s.sock") };
+        assert_eq!(
+            hook_command(CliKind::Claude, "PreToolUse", &unix, Path::new("/run/u/l/hook.key")),
+            "'/opt/partnerit core/partnerit-core' hook-bridge --cli claude --event PreToolUse --socket /run/u/s.sock --key-file /run/u/l/hook.key --deadline-ms 5000"
+        );
+        assert_eq!(copilot_hooks_in(HookForm::Shell, &unix, &key)["hooks"]["preToolUse"][0].get("exec"), None);
+        // Codex takes one command string, which it runs with PowerShell on Windows: every word in single quotes (the
+        // quote in the account's name doubled), and the events that fail closed end with exit 2.
+        let pre = codex::powershell_hook_command("PreToolUse", &bridges, &key);
+        assert!(
+            pre.starts_with(
+                r"& 'C:\Program Files\PartnerIT\partnerit-core.exe' 'hook-bridge' '--cli' 'codex' '--event' 'PreToolUse' '--socket' '\\.\pipe\partnerit-agents-0123' '--key-file' 'C:\Users\Jan O''Neil\AppData"
+            ),
+            "{pre}"
+        );
+        assert!(pre.contains("'--deadline-ms' '5000'; if (-not $?) { [Console]::Error.WriteLine('PartnerIT: the hook bridge could not run") && pre.ends_with("'); exit 2 }"), "{pre}");
+        let stop = codex::powershell_hook_command("Stop", &bridges, &key);
+        assert!(stop.starts_with("& '") && !stop.contains("exit 2"), "{stop}");
+        assert!(codex::powershell_hook_command("SessionEnd", &bridges, &key).contains(&format!("'--deadline-ms' '{}'", 2500)));
+        assert_eq!(codex::sh_hook_command("Stop", &unix, Path::new("/k")), hook_command_with_deadline(CliKind::Codex, "Stop", &unix, Path::new("/k"), HOOK_DEADLINE_MS));
     }
 
     #[test]

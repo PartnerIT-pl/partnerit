@@ -103,11 +103,12 @@ pub fn session_id(conversation: &str) -> String {
 pub fn user_agent_dir(env_value: Option<&str>, home: &Path) -> PathBuf {
     match env_value.map(str::trim).filter(|v| !v.is_empty()) {
         Some("~") => home.to_path_buf(),
-        Some(v) => match v.strip_prefix("~/") {
+        // Windows (job-213): `~\` too, as Pi's `resolvePath` reads it there.
+        Some(v) => match v.strip_prefix("~/").or_else(|| v.strip_prefix("~\\").filter(|_| cfg!(windows))) {
             Some(rest) => home.join(rest),
             None => PathBuf::from(v),
         },
-        None => home.join(".pi/agent"),
+        None => home.join(".pi").join("agent"),
     }
 }
 
@@ -127,10 +128,13 @@ fn absolute_entry(entry: &str, base: &Path) -> String {
         _ => (String::new(), entry),
     };
     let has_scheme = rest.find(':').is_some_and(|i| !rest[..i].contains('/'));
-    if rest.is_empty() || rest.starts_with('/') || rest.starts_with('~') || has_scheme {
+    // Windows (job-213): a drive path (`C:\…`) counts as a scheme above and is kept; a path from the drive's root or a
+    // share (`\…`) is absolute too, and `.\` is the current directory as `./` is.
+    let windows = cfg!(windows);
+    if rest.is_empty() || rest.starts_with('/') || (windows && rest.starts_with('\\')) || rest.starts_with('~') || has_scheme {
         return entry.to_string();
     }
-    let rel = rest.strip_prefix("./").unwrap_or(rest);
+    let rel = rest.strip_prefix("./").or_else(|| rest.strip_prefix(".\\").filter(|_| windows)).unwrap_or(rest);
     format!("{prefix}{}", base.join(rel).to_string_lossy())
 }
 
@@ -253,6 +257,12 @@ pub(crate) fn prepare(
     }
     launch.env.insert("PI_SKIP_VERSION_CHECK".into(), "1".into());
     launch.env.insert("TMPDIR".into(), path(&tmp));
+    if cfg!(windows) {
+        // Node.js takes its temporary directory from TEMP and TMP on Windows, not TMPDIR (job-213): Pi's full-output
+        // files of truncated results stay in the launch directory there too.
+        launch.env.insert("TEMP".into(), path(&tmp));
+        launch.env.insert("TMP".into(), path(&tmp));
+    }
     Ok(a)
 }
 
@@ -307,8 +317,21 @@ pub fn replaced_credential_links(launch_dir: &Path) -> Vec<PathBuf> {
     CREDENTIAL_FILES
         .iter()
         .map(|n| launch_dir.join(AGENT_DIR).join(n))
-        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink()))
+        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| !still_linked(p, &m)))
         .collect()
+}
+
+/// Whether a credential entry of the launch is still the link the launch made: a symbolic link on Unix; on Windows a
+/// hard link (job-213), which has at least two names while it is the user's file, and one when Pi wrote a new file in
+/// its place.
+#[cfg(not(windows))]
+fn still_linked(_path: &Path, m: &std::fs::Metadata) -> bool {
+    m.file_type().is_symlink()
+}
+
+#[cfg(windows)]
+fn still_linked(path: &Path, m: &std::fs::Metadata) -> bool {
+    m.is_dir() || crate::win::link_count(path).is_some_and(|n| n >= 2)
 }
 
 #[cfg(test)]
@@ -352,6 +375,8 @@ mod tests {
     #[test]
     fn resource_paths_become_absolute() {
         let base = Path::new("/home/u/.pi/agent");
+        // The joined form of this system (a `\` before the entry on Windows), as Pi's `path.resolve` gives it there.
+        let j = |r: &str| base.join(r).to_string_lossy().into_owned();
         let s = json!({
             "packages": ["npm:@example/tools", "git:github.com/example/x", "./local-pkg", {"source": "pkgs/one", "extensions": ["a.ts"]}],
             "extensions": ["my-ext.ts", "!old/*.ts", "+keep.ts", "-drop.ts", "-builtin:mcp", "/abs/e.ts", "~/e.ts", "https://example.org/e.ts"],
@@ -361,22 +386,22 @@ mod tests {
         let v = settings_for_launch(s, base);
         assert_eq!(
             v["packages"],
-            json!(["npm:@example/tools", "git:github.com/example/x", "/home/u/.pi/agent/local-pkg", {"source": "/home/u/.pi/agent/pkgs/one", "extensions": ["a.ts"]}])
+            json!(["npm:@example/tools", "git:github.com/example/x", j("local-pkg"), {"source": j("pkgs/one"), "extensions": ["a.ts"]}])
         );
         assert_eq!(
             v["extensions"],
             json!([
-                "/home/u/.pi/agent/my-ext.ts",
-                "!/home/u/.pi/agent/old/*.ts",
-                "+/home/u/.pi/agent/keep.ts",
-                "-/home/u/.pi/agent/drop.ts",
+                j("my-ext.ts"),
+                format!("!{}", j("old/*.ts")),
+                format!("+{}", j("keep.ts")),
+                format!("-{}", j("drop.ts")),
                 "-builtin:mcp",
                 "/abs/e.ts",
                 "~/e.ts",
                 "https://example.org/e.ts"
             ])
         );
-        assert_eq!(v["skills"], json!(["/home/u/.pi/agent/skills-extra"]));
+        assert_eq!(v["skills"], json!([j("skills-extra")]));
         assert_eq!(v["defaultProvider"], "anthropic");
     }
 

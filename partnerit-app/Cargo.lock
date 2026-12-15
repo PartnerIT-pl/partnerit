@@ -3691,12 +3691,14 @@ dependencies = [
  "partnerit-display-tools",
  "partnerit-identity",
  "partnerit-mcp",
+ "partnerit-pipe",
  "partnerit-web-tools",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
