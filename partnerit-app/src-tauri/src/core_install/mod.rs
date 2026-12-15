@@ -847,5 +847,6 @@ pub fn core_install_sudo_answer(installs: State<'_, Arc<Installs>>, id: u64, cho
     installs.sudo_answer(id, &choice, value.map(Secret::new))
 }
 
-#[cfg(test)]
+// The stand-ins of these tests (`ssh`, `sudo`, `partnerit-core`) are shell scripts, so they are Unix-only (job-j5cv).
+#[cfg(all(test, unix))]
 mod tests;
