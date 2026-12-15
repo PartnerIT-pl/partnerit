@@ -265,7 +265,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       case 'access_probe_defaults': {
         if (q.get('probe') === 'fail') fail('kb_invalid', { detail: 'no address' })
         if (q.get('probe') === 'slow') return { value: new Promise(() => {}) }
-        if (args.auto && probed.has(hostId)) return { value: { host_id: hostId, core: CORE, auto: true, skipped: true, probe: 'done', probed_at: null, results: [], suggestions: [] } }
+        if (args.auto && probed.has(hostId)) return { value: { host_id: hostId, core: CORE, auto: true, skipped: true, probe: 'done', probed_at: null, results: [], suggestions: [], outcome: 'skipped' } }
         probed.add(hostId)
         const address = hostId === K.BARE ? '192.0.2.40' : 'mail01.example.test'
         const found = hostId === K.MAIL01 ? [] : [
@@ -276,6 +276,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
           host_id: hostId, core: CORE, auto: Boolean(args.auto), skipped: false, probe: 'done', probed_at: new Date().toISOString(),
           results: [{ address, port: 3389, protocol: 'rdp', status: 'no_answer', detail: 'timed out' }],
           suggestions: found,
+          outcome: found.length ? 'found' : 'nothing_answered',
         }
         return { value: new Promise((res) => setTimeout(() => res(r), 600)) }
       }
