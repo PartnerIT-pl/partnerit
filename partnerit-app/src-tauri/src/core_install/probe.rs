@@ -330,10 +330,21 @@ pub async fn port_open(host: &str, port: u16) -> bool {
     matches!(tokio::time::timeout(PORT_WAIT, TcpStream::connect((host.as_str(), port))).await, Ok(Ok(_)))
 }
 
+/// Windows: the window is a GUI program, so a console program it starts would get a console window of its own, which
+/// the person could see and close. CREATE_NO_WINDOW gives `ssh` a console without a window; its questions go to the
+/// askpass mode (SSH_ASKPASS_REQUIRE=force), never to that console.
+pub(crate) fn no_console(c: &mut Command) {
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000);
+    #[cfg(not(windows))]
+    let _ = c;
+}
+
 /// `ssh -G` for the target.
 pub async fn resolve(program: &OsStr, target: &SshTarget) -> Resolved {
     let mut c = Command::new(program);
     c.arg("-G").args(target.user_port()).args(target.person_options()).arg("--").arg(&target.host).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    no_console(&mut c);
     match tokio::time::timeout(Duration::from_secs(5), c.output()).await {
         Ok(Ok(o)) if o.status.success() => parse_resolved(&String::from_utf8_lossy(&o.stdout), target),
         _ => parse_resolved("", target),
@@ -345,6 +356,7 @@ pub async fn resolve(program: &OsStr, target: &SshTarget) -> Resolved {
 pub async fn login(program: &OsStr, target: &SshTarget, env: Option<&BTreeMap<String, String>>) -> SshProbe {
     let mut c = Command::new(program);
     c.args(target.args(env.is_none(), &wrap(&probe_script()))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    no_console(&mut c);
     if let Some(env) = env {
         c.envs(env);
     }
@@ -452,6 +464,7 @@ mod tests {
     /// The probe finds the core where the link finds it: a per-user core that the login's `PATH` lacks, with the
     /// version recorded beside it; and reports its scope.
     #[test]
+    #[cfg(unix)] // A shell-script stand-in core and a POSIX `sh` (job-j5cv).
     fn the_probe_finds_a_per_user_core_outside_the_path_and_its_recorded_version() {
         use std::os::unix::fs::PermissionsExt as _;
         if ["/usr/local/bin/partnerit-core", "/usr/bin/partnerit-core"].iter().any(|p| std::path::Path::new(p).exists()) {
@@ -473,6 +486,7 @@ mod tests {
 
     /// The probe's script runs in this machine's `sh` and reports this machine (a real run, not a parse).
     #[test]
+    #[cfg(unix)] // Needs a POSIX `sh` and `uname` (job-j5cv).
     fn the_probe_script_runs_in_a_posix_shell() {
         let out = std::process::Command::new("sh").arg("-c").arg(probe_script()).output().unwrap();
         let s = parse_system(&String::from_utf8_lossy(&out.stdout)).expect("the script ran to its end");

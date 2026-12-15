@@ -180,6 +180,7 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
     let script = compose(&markers, &remote, spec.root, size);
     let mut c = Command::new(spec.program);
     c.args(spec.target.args(spec.env.is_none(), &wrap(&script))).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    super::probe::no_console(&mut c);
     if let Some(env) = &spec.env {
         c.envs(env);
     }

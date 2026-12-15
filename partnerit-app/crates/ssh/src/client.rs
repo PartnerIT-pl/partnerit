@@ -77,6 +77,9 @@ pub fn openssh_version(text: &str) -> Option<(u32, u32)> {
 pub fn check(program: &Path, env: &BTreeMap<String, String>) -> Result<(u32, u32), ClientError> {
     let mut cmd = Command::new(program);
     cmd.arg("-V").envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Windows: no console window for `ssh -V` when a GUI program (the window) runs the check (CREATE_NO_WINDOW).
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     let mut child = cmd.spawn().map_err(|e| ClientError::Missing { detail: format!("{}: {}", program.display(), e.kind()) })?;
     let deadline = Instant::now() + TIME_LIMIT;
     loop {

@@ -191,6 +191,9 @@ impl LocalExecutor {
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
+        // Windows: never a console window of its own (CREATE_NO_WINDOW), whatever console the caller has.
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
         let mut child = cmd.spawn().map_err(|e| ExecError::Failed(format!("{program}: {e}")))?;
         let pgid = child.id();
         let stdout = child.stdout.take();

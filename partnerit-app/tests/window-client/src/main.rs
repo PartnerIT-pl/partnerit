@@ -54,7 +54,8 @@ Links:
         questions through this program in askpass mode and an askpass endpoint of this program, as the core does;
         every question is reported (`askpass`: its kind and public text, never an answer). --askpass-answer
         answers every question of <kind> (password, passphrase, …) with the value of the environment variable
-        <variable> (never from the command line); a question without an answer is cancelled.
+        <variable> (never from the command line); for a host key (host_key_unknown, host_key_retry) or a confirmation
+        the value yes answers Yes and any other No. A question without an answer is cancelled.
 
 Steps, in the order given, once the link is open:
   --run <shell command>        A terminal of the core runs it (`sh -c`, or `cmd.exe /d /c` with --shell cmd); its
@@ -149,7 +150,12 @@ impl partnerit_ssh::PromptResponder for ScriptedAskpass {
             .iter()
             .find(|(k, _)| k == kind)
             .and_then(|(_, variable)| std::env::var(variable).ok())
-            .map(|v| partnerit_ssh::PromptAnswer::Text(partnerit_ssh::Secret::new(v)))
+            .map(|v| match req.kind.is_host_key() || req.kind == partnerit_ssh::PromptKind::Confirm {
+                // A host key or a confirmation is answered Yes or No, as the window's dialog does; typed text is No.
+                true if v == "yes" => partnerit_ssh::PromptAnswer::Yes,
+                true => partnerit_ssh::PromptAnswer::No,
+                false => partnerit_ssh::PromptAnswer::Text(partnerit_ssh::Secret::new(v)),
+            })
             .unwrap_or(partnerit_ssh::PromptAnswer::Cancel);
         Box::pin(async move { answer })
     }

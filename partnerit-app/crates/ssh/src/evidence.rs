@@ -154,6 +154,9 @@ fn run(name: &'static str, program: &Path, args: &[String], env: &BTreeMap<Strin
     cmd.args(args).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    // Windows: never a console window of its own (CREATE_NO_WINDOW), whatever console the core has.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     let Ok(mut child) = cmd.spawn() else {
         return Ok(None);
     };

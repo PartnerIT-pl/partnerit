@@ -955,12 +955,12 @@ pub fn check_hook_bridge(path: &Path) -> io::Result<()> {
 /// The first line `<path> hook-bridge --version` prints, waiting at most [`VERSION_WAIT`].
 fn program_version_line(path: &Path) -> io::Result<String> {
     use std::io::Read;
-    let mut child = std::process::Command::new(path)
-        .args([HOOK_SUBCOMMAND, "--version"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
+    let mut cmd = std::process::Command::new(path);
+    cmd.args([HOOK_SUBCOMMAND, "--version"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    // Windows: never a console window of its own (CREATE_NO_WINDOW), whatever console the caller has.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let mut child = cmd.spawn()?;
     let started = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait()? {

@@ -173,6 +173,12 @@ impl Ssh {
     pub fn command(&self, program: &OsStr, remote: Remote) -> Command {
         let mut c = Command::new(program);
         c.args(self.args(remote));
+        // Windows: the window is a GUI program without a console, so a console program it starts gets a console
+        // window of its own, which the person could see and close (closing it ends the link). CREATE_NO_WINDOW gives
+        // `ssh` a console without a window; its questions go to the askpass mode (SSH_ASKPASS_REQUIRE=force), never to
+        // that console.
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000);
         c
     }
 }

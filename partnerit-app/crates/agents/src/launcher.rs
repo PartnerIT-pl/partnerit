@@ -146,15 +146,22 @@ pub fn batch_launcher(program: &Path, path: Option<&OsStr>) -> io::Result<(PathB
 
 /// A [`std::process::Command`] for the CLI program `program` ([`launcher`] with the core's own search path); when the
 /// launcher cannot be read the command names the program itself, so its spawn fails with the system's reason.
+///
+/// The command is for the probes that read a CLI's state (no terminal): on Windows it never gets a console window of
+/// its own (CREATE_NO_WINDOW), whatever console the core has.
 pub fn command(program: &Path) -> std::process::Command {
-    match launcher(program, std::env::var_os("PATH").as_deref()) {
+    #[allow(unused_mut)]
+    let mut c = match launcher(program, std::env::var_os("PATH").as_deref()) {
         Ok((exe, prefix)) => {
             let mut c = std::process::Command::new(exe);
             c.args(prefix);
             c
         }
         Err(_) => std::process::Command::new(program),
-    }
+    };
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    c
 }
 
 /// A PowerShell single-quoted string: nothing inside is expanded, and a `'` is doubled. Single quotes are the only
