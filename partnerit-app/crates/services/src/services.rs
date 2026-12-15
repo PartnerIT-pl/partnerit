@@ -1082,7 +1082,12 @@ impl Services {
         agents.set_displays(display.clone());
         // The end of a launch returns the person's sessions handed to its conversation (job-w646.3) and closes its open
         // requests, which ends their questions (`handover.rs`).
-        agents.set_person_sessions(vec![Arc::downgrade(&ssh_persons), Arc::downgrade(&rdp_persons), Arc::downgrade(&vnc_persons)]);
+        agents.set_person_sessions(vec![
+            Arc::downgrade(&ssh_persons),
+            Arc::downgrade(&rdp_persons),
+            Arc::downgrade(&vnc_persons),
+            Arc::downgrade(&web_persons),
+        ]);
         {
             // The question names the asking conversation as the sessions rows name a holder: its CLI and its tab.
             let agents = Arc::downgrade(&agents);
