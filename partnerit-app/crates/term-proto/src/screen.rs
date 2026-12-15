@@ -164,6 +164,9 @@ pub struct ScreenModel {
     log_total: u64,
     status: ModelStatus,
     generation: u64,
+    /// `(generation, line)`: the generation the last repaint started and the first line number written after it (see
+    /// [`ScreenModel::first_line_after_repaint`]).
+    repainted: Option<(u64, u64)>,
     /// The start of a marker character's UTF-8 encoding at the end of the last chunk, held back until the next
     /// one shows whether it is a marker (see [`ScreenModel::neutralise`]).
     carry: Vec<u8>,
@@ -273,6 +276,7 @@ impl ScreenModel {
             log_total: 0,
             status: ModelStatus::Unknown,
             generation: 0,
+            repainted: None,
             carry: Vec::new(),
             scratch: Vec::new(),
         }
@@ -288,6 +292,12 @@ impl ScreenModel {
         self.status = ModelStatus::Live;
         self.carry.clear();
         self.process(paint);
+        // What the paint showed is older than this moment. Below the cursor, rows the paint left blank can only be
+        // written later; when it showed text below the cursor, only lines past its bottom row are later.
+        let vis = self.visible();
+        let below_blank = vis.lines.iter().skip(vis.cursor_line + 1).all(|l| l.trim().is_empty());
+        let first = if below_blank { vis.cursor_line + 1 } else { vis.lines.len() };
+        self.repainted = Some((self.generation, self.log_total + first as u64));
     }
 
     /// Feeds live bytes (`Output::Data`). Ignored, returning false, while the state is not live.
@@ -572,6 +582,15 @@ impl ScreenModel {
     /// Lines that have scrolled off the screen since the last repaint.
     pub fn log_total(&self) -> u64 {
         self.log_total
+    }
+
+    /// The first line number that was written after the repaint that started the current generation: the line below
+    /// the cursor the paint left, or below the paint's bottom row when the paint showed text below the cursor. `None`
+    /// when the current generation did not start with a repaint (the stream lagged or closed since). For reads that
+    /// must show nothing from before a moment older than that repaint (a person session's baseline, design
+    /// job-w646.1 7.5).
+    pub fn first_line_after_repaint(&self) -> Option<u64> {
+        self.repainted.filter(|(g, _)| *g == self.generation).map(|(_, l)| l)
     }
 }
 

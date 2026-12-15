@@ -242,14 +242,22 @@ impl DisplayManager {
             .acquire(&self.audit, &s.ctx, who, reservation, |prev| {
                 format!("NOTE: took over display session '{}' from another conversation ({}): it was idle for more than {ttl} s. The screen may show ITS results. Start with a screenshot.", s.name(), prev.id8())
             })
-            .map_err(|e| {
-                let LeaseError::HeldByOther { holder, idle_secs, .. } = e;
-                Fail::new(
+            .map_err(|e| match e {
+                LeaseError::HeldByOther { holder, idle_secs, .. } => Fail::new(
                     code::NOT_OWNER,
                     "held_by_other_conversation",
                     format!("Display session '{}' is held by another conversation ({holder}, idle {idle_secs} s). NOTHING was sent. Ask the user.", s.name()),
                 )
+                .with("session", json!(s.name())),
+                // Display sessions are a conversation's own and never get a person hold; mapped so the match stays
+                // complete if that changes.
+                LeaseError::HeldByPerson { .. } => Fail::new(
+                    code::NOT_OWNER,
+                    "person_session_open",
+                    format!("Display session '{}' is the person's session. NOTHING was sent. Ask the user.", s.name()),
+                )
                 .with("session", json!(s.name()))
+                .with("state", json!("HELD_BY_PERSON")),
             })
     }
 

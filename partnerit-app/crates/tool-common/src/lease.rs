@@ -12,7 +12,7 @@
 
 use partnerit_audit::{Context, Event, Writer};
 use partnerit_identity::ConversationId;
-use partnerit_lease::{LeaseError, LeaseState, Leases, SystemClock};
+use partnerit_lease::{Acquired, CustodyError, LeaseError, Leases, SystemClock};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -104,7 +104,9 @@ impl LeaseBook {
                 drop(inflight);
                 ctx.set_actor(who);
                 let mut notes = Vec::new();
-                if before != LeaseState::ThisConversation {
+                // A delegate of a person session counts as the holder also while its lease is idle (nobody else can
+                // take it), so its renewals are not recorded as new acquisitions.
+                if !before.is_this_conversation() {
                     let _ = audit.append(&ctx.audit_context(), Event::LeaseAcquired {});
                     if let Some(prev) = &acq.previous_holder {
                         if prev != who {
@@ -116,6 +118,16 @@ impl LeaseBook {
                 Ok(Ticket { book: self, id, who: who.clone(), op, notes })
             }
         }
+    }
+
+    /// The person granted `who`'s request for the person session `ctx` (design job-w646.1, 7.3): the lease library's
+    /// [`Leases::hand_over`] with `baseline` (the caller's position after its readiness check), then `who` becomes the
+    /// session's actor. The family writes the audit record of the hand-over. A refused or still running operation of
+    /// a former delegate cannot revive its lease: the library refuses it while the person holds the session.
+    pub fn hand_over<C: LeaseCtx + ?Sized>(&self, ctx: &C, who: &ConversationId, baseline: u64) -> Result<Acquired, CustodyError> {
+        let acq = self.leases.hand_over(&ctx.lease_id(), who, baseline)?;
+        ctx.set_actor(who);
+        Ok(acq)
     }
 
     fn finish_op(&self, id: u64, who: &ConversationId, op: u64) {
@@ -195,5 +207,49 @@ mod tests {
         assert_eq!(book.tracked(), 1, "the refused conversation left no bookkeeping");
         drop(long);
         assert_eq!(book.tracked(), 0);
+    }
+
+    #[test]
+    fn a_person_session_passes_only_to_its_delegate_and_a_ticket_after_a_take_back_revives_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let audit = Writer::open(
+            &path,
+            partnerit_audit::WriterConfig { device_id: "device-test".into() },
+            std::sync::Arc::new(partnerit_secrets::AuditRedactor),
+            std::sync::Arc::new(partnerit_audit::SystemClock),
+        )
+        .unwrap();
+        let book = LeaseBook::new(Duration::from_secs(120));
+        let ctx = Ctx { actor: StdMutex::new(None) };
+        let (a, b) = (conv("aaaaaaaa-0000-4000-8000-000000000001"), conv("bbbbbbbb-0000-4000-8000-000000000002"));
+        book.leases().hold_for_person(&7, "user-fake").unwrap();
+        let refused = book.acquire(&audit, &ctx, &a, Duration::ZERO, 0, |_| String::new());
+        assert!(matches!(refused, Err(LeaseError::HeldByPerson { .. })));
+        assert_eq!(book.tracked(), 0);
+        assert_eq!(book.hand_over(&ctx, &a, 3), Err(CustodyError::NotRequested));
+        assert!(ctx.actor.lock().unwrap().is_none());
+        book.leases().request(&7, &a).unwrap();
+        book.hand_over(&ctx, &a, 3).unwrap();
+        assert_eq!(ctx.actor.lock().unwrap().as_ref(), Some(&a));
+        // The delegate's calls are recorded as one acquisition, not one per call.
+        drop(book.acquire(&audit, &ctx, &a, Duration::ZERO, 9, |_| String::new()).unwrap());
+        drop(book.acquire(&audit, &ctx, &a, Duration::ZERO, 9, |_| String::new()).unwrap());
+        assert_eq!(book.leases().baseline(&7, &a), Some(3));
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(log.matches("\"kind\":\"lease_acquired\"").count(), 0, "the hand-over itself is the family's record");
+        assert!(matches!(
+            book.acquire(&audit, &ctx, &b, Duration::ZERO, 0, |_| String::new()),
+            Err(LeaseError::HeldByPerson { .. })
+        ));
+        // A long operation of the delegate is still running when the person takes the session back.
+        let long = book.acquire(&audit, &ctx, &a, Duration::from_secs(600), 0, |_| String::new()).unwrap();
+        let short = book.acquire(&audit, &ctx, &a, Duration::ZERO, 0, |_| String::new()).unwrap();
+        assert_eq!(book.leases().take_back(&7, "user-fake"), Ok(a.clone()));
+        drop(short);
+        drop(long);
+        assert_eq!(book.tracked(), 0);
+        assert!(book.leases().holder(&7).is_none());
+        assert!(matches!(book.leases().check(&7, &a), Err(LeaseError::HeldByPerson { requester_lost_it: true, .. })));
     }
 }

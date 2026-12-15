@@ -35,6 +35,7 @@ use crate::protocol::{extract, new_id, wrap_command, Markers, Parsed, ProtoError
 use crate::screen::{ModelStatus, ScreenModel, ScreenOptions};
 use crate::shell::{parse_version, shell_key, ShellInfo, ShellKind, PROBE, SILENCE_HISTORY};
 use partnerit_core_client::{AttachedTerminal, Client, Output, Repainter, Subscription};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
@@ -217,6 +218,9 @@ pub struct TermSession {
     pub(crate) cfg: SessionConfig,
     pump: tokio::task::JoinHandle<()>,
     repainter: Repainter,
+    /// The person opened the session (design job-w646.1, 6.2): reads never show lines from before the reader's
+    /// baseline, not even in the fallbacks (see [`TermSession::mark_person_origin`]).
+    person_origin: AtomicBool,
 }
 
 impl Drop for TermSession {
@@ -315,6 +319,7 @@ impl TermSession {
             cfg,
             pump,
             repainter,
+            person_origin: AtomicBool::new(false),
         };
         let settled = |m: &ScreenModel| (!matches!(m.status(), ModelStatus::Unknown)).then_some(());
         if s.wait_model(Duration::from_millis(200), settled).await.is_none() {
@@ -336,6 +341,18 @@ impl TermSession {
     /// Read access to the screen model.
     pub fn with_model<R>(&self, f: impl FnOnce(&ScreenModel) -> R) -> R {
         f(&self.shared.model.lock().unwrap())
+    }
+
+    /// Marks the session as opened by the person (design job-w646.1, 6.2 and 7.5). From then on `capture` and the
+    /// screen after `keys` and `send-raw` never return a line from before the given baseline: the earlier screen is
+    /// the person's, also after a hand-over. The mark is never lifted.
+    pub fn mark_person_origin(&self) {
+        self.person_origin.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`TermSession::mark_person_origin`] was called.
+    pub fn is_person_origin(&self) -> bool {
+        self.person_origin.load(Ordering::SeqCst)
     }
 
     /// The current point in the output, for [`TermSession::capture`].
@@ -721,12 +738,13 @@ impl TermSession {
     /// one is given (the lease's baseline line in the original). Nothing is typed.
     ///
     /// Difference: trailing blank lines are dropped also without a baseline (the original printed the bottom of
-    /// the screen as it was, blank rows included).
+    /// the screen as it was, blank rows included). For a session the person opened, the fallbacks that return lines
+    /// from before the baseline are replaced (see `person_tail`).
     pub fn capture(&self, n: usize, baseline: Option<Baseline>) -> Result<String, TermError> {
         self.with_model(|m| match m.status() {
             ModelStatus::Closed(r) => Err(TermError::TerminalGone { reason: r.clone() }),
             ModelStatus::Unknown => Err(TermError::ScreenUnknown),
-            ModelStatus::Live => Ok(screen_tail(m, n, baseline)),
+            ModelStatus::Live => Ok(screen_tail(m, n, baseline, self.is_person_origin())),
         })
     }
 
@@ -737,7 +755,7 @@ impl TermSession {
         self.wait_model(wait, |m| (before.differs(m) && self.is_free(m)).then_some(())).await;
         let (alternate_screen, screen) = self.with_model(|m| {
             self.settle_pending_raw(m);
-            (m.alternate_screen(), screen_tail(m, n, baseline))
+            (m.alternate_screen(), screen_tail(m, n, baseline, self.is_person_origin()))
         });
         InputOutput { alternate_screen, screen, dirty: self.clear_dirty_if_clean() }
     }
@@ -791,7 +809,13 @@ fn tail(lines: &[String], n: usize) -> String {
     lines[start..end].iter().map(|l| format!("{l}\n")).collect()
 }
 
-fn screen_tail(m: &ScreenModel, n: usize, baseline: Option<Baseline>) -> String {
+/// What a read of a person session shows in place of the lines it may not show.
+const PERSON_EARLIER: &str = "(the earlier screen belongs to the person; omitted)\n";
+
+fn screen_tail(m: &ScreenModel, n: usize, baseline: Option<Baseline>, person: bool) -> String {
+    if person {
+        return person_tail(m, n, baseline);
+    }
     match baseline {
         Some(b) if b.generation == m.generation() && b.line >= m.oldest_line() => {
             let (lines, _) = m.lines_from(b.line);
@@ -817,6 +841,36 @@ fn screen_tail(m: &ScreenModel, n: usize, baseline: Option<Baseline>) -> String 
     }
 }
 
+/// `screen_tail` for a session the person opened (design job-w646.1, 7.5): never a line from before the baseline.
+///
+/// Deliberate difference from the original's fallbacks (job-w646.2), which return lines that may predate the
+/// baseline; on a person session those are the person's screen:
+/// - the history limit was reached: line numbers are absolute within a generation and the log drops its oldest lines
+///   first, so every line still kept is later than a baseline older than the log; they are shown, from the baseline
+///   on, as in the ordinary case;
+/// - the screen was repainted since the baseline (another generation): only the lines written after that repaint are
+///   known to be later ([`ScreenModel::first_line_after_repaint`]); when the stream lagged and was not repainted yet,
+///   nothing is;
+/// - no baseline (the reader never got the session): nothing.
+///
+/// What is left out is replaced by one line saying the earlier screen belongs to the person.
+fn person_tail(m: &ScreenModel, n: usize, baseline: Option<Baseline>) -> String {
+    let from = match baseline {
+        Some(b) if b.generation == m.generation() => Some(b.line),
+        Some(_) => m.first_line_after_repaint(),
+        None => None,
+    };
+    let Some(from) = from else { return PERSON_EARLIER.to_string() };
+    let (lines, _) = m.lines_from(from);
+    let kept = lines.iter().rposition(|l| !is_blank(l)).map(|i| i + 1).unwrap_or(0);
+    let mut out = String::new();
+    if kept < n && from > 0 {
+        out.push_str(PERSON_EARLIER);
+    }
+    out.push_str(&tail(&lines, n));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -827,12 +881,68 @@ mod tests {
         m.repaint(b"old1\r\nold2\r\n$ ");
         let b = Baseline { generation: m.generation(), line: m.line_now() };
         m.feed(b"run\r\nout1\r\nout2\r\n$ ");
-        assert_eq!(screen_tail(&m, 30, Some(b)), "(earlier lines of the terminal predate the baseline; omitted)\n$ run\nout1\nout2\n$ \n");
-        assert_eq!(screen_tail(&m, 2, Some(b)), "out2\n$ \n");
-        assert_eq!(screen_tail(&m, 30, None), "old1\nold2\n$ run\nout1\nout2\n$ \n");
+        assert_eq!(screen_tail(&m, 30, Some(b), false), "(earlier lines of the terminal predate the baseline; omitted)\n$ run\nout1\nout2\n$ \n");
+        assert_eq!(screen_tail(&m, 2, Some(b), false), "out2\n$ \n");
+        assert_eq!(screen_tail(&m, 30, None, false), "old1\nold2\n$ run\nout1\nout2\n$ \n");
         // A repaint since the baseline: only the screen.
         let old = Baseline { generation: m.generation() - 1, line: 0 };
-        assert_eq!(screen_tail(&m, 30, Some(old)), "$ run\nout1\nout2\n$ \n");
+        assert_eq!(screen_tail(&m, 30, Some(old), false), "$ run\nout1\nout2\n$ \n");
+    }
+
+    #[test]
+    fn a_person_session_shows_nothing_from_before_the_baseline() {
+        let mut m = ScreenModel::new(20, 4, ScreenOptions::default());
+        m.repaint(b"secret1\r\nsecret2\r\n$ ");
+        let b = Baseline { generation: m.generation(), line: m.line_now() };
+        m.feed(b"run\r\nout1\r\n$ ");
+        // The ordinary case: as for an agent session, with the person's note.
+        assert_eq!(screen_tail(&m, 30, Some(b), true), "(the earlier screen belongs to the person; omitted)\n$ run\nout1\n$ \n");
+        assert_eq!(screen_tail(&m, 2, Some(b), true), "out1\n$ \n");
+        // No baseline: nothing of the screen (an agent session shows the tail).
+        assert_eq!(screen_tail(&m, 30, None, true), "(the earlier screen belongs to the person; omitted)\n");
+        assert!(screen_tail(&m, 30, None, false).contains("secret1"));
+    }
+
+    #[test]
+    fn a_person_session_after_the_history_limit_shows_only_later_lines() {
+        let mut m = ScreenModel::new(20, 3, ScreenOptions { log_max_lines: 3, log_max_bytes: 1 << 20 });
+        m.repaint(b"secret1\r\nsecret2\r\n$ ");
+        let b = Baseline { generation: m.generation(), line: m.line_now() };
+        for i in 0..10 {
+            m.feed(format!("out{i}\r\n").as_bytes());
+        }
+        m.feed(b"$ ");
+        assert!(b.line < m.oldest_line(), "the baseline fell out of the log");
+        let agent = screen_tail(&m, 30, Some(b), false);
+        assert!(agent.starts_with("(note: the terminal history reached its limit"));
+        let person = screen_tail(&m, 30, Some(b), true);
+        assert!(!person.contains("secret"), "{person}");
+        assert!(person.ends_with("out9\n$ \n"), "{person}");
+        // Every line shown is numbered after the baseline.
+        assert!(m.oldest_line() > b.line);
+    }
+
+    #[test]
+    fn a_person_session_after_a_repaint_shows_only_what_came_after_it() {
+        let mut m = ScreenModel::new(20, 5, ScreenOptions::default());
+        m.repaint(b"secret1\r\n$ ");
+        let b = Baseline { generation: m.generation(), line: m.line_now() };
+        m.feed(b"run\r\nout1\r\n$ ");
+        // The core repaints (a new subscription): the paint holds the person's earlier screen too.
+        m.repaint(b"secret1\r\n$ run\r\nout1\r\n$ ");
+        let agent = screen_tail(&m, 30, Some(b), false);
+        assert!(agent.contains("secret1"), "the original's fallback shows the whole screen: {agent}");
+        assert_eq!(screen_tail(&m, 30, Some(b), true), "(the earlier screen belongs to the person; omitted)\n");
+        m.feed(b"ls\r\nfile1\r\n$ ");
+        assert_eq!(screen_tail(&m, 30, Some(b), true), "(the earlier screen belongs to the person; omitted)\nfile1\n$ \n");
+        // A paint with text below the cursor: only lines past its bottom row are later.
+        m.repaint(b"secret1\r\nsecret2\r\nsecret3\x1b[1;1H");
+        assert_eq!(m.first_line_after_repaint(), Some(5));
+        assert!(!screen_tail(&m, 30, Some(b), true).contains("secret"));
+        // The stream lagged and was not repainted yet: nothing is known to be later.
+        m.mark_lagged();
+        assert_eq!(m.first_line_after_repaint(), None);
+        assert_eq!(screen_tail(&m, 30, Some(b), true), "(the earlier screen belongs to the person; omitted)\n");
     }
 
     #[test]
