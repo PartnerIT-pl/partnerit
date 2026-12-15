@@ -268,7 +268,7 @@ like the core and its terminals. A launch without working guards is visible in t
 
 | Feature | What it is | Status |
 |---|---|---|
-| Work mode | "Standalone" (no login, no server) or "Multi-user (server)", chosen at the first start, changeable in Settings | works on Linux |
+| Work mode | "Standalone" (no login, no server) or "Multi-user (server)", chosen at the first start, changeable in Settings | works on Linux and Windows |
 | Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core in progress: OpenCode's launch passes its end-to-end run on the Windows 11 test VM (MCP tool call and guard denial in the audit log); Claude Code, Copilot CLI, Codex CLI and Pi were checked there only without a login (found, login state read, guard hooks deny `ssh` when run as the CLI runs them) |
 | `tmux_ssh_*` | SSH in a visible session that one conversation holds at a time, prompt detection, background jobs, `su` with a password question | works on Linux (Unix targets); a takeover of the lease by the user is not built |
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell |
@@ -282,8 +282,8 @@ like the core and its terminals. A launch without working guards is visible in t
 | Files and clipboard | files to a web page's file chooser and kept downloads back; clipboard text of RDP, VNC and display sessions both ways, checked for secrets | in progress: built and tested without a real web session between two computers |
 | Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | in progress: linking, pairing and routing tested; the window's screens checked in its preview, not yet in a window test with two linked cores |
 | Installing the core on another computer | from "Add a core": probe the computer, ask how to install, run the installation with you watching | in progress: tested against containers and the Windows 11 VM; the screens checked in the preview |
-| Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | in progress: works on Linux; Windows and macOS not tested |
-| System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems, shared through the server | in progress |
+| Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | works on Linux and Windows; macOS not tested |
+| System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems, shared through the server | works |
 | Knowledge base | collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | in progress: tested end to end against test containers, locally and through a jumphost core; the window's screens checked in its preview only |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
