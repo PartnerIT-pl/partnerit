@@ -83,7 +83,7 @@
 //! | `http.basic` | basic-auth | `Authorization: Basic …` | none known |
 //! | `http.bearer` | bearer-token | `Bearer …` with letters and digits | prose "bearer" followed by a long word with a digit |
 //! | `url.password` | password | `scheme://user:password@host` | documentation examples (`user:password@`) are reported |
-//! | `connection-string.password` | password | `Password=`/`Pwd=` in ADO.NET/ODBC/JDBC strings (with `;`) | none known |
+//! | `connection-string.password` | password | `Password=`/`Pwd=` in ADO.NET/ODBC/JDBC strings (with `;`), also quoted with braces (`PWD={x}`; a template's `{db_password}` is not reported) | none known |
 //! | `url.query-password`, `url.query-token` | password, token | `?password=`, `&token=`, `?api_key=`, `?key=` (8+ characters) | a long harmless `key=` query parameter |
 //! | `config.docker-auth` | basic-auth | `"auth": "…"` of Docker `config.json` | another JSON `"auth"` field with base64 |
 //! | `config.wp-config` | secret | `DB_PASSWORD` and the keys and salts of `wp-config.php` | none known (the sample's default phrase is a placeholder) |
@@ -94,7 +94,8 @@
 //! | `cisco.account-password` | password | plain `enable secret\|password x`, `username x password\|secret y`, also after a prompt or `file:` | a line of prose that starts with `username x password` and ends with one more word |
 //! | `cisco.server-key` | password | the key of `tacacs-server`, `radius-server`, `server-private`, `server-key`; `key 6\|7 …` alone on a line (an untyped `key x` in a server block is not reported: ambiguous) | a line `key 7 <digits>` of another format |
 //! | `cisco.snmp-community` | snmp-community | `snmp-server community x`, `snmp-server host … version 2c x` | prose "snmp-server community" with an unlisted next word |
-//! | `snmp.community` | snmp-community | `rocommunity x`, `rwcommunity x 10.0.0.0/8` (also `…6`) of net-snmp's `snmpd.conf` | a line of two or three words that starts with the directive |
+//! | `snmp.community` | snmp-community | `rocommunity x`, `rwcommunity x 10.0.0.0/8`, `com2sec name source x` (also `…6`) of net-snmp's `snmpd.conf` | a line of two or three words (four for `com2sec`) that starts with the directive |
+//! | `keepalived.auth-pass` | password | `auth_pass x` of `keepalived.conf` | a line of two words that starts with `auth_pass` |
 //! | `juniper.encoded-secret`, `juniper.encrypted-password` | password, password-hash | `$9$…`, `encrypted-password "…"` (also XML) | `awk` fields such as `$9$1234567` |
 //! | `sql.identified-by` | password | `IDENTIFIED BY '…'`, `WITH … BY\|AS`, Oracle's unquoted form, after an account name or at the start of a line | "create user accounts identified by email" |
 //! | `sql.role-password`, `sql.set-password` | password | `CREATE\|ALTER USER\|ROLE\|LOGIN … PASSWORD '…'`; `SET PASSWORD FOR … = '…'` (plain `SET PASSWORD = '…'` is an assignment, see the rules above and below) | prose with "create user" and then "password '…'" |

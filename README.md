@@ -497,7 +497,7 @@ agent's working directory. Only your approval lets the repeated call through, on
 conversation and session; a session that changed since the measurement withdraws the approval. A held command shows
 as a notification and a count on Approvals; the panel never opens by itself, and the keyboard starts on Cancel.
 
-**Secrets.** `partnerit-secrets` has 56 rules for keys, tokens, passwords in configuration, URLs and command lines,
+**Secrets.** `partnerit-secrets` has 57 rules for keys, tokens, passwords in configuration, URLs and command lines,
 Kubernetes `Secret` objects, Cisco and Juniper configurations, SNMP communities, SQL account statements, Redis and
 PowerShell. Next to them run 505 rules of the [Kingfisher](https://github.com/mongodb/kingfisher) catalog, which know the
 token and key formats of single providers (cloud, CI, payment, chat and AI services); where both find the same value,

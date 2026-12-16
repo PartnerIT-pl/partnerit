@@ -53,6 +53,9 @@ pub(crate) enum Check {
     /// A secret or token assignment: not a reference to a file or key object, not a key that names another object
     /// (`existingSecret`, `ImportCredential`), not a name or usage text (see `validate::no_value`).
     ConfigReference,
+    /// The password of a connection string: not a path or another reference, not the name in a template's braces (see
+    /// `validate::braced_name`).
+    ConnectionString,
     /// A `.pgpass` password: not the tail of a colon-separated hex fingerprint (`AB:12:CD:…`, a public value).
     Pgpass,
     /// A literal in an administrator's command or device configuration: not prose around the command, not a PowerShell
@@ -160,9 +163,13 @@ const fn with_comma(mut r: Rule) -> Rule {
 /// that is the only word left on the line (an optional `#` comment after it), so that prose such as
 /// `passwd: all authentication tokens updated successfully` is not taken for an assignment. A second `:` right after the
 /// first one is a scope of C++, Rust or Perl (`HtmlToken::name`), not a value.
+///
+/// A bare value before `\n"` ends there: that is the last line of a text in a JSON string (a container's log). A `\n` with
+/// more text behind it does not end the value, so the marker then also covers the next line up to its first space. The
+/// backslash may belong to the password (`ab\nc` in an INI file), and a cut there would show the rest of it.
 macro_rules! assignment_value {
     () => {
-        r#"["']?\s*(?:(?::=|=>|=)\s*(?:"([^"]*)"|'([^']*)'|([^\s"';]+))|:(?:\s*(?:"([^"]*)"|'([^']*)')|(?:\s+([^\s"';]+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
+        r#"["']?\s*(?:(?::=|=>|=)\s*(?:"([^"]*)"|'([^']*)'|([^\s"';\\]+)(?:\\r)?\\n"|([^\s"';]+))|:(?:\s*(?:"([^"]*)"|'([^']*)')|(?:\s+([^\s"';]+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
     };
 }
 
@@ -405,9 +412,11 @@ pub(crate) static RULES: &[Rule] = &[
         "password",
         "Password= or Pwd= of an ADO.NET, ODBC or JDBC connection string.",
         &["password", "pwd"],
-        r#"(?i)(?:;\s*(?:pwd|password)\s*=\s*(?:(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"']*))|(?:^|[\s"'])(?:pwd|password)\s*=\s*(?:(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"'\s]*))\s*;)"#,
+        // Braces quote a value in ODBC. Around letters and digits alone they also are a placeholder to `placeholder.rs`, so
+        // there the value is captured without them, and the check looks in `k`, the whole match, for a template's name.
+        r#"(?i)(?P<k>;\s*(?:pwd|password)\s*=\s*(?:\{([a-z0-9_.|]+)\}|(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"']*))|(?:^|[\s"'])(?:pwd|password)\s*=\s*(?:\{([a-z0-9_.|]+)\}|(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"'\s]*))\s*;)"#,
         // Not a path: sudo's journal lines read `TTY=pts/0 ; PWD=/home/user ; USER=root`.
-        Check::ConfigReference,
+        Check::ConnectionString,
     ),
     line(
         "text.secret.url.query-password",
@@ -532,14 +541,30 @@ pub(crate) static RULES: &[Rule] = &[
     line(
         "text.secret.snmp.community",
         "snmp-community",
-        "An SNMP community string of net-snmp's snmpd.conf (rocommunity, rwcommunity and their IPv6 forms).",
-        &["rocommunity", "rwcommunity"],
+        "An SNMP community string of net-snmp's snmpd.conf (rocommunity, rwcommunity, com2sec and their IPv6 forms).",
+        &["rocommunity", "rwcommunity", "com2sec"],
         // The directive starts the line and only its own arguments may follow: the source, then an OID or `-V <view>`
         // (and a context). Otherwise it is a sentence about it. The last form is a line written by `echo '…'` or `sed`.
         concat!(
             r#"(?i)(?:^(?:[^\s:]+:)?(?:[0-9]+[:-])?\s*(?:ro|rw)community6?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))"#,
             r#"(?:\s+[^\s#]\S*(?:\s+(?:-V\s+\S+|\.?[0-9][0-9.]*|\.?iso\S*|\S+::\S+)(?:\s+[^\s#]\S*)?)?)?\s*(?:#.*)?$"#,
-            r#"|["'/](?:ro|rw)community6?\s+([^\s"'/][^\s"']*?)(?:\s[^"'\n]*?)?/?["'])"#
+            r#"|["'/](?:ro|rw)community6?\s+([^\s"'/][^\s"']*?)(?:\s[^"'\n]*?)?/?["']"#,
+            // `com2sec [-Cn <context>] <security name> <source> <community>`: the community is the last argument.
+            r#"|^(?:[^\s:]+:)?(?:[0-9]+[:-])?\s*com2sec(?:6|unix)?\s+(?:-Cn\s+\S+\s+)?[^\s#]\S*\s+[^\s#]\S*\s+(?:"([^"]+)"|'([^']+)'|([^\s"'#][^\s"']*))\s*(?:#.*)?$"#,
+            r#"|["'/]com2sec(?:6|unix)?\s+(?:-Cn\s+\S+\s+)?[^\s"'#]+\s+[^\s"'#]+\s+([^\s"'/#][^\s"']*?)\s*/?["'])"#
+        ),
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.keepalived.auth-pass",
+        "password",
+        "The VRRP password of keepalived.conf (auth_pass …).",
+        &["auth_pass"],
+        // The directive starts the line or stands in the braces of its block, and its argument ends the line or the block.
+        // The last form is a line written by `echo '…'` or `sed`. `auth_pass = …` is an assignment (`config.password`).
+        concat!(
+            r#"(?:(?:^(?:[^\s:]+:)?(?:[0-9]+[:-])?|[{]|\sauth_type\s+\S+)\s*auth_pass\s+(?:"([^"]+)"|'([^']+)'|([^\s"'=:#!}][^\s"'}]*))\s*(?:[}#!].*)?$"#,
+            r#"|["'/]\s*auth_pass\s+([^\s"'/=:][^\s"']*?)/?["'])"#
         ),
         Check::AdminLiteral,
     ),

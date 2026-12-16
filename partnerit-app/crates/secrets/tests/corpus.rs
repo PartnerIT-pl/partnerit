@@ -44,6 +44,31 @@ fn negatives_stay_clean() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// One in 64 random base64 values starts with `/`. Every such secret and token is found, whole.
+#[test]
+fn random_base64_behind_a_slash_is_found() {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 32) as usize
+    };
+    for n in 0..3000 {
+        let len = [32, 40, 43, 64, 86][n % 5];
+        let value: String = std::iter::once('/').chain((1..len).map(|_| char::from(alphabet[next() % 64]))).collect();
+        for key in ["client_secret=", "api_key: ", "the secret "] {
+            if key == "the secret " && !value.bytes().any(|c| c.is_ascii_digit()) {
+                continue; // That rule demands a digit.
+            }
+            let text = format!("{key}{value}\n");
+            let hits = scan_own_rules(text.as_bytes());
+            assert!(hits.len() == 1 && hits[0].range() == (key.len()..key.len() + len), "{text} {}", describe(&text, &hits));
+        }
+    }
+}
+
 #[test]
 fn every_rule_has_a_positive() {
     let covered: BTreeSet<String> = common::positives().into_iter().flat_map(|p| p.expected.into_iter().map(|(r, _)| r)).collect();

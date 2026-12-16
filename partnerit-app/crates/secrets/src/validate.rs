@@ -1,10 +1,12 @@
 //! The value checks of [`crate::rules::Check`].
 
+use std::borrow::Cow;
+
 use crate::placeholder::is_word;
 use crate::rules::Check;
 
-/// Whether `value` passes the rule's check. `key` is the rule's group `k`: the assignment key, or for
-/// [`Check::Entropy`] the first run of the value.
+/// Whether `value` passes the rule's check. `key` is the rule's group `k`: the assignment key, for [`Check::Entropy`] the
+/// first run of the value, for [`Check::ConnectionString`] the whole match.
 pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
     match check {
         Check::None => true,
@@ -14,11 +16,17 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
         Check::Jwt => jwt_header(value),
         Check::Entropy => high_entropy(key.unwrap_or(value)),
         Check::ConfigPassword => {
-            !nsswitch_source(value) && !system_path(value) && !key.is_some_and(|k| k.eq_ignore_ascii_case(b"nopasswd") || no_value(k, value))
+            !nsswitch_source(value)
+                && !system_path(&plain_slashes(value))
+                && !variable_reference(value)
+                && !key.is_some_and(|k| k.eq_ignore_ascii_case(b"nopasswd") || no_value(k, value))
         }
         Check::Pgpass => !hex_fingerprint_tail(value),
+        Check::ConnectionString => {
+            !path_like(value) && !key_reference(value) && !variable_reference(value) && !key.is_some_and(|k| braced_name(k, value))
+        }
         Check::ConfigReference => {
-            !path_like(value) && !key_reference(value) && !key.is_some_and(|k| names_other_object(k, value) || no_value(k, value))
+            !path_like(value) && !key_reference(value) && !variable_reference(value) && !key.is_some_and(|k| names_other_object(k, value) || no_value(k, value))
         }
         Check::RedisAnswer => admin_literal(value) && !redis_prompt_or_name(value),
         Check::AdminLiteral => {
@@ -76,16 +84,117 @@ fn is_uuid(v: &[u8]) -> bool {
         && v.iter().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() })
 }
 
+/// A value that is a path. One in 64 random base64 values starts with `/`, so that alone says nothing: the value must
+/// stand below a standard directory ([`system_path`]), or every part between its slashes must look like a name
+/// ([`name_runs`]). Where capitals occur and no variable does, the runs of letters must also be four characters long on
+/// average. Of random base64 values of 16 to 23 characters that start with `/`, one in some 3,000 still passes for a path,
+/// of those from 32 characters on about one in a million.
 fn path_like(v: &[u8]) -> bool {
-    v.starts_with(b"/") || v.starts_with(b"./") || v.starts_with(b"../") || v.starts_with(b"~/")
+    let v = &*plain_slashes(v);
+    if v.starts_with(b"./") || v.starts_with(b"../") || v.starts_with(b"~/")
         || (v.len() > 2 && v[0].is_ascii_alphabetic() && v[1] == b':' && (v[2] == b'\\' || v[2] == b'/'))
+    {
+        return true;
+    }
+    let Some(rest) = v.strip_prefix(b"/") else { return false };
+    let rest = rest.strip_suffix(b"/").unwrap_or(rest);
+    if system_path(v) {
+        return true;
+    }
+    let mut runs = 0;
+    for segment in rest.split(|c| *c == b'/') {
+        match name_runs(segment) {
+            Some(n) => runs += n,
+            None => return false,
+        }
+    }
+    let letters = rest.iter().filter(|c| c.is_ascii_alphabetic()).count();
+    (rest.contains(&b'/') || !rest.iter().any(u8::is_ascii_digit))
+        && (letters >= 4 * runs || rest.contains(&b'{') || !rest.iter().any(u8::is_ascii_uppercase))
 }
 
-/// A path below a standard directory (`password: /run/secrets/db`). Narrower than [`path_like`], because a random password
-/// may start with `/`.
+/// `\/` is how JSON may write `/`.
+fn plain_slashes(v: &[u8]) -> Cow<'_, [u8]> {
+    if !contains(v, b"\\/") {
+        return Cow::Borrowed(v);
+    }
+    let mut out = Vec::with_capacity(v.len());
+    for (i, c) in v.iter().enumerate() {
+        if !(*c == b'\\' && v.get(i + 1) == Some(&b'/')) {
+            out.push(*c);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// A directory or file name as people and programs write them: words joined by `.`, `_`, `-`, `@` or a variable's braces,
+/// each made of at most four runs. A run is two or more lower-case letters, a capital and lower-case letters, two or more
+/// capitals; digits may end one of them. A word may also be a number, or one letter with up to two digits (`v1`). Random
+/// text (`k3Jf9`) breaks this soon. Returns the number of runs, `None` for anything else.
+fn name_runs(segment: &[u8]) -> Option<usize> {
+    let (mut words, mut total) = (0, 0);
+    for word in segment.split(|c| matches!(c, b'.' | b'_' | b'-' | b'@' | b'$' | b'{' | b'}' | b'%')).filter(|w| !w.is_empty()) {
+        words += 1;
+        if word[0].is_ascii_alphabetic() && word.len() <= 3 && word[1..].iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        if word.iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let (mut i, mut runs, mut numbers) = (0, 0, 0);
+        while i < word.len() {
+            let count = |from: usize, f: fn(&u8) -> bool| word[from..].iter().take_while(|c| f(c)).count();
+            let capitals = count(i, u8::is_ascii_uppercase);
+            let lower = count(i + capitals, u8::is_ascii_lowercase);
+            if !matches!((capitals, lower), (0, 2..) | (1, 1..) | (2.., 0)) {
+                return None;
+            }
+            let digits = count(i + capitals + lower, u8::is_ascii_digit);
+            i += capitals + lower + digits;
+            runs += 1;
+            numbers += usize::from(digits > 0);
+        }
+        if runs > 4 || numbers > 1 {
+            return None;
+        }
+        total += runs;
+    }
+    (words > 0).then_some(total)
+}
+
+/// A path below a standard directory (`password: /run/secrets/db`). The only paths that `config.password` drops, because
+/// people do choose passwords that start with `/`. The names have three letters or more and the slash behind them, so a
+/// random value meets one with a probability below 1 in 10^6.
 fn system_path(v: &[u8]) -> bool {
-    const ROOTS: &[&[u8]] = &[b"/etc/", b"/run/", b"/var/", b"/usr/", b"/home/", b"/root/", b"/opt/", b"/srv/", b"/proc/", b"/dev/", b"/tmp/"];
+    const ROOTS: &[&[u8]] = &[
+        b"/etc/", b"/run/", b"/var/", b"/usr/", b"/home/", b"/root/", b"/opt/", b"/srv/", b"/proc/", b"/dev/", b"/tmp/", b"/sys/",
+        b"/mnt/", b"/media/", b"/boot/", b"/lib/", b"/bin/", b"/sbin/", b"/nix/", b"/snap/", b"/Users/", b"/Library/", b"/Applications/",
+        b"/Volumes/", b"/private/", b"/app/", b"/data/", b"/secrets/", b"/config/", b"/vault/",
+    ];
     ROOTS.iter().any(|r| v.starts_with(r))
+}
+
+/// A PowerShell variable with its scope (`$env:DB_PASSWORD`, `$script:pw`) or a member of one (`$cred.Password`), as a
+/// whole. Narrower than [`powershell_expression`], because a password in a file may start with `$`: the scope must be one
+/// PowerShell has, and the names before and behind a dot hold no digit.
+fn variable_reference(v: &[u8]) -> bool {
+    const SCOPES: &[&[u8]] = &[b"env", b"script", b"global", b"local", b"private", b"using", b"variable"];
+    let Some(rest) = v.strip_prefix(b"$") else { return false };
+    let name = |n: &[u8]| !n.is_empty() && !n[0].is_ascii_digit() && n.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_');
+    if let Some(i) = rest.iter().position(|c| *c == b':') {
+        return SCOPES.iter().any(|s| rest[..i].eq_ignore_ascii_case(s)) && name(&rest[i + 1..]);
+    }
+    rest.contains(&b'.') && rest.split(|c| *c == b'.').all(|n| name(n) && !n.iter().any(u8::is_ascii_digit))
+}
+
+/// `PWD={db_password}`: the braces of a template, not those with which ODBC quotes a value. Only a name that ends with a
+/// word for a password; `{abc123}` is a quoted password. A driver needs the braces only around special characters, so
+/// `{password}` is a name here, although `password` without braces is reported as a weak password.
+fn braced_name(whole: &[u8], v: &[u8]) -> bool {
+    const LAST: &[&[u8]] = &[b"password", b"passwd", b"passphrase", b"pass", b"pwd", b"pw"];
+    v.iter().all(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'.'))
+        && LAST.iter().any(|w| v.len() >= w.len() && v[v.len() - w.len()..].eq_ignore_ascii_case(w))
+        && memchr::memmem::find_iter(whole, v).any(|i| i > 0 && whole[i - 1] == b'{' && whole.get(i + v.len()) == Some(&b'}'))
 }
 
 /// A value that says where a key is, as opposed to the key: a path that starts with a variable (`$dir/ca.key`, systemd's
@@ -181,7 +290,8 @@ fn admin_literal(v: &[u8]) -> bool {
     ];
     let word = v.strip_suffix(b".").or_else(|| v.strip_suffix(b",")).unwrap_or(v);
     let concatenation = v.len() >= 2 && matches!(v[0], b'"' | b'\'') && v[v.len() - 1] == v[0];
-    !PROSE.iter().any(|w| word.eq_ignore_ascii_case(w)) && !powershell_expression(v) && !concatenation
+    // `COMMUNITY` in capitals is the usage line of `com2sec` in its manual page.
+    !PROSE.iter().any(|w| word.eq_ignore_ascii_case(w)) && v != b"COMMUNITY" && !powershell_expression(v) && !concatenation
 }
 
 /// `$name` followed by a member, a scope or an index: `$cred.Password`, `$env:PW`, `$args[0]`.
@@ -280,6 +390,44 @@ mod tests {
         }
         assert!(names_other_object(b"ImportCredential", b"x:y") && names_other_object(b"SetCredential", b"x:") && names_other_object(b"PassCredentials", b"x"));
         assert!(!names_other_object(b"SetCredential", b"x:y") && !names_other_object(b"credentials", b"x"));
+    }
+
+    #[test]
+    fn paths_and_random_values_that_start_with_a_slash() {
+        for v in [
+            "/data/keys/app.key", "/custom/db_password", "/oauth2/token", "/token", "/api/v1/auth", "/Custom/MyApp/appSettings.json", "/keys/",
+            "/x86_64-linux-gnu/lib64", "\\/home\\/fake", "\\/custom\\/db", "/run/Fk9Q7z", "./x", "~/.token", "C:\\keys", "/org/${NAME}/key",
+        ] {
+            assert!(path_like(v.as_bytes()), "{v}");
+        }
+        for v in ["/hunter2", "/Fk9Q/x7Zw3", "/k3Jf9Qz/data", "/custom/k3Jf9Qz", "//", "/", "/+abc", "a/b/c", "/runFk9", "/ab="] {
+            assert!(!path_like(v.as_bytes()), "{v}");
+        }
+        // Random base64 behind a slash, 16 to 64 characters, counted by length / 8.
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as usize
+        };
+        let mut dropped = [0; 9];
+        for n in 0..400_000 {
+            let value: Vec<u8> = std::iter::once(b'/').chain((1..16 + n % 49).map(|_| alphabet[next() % 64])).collect();
+            dropped[value.len() / 8] += usize::from(path_like(&value));
+        }
+        assert!(dropped[2] + dropped[3] < 100 && dropped[4..].iter().sum::<usize>() < 2, "{dropped:?}");
+    }
+
+    #[test]
+    fn references_to_powershell_variables() {
+        for v in ["$env:DB_PASSWORD", "$ENV:PW1", "$script:pw", "$cred.Password", "$config.Db.Password"] {
+            assert!(variable_reference(v.as_bytes()), "{v}");
+        }
+        for v in ["$Fk9:Q7z", "$env:", "$env:a-b", "$Fk9Q.x7Z", "$abc.9", "$abc.", "$6$salt$hash", "abc.def", "$env"] {
+            assert!(!variable_reference(v.as_bytes()), "{v}");
+        }
     }
 
     #[test]
