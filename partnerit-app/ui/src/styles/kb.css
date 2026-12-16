@@ -22,16 +22,53 @@
   border-block-start: var(--border-width) solid var(--border);
 }
 
-.kb-list {
+/* The list's pane: the field that finds an item stays, the list under it scrolls. */
+.kb-pane {
   display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  border-inline-end: var(--border-width) solid var(--border);
+  background: var(--surface);
+}
+
+.kb-find {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-5);
+  border-block-end: var(--border-width) solid var(--border);
+}
+
+.kb-find > .input {
+  flex: 1 1 auto;
+  inline-size: auto;
+  min-inline-size: 0;
+}
+
+.kb-list {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: var(--space-4);
   min-block-size: 0;
   padding: var(--space-3) var(--space-2) var(--space-4) var(--space-4);
-  border-inline-end: var(--border-width) solid var(--border);
-  background: var(--surface);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.kb-list-none {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-items: flex-start;
+  padding-inline: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.kb-list-none > p {
+  margin: 0;
 }
 
 .kb-group-title {
@@ -125,8 +162,19 @@
 }
 
 .kb-item-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
   color: var(--text-muted);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* How many notes there are to read: a number beside its picture, quieter than the name. */
+.kb-item-notes {
+  display: inline-flex;
+  gap: 0.2em;
+  align-items: center;
 }
 
 .kb-item-tag {
@@ -146,7 +194,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-4);
   min-block-size: 0;
   min-inline-size: 0;
   padding: var(--space-3) var(--space-4) var(--space-4);
@@ -190,8 +238,45 @@
   color: var(--text-muted);
 }
 
-.kb-detail-head .kb-ident {
+.kb-detail-head h3 > .badge {
+  font-weight: 400;
+}
+
+/* Where the item is: the address first, because it is what a person comes for. */
+.kb-ident {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  align-items: baseline;
   grid-column: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.kb-ident:empty {
+  display: none;
+}
+
+.kb-address {
+  font-size: var(--text-md);
+}
+
+.kb-ident-systems {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+}
+
+.kb-ident-systems > span + span:not(:last-child)::after {
+  content: ',';
+}
+
+.kb-added {
+  grid-column: 1;
+  max-inline-size: var(--measure);
+  margin: 0;
+  font-size: var(--text-sm);
 }
 
 .kb-detail-head > .actions {
@@ -200,29 +285,112 @@
   justify-content: flex-end;
 }
 
-.kb-detail > .message {
+/* One column for the whole page, so the parts, their buttons and the messages end on one line; text in it keeps its
+   measure. */
+.kb-detail > :not(.kb-back) {
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: 64rem;
+}
+
+.kb-detail > .message > :is(span, .stack) {
   max-inline-size: var(--measure);
 }
 
-/* The systems of a host: one row per placement, the way to the system at the start and its "take out of" at the end.
-   A plain list between two rules, like the rows of the list pane; no card. */
-.kb-placements {
+/* The empty view: a sentence of the window's whole width does not read. */
+.kb-view > .empty-state > .field-hint {
+  max-inline-size: var(--measure);
+  text-wrap: balance;
+}
+
+/* A part of the page (the ways in, the hosts, the notes): its name, with what adds to it at the end of the same line,
+   and under it a plain list between two rules, like the rows of the list pane; no card. */
+.kb-part {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.kb-part > p {
+  margin: 0;
+}
+
+.kb-part > :is(.field-hint, .message) {
   max-inline-size: var(--measure);
 }
 
-.kb-placements-title,
-.kb-note-group-title,
+.kb-part-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  min-block-size: var(--target-size);
+}
+
 .kb-section-title {
   display: flex;
   gap: var(--space-2);
   align-items: baseline;
   margin: 0;
-  color: var(--text-muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   font-weight: var(--weight-strong);
+}
+
+.kb-more {
+  align-self: flex-start;
+}
+
+/* What is needed rarely: one line that opens (ui-components/accordion), weaker than the names of the parts. */
+.kb-more-part > summary {
+  inline-size: fit-content;
+  min-block-size: var(--target-size);
+  align-content: center;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.kb-manage {
+  padding-block-start: var(--space-2);
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.kb-manage-dirty {
+  color: var(--warning);
+}
+
+.kb-manage-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding-block: var(--space-2);
+}
+
+.kb-manage-body > .kb-part {
+  gap: var(--space-2);
+}
+
+.kb-description {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.kb-collector-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* Closed, a disclosure is only its line. */
+details.kb-collector-groups {
+  display: block;
+}
+
+details.kb-collector-groups > .kb-collectors {
+  margin-block-start: var(--space-3);
 }
 
 .kb-placement-list {
@@ -258,10 +426,6 @@
 .kb-placement-name > .icon {
   flex: none;
   color: var(--text-muted);
-}
-
-.kb-placements > .field-hint {
-  margin: 0;
 }
 
 /* A name that leads to its system: a link-like button (it shows another item of this view). */
@@ -448,23 +612,12 @@
   overflow-wrap: anywhere;
 }
 
-/* ---- the notes: one entry per note, the kind first; a host's notes grouped by system when that tells something */
-
-.kb-note-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.kb-note-group + .kb-note-group {
-  margin-block-start: var(--space-2);
-}
+/* ---- the notes: one entry per note, the newest first */
 
 .kb-notes {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  max-inline-size: var(--measure);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -479,6 +632,67 @@
 }
 
 .kb-note > p {
+  max-inline-size: var(--measure);
+  margin: 0;
+}
+
+.kb-note-form + .kb-notes {
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+/* The menu of the person's own note stands at the end of its first line. */
+.kb-note-head > .menu-anchor {
+  margin-inline-start: auto;
+}
+
+.kb-note-ask {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.kb-note-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-inline-size: var(--measure);
+}
+
+.kb-note-form textarea {
+  resize: vertical;
+}
+
+.kb-note-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+}
+
+.kb-note-stored {
+  margin: 0;
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--border-width) solid var(--border-strong);
+  white-space: pre-wrap;
+}
+
+.kb-similar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-similar > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+}
+
+/* A value the form shows and does not let change; the line under it says why. */
+.field > :is(p.field-label, .field-fixed, .field-note) {
   margin: 0;
 }
 
@@ -853,11 +1067,15 @@
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-3);
   align-items: center;
-  position: sticky;
-  inset-block-end: calc(-1 * var(--space-4));
   padding-block: var(--space-2);
   border-block-start: var(--border-width) solid var(--border);
   background: var(--bg);
+}
+
+/* In view while there is something to save. */
+.kb-settings-actions[data-dirty] {
+  position: sticky;
+  inset-block-end: calc(-1 * var(--space-4));
 }
 
 .kb-settings-actions > .message {
@@ -877,13 +1095,17 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .kb-list {
-    padding-inline-end: var(--space-4);
+  .kb-pane {
     border-inline-end: 0;
   }
 
+  .kb-list,
+  .kb-find {
+    padding-inline-end: var(--space-4);
+  }
+
   .kb-view[data-pane='list'] .kb-detail,
-  .kb-view[data-pane='detail'] .kb-list {
+  .kb-view[data-pane='detail'] .kb-pane {
     display: none;
   }
 
@@ -1057,19 +1279,6 @@
   vertical-align: -0.2em;
 }
 
-/* The term stays on its first line (the grid would stretch it to the height of the sentences next to it). */
-.kb-clones-term {
-  display: flex;
-  gap: var(--space-1);
-  align-items: center;
-  align-self: start;
-}
-
-.kb-clones {
-  display: grid;
-  gap: var(--space-1);
-}
-
 .kb-clones p {
   margin: 0;
 }
@@ -1133,14 +1342,6 @@
 /* ---- the ways into a host (AccessList.vue): one row per entry between two rules like the systems above it; the way
    in on the first line (protocol, the person's name for it, the target, the account), where it comes from under it,
    the marks in words with an icon, and the actions at the end, wrapping under the text when the pane is narrow. */
-.access-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
-  align-items: baseline;
-  justify-content: space-between;
-}
-
 .access-entry {
   display: flex;
   flex-wrap: wrap;
@@ -1269,10 +1470,6 @@
 .access-suggestions > .field-hint,
 .access > .field-hint {
   margin: 0;
-}
-
-.access-tools {
-  margin-block-start: var(--space-1);
 }
 
 /* ---- the connection dialog (ConnectDialog.vue), the access-entry dialog and the picker */

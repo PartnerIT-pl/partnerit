@@ -740,12 +740,13 @@ watch(
             <Icon name="alertOctagon" /><span class="tool-label">{{ t('incidents.entry') }}</span>
             <span v-if="services.incidents.open" class="count" data-testid="incidents-count">{{ services.incidents.open }}</span>
           </button>
-          <!-- The systems and the knowledge base; the count is the new hosts that wait for a system and what agents added. -->
+          <!-- The systems and the knowledge base; the count is the new hosts that wait for a system and what agents added.
+               It never has the attention colour: nothing stops and nothing is at risk while they wait, and a colour that
+               is often on takes the meaning from the approvals and incidents beside it (as incident-alert.ts). -->
           <button
             v-tip="withKeys(t('kb.entry'), 'knowledge')"
             type="button"
             class="btn tool tool-view"
-            :data-attention="systemsCount() > 0"
             :aria-expanded="kb.open"
             aria-controls="kb-view"
             aria-keyshortcuts="Control+Shift+K"

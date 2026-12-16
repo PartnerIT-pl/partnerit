@@ -4,132 +4,79 @@
 // incidents views it covers the terminals; Escape or Close goes back.
 //
 // Two panes, master and detail (there is no guide for the pattern; it is a list of buttons and a region):
-//   - the list: one tab stop (roving tabindex, the arrow keys, Home and End move; Enter or a click shows the item); the
-//     shown item is marked with aria-current. A host in several systems is listed under each of them, with the others
-//     named in its line ("also in"); only the row it was chosen in is marked. Hosts without a system have their own
-//     group: it is where a host waits when its question was put off ("decide later");
-//     A host that is a clone (it shares an SSH host key or an RDP certificate with a host of another name, job-7t6) has
-//     a warning-coloured mark after its name; its row's hint (v-tip: the title, or a hint popover shown on hover and
-//     on keyboard focus where the platform has interest invokers) names the hosts and the shared keys;
-//   - the detail: the name with what identifies it and the PartnerIT cores it is reached from (registry `reachable_from`,
-//     newest connection first: a core on this window's list by its name there, the core in use marked, any other by
-//     the account and computer it runs under; for a clone also the duplicate keys, in words, each other host a
-//     way to it: ui-components/tooltip keeps what a person needs in order to act out of a hint), the actions of the
-//     registry (choose a system, add to one more, and per system "take out of"; the hint says the notes there are kept, hidden while the host is out), and four
-//     tabs (ui-components/tabs: selection follows focus) for the generated document, the facts as data (KbFacts.vue:
-//     the agents' facts beside the collected ones, conflicts marked), the notes and the settings of the collection.
-// A system's detail has one quiet, small action, "Delete system…" (job-8nok): the question that confirms it by the typed
-// name is SystemDeleteConfirm.vue; afterwards a notification says what was removed and the keyboard goes to the list.
+//   - the list (KbList.vue), with a field that finds an item; it has the keyboard when the view opens;
+//   - the page of the item that is shown, in the order in which it is needed (job-7qhx.23): what it is and where (the
+//     address, the systems), Connect, what needs attention (no system yet, duplicate keys); then the host's ways in
+//     (AccessList.vue) or the system's hosts (KbMembers.vue); the notes, the newest first (KbNotes.vue); the long
+//     descriptions as tabs (KbDescription.vue); and at the end, closed, "Manage" with the host's systems, the
+//     settings of the collection and the history (KbManage.vue).
+// Rare actions on the item (edit, add to a system, delete) are in the menu beside Connect.
 // A compact window shows one pane at a time, with a way back to the list.
 //
-// A host's detail also has Connect (design direct-connect.md 15: the connection dialog, ConnectDialog.vue; Ctrl+Shift+O on
-// a host's row or with a host shown goes straight there) and the host's ways in (AccessList.vue), between its systems
-// and the tabs.
+// "Add system" and "Add host" stand in the head of the view and in its empty state: a person writes both down without
+// a connection (SystemForm.vue, HostForm.vue). The dialogs on an item are opened through kb-dialogs.ts and shown here.
 //
 // This component also hosts what the registry asks of the user, because it lives as long as the workspace: the
 // notification of a new host (it never opens the question by itself: an agent is connecting at that moment) and the
 // question itself, HostSystemDialog.vue, opened from the notification or from here.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AddedByAgent, HostRow, ReachRow, SystemRow, Target } from '../kb-api'
-import { cores, coreLabel, coreTag } from '../cores'
+import type { AddedByAgent, AddedByPerson, HostDeleted, HostRow, SystemDeleted, SystemHead, SystemRow, Target } from '../kb-api'
+import { coreTag } from '../cores'
 import { app } from '../state'
-import { closeKb, hostEntry, hostEntryIn, hostRow, kb, KB_TABS, reloadKb, sameTarget, selectTarget, systemEntry, systemRow, type KbTab } from '../kb'
-import { cloneGroups, listNames, listParts } from '../clones'
+import { closeKb, hostRow, kb, reloadKb, selectTarget, systemRow } from '../kb'
+import { closeKbDialog, kbDialogs, openKbDialog } from '../kb-dialogs'
+import { cloneGroups, listParts } from '../clones'
 import { kbErrorText, shortId, when } from '../kb-text'
 import { withKeys } from '../keyboard'
 import { notify, withdraw } from '../notify'
 import { showView } from '../panels'
-import { hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb, unassignHost } from '../registry'
-import type { SystemDeleted } from '../kb-api'
-import { useRoving } from '../roving'
-import { formatSize } from '../text'
+import { hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb } from '../registry'
 import { focusActiveTerminal } from '../workspace'
 import { openConnect } from '../access'
 import AccessList from './AccessList.vue'
+import HostDelete from './HostDelete.vue'
+import HostForm from './HostForm.vue'
 import HostSystemDialog from './HostSystemDialog.vue'
-import KbCollection from './KbCollection.vue'
-import KbFacts from './KbFacts.vue'
-import KbMarkdown from './KbMarkdown'
+import KbDescription from './KbDescription.vue'
+import KbList from './KbList.vue'
+import KbManage from './KbManage.vue'
+import KbMembers from './KbMembers.vue'
 import KbNotes from './KbNotes.vue'
 import SystemDeleteConfirm from './SystemDeleteConfirm.vue'
+import SystemForm from './SystemForm.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
+import RowMenu, { type RowAction } from './ui/RowMenu.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
 const { t, te, locale } = useI18n()
 const heading = ref<HTMLElement | null>(null)
 const detailHeading = ref<HTMLElement | null>(null)
-const list = ref<HTMLElement | null>(null)
-const tablist = ref<HTMLElement | null>(null)
-const detailActions = ref<HTMLElement | null>(null)
+const detail = ref<HTMLElement | null>(null)
+const list = ref<InstanceType<typeof KbList> | null>(null)
 let opener: HTMLElement | null = null
 
-/** What the last action of the registry here did or why it failed (under the detail's heading). */
-const status = ref<{ tone: 'info' | 'danger'; text: string } | null>(null)
-const busy = ref(false)
-/** The document as Markdown formatted for reading, or the file's text as it is. */
-const plain = ref(false)
-
 const nothing = computed(() => kb.loaded && !kb.problem && !kb.systems.length && !kb.unassigned.length)
-const isNew = (id: string) => registry.waiting.some((w) => w.host_id === id)
-const hostLabel = (h: HostRow) => hostName(h)
 const sel = computed(() => kb.selected)
 const selSystem = computed<SystemRow | undefined>(() => (sel.value?.kind === 'system' ? systemRow(sel.value.id) : undefined))
 const selHost = computed<HostRow | undefined>(() => (sel.value?.kind === 'host' ? hostRow(sel.value.id) : undefined))
-/** Which agent added a record, when and why (the agent's own words, quoted). */
-const addedText = (a: AddedByAgent) => t('registry.added.by', { agent: a.agent, time: when(a.at), why: a.why })
+const selName = computed(() => (selSystem.value ? selSystem.value.name : selHost.value ? hostName(selHost.value) : ''))
 /** The systems of the shown host, in placement order; one the registry no longer names shows its identifier. */
-const hostSystems = computed(() => (selHost.value?.system_ids ?? []).map((id) => systemRow(id) ?? { id, name: shortId(id), prefix: '' }))
-const selName = computed(() => (selSystem.value ? selSystem.value.name : selHost.value ? hostLabel(selHost.value) : ''))
-const current = (target: Target) => sameTarget(kb.selected, target)
+const hostSystems = computed(() => (selHost.value?.system_ids ?? []).map((id) => systemRow(id) ?? { id, name: shortId(id) }))
 /** The hosts that share a key with the shown host, by the keys they share. */
 const selClones = computed(() => cloneGroups(selHost.value?.duplicate_of))
-/** The hint of a host's row: the duplicate keys and the hosts that have them too; '' for a host that is no clone. */
-function cloneTip(h: HostRow): string {
-  const groups = cloneGroups(h.duplicate_of)
-  if (!groups.length) return ''
-  const details = groups.map((g) => t(`kb.clones.${g.clause}`, { hosts: listNames(locale.value, g.hosts.map((x) => x.name)) }))
-  return t('kb.clones.tip', { details: details.join(' ') })
-}
-/**
- * The cores the shown host is reached from, as the person knows them: by the name on this window's list when the core
- * is on it (`here`: the core this window uses now), else only by the account and computer it runs under.
- */
-const selReach = computed(() =>
-  (selHost.value?.reachable_from ?? []).map((r: ReachRow) => {
-    const linked = app.state?.core?.state === 'linked' ? app.state.core.instance : null
-    const row = cores.view?.cores.find((c) => (c.active && linked === r.instance) || c.core?.instance === r.instance)
-    return { ...r, where: `${r.account}@${r.host}`, name: row ? coreLabel(t, row) : null, here: linked === r.instance }
-  }),
-)
 const cloneNames = (g: { hosts: { name: string }[] }) => listParts(locale.value, g.hosts.map((x) => x.name))
-/** The row of the shown host that is marked: the one it was chosen in, else its first system's (null: no system). */
-const markedVia = computed(() => {
-  const ids = selHost.value?.system_ids ?? []
-  return kb.via && ids.includes(kb.via) ? kb.via : (ids[0] ?? null)
-})
-const currentHost = (id: string, systemId: string | null) => current({ kind: 'host', id }) && markedVia.value === systemId
-const systemNames = (ids: string[]) => ids.map((id) => systemRow(id)?.name ?? shortId(id)).join(', ')
 
-/** What the knowledge base holds about an item, in a few words. */
-function systemLine(s: SystemRow): string {
-  const hosts = t('kb.list.hosts', { n: s.hosts.length })
-  const e = systemEntry(s.id)
-  return e ? hosts : `${hosts} · ${t('kb.list.notDescribed')}`
-}
-/** A host's line under one system (or among the hosts without one): its facts, its notes there, its other systems. */
-function hostLine(h: HostRow, systemId: string | null): string {
-  const e = hostEntryIn(h.host_id, systemId) ?? hostEntry(h.host_id)
-  const parts = [e ? t('kb.list.facts', { n: e.facts }) : t('kb.list.notDescribed')]
-  if (h.connected === false) parts.unshift(t('kb.list.notConnected'))
-  const notes = hostEntryIn(h.host_id, systemId)?.notes ?? 0
-  if (notes) parts.push(t('kb.list.notes', { n: notes }))
-  const others = h.system_ids.filter((id) => id !== systemId)
-  if (systemId && others.length) parts.push(t('kb.list.alsoIn', { systems: systemNames(others) }))
-  return parts.join(' · ')
-}
+/** Who wrote the item down, while nobody has connected to it (a system an agent added keeps it): an agent with its reason
+ *  in its own words, or a person. Afterwards it is in the history under "Manage". */
+const addedText = computed(() => {
+  const row: { added_by_agent?: AddedByAgent | null; added_by_person?: AddedByPerson | null } | undefined = selSystem.value ?? (selHost.value?.connected === false ? selHost.value : undefined)
+  if (row?.added_by_agent) return t('registry.added.by', { agent: row.added_by_agent.agent, time: when(row.added_by_agent.at), why: row.added_by_agent.why })
+  if (row?.added_by_person) return t('registry.added.byPerson', { user: row.added_by_person.user, time: when(row.added_by_person.at) })
+  return ''
+})
 
 // ---- opening, closing, the keyboard
 
@@ -149,108 +96,117 @@ function onKey(e: KeyboardEvent): void {
   close()
 }
 
+/** The keyboard goes to the field that finds an item; to the heading while there is no list, or an item covers it. */
+function focusStart(): void {
+  if (!list.value?.focusFilter()) heading.value?.focus()
+}
+
 watch(
   () => kb.open,
   (open) => {
     if (!open) return
     opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+    kb.filter = ''
     seenAdded()
-    void reloadKb().then(pruneWaiting)
-    void nextTick(() => requestAnimationFrame(() => heading.value?.focus()))
+    void nextTick(() => requestAnimationFrame(focusStart))
+    void reloadKb().then(async () => {
+      pruneWaiting()
+      // The first reading brings the list: the keyboard goes on to it, unless the person moved it meanwhile.
+      await nextTick()
+      if (document.activeElement === heading.value) focusStart()
+    })
   },
   { immediate: true },
 )
 onBeforeUnmount(() => closeKb())
 
-useRoving(list, {
-  items: '[data-kb-item]',
-  orientation: 'vertical',
-  current: () => list.value?.querySelector<HTMLElement>('[aria-current=true]') ?? null,
-})
-useRoving(tablist, {
-  items: '[role=tab]',
-  focusgroup: 'tablist',
-  current: () => tablist.value?.querySelector<HTMLElement>('[aria-selected=true]') ?? null,
-  onMove: (el) => {
-    kb.tab = el.dataset.tab as KbTab
-  },
-})
-
-/** Shows an item (a host as listed under `via`). In a compact window the detail replaces the list, so the keyboard
- *  goes to its heading. */
-function show(target: Target, via: string | null = null): void {
-  if (!sameTarget(kb.selected, target)) status.value = null
+/** Shows an item (a host as listed under `via`). In a compact window the page replaces the list, and after a search the
+ *  person is done with the list: then the keyboard goes to the page's heading. */
+function show(target: Target, via: string | null = null, found = false): void {
   selectTarget(target, undefined, via)
   void nextTick(() => {
-    if (getComputedStyle(list.value ?? document.body).display === 'none') detailHeading.value?.focus()
+    if (found || !document.querySelector('.kb-pane')?.getClientRects().length) detailHeading.value?.focus()
   })
 }
 
-/** Shows another host of a clone from the detail; the keyboard goes to its heading, since the link is replaced. */
-function showClone(id: string): void {
-  show({ kind: 'host', id })
+/** Another item is shown from the page itself: what was pressed is gone, so the keyboard goes to the new heading. */
+function shown(): void {
+  if (detail.value) detail.value.scrollTop = 0
   void nextTick(() => detailHeading.value?.focus())
+}
+function follow(target: Target): void {
+  closeKbDialog()
+  selectTarget(target)
+  shown()
 }
 
 function backToList(): void {
   kb.pane = 'list'
-  void nextTick(() => list.value?.querySelector<HTMLElement>('[aria-current=true]')?.focus())
+  void nextTick(() => list.value?.focusList())
 }
 
-// ---- the registry's actions
+// ---- the actions on the shown item
 
-function chooseSystem(h: HostRow): void {
-  openHostDialog({ host_id: h.host_id, machine_name: h.machine_name, address: h.address })
+const actions = computed<RowAction[]>(() => {
+  const system = selSystem.value
+  if (system)
+    return [
+      { label: t('kb.system.edit'), icon: 'sliders', testid: 'kb-system-edit', dialog: true, run: () => openKbDialog({ kind: 'system-form', system }) },
+      { label: t('kb.delete.open'), icon: 'trash', testid: 'kb-system-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'system-delete', system }) },
+    ]
+  const host = selHost.value
+  if (!host) return []
+  return [
+    { label: t('kb.host.edit'), icon: 'sliders', testid: 'kb-host-edit', dialog: true, run: () => openKbDialog({ kind: 'host-form', host, systemId: null }) },
+    { label: t(host.system_ids.length ? 'kb.detail.add' : 'kb.detail.choose'), icon: 'layers', testid: 'kb-host-place', dialog: true, run: () => openHostDialog(host) },
+    { label: t('kb.hostDelete.open'), icon: 'trash', testid: 'kb-host-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'host-delete', host }) },
+  ]
+})
+
+const later = (yes: boolean) => (yes ? ` ${t('kb.detail.documentsLater')}` : '')
+
+/** A system or a host was written down or changed: it is shown, and its page says what happened. */
+function systemSaved(system: SystemHead, added: boolean, documentLater: boolean): void {
+  follow({ kind: 'system', id: system.id })
+  kb.status = { tone: 'info', text: t(added ? 'kb.system.added' : 'kb.system.changed', { name: system.name }) + later(documentLater) }
+}
+function hostSaved(host: HostRow, added: boolean, documentLater: boolean): void {
+  follow({ kind: 'host', id: host.host_id })
+  kb.status = { tone: 'info', text: t(added ? 'kb.host.added' : 'kb.host.changed', { host: hostName(host) }) + later(documentLater) }
 }
 
-/** Takes the host out of one system. Its button goes with the placement, so the keyboard moves to the actions. */
-async function unassign(h: HostRow, system: { id: string; name: string }): Promise<void> {
-  if (busy.value) return
-  busy.value = true
-  const { placement, problem } = await unassignHost(h.host_id, system.id)
-  busy.value = false
-  if (problem) status.value = { tone: 'danger', text: kbErrorText(t, te, problem) }
-  else {
-    const left = placement?.host.system_ids.length ?? hostRow(h.host_id)?.system_ids.length ?? 0
-    const doc = placement?.documents.error ? ` ${t('kb.detail.documentsLater')}` : ''
-    status.value = { tone: 'info', text: t(left ? 'kb.detail.unassigned' : 'kb.detail.unassignedLast', { host: hostLabel(h), system: system.name }) + doc }
-  }
+/** After a deletion the page of the item is gone: the keyboard goes to the list. */
+async function toList(): Promise<void> {
   await nextTick()
-  detailActions.value?.querySelector<HTMLElement>('[data-testid="kb-choose-system"],[data-testid="kb-add-system"]')?.focus()
+  requestAnimationFrame(() => list.value?.focusList() || heading.value?.focus())
 }
 
-// ---- deleting a system (job-8nok): asked in SystemDeleteConfirm.vue; afterwards a notification says what happened and
-// the keyboard goes to the list, since the system's detail is gone.
-
-/** The system whose deletion is being asked, while the question is open. */
-const deleting = ref<SystemRow | null>(null)
-
-function askDelete(s: SystemRow): void {
-  deleting.value = s
-}
-
-async function deleted(r: SystemDeleted): Promise<void> {
-  const name = deleting.value?.name ?? shortId(r.system)
-  deleting.value = null
-  status.value = null
+async function systemDeleted(r: SystemDeleted): Promise<void> {
+  const name = kbDialogs.open?.kind === 'system-delete' ? kbDialogs.open.system.name : shortId(r.system)
+  closeKbDialog()
   const parts: string[] = []
   if (r.unassignedHosts.length) parts.push(t('kb.delete.doneHosts', { n: r.unassignedHosts.length }))
   const what = r.removed.knowledge && r.removed.issues ? 'doneBoth' : r.removed.knowledge ? 'doneKnowledge' : r.removed.issues ? 'doneIssues' : null
   if (what) parts.push(t(`kb.delete.${what}`))
   notify({ key: `system-deleted-${r.system}`, tone: 'info', icon: 'check', title: t('kb.delete.done', { name }), text: parts.join(' ') || undefined, timeout: 12000, testid: 'toast-system-deleted' })
-  await nextTick()
-  requestAnimationFrame(() => (list.value?.querySelector<HTMLElement>('[aria-current=true]') ?? list.value?.querySelector<HTMLElement>('[data-kb-item]') ?? heading.value)?.focus())
+  await toList()
 }
 
-// ---- tabs
-
-function selectTab(tab: KbTab): void {
-  kb.tab = tab
+async function hostDeleted(r: HostDeleted, name: string): Promise<void> {
+  closeKbDialog()
+  // The deletion stands also when something of the host could not be removed after it: then the notification stays.
+  const left = r.problems.length > 0 || r.issues_failed > 0
+  notify({
+    key: `host-deleted-${r.host}`,
+    tone: left ? 'warning' : 'info',
+    icon: left ? 'alert' : 'check',
+    title: t('kb.hostDelete.done', { name }),
+    text: left ? t('kb.hostDelete.left') : undefined,
+    timeout: left ? undefined : 12000,
+    testid: 'toast-host-deleted',
+  })
+  await toList()
 }
-
-const notesCount = computed(() => kb.notes?.notes.length ?? 0)
-/** Agents' facts that disagree with a collected value: counted on the tab, so a conflict is found without opening it. */
-const conflictCount = computed(() => (kb.facts?.hosts ?? []).reduce((n, h) => n + h.agent.filter((f) => f.conflict).length, 0))
 
 // ---- notifications of the registry (they wait in the bar's count; a notification that goes loses nothing)
 
@@ -337,12 +293,15 @@ watch(() => kb.unassigned, pruneWaiting)
     <header class="view-head">
       <h2 id="kb-title" ref="heading" tabindex="-1"><Icon name="layers" />{{ t('kb.title') }}</h2>
       <div class="actions">
+        <template v-if="kb.loaded && !kb.problem && !nothing">
+          <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-system-add" @click="openKbDialog({ kind: 'system-form', system: null })"><Icon name="plus" />{{ t('kb.add.system') }}</button>
+          <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-host-add" @click="openKbDialog({ kind: 'host-form', host: null, systemId: null })"><Icon name="plus" />{{ t('kb.add.host') }}</button>
+        </template>
         <button v-tip="withKeys(t('kb.close'), 'knowledge')" type="button" class="btn btn-sm btn-quiet" data-testid="kb-close" @click="close()">
           <Icon name="x" />{{ t('kb.close') }}
         </button>
       </div>
     </header>
-    <p class="muted view-intro">{{ t('kb.intro') }}</p>
     <!-- The view shows the active core's systems: it names that core when things name their core (cores.ts). -->
     <p v-if="coreTag(t, app.state?.active_core)" class="panel-core" data-testid="kb-core" :data-core="app.state?.active_core">
       <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, app.state?.active_core) }) }}</span>
@@ -358,182 +317,47 @@ watch(() => kb.unassigned, pruneWaiting)
     <EmptyState v-else-if="nothing" icon="layers" testid="kb-none">
       {{ t('kb.none.title') }}
       <template #hint>{{ t('kb.none.hint') }}</template>
+      <template #action>
+        <button type="button" class="btn btn-primary" aria-haspopup="dialog" data-testid="kb-host-add" @click="openKbDialog({ kind: 'host-form', host: null, systemId: null })"><Icon name="plus" />{{ t('kb.add.host') }}</button>
+        <button type="button" class="btn" aria-haspopup="dialog" data-testid="kb-system-add" @click="openKbDialog({ kind: 'system-form', system: null })"><Icon name="plus" />{{ t('kb.add.system') }}</button>
+      </template>
     </EmptyState>
 
     <div v-else-if="!kb.problem" class="kb-layout">
-      <!-- The list: systems with their hosts, then the hosts without a system. -->
-      <nav ref="list" class="kb-list" :aria-label="t('kb.list.label')" data-testid="kb-list">
-        <section class="kb-group" aria-labelledby="kb-systems-title">
-          <h3 id="kb-systems-title" class="kb-group-title">{{ t('kb.list.systems') }} <span class="muted">{{ kb.systems.length }}</span></h3>
-          <p v-if="!kb.systems.length" class="field-hint kb-group-empty" data-testid="kb-systems-none">{{ t('kb.list.noSystems') }}</p>
-          <ul v-else class="kb-items">
-            <li v-for="s in kb.systems" :key="s.id">
-              <button
-                type="button"
-                class="kb-item"
-                data-kb-item
-                data-testid="kb-system"
-                :data-id="s.id"
-                :aria-current="current({ kind: 'system', id: s.id }) ? 'true' : undefined"
-                @click="show({ kind: 'system', id: s.id })"
-              >
-                <Icon name="layers" />
-                <span class="kb-item-text">
-                  <span class="kb-item-name" data-testid="kb-system-name">{{ s.name }}</span>
-                  <span class="kb-item-line">{{ systemLine(s) }}</span>
-                </span>
-                <code class="kb-item-tag">{{ s.prefix }}</code>
-              </button>
-              <ul v-if="s.hosts.length" class="kb-items kb-subitems">
-                <li v-for="h in s.hosts" :key="h.host_id">
-                  <button
-                    v-tip="cloneTip(h)"
-                    type="button"
-                    class="kb-item kb-item-host"
-                    data-kb-item
-                    data-testid="kb-host"
-                    aria-keyshortcuts="Control+Shift+O"
-                    :data-id="h.host_id"
-                    :data-system="s.id"
-                    :data-systems="h.system_ids.length"
-                    :data-clones="h.duplicate_of?.length || undefined"
-                    :aria-current="currentHost(h.host_id, s.id) ? 'true' : undefined"
-                    @click="show({ kind: 'host', id: h.host_id }, s.id)"
-                  >
-                    <Icon name="server" />
-                    <span class="kb-item-text">
-                      <span class="kb-item-name">{{ hostLabel(h) }}<Icon v-if="h.duplicate_of?.length" name="copy" class="kb-clone-mark" data-testid="kb-host-clone" /></span>
-                      <span class="kb-item-line">{{ hostLine(h, s.id) }}</span>
-                    </span>
-                  </button>
-                </li>
-              </ul>
-            </li>
-          </ul>
-        </section>
-        <section class="kb-group" aria-labelledby="kb-unassigned-title" data-testid="kb-unassigned">
-          <h3 id="kb-unassigned-title" class="kb-group-title">{{ t('kb.list.unassigned') }} <span class="muted">{{ kb.unassigned.length }}</span></h3>
-          <p v-if="!kb.unassigned.length" class="field-hint kb-group-empty" data-testid="kb-unassigned-none">{{ t('kb.list.noUnassigned') }}</p>
-          <ul v-else class="kb-items">
-            <li v-for="h in kb.unassigned" :key="h.host_id">
-              <button
-                v-tip="cloneTip(h)"
-                type="button"
-                class="kb-item kb-item-host"
-                data-kb-item
-                data-testid="kb-unassigned-host"
-                aria-keyshortcuts="Control+Shift+O"
-                :data-id="h.host_id"
-                :data-clones="h.duplicate_of?.length || undefined"
-                :aria-current="current({ kind: 'host', id: h.host_id }) ? 'true' : undefined"
-                @click="show({ kind: 'host', id: h.host_id })"
-              >
-                <Icon name="server" />
-                <span class="kb-item-text">
-                  <span class="kb-item-name">{{ hostLabel(h) }}<Icon v-if="h.duplicate_of?.length" name="copy" class="kb-clone-mark" data-testid="kb-host-clone" /></span>
-                  <span class="kb-item-line">{{ hostLine(h, null) }}</span>
-                </span>
-                <StatusBadge v-if="isNew(h.host_id)" tone="info" data-testid="kb-host-new">{{ t('kb.list.new') }}</StatusBadge>
-              </button>
-            </li>
-          </ul>
-        </section>
-      </nav>
+      <KbList ref="list" @show="show" />
 
-      <!-- The detail of the item that is shown. -->
-      <section v-if="sel && (selSystem || selHost)" class="kb-detail" aria-labelledby="kb-detail-title" data-testid="kb-detail" :data-kind="sel.kind" :data-id="sel.id">
+      <!-- The page of the item that is shown. -->
+      <section v-if="sel && (selSystem || selHost)" ref="detail" class="kb-detail" aria-labelledby="kb-detail-title" data-testid="kb-detail" :data-kind="sel.kind" :data-id="sel.id">
         <button type="button" class="btn btn-sm btn-quiet kb-back" data-testid="kb-back" @click="backToList()">
           <Icon name="chevronLeft" />{{ t('kb.detail.back') }}
         </button>
         <header class="kb-detail-head">
           <h3 id="kb-detail-title" ref="detailHeading" tabindex="-1" data-testid="kb-detail-title">
-            <Icon :name="selSystem ? 'layers' : 'server'" />{{ selName }}
+            <Icon :name="selSystem ? 'layers' : 'server'" /><span>{{ selName }}</span>
+            <StatusBadge v-if="selHost?.connected === false" tone="warning" data-testid="kb-not-connected">{{ t('registry.added.notConnected') }}</StatusBadge>
           </h3>
-          <dl class="facts kb-ident" data-testid="kb-ident">
+          <!-- Where it is: the address and the systems of a host; the prefix and the area of a system. -->
+          <p class="kb-ident" data-testid="kb-ident">
             <template v-if="selSystem">
-              <dt>{{ t('registry.system.prefix') }}</dt>
-              <dd><code>{{ selSystem.prefix }}</code></dd>
-              <dt>{{ t('registry.system.area') }}</dt>
-              <dd><code v-if="selSystem.area">{{ selSystem.area }}</code><span v-else class="muted">{{ t('registry.system.noArea') }}</span></dd>
-              <dt>{{ t('registry.system.created') }}</dt>
-              <dd v-if="selSystem.added_by_agent" data-testid="kb-added">{{ addedText(selSystem.added_by_agent) }}</dd>
-              <dd v-else>{{ t('registry.system.createdBy', { time: when(selSystem.created_at), user: selSystem.created_by }) }}</dd>
+              <span><span class="muted">{{ t('registry.system.prefix') }}</span> <code>{{ selSystem.prefix }}</code></span>
+              <span v-if="selSystem.area"><span class="muted">{{ t('registry.system.area') }}</span> <code>{{ selSystem.area }}</code></span>
             </template>
             <template v-else-if="selHost">
-              <template v-if="selHost.address">
-                <dt>{{ t('registry.host.address') }}</dt>
-                <dd><code>{{ selHost.address }}</code></dd>
-              </template>
-              <dt>{{ t('registry.host.id') }}</dt>
-              <dd><code :title="selHost.host_id">{{ selHost.short_id || shortId(selHost.host_id) }}</code></dd>
-              <template v-if="selHost.added_by_agent || selHost.connected === false">
-                <dt>{{ t('registry.added.term') }}</dt>
-                <dd data-testid="kb-added" :data-connected="selHost.connected !== false">
-                  <StatusBadge v-if="selHost.connected === false" tone="warning" data-testid="kb-not-connected">{{ t('registry.added.notConnected') }}</StatusBadge>
-                  {{ selHost.added_by_agent ? addedText(selHost.added_by_agent) : '' }}
-                </dd>
-              </template>
-              <!-- Nobody has seen a host that was only written down. -->
-              <template v-if="selHost.connected !== false">
-                <dt>{{ t('registry.host.seen') }}</dt>
-                <dd>{{ t('registry.host.seenSpan', { first: when(selHost.first_seen), last: when(selHost.last_seen) }) }}</dd>
-              </template>
-              <dt class="kb-reach-term">{{ t('kb.reach.title') }}</dt>
-              <dd class="kb-reach" data-testid="kb-reach" :data-count="selReach.length">
-                <span v-if="!selReach.length" class="muted">{{ t('kb.reach.none') }}</span>
-                <ul v-else class="kb-reach-list">
-                  <li v-for="r in selReach" :key="r.instance" data-testid="kb-reach-core" :data-instance="r.instance" :data-here="r.here || undefined">
-                    <span class="kb-reach-name">
-                      <Icon name="server" />
-                      <template v-if="r.name">{{ r.name }} <code class="kb-reach-where">{{ r.where }}</code></template>
-                      <code v-else>{{ r.where }}</code>
-                      <StatusBadge v-if="r.here" tone="info" data-testid="kb-reach-here">{{ t('kb.reach.here') }}</StatusBadge>
-                    </span>
-                    <span class="muted kb-reach-when">{{ t('kb.reach.last', { time: when(r.last_connected) }) }}</span>
-                  </li>
-                </ul>
-              </dd>
-              <template v-if="hostEntry(selHost.host_id)?.last_collected">
-                <dt>{{ t('kb.detail.lastCollected') }}</dt>
-                <dd>{{ when(hostEntry(selHost.host_id)!.last_collected) }}</dd>
-              </template>
-              <template v-if="selClones.length">
-                <dt class="kb-clones-term"><Icon name="copy" class="kb-clone-mark" />{{ t('kb.clones.title') }}</dt>
-                <dd class="kb-clones" data-testid="kb-clones" :data-count="selHost.duplicate_of.length">
-                  <p v-for="g in selClones" :key="g.clause" :data-clause="g.clause">
-                    <i18n-t :keypath="`kb.clones.${g.clause}`" tag="span" scope="global">
-                      <template #hosts>
-                        <template v-for="(p, i) in cloneNames(g)" :key="i">
-                          <button
-                            v-if="p.type === 'element' && hostRow(g.hosts[p.index]!.id)"
-                            type="button"
-                            class="btn-link"
-                            data-testid="kb-clone-link"
-                            :data-id="g.hosts[p.index]!.id"
-                            @click="showClone(g.hosts[p.index]!.id)"
-                          >{{ p.value }}</button>
-                          <template v-else>{{ p.value }}</template>
-                        </template>
-                      </template>
-                    </i18n-t>
-                  </p>
-                  <p class="field-hint">{{ t('kb.clones.hint') }}</p>
-                </dd>
-              </template>
+              <code v-if="selHost.address && selHost.address !== selName" class="kb-address" data-testid="kb-address">{{ selHost.address }}</code>
+              <span v-if="selHost.given_name && selHost.machine_name && selHost.given_name !== selHost.machine_name" class="muted">{{ t('kb.host.reports', { name: selHost.machine_name }) }}</span>
+              <span v-if="hostSystems.length" class="kb-ident-systems">
+                <span class="muted">{{ t('kb.detail.in') }}</span>
+                <span v-for="p in hostSystems" :key="p.id"><button type="button" class="btn-link" data-testid="kb-host-system-link" :data-system="p.id" @click="follow({ kind: 'system', id: p.id })">{{ p.name }}</button></span>
+              </span>
             </template>
-          </dl>
-          <!-- A system's one action of the registry: deleting it, small and quiet (it is rare and cannot be undone). -->
-          <div v-if="selSystem" class="actions kb-system-actions">
-            <button type="button" class="btn btn-sm btn-quiet" aria-haspopup="dialog" data-testid="kb-system-delete" @click="askDelete(selSystem)">
-              <Icon name="trash" />{{ t('kb.delete.open') }}
-            </button>
-          </div>
-          <div v-if="selHost" ref="detailActions" class="actions">
+          </p>
+          <p v-if="addedText" class="muted kb-added" data-testid="kb-added" :data-connected="selHost ? selHost.connected !== false : undefined">{{ addedText }}</p>
+          <div class="actions">
             <button
+              v-if="selHost"
               v-tip="withKeys(t('connect.action.connectHost'), 'connect')"
               type="button"
-              class="btn"
-              :class="{ 'btn-primary': hostSystems.length }"
+              class="btn btn-primary"
               aria-haspopup="dialog"
               aria-keyshortcuts="Control+Shift+O"
               data-testid="kb-connect"
@@ -541,98 +365,38 @@ watch(() => kb.unassigned, pruneWaiting)
             >
               <Icon name="plug" />{{ t('connect.action.connectHost') }}
             </button>
-            <button v-if="!hostSystems.length" type="button" class="btn btn-primary" aria-haspopup="dialog" data-testid="kb-choose-system" @click="chooseSystem(selHost)">
-              <Icon name="layers" />{{ t('kb.detail.choose') }}
-            </button>
-            <button v-else type="button" class="btn" aria-haspopup="dialog" data-testid="kb-add-system" @click="chooseSystem(selHost)">
-              <Icon name="layers" />{{ t('kb.detail.add') }}
-            </button>
+            <RowMenu :key="sel.id" :of="selName" :actions="actions" testid="kb-item-menu" />
           </div>
         </header>
-        <p v-if="selHost && !hostSystems.length" class="message" data-tone="info" data-testid="kb-no-system">
+        <p v-if="kb.status" class="message" :data-tone="kb.status.tone" role="status" data-testid="kb-status"><Icon :name="kb.status.tone === 'danger' ? 'alert' : 'check'" /><span>{{ kb.status.text }}</span></p>
+        <div v-if="selHost && !hostSystems.length" class="message" data-tone="info" data-testid="kb-no-system">
           <Icon name="info" /><span>{{ t('kb.detail.noSystem') }}</span>
-        </p>
-        <!-- The systems of the host: each a way to the system and its own "take out of". -->
-        <section v-if="selHost && hostSystems.length" class="kb-placements" aria-labelledby="kb-placements-title" data-testid="kb-placements" :data-count="hostSystems.length">
-          <h4 id="kb-placements-title" class="kb-placements-title">{{ t('kb.placements.title') }} <span class="muted">{{ hostSystems.length }}</span></h4>
-          <ul class="kb-placement-list">
-            <li v-for="p in hostSystems" :key="p.id" class="kb-placement" data-testid="kb-placement" :data-system="p.id">
-              <span class="kb-placement-name">
-                <Icon name="layers" />
-                <button type="button" class="btn-link" data-testid="kb-host-system-link" @click="show({ kind: 'system', id: p.id })">{{ p.name }}</button>
-                <code v-if="p.prefix" class="kb-item-tag">{{ p.prefix }}</code>
-              </span>
-              <button type="button" class="btn btn-sm" :aria-disabled="busy" aria-describedby="kb-placements-hint" data-testid="kb-unassign" :data-system="p.id" @click="unassign(selHost, p)">
-                {{ t('kb.detail.unassign', { system: p.name }) }}
-              </button>
-            </li>
-          </ul>
-          <p id="kb-placements-hint" class="field-hint">{{ t('kb.placements.hint') }}</p>
-        </section>
+          <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-choose-system" @click="openHostDialog(selHost)">{{ t('kb.detail.choose') }}</button>
+        </div>
+        <!-- Copies of one machine: in words, each other host a way to it (ui-components/tooltip keeps what a person needs in
+             order to act out of a hint). -->
+        <div v-if="selHost && selClones.length" class="message kb-clones" data-tone="warning" data-testid="kb-clones" :data-count="selHost.duplicate_of.length">
+          <Icon name="copy" />
+          <div class="stack">
+            <p v-for="g in selClones" :key="g.clause" :data-clause="g.clause">
+              <i18n-t :keypath="`kb.clones.${g.clause}`" tag="span" scope="global">
+                <template #hosts>
+                  <template v-for="(p, i) in cloneNames(g)" :key="i">
+                    <button v-if="p.type === 'element' && hostRow(g.hosts[p.index]!.id)" type="button" class="btn-link" data-testid="kb-clone-link" :data-id="g.hosts[p.index]!.id" @click="follow({ kind: 'host', id: g.hosts[p.index]!.id })">{{ p.value }}</button>
+                    <template v-else>{{ p.value }}</template>
+                  </template>
+                </template>
+              </i18n-t>
+            </p>
+            <p class="field-hint">{{ t('kb.clones.hint') }}</p>
+          </div>
+        </div>
+
         <AccessList v-if="selHost" :key="selHost.host_id" :host="selHost" />
-        <p v-if="status" class="message" :data-tone="status.tone" role="status" data-testid="kb-status"><Icon :name="status.tone === 'danger' ? 'alert' : 'check'" /><span>{{ status.text }}</span></p>
-
-        <div ref="tablist" class="kb-tabs" role="tablist" :aria-label="t('kb.tabs.label')" data-testid="kb-tabs">
-          <button
-            v-for="tab in KB_TABS"
-            :id="`kb-tab-${tab}`"
-            :key="tab"
-            type="button"
-            role="tab"
-            class="kb-tab"
-            :data-tab="tab"
-            :data-testid="`kb-tab-${tab}`"
-            :aria-selected="kb.tab === tab"
-            @click="selectTab(tab)"
-          >
-            {{ t(`kb.tabs.${tab}`) }}<span v-if="tab === 'notes' && notesCount" class="count">{{ notesCount }}</span><span
-              v-if="tab === 'facts' && conflictCount"
-              class="count kb-tab-conflicts"
-              data-testid="kb-tab-conflicts"
-            ><Icon name="alert" /><span class="visually-hidden">{{ t('kb.facts.countConflicts', { n: conflictCount }) }}</span><span aria-hidden="true">{{ conflictCount }}</span></span>
-          </button>
-        </div>
-
-        <!-- The document -->
-        <div v-show="kb.tab === 'document'" id="kb-panel-document" class="kb-panel" role="tabpanel" aria-labelledby="kb-tab-document" data-testid="kb-document" :data-exists="kb.doc?.exists">
-          <LoadingState v-if="kb.detailLoading && !kb.doc" :label="t('common.loading')" />
-          <p v-else-if="kb.docProblem" class="message" data-tone="danger" data-testid="kb-document-problem"><Icon name="alert" /><span>{{ kbErrorText(t, te, kb.docProblem) }}</span></p>
-          <template v-else-if="kb.doc && kb.doc.exists && kb.doc.text !== null">
-            <div class="kb-doc-meta">
-              <p class="muted" data-testid="kb-document-time">{{ t('kb.document.generated', { time: when(kb.doc.generated_at), size: formatSize(kb.doc.bytes) }) }}</p>
-              <p class="kb-doc-path"><span class="muted">{{ t('kb.document.file') }}</span> <code data-testid="kb-document-path">{{ kb.doc.path }}</code></p>
-              <div class="segmented" role="group" :aria-label="t('kb.document.showAs')">
-                <span class="muted" aria-hidden="true">{{ t('kb.document.showAs') }}</span>
-                <span class="segmented-buttons">
-                  <button type="button" class="btn btn-sm" :aria-pressed="!plain" data-testid="kb-document-formatted" @click="plain = false"><Icon name="check" />{{ t('kb.document.formatted') }}</button>
-                  <button type="button" class="btn btn-sm" :aria-pressed="plain" data-testid="kb-document-plain" @click="plain = true"><Icon name="check" />{{ t('kb.document.plain') }}</button>
-                </span>
-              </div>
-            </div>
-            <p v-if="kb.doc.redacted" class="message" data-tone="info" data-testid="kb-document-redacted"><Icon name="key" /><span>{{ t('kb.document.redacted', { n: kb.doc.redacted }) }}</span></p>
-            <pre v-if="plain" class="kb-source" tabindex="0" :aria-label="t('kb.document.plain')" data-testid="kb-document-text">{{ kb.doc.text }}</pre>
-            <KbMarkdown v-else :text="kb.doc.text" :level="4" :table-label="t('kb.document.table')" data-testid="kb-document-text" />
-          </template>
-          <EmptyState v-else-if="kb.doc" icon="book" testid="kb-document-none">
-            {{ t('kb.document.none') }}
-            <template #hint>{{ t('kb.document.noneHint') }} <code class="kb-doc-path-inline">{{ kb.doc.path }}</code></template>
-          </EmptyState>
-        </div>
-
-        <!-- The facts as data -->
-        <div v-show="kb.tab === 'facts'" id="kb-panel-facts" class="kb-panel" role="tabpanel" aria-labelledby="kb-tab-facts" data-testid="kb-facts">
-          <KbFacts />
-        </div>
-
-        <!-- The notes -->
-        <div v-show="kb.tab === 'notes'" id="kb-panel-notes" class="kb-panel" role="tabpanel" aria-labelledby="kb-tab-notes" data-testid="kb-notes">
-          <KbNotes />
-        </div>
-
-        <!-- The settings of the collection -->
-        <div v-show="kb.tab === 'collection'" id="kb-panel-collection" class="kb-panel" role="tabpanel" aria-labelledby="kb-tab-collection" data-testid="kb-collection">
-          <KbCollection @show-system="(id: string) => show({ kind: 'system', id })" />
-        </div>
+        <KbMembers v-if="selSystem" :system="selSystem" :hosts="selSystem.hosts" @shown="shown" />
+        <KbNotes />
+        <KbDescription />
+        <KbManage :system="selSystem" :host="selHost" @shown="shown" />
       </section>
       <div v-else class="kb-detail kb-detail-none">
         <EmptyState icon="layers" testid="kb-detail-none">{{ t('kb.detail.none') }}</EmptyState>
@@ -640,5 +404,10 @@ watch(() => kb.unassigned, pruneWaiting)
     </div>
   </section>
   <HostSystemDialog v-if="registry.dialog" :key="registry.dialog.key" />
-  <SystemDeleteConfirm v-if="deleting" :key="deleting.id" :system="deleting" @cancel="deleting = null" @deleted="deleted" />
+  <template v-for="d in kbDialogs.open ? [kbDialogs.open] : []" :key="kbDialogs.key">
+    <SystemForm v-if="d.kind === 'system-form'" :system="d.system" @cancel="closeKbDialog()" @saved="systemSaved" @show="(id: string) => follow({ kind: 'system', id })" />
+    <HostForm v-else-if="d.kind === 'host-form'" :host="d.host" :system-id="d.systemId" @cancel="closeKbDialog()" @saved="hostSaved" @show="(id: string) => follow({ kind: 'host', id })" />
+    <SystemDeleteConfirm v-else-if="d.kind === 'system-delete'" :system="d.system" @cancel="closeKbDialog()" @deleted="systemDeleted" />
+    <HostDelete v-else-if="d.kind === 'host-delete'" :host="d.host" @cancel="closeKbDialog()" @deleted="hostDeleted" />
+  </template>
 </template>

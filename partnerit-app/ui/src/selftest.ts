@@ -2368,6 +2368,12 @@ Then report the exact output of step 2.`
     const notesOf = (system?: string) =>
       invoke<{ notes: { text: string; system_id: string | null }[] }>('kb_notes', { kind: 'host', id: hostId, ...(system ? { system } : {}) })
     const hostRows = () => [...document.querySelectorAll<HTMLElement>(`[data-testid=kb-host][data-id="${hostId}"]`)].map((e) => e.dataset.system)
+    /** "Manage" on the page of the shown item, opened as a person opens it: the systems, the collection and the history. */
+    const openManage = async () => {
+      const manage = await waitFor('"Manage" on the page', () => byId('kb-manage') as HTMLDetailsElement | null)
+      if (!manage.open) byId('kb-manage-summary')!.click()
+      await waitFor('"Manage" to be open', () => (byId('kb-manage') as HTMLDetailsElement | null)?.open && byId('kb-collection')?.getClientRects().length, 3000)
+    }
 
     await step('the workspace opens from the stored login and the tools start', async () => {
       await workspaceOpens()
@@ -2401,7 +2407,7 @@ Then report the exact output of step 2.`
 
     await step('the Systems view lists the host without a system, and its question opens from there', async () => {
       byId('kb-entry')!.click()
-      await waitFor('the view with the keyboard on its heading', () => document.activeElement?.id === 'kb-title', 5000)
+      await waitFor('the view with the keyboard in the field that finds an item', () => document.activeElement?.id === 'kb-filter', 5000)
       const row = await waitFor('the host among the hosts without a system', () => item('kb-unassigned-host', hostId), 10000)
       row.click()
       ;(await waitFor('the button to choose a system', () => byId('kb-choose-system'))).click()
@@ -2467,7 +2473,7 @@ Then report the exact output of step 2.`
     })
 
     await step('a collection setting is changed only on Save; the host keeps its own switches and shows the system\'s in effect', async () => {
-      byId('kb-tab-collection')!.click()
+      await openManage()
       const form = await waitFor('the settings of the system', () => {
         const f = byId('kb-settings')
         return f && f.dataset.applies === `system:${systemId}` ? f : null
@@ -2507,13 +2513,45 @@ Then report the exact output of step 2.`
       if (r.is_error) throw new Error(`kb_note failed: ${r.text.slice(0, 300)}`)
       const notes = (await notesOf()).notes
       if (!notes.some((n) => n.text === NOTE && n.system_id === systemId)) throw new Error(`the note is not in the system: ${JSON.stringify(notes)}`)
-      byId('kb-tab-notes')!.click()
-      const shown = await waitFor('the note in the notes tab', () => document.querySelector<HTMLElement>(`[data-testid=kb-note][data-system="${systemId}"]`), 10000)
+      const shown = await waitFor('the note on the host\'s page', () => document.querySelector<HTMLElement>(`[data-testid=kb-note][data-system="${systemId}"]`), 10000)
       if (!shown.textContent?.includes(NOTE)) throw new Error(`the note reads "${shown.textContent?.trim()}"`)
+      if (!shown.getClientRects().length) throw new Error('the note is not in view on the page')
+      if (shown.querySelector('[data-testid=kb-note-menu]')) throw new Error('an agent\'s note can be edited by the person')
       return 'the note belongs to the placement in the first system'
     })
 
+    await step('a person writes, changes and deletes a note of their own on the host\'s page', async () => {
+      const OWN = 'Selftest own note: written by the person.'
+      const ownNote = () => document.querySelector<HTMLElement>('[data-testid=kb-note][data-own]')
+      const write = (text: string) => {
+        const field = byId('kb-note-text') as HTMLTextAreaElement
+        field.value = text
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      byId('kb-note-add')!.click()
+      await waitFor('the field of the note with the keyboard', () => document.activeElement === byId('kb-note-text') && byId('kb-note-text'), 5000)
+      write(OWN)
+      await sleep(50)
+      byId('kb-note-save')!.click()
+      await waitFor('the person\'s note', () => ownNote()?.textContent?.includes(OWN) && !byId('kb-note-form'), 10000)
+      if (!(await notesOf()).notes.some((n) => n.text === OWN && n.system_id === systemId)) throw new Error('the note is not stored in the host\'s system')
+      pressInRowMenu(ownNote(), 'kb-note-edit')
+      await waitFor('the note in the field', () => (byId('kb-note-text') as HTMLTextAreaElement | null)?.value === OWN, 5000)
+      write(`${OWN} Changed.`)
+      await sleep(50)
+      byId('kb-note-save')!.click()
+      await waitFor('the changed note', () => ownNote()?.textContent?.includes('Changed.') && !byId('kb-note-form'), 10000)
+      pressInRowMenu(ownNote(), 'kb-note-delete')
+      await waitFor('the question before the deletion, on the safe answer', () => document.activeElement === byId('kb-note-delete-cancel') && byId('kb-note-delete-cancel'), 5000)
+      if (!(await notesOf()).notes.some((n) => n.text.startsWith(OWN))) throw new Error('the note was deleted before the answer')
+      byId('kb-note-delete-ok')!.click()
+      await waitFor('the note to go', () => !ownNote(), 10000)
+      if ((await notesOf()).notes.some((n) => n.text.startsWith(OWN))) throw new Error('the note is still stored')
+      return 'written, changed, deleted after the question'
+    })
+
     await step('the host is added to a second system from its detail; it is listed under both', async () => {
+      await openManage()
       ;(await waitFor('the button to add a system', () => byId('kb-add-system'))).click()
       const form = await waitFor('the question', () => byId('host-dialog'))
       if (form.dataset.host !== hostId) throw new Error(`the question is about ${form.dataset.host}`)
@@ -2558,17 +2596,43 @@ Then report the exact output of step 2.`
       const all = (await notesOf()).notes
       if (all.some((n) => n.text === NOTE)) throw new Error('the note of the system the host left is still shown')
       if ((await notesOf(systemId)).notes.length) throw new Error('kb_notes gives notes of a system the host is not in')
-      byId('kb-tab-notes')!.click()
-      await waitFor('the notes tab without the note', () => !byId('kb-notes')?.textContent?.includes(NOTE) && byId('kb-detail')?.dataset.id === hostId, 5000)
+      await waitFor('the notes without the note', () => !byId('kb-notes')?.textContent?.includes(NOTE) && byId('kb-detail')?.dataset.id === hostId, 5000)
       const view = await settingsOf('host', hostId)
       if (view.effective.disabled.includes(COLLECTOR) || view.by_system.map((s) => s.id).join() !== secondId) throw new Error(`the application holds ${JSON.stringify(view)}`)
-      byId('kb-tab-collection')!.click()
+      await openManage()
       await waitFor('the effective switches without the first system\'s', () => {
         const e = byId('kb-effective')
         return e && !(e.dataset.disabled ?? '').split(' ').includes(COLLECTOR) ? e : null
       }, 5000)
       report.kb = { ...(report.kb as Record<string, unknown>), second_system_id: secondId, second_name: SECOND, systems_after: ids }
       return `"${status.textContent?.trim()}"`
+    })
+
+    await step('a person adds a host by its address without a connection, and deletes it by typing its name', async () => {
+      const ADDRESS = 'selftest-added.example.test'
+      const listed = async () => (await invoke<{ host_id: string; address: string | null; connected?: boolean }[]>('registry_hosts_unassigned')).find((h) => h.address === `${ADDRESS}:22`)
+      byId('kb-host-add')!.click()
+      await waitFor('the form with the keyboard on the address', () => byId('host-form') && document.activeElement?.id === 'host-form-address', 5000)
+      input('host-form-address', ADDRESS)
+      await sleep(50)
+      byId('host-form-save')!.click()
+      await waitFor('the added host to be shown', () => !byId('host-form') && byId('kb-not-connected') && byId('kb-detail-title')?.textContent?.includes(ADDRESS), 10000)
+      const added = await listed()
+      if (!added || added.connected !== false) throw new Error(`the registry holds ${JSON.stringify(added)}`)
+      pressInRowMenu(document.querySelector<HTMLElement>('.kb-detail-head'), 'kb-host-delete')
+      await waitFor('the question with what is removed', () => byId('host-delete-name') && byId('host-delete-list'), 10000)
+      byId('host-delete-ok')!.click()
+      await waitFor('the missing name to be said', () => byId('host-delete-name-error'), 3000)
+      if (!(await listed())) throw new Error('the host was deleted without its name')
+      const { confirm_name } = await invoke<{ confirm_name: string }>('registry_host_delete_info', { hostId: added.host_id })
+      input('host-delete-name', confirm_name)
+      await sleep(50)
+      byId('host-delete-ok')!.click()
+      await waitFor('the question to close', () => !byId('host-delete'), 10000)
+      if (await listed()) throw new Error('the host is still in the registry')
+      item('kb-host', hostId)!.click()
+      await waitFor('the first host shown again', () => byId('kb-detail')?.dataset.id === hostId, 5000)
+      return `"${ADDRESS}" added as not connected yet, deleted as "${confirm_name}"`
     })
 
     await step('Escape closes the view', async () => {

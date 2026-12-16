@@ -11,10 +11,15 @@
 // stored by merely ticking a box. One checkbox turns the whole collection off; each collector has its own checkbox
 // (ui-components/checkbox: a native box with its label), grouped by platform in a fieldset with a legend, with what it
 // reads and whether it needs root. A change takes effect at the next collection.
+//
+// Only the collectors that can run on the item are in view (job-7qhx.23): a host's platform is known from its collected
+// facts, a system needs the platforms of its hosts together. The others are under "Other systems", which says when one
+// of them is switched off. While no platform is known, those of every platform are shown. A cluster or a cloud account
+// has no collectors to choose from: the core reads it as a whole, so only the switch of the whole collection is here.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CollectorInfo } from '../kb-api'
-import { discardDraft, draftOf, kb, saveSettings, setDraft, switchesShown } from '../kb'
+import { discardDraft, draftOf, hostRow, isHost, kb, saveSettings, setDraft, switchesShown } from '../kb'
 import { collectorName, collectorPurpose, kbErrorText, platformName } from '../kb-text'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -36,6 +41,18 @@ const groups = computed(() => {
   const rank = (p: string) => (PLATFORMS.includes(p) ? PLATFORMS.indexOf(p) : PLATFORMS.length)
   return [...by.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([platform, collectors]) => ({ platform, collectors }))
 })
+
+/** The shown item is a cluster or a cloud account. */
+const target = computed(() => {
+  const row = kb.selected?.kind === 'host' ? hostRow(kb.selected.id) : undefined
+  return Boolean(row && !isHost(row))
+})
+/** The platforms seen in what was collected from the shown host, or from the hosts of the shown system. */
+const platforms = computed(() => new Set((kb.facts?.hosts ?? []).flatMap((h) => h.collected.map((f) => f.collector.split('.')[0]!)).filter((p) => PLATFORMS.includes(p))))
+const fits = (platform: string) => !platforms.value.size || platforms.value.has(platform)
+const shownGroups = computed(() => (target.value ? [] : groups.value.filter((g) => fits(g.platform))))
+const otherGroups = computed(() => (target.value ? [] : groups.value.filter((g) => !fits(g.platform))))
+const otherOff = computed(() => otherGroups.value.reduce((n, g) => n + g.collectors.length - onCount(g.collectors), 0))
 
 /** Switched off, but not a collector of this build (kept by the application, ignored by the collection). */
 const unknownOff = computed(() => (shown.value?.disabled ?? []).filter((id) => !(s.value?.collectors ?? []).some((c) => c.id === id)))
@@ -157,38 +174,43 @@ async function save(): Promise<void> {
       <p v-if="shown.collectionDisabled" class="message" data-tone="warning" data-testid="kb-collection-off"><Icon name="pause" /><span>{{ t('kb.collection.off') }}</span></p>
     </fieldset>
 
-    <fieldset v-for="g in groups" :key="g.platform" class="kb-collectors" :disabled="!s.editable" :data-platform="g.platform">
-      <legend>
-        {{ platformName(t, te, g.platform) }}
-        <span class="muted">{{ t('kb.collection.onCount', { on: onCount(g.collectors), total: g.collectors.length }) }}</span>
-      </legend>
-      <div v-for="c in g.collectors" :key="c.id" class="kb-collector" :data-on="isOn(c.id)">
-        <label class="choice">
-          <input
-            type="checkbox"
-            :name="`collector-${c.id}`"
-            :checked="isOn(c.id)"
-            :aria-describedby="purposeId(c)"
-            data-testid="kb-collector"
-            :data-id="c.id"
-            @change="toggle(c.id, ($event.target as HTMLInputElement).checked)"
-          />
-          <span>{{ collectorName(t, te, c) }}</span>
-        </label>
-        <span class="kb-collector-badges">
-          <StatusBadge v-if="c.privileged" tone="warning" icon="lock" data-testid="kb-collector-privileged">{{ privilegeText(c) }}</StatusBadge>
-          <StatusBadge v-if="inSystems && offBySystems(c.id).length" icon="layers" data-testid="kb-collector-off-by" :data-by="offBySystems(c.id).map((x) => x.id).join(' ')">
-            {{ t('kb.collection.offIn', { systems: offBySystems(c.id).map((x) => x.name).join(', ') }) }}
-          </StatusBadge>
-        </span>
-        <p :id="purposeId(c)" class="field-hint kb-collector-purpose">{{ collectorPurpose(t, te, c) }} <code>{{ c.id }}</code></p>
-      </div>
-    </fieldset>
+    <template v-for="part in [{ other: false, list: shownGroups }, { other: true, list: otherGroups }]" :key="String(part.other)">
+      <component :is="part.other ? 'details' : 'div'" v-if="part.list.length" class="kb-collector-groups" :class="{ 'kb-more-part': part.other }" :data-testid="part.other ? 'kb-collection-other' : undefined">
+        <summary v-if="part.other">{{ t('kb.collection.other') }}<span v-if="otherOff" class="muted">{{ ' ' }}{{ t('kb.collection.otherOff', { n: otherOff }) }}</span></summary>
+        <fieldset v-for="g in part.list" :key="g.platform" class="kb-collectors" :disabled="!s.editable" :data-platform="g.platform">
+          <legend>
+            {{ platformName(t, te, g.platform) }}
+            <span class="muted">{{ t('kb.collection.onCount', { on: onCount(g.collectors), total: g.collectors.length }) }}</span>
+          </legend>
+          <div v-for="c in g.collectors" :key="c.id" class="kb-collector" :data-on="isOn(c.id)">
+            <label class="choice">
+              <input
+                type="checkbox"
+                :name="`collector-${c.id}`"
+                :checked="isOn(c.id)"
+                :aria-describedby="purposeId(c)"
+                data-testid="kb-collector"
+                :data-id="c.id"
+                @change="toggle(c.id, ($event.target as HTMLInputElement).checked)"
+              />
+              <span>{{ collectorName(t, te, c) }}</span>
+            </label>
+            <span class="kb-collector-badges">
+              <StatusBadge v-if="c.privileged" tone="warning" icon="lock" data-testid="kb-collector-privileged">{{ privilegeText(c) }}</StatusBadge>
+              <StatusBadge v-if="inSystems && offBySystems(c.id).length" icon="layers" data-testid="kb-collector-off-by" :data-by="offBySystems(c.id).map((x) => x.id).join(' ')">
+                {{ t('kb.collection.offIn', { systems: offBySystems(c.id).map((x) => x.name).join(', ') }) }}
+              </StatusBadge>
+            </span>
+            <p :id="purposeId(c)" class="field-hint kb-collector-purpose">{{ collectorPurpose(t, te, c) }} <code>{{ c.id }}</code></p>
+          </div>
+        </fieldset>
+      </component>
+    </template>
     <p v-if="unknownOff.length" class="field-hint" data-testid="kb-collection-unknown">
       {{ t('kb.collection.unknownOff') }} <code v-for="id in unknownOff" :key="id">{{ id }} </code>
     </p>
 
-    <div v-if="s.editable" class="kb-settings-actions">
+    <div v-if="s.editable" class="kb-settings-actions" :data-dirty="dirty || undefined">
       <!-- In the bar that stays in view, so a refused save is seen next to the button that sent it. -->
       <p v-if="kb.saveProblem" class="message" data-tone="danger" role="alert" data-testid="kb-settings-error"><Icon name="alert" /><span>{{ kbErrorText(t, te, kb.saveProblem) }}</span></p>
       <button type="submit" class="btn btn-primary" :aria-disabled="!dirty || kb.saving" data-testid="kb-settings-save">

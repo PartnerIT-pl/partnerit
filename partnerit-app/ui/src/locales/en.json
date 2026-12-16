@@ -1432,7 +1432,8 @@
       "by": "By the agent {agent}, {time}: “{why}”",
       "toastOne": "An agent added {name}",
       "toastMany": "Agents added {n} systems and hosts, last {name}",
-      "toastText": "Written into Systems by {agent}, without a connection."
+      "toastText": "Written into Systems by {agent}, without a connection.",
+      "byPerson": "Added by {user}, {time}"
     },
     "host": {
       "address": "Address",
@@ -1594,18 +1595,22 @@
       "registry_error": "The registry could not be changed. Nothing was lost; try again.",
       "system_name_mismatch": "The name you typed is not the system's name. Type it exactly as shown; nothing was deleted.",
       "system_not_found": "This system no longer exists: it may have been deleted elsewhere. The list has been read again.",
-      "system_busy": "This core is running a command on the system's issue database right now. Nothing was deleted; try again when the command ends."
+      "system_busy": "This core is running a command on the system's issue database right now. Nothing was deleted; try again when the command ends.",
+      "registry_host_identified": "A connection has identified this host, so its address and machine name can no longer be changed by hand.",
+      "registry_not_a_host": "This is a cluster or a cloud account, not a host. Nothing was changed.",
+      "system_prefix_fixed": "The prefix cannot change: the identifiers of this system's issues start with it.",
+      "host_name_mismatch": "The name you typed is not the host's name. Type it exactly as shown; nothing was deleted.",
+      "host_session_open": "This host has open sessions. End them first; nothing was deleted."
     }
   },
   "kb": {
     "entry": "Systems",
     "title": "Systems",
     "close": "Close",
-    "intro": "The systems and hosts of this workstation, what the knowledge base knows about them, and what may be collected from them.",
     "overviewProblem": "The descriptions cannot be read now: {reason} The systems and hosts are listed without them.",
     "none": {
       "title": "No system and no host yet.",
-      "hint": "A host is recorded the first time a connection to it succeeds. You then say which system it belongs to, and its description grows here as facts are collected and notes are added."
+      "hint": "Add a host by its address, or connect to one: the first connection records it here. Agents also add what they find. Notes and facts then collect under each host."
     },
     "list": {
       "label": "Systems and hosts",
@@ -1613,13 +1618,9 @@
       "unassigned": "Hosts without a system",
       "noSystems": "No system yet.",
       "noUnassigned": "Every host has a system.",
-      "hosts": "Hosts: {n}",
-      "facts": "Facts: {n}",
       "notes": "Notes: {n}",
-      "notDescribed": "not described yet",
       "notConnected": "not connected yet",
-      "new": "New",
-      "alsoIn": "also in {systems}"
+      "new": "New"
     },
     "detail": {
       "back": "All systems and hosts",
@@ -1631,13 +1632,12 @@
       "unassigned": "{host} was taken out of {system}. Its notes there are kept and show again if it returns.",
       "documentsLater": "The documents will be written again at the next connect or collection.",
       "add": "Add to a system…",
-      "unassignedLast": "{host} was taken out of {system} and waits under “Hosts without a system”. Its notes there are kept and show again if it returns."
+      "unassignedLast": "{host} was taken out of {system} and waits under “Hosts without a system”. Its notes there are kept and show again if it returns.",
+      "in": "In"
     },
     "tabs": {
-      "label": "Description",
+      "label": "Document and facts",
       "document": "Document",
-      "notes": "Notes",
-      "collection": "Collection",
       "facts": "Facts"
     },
     "document": {
@@ -1655,8 +1655,7 @@
       "agent": "{cli}, conversation {id}",
       "imported": "Imported from the server {time}",
       "importedFrom": "Imported from the server (device {device}) {time}",
-      "none": "No notes yet.",
-      "noneHint": "People and agents add observations and conclusions; agents with the kb_note tool.",
+      "none": "No notes yet. You and the agents can write down what you notice.",
       "refs": "Refers to:",
       "redacted": "Detected secrets shown as markers: {n}",
       "kind": {
@@ -1667,9 +1666,46 @@
         "observation": "How it was seen:",
         "conclusion": "Based on:"
       },
-      "inSystem": "In {system}",
-      "unplaced": "Written before it had a system",
-      "noneHintHost": "People and agents add observations and conclusions; agents with the kb_note tool. Notes in a system this host was taken out of stay there and show again when it returns."
+      "inSystem": "in {system}",
+      "unplaced": "from before it had a system",
+      "title": "Notes",
+      "add": "Add a note",
+      "you": "You",
+      "yours": "your note of {time}",
+      "edited": "changed {time}",
+      "edit": "Edit note",
+      "delete": "Delete note…",
+      "deleteAsk": "Delete this note on every device? It cannot be undone.",
+      "keep": "Keep it",
+      "deleteOk": "Delete the note",
+      "deleted": "The note was deleted.",
+      "saved": "The note was saved.",
+      "all": "Show all {n} notes",
+      "fewer": "Show fewer",
+      "elsewhere": "You have not saved your note about {name}.",
+      "elsewhereGo": "Go to the note",
+      "discard": "Discard it",
+      "field": {
+        "text": "Your note",
+        "textEdit": "Edit your note",
+        "system": "System",
+        "systemHint": "The host is in several systems; the note belongs to one of them.",
+        "kind": "What it is",
+        "observation": "An observation: something you saw",
+        "conclusion": "A conclusion: something you inferred",
+        "basis": {
+          "observation": "How you saw it",
+          "conclusion": "What it rests on"
+        }
+      },
+      "textNeeded": "Write the note first.",
+      "systemNeeded": "Choose the system this note belongs to.",
+      "tooLong": "This note is too long, about 4,000 characters at most. Shorten it or split it in two.",
+      "save": "Save note",
+      "cancel": "Cancel",
+      "changedElsewhere": "This note was changed on another device meanwhile. It now says:",
+      "overwrite": "Save my text over it",
+      "takeStored": "Keep the stored one"
     },
     "collection": {
       "legend": "Collection",
@@ -1686,7 +1722,9 @@
       "changed": "Changes not saved.",
       "saved": "Saved. Applies at the next collection.",
       "ownTitle": "Switches of {host}",
-      "offIn": "Off in {systems}"
+      "offIn": "Off in {systems}",
+      "other": "Other systems",
+      "otherOff": "({n} switched off)"
     },
     "platform": {
       "linux": "Linux",
@@ -1758,7 +1796,13 @@
       "kb_access_unknown_fact": "This value changed in the meantime. Look at the entry again and confirm it once more.",
       "access_check_unsupported": "This kind of entry cannot be checked; connecting shows whether it works.",
       "access_check_no_target": "The entry has no address to check. Add an address to it, or record the host's own address.",
-      "access_probe_no_address": "No address of this host is known, so its default ports cannot be checked."
+      "access_probe_no_address": "No address of this host is known, so its default ports cannot be checked.",
+      "kb_note_secret": "The note contains what looks like a password, a key or a token. Take it out: secrets are not stored here.",
+      "kb_note_system_required": "Choose the system this note belongs to.",
+      "kb_note_not_in_system": "The host is no longer in this system. Choose another one.",
+      "kb_note_unknown": "This note no longer exists: it was deleted on another device.",
+      "kb_note_not_yours": "Only the author of a note can change or delete it.",
+      "kb_note_changed": "This note was changed on another device meanwhile. Nothing was deleted; read it again first."
     },
     "placements": {
       "title": "Systems of this host",
@@ -1865,7 +1909,98 @@
       "doneHosts": "Hosts taken out of it: {n}. Those in no other system are under “Hosts without a system”.",
       "doneBoth": "Its knowledge base and its issue database were removed.",
       "doneKnowledge": "Its knowledge base was removed.",
-      "doneIssues": "Its issue database was removed."
+      "doneIssues": "Its issue database was removed.",
+      "hostLeadServer": "PartnerIT removes its entry on this computer and on the server:",
+      "hostLeadLocal": "PartnerIT removes its entry on this computer:"
+    },
+    "find": {
+      "label": "Find",
+      "example": "name, address or system",
+      "count": "Found: {systems} systems, {hosts} hosts",
+      "none": "Nothing here matches “{text}”.",
+      "clear": "Show everything"
+    },
+    "add": {
+      "system": "Add system",
+      "host": "Add host"
+    },
+    "members": {
+      "title": "Hosts",
+      "none": "No host is in this system yet.",
+      "connect": "Connect to {host}",
+      "all": "Show all {n} hosts",
+      "fewer": "Show fewer"
+    },
+    "manage": {
+      "host": "Manage: systems, collection, history",
+      "system": "Manage: collection, history",
+      "collection": "Collecting facts",
+      "history": "History"
+    },
+    "system": {
+      "edit": "Edit system…",
+      "editTitle": "Edit the system “{name}”",
+      "save": "Save system",
+      "added": "The system {name} was added.",
+      "changed": "The system {name} was changed.",
+      "prefixIssues": "The prefix cannot change: the identifiers of this system's issues start with it.",
+      "prefixUnknown": "The prefix cannot change now, because the core cannot read the issue databases.",
+      "similar": "A system with this name or a similar one exists. Nothing was added yet.",
+      "another": "Add it as another system"
+    },
+    "host": {
+      "edit": "Edit host…",
+      "editTitle": "Edit {host}",
+      "lead": "PartnerIT only writes the host down; it does not connect. The first connection to this address completes the entry.",
+      "addressHint": "A host name or an IP address, without a user.",
+      "portHint": "SSH uses 22, RDP 3389.",
+      "field": {
+        "name": "Name to show",
+        "nameHint": "How you call it. Empty: the machine's own name, or the address.",
+        "nameHintEdit": "Empty: the machine's own name, or the address.",
+        "machine": "Machine name",
+        "machineHint": "What the machine answers to “hostname”. The first connection checks it, so a wrong machine at this address is noticed.",
+        "noSystem": "No system yet"
+      },
+      "save": "Save host",
+      "added": "{host} was added.",
+      "changed": "{host} was changed.",
+      "reports": "the machine calls itself {name}",
+      "identified": "A connection has identified this host by its key, so its address and machine name come from the machine itself.",
+      "inNoSystem": "in no system",
+      "similarAddress": "This address is already here. Nothing was saved yet.",
+      "similar": "This may be a host you already have: the address or the machine name is the same. Nothing was saved yet.",
+      "similarGoOn": "If it is the same machine, open it instead. If not, add it as another host.",
+      "similarName": "If it is the same machine, open it instead. If not, give the machine name of the new one, so the first connection can tell them apart.",
+      "another": "Add it as another host",
+      "anotherEdit": "Save it as another host",
+      "error": {
+        "addressNeeded": "Enter the address.",
+        "address": "This is not a host name or an IP address. Leave out the user, the port and any “ssh://”.",
+        "machine": "This is not a machine name. Use letters, digits, hyphens and dots.",
+        "machineNeeded": "Enter a machine name that differs from the hosts below.",
+        "name": "This name was not accepted. Use up to 100 ordinary characters.",
+        "secret": "This looks like a secret, so it was not stored. Enter another name."
+      }
+    },
+    "hostDelete": {
+      "open": "Delete host…",
+      "title": "Delete {name}?",
+      "scroll": "What deleting the host removes",
+      "final": "Deleting a host cannot be undone.",
+      "sessions": "This host has open sessions. End them first; until then it cannot be deleted.",
+      "openSessions": "Show the sessions",
+      "knowledge": "What is known about it goes: facts {facts}, notes {notes}, ways in {ways}.",
+      "systems": "It leaves {systems}; the systems stay.",
+      "issues": "Issues about it stay, without the host's name: {n}.",
+      "noIssues": "No issue is about it.",
+      "issuesUnknown": "An issue database cannot be read now. Issues about the host stay in any case.",
+      "stays": "The machine itself, the audit log and the trusted SSH keys stay as they are. The next connection to it adds it again.",
+      "field": "To confirm, type the host's name: {name}",
+      "notYet": "Type the name {name} first: the host is deleted only when the name matches.",
+      "ok": "Delete the host",
+      "done": "{name} was deleted",
+      "left": "Something that belonged to it could not be removed. The log of the core says what."
     }
   },
   "rdp": {
@@ -3275,8 +3410,7 @@
       "domain": "domain {domain}",
       "differs": "{field} differs: {value} ({source}, {date})",
       "confirmed": "Confirmed: {target}. It is your own entry now.",
-      "retired": "Retired: {target}. It stays in the history; Show retired brings it back into view.",
-      "hint": "Ways in are kept in this core's knowledge base and synchronised. No password is ever stored here."
+      "retired": "Retired: {target}. It stays in the history; Show retired brings it back into view."
     },
     "action": {
       "connect": "Connect",
@@ -3289,7 +3423,8 @@
       "add": "Add…",
       "probe": "Check the default ports",
       "ask": "Ask an agent to find it",
-      "showRetired": "Show retired"
+      "showRetired": "Show retired",
+      "hideRetired": "Hide retired"
     },
     "suggest": {
       "probing": "Checking the default ports through {core}…",

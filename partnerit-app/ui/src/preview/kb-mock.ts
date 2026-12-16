@@ -6,7 +6,14 @@
 //   kb=empty|fail|error   a new installation (nothing); the registry cannot be read; the knowledge base cannot be read
 //   kbsel=shop|web01|db01|mail01|bare|web02|web04   the item shown (default: the first system); web02 and web04 are clones
 //   noteerr=secret|changed                    a note is refused: its text holds a secret, or another device changed it (once)
-//   kbtab=document|facts|notes|collection     the tab of the detail
+//   kbtab=document|facts  the tab of the descriptions (scrolled into view with kbsel)
+//   kbat=notes|manage|describe                the page scrolled to its notes, to its opened "Manage", to the descriptions
+//   kbfilter=<text>       typed into the field that finds an item
+//   kbnote=add|edit|delete|refused|changed    a note being written, edited, about to be deleted, refused by the core
+//                         (with noteerr=secret) and changed on another device meanwhile (with noteerr=changed)
+//   kbform=system|system-edit|system-similar|host|host-empty|host-edit|host-added|host-similar|host-name
+//                         the form that adds or edits the shown system or host; its answers about similar entries
+//   kbhostdel=open|typed|wrong|done           with a host shown: "Delete host…" pressed (hostsession=1: refused)
 //   kbjump=1              with kbtab=facts: "Show the collected fact" of the first conflict pressed
 //   kbfacts=error         the facts cannot be read
 //   kbplain=1             the document as plain text
@@ -32,6 +39,7 @@ import { emit } from './emit'
 import { nextTick } from 'vue'
 import type { HostRow, Note, SystemRow, SystemSwitches } from '../kb-api'
 import { kb, selectTarget, type KbTab } from '../kb'
+import { pressInRowMenu } from '../selftest-menu'
 import { showView } from '../panels'
 import * as K from './kb-fixtures'
 
@@ -198,7 +206,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
       }
       case 'registry_host_delete_info': {
         const h = findHost(String(args.hostId)) ?? fail('registry_unknown_host')!
-        return { value: { host: h, confirm_name: confirmName(h), systems: systems.filter((s) => h.system_ids.includes(s.id)), notes: 2, facts: 41, ways_in: 3, issues: 1, sessions: openSessions() } }
+        return { value: { host: h, confirm_name: confirmName(h), systems: systems.filter((s) => h.system_ids.includes(s.id)), notes: 3, facts: 41, ways_in: 4, issues: 1, sessions: openSessions() } }
       }
       case 'registry_host_delete': {
         const h = findHost(String(args.hostId)) ?? fail('registry_unknown_host')!
@@ -283,6 +291,20 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
     while (!fn() && performance.now() < end) await new Promise((r) => setTimeout(r, 30))
   }
   const el = <T extends HTMLElement>(testid: string) => document.querySelector<T>(`[data-testid=${testid}]`)
+  const put = (testid: string, v: string) => {
+    const i = el<HTMLInputElement>(testid)
+    if (!i) return
+    i.value = v
+    i.dispatchEvent(new Event(i.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+  }
+  /** The menu beside Connect on the page of the shown item. */
+  const pressInMenu = (item: string) => pressInRowMenu(document.querySelector<HTMLElement>('.kb-detail-head'), item)
+  /** Scrolls the page of the shown item until `testid` starts at its top. */
+  function scrollPage(testid: string): void {
+    const page = el('kb-detail')
+    const target = el(testid)
+    if (page && target) page.scrollTop += target.getBoundingClientRect().top - page.getBoundingClientRect().top - 8
+  }
   const SEL: Record<string, { kind: 'system' | 'host'; id: string }> = {
     shop: { kind: 'system', id: K.SHOP },
     web01: { kind: 'host', id: K.WEB01 },
@@ -306,6 +328,11 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
       await until(() => kb.loaded)
       const sel = q.get('kbsel')
       if (sel && SEL[sel]) selectTarget(SEL[sel], (q.get('kbtab') as KbTab) ?? undefined)
+      else if (sel) {
+        // A system or host made by the scenario of another mock is found by its name.
+        const row = [...document.querySelectorAll<HTMLElement>('[data-kb-item]')].find((r) => r.textContent?.includes(sel))
+        row?.click()
+      }
       else if (q.get('kbtab')) kb.tab = q.get('kbtab') as KbTab
       await until(() => !kb.detailLoading)
       await nextTick()
@@ -315,6 +342,72 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
         el('kb-agent-fact-collected')?.click()
         await new Promise((r) => setTimeout(r, 200))
       }
+      const at = q.get('kbat')
+      if (at === 'manage' || q.get('kbout') === '1') {
+        kb.manage = true
+        await nextTick()
+      }
+      if (at === 'describe' || (q.get('kbtab') && sel)) scrollPage('kb-tabs')
+      if (q.get('kbfilter')) {
+        put('kb-filter', q.get('kbfilter')!)
+        await nextTick()
+      }
+      const note = q.get('kbnote')
+      if (note) {
+        await until(() => el('kb-notes') && !kb.detailLoading)
+        const own = () => document.querySelector<HTMLElement>('[data-testid=kb-note][data-own=true]')
+        if (note === 'add' || note === 'refused') el('kb-note-add')?.click()
+        else {
+          await until(own)
+          pressInRowMenu(own(), note === 'delete' ? 'kb-note-delete' : 'kb-note-edit')
+        }
+        await nextTick()
+        if (note === 'refused' || note === 'changed') {
+          put('kb-note-text', note === 'refused' ? 'The token of the deploy user is in /root/.netrc' : 'nginx keeps its old configuration after a failed reload; check the exit code.')
+          if (el('kb-note-system')) put('kb-note-system', K.SHOP)
+          await nextTick()
+          el('kb-note-save')?.click()
+          await until(() => el('kb-note-refused') || el('kb-note-conflict'))
+        }
+        scrollPage('kb-notes')
+      }
+      const form = q.get('kbform')
+      if (form === 'system' || form === 'system-similar') el('kb-system-add')?.click()
+      else if (form === 'system-edit') pressInMenu('kb-system-edit')
+      else if (form === 'host-edit') pressInMenu('kb-host-edit')
+      else if (form) el('kb-host-add')?.click()
+      if (form) {
+        await until(() => el('system-form') || el('host-form'))
+        await new Promise((r) => setTimeout(r, 100))
+        if (form === 'system-similar') put('system-form-name', 'Shop')
+        if (form === 'host-added') {
+          put('host-form-address', 'backup01.example.test')
+          put('host-form-name', 'Backup')
+          put('host-form-system', K.SHOP)
+        }
+        // The same name of the machine at another port, and the very same address.
+        if (form === 'host-similar') (put('host-form-address', 'web01.example.test'), put('host-form-port', '2222'))
+        if (form === 'host-name') put('host-form-address', 'web01.example.test')
+        await nextTick()
+        if (form.endsWith('-similar') || ['host-added', 'host-name', 'host-empty'].includes(form)) {
+          el(form.startsWith('system') ? 'system-form-save' : 'host-form-save')?.click()
+          await until(() => el('system-form-similar') || el('host-form-similar') || el('host-form-address-error') || el('kb-status'))
+        }
+      }
+      const hostDel = q.get('kbhostdel')
+      if (hostDel) {
+        pressInMenu('kb-host-delete')
+        await until(() => el('host-delete-name') || el('host-delete-sessions'))
+        const name = /: (.*)$/.exec(document.querySelector('label[for=host-delete-name]')?.textContent ?? '')?.[1] ?? ''
+        if (hostDel !== 'open') put('host-delete-name', hostDel === 'wrong' ? 'web' : name)
+        await nextTick()
+        if (hostDel === 'wrong' || hostDel === 'done') {
+          el('host-delete-ok')?.click()
+          await until(() => el('toast-host-deleted') || el('host-delete-name-error'))
+        }
+      }
+      if (at === 'notes') scrollPage('kb-notes')
+      if (at === 'manage') scrollPage('kb-manage')
       if (q.get('kbout') === '1') {
         el('kb-unassign')?.click()
         await until(() => el('kb-status'))
@@ -325,12 +418,12 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
         await until(() => el('host-dialog-clones'))
       }
       if (q.get('kbadd') === '1') {
-        el('kb-add-system')?.click()
+        pressInMenu('kb-host-place')
         await until(() => el<HTMLFormElement>('host-dialog')?.dataset.lookup === 'known')
       }
       const del = q.get('kbdelete')
       if (del) {
-        el('kb-system-delete')?.click()
+        pressInMenu('kb-system-delete')
         await until(() => el('system-delete-name'))
         await nextTick()
         const name = systems.find((s) => s.id === kb.selected?.id)?.name ?? ''
@@ -347,6 +440,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
         }
       }
       if (q.get('kbchange') === '1' || q.get('kbsave') === 'error') {
+        kb.manage = true
         await until(() => el('kb-collector'))
         document.querySelector<HTMLInputElement>('[data-testid=kb-collector][data-id="linux.listening"]')?.click()
         if (q.get('kbsave') === 'error') {
@@ -354,6 +448,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
           el('kb-settings-save')?.click()
           await until(() => el('kb-settings-error'))
         }
+        scrollPage('kb-collection')
       }
     }
     if (!hostState) return

@@ -23,8 +23,9 @@ import {
   type Target,
 } from './kb-api'
 
-export type KbTab = 'document' | 'facts' | 'notes' | 'collection'
-export const KB_TABS: readonly KbTab[] = ['document', 'facts', 'notes', 'collection']
+/** The two long descriptions of an item. Its notes stand above them, the settings of its collection in "Manage". */
+export type KbTab = 'document' | 'facts'
+export const KB_TABS: readonly KbTab[] = ['document', 'facts']
 
 /** Collection settings the user changed and has not saved: the whole list of switched-off collectors. */
 export interface Draft {
@@ -66,6 +67,12 @@ export const kb = reactive({
   /** For a host shown from the list, the system it was listed under (the row that is marked); null otherwise. */
   via: null as string | null,
   tab: 'document' as KbTab,
+  /** What the person typed to find an item of the list. */
+  filter: '',
+  /** The part "Manage" of the detail is open; it stays so from one item to the next. */
+  manage: false,
+  /** What the last action on the shown item did, or why it failed (under the detail's heading). */
+  status: null as { tone: 'info' | 'danger'; text: string } | null,
   /** Which of the two panes a narrow window shows; a wide one shows both. */
   pane: 'list' as 'list' | 'detail',
   detailLoading: false,
@@ -151,6 +158,9 @@ export function resetKb(): void {
     selected: null,
     via: null,
     tab: 'document',
+    filter: '',
+    manage: false,
+    status: null,
     pane: 'list',
     detailLoading: false,
     doc: null,
@@ -251,11 +261,29 @@ export function selectTarget(target: Target, tab?: KbTab, via: string | null = n
   if (!changed) return
   kb.saveProblem = null
   kb.saved = null
+  kb.status = null
   clearDetail()
   void loadDetail()
 }
 
+/** Every host of the registry once, also one that is in several systems. */
+export function everyHost(): HostRow[] {
+  const all = new Map<string, HostRow>()
+  for (const s of kb.systems) for (const h of s.hosts) all.set(h.host_id, h)
+  for (const h of kb.unassigned) all.set(h.host_id, h)
+  return [...all.values()]
+}
+
+/** The registry keeps clusters and cloud accounts in the same lists as hosts; they have no ways in and no keys. */
+export const isHost = (h: HostRow) => !h.kind || h.kind === 'host'
+
 // ---- the person's own notes
+
+/** A note with text that is being written about another item than the one shown: it is not lost by a new one. */
+export function otherDraft(): NoteDraft | null {
+  const d = kb.noteDraft
+  return d && d.text.trim() && !sameTarget(d.target, kb.selected) ? d : null
+}
 
 /** Opens the form of a new note of the selected target, or of `note` (only one of the person's own, `note.own`). */
 export function startNote(note: Note | null = null): void {

@@ -34,6 +34,7 @@
 //                          person went to it from the notification; handover=timeout the question closed unanswered;
 //                          handovererr=command_line|program_running|shell the person granted it and the core could not
 //                          hand it over (`session-handover-outcome` not_ready with the core's English reason)
+import { pressInRowMenu } from '../selftest-menu'
 import { nextTick } from 'vue'
 import { connectUi, openConnect, openEntryDialog, openAskAgent, openConnectAddress, typedAddress, type AccessEntry, type HostAccess, type Probed } from '../access'
 import { shownCore, type PersonView, type SessionRow } from '../api'
@@ -545,7 +546,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       if (q.get('kbsel') === 'bare' && !q.get('probe') && q.get('probeout') !== 'refused') await until(() => el('[data-testid=access-suggestions]') || el('[data-testid=access-probed-nothing]'))
       if (q.get('probeout') === 'refused') {
         await until(() => el('[data-testid=access-probe]'))
-        el<HTMLElement>('[data-testid=access-probe]')?.click()
+        pressInRowMenu(el('.access > .kb-part-head'), 'access-probe')
         await until(() => el('[data-testid=access-probe-problem]'))
       }
       // checkvia=1 (with cores=many): the other core chosen for the checks, and the first entry checked through it.
@@ -558,7 +559,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
           s.dispatchEvent(new Event('change', { bubbles: true }))
         }
         await nextTick()
-        el<HTMLElement>('[data-testid=access-check-button]')?.click()
+        pressInRowMenu(el('[data-testid=access-entry]'), 'access-check-button')
         await until(() => el('[data-testid=access-check-unstored]'))
         scrollToTop(el('[data-testid=access]'))
       }

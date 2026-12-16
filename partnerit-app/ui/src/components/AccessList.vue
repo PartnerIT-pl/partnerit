@@ -4,13 +4,14 @@
 // current before outdated). A row says where the entry leads (the label or product, the address and port or the URL,
 // the account name), where it comes from and when (yours, the host's configuration, a connection, an agent's
 // suggestion), and its marks in words with an icon, never by colour alone: to be confirmed, a value that differs in
-// another source, no longer in the configuration, and the last check from a core. Its actions: Connect (the
-// connection dialog, ConnectDialog.vue), Confirm for an agent's or a to-be-confirmed entry, Check, Edit, Retire.
-// Under the list: Add a way in, Check the default ports (22, 3389, 5900; the core also does it once by itself when a
-// host is first shown, owner's decision 9), Ask an agent to find them, and the retired entries on request. What the
+// another source, no longer in the configuration, and the last check from a core. Its own button is Connect (the
+// connection dialog, ConnectDialog.vue), and Confirm while an entry waits for it; Check, Edit and Retire, which are
+// rarer, are in the row's menu (ui/RowMenu.vue, job-7qhx.23).
+// In the heading: Add a way in, and a menu with Check the default ports (22, 3389, 5900; the core also does it once by
+// itself when a host is first shown, owner's decision 9), Ask an agent to find them, and the retired entries. What the
 // probe finds waits as a suggestion ("answers on the default port: add it?") until the person adds it or puts it aside.
-// Like the host's systems above it, it is a plain list between two rules (content-first-noise-reduction): no cards.
-// With more than one core linked, a select under the heading chooses the core Check and the probe run through
+// It is a plain list between two rules (content-first-noise-reduction): no cards.
+// With more than one core linked, a select under the list chooses the core Check and the probe run through
 // (job-w646.18; forms/forms: a select for one choice among a list that varies). The default is the core that lists the
 // host; a check through another core is shown with its entry, marked "Not stored", and is gone with the next reading.
 import { computed, ref, watch } from 'vue'
@@ -44,6 +45,7 @@ import { kbErrorText } from '../kb-text'
 import type { HostRow } from '../kb-api'
 import { announce } from '../notify'
 import Icon, { type IconName } from './ui/Icon.vue'
+import RowMenu, { type RowAction } from './ui/RowMenu.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
 const props = defineProps<{ host: HostRow }>()
@@ -142,24 +144,30 @@ async function toggleRetired(): Promise<void> {
   ways.value.includeRetired = !ways.value.includeRetired
   await loadWays(props.host.host_id, core)
 }
+
+// ---- the menus
+
+/** What a row does less often than Connect. A VNC through SSH cannot be checked from outside. */
+const actionsOf = (e: AccessEntry): RowAction[] => [
+  ...(e.protocol === 'vnc' && e.via ? [] : [{ label: t('connect.action.check'), icon: 'refresh' as const, testid: 'access-check-button', run: () => void check(e) }]),
+  { label: t('connect.action.edit'), icon: 'sliders', testid: 'access-edit', dialog: true, run: () => openEntryDialog(props.host.host_id, null, e) },
+  ...(e.retired ? [] : [{ label: t('connect.action.retire'), icon: 'power' as const, testid: 'access-retire', apart: true, run: () => void retire(e) }]),
+]
+const listActions = computed<RowAction[]>(() => [
+  { label: t('connect.action.probe'), icon: 'refresh', testid: 'access-probe', run: () => void probe() },
+  { label: t('connect.action.ask'), icon: 'agent', testid: 'access-ask', dialog: true, run: () => openAskAgent(props.host.host_id) },
+  { label: t(ways.value.includeRetired ? 'connect.action.hideRetired' : 'connect.action.showRetired'), icon: 'clock', testid: 'access-retired-toggle', run: () => void toggleRetired() },
+])
 </script>
 
 <template>
-  <section class="kb-placements access" aria-labelledby="access-title" data-testid="access" :data-count="entries.filter((e) => !e.retired).length" :data-probe="ways.data?.probe">
-    <div class="access-head">
-      <h4 id="access-title" class="kb-placements-title">{{ t('connect.list.title') }} <span class="muted">{{ entries.filter((e) => !e.retired).length }}</span></h4>
-    </div>
-    <div v-if="viaChoices.length > 1" class="access-via" data-testid="access-via-field">
-      <label for="access-via">{{ t('connect.via.label') }}</label>
-      <span class="select-wrap">
-        <select id="access-via" v-model="via" name="access-via" class="input" aria-describedby="access-via-hint" data-testid="access-via">
-          <option v-for="c in viaChoices" :key="c.id" :value="c.id">{{ c.id === core ? t('connect.via.listing', { core: c.label }) : c.label }}</option>
-        </select>
-        <Icon name="chevronDown" />
+  <section class="kb-part access" aria-labelledby="access-title" data-testid="access" :data-count="entries.filter((e) => !e.retired).length" :data-probe="ways.data?.probe">
+    <div class="kb-part-head">
+      <h4 id="access-title" class="kb-section-title">{{ t('connect.list.title') }} <span class="muted">{{ entries.filter((e) => !e.retired).length }}</span></h4>
+      <span class="actions">
+        <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="access-add" @click="openEntryDialog(host.host_id, null)"><Icon name="plus" />{{ t('connect.action.add') }}</button>
+        <RowMenu :of="t('connect.list.title')" :actions="listActions" testid="access-menu" />
       </span>
-      <p id="access-via-hint" class="field-hint" data-testid="access-via-hint" :data-other="viaOther || undefined">
-        {{ viaOther ? t('connect.via.otherHint', { core: fromCore }) : t('connect.via.listingHint') }}
-      </p>
     </div>
     <p v-if="ways.problem" class="message" data-tone="danger" data-testid="access-problem"><Icon name="alert" /><span>{{ kbErrorText(t, te, ways.problem) }}</span></p>
     <p v-else-if="ways.data && !entries.length" class="field-hint" data-testid="access-none">{{ t('connect.list.none') }}</p>
@@ -202,7 +210,8 @@ async function toggleRetired(): Promise<void> {
           <ul v-if="e.differs.length" class="access-differs" data-testid="access-differs">
             <li v-for="(d, i) in e.differs" :key="i">{{ t('connect.list.differs', { field: t(`connect.field.${d.field}`), value: valueText(d.value), source: kindWord(t, d.kind), date: day(d.date) }) }}</li>
           </ul>
-          <p v-if="e.last_check" class="access-check" :data-status="e.last_check.status" data-testid="access-check">
+          <p v-if="isChecking(ways, e)" class="access-check" data-testid="access-checking"><Icon name="clock" /><span>{{ t('connect.action.checking') }}</span></p>
+          <p v-else-if="e.last_check" class="access-check" :data-status="e.last_check.status" data-testid="access-check">
             <Icon :name="e.last_check.status === 'answers' ? 'check' : 'alert'" /><span>{{ checkText(t, e.last_check) }}</span>
             <StatusBadge v-if="isUnstored(ways, e)" icon="clock" data-testid="access-check-unstored">{{ t('connect.via.notStored') }}</StatusBadge>
           </p>
@@ -215,18 +224,7 @@ async function toggleRetired(): Promise<void> {
           <button v-if="e.needs_confirmation && !e.retired" type="button" class="btn btn-sm" :aria-disabled="busy !== null" data-testid="access-confirm" @click="confirm(e)">
             <Icon name="check" />{{ t('connect.action.confirm') }}
           </button>
-          <button
-            v-if="!(e.protocol === 'vnc' && e.via)"
-            type="button"
-            class="btn btn-sm"
-            :aria-disabled="busy !== null || isChecking(ways, e)"
-            data-testid="access-check-button"
-            @click="check(e)"
-          >
-            <Icon :name="isChecking(ways, e) ? 'clock' : 'refresh'" />{{ isChecking(ways, e) ? t('connect.action.checking') : t('connect.action.check') }}
-          </button>
-          <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="access-edit" @click="openEntryDialog(host.host_id, null, e)"><Icon name="sliders" />{{ t('connect.action.edit') }}</button>
-          <button v-if="!e.retired" type="button" class="btn btn-sm" :aria-disabled="busy !== null" data-testid="access-retire" @click="retire(e)"><Icon name="power" />{{ t('connect.action.retire') }}</button>
+          <RowMenu :of="`${protocolName(t, e.protocol)} ${targetText(e, fallback)}`" :actions="actionsOf(e)" testid="access-row-menu" />
         </div>
       </li>
     </ul>
@@ -255,12 +253,17 @@ async function toggleRetired(): Promise<void> {
     <p v-else-if="ways.probedNothing && !ways.probing" class="field-hint" data-testid="access-probed-nothing" :data-outcome="ways.probeOutcome ?? ''">{{ nothingText(ways.probeOutcome) }}</p>
 
     <p v-if="status" class="message" :data-tone="status.tone" role="status" data-testid="access-status"><Icon :name="status.tone === 'danger' ? 'alert' : 'check'" /><span>{{ status.text }}</span></p>
-    <div class="actions access-tools">
-      <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="access-add" @click="openEntryDialog(host.host_id, null)"><Icon name="plus" />{{ t('connect.action.add') }}</button>
-      <button type="button" class="btn btn-sm" :aria-disabled="ways.probing" data-testid="access-probe" @click="probe()"><Icon name="refresh" />{{ t('connect.action.probe') }}</button>
-      <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="access-ask" @click="openAskAgent(host.host_id)"><Icon name="agent" />{{ t('connect.action.ask') }}</button>
-      <button type="button" class="btn btn-sm btn-quiet" :aria-pressed="ways.includeRetired" data-testid="access-retired-toggle" @click="toggleRetired()"><Icon name="check" />{{ t('connect.action.showRetired') }}</button>
+    <div v-if="viaChoices.length > 1" class="access-via" data-testid="access-via-field">
+      <label for="access-via">{{ t('connect.via.label') }}</label>
+      <span class="select-wrap">
+        <select id="access-via" v-model="via" name="access-via" class="input" aria-describedby="access-via-hint" data-testid="access-via">
+          <option v-for="c in viaChoices" :key="c.id" :value="c.id">{{ c.id === core ? t('connect.via.listing', { core: c.label }) : c.label }}</option>
+        </select>
+        <Icon name="chevronDown" />
+      </span>
+      <p id="access-via-hint" class="field-hint" data-testid="access-via-hint" :data-other="viaOther || undefined">
+        {{ viaOther ? t('connect.via.otherHint', { core: fromCore }) : t('connect.via.listingHint') }}
+      </p>
     </div>
-    <p class="field-hint">{{ t('connect.list.hint') }}</p>
   </section>
 </template>

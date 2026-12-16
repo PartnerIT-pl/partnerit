@@ -62,6 +62,8 @@ export interface AddedByPerson {
 export interface HostRow {
   host_id: string
   short_id: string
+  /** `cluster` or `cloud_account`; absent for a host. Such a row has no keys, no clones and no ways in (targets-api.ts). */
+  kind?: 'host' | 'cluster' | 'cloud_account'
   machine_name: string | null
   /** The address seen last. */
   address: string | null

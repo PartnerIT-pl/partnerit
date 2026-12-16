@@ -740,7 +740,7 @@ container and local test pages.
 <details>
 <summary><b>Systems, knowledge base and issues</b></summary>
 
-PartnerIT starts without any system. A host gets into the registry in two ways. An agent's first connection to it
+PartnerIT starts without any system. A host gets into the registry in three ways. An agent's first connection to it
 records it by the fingerprint of its SSH host key (or RDP certificate) and announces it with a notification and a count
 on Systems, never with a dialog that interrupts work. In the Systems view (Ctrl+Shift+K) you name a new system (name,
 issue prefix, area), assign the host to an existing one, attach it to a system another station already named, or decide
@@ -748,15 +748,22 @@ later. Hosts that share a host key under different names (copies of one image) s
 A Windows machine reached over both SSH and RDP is joined into one host when its collector reads the machine's own SSH
 host keys (in progress: not run on a real Windows host).
 
-The second way needs no connection: an agent that finds a system or a host (in an inventory, a configuration, a
+In the second way you write it down yourself: **Add host** in the Systems view takes an address and a port, and, when
+they help, the name to show, the name the machine reports and the system. Nothing connects. **Add system** makes a
+system without a host. When a similar system or host exists, the form names it and you choose: open the existing one,
+or add another. A host added by its address alone can be told from another one at the same address only by its machine
+name, so the form then asks for one. Both can be edited later from the menu on their page. The prefix of a system can
+change while it has no issue database; the address and the machine name of a host can change until a connection has
+identified it.
+
+The third way needs no connection either: an agent that finds a system or a host (in an inventory, a configuration, a
 monitoring panel, or because you named it) adds it by itself with `kb_add_system` (name, issue prefix, optional area,
 reason) and `kb_add_host` (address and port, optional machine name and system, where it was found), and can write
 notes, facts and issues for it in the same conversation. `kb_add_host` also places a known host in a system. You are
 not asked, but told: a notification, the count on Systems until you open the view, and a record in the audit log; the
-Systems view shows which agent added the entry, when and why. An agent cannot rename or delete a system, merge hosts or
-take a host out of a system. A host record cannot be deleted yet, by you either; you can take the host out of its
-system. When a similar system or host exists the tool refuses and lists it, and one conversation can add at most 10
-systems and 50 hosts. Such a host is marked "Not connected yet". Its first connection to the same address and port
+Systems view shows which agent added the entry, when and why. An agent cannot rename or delete a system, delete or merge
+hosts, or take a host out of a system. When a similar system or host exists the tool refuses and lists it, and one conversation can add at most 10
+systems and 50 hosts. A host nobody has connected to, added by an agent or by you, is marked "Not connected yet". Its first connection to the same address and port
 completes the same record with the host key or certificate, so its notes stay; that connection still asks you about the
 unknown key as always. When a machine with another name answers at the address, it becomes a host of its own and the
 added one keeps waiting.
@@ -775,8 +782,17 @@ which core to use.
 
 The Linux collectors are verified in Debian and Rocky Linux containers; the FreeBSD ones were not run on a real host;
 the Windows ones were run on Windows 11 without administrator's rights (`windows.features`, which needs them, not yet).
-The Systems view shows each system's generated `ARCHITECTURE.md`, its facts, its notes and the collection settings.
-A system can be deleted for good, whatever it holds: in the Systems view, choose **Delete system…** and type the
+The Systems view (Ctrl+Shift+K) opens with the keyboard in **Find**: a few letters of a name, an address, a system or its
+prefix and Enter show the host. Its page has the address, the ways in and the newest notes first, then the generated
+document and the facts, and at the end **Manage** with the host's systems, the collection settings (only the collectors
+that fit its operating system; the rest are under "Other systems") and the history. You can write notes of your own there,
+and change or delete them; everybody else's notes are read-only. A note that holds a secret is refused. When the note
+was changed on another device meanwhile, you see that version before you choose which one stays.
+
+**Delete host…** in the menu of a host's page shows first what goes: its entry, its facts, ways in and notes. You type
+the host's name to confirm. Issues about it stay, without its name, and so do the audit log and the trusted SSH keys. While
+this core has an open session to the host, it cannot be deleted. A later connection to the machine adds it again.
+A system can be deleted for good, whatever it holds: choose **Delete system…** in the menu of its page and type the
 system's name to confirm (the core command is `registry_system_delete`). Its hosts go back to "Hosts without a system",
 and its notes, generated document, collection settings and issue database are removed on the core and, through the
 synchronisation, on the server, which also refuses later uploads about it. Another core that still holds the system
@@ -790,7 +806,8 @@ core that Check and the probe run through (by default the core that lists the ho
 shown marked "not stored" and is gone at the next reading; the first time a host is shown, the core checks its
 default ports once and offers what answered (a host name is looked up as `ssh` would, so an alias of your `~/.ssh/config` works); when
 it has nothing to add it says why: what answered is already listed, the name does not resolve from that core, the host
-has no address, or nothing answered. **Add…** records a way in yourself (no password field: the window asks for the
+has no address, or nothing answered. Check, editing and retiring a way in are in the menu of its row; the probe can be repeated from the menu of the list.
+**Add…** records a way in yourself (no password field: the window asks for the
 password when it connects); added from the Connect dialog, it is chosen there at once. "Ask an agent to find it" sends a prepared task, which you can edit first, to an agent
 running in a tab on any linked core, as if you typed it and pressed Enter; or it starts a new agent on the core in use
 (the CLI and directory last chosen in Start agent) and sends the task when its prompt is ready. A question the CLI itself shows (such as folder trust) holds

@@ -74,7 +74,8 @@
 # The kb case (job-q45.6, job-q45.4) runs the question about a new host and the Systems view against the same kind of
 # container, free, in a data directory of its own (so the container's host is new to its registry): a connect records
 # the host without asking, the Systems view opens its question, which names a new system, the view lists it, shows its
-# document and saves a switched-off collector; last, the connect must have been announced by a notification. Afterwards
+# document and saves a switched-off collector; the person writes, changes and deletes a note, and adds a host by hand and
+# deletes it by typing its name; last, the connect must have been announced by a notification. Afterwards
 # the script reads the registry file and the settings file.
 #
 # The rdp case (job-yd4.8, the page) runs the RDP questions, the sessions panel's RDP row and the desktop view against

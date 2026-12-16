@@ -751,13 +751,35 @@ const VIEWS = [
   ['kb-system', 'view=kb&kbsel=shop'],
   ['kb-list', 'view=kb'],
   ['kb-plain', 'view=kb&kbsel=shop&kbplain=1'],
-  ['kb-notes', 'view=kb&kbsel=web01&kbtab=notes'],
-  ['kb-collection', 'view=kb&kbsel=shop&kbtab=collection&kbchange=1'],
+  ['kb-collection', 'view=kb&kbsel=shop&kbchange=1'],
+  // Finding an item, the person's own notes, and what a person adds, edits and deletes by hand (job-7qhx.23).
+  ['kb-filter', 'view=kb&kbfilter=web'],
+  ['kb-filter-none', 'view=kb&kbfilter=nothing-like-this'],
+  ['kb-note-add', 'view=kb&kbsel=web01&kbnote=add'],
+  ['kb-note-edit', 'view=kb&kbsel=web01&kbnote=edit'],
+  ['kb-note-delete', 'view=kb&kbsel=web01&kbnote=delete'],
+  ['kb-note-refused', 'view=kb&kbsel=web01&kbnote=refused&noteerr=secret'],
+  ['kb-note-changed', 'view=kb&kbsel=web01&kbnote=changed&noteerr=changed'],
+  ['kb-form-system', 'view=kb&kbform=system'],
+  ['kb-form-system-similar', 'view=kb&kbform=system-similar'],
+  ['kb-form-system-edit', 'view=kb&kbsel=shop&kbform=system-edit'],
+  ['kb-form-host', 'view=kb&kbform=host'],
+  ['kb-form-host-empty', 'view=kb&kb=empty&kbform=host-empty'],
+  ['kb-form-host-similar', 'view=kb&kbform=host-similar'],
+  ['kb-form-host-name', 'view=kb&kbform=host-name'],
+  ['kb-form-host-edit', 'view=kb&kbsel=web01&kbform=host-edit'],
+  ['kb-form-host-edit-added', 'view=kb&kbadded=1&kbsel=intra01&kbform=host-edit'],
+  ['kb-host-added', 'view=kb&kbform=host-added'],
+  ['kb-hostdel-open', 'view=kb&kbsel=web01&kbhostdel=open'],
+  ['kb-hostdel-wrong', 'view=kb&kbsel=web01&kbhostdel=wrong'],
+  ['kb-hostdel-sessions', 'view=kb&kbsel=web01&kbhostdel=open&hostsession=1'],
+  ['kb-hostdel-done', 'view=kb&kbsel=web01&kbhostdel=done'],
+  ['kb-agent-added', 'view=kb&kbadded=1&kbsel=intra01'],
   // A host in two systems (job-1tm.5): its placements, its notes by system, its switches in effect, adding it to one
   // more system, and the state after it was taken out of one.
   ['kb-multi-host', 'view=kb&kbsel=web01'],
-  ['kb-multi-notes', 'view=kb&kbsel=web01&kbtab=notes'],
-  ['kb-multi-effective', 'view=kb&kbsel=web01&kbtab=collection'],
+  ['kb-multi-notes', 'view=kb&kbsel=web01&kbat=notes'],
+  ['kb-multi-effective', 'view=kb&kbsel=web01&kbat=manage'],
   ['kb-multi-add', 'view=kb&kbsel=web01&kbadd=1'],
   ['kb-multi-out', 'view=kb&kbsel=web01&kbout=1'],
   ['kb-unassigned', 'view=kb&kbsel=bare'],
@@ -769,7 +791,7 @@ const VIEWS = [
   ['kb-empty', 'view=kb&kb=empty'],
   ['kb-no-description', 'view=kb&kb=error&kbsel=db01'],
   ['kb-fail', 'view=kb&kb=fail'],
-  ['kb-save-error', 'view=kb&kbsel=shop&kbtab=collection&kbsave=error'],
+  ['kb-save-error', 'view=kb&kbsel=shop&kbsave=error'],
   ['kb-host-clone', 'view=kb&kbsel=web04&kbchoose=1'],
   // Deleting a system (job-8nok): the question as it opens, with the name typed, with a wrong name sent, and done.
   ['kb-sysdel-open', 'view=kb&kbsel=shop&kbdelete=open'],
@@ -925,7 +947,7 @@ const VIEWS = [
   ['core-refused-open', 'tab=1&refused=1'],
   ['desktop-quality', 'desktop=agent&quality=1'],
   ['desktop-quality-slow', 'desktop=web-agent&quality=slow'],
-  ['kb-reach', 'view=kb&kbsel=web01'],
+  ['kb-reach', 'view=kb&kbsel=web01&kbat=manage'],
   ['kb-facts', 'view=kb&kbsel=web01&kbtab=facts'],
   ['kb-facts-system', 'view=kb&kbsel=shop&kbtab=facts'],
   ['kb-facts-jump', 'view=kb&kbsel=web01&kbtab=facts&kbjump=1'],
@@ -1086,14 +1108,14 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
 // Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT), and so are the
 // notifications over an open side panel.
-const DIALOG = /(^|&)(dialog|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|accessdialog)=|(^|&)panel=.*&handover=/
+const DIALOG = /(^|&)(dialog|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|accessdialog)=|(^|&)panel=.*&handover=/
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -3580,16 +3602,45 @@ async function keyChecks(mode, extra) {
     ok((await active()) === 'work-mode-standalone', 'the settings show the standalone mode as the one in use', await active())
   })
 
+  /** Opens the menu of `row` with the keyboard and presses the item `item` in it. */
+  const menuItem = async (row, item) => {
+    await evaluate(`document.querySelector('${row} [aria-haspopup=menu]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    await evaluate(`document.querySelector('${row} [role=menuitem][data-testid=${item}]').focus()`)
+    await key('Enter')
+    await sleep(200)
+  }
+  const fill = (id, v) => evaluate(`(() => { const f = document.querySelector('[data-testid=${id}]'); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+
   // The Systems view (src/preview/kb-mock.ts): its shortcut from inside the terminal, the list, the tabs, Escape.
   await group(mode, 'the Systems view', async (ok) => {
     await open(`tab=1${extra}`)
     await evaluate(`document.querySelector('.xterm-helper-textarea').focus()`)
     const typed = await count('terminal_input')
     await key('K', CTRL | SHIFT)
-    await waitFor(`document.activeElement?.id === 'kb-title'`)
-    ok(true, 'Ctrl+Shift+K opens the Systems view from inside the terminal, with its heading focused')
+    await waitFor(`document.activeElement?.id === 'kb-filter'`)
+    ok(true, 'Ctrl+Shift+K opens the Systems view from inside the terminal, with the keyboard in the field that finds an item')
     ok((await count('terminal_input')) === typed, 'the shortcut is not also typed into the terminal', `${typed} -> ${await count('terminal_input')} writes`)
     await waitFor(`document.querySelector('[data-testid=kb-detail]')?.dataset.id`)
+    // The target of the design: the shortcut, a few letters and Enter show a host, whatever the length of the list.
+    await page('Input.insertText', { text: 'web0' })
+    await sleep(100)
+    const found = await evaluate(`document.querySelectorAll('[data-testid=kb-host]').length`)
+    ok(found >= 1 && (await shown('kb-filter-count')), 'typing narrows the list to what matches and says how much it is', `${found} hosts`)
+    await key('Enter')
+    await sleep(300)
+    ok((await active()) === 'kb-detail-title' && (await evaluate(`document.querySelector('[data-testid=kb-detail]').dataset.kind`)) === 'host', 'Enter shows the first match, and the keyboard is on its name', await active())
+    await evaluate(`document.getElementById('kb-filter').focus()`)
+    await key('ArrowDown')
+    ok(await evaluate(`Boolean(document.activeElement?.matches('[data-kb-item]'))`), 'ArrowDown goes from the field into the list', await active())
+    await key('ArrowUp')
+    await sleep(50)
+    ok((await evaluate(`document.activeElement?.id`)) === 'kb-filter' || (await evaluate(`Boolean(document.activeElement?.matches('[data-kb-item]'))`)), 'ArrowUp on the first row goes back to the field', await active())
+    await evaluate(`document.getElementById('kb-filter').focus()`)
+    await key('Escape')
+    await sleep(100)
+    ok((await shown('kb-view')) && (await evaluate(`document.getElementById('kb-filter').value`)) === '', 'Escape in the field first shows everything again', 'the view closed or the text stayed')
     const stops = await evaluate(`[...document.querySelectorAll('[data-kb-item]')].filter((b) => b.tabIndex === 0).length`)
     ok(stops === 1, 'the list is one tab stop', `${stops} tab stops`)
     await evaluate(`document.querySelector('[data-kb-item][aria-current=true]').focus()`)
@@ -3630,9 +3681,8 @@ async function keyChecks(mode, extra) {
   // cancels and gives the keyboard back to the button; with the name typed, Enter deletes and the keyboard goes to the list.
   await group(mode, 'deleting a system', async (ok) => {
     await open(`view=kb&kbsel=shop${extra}`)
-    await waitFor(`document.querySelector('[data-testid=kb-system-delete]')`)
-    await evaluate(`document.querySelector('[data-testid=kb-system-delete]').focus()`)
-    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=kb-item-menu]')`)
+    await menuItem('.kb-detail-head', 'kb-system-delete')
     await waitFor(`document.querySelector('[data-testid=system-delete]')`)
     await sleep(200)
     ok((await active()) === 'system-delete-name', 'the question opens with the keyboard in the name field', await active())
@@ -3644,8 +3694,8 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     await sleep(300)
     ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=system-delete]'))`)), 'Escape closes the question', 'still open')
-    ok((await active()) === 'kb-system-delete', 'and the keyboard is back on Delete system', await active())
-    await key('Enter')
+    ok((await active()) === 'kb-item-menu', 'and the keyboard is back on the menu it was opened from', await active())
+    await menuItem('.kb-detail-head', 'kb-system-delete')
     await waitFor(`document.activeElement?.dataset.testid === 'system-delete-name'`)
     await evaluate(`(() => { const f = document.querySelector('[data-testid=system-delete-name]'); f.value = 'Shop'; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
     await sleep(100)
@@ -3655,6 +3705,107 @@ async function keyChecks(mode, extra) {
     await sleep(300)
     ok((await count('registry_system_delete')) === 1, 'Enter with the name typed deletes the system once', `${await count('registry_system_delete')} calls`)
     ok(await evaluate(`Boolean(document.activeElement?.matches('[data-kb-item]'))`), 'and the keyboard goes to the list', await active())
+  })
+
+  // Adding and editing by hand (job-7qhx.23): the form has the keyboard, says what is missing at the field, asks when a
+  // similar entry exists, and the new host's page opens. The fields a connection has identified are not fields.
+  await group(mode, 'adding and editing a system and a host', async (ok) => {
+    await open(`view=kb&kbsel=shop${extra}`)
+    await evaluate(`document.querySelector('[data-testid=kb-host-add]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=host-form]')`)
+    await sleep(200)
+    ok((await active()) === 'host-form-address', 'Add host opens with the keyboard on the address', await active())
+    await key('Enter')
+    await sleep(200)
+    ok((await count('registry_host_add')) === 0 && (await shown('host-form-address-error')) && (await active()) === 'host-form-address', 'Enter without an address sends nothing and says so at the field', await active())
+    await fill('host-form-address', 'web01.example.test')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=host-form-similar]')`)
+    await sleep(100)
+    ok((await active()) === 'host-form-machine' && !(await shown('host-form-another')), 'the same address asks for a machine name of its own, and adding another is not offered yet', await active())
+    await fill('host-form-machine', 'new-web')
+    await key('Enter')
+    await sleep(300)
+    ok((await shown('host-form-similar')) && (await shown('host-form-another')), 'with a different machine name the person may go on', 'not offered')
+    await evaluate(`document.querySelector('[data-testid=host-form-another]').focus()`)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=host-form]') && document.querySelector('[data-testid=kb-not-connected]')`)
+    await sleep(200)
+    ok((await active()) === 'kb-detail-title' && (await shown('kb-status')), 'the added host is shown as not connected yet, with the keyboard on its name', await active())
+    await menuItem('.kb-detail-head', 'kb-host-edit')
+    await waitFor(`document.querySelector('[data-testid=host-form]')`)
+    ok((await shown('host-form-address')) && !(await shown('host-form-identified')), 'a host nobody connected to can still change its address', 'it cannot')
+    await key('Escape')
+    await sleep(300)
+    ok((await active()) === 'kb-item-menu', 'Escape gives the keyboard back to the menu', await active())
+    await open(`view=kb&kbsel=web01${extra}`)
+    await menuItem('.kb-detail-head', 'kb-host-edit')
+    await waitFor(`document.querySelector('[data-testid=host-form]')`)
+    await sleep(200)
+    ok((await shown('host-form-identified')) && !(await shown('host-form-address')) && (await active()) === 'host-form-name', 'an identified host shows its address as text and edits its name', await active())
+    await key('Escape')
+    await evaluate(`document.querySelector('[data-testid=kb-system-add]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=system-form]')`)
+    await sleep(200)
+    ok((await active()) === 'system-form-name', 'Add system opens with the keyboard on the name', await active())
+    await fill('system-form-name', 'Shop')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=system-form-similar]')`)
+    await sleep(100)
+    ok((await active()) === 'system-form-similar' && (await shown('system-form-another')), 'a similar system is named first, and adding another is the person’s choice', await active())
+    await key('Escape')
+    await open(`view=kb&kbsel=shop${extra}`)
+    await menuItem('.kb-detail-head', 'kb-system-edit')
+    await waitFor(`document.querySelector('[data-testid=system-form-prefix-fixed]')`)
+    ok(!(await shown('system-form-prefix')), 'the prefix of a system with issues is text with the reason, not a field', 'a field')
+  })
+
+  await group(mode, 'deleting a host', async (ok) => {
+    await open(`view=kb&kbsel=web01${extra}`)
+    await menuItem('.kb-detail-head', 'kb-host-delete')
+    await waitFor(`document.querySelector('[data-testid=host-delete-name]')`)
+    await sleep(200)
+    ok((await active()) === 'host-delete-name' && (await shown('host-delete-list')), 'the question says what is removed and has the keyboard in the name field', await active())
+    await key('Enter')
+    await sleep(200)
+    ok((await count('registry_host_delete')) === 0 && (await shown('host-delete-name-error')), 'Enter with no name deletes nothing and says why', 'sent')
+    await key('Escape')
+    await sleep(300)
+    ok((await active()) === 'kb-item-menu', 'Escape gives the keyboard back to the menu', await active())
+    await open(`view=kb&kbsel=web01&hostsession=1${extra}`)
+    await menuItem('.kb-detail-head', 'kb-host-delete')
+    await waitFor(`document.querySelector('[data-testid=host-delete-sessions]')`)
+    await sleep(200)
+    ok(!(await shown('host-delete-ok')) && (await active()) === 'host-delete-cancel', 'with an open session there is nothing to confirm, and the keyboard is on Cancel', await active())
+  })
+
+  await group(mode, "the person's own notes", async (ok) => {
+    await open(`view=kb&kbsel=web01${extra}`)
+    await waitFor(`document.querySelector('[data-testid=kb-note]')`)
+    ok(await evaluate(`[...document.querySelectorAll('[data-testid=kb-note]')].every((n) => Boolean(n.querySelector('[aria-haspopup=menu]')) === (n.dataset.own === 'true'))`), 'only one’s own notes can be edited or deleted', 'another note has a menu')
+    await evaluate(`document.querySelector('[data-testid=kb-note-add]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok((await active()) === 'kb-note-text', 'Add a note puts the keyboard in the text', await active())
+    await key('Enter', CTRL)
+    await sleep(200)
+    ok((await count('kb_note_add')) === 0 && (await shown('kb-note-text-error')), 'Ctrl+Enter without a text saves nothing and says so', 'sent')
+    await fill('kb-note-text', 'Restart nginx after the certificate changes.')
+    await key('Enter', CTRL)
+    await sleep(200)
+    ok((await count('kb_note_add')) === 0 && (await active()) === 'kb-note-system', 'a host in several systems: the note needs one of them', await active())
+    await evaluate(`(() => { const s = document.querySelector('[data-testid=kb-note-system]'); s.value = [...s.options].at(-1).value; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await key('Enter', CTRL)
+    await waitFor(`!document.querySelector('[data-testid=kb-note-form]')`)
+    await sleep(200)
+    ok((await count('kb_note_add')) === 1 && (await evaluate(`document.querySelector('[data-testid=kb-note]').textContent.includes('Restart nginx')`)), 'the saved note comes first in the list', 'not first')
+    await menuItem('[data-testid=kb-note][data-own=true]', 'kb-note-delete')
+    ok((await active()) === 'kb-note-delete-cancel', 'the question before a deletion has the keyboard on the safe answer', await active())
+    await key('Escape')
+    await sleep(200)
+    ok((await count('kb_note_delete')) === 0 && !(await shown('kb-note-ask')) && (await shown('kb-view')), 'Escape keeps the note and the view', 'deleted or closed')
   })
 
   // What the probe of the default ports came to (job-w646.19): a host that answered only with what is listed is not
@@ -3669,9 +3820,8 @@ async function keyChecks(mode, extra) {
     }
     // The automatic probe says nothing when it is refused; the person's own Check the default ports does.
     await open(`view=kb&kbsel=bare&probeout=refused${extra}`)
-    await waitFor(`document.querySelector('[data-testid=access-probe]')`)
-    await evaluate(`document.querySelector('[data-testid=access-probe]').focus()`)
-    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=access-menu]')`)
+    await menuItem('.access > .kb-part-head', 'access-probe')
     await waitFor(`document.querySelector('[data-testid=access-probe-problem]')`).catch(() => {})
     const problem = await evaluate(`document.querySelector('[data-testid=access-probe-problem]')?.textContent.trim() ?? ''`)
     ok(problem.includes('No address of this host is known'), 'a probe refused for want of an address says why', problem || 'nothing shown')

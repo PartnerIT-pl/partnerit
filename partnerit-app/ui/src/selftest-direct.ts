@@ -248,12 +248,12 @@ export async function directCase(k: DirectKit): Promise<void> {
     const out: string[] = []
     const check = async (protocol: string, port: number | undefined, status: string) => {
       const row = entryOf(protocol, port)!
-      ;(row.querySelector('[data-testid=access-check-button]') as HTMLButtonElement).click()
+      pressInRowMenu(row, 'access-check-button')
       await waitFor(`the check of the ${protocol} entry`, () => entryOf(protocol, port)?.querySelector('[data-testid=access-check]'), 20000)
       const after = entryOf(protocol, port)!
       if (after.dataset.check !== status) throw new Error(`${protocol}${port ? `:${port}` : ''} checked as ${after.dataset.check} ("${after.querySelector('[data-testid=access-check]')?.textContent?.trim()}"), expected ${status}`)
       out.push(`${protocol}: ${after.querySelector('[data-testid=access-check]')?.textContent?.trim()}`)
-      await waitFor('the check to be over', () => !document.querySelector('[data-testid=access-check-button][aria-disabled=true]'), 10000)
+      await waitFor('the check to be over', () => !byId('access-checking'), 10000)
     }
     await check('ssh', ssh.port, 'answers')
     await check('rdp', rdp.port, 'answers')

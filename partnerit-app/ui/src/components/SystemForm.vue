@@ -1,0 +1,154 @@
+<script setup lang="ts">
+// "Add system" and "Edit system" (job-7qhx.23): the name, the prefix of its issues and, when systems are grouped, its area.
+// A form in a native modal dialog (forms/forms, ui-components/dialog), the same fields and rules as in the question about
+// a new host (HostSystemDialog.vue).
+//
+// Adding: the prefix is proposed from the name until the person writes their own. When systems with a similar name
+// exist, nothing was created; the form names them and offers to add this one all the same.
+// Editing: the prefix starts the identifiers of the system's issues, so once the system has issues it cannot change. Then
+// it is shown as text with the reason, not as a field that refuses (the core says which, `registry_system_edit_info`).
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { asApiError, type ApiError } from '../api'
+import { kbApi, type SystemEditInfo, type SystemHead, type SystemRow } from '../kb-api'
+import { kbErrorText } from '../kb-text'
+import { addSystem, updateSystem } from '../registry'
+import FormField from './ui/FormField.vue'
+import Icon from './ui/Icon.vue'
+import ModalDialog from './ui/ModalDialog.vue'
+
+const props = defineProps<{ system: SystemRow | null }>()
+const emit = defineEmits<{ cancel: []; /** `added`: it is new; `documentLater`: its document will be written later. */ saved: [system: SystemHead, added: boolean, documentLater: boolean]; show: [id: string] }>()
+const { t, te } = useI18n()
+const form = ref<HTMLFormElement | null>(null)
+const f = reactive({ name: props.system?.name ?? '', prefix: props.system?.prefix ?? '', area: props.system?.area ?? '' })
+const errors = reactive<Record<'name' | 'prefix' | 'area', string | null>>({ name: null, prefix: null, area: null })
+const problem = ref<string | null>(null)
+const similar = ref<SystemHead[]>([])
+const busy = ref(false)
+const ownPrefix = ref(false)
+const info = ref<SystemEditInfo | null>(null)
+const prefixFixed = computed(() => Boolean(props.system && info.value && !info.value.prefix_editable))
+
+onMounted(async () => {
+  if (!props.system) return
+  // Without the answer the prefix stays a field, and the core refuses a change it cannot make.
+  info.value = await kbApi.systemEditInfo(props.system.id).catch(() => null)
+})
+
+const proposed = (name: string) =>
+  name
+    .normalize('NFD')
+    .toLowerCase()
+    .replace(/ł/g, 'l')
+    .replace(/[^a-z0-9]+/g, '')
+    .replace(/^[0-9]+/, '')
+    .slice(0, 12)
+function onName(): void {
+  errors.name = null
+  similar.value = []
+  if (!props.system && !ownPrefix.value) {
+    f.prefix = proposed(f.name)
+    errors.prefix = null
+  }
+}
+
+/** The rules of the registry (partnerit-systems), checked here so that the person hears about them first. */
+function validate(): boolean {
+  const name = f.name.trim()
+  errors.name = !name ? t('registry.dialog.error.nameRequired') : [...name].length > 100 ? t('registry.dialog.error.nameLong') : null
+  errors.prefix = prefixFixed.value || /^[a-z][a-z0-9]{1,11}$/.test(f.prefix.trim()) ? null : t('registry.dialog.error.prefix')
+  errors.area = !f.area.trim() || /^[a-z0-9][a-z0-9_-]{0,62}$/.test(f.area.trim()) ? null : t('registry.dialog.error.area')
+  return !errors.name && !errors.prefix && !errors.area
+}
+
+function refuse(e: ApiError): void {
+  const field = typeof e.data?.field === 'string' ? e.data.field : ''
+  const secret = typeof e.data?.detail === 'string' && e.data.detail.includes('secret')
+  if (e.code === 'registry_prefix_taken') errors.prefix = t('registry.dialog.error.prefixTaken', { prefix: f.prefix.trim() })
+  else if (e.code === 'system_prefix_fixed') errors.prefix = kbErrorText(t, te, e)
+  else if (e.code === 'registry_invalid' && field === 'prefix') errors.prefix = t('registry.dialog.error.prefix')
+  else if (e.code === 'registry_invalid' && field.startsWith('area')) errors.area = t('registry.dialog.error.area')
+  else if (e.code === 'registry_invalid') errors.name = t(secret ? 'registry.dialog.error.nameSecret' : 'registry.dialog.error.nameRefused')
+  else problem.value = kbErrorText(t, te, e)
+}
+
+async function focusError(): Promise<void> {
+  await nextTick()
+  form.value?.querySelector<HTMLElement>('[aria-invalid=true]')?.focus()
+}
+
+async function save(another = false): Promise<void> {
+  if (busy.value) return
+  problem.value = null
+  if (!validate()) return focusError()
+  busy.value = true
+  const [name, prefix, area] = [f.name.trim(), f.prefix.trim(), f.area.trim()]
+  try {
+    if (props.system) {
+      const done = await updateSystem({ system: props.system.id, name, area, ...(prefixFixed.value ? {} : { prefix }) })
+      emit('saved', done.system, false, Boolean(done.document_error))
+      return
+    }
+    const done = await addSystem(name, prefix, area || null, another)
+    if (done.state === 'added') {
+      emit('saved', done.system, true, Boolean(done.document_error))
+      return
+    }
+    similar.value = done.systems
+    await nextTick()
+    form.value?.querySelector<HTMLElement>('[data-testid=system-form-similar]')?.focus()
+  } catch (e) {
+    refuse(asApiError(e))
+    await focusError()
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <ModalDialog labelledby="system-form-title" @cancel="emit('cancel')" @dismissed="emit('cancel')">
+    <form ref="form" class="modal-body" novalidate data-testid="system-form" :data-edit="Boolean(system) || undefined" @submit.prevent="save()">
+      <div class="modal-head">
+        <Icon name="layers" />
+        <h2 id="system-form-title">{{ system ? t('kb.system.editTitle', { name: system.name }) : t('kb.add.system') }}</h2>
+      </div>
+      <FormField id="system-form-name" :label="t('registry.dialog.field.name')" :hint="t('registry.dialog.field.nameHint')" :error="errors.name" error-testid="system-form-name-error">
+        <template #default="{ describedby, invalid }">
+          <input id="system-form-name" v-model="f.name" class="input" type="text" name="system-name" autocomplete="off" autofocus :aria-describedby="describedby" :aria-invalid="invalid" data-testid="system-form-name" @input="onName()" />
+        </template>
+      </FormField>
+      <div v-if="prefixFixed" class="field" data-testid="system-form-prefix-fixed" :data-reason="info?.prefix_reason">
+        <p class="field-label">{{ t('registry.dialog.field.prefix') }}</p>
+        <p class="field-fixed"><code>{{ f.prefix }}</code></p>
+        <p class="field-note">{{ t(info?.prefix_reason === 'issues' ? 'kb.system.prefixIssues' : 'kb.system.prefixUnknown') }}</p>
+      </div>
+      <FormField v-else id="system-form-prefix" :label="t('registry.dialog.field.prefix')" :hint="t('registry.dialog.field.prefixHint')" :error="errors.prefix" error-testid="system-form-prefix-error">
+        <template #default="{ describedby, invalid }">
+          <input id="system-form-prefix" v-model="f.prefix" class="input host-prefix" type="text" name="system-prefix" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="system-form-prefix" @input="(ownPrefix = true), (errors.prefix = null)" />
+        </template>
+      </FormField>
+      <FormField id="system-form-area" :label="t('registry.dialog.field.area')" optional :hint="t('registry.dialog.field.areaHint')" :error="errors.area" error-testid="system-form-area-error">
+        <template #default="{ describedby, invalid }">
+          <input id="system-form-area" v-model="f.area" class="input" type="text" name="system-area" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="system-form-area" @input="errors.area = null" />
+        </template>
+      </FormField>
+      <div v-if="similar.length" class="message" data-tone="warning" role="alert" tabindex="-1" data-testid="system-form-similar">
+        <Icon name="alert" />
+        <div class="stack">
+          <p>{{ t('kb.system.similar') }}</p>
+          <ul class="kb-similar">
+            <li v-for="s in similar" :key="s.id"><button type="button" class="btn-link" data-testid="system-form-similar-show" @click="emit('show', s.id)">{{ s.name }}</button> <code class="kb-item-tag">{{ s.prefix }}</code></li>
+          </ul>
+        </div>
+      </div>
+      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="system-form-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+      <div class="actions">
+        <button type="button" class="btn" data-testid="system-form-cancel" @click="emit('cancel')">{{ t('registry.dialog.cancel') }}</button>
+        <button v-if="similar.length" type="button" class="btn" :aria-disabled="busy" data-testid="system-form-another" @click="save(true)">{{ t('kb.system.another') }}</button>
+        <button v-else type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="system-form-save">{{ system ? t('kb.system.save') : t('kb.add.system') }}</button>
+      </div>
+    </form>
+  </ModalDialog>
+</template>

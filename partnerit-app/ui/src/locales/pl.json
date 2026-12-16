@@ -1432,7 +1432,8 @@
       "by": "Przez agenta {agent}, {time}: „{why}”",
       "toastOne": "Agent dodał: {name}",
       "toastMany": "Agenci dodali systemy i hosty: {n}, ostatnio {name}",
-      "toastText": "Wpisał to {agent} w widoku Systemy, bez łączenia się z hostem."
+      "toastText": "Wpisał to {agent} w widoku Systemy, bez łączenia się z hostem.",
+      "byPerson": "Dodane przez: {user}, {time}"
     },
     "host": {
       "address": "Adres",
@@ -1594,18 +1595,22 @@
       "registry_error": "Nie udało się zmienić rejestru. Nic nie przepadło; spróbuj ponownie.",
       "system_name_mismatch": "Wpisana nazwa nie jest nazwą systemu. Wpisz ją dokładnie tak, jak wyżej; nic nie zostało usunięte.",
       "system_not_found": "Ten system już nie istnieje: mógł zostać usunięty gdzie indziej. Lista została odczytana ponownie.",
-      "system_busy": "Rdzeń wykonuje teraz polecenie na bazie zgłoszeń tego systemu. Nic nie zostało usunięte; spróbuj ponownie, gdy polecenie się zakończy."
+      "system_busy": "Rdzeń wykonuje teraz polecenie na bazie zgłoszeń tego systemu. Nic nie zostało usunięte; spróbuj ponownie, gdy polecenie się zakończy.",
+      "registry_host_identified": "Połączenie rozpoznało już tego hosta, więc adresu i nazwy maszyny nie można zmienić ręcznie.",
+      "registry_not_a_host": "To klaster albo konto w chmurze, a nie host. Nic nie zmieniono.",
+      "system_prefix_fixed": "Prefiksu nie można zmienić: zaczynają się od niego identyfikatory zgłoszeń tego systemu.",
+      "host_name_mismatch": "Wpisana nazwa nie jest nazwą hosta. Wpisz ją dokładnie tak, jak wyżej; nic nie zostało usunięte.",
+      "host_session_open": "Z tym hostem są otwarte sesje. Najpierw je zakończ; nic nie zostało usunięte."
     }
   },
   "kb": {
     "entry": "Systemy",
     "title": "Systemy",
     "close": "Zamknij",
-    "intro": "Systemy i hosty tej stacji, to, co baza wiedzy o nich wie, i to, co wolno z nich zbierać.",
     "overviewProblem": "Nie można teraz odczytać opisów: {reason} Systemy i hosty są pokazane bez nich.",
     "none": {
       "title": "Nie ma jeszcze żadnego systemu ani hosta.",
-      "hint": "Host zostaje zapisany przy pierwszym udanym połączeniu z nim. Wtedy wskazujesz, do jakiego systemu należy, a jego opis rośnie tutaj w miarę zbierania faktów i dodawania notatek."
+      "hint": "Dodaj hosta po adresie albo połącz się z nim: pierwsze połączenie zapisze go tutaj. Agenci też dopisują to, co znajdą. Pod każdym hostem zbierają się potem notatki i fakty."
     },
     "list": {
       "label": "Systemy i hosty",
@@ -1613,13 +1618,9 @@
       "unassigned": "Hosty bez systemu",
       "noSystems": "Nie ma jeszcze systemów.",
       "noUnassigned": "Każdy host ma system.",
-      "hosts": "Hosty: {n}",
-      "facts": "Fakty: {n}",
       "notes": "Notatki: {n}",
-      "notDescribed": "jeszcze bez opisu",
       "notConnected": "jeszcze bez połączenia",
-      "new": "Nowy",
-      "alsoIn": "także w: {systems}"
+      "new": "Nowy"
     },
     "detail": {
       "back": "Wszystkie systemy i hosty",
@@ -1631,13 +1632,12 @@
       "unassigned": "{host} został wyjęty z systemu {system}. Jego notatki z tego systemu zostają tam i pokażą się znowu, gdy host wróci.",
       "documentsLater": "Dokumenty zostaną zapisane ponownie przy następnym połączeniu albo zbieraniu.",
       "add": "Dodaj do systemu…",
-      "unassignedLast": "{host} został wyjęty z systemu {system} i czeka w grupie „Hosty bez systemu”. Jego notatki z tego systemu zostają tam i pokażą się znowu, gdy host wróci."
+      "unassignedLast": "{host} został wyjęty z systemu {system} i czeka w grupie „Hosty bez systemu”. Jego notatki z tego systemu zostają tam i pokażą się znowu, gdy host wróci.",
+      "in": "W systemach:"
     },
     "tabs": {
-      "label": "Opis",
+      "label": "Dokument i fakty",
       "document": "Dokument",
-      "notes": "Notatki",
-      "collection": "Zbieranie",
       "facts": "Fakty"
     },
     "document": {
@@ -1655,8 +1655,7 @@
       "agent": "{cli}, rozmowa {id}",
       "imported": "Pobrana z serwera {time}",
       "importedFrom": "Pobrana z serwera (urządzenie {device}) {time}",
-      "none": "Nie ma jeszcze notatek.",
-      "noneHint": "Obserwacje i wnioski dodają ludzie i agenci; agenci narzędziem kb_note.",
+      "none": "Nie ma jeszcze notatek. Ty i agenci możecie zapisywać tu to, co zauważycie.",
       "refs": "Dotyczy:",
       "redacted": "Wykryte sekrety pokazane jako znaczniki: {n}",
       "kind": {
@@ -1667,9 +1666,46 @@
         "observation": "Jak to stwierdzono:",
         "conclusion": "Na podstawie:"
       },
-      "inSystem": "W systemie {system}",
-      "unplaced": "Sprzed przypisania do systemu",
-      "noneHintHost": "Obserwacje i wnioski dodają ludzie i agenci; agenci narzędziem kb_note. Notatki z systemu, z którego host wyjęto, zostają tam i pokażą się znowu, gdy host wróci."
+      "inSystem": "system {system}",
+      "unplaced": "sprzed przypisania do systemu",
+      "title": "Notatki",
+      "add": "Dodaj notatkę",
+      "you": "Ty",
+      "yours": "Twoja notatka, {time}",
+      "edited": "zmieniona {time}",
+      "edit": "Edytuj notatkę",
+      "delete": "Usuń notatkę…",
+      "deleteAsk": "Usunąć tę notatkę na wszystkich urządzeniach? Nie da się tego cofnąć.",
+      "keep": "Zostaw",
+      "deleteOk": "Usuń notatkę",
+      "deleted": "Notatka została usunięta.",
+      "saved": "Notatka została zapisana.",
+      "all": "Pokaż wszystkie notatki ({n})",
+      "fewer": "Pokaż mniej",
+      "elsewhere": "Twoja notatka o {name} nie jest zapisana.",
+      "elsewhereGo": "Przejdź do notatki",
+      "discard": "Odrzuć ją",
+      "field": {
+        "text": "Twoja notatka",
+        "textEdit": "Edytuj swoją notatkę",
+        "system": "System",
+        "systemHint": "Host należy do kilku systemów; notatka należy do jednego z nich.",
+        "kind": "Czym jest",
+        "observation": "Obserwacja: coś, co widać",
+        "conclusion": "Wniosek: coś, co z czegoś wynika",
+        "basis": {
+          "observation": "Jak to stwierdzono",
+          "conclusion": "Na czym się opiera"
+        }
+      },
+      "textNeeded": "Najpierw napisz notatkę.",
+      "systemNeeded": "Wybierz system, do którego należy notatka.",
+      "tooLong": "Ta notatka jest za długa, limit to około 4000 znaków. Skróć ją albo podziel na dwie.",
+      "save": "Zapisz notatkę",
+      "cancel": "Anuluj",
+      "changedElsewhere": "Ktoś w międzyczasie zmienił tę notatkę na innym urządzeniu. Teraz brzmi:",
+      "overwrite": "Zastąp ją moim tekstem",
+      "takeStored": "Zostaw zapisaną"
     },
     "collection": {
       "legend": "Zbieranie",
@@ -1686,7 +1722,9 @@
       "changed": "Zmiany nie są zapisane.",
       "saved": "Zapisane. Obowiązuje od następnego zbierania.",
       "ownTitle": "Przełączniki hosta {host}",
-      "offIn": "Wyłączony w: {systems}"
+      "offIn": "Wyłączony w: {systems}",
+      "other": "Inne systemy operacyjne",
+      "otherOff": "(wyłączone: {n})"
     },
     "platform": {
       "linux": "Linux",
@@ -1758,7 +1796,13 @@
       "kb_access_unknown_fact": "Ta wartość zmieniła się w międzyczasie. Obejrzyj wpis jeszcze raz i potwierdź go ponownie.",
       "access_check_unsupported": "Tego rodzaju wpisu nie da się sprawdzić; czy działa, pokaże połączenie.",
       "access_check_no_target": "Wpis nie ma adresu do sprawdzenia. Dodaj mu adres albo zapisz własny adres hosta.",
-      "access_probe_no_address": "Nie znamy żadnego adresu tego hosta, więc nie da się sprawdzić jego domyślnych portów."
+      "access_probe_no_address": "Nie znamy żadnego adresu tego hosta, więc nie da się sprawdzić jego domyślnych portów.",
+      "kb_note_secret": "Notatka zawiera coś, co wygląda na hasło, klucz albo token. Usuń to: sekretów się tu nie przechowuje.",
+      "kb_note_system_required": "Wybierz system, do którego należy notatka.",
+      "kb_note_not_in_system": "Host nie należy już do tego systemu. Wybierz inny.",
+      "kb_note_unknown": "Tej notatki już nie ma: usunięto ją na innym urządzeniu.",
+      "kb_note_not_yours": "Notatkę może zmienić i usunąć tylko jej autor.",
+      "kb_note_changed": "Notatkę zmieniono w międzyczasie na innym urządzeniu. Nic nie usunięto; najpierw przeczytaj ją ponownie."
     },
     "placements": {
       "title": "Systemy tego hosta",
@@ -1865,7 +1909,98 @@
       "doneHosts": "Wyjęte z niego hosty: {n}. Te, które nie należą do innego systemu, są w grupie „Hosty bez systemu”.",
       "doneBoth": "Usunięto jego bazę wiedzy i bazę zgłoszeń.",
       "doneKnowledge": "Usunięto jego bazę wiedzy.",
-      "doneIssues": "Usunięto jego bazę zgłoszeń."
+      "doneIssues": "Usunięto jego bazę zgłoszeń.",
+      "hostLeadServer": "PartnerIT usunie jego wpis na tym komputerze i na serwerze:",
+      "hostLeadLocal": "PartnerIT usunie jego wpis na tym komputerze:"
+    },
+    "find": {
+      "label": "Szukaj",
+      "example": "nazwa, adres lub system",
+      "count": "Znaleziono: systemy {systems}, hosty {hosts}",
+      "none": "Nic nie pasuje do „{text}”.",
+      "clear": "Pokaż wszystko"
+    },
+    "add": {
+      "system": "Dodaj system",
+      "host": "Dodaj hosta"
+    },
+    "members": {
+      "title": "Hosty",
+      "none": "W tym systemie nie ma jeszcze żadnego hosta.",
+      "connect": "Połącz z {host}",
+      "all": "Pokaż wszystkie hosty ({n})",
+      "fewer": "Pokaż mniej"
+    },
+    "manage": {
+      "host": "Zarządzaj: systemy, zbieranie, historia",
+      "system": "Zarządzaj: zbieranie, historia",
+      "collection": "Zbieranie faktów",
+      "history": "Historia"
+    },
+    "system": {
+      "edit": "Edytuj system…",
+      "editTitle": "Edycja systemu „{name}”",
+      "save": "Zapisz system",
+      "added": "Dodano system {name}.",
+      "changed": "Zmieniono system {name}.",
+      "prefixIssues": "Prefiksu nie można zmienić: zaczynają się od niego identyfikatory zgłoszeń tego systemu.",
+      "prefixUnknown": "Prefiksu nie można teraz zmienić, bo rdzeń nie może odczytać baz zgłoszeń.",
+      "similar": "Istnieje już system o tej samej albo podobnej nazwie. Nic jeszcze nie dodano.",
+      "another": "Dodaj jako osobny system"
+    },
+    "host": {
+      "edit": "Edytuj hosta…",
+      "editTitle": "Edycja: {host}",
+      "lead": "PartnerIT tylko zapisuje hosta i nie łączy się z nim. Pierwsze połączenie z tym adresem uzupełni wpis.",
+      "addressHint": "Nazwa hosta albo adres IP, bez użytkownika.",
+      "portHint": "SSH używa 22, RDP 3389.",
+      "field": {
+        "name": "Wyświetlana nazwa",
+        "nameHint": "Jak go nazywasz. Puste pole: nazwa samej maszyny albo adres.",
+        "nameHintEdit": "Puste pole: nazwa samej maszyny albo adres.",
+        "machine": "Nazwa maszyny",
+        "machineHint": "To, co maszyna odpowiada na polecenie „hostname”. Pierwsze połączenie ją sprawdzi, więc inna maszyna pod tym adresem nie przejdzie niezauważona.",
+        "noSystem": "Jeszcze bez systemu"
+      },
+      "save": "Zapisz hosta",
+      "added": "Dodano {host}.",
+      "changed": "Zmieniono {host}.",
+      "reports": "maszyna przedstawia się jako {name}",
+      "identified": "Połączenie rozpoznało tego hosta po kluczu, więc adres i nazwa maszyny pochodzą od niej samej.",
+      "inNoSystem": "bez systemu",
+      "similarAddress": "Ten adres już tu jest. Nic jeszcze nie zapisano.",
+      "similar": "To może być host, który już tu jest: ma ten sam adres albo tę samą nazwę maszyny. Nic jeszcze nie zapisano.",
+      "similarGoOn": "Jeśli to ta sama maszyna, otwórz jej wpis. Jeśli inna, dodaj ją jako osobnego hosta.",
+      "similarName": "Jeśli to ta sama maszyna, otwórz jej wpis. Jeśli inna, podaj jej nazwę, żeby pierwsze połączenie mogło je rozróżnić.",
+      "another": "Dodaj jako osobnego hosta",
+      "anotherEdit": "Zapisz jako osobnego hosta",
+      "error": {
+        "addressNeeded": "Podaj adres.",
+        "address": "To nie jest nazwa hosta ani adres IP. Pomiń użytkownika, port i „ssh://”.",
+        "machine": "To nie jest nazwa maszyny. Użyj liter, cyfr, łączników i kropek.",
+        "machineNeeded": "Podaj nazwę maszyny inną niż nazwy hostów poniżej.",
+        "name": "Ta nazwa nie została przyjęta. Użyj najwyżej 100 zwykłych znaków.",
+        "secret": "To wygląda na sekret, więc nie zostało zapisane. Podaj inną nazwę."
+      }
+    },
+    "hostDelete": {
+      "open": "Usuń hosta…",
+      "title": "Usunąć {name}?",
+      "scroll": "Co zostanie usunięte razem z hostem",
+      "final": "Usunięcia hosta nie da się cofnąć.",
+      "sessions": "Z tym hostem są otwarte sesje. Najpierw je zakończ; do tego czasu nie można go usunąć.",
+      "openSessions": "Pokaż sesje",
+      "knowledge": "Znika to, co o nim wiadomo: fakty {facts}, notatki {notes}, drogi dostępu {ways}.",
+      "systems": "Znika z systemów: {systems}; same systemy zostają.",
+      "issues": "Zgłoszenia o nim zostają, już bez nazwy hosta: {n}.",
+      "noIssues": "Żadne zgłoszenie go nie dotyczy.",
+      "issuesUnknown": "Nie można teraz odczytać bazy zgłoszeń. Zgłoszenia o tym hoście i tak zostają.",
+      "stays": "Sama maszyna, dziennik audytu i zaufane klucze SSH zostają bez zmian. Następne połączenie z nią znów ją tu doda.",
+      "field": "Aby potwierdzić, wpisz nazwę hosta: {name}",
+      "notYet": "Najpierw wpisz nazwę {name}: host zostanie usunięty dopiero wtedy, gdy nazwa się zgadza.",
+      "ok": "Usuń hosta",
+      "done": "Usunięto: {name}",
+      "left": "Czegoś, co do niego należało, nie udało się usunąć. Szczegóły są w dzienniku rdzenia."
     }
   },
   "rdp": {
@@ -3275,8 +3410,7 @@
       "domain": "domena {domain}",
       "differs": "Inna wartość pola „{field}”: {value} ({source}, {date})",
       "confirmed": "Potwierdzono: {target}. Ten wpis jest teraz Twój.",
-      "retired": "Wycofano: {target}. Zostaje w historii; „Pokaż wycofane” znów go wyświetli.",
-      "hint": "Drogi dostępu są zapisane w bazie wiedzy tego rdzenia i synchronizowane. Hasła nigdy nie są tu zapisywane."
+      "retired": "Wycofano: {target}. Zostaje w historii; „Pokaż wycofane” znów go wyświetli."
     },
     "action": {
       "connect": "Połącz",
@@ -3289,7 +3423,8 @@
       "add": "Dodaj…",
       "probe": "Sprawdź domyślne porty",
       "ask": "Poproś agenta o ustalenie",
-      "showRetired": "Pokaż wycofane"
+      "showRetired": "Pokaż wycofane",
+      "hideRetired": "Ukryj wycofane"
     },
     "suggest": {
       "probing": "Sprawdzanie domyślnych portów przez rdzeń {core}…",
