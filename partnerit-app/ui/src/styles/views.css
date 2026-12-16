@@ -3817,6 +3817,11 @@
     inset-block-end: var(--toasts-size, 0);
     scroll-padding-block-end: var(--space-2);
   }
+
+  /* The low panel above the notifications: no room is lost under Cancel and Approve, so they clear its heading. */
+  .shell[data-side] .hold-actions {
+    padding-block-end: var(--space-1);
+  }
 }
 
 /* ---- the person's own sessions (PersonBar.vue, HandoverQuestion.vue): the bar is a term-bar like the others; the

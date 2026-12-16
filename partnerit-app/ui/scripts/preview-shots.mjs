@@ -433,6 +433,13 @@ const DIALOG_LINT = `(async () => {
       const r = b.getBoundingClientRect()
       if (r.top < region.top - 1 || r.bottom > region.bottom + 1) out.push('the button of the latest notification is out of view: ' + name(b))
     }
+    // Beside a notification the first held command's two buttons are whole, under the panel's heading.
+    const head = document.querySelector('.side-panel:not([hidden]) > .panel-head')
+    const acts = [...document.querySelectorAll('.hold-actions')].filter(boxed)[0]
+    if (toasts.length && head && acts) for (const b of acts.querySelectorAll('.btn')) {
+      const r = b.getBoundingClientRect()
+      if (r.top < head.getBoundingClientRect().bottom - 1 || r.bottom > clip.bottom + 1) out.push('a button of a held command is cut beside a notification: ' + name(b))
+    }
     if (toasts.length && clip.height < 5 * parseFloat(getComputedStyle(document.documentElement).fontSize)) out.push('the notifications leave the side panel ' + Math.round(clip.height) + ' px')
   }
   return [...new Set(out)]
