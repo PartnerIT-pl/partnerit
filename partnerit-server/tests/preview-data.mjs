@@ -175,7 +175,7 @@ function incident(id, o) {
     v: 1, kind: 'incident', incident_id: id, id, who: { user: o.user, conversation: o.conversation }, where: { system: o.system, host: o.host, session: o.session },
     detected_at: o.at, route: o.route, rule: o.rule, secret_type: o.type, marker: `[REDACTED:${o.type}:1]`,
     location: { origin: { ...o.origin, call_id: `call-${id}` }, field: 'output', line: 1, offset: 4 },
-    reached: { model: o.model, host: o.reachedHost, disk: o.disk }, state: { state: 'open' }, correlation: 'fake-correlation-key', occurrences: o.occurrences,
+    reached: { model: o.model, host: o.reachedHost, disk: o.disk }, state: { state: 'open' }, correlation: 'fake-correlation-key', occurrences: o.occurrences, ...(o.format ? { format: o.format } : {}),
   }
 }
 const decision = (id, state, by, at) => ({ v: 1, kind: 'incident_state', incident_id: id, state: { state, by, at } })
@@ -208,6 +208,13 @@ const incidentsA = [
   unchecked('inc-a-unchecked-1', 'operator-a', '2026-12-05T10:12:00.000Z', 'no'),
   unchecked('inc-a-unchecked-2', 'operator-a', '2026-12-07T15:40:00.000Z', 'unknown'),
   decision('inc-a-unchecked-1', 'confirmed', 'operator-a', '2026-12-05T10:30:00.000Z'),
+  // One for each thing the format of a secret can say, and one that was checked and says nothing; the others are of a
+  // version without the check.
+  ...[['valid', 'text.secret.token', 'token'], ['invalid', 'text.secret.token', 'token'], ['expired', 'text.secret.jwt.token', 'jwt'], ['unknown', 'text.secret.password', 'password']].map(([format, rule, type], i) =>
+    incident(`inc-a-format-${format}`, {
+      user: 'operator-a', conversation: 'conv-a-04', system: S1, host: H(1), session: 'sess-a-03', at: `2026-12-07T16:0${i}:00.000Z`, route: 'tool_result', origin: { kind: 'tool_call', tool: 'tmux_ssh_run' },
+      rule, type, model: 'no', reachedHost: 'yes', disk: 'no', occurrences: 1, format,
+    })),
   { v: 1, kind: 'incident', incident_id: 'inc-a-refused', id: 'inc-a-refused', access_token: TOKEN_VALUE },
 ]
 const incidentsA2 = incidentsOf('inc-w', 'operator-a', 12, { undecided: 1 })

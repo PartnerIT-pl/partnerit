@@ -3062,6 +3062,28 @@
   font-size: var(--text-sm);
 }
 
+/* What the format of the secret says: a sentence under the rule, in the text's own colour, because it is a hint and not a
+   state. The icon stays with the first line. */
+.format-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-inline-size: min(16rem, 100%);
+  max-inline-size: 22rem;
+  font-size: var(--text-sm);
+  text-wrap: pretty;
+}
+
+.format-hint .icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.format-note {
+  display: block;
+  color: var(--text-muted);
+}
+
 /* A piece of a rule's id between its dots stays one word: no break at a hyphen, nor anywhere for lack of room. */
 .rule-part {
   white-space: nowrap;

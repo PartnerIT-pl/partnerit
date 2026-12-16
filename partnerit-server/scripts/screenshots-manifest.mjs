@@ -214,6 +214,7 @@ export const shots = [
 
   // ---- incidents ----
   { name: 'incidents', path: '/incidents', role: 'manager', variants: MAIN },
+  { name: 'incidents-format', path: '/incidents?conversation=conv-a-04&sort=detected_at&order=desc', role: 'manager', variants: [...MAIN, 'pl-dark'] },
   { name: 'incidents-page-2', path: '/incidents?limit=25&page=2&sort=state&order=asc', role: 'manager', variants: STATE },
   { name: 'incidents-filtered', path: '/incidents?state=open&reached_model=yes&from=2026-11-01', role: 'manager', variants: MAIN },
   { name: 'incidents-no-match', path: '/incidents?user=nobody-here', role: 'manager', variants: STATE },
@@ -225,6 +226,9 @@ export const shots = [
   { name: 'incident-open', path: incident('state=open', (row) => row.secret_type !== 'unchecked'), role: 'manager', variants: STATE },
   { name: 'incident-unchecked', path: incident('rule=hook.unchecked.too-large'), role: 'manager', variants: MAIN },
   { name: 'incident-refused', path: incident('state=rejected'), role: 'manager', variants: STATE },
+  { name: 'incident-format-valid', path: incident('rule=text.secret.token', (row) => row.format === 'valid'), role: 'manager', variants: [...STATE, 'pl', 'pl-dark'] },
+  { name: 'incident-format-invalid', path: incident('rule=text.secret.token', (row) => row.format === 'invalid'), role: 'manager', variants: ['light', 'pl'] },
+  { name: 'incident-format-expired', path: incident('rule=text.secret.jwt.token', (row) => row.format === 'expired'), role: 'manager', variants: ['light', 'pl'] },
   { name: 'incident-missing', path: (context) => `/incidents/${context.state.devices.a}/no-such-incident`, role: 'manager', variants: STATE },
 
   // ---- the incidents report ----

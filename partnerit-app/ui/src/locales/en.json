@@ -1009,6 +1009,16 @@
     "dismissHint": "Dismiss: this is not a secret or not a leak.",
     "problem": "The incident could not be updated.",
     "tableLabel": "Incidents",
+    "format": {
+      "valid": "Very probably a real secret",
+      "invalid": "Probably an example or a damaged secret",
+      "expired": "Token had already expired when it was detected"
+    },
+    "formatNote": {
+      "valid": "Its format is correct. Nobody checked whether it still works.",
+      "invalid": "Its format is wrong, but it may still be a real leak.",
+      "expired": "The expiry date is written in the token itself."
+    },
     "ruleName": {
       "unchecked_too_large": "Not checked: the output was too large",
       "unchecked": "Not checked"

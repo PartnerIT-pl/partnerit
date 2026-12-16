@@ -78,6 +78,10 @@ export function lookOf(group: string, value: string | null | undefined): Look {
 export const UNCHECKED_RULE = 'hook.unchecked.too-large'
 export const isUnchecked = (row: { rule?: string | null; secret_type?: string | null }): boolean => row.rule === UNCHECKED_RULE || row.secret_type === 'unchecked'
 
+/** What an incident's `format` tells a person: null for `unknown` and for incidents without the check, which say nothing. */
+export const formatHint = (format: string | null | undefined): 'valid' | 'invalid' | 'expired' | null =>
+  format === 'valid' || format === 'invalid' || format === 'expired' ? format : null
+
 /** The identifier under which the applications keep hosts that are not placed in a system yet. */
 export const UNASSIGNED_SYSTEM = '00000000-0000-0000-0000-000000000000'
 

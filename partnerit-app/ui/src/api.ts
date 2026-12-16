@@ -1251,6 +1251,12 @@ export type IncidentOrigin =
 
 export type Reach = 'yes' | 'no' | 'unknown'
 
+/**
+ * The offline check of a secret's format when it was detected (partnerit-audit `SecretFormat`): can the string be a real
+ * secret? `valid` does not mean that it works; `unknown` also stands for records of versions without the check.
+ */
+export type SecretFormat = 'valid' | 'invalid' | 'expired' | 'unknown'
+
 /** One secret incident (partnerit-secrets `Incident`, never the secret) with the CLI of the agent when it is known. */
 export interface Incident {
   id: string
@@ -1265,6 +1271,7 @@ export interface Incident {
   reached: { model: Reach; host: Reach; disk: Reach }
   state: IncidentState
   occurrences: number
+  format: SecretFormat
   cli: AgentCli | null
 }
 

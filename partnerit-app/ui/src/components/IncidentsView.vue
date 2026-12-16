@@ -75,6 +75,10 @@ function ruleName(i: Incident): string | null {
  *  Each piece is set unbreakable, so a hyphen inside it (`too-large`) is no break either (job-on9). */
 const ruleParts = (rule: string) => rule.match(/[^._]+[._]*|[._]+/g) ?? [rule]
 
+/** What the format of the secret alone says, when it says anything. It describes what was found, not what was decided, so
+ *  it stands with the rule and not with the state. Most incidents have nothing to say here and show nothing. */
+const formatHint = (i: Incident) => (i.format === 'valid' || i.format === 'invalid' || i.format === 'expired' ? i.format : null)
+
 const reached = (i: Incident) => t('incidents.reached', { model: word('reach', i.reached.model), host: word('reach', i.reached.host), disk: word('reach', i.reached.disk) })
 
 function state(i: Incident): string {
@@ -196,6 +200,10 @@ onBeforeUnmount(() => closeInbox())
               <span class="rule-cell">
                 <span v-if="ruleName(i)" data-testid="incident-rule-name">{{ ruleName(i) }}</span>
                 <code data-testid="incident-rule"><template v-for="(part, n) in ruleParts(i.rule)" :key="n"><wbr v-if="n" /><span class="rule-part">{{ part }}</span></template></code>
+                <span v-if="formatHint(i)" class="format-hint" data-testid="incident-format" :data-format="i.format">
+                  <Icon name="info" />
+                  <span>{{ t(`incidents.format.${formatHint(i)}`) }} <span class="format-note">{{ t(`incidents.formatNote.${formatHint(i)}`) }}</span></span>
+                </span>
               </span>
             </td>
             <td :data-label="t('incidents.col.reached')" data-testid="incident-reached">{{ reached(i) }}</td>

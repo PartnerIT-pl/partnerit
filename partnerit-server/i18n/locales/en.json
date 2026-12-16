@@ -380,6 +380,17 @@
     "conversation": "Conversation",
     "tool": "Tool",
     "secretType": "Kind of secret",
+    "formatTitle": "What its format says",
+    "format": {
+      "valid": "Very probably a real secret",
+      "invalid": "Probably an example or a damaged secret",
+      "expired": "Token had already expired when it was detected"
+    },
+    "formatNote": {
+      "valid": "Its format is correct. Nobody checked whether it still works.",
+      "invalid": "Its format is wrong, but it may still be a real leak.",
+      "expired": "The expiry date is written in the token itself."
+    },
     "occurrences": "Times",
     "reached": "Reached",
     "reachedTitle": "What the secret reached",

@@ -78,7 +78,7 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
                 <StateBadge group="incidentState" :value="row.state" />
                 <span v-if="row.rejected_rule" class="cell-sub">{{ t('incidents.refusedBy') }} <code>{{ row.rejected_rule }}</code></span>
               </td>
-              <td :data-label="t('incidents.rule')"><IncidentRule :rule="row.rule" :secret-type="row.secret_type" /></td>
+              <td :data-label="t('incidents.rule')"><IncidentRule :rule="row.rule" :secret-type="row.secret_type" /><IncidentFormat :format="row.format" /></td>
               <td :data-label="t('incidents.route')"><template v-if="row.route">{{ label('route', row.route) }}</template><NoValue v-else /></td>
               <td class="cell-text" :data-label="t('incidents.user')"><template v-if="row.user">{{ row.user }}</template><NoValue v-else /></td>
               <td :data-label="t('incidents.system')"><SystemRef :id="row.system" :name="row.system_name" :with-id="false" /></td>

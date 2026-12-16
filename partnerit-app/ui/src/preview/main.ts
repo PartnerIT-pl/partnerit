@@ -32,6 +32,7 @@
 //   panel=approvals|sessions|sync
 //   view=audit|incidents|kb  (kb-mock.ts lists the parameters of the Systems view and of the question about a new host)
 //   incfilter=all         with view=incidents: the filter set to every incident, so the decided ones show
+//   incformat=all         with view=incidents: three more incidents, whose secret's format is valid, invalid and expired
 //   dialog=password|passphrase|code|su|hostkey|agent|shortcuts|disconnect|again (a password asked again after an answer)
 //   asker=agent|view      with dialog=password|passphrase|code|su|hostkey|again (or toast=notice): who caused the question
 //                         of ssh. agent: the Claude Code conversation (its tab is tab 2); view: the session ssh-2 (its
@@ -321,7 +322,7 @@ let vncPrompts: VncQuestion[] =dialog?.startsWith('vnc-') && F.vncQuestions[dial
 const thirdCli: AgentCli = (['codex', 'opencode', 'pi'] as const).find((c) => c === q.get('agentcli')) ?? 'copilot'
 let incidents: Incident[] = empty
   ? []
-  : structuredClone(F.incidents).map((i) =>
+  : structuredClone(q.get('incformat') === 'all' ? [...F.incidents.slice(0, 1), ...F.incidentsWithFormat, ...F.incidents.slice(1)] : F.incidents).map((i) =>
       i.cli === 'copilot' && thirdCli !== 'copilot'
         ? { ...i, cli: thirdCli, route: `${thirdCli}_tool`, location: { ...i.location, origin: { ...i.location.origin, cli: thirdCli } } }
         : i,

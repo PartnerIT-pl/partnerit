@@ -495,6 +495,7 @@ const VIEWS = [
   ['audit-launch-warnings', 'view=audit&filters=closed'],
   ['incidents', 'view=incidents'],
   ['incidents-all', 'view=incidents&incfilter=all'],
+  ['incidents-format', 'view=incidents&incfilter=all&incformat=all'],
   ['incidents-none', 'view=incidents&empty=1'],
   ['prompt-password', 'dialog=password'],
   ['prompt-again', 'dialog=again'],
@@ -930,6 +931,11 @@ if (!args.includes('--no-shots')) {
       // The tunnelled VNC row with the path of its tunnel's local socket unfolded.
       if (view === 'sessions-vnc-socket') {
         await evaluate(`document.querySelector('[data-testid=session-row][data-kind=vnc] .session-socket')?.setAttribute('open', '')`)
+        await sleep(200)
+      }
+      // The cards of a small window: the list scrolled to the first hint.
+      if (view === 'incidents-format') {
+        await evaluate(`{ const e = document.querySelector('[data-format=invalid]'); if (e && e.getBoundingClientRect().bottom > innerHeight - 40) e.scrollIntoView({ block: 'center' }) }`)
         await sleep(200)
       }
       // The list scrolled to the record of a launch's warnings, summed up in words.

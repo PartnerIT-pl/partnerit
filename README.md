@@ -509,7 +509,9 @@ names it: `base64 -d`, `FromBase64String`, `-EncodedCommand`, and key and regist
 detection writes incidents that never hold the secret. An incident also records what the format alone says, checked
 offline (`valid`, `invalid`, `expired` or `unknown`): the checksum of classic GitHub and npm tokens and of newer Azure
 keys, the structure of JSON Web Tokens with their expiry and of PyPI tokens, the alphabet of AWS key ids. It is a hint
-that hides and dismisses nothing, and `valid` does not mean that the credential works. Example credentials from the
+that hides and dismisses nothing, and `valid` does not mean that the credential works. The window's Incidents view and the
+server's incident pages say it in words under the rule, for example "Very probably a real secret"; for `unknown` they show
+nothing. Example credentials from the
 providers' own documentation (AWS `…EXAMPLE`, the Azure emulators' keys) are not reported. Everything the SSH tools
 return is redacted; the agents' reads of credential files (private keys, `.env`, cloud credentials, `.netrc`, `.pgpass`, kube
 configs) are denied; their own tools' output is redacted (verified for Claude Code `Read` and Copilot CLI `view`;

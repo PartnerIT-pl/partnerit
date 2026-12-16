@@ -915,6 +915,25 @@
     gap: var(--space-1);
   }
 
+  /* What the format of a detected secret says: a sentence with a neutral icon, so that it does not read as a state. */
+  .format-hint {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-1);
+    text-wrap: pretty;
+  }
+
+  .format-hint .icon {
+    flex: none;
+    margin-block-start: 0.15em;
+    color: var(--text-muted);
+  }
+
+  td .format-hint {
+    min-inline-size: 11rem;
+    font-size: var(--text-xs);
+  }
+
   .state-text .icon {
     color: var(--text-muted);
   }

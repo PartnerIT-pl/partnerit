@@ -380,6 +380,17 @@
     "conversation": "Rozmowa",
     "tool": "Narzędzie",
     "secretType": "Rodzaj sekretu",
+    "formatTitle": "Co mówi jego format",
+    "format": {
+      "valid": "Bardzo prawdopodobnie prawdziwy sekret",
+      "invalid": "Prawdopodobnie przykład albo uszkodzony sekret",
+      "expired": "Token stracił ważność jeszcze przed wykryciem"
+    },
+    "formatNote": {
+      "valid": "Ma poprawny format. Nie sprawdzono, czy nadal działa.",
+      "invalid": "Ma błędny format, ale to nadal może być prawdziwy wyciek.",
+      "expired": "Datę ważności zapisano w samym tokenie."
+    },
     "occurrences": "Razy",
     "reached": "Dotarł do",
     "reachedTitle": "Dokąd dotarł sekret",

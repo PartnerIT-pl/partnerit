@@ -42,6 +42,10 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
             <dd><IncidentRule :rule="incident.rule" :secret-type="incident.secret_type" /></dd>
             <dt>{{ t('incidents.secretType') }}</dt>
             <dd><template v-if="incident.secret_type">{{ label('secretType', incident.secret_type) }}</template><NoValue v-else /></dd>
+            <template v-if="formatHint(incident.format)">
+              <dt>{{ t('incidents.formatTitle') }}</dt>
+              <dd><IncidentFormat :format="incident.format" note /></dd>
+            </template>
             <dt>{{ t('incidents.route') }}</dt>
             <dd><template v-if="incident.route">{{ label('route', incident.route) }}</template><NoValue v-else /></dd>
             <dt>{{ t('incidents.tool') }}</dt>

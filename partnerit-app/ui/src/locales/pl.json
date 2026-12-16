@@ -1009,6 +1009,16 @@
     "dismissHint": "Odrzuć: to nie jest sekret albo nie jest wyciek.",
     "problem": "Nie udało się zmienić incydentu.",
     "tableLabel": "Incydenty",
+    "format": {
+      "valid": "Bardzo prawdopodobnie prawdziwy sekret",
+      "invalid": "Prawdopodobnie przykład albo uszkodzony sekret",
+      "expired": "Token stracił ważność jeszcze przed wykryciem"
+    },
+    "formatNote": {
+      "valid": "Ma poprawny format. Nie sprawdzono, czy nadal działa.",
+      "invalid": "Ma błędny format, ale to nadal może być prawdziwy wyciek.",
+      "expired": "Datę ważności zapisano w samym tokenie."
+    },
     "ruleName": {
       "unchecked_too_large": "Niesprawdzone: wynik był za duży",
       "unchecked": "Niesprawdzone"
