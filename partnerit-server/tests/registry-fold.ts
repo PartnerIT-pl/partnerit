@@ -5,18 +5,22 @@
 // `kb` items of old stations, the move of unplaced notes, a rebuild from `sync_item` that gives the same rows as the
 // intake, and the readers over placements. Every run happens in a transaction that is rolled back, so nothing stays in
 // the database. Run by tests/e2e.sh as `npx tsx tests/registry-fold.ts` (DATABASE_URL set); one PASS/FAIL line per assertion.
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { createDb, type Db } from '../server/lib/db'
 import { applyItems, earliestGone } from '../server/lib/models/apply'
 import { rebuildModels } from '../server/lib/models/rebuild'
 import { applyRegistry } from '../server/lib/models/registry'
 import { collisionsOf, describe, listRegistry, lookup, parseLookup } from '../server/lib/registry'
-import { systemDetail } from '../server/lib/manager/knowledge'
+import { listAudit } from '../server/lib/manager/audit'
+import { incidentSummary, listIncidents } from '../server/lib/manager/incidents'
+import { listIssues } from '../server/lib/manager/issues'
+import { listSystems, systemDetail } from '../server/lib/manager/knowledge'
+import { downloadWorkspaces, listWorkspaces, workspaceFilter } from '../server/lib/workspaces'
 import { NotFound } from '../server/lib/manager/common'
 import type { ModelItem } from '../server/lib/models/util'
 import {
-  beadsDatabase, beadsIssue, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryHostDeleted, registryPlacement, registryReach, registrySystem,
-  registrySystemDeleted, syncItem,
+  beadsDatabase, beadsIssue, incident, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryHostDeleted, registryPlacement, registryReach, registrySystem,
+  registrySystemDeleted, registryLaunchWorkspace, registryWorkspace, registryWorkspaceDeleted, syncItem,
 } from '../server/db/schema'
 
 let fails = 0
@@ -689,6 +693,191 @@ await inRollback(async (tx) => {
       check(got === expected, `the versions of a note give one result (${name}, ${how})`, got)
     }
   }
+}
+
+// ---- Workspaces: the fold in every order, the tree at reading, the filters of the lists, the download and the rebuild ----
+{
+  const [WA, WB, WC, WD, WE] = [1, 2, 3, 4, 5].map((n) => `f01d0000-0000-4000-8000-0000000003${String(n).padStart(2, '0')}`) as [string, string, string, string, string]
+  const [SW1, SW2, SW3] = [1, 2, 3].map((n) => `f01d0000-0000-4000-8000-0000000004${String(n).padStart(2, '0')}`) as [string, string, string]
+  const [HW1, HW2, HW3] = [1, 2, 3].map((n) => `f01d0000-0000-4000-8000-0000000005${String(n).padStart(2, '0')}`) as [string, string, string]
+  const ws = (device: string, number: number, kind: string, minute: string, payload: Record<string, unknown>) => {
+    const workspace = payload.workspace_id as string | undefined
+    // A `workspace_*` item also carries its identifier in `system_id`, for a server that predates workspaces.
+    return item(device, number, kind, { at: `2026-12-16T${minute}:00Z`, ...(kind.startsWith('workspace_') ? { system_id: workspace } : {}), ...payload }, { subject: (workspace ?? payload.system_id ?? payload.host_id) as string })
+  }
+  const x = [
+    ws('dev-ws-x', 1, 'workspace_created', '10:00', { workspace_id: WA, name: 'Client X', parent_id: null, created_by: 'ann' }),
+    ws('dev-ws-x', 2, 'workspace_created', '10:01', { workspace_id: WB, name: 'Production', parent_id: WA, created_by: 'ann' }),
+    ws('dev-ws-x', 3, 'workspace_renamed', '10:10', { workspace_id: WB, name: 'Prod' }),
+    ws('dev-ws-x', 4, 'workspace_created', '10:02', { workspace_id: WC, name: 'Tests', parent_id: WA, created_by: 'ann' }),
+    ws('dev-ws-x', 5, 'workspace_created', '08:00', { workspace_id: WD, name: 'Created', parent_id: null, created_by: 'ann' }),
+    ws('dev-ws-x', 6, 'system_workspace_set', '10:20', { system_id: SW1, workspace_id: WB }),
+    ws('dev-ws-x', 7, 'workspace_deleted', '10:50', { workspace_id: WC, moved_to: WA, deleted_by: 'ann' }),
+    ws('dev-ws-x', 8, 'system_workspace_set', '10:40', { system_id: SW3, workspace_id: WC }),
+    ws('dev-ws-x', 9, 'host_created', '10:03', { host_id: HW2, machine_name: 'db01', address: 'db01.example.test:22', fingerprints: [] }),
+    ws('dev-ws-x', 10, 'host_assigned', '10:04', { host_id: HW2, system_id: SW1 }),
+    ws('dev-ws-x', 11, 'host_workspace_set', '10:05', { host_id: HW2, workspace_id: WC }),
+  ]
+  const y = [
+    ws('dev-ws-y', 1, 'workspace_renamed', '10:30', { workspace_id: WB, name: 'Production (EU)' }),
+    ws('dev-ws-y', 2, 'workspace_moved', '10:05', { workspace_id: WC, parent_id: WB }),
+    ws('dev-ws-y', 3, 'workspace_moved', '10:04', { workspace_id: WC, parent_id: null }),
+    ws('dev-ws-y', 4, 'system_workspace_set', '10:15', { system_id: SW1, workspace_id: WC }),
+    ws('dev-ws-y', 5, 'system_workspace_set', '10:16', { system_id: SW2, workspace_id: WC }),
+    ws('dev-ws-y', 6, 'system_workspace_set', '10:17', { system_id: SW2, workspace_id: null }),
+    ws('dev-ws-y', 7, 'host_workspace_set', '10:18', { host_id: HW1, workspace_id: WA }),
+    ws('dev-ws-y', 8, 'workspace_deleted', '11:00', { workspace_id: WC, moved_to: WB, deleted_by: 'bob' }),
+    ws('dev-ws-y', 9, 'workspace_renamed', '11:30', { workspace_id: WC, name: 'Late' }),
+    ws('dev-ws-y', 10, 'workspace_renamed', '09:00', { workspace_id: WD, name: 'Orphan' }),
+    ws('dev-ws-y', 11, 'workspace_renamed', '09:30', { workspace_id: WE, name: 'Never created' }),
+    ws('dev-ws-y', 12, 'host_assigned', '10:06', { host_id: HW3, system_id: SW2 }),
+    ws('dev-ws-y', 13, 'host_workspace_set', '10:07', { host_id: HW3, workspace_id: WA }),
+    // a stub, a refused item and an item without an identifier change nothing
+    ws('dev-ws-y', 14, 'workspace_renamed', '12:00', { workspace_id: WA, withheld: { reason: 'secret', rule: 'text.secret.token' } }),
+    item('dev-ws-y', 15, 'workspace_moved', { at: '2026-12-16T12:01:00Z', workspace_id: WA, parent_id: WB }, { rejectedRule: 'bearer_value', payload: null }),
+    ws('dev-ws-y', 16, 'workspace_renamed', '12:02', { name: 'No identifier' }),
+  ]
+  const wsIds = [WA, WB, WC, WD, WE]
+  const dump = async (tx: any) =>
+    JSON.stringify({
+      workspaces: await tx.select().from(registryWorkspace).where(inArray(registryWorkspace.workspaceId, wsIds)).orderBy(registryWorkspace.workspaceId),
+      deleted: await tx.select().from(registryWorkspaceDeleted).where(inArray(registryWorkspaceDeleted.workspaceId, wsIds)).orderBy(registryWorkspaceDeleted.workspaceId),
+      systems: (await tx.select().from(registrySystem).where(inArray(registrySystem.systemId, [SW1, SW2, SW3])).orderBy(registrySystem.systemId))
+        .map((r: typeof registrySystem.$inferSelect) => [r.systemId, r.workspaceId, r.workspaceAt, r.workspaceItem]),
+      hosts: (await tx.select().from(registryHost).where(inArray(registryHost.hostId, [HW1, HW2, HW3])).orderBy(registryHost.hostId))
+        .map((r: typeof registryHost.$inferSelect) => [r.hostId, r.workspaceId, r.workspaceAt, r.workspaceItem]),
+    })
+  const play = (order: ModelItem[][]) => inRollback(async (tx) => {
+    for (const batch of order) await applyRegistry(tx, batch)
+    return dump(tx)
+  })
+  const forward = await play([x, y])
+  const everything = [...x, ...y]
+  const alternatives: Array<[string, ModelItem[][]]> = [
+    ['device y first', [y, x]],
+    ['every item reversed', [[...everything].reverse()]],
+    ['one item per batch, y reversed after x', [...x, ...[...y].reverse()].map((i) => [i])],
+    ['interleaved', x.flatMap((i, n) => [[i], ...(y[n] ? [[y[n]!]] : [])]).concat(y.slice(x.length).map((i) => [i]))],
+  ]
+  for (const [name, order] of alternatives) {
+    const other = await play(order)
+    check(other === forward, `the workspace rows do not depend on the order of arrival (${name})`, `${forward}\n${other}`)
+  }
+  const r = JSON.parse(forward) as { workspaces: any[]; deleted: any[]; systems: any[]; hosts: any[] }
+  const w = (id: string) => r.workspaces.find((x) => x.workspaceId === id)
+  check(w(WA)?.name === 'Client X' && w(WA).parentId === null && w(WA).createdBy === 'ann' && w(WA).createdDeviceId === 'dev-ws-x', 'a creation gives the name, the parent and the creator', JSON.stringify(w(WA)))
+  check(w(WB)?.name === 'Production (EU)' && w(WB).parentId === WA, 'the later of two renames wins, and a rename does not touch the parent', JSON.stringify(w(WB)))
+  check(w(WC)?.parentId === WB && w(WC).name === 'Late', 'the later move wins over an earlier move and over the creation, and a rename of a deleted workspace is stored (the tree ignores it)', JSON.stringify(w(WC)))
+  check(w(WD)?.name === 'Orphan' && w(WD).createdItem !== null && w(WD).createdBy === 'ann', 'a rename that came before the creation and is later by its time keeps its name, the creation still makes the workspace', JSON.stringify(w(WD)))
+  check(w(WE)?.createdItem === null && w(WE).name === 'Never created', 'a rename whose creation has not arrived makes a row that is no workspace yet (no creation)', JSON.stringify(w(WE)))
+  check(r.deleted.length === 1 && r.deleted[0].workspaceId === WC && r.deleted[0].movedTo === WA && r.deleted[0].deletedDeviceId === 'dev-ws-x', 'the earliest deletion is the tombstone, with its target', JSON.stringify(r.deleted))
+  const sys = (id: string) => r.systems.find((x) => x[0] === id)
+  check(sys(SW1)?.[1] === WB && sys(SW2)?.[1] === null && sys(SW2)?.[3] !== null && sys(SW3)?.[1] === WC, 'the later workspace of a system wins, "none" is a value too, and a deleted workspace is stored as written', JSON.stringify(r.systems))
+  const host = (id: string) => r.hosts.find((x) => x[0] === id)
+  check(host(HW1)?.[1] === WA && host(HW2)?.[1] === WC && host(HW3)?.[1] === WA, 'a host record keeps the workspace it was given', JSON.stringify(r.hosts))
+
+  // The same items stored as rows of sync_item: the intake in one batch, one item per batch, and a rebuild give one result.
+  const drafts = (list: ModelItem[]): Draft[] => list.filter((i) => !i.rejectedRule).map((i) => ({ device: i.deviceId, stream: 'registry' as const, kind: i.kind!, payload: Object.fromEntries(Object.entries(i.payload as object).filter(([k]) => k !== 'kind')) }))
+  const stored = await inRollback(async (tx) => {
+    const rows = await store(tx, [...drafts(x), ...drafts(y)])
+    await applyItems(tx, rows)
+    const whole = await dump(tx)
+    await rebuildModels(tx as unknown as Db)
+    return { whole, rebuilt: await dump(tx) }
+  })
+  check(stored.rebuilt === stored.whole, 'a rebuild from sync_item gives the workspace rows the intake made')
+  const comparable = (text: string) => JSON.stringify(JSON.parse(text).workspaces.map((x: any) => [x.workspaceId, x.name, x.parentId, x.createdBy]))
+  check(comparable(stored.whole) === comparable(forward), 'items stored in sync_item fold to the same workspaces as items applied directly')
+
+  // ---- the tree, the filters and the download over the folded rows ----
+  const scopeOf = (tx: any) => ({ db: tx as Db, userId: 'user-of-manager', all: true })
+  await inRollback(async (tx) => {
+    await applyRegistry(tx, [...x, ...y])
+    const db = tx as Db
+    check(JSON.stringify((await workspaceFilter(db, WA)).ids) === JSON.stringify([WA, WB, WC, WD].filter((i) => i !== WD).sort()),
+      'the scope of a workspace is itself, the workspaces below it and the deleted ones that led into it', JSON.stringify((await workspaceFilter(db, WA)).ids))
+    check(JSON.stringify((await workspaceFilter(db, WB)).ids) === JSON.stringify([WB]) && JSON.stringify((await workspaceFilter(db, WC)).ids) === JSON.stringify([WC]), 'a sub-workspace and a deleted one select their own members only (WC went to WA, not below WB)')
+    const none = await workspaceFilter(db, WE)
+    check(!none.known && none.ids.length === 0 && (await workspaceFilter(db, 'no-such-workspace')).ids.length === 0, 'a workspace whose creation has not arrived, and an unknown one, select nothing')
+
+    // Systems: SW1 is in WB (below WA), SW3 was given the deleted WC (shown in WA), SW2 has none.
+    const reg = (await listRegistry(scopeOf(tx), { workspace: WA, limit: '200' })) as { items: Array<{ system_id: string; workspace: string | null }> }
+    const mine = reg.items.filter((i) => [SW1, SW2, SW3].includes(i.system_id))
+    check(mine.map((i) => i.system_id).sort().join() === [SW1, SW3].sort().join(), 'the registry list filtered by a workspace holds the systems in it and below it, also those given a deleted workspace', JSON.stringify(mine))
+    check(mine.find((i) => i.system_id === SW1)?.workspace === WB && mine.find((i) => i.system_id === SW3)?.workspace === WA, 'a system shows its effective workspace: a deleted one is replaced by the one above it', JSON.stringify(mine))
+    const all = (await listRegistry(scopeOf(tx), { limit: '200' })) as { items: Array<{ system_id: string; workspace: string | null }> }
+    check([SW1, SW2, SW3].every((id) => all.items.some((i) => i.system_id === id)) && all.items.find((i) => i.system_id === SW2)?.workspace === null, 'without the parameter every system is listed, one without a workspace has null')
+    check(((await listRegistry(scopeOf(tx), { workspace: 'no-such-workspace' })) as { total: number }).total === 0, 'an unknown workspace lists nothing, it never means everything')
+    for (const id of [SW1, SW2, SW3]) await tx.insert(kbSystem).values({ systemId: id, firstSeenAt: new Date('2026-12-16T09:00:00Z'), lastSeenAt: new Date('2026-12-16T09:00:00Z') })
+    const known = (await listSystems(scopeOf(tx), { workspace: WB })) as { items: Array<{ system_id: string; workspace: string | null }> }
+    check(known.items.length === 1 && known.items[0]!.system_id === SW1 && known.items[0]!.workspace === WB, 'the knowledge list filtered by a workspace holds its systems and names the workspace', JSON.stringify(known.items))
+    const detail = (await systemDetail(scopeOf(tx), SW3, {})) as { system: { workspace: string | null } }
+    check(detail.system.workspace === WA, 'the page of a system names its effective workspace')
+
+    // Hosts: HW1 has no system and the workspace WA; HW2 is in SW1 (WB), its own WC is ignored; HW3 is in SW2 (no workspace), its own WA is ignored.
+    const inScope = async (id: string) => {
+      const f = await workspaceFilter(db, id)
+      return (((await tx.execute(sql`select h from ${f.hosts} as t(h)`)) as unknown as { rows: Array<{ h: string }> }).rows.map((row) => row.h)).sort()
+    }
+    const hostsA = await inScope(WA)
+    check(hostsA.includes(HW1) && hostsA.includes(HW2) && !hostsA.includes(HW3), 'a host is in a workspace through its systems, or by its own field only while it is in none', hostsA.join())
+    const hostsC = await inScope(WC)
+    check(!hostsC.includes(HW2) && !hostsC.includes(HW1), 'the own workspace of a host that is in a system is ignored')
+
+    // Audit, incidents and issues: a record is in a workspace through its system, its host or the conversation that was started in it.
+    const nums = new Map<string, number>()
+    const audit = (kind: string, minute: string, fields: Record<string, unknown>, data: Record<string, unknown> = {}) => {
+      const n = (nums.get('a') ?? 0) + 1
+      nums.set('a', n)
+      return item('dev-ws-audit', n, kind, { ts: `2026-12-16T${minute}:00Z`, seq: n, ...fields, data }, { stream: 'audit', subject: null, object: String(n) })
+    }
+    await applyItems(tx, [
+      audit('agent_launch_workspace', '12:00', { conversation: 'conv-1' }, { workspace: WB, name: 'Prod' }),
+      audit('agent_launch_workspace', '12:30', { conversation: 'conv-1' }, { workspace: WA, name: 'Client X' }), // a later start of the same conversation: the first counts
+      audit('agent_launch_workspace', '12:01', { conversation: 'conv-2' }, { workspace: WD, name: 'Orphan' }),
+      audit('tool_call_finished', '12:02', { conversation: 'conv-1', system: SW2 }, { tool: 'a', outcome: { status: 'ok' } }),
+      audit('tool_call_finished', '12:03', { system: SW1 }, { tool: 'b' }),
+      audit('tool_call_finished', '12:04', { system: `system:${SW1}` }, { tool: 'c' }),
+      audit('tool_call_finished', '12:05', { host: HW1 }, { tool: 'd' }),
+      audit('tool_call_finished', '12:06', { host: `host:${HW3}` }, { tool: 'e' }),
+      audit('tool_call_finished', '12:07', { system: SW2 }, { tool: 'f', context: { server: 'db01.example.test' } }),
+      audit('tool_call_finished', '12:08', {}, { tool: 'g' }),
+    ])
+    const launch = await tx.select().from(registryLaunchWorkspace).where(inArray(registryLaunchWorkspace.conversation, ['conv-1', 'conv-2']))
+    check(launch.length === 2 && launch.find((l: any) => l.conversation === 'conv-1')?.workspaceId === WB, 'a conversation has the workspace of its earliest start', JSON.stringify(launch))
+    const toolsOf = async (query: Record<string, string>) => ((await listAudit(scopeOf(tx), { limit: '200', ...query })) as { items: Array<{ tool: string | null; kind: string }> }).items.filter((i) => i.kind === 'tool_call_finished').map((i) => i.tool!).sort().join()
+    check((await toolsOf({ workspace: WB })) === 'a,b,c', 'the audit of a workspace holds the records of its systems (bare or with the prefix) and of its conversations', await toolsOf({ workspace: WB }))
+    check((await toolsOf({ workspace: WA })) === 'a,b,c,d', 'and of its host records, of the workspace and everything below it', await toolsOf({ workspace: WA }))
+    check((await toolsOf({ workspace: WE })) === '' && (await toolsOf({ workspace: 'no-such-workspace' })) === '', 'an unknown workspace selects no records')
+    check((await toolsOf({})).split(',').length === 7, 'without the parameter every record is listed (a record of no workspace appears only here)', await toolsOf({}))
+    check((await toolsOf({ workspace: WA, system: SW1 })) === 'b', 'the workspace narrows, it does not replace the other filters')
+
+    await tx.insert(incident).values([
+      { deviceId: 'dev-ws-audit', incidentId: 'inc-1', userId: 'user-of-dev-ws-audit', receivedAt: new Date('2026-12-16T12:00:00Z'), systemRef: SW1, rule: 'r1' },
+      { deviceId: 'dev-ws-audit', incidentId: 'inc-2', userId: 'user-of-dev-ws-audit', receivedAt: new Date('2026-12-16T12:00:00Z'), conversation: 'conv-1', rule: 'r2' },
+      { deviceId: 'dev-ws-audit', incidentId: 'inc-3', userId: 'user-of-dev-ws-audit', receivedAt: new Date('2026-12-16T12:00:00Z'), hostRef: `host:${HW1}`, rule: 'r3' },
+      { deviceId: 'dev-ws-audit', incidentId: 'inc-4', userId: 'user-of-dev-ws-audit', receivedAt: new Date('2026-12-16T12:00:00Z'), systemRef: SW2, rule: 'r4' },
+    ])
+    const found = async (query: Record<string, string>) => ((await listIncidents(scopeOf(tx), { limit: '200', ...query })) as { items: Array<{ incident_id: string }> }).items.map((i) => i.incident_id).sort().join()
+    check((await found({ workspace: WB })) === 'inc-1,inc-2' && (await found({ workspace: WA })) === 'inc-1,inc-2,inc-3' && (await found({})) === 'inc-1,inc-2,inc-3,inc-4', 'incidents are found by system, host or conversation, as audit records are', await found({ workspace: WB }))
+    check(((await incidentSummary(scopeOf(tx), { workspace: WA })) as { total: number }).total === 3, 'the summary of incidents takes the same filter')
+
+    const issue = (id: string, systemId: string | null) => ({ deviceId: 'dev-ws-audit', databaseId: systemId ? `system:${systemId}` : 'general', issueId: id, userId: 'user-of-dev-ws-audit', systemId, title: id })
+    await tx.insert(beadsIssue).values([issue('i1', SW1), issue('i2', SW2), issue('i3', null), issue('i4', SW3)])
+    const issues = async (query: Record<string, string>) => ((await listIssues(scopeOf(tx), { limit: '200', ...query })) as { items: Array<{ issue_id: string }> }).items.map((i) => i.issue_id).sort().join()
+    check((await issues({ workspace: WA })) === 'i1,i4' && (await issues({ workspace: WB })) === 'i1' && (await issues({})) === 'i1,i2,i3,i4', 'issues are filtered by the system of their database; the general database shows only without a filter', await issues({ workspace: WA }))
+
+    // The tree for the pages, and what a device downloads.
+    const tree = (await listWorkspaces(db)) as { items: Array<{ workspace_id: string; name: string; parent_id: string | null; path: string[] }> }
+    const mineTree = tree.items.filter((i) => wsIds.includes(i.workspace_id))
+    check(JSON.stringify(mineTree.map((i) => [i.workspace_id, i.parent_id, i.path.join('/')])) === JSON.stringify([[WA, null, 'Client X'], [WB, WA, 'Client X/Production (EU)'], [WD, null, 'Orphan']].sort((a, b) => (a[2]! < b[2]! ? -1 : 1))),
+      'the tree for the pages lists the live workspaces with their paths; a deleted one and one without a creation are not in it', JSON.stringify(mineTree))
+    const down = await downloadWorkspaces(db)
+    const dl = down.workspaces.filter((i) => wsIds.includes(i.workspace_id))
+    check(dl.map((i) => i.workspace_id).sort().join() === [WA, WB, WD].sort().join() && down.deleted.some((d) => d.workspace_id === WC && d.moved_to === WA) && !down.truncated, 'the download has the live workspaces and the tombstones', JSON.stringify(down))
+    check(dl.find((i) => i.workspace_id === WB)?.parent_at === '2026-12-16T10:01:00.000Z' && dl.find((i) => i.workspace_id === WB)?.name_at === '2026-12-16T10:30:00.000Z', 'with the time each field was last set')
+    check(down.systems.some((s) => s.system_id === SW2 && s.workspace_id === null && s.at === '2026-12-16T10:17:00.000Z') && down.systems.some((s) => s.system_id === SW3 && s.workspace_id === WC), 'and the workspace of each system somebody set, "none" included, as written')
+  })
 }
 
 await pool.end()

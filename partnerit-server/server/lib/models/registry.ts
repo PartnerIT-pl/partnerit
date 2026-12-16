@@ -18,14 +18,20 @@
 // crates/systems/src/person.rs): the deletion of an identifier wins over every other item about it, earlier or later by
 // the clock and in any order of arrival; another station's record of the same machine has another identifier and stays.
 //
+// Workspaces (docs/design/workspaces.md, kept private): `workspace_created`, `workspace_renamed`, `workspace_moved` and
+// `workspace_deleted` fold into registry_workspace and registry_workspace_deleted, `system_workspace_set` and
+// `host_workspace_set` into the workspace columns of registry_system and registry_host. Every field keeps the value with the
+// greatest (time, item), a creation sets the name and the parent, a tombstone is the earliest deletion, so no order of arrival
+// matters. Nothing is deleted when a workspace is: the tree is resolved at reading (server/lib/workspaces.ts).
+//
 // Nothing is merged: two systems with one prefix stay two rows, and a host may have a placement in several systems
 // (registry_placement: one row per host and system, the latest (time, item id) of the pair wins). The read side reports
 // a prefix used twice as a collision, and one machine placed in several systems as information (server/lib/registry.ts).
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
 import {
   beadsDatabase, beadsIssue, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
-  registryPlacement, registryProduction, registryReach, registryScope,
-  registrySystem, registrySystemDeleted, syncItem,
+  registryLaunchWorkspace, registryPlacement, registryProduction, registryReach, registryScope,
+  registrySystem, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, syncItem,
 } from '../../db/schema'
 import type { Conn } from './apply'
 import { clip, isRecord, payloadOf, when, type ModelItem } from './util'
@@ -135,11 +141,16 @@ const laterSet = (column: 'prefix' | 'area' | 'given_name', at: unknown, item: u
   return sql`${i} is not null and (${item} is null or (${a}, ${i}) > (${at}, ${item}))`
 }
 
+/** `excluded` carries a later workspace than the stored one (or the first): it names the item, which an item that is not about the workspace never does. */
+const workspaceSet = (stored: { at: unknown; item: unknown }) =>
+  sql`excluded."workspace_item" is not null and (${stored.item} is null or (excluded."workspace_at", excluded."workspace_item") > (${stored.at}, ${stored.item}))`
+
 async function upsertSystem(conn: Conn, row: typeof registrySystem.$inferInsert): Promise<void> {
   const nameWins = greater(['name_rank', 'name_at', 'name_item'], [t.nameRank, t.nameAt, t.nameItem])
   const createdWins = smaller(['created_rank', 'created_at', 'created_item'], [t.createdRank, t.createdAt, t.createdItem])
   const prefixSet = laterSet('prefix', t.prefixAt, t.prefixItem)
   const areaSet = laterSet('area', t.areaAt, t.areaItem)
+  const workspaceWins = workspaceSet({ at: t.workspaceAt, item: t.workspaceItem })
   await conn
     .insert(registrySystem)
     .values(row)
@@ -157,6 +168,9 @@ async function upsertSystem(conn: Conn, row: typeof registrySystem.$inferInsert)
         area: sql`case when ${areaSet} or (${t.areaItem} is null and ${createdWins}) then excluded."area" else ${t.area} end`,
         areaAt: pick(areaSet, 'area_at', t.areaAt),
         areaItem: pick(areaSet, 'area_item', t.areaItem),
+        workspaceId: pick(workspaceWins, 'workspace_id', t.workspaceId),
+        workspaceAt: pick(workspaceWins, 'workspace_at', t.workspaceAt),
+        workspaceItem: pick(workspaceWins, 'workspace_item', t.workspaceItem),
         createdBy: pick(createdWins, 'created_by', t.createdBy),
         createdUserId: pick(createdWins, 'created_user_id', t.createdUserId),
         createdDeviceId: pick(createdWins, 'created_device_id', t.createdDeviceId),
@@ -174,6 +188,7 @@ async function upsertHost(conn: Conn, row: typeof registryHost.$inferInsert): Pr
   const nameWins = greater(['name_at', 'name_item'], [h.nameAt, h.nameItem])
   const seenWins = greater(['last_seen_at', 'last_seen_item'], [h.lastSeenAt, h.lastSeenItem])
   const givenWins = laterSet('given_name', h.givenNameAt, h.givenNameItem)
+  const workspaceWins = workspaceSet({ at: h.workspaceAt, item: h.workspaceItem })
   const kindWins = sql`excluded."kind_item" is not null and (${h.kindItem} is null or (excluded."kind_at", excluded."kind_item") < (${h.kindAt}, ${h.kindItem}))`
   await conn
     .insert(registryHost)
@@ -198,6 +213,39 @@ async function upsertHost(conn: Conn, row: typeof registryHost.$inferInsert): Pr
         provider: pick(kindWins, 'provider', h.provider),
         kindAt: pick(kindWins, 'kind_at', h.kindAt),
         kindItem: pick(kindWins, 'kind_item', h.kindItem),
+        workspaceId: pick(workspaceWins, 'workspace_id', h.workspaceId),
+        workspaceAt: pick(workspaceWins, 'workspace_at', h.workspaceAt),
+        workspaceItem: pick(workspaceWins, 'workspace_item', h.workspaceItem),
+      },
+    })
+}
+
+/** What a workspace item sets. A field that is not set has the time `EPOCH` and the item 0, so that every real value beats it. */
+type WorkspaceWrite = Partial<Pick<typeof registryWorkspace.$inferInsert, 'name' | 'nameAt' | 'nameItem' | 'parentId' | 'parentAt' | 'parentItem' | 'createdBy' | 'createdUserId' | 'createdDeviceId' | 'createdAt' | 'createdItem'>>
+
+async function upsertWorkspace(conn: Conn, workspaceId: string, write: WorkspaceWrite): Promise<void> {
+  const w = registryWorkspace
+  const nameWins = greater(['name_at', 'name_item'], [w.nameAt, w.nameItem])
+  const parentWins = greater(['parent_at', 'parent_item'], [w.parentAt, w.parentItem])
+  // The creator is the earliest creation; a row without one (a rename or a move came first) takes the first that arrives.
+  const createdWins = sql`excluded."created_item" is not null and (${w.createdItem} is null or (excluded."created_at", excluded."created_item") < (${w.createdAt}, ${w.createdItem}))`
+  await conn
+    .insert(registryWorkspace)
+    .values({ workspaceId, name: null, nameAt: EPOCH, nameItem: 0, parentId: null, parentAt: EPOCH, parentItem: 0, ...write })
+    .onConflictDoUpdate({
+      target: w.workspaceId,
+      set: {
+        name: pick(nameWins, 'name', w.name),
+        nameAt: pick(nameWins, 'name_at', w.nameAt),
+        nameItem: pick(nameWins, 'name_item', w.nameItem),
+        parentId: pick(parentWins, 'parent_id', w.parentId),
+        parentAt: pick(parentWins, 'parent_at', w.parentAt),
+        parentItem: pick(parentWins, 'parent_item', w.parentItem),
+        createdBy: pick(createdWins, 'created_by', w.createdBy),
+        createdUserId: pick(createdWins, 'created_user_id', w.createdUserId),
+        createdDeviceId: pick(createdWins, 'created_device_id', w.createdDeviceId),
+        createdAt: pick(createdWins, 'created_at', w.createdAt),
+        createdItem: pick(createdWins, 'created_item', w.createdItem),
       },
     })
 }
@@ -314,6 +362,60 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
           })
         break
       }
+      case 'workspace_created': {
+        // The identifier is `workspace_id`. The items also carry it in `system_id`, for a server that predates workspaces (it stores
+        // them without folding), which this fold does not read.
+        const workspaceId = clip(p.workspace_id)
+        if (!workspaceId) break
+        // An absent `parent_id` is the top level, as null is.
+        await upsertWorkspace(conn, workspaceId, {
+          name: clip(p.name, 200), nameAt: at, nameItem: item.id, parentId: clip(p.parent_id), parentAt: at, parentItem: item.id,
+          createdBy: clip(p.created_by, 200), createdUserId: item.userId, createdDeviceId: item.deviceId, createdAt: at, createdItem: item.id,
+        })
+        break
+      }
+      case 'workspace_renamed': {
+        const workspaceId = clip(p.workspace_id)
+        const name = clip(p.name, 200)
+        if (!workspaceId || !name) break
+        await upsertWorkspace(conn, workspaceId, { name, nameAt: at, nameItem: item.id })
+        break
+      }
+      case 'workspace_moved': {
+        const workspaceId = clip(p.workspace_id)
+        if (!workspaceId) break
+        await upsertWorkspace(conn, workspaceId, { parentId: clip(p.parent_id), parentAt: at, parentItem: item.id })
+        break
+      }
+      case 'workspace_deleted': {
+        const workspaceId = clip(p.workspace_id)
+        if (!workspaceId) break
+        const d = registryWorkspaceDeleted
+        const earlier = smaller(['deleted_at', 'deleted_item'], [d.deletedAt, d.deletedItem])
+        await conn
+          .insert(registryWorkspaceDeleted)
+          .values({ workspaceId, movedTo: clip(p.moved_to), deletedAt: at, deletedItem: item.id, deletedUserId: item.userId, deletedDeviceId: item.deviceId })
+          .onConflictDoUpdate({
+            target: d.workspaceId,
+            set: {
+              movedTo: pick(earlier, 'moved_to', d.movedTo),
+              deletedAt: pick(earlier, 'deleted_at', d.deletedAt),
+              deletedItem: pick(earlier, 'deleted_item', d.deletedItem),
+              deletedUserId: pick(earlier, 'deleted_user_id', d.deletedUserId),
+              deletedDeviceId: pick(earlier, 'deleted_device_id', d.deletedDeviceId),
+            },
+          })
+        break
+      }
+      case 'system_workspace_set':
+        // `workspace_id` null (or absent): the person took the system out of every workspace. The value is stored as written, known or not.
+        if (!systemId) break
+        await upsertSystem(conn, { ...systemSeen(systemId, at), workspaceId: clip(p.workspace_id), workspaceAt: at, workspaceItem: item.id })
+        break
+      case 'host_workspace_set':
+        if (!hostId) break
+        await upsertHost(conn, hostRow({ workspaceId: clip(p.workspace_id), workspaceAt: at, workspaceItem: item.id }))
+        break
       case 'host_created': {
         if (!hostId) break
         const name = clip(p.machine_name, 255)
@@ -428,6 +530,32 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         if (item.kind === 'host_assigned') await conn.insert(kbSystemUser).values({ systemId, userId: item.userId }).onConflictDoNothing()
         break
     }
+  }
+}
+
+/**
+ * The workspace of the conversations the `agent_launch_workspace` audit records start (`data.workspace`): the earliest (time, item)
+ * of a conversation wins. Called by the audit fold with the items of the batch.
+ */
+export async function applyLaunchWorkspaces(conn: Conn, items: ModelItem[]): Promise<void> {
+  const rows = new Map<string, typeof registryLaunchWorkspace.$inferInsert>()
+  for (const item of items) {
+    if (item.rejectedRule || item.kind !== 'agent_launch_workspace') continue
+    const p = payloadOf(item)
+    const workspaceId = isRecord(p.data) ? clip(p.data.workspace) : null
+    const conversation = clip(p.conversation)
+    if (!workspaceId || !conversation) continue
+    const row = { conversation, workspaceId, at: when(p.ts) ?? item.receivedAt, item: item.id }
+    const known = rows.get(conversation)
+    if (!known || row.at < known.at || (row.at.getTime() === known.at.getTime() && row.item < known.item)) rows.set(conversation, row)
+  }
+  const l = registryLaunchWorkspace
+  const earlier = smaller(['at', 'item'], [l.at, l.item])
+  for (const row of rows.values()) {
+    await conn.insert(registryLaunchWorkspace).values(row).onConflictDoUpdate({
+      target: l.conversation,
+      set: { workspaceId: pick(earlier, 'workspace_id', l.workspaceId), at: pick(earlier, 'at', l.at), item: pick(earlier, 'item', l.item) },
+    })
   }
 }
 

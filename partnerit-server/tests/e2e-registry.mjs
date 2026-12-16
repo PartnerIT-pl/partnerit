@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD } from './lib/fake.mjs'
+import { ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, sealAudit } from './lib/fake.mjs'
 import { makeClient } from './lib/client.mjs'
 
 const B = process.env.E2E_BASE_URL
@@ -367,6 +367,64 @@ const shopDetail = (await get('mgr', `/api/manager/knowledge/systems/${SHOP}`)).
 check(shopDetail?.hosts?.find((h) => h.host_id === CLUSTER)?.kind === 'cluster' && shopDetail.hosts.find((h) => h.host_id === MACHINE)?.kind === 'host', 'the page of a system is told which of its records are machines')
 check((await get('b', `/api/manager/knowledge/records/${CLUSTER}`)).status === 404, 'an operator who may read none of its systems does not learn that the cluster exists')
 check((await get('t', `/api/manager/knowledge/records/${CLUSTER}`)).data?.placements?.some((p) => p.system_id === BILLING), 'the operator who placed it reads it')
+
+// ---- workspaces: two devices change one tree, a device downloads it, the lists are filtered by it ----
+{
+  const WA = 'ee0e0e0e-0000-4000-8000-0000000000a1'
+  const WB = 'ee0e0e0e-0000-4000-8000-0000000000a2'
+  const WC = 'ee0e0e0e-0000-4000-8000-0000000000a3'
+  const SW = 'ee0e0e0e-0000-4000-8000-0000000000b1'
+  const SW_OTHER = 'ee0e0e0e-0000-4000-8000-0000000000b2'
+  const opW1 = await createUser(adminJar, 'op-w1-registry@example.invalid', ['operator'])
+  const opW2 = await createUser(adminJar, 'op-w2-registry@example.invalid', ['operator'])
+  jars.w2 = await signIn(opW2.email, USER_PASSWORD, opW2.secret)
+  const devW1 = await enrol('registry-laptop-w1', opW1)
+  const devW2 = await enrol('registry-laptop-w2', opW2)
+  // A workspace item carries its identifier in `workspace_id` and, for a server that predates workspaces, in `system_id` too.
+  const wsItem = (kind, body, at) => reg(kind, { ...(kind.startsWith('workspace_') ? { system_id: body.workspace_id } : {}), ...body }, at)
+  check((await http('GET', '/api/sync/registry/workspaces')).status === 401 && (await http('GET', '/api/sync/registry/workspaces', { headers: { authorization: 'Bearer not-a-token' } })).status === 401, 'the workspace download needs a device token, like the other sync routes')
+  check(stored(await send(devW1, 'registry', [
+    reg('system_created', { system_id: SW, name: 'Workspace shop', prefix: 'wsp', area: null, created_by: 'user-w1' }, '2026-12-16T09:00:00.000Z'),
+    reg('system_created', { system_id: SW_OTHER, name: 'Outside shop', prefix: 'wso', area: null, created_by: 'user-w1' }, '2026-12-16T09:00:01.000Z'),
+    wsItem('workspace_created', { workspace_id: WA, name: 'Client X', parent_id: null, created_by: 'user-w1' }, '2026-12-16T10:00:00.000Z'),
+    wsItem('workspace_created', { workspace_id: WB, name: 'Production', parent_id: WA, created_by: 'user-w1' }, '2026-12-16T10:01:00.000Z'),
+    reg('system_workspace_set', { system_id: SW, workspace_id: WB }, '2026-12-16T10:02:00.000Z'),
+  ])) && stored(await send(devW2, 'registry', [
+    // another device renames and moves; WC is created and deleted into WA; the second system is put into WC (a deleted workspace)
+    wsItem('workspace_renamed', { workspace_id: WB, name: 'Production (EU)' }, '2026-12-16T10:10:00.000Z'),
+    wsItem('workspace_created', { workspace_id: WC, name: 'Tests', parent_id: WA, created_by: 'user-w2' }, '2026-12-16T10:11:00.000Z'),
+    reg('system_workspace_set', { system_id: SW_OTHER, workspace_id: WC }, '2026-12-16T10:12:00.000Z'),
+    wsItem('workspace_deleted', { workspace_id: WC, moved_to: WA, deleted_by: 'user-w2' }, '2026-12-16T10:13:00.000Z'),
+  ])), 'two stations upload workspace items: creations, a rename, a deletion and the workspace of two systems')
+  const down = await device(devW1, 'GET', '/api/sync/registry/workspaces')
+  const mine = down.data?.workspaces?.filter((w) => [WA, WB, WC].includes(w.workspace_id))
+  check(down.status === 200 && down.data?.v === 1 && mine?.map((w) => w.workspace_id).sort().join() === [WA, WB].join() && mine.find((w) => w.workspace_id === WB)?.name === 'Production (EU)' && mine.find((w) => w.workspace_id === WB)?.parent_id === WA,
+    'any device downloads the live workspaces with the later rename of the other station', JSON.stringify(down.data))
+  check(down.data?.deleted?.some((d) => d.workspace_id === WC && d.moved_to === WA && d.deleted_at === '2026-12-16T10:13:00.000Z') && down.data?.systems?.some((s) => s.system_id === SW && s.workspace_id === WB && s.at === '2026-12-16T10:02:00.000Z') && down.data?.systems?.some((s) => s.system_id === SW_OTHER && s.workspace_id === WC),
+    'with the tombstones and the workspace of each system as written', JSON.stringify(down.data))
+  // An agent was started in WB (the audit record `agent_launch_workspace`); what it did later is found through its conversation.
+  const launch = sealAudit({ v: 1, seq: 1, prev: sha(`partnerit-audit-genesis-v1:${devW1.deviceId}`), ts: '2026-12-16T11:00:00.000Z', device: devW1.deviceId, user: 'user-w1', conversation: 'conv-ws-1', kind: 'agent_launch_workspace', data: { workspace: WB, name: 'Production (EU)' } })
+  const call = sealAudit({ v: 1, seq: 2, prev: launch.hash, ts: '2026-12-16T11:01:00.000Z', device: devW1.deviceId, user: 'user-w1', conversation: 'conv-ws-1', kind: 'tool_call_finished', data: { tool: 'kb_system', outcome: { status: 'ok' } } })
+  devW1.next.audit = 1
+  check(stored(await send(devW1, 'audit', [launch, call])), 'a station uploads the record of an agent started in a workspace and a call of that agent')
+  const byWorkspace = async (id) => (await get('mgr', `/api/manager/audit?workspace=${id}&conversation=conv-ws-1&limit=200`)).data?.items?.map((r) => r.kind).sort().join()
+  check(await byWorkspace(WB) === 'agent_launch_workspace,tool_call_finished' && await byWorkspace(WA) === 'agent_launch_workspace,tool_call_finished' && !(await byWorkspace(WC)), 'the audit of a workspace holds the records of the conversations started in it or below it', await byWorkspace(WB))
+  const treeOf = (who) => get(who, '/api/manager/knowledge/workspaces')
+  const tree = await treeOf('w2')
+  check(tree.status === 200 && tree.data?.items?.find((w) => w.workspace_id === WB)?.path?.join('/') === 'Client X/Production (EU)' && !tree.data.items.some((w) => w.workspace_id === WC), 'every signed-in role reads the tree for the filter, with paths, without the deleted workspace', JSON.stringify(tree.data))
+  const names = (await get('mgr', `/api/manager/knowledge/registry?workspace=${WA}&limit=200`)).data?.items?.filter((i) => [SW, SW_OTHER].includes(i.system_id))
+  check(names?.length === 2 && names.find((i) => i.system_id === SW)?.workspace === WB && names.find((i) => i.system_id === SW_OTHER)?.workspace === WA, 'the registry list of a workspace holds the systems below it and those put into a deleted one, which show the workspace above it', JSON.stringify(names))
+  check((await get('mgr', `/api/manager/knowledge/registry?workspace=${WB}&limit=200`)).data?.items?.filter((i) => [SW, SW_OTHER].includes(i.system_id)).map((i) => i.system_id).join() === SW, 'a sub-workspace holds only its own systems')
+  check((await get('mgr', '/api/manager/knowledge/registry?workspace=ee0e0e0e-0000-4000-8000-0000000000ff')).data?.total === 0 && (await get('mgr', '/api/manager/audit?workspace=ee0e0e0e-0000-4000-8000-0000000000ff')).data?.total === 0, 'an unknown workspace selects nothing, it does not mean everything')
+  for (const path of ['/api/manager/audit', '/api/manager/incidents', '/api/manager/incidents/summary', '/api/manager/issues', '/api/manager/knowledge/systems']) {
+    const filtered = await get('mgr', `${path}?workspace=${WA}`)
+    check(filtered.status === 200, `${path} takes the workspace filter`, filtered.text)
+  }
+  check((await get('mgr', `/api/manager/knowledge/registry?workspace=${WA}&workspace=${WB}`)).status === 400, 'the workspace is given once')
+  execFileSync('npx', ['tsx', 'scripts/rebuild-models.ts'], { env: process.env, stdio: ['ignore', 'ignore', 'inherit'] })
+  const again = await device(devW2, 'GET', '/api/sync/registry/workspaces')
+  check(JSON.stringify(again.data) === JSON.stringify(down.data), 'after a rebuild of the models the download is the same')
+}
 
 // ---- nothing secret-shaped in any answer ----
 const all = answers.join('\n')

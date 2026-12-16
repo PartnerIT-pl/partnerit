@@ -134,6 +134,13 @@
       "when": 1797431419772,
       "tag": "0018_clusters",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797456893226,
+      "tag": "0019_workspaces",
+      "breakpoints": true
     }
   ]
 }

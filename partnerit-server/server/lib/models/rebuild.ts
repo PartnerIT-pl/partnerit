@@ -5,19 +5,19 @@ import { asc, gt, sql } from 'drizzle-orm'
 import type { Db } from '../db'
 import {
   auditRecord, beadsDatabase, beadsIssue, incident, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, readModelState, registryAddress,
-  registryAuthority, registryFingerprint, registryHost, registryHostDeleted, registryPlacement, registryProduction, registryReach, registryScope, registrySystem, registrySystemDeleted, syncItem,
+  registryAuthority, registryFingerprint, registryHost, registryHostDeleted, registryPlacement, registryProduction, registryReach, registryScope, registrySystem, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, registryLaunchWorkspace, syncItem,
 } from '../../db/schema'
 import { applyItems, type Conn } from './apply'
 import type { ModelItem } from './util'
 
 /** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. */
-export const MODELS_VERSION = 14
+export const MODELS_VERSION = 15
 const STATE_NAME = 'sync-models'
 const PAGE = 500
 
 /** Every table that is a model (for the rebuild and for the equality test). */
 export const MODEL_TABLES = [incident, auditRecord, beadsDatabase, beadsIssue, kbSystem, kbSystemUser, kbHost, kbFact, kbFactGone, kbAgentFact, kbNote, kbDocumentVersion,
-  registrySystem, registrySystemDeleted, registryHost, registryHostDeleted, registryFingerprint, registryAddress, registryPlacement, registryReach, registryAuthority, registryScope, registryProduction] as const
+  registrySystem, registrySystemDeleted, registryHost, registryHostDeleted, registryFingerprint, registryAddress, registryPlacement, registryReach, registryAuthority, registryScope, registryProduction, registryWorkspace, registryWorkspaceDeleted, registryLaunchWorkspace] as const
 
 const lock = (shared: boolean) => (shared ? sql`select pg_advisory_xact_lock_shared(hashtextextended('sync-models', 0))` : sql`select pg_advisory_xact_lock(hashtextextended('sync-models', 0))`)
 

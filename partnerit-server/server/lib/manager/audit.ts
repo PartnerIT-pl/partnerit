@@ -5,10 +5,11 @@ import { auditRecord, device, syncFlag, syncItem, syncStream } from '../../db/sc
 import { CHAIN_BREAKS_SHOWN, chainState, type ChainBreak } from '../models/audit'
 import { isRecord } from '../models/util'
 import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
+import { recordInWorkspace, workspaceParam } from '../workspaces'
 import { flag, iso, known, listParams, oneOf, pageOf, ParamError, text, time, timeEnd, type Query } from './params'
 
 const SORTS = ['ts', 'received_at', 'kind', 'user', 'device'] as const
-const FILTERS = ['from', 'to', 'kind', 'user', 'device', 'conversation', 'system', 'host', 'server', 'session', 'outcome', 'tool'] as const
+const FILTERS = ['workspace', 'from', 'to', 'kind', 'user', 'device', 'conversation', 'system', 'host', 'server', 'session', 'outcome', 'tool'] as const
 const OUTCOMES = ['ok', 'error', 'refused', 'approved', 'cancelled', 'timed_out'] as const
 
 type Row = typeof auditRecord.$inferSelect
@@ -49,7 +50,9 @@ export async function listAudit(scope: Scope, query: Query) {
   if (from && to && from > to) throw new ParamError('from is after to', 'from_after_to')
   const outcome = oneOf(query, 'outcome', OUTCOMES)
   const [kind, user, dev, conversation, system, host, server, session, tool] = ['kind', 'user', 'device', 'conversation', 'system', 'host', 'server', 'session', 'tool'].map((n) => text(query, n))
+  const workspace = await workspaceParam(scope.db, query)
   const where = and(
+    workspace ? recordInWorkspace(workspace, { system: auditRecord.systemRef, host: auditRecord.hostRef, conversation: auditRecord.conversation }) : undefined,
     own(scope, auditRecord.userId),
     from ? gte(auditRecord.ts, from) : undefined,
     to ? lte(auditRecord.ts, to) : undefined,

@@ -1,6 +1,7 @@
 // Queries of the incident views (GET /api/manager/incidents...). The model is the table `incident` (server/lib/models/incidents.ts).
 import { and, asc, desc, eq, gte, lte, sql, type SQL } from 'drizzle-orm'
 import { incident, syncItem } from '../../db/schema'
+import { recordInWorkspace, workspaceParam, type WorkspaceScope } from '../workspaces'
 import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
 import { iso, known, listParams, oneOf, pageOf, ParamError, text, time, timeEnd, type Query } from './params'
 import { INCIDENT_STATES } from '../models/incidents'
@@ -43,10 +44,10 @@ function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Await
   }
 }
 
-const FILTERS = ['state', 'rule', 'route', 'user', 'device', 'conversation', 'system', 'host', 'from', 'to', 'reached_model', 'reached_host', 'reached_disk'] as const
+const FILTERS = ['workspace', 'state', 'rule', 'route', 'user', 'device', 'conversation', 'system', 'host', 'from', 'to', 'reached_model', 'reached_host', 'reached_disk'] as const
 
 /** The conditions shared by the list and the summary. */
-function conditions(scope: Scope, query: Query, period: boolean): SQL[] {
+function conditions(scope: Scope, query: Query, period: boolean, workspace: WorkspaceScope | undefined): SQL[] {
   const state = oneOf(query, 'state', STATES)
   const rule = text(query, 'rule')
   const route = text(query, 'route')
@@ -62,6 +63,7 @@ function conditions(scope: Scope, query: Query, period: boolean): SQL[] {
   const disk = oneOf(query, 'reached_disk', REACH)
   if (from && to && from > to) throw new ParamError('from is after to', 'from_after_to')
   const all: Array<SQL | undefined> = [
+    workspace ? recordInWorkspace(workspace, { system: incident.systemRef, host: incident.hostRef, conversation: incident.conversation }) : undefined,
     own(scope, incident.userId),
     state === 'rejected' ? sql`${incident.rejectedRule} is not null` : state ? and(eq(incident.state, state), sql`${incident.rejectedRule} is null`) : undefined,
     rule ? eq(incident.rule, rule) : undefined,
@@ -83,7 +85,7 @@ function conditions(scope: Scope, query: Query, period: boolean): SQL[] {
 export async function listIncidents(scope: Scope, query: Query) {
   known(query, FILTERS)
   const p = listParams(query, SORTS, 'detected_at')
-  const where = and(...conditions(scope, query, true))
+  const where = and(...conditions(scope, query, true, await workspaceParam(scope.db, query)))
   const column = { detected_at: incident.detectedAt, received_at: incident.receivedAt, state: shownState, rule: incident.rule, route: incident.route, user: incident.whoUser }[p.sort]
   const direction = p.order === 'asc' ? asc : desc
   const [rows, [count]] = await Promise.all([
@@ -126,7 +128,7 @@ export async function incidentDetail(scope: Scope, deviceId: string, incidentId:
 /** Counts per state, rule, route, user and system for a period (by detection time; no period means all). */
 export async function incidentSummary(scope: Scope, query: Query) {
   known(query, FILTERS)
-  const where = and(...conditions(scope, query, true))
+  const where = and(...conditions(scope, query, true, await workspaceParam(scope.db, query)))
   const group = async (expression: SQL) =>
     (
       await scope.db

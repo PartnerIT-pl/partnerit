@@ -14,6 +14,7 @@ import type { Db } from '../db'
 import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, registryHost, registryPlacement, registrySystem } from '../../db/schema'
 import { ACCESS_PREFIX, groupAccess, isConnectionCollector, type AccessEntry, type AccessFactInput } from '../models/access'
 import { isRecord } from '../models/util'
+import { systemIn, workspaceParam } from '../workspaces'
 import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, registryOf } from '../registry'
 import { isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope } from '../clusters'
 import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
@@ -89,10 +90,12 @@ const systemVisible = (scope: Scope, systemId: string) =>
 const SYSTEM_SORTS = ['last_seen_at', 'first_seen_at', 'system_id'] as const
 
 export async function listSystems(scope: Scope, query: Query) {
-  known(query, ['q'])
+  known(query, ['q', 'workspace'])
   const p = listParams(query, SYSTEM_SORTS, 'last_seen_at')
   const q = text(query, 'q')
+  const workspace = await workspaceParam(scope.db, query)
   const where = and(
+    workspace ? systemIn(workspace, kbSystem.systemId) : undefined,
     scope.all ? undefined : inArray(kbSystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId))),
     q
       ? or(

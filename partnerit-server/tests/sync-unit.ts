@@ -131,6 +131,16 @@ check(refuses({ v: 1, stream: 'registry', items: [item(1, { kind: 'host_created'
   check(hostItem.subject === 'h1' && hostItem.object === 's1' && systemItem.subject === 's1' && systemItem.object === null,
     'a registry item is indexed by its host (and the system of a host change), else by its system')
 }
+{
+  // A workspace item names its workspace in `workspace_id` and also in `system_id` (for a server that predates workspaces): the workspace is the subject.
+  const created = indexOf('registry', { number: 1, sha256: hex, payload: { kind: 'workspace_created', workspace_id: 'w1', system_id: 'w1', name: 'Client X', parent_id: null } })
+  const alone = indexOf('registry', { number: 2, sha256: hex, payload: { kind: 'workspace_renamed', workspace_id: 'w1', name: 'Client Y' } })
+  const set = indexOf('registry', { number: 3, sha256: hex, payload: { kind: 'system_workspace_set', system_id: 's1', workspace_id: 'w1' } })
+  const hostSet = indexOf('registry', { number: 4, sha256: hex, payload: { kind: 'host_workspace_set', host_id: 'h1', workspace_id: null } })
+  check(created.subject === 'w1' && created.object === null && alone.subject === 'w1', 'a workspace_* item is indexed by its workspace id, whether or not it also carries system_id')
+  check(set.subject === 's1' && hostSet.subject === 'h1', 'system_workspace_set and host_workspace_set are indexed by their system and host, as before')
+  check(refuses({ v: 1, stream: 'registry', items: [item(1, { kind: 'workspace_renamed', name: 'x' })] }, 'invalid_item'), 'a workspace item without any identifier is refused')
+}
 check(auditGenesis('device-fake-1') === '8e34e6bcc32ee21dedb3b71f25a325d66c01bf083a7eebc7d89b1a34d8ddfa8c', 'the audit genesis value matches the worked example of crates/audit')
 
 // The record's own hash is recomputed the way crates/audit computes it (crates/audit/src/lib.rs, "Worked example").

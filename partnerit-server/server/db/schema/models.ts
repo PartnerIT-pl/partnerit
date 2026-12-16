@@ -315,10 +315,18 @@ export const registrySystem = pgTable(
     prefixItem: bigint('prefix_item', { mode: 'number' }),
     areaAt: timestamp('area_at'),
     areaItem: bigint('area_item', { mode: 'number' }),
+    /**
+     * The workspace the person put the system in (the latest `system_workspace_set`: its time and item), as it was written: the
+     * workspace may have been deleted since, and the tree resolves that at reading (server/lib/workspaces.ts). Null with an item:
+     * the person took it out of every workspace; null without an item: nobody has set it.
+     */
+    workspaceId: text('workspace_id'),
+    workspaceAt: timestamp('workspace_at'),
+    workspaceItem: bigint('workspace_item', { mode: 'number' }),
     firstSeenAt: timestamp('first_seen_at').notNull(),
     lastSeenAt: timestamp('last_seen_at').notNull(),
   },
-  (t) => [index('registry_system_prefix_idx').on(t.prefix)],
+  (t) => [index('registry_system_prefix_idx').on(t.prefix), index('registry_system_workspace_idx').on(t.workspaceId)],
 )
 
 /**
@@ -349,6 +357,58 @@ export const registryHostDeleted = pgTable('registry_host_deleted', {
   deletedDeviceId: text('deleted_device_id'),
 })
 
+/**
+ * A workspace of the organisation (the `workspace_*` items of the registry stream). Each field keeps the value with the greatest
+ * (time, item): the name (`name_at`, `name_item`) and the parent (`parent_at`, `parent_item`), so a rename and a move do not
+ * affect each other and the rows do not depend on the order of arrival. A creation sets both. A rename or a move that arrives
+ * before the creation makes the row without a creator (`created_item` is null: the workspace does not exist for the tree until the
+ * creation arrives). The tree, with the tombstones, is resolved at reading (server/lib/workspaces.ts); nothing is deleted from here.
+ */
+export const registryWorkspace = pgTable('registry_workspace', {
+  workspaceId: text('workspace_id').primaryKey(),
+  name: text('name'),
+  nameAt: timestamp('name_at').notNull(),
+  nameItem: bigint('name_item', { mode: 'number' }).notNull(),
+  /** Null: the top level. */
+  parentId: text('parent_id'),
+  parentAt: timestamp('parent_at').notNull(),
+  parentItem: bigint('parent_item', { mode: 'number' }).notNull(),
+  /** `created_by` of the application (its local user label), and the user and device that uploaded the earliest creation. */
+  createdBy: text('created_by'),
+  createdUserId: text('created_user_id'),
+  createdDeviceId: text('created_device_id'),
+  createdAt: timestamp('created_at'),
+  createdItem: bigint('created_item', { mode: 'number' }),
+})
+
+/**
+ * The tombstone of a deleted workspace (`workspace_deleted`): where its members go (`moved_to`, null: "No workspace"). The earliest
+ * (time, item) wins and it is final: a later rename or move of the workspace has no effect on the tree.
+ */
+export const registryWorkspaceDeleted = pgTable('registry_workspace_deleted', {
+  workspaceId: text('workspace_id').primaryKey(),
+  movedTo: text('moved_to'),
+  deletedAt: timestamp('deleted_at').notNull(),
+  deletedItem: bigint('deleted_item', { mode: 'number' }).notNull(),
+  deletedUserId: text('deleted_user_id'),
+  deletedDeviceId: text('deleted_device_id'),
+})
+
+/**
+ * The workspace an agent was started in, by conversation (the audit record `agent_launch_workspace`): how the audit records and the
+ * incidents of a conversation are found for a workspace. The earliest (time, item) of a conversation wins.
+ */
+export const registryLaunchWorkspace = pgTable(
+  'registry_launch_workspace',
+  {
+    conversation: text('conversation').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    at: timestamp('at').notNull(),
+    item: bigint('item', { mode: 'number' }).notNull(),
+  },
+  (t) => [index('registry_launch_workspace_idx').on(t.workspaceId)],
+)
+
 /** A host record of one station (each station has its own host identifiers; fingerprints tie them together). */
 export const registryHost = pgTable(
   'registry_host',
@@ -375,7 +435,12 @@ export const registryHost = pgTable(
     provider: text('provider'),
     kindAt: timestamp('kind_at'),
     kindItem: bigint('kind_item', { mode: 'number' }),
+    /** The workspace of a host record that is in no system (the latest `host_workspace_set`), as `registrySystem.workspaceId`. Ignored while the record is placed in a system. */
+    workspaceId: text('workspace_id'),
+    workspaceAt: timestamp('workspace_at'),
+    workspaceItem: bigint('workspace_item', { mode: 'number' }),
   },
+  (t) => [index('registry_host_workspace_idx').on(t.workspaceId)],
 )
 
 /**

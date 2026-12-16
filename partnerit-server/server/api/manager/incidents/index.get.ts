@@ -1,7 +1,7 @@
 import { listIncidents } from '../../../lib/manager/incidents'
 
 // GET /api/manager/incidents: one row per incident with its latest state. Roles: admin and manager (all), operator (own uploads).
-// Query (all optional): state (open, confirmed, dismissed, rejected), rule, route, user, device, conversation, system, host,
+// Query (all optional): state (open, confirmed, dismissed, rejected), rule, route, user, device, conversation, system, host, workspace (as for GET /api/manager/audit),
 //   from, to (ISO 8601; the time the secret was detected; a date alone as `to` includes that whole day, UTC), reached_model, reached_host, reached_disk (yes, no, unknown),
 //   sort (detected_at, received_at, state, rule, route, user; default detected_at), order (asc, desc; default desc),
 //   page (from 1), limit (1 to 200; default 50). Unknown parameters and bad values: 400.

@@ -4,10 +4,11 @@ import { and, asc, desc, eq, gte, ilike, lte, sql } from 'drizzle-orm'
 import { beadsDatabase, beadsIssue, syncItem } from '../../db/schema'
 import { isRecord } from '../models/util'
 import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
+import { systemIn, workspaceParam } from '../workspaces'
 import { contains, flag, integer, iso, known, listParams, pageOf, text, time, timeEnd, type Query } from './params'
 
 const SORTS = ['updated_at', 'created_at', 'closed_at', 'priority', 'status', 'title', 'assignee', 'id'] as const
-const FILTERS = ['system', 'database', 'device', 'status', 'priority', 'assignee', 'type', 'label', 'q', 'include_deleted', 'updated_from', 'updated_to'] as const
+const FILTERS = ['workspace', 'system', 'database', 'device', 'status', 'priority', 'assignee', 'type', 'label', 'q', 'include_deleted', 'updated_from', 'updated_to'] as const
 
 type Row = typeof beadsIssue.$inferSelect
 
@@ -41,7 +42,10 @@ export async function listIssues(scope: Scope, query: Query) {
   const priority = integer(query, 'priority', 0, 9)
   const from = time(query, 'updated_from')
   const to = timeEnd(query, 'updated_to')
+  const workspace = await workspaceParam(scope.db, query)
+  // Issues of the databases of systems in scope; those of an area or the general database belong to no workspace and show only without a filter.
   const where = and(
+    workspace ? systemIn(workspace, beadsIssue.systemId) : undefined,
     own(scope, beadsIssue.userId),
     flag(query, 'include_deleted') ? undefined : eq(beadsIssue.deleted, false),
     system ? eq(beadsIssue.systemId, system) : undefined,

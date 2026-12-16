@@ -25,6 +25,7 @@ import { kbAgentFact, kbFact, kbNote, kbSystem, kbSystemUser, registryAddress, r
 import { FINGERPRINT_KINDS, FINGERPRINT_RECORD_KIND, authorityOf, type RecordKind } from './models/registry'
 import { identityOf, isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope, type Placed } from './clusters'
 import { isRecord } from './models/util'
+import { effectiveOf, systemIn, workspaceParam } from './workspaces'
 import { namesOf, NotFound, refNamesOf, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, pageOf, ParamError, text, type Query } from './manager/params'
 import type { PgColumn } from 'drizzle-orm/pg-core'
@@ -198,9 +199,11 @@ export async function registryOf(db: Db, systemIds: string[]) {
   const rows = systemIds.length ? await db.select().from(registrySystem).where(inArray(registrySystem.systemId, systemIds)) : []
   const collisions = await collisionsOf(db, systemIds)
   const byId = new Map(rows.map((r) => [r.systemId, r]))
+  const workspace = await effectiveOf(db, rows.map((r) => r.workspaceId))
   return (id: string) => {
     const r = byId.get(id)
-    return { name: r?.name ?? null, prefix: r?.prefix ?? null, area: r?.area ?? null, collision: collided(collisions.get(id)) }
+    // `workspace`: where the system is shown, as the tree resolves the identifier it was given (a deleted workspace is replaced by the one above it).
+    return { name: r?.name ?? null, prefix: r?.prefix ?? null, area: r?.area ?? null, workspace: workspace(r?.workspaceId ?? null), collision: collided(collisions.get(id)) }
   }
 }
 
@@ -530,11 +533,12 @@ const REGISTRY_SORTS = ['last_seen_at', 'first_seen_at', 'name', 'prefix'] as co
  * hosts (machine name, addresses, fingerprints) and the collisions with both identifiers.
  */
 export async function listRegistry(scope: Scope, query: Query) {
-  known(query, ['q', 'collisions'])
+  known(query, ['q', 'collisions', 'workspace'])
   const p = listParams(query, REGISTRY_SORTS, 'last_seen_at')
   const q = text(query, 'q')
+  const workspaceScope = await workspaceParam(scope.db, query)
   const onlyCollisions = query.collisions === undefined ? false : query.collisions === '1' ? true : query.collisions === '0' ? false : (() => { throw new ParamError('collisions must be 1 or 0') })()
-  const where = and(registryVisible(scope), q ? or(ilike(registrySystem.name, contains(q)), ilike(registrySystem.prefix, contains(q)), ilike(registrySystem.systemId, contains(q))) : undefined)
+  const where = and(registryVisible(scope), workspaceScope ? systemIn(workspaceScope, registrySystem.systemId) : undefined, q ? or(ilike(registrySystem.name, contains(q)), ilike(registrySystem.prefix, contains(q)), ilike(registrySystem.systemId, contains(q))) : undefined)
   const column = { last_seen_at: registrySystem.lastSeenAt, first_seen_at: registrySystem.firstSeenAt, name: registrySystem.name, prefix: registrySystem.prefix }[p.sort]
   const direction = p.order === 'asc' ? asc : desc
   let rows: Array<typeof registrySystem.$inferSelect>
@@ -568,6 +572,7 @@ export async function listRegistry(scope: Scope, query: Query) {
     : []
   const systemsOf = (hostId: string) => placementRows.filter((p) => p.hostId === hostId).map((p) => p.systemId)
   const who = await namesOf(scope.db, rows.map((r) => r.createdUserId), rows.map((r) => r.createdDeviceId))
+  const workspaceOf = await effectiveOf(scope.db, rows.map((r) => r.workspaceId))
   // Whether the caller can open the knowledge page of the system: it has a record in the knowledge base that they may read
   // (the same rule as GET /api/manager/knowledge/systems/<id>: an operator reads the systems they uploaded knowledge about).
   const withKnowledge = ids.length
@@ -582,6 +587,8 @@ export async function listRegistry(scope: Scope, query: Query) {
         name: r.name,
         prefix: r.prefix,
         area: r.area,
+        // The workspace the system is shown in (an identifier of GET /api/manager/knowledge/workspaces), or null.
+        workspace: workspaceOf(r.workspaceId),
         adopted: r.adopted,
         knowledge: withKnowledge.has(r.systemId),
         created: { by: r.createdBy, user: who.user(r.createdUserId), device: who.device(r.createdDeviceId), at: r.createdRank < 9 ? iso(r.createdAt) : null },

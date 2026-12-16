@@ -127,6 +127,10 @@ export function indexOf(stream: SyncStream, item: BatchItem): Indexed {
       const kind = need(text(p.kind), 'kind')
       const host = text(p.host_id)
       const system = text(p.system_id)
+      // A `workspace_*` item names its workspace in `workspace_id` (it also carries it in `system_id`, so that a server that
+      // predates workspaces stores it); the workspace is the subject, not a system.
+      const workspace = kind.startsWith('workspace_') ? text(p.workspace_id) : null
+      if (workspace) return { kind, subject: workspace, object: null }
       return { kind, subject: need(host ?? system, 'host_id or system_id'), object: host ? system : null }
     }
   }

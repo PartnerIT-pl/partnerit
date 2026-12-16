@@ -19,7 +19,7 @@ import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, t
 import { foldIncident, type IncidentRow } from './incidents'
 import { checkAccessFact, isAccessKey, isConnectionCollector } from './access'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
-import { applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
+import { applyLaunchWorkspaces, applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
 import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
 
 /** The database or a transaction of it. */
@@ -39,6 +39,7 @@ export async function applyItems(conn: Conn, items: ModelItem[]): Promise<void> 
   const of = (stream: string) => items.filter((item) => item.stream === stream)
   await applyIncidents(conn, of('incidents'))
   await applyAudit(conn, of('audit'))
+  await applyLaunchWorkspaces(conn, of('audit'))
   await applyBeads(conn, of('beads'))
   await applyKb(conn, of('kb'))
   await applyRegistry(conn, of('registry'))
@@ -69,6 +70,8 @@ export function systemsMentioned(items: ModelItem[]): string[] {
       if (id) ids.add(id)
       continue
     }
+    // A workspace item carries its workspace's identifier in `system_id` (for an older server), which is no system.
+    if (item.stream === 'registry' && item.kind?.startsWith('workspace_')) continue
     for (const id of [clip(p.system_id), item.stream === 'kb' ? clip(p.from_system_id) : null]) if (id && id !== NIL) ids.add(id)
   }
   return [...ids]
