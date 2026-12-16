@@ -584,7 +584,7 @@ impl Controller {
         let shared = self.links.shared();
         let paired = cores::pair_wss(shared.dialer(), &target, &code, &shared.remote_hello()).await.map_err(|e| api(cores::handshake_error(&e)))?;
         let entry = cores::wss_entry(&target, name, paired, request.connect_at_start);
-        self.cores.put(entry).map_err(api)?;
+        self.cores.put_pairing(entry, request.name.as_deref().is_some_and(|n| !n.trim().is_empty())).map_err(api)?;
         if request.activate || self.cores.active().is_none() || self.cores.active().as_deref() == Some(id.as_str()) {
             return self.activate_core(&id).await;
         }

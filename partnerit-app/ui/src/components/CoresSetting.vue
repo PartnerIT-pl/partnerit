@@ -163,7 +163,7 @@ async function use(row: CoreRow): Promise<void> {
 }
 
 function openAdd(row?: CoreRow): void {
-  adding.value = row ? { preset: { name: row.name ?? undefined, host: row.host, port: row.port, account: row.account, connectAtStart: row.connect_at_start } } : {}
+  adding.value = row ? { preset: { name: row.name ?? undefined, host: row.host, port: row.port, account: row.account, behindProxy: row.behind_proxy, connectAtStart: row.connect_at_start } } : {}
   emit('under', true)
 }
 

@@ -114,7 +114,7 @@ function openCores(): void {
   <CoreAddDialog
     v-if="pairing && core"
     activate
-    :preset="{ name: core.name ?? undefined, host: core.host, port: core.port, account: core.account }"
+    :preset="{ name: core.name ?? undefined, host: core.host, port: core.port, account: core.account, behindProxy: core.behind_proxy, connectAtStart: core.connect_at_start }"
     @close="pairing = false"
     @done="pairing = false"
   />

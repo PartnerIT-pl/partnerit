@@ -186,6 +186,8 @@ export interface CoreRow {
   host?: string
   port?: number
   account?: string
+  /** A WSS core only: its TLS terminates at a proxy in front of it. The form for pairing it again shows this value. */
+  behind_proxy?: boolean
   destination?: string
   options?: string[]
   forward_x11?: boolean

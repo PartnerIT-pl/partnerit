@@ -486,6 +486,9 @@ pub struct Row {
     pub port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// A WSS core only: the core's TLS terminates at a proxy in front of it (the pairing form shows and keeps it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind_proxy: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -539,6 +542,7 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             host: None,
             port: None,
             account: None,
+            behind_proxy: None,
             destination: None,
             options: None,
             forward_x11: None,
@@ -563,6 +567,7 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             host: None,
             port: None,
             account: None,
+            behind_proxy: None,
             destination: None,
             options: None,
             forward_x11: None,
@@ -577,10 +582,11 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             delegation: None,
         };
         match &e.address {
-            Address::Wss { host, port, account, .. } => {
+            Address::Wss { host, port, account, behind_proxy, .. } => {
                 row.host = Some(host.clone());
                 row.port = Some(*port);
                 row.account = Some(account.clone());
+                row.behind_proxy = Some(*behind_proxy);
             }
             Address::Ssh { destination, options, forward_x11, x11_trusted, forward_agent } => {
                 row.transport = "ssh";
@@ -684,17 +690,38 @@ impl Cores {
         Ok(())
     }
 
-    /// Adds an entry, or replaces the one with its id (a new pairing of the same core).
-    pub fn put(&self, entry: Entry) -> Result<(), PageError> {
+    /// Adds an entry, or replaces the one with its id (a new registration of the same core). What the registration
+    /// does not carry stays with the core: the person's local-browser switch (`web_local`) and the core's device on the
+    /// server (`device_id`; the next login status names it again, so a stale one is overwritten, and it is what lets
+    /// the removal of the core forget the window's token copy).
+    pub fn put(&self, mut entry: Entry) -> Result<(), PageError> {
         let mut st = lock(&self.state);
         let mut file = st.file.clone();
         match file.cores.iter_mut().find(|c| c.id == entry.id) {
-            Some(c) => *c = entry,
+            Some(c) => {
+                entry.web_local = c.web_local;
+                if entry.device_id.is_none() {
+                    entry.device_id = c.device_id.clone();
+                }
+                *c = entry;
+            }
             None => file.cores.push(entry),
         }
         save(&self.dir, &file).map_err(not_saved)?;
         st.file = file;
         Ok(())
+    }
+
+    /// A new pairing of a WSS core: as `put`, and a core that is already registered keeps its name when the person
+    /// typed none (`name_typed` false). Pairing renews the authority, the instance and the core's host and account; the
+    /// proxy flag and `connect_at_start` are the form's values (it showed the present ones), so they stand.
+    pub fn put_pairing(&self, mut entry: Entry, name_typed: bool) -> Result<(), PageError> {
+        if !name_typed {
+            if let Some(old) = lock(&self.state).file.cores.iter().find(|c| c.id == entry.id) {
+                entry.name = old.name.clone();
+            }
+        }
+        self.put(entry)
     }
 
     /// Changes the forwarding settings of the registered SSH core `id` and keeps them; the entry as it is now. Only the
@@ -888,6 +915,59 @@ pub(crate) mod tests {
         file.active = Some(LOCAL.into());
         assert_eq!(choose_active(&file, false).as_deref(), Some("wss:op@jump.example:7443"), "a local core that is gone is not chosen");
         assert_eq!(choose_active(&CoresFile::default(), false), None, "no core: the registration");
+    }
+
+    /// V04: a new pairing of a registered core renews what pairing is for and keeps what the person set.
+    #[test]
+    fn pairing_a_registered_core_again_keeps_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let cores = Cores::new(dir.path());
+        let proxied = Target { behind_proxy: true, ..Target::new("jump.example", "op") };
+        cores.put(wss_entry(&proxied, "Jump".into(), paired(), true)).unwrap();
+        cores.set_web_local("wss:op@jump.example:7443", true).unwrap();
+        cores.note_device("wss:op@jump.example:7443", "dev-1");
+        let row = &cores.view().cores[0];
+        assert_eq!(row.behind_proxy, Some(true), "the page can show the present value");
+        assert_eq!(serde_json::to_value(row).unwrap()["behind_proxy"], true);
+
+        // The form was opened with the present values, the person typed no other name: the request carries the
+        // proxy flag and the start choice as shown, and the new pairing's authority, instance and account.
+        let fresh = Paired { authority: vec![9, 9], instance: "i-2".into(), host: "jump2".into(), account: "op2".into() };
+        cores.put_pairing(wss_entry(&proxied, "op@jump.example".into(), fresh, true), false).unwrap();
+        let entry = load(dir.path()).cores.remove(0);
+        assert_eq!(entry.name, "Jump", "the name stays unless the person typed another");
+        assert!(entry.web_local, "the local-browser switch is kept");
+        assert_eq!(entry.device_id.as_deref(), Some("dev-1"), "the device is kept; the next login status overwrites it");
+        assert!(entry.connect_at_start);
+        assert_eq!((entry.instance.as_deref(), entry.core_host.as_deref(), entry.core_account.as_deref()), (Some("i-2"), Some("jump2"), Some("op2")), "renewed");
+        let Address::Wss { behind_proxy, authority, .. } = &entry.address else { panic!("a WSS entry") };
+        assert!(*behind_proxy, "behind a proxy stays");
+        assert_eq!(authority, "CQk=", "the authority is the new one");
+
+        // A name the person typed replaces the old one, and the form's changed values stand.
+        let direct = Target::new("jump.example", "op");
+        cores.put_pairing(wss_entry(&direct, "Renamed".into(), paired(), false), true).unwrap();
+        let entry = load(dir.path()).cores.remove(0);
+        assert_eq!(entry.name, "Renamed");
+        assert!(!entry.connect_at_start);
+        assert!(matches!(entry.address, Address::Wss { behind_proxy: false, .. }));
+        assert!(entry.web_local, "still kept");
+    }
+
+    /// V04: registering an SSH core again loses nothing the form does not carry either.
+    #[test]
+    fn registering_an_ssh_core_again_keeps_its_web_local_switch_and_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let cores = Cores::new(dir.path());
+        let ssh = |opts: &[&str]| ssh_entry(&SshRequest { name: None, destination: "op@db1".into(), options: opts.iter().map(|s| s.to_string()).collect(), forward_x11: false, x11_trusted: false, forward_agent: false, activate: false, connect_at_start: false }).unwrap();
+        cores.put(ssh(&[])).unwrap();
+        cores.set_web_local("ssh:op@db1", true).unwrap();
+        cores.note_device("ssh:op@db1", "dev-2");
+        cores.put(ssh(&["Port=2222"])).unwrap();
+        let entry = load(dir.path()).cores.remove(0);
+        assert!(matches!(&entry.address, Address::Ssh { options, .. } if options == &["Port=2222"]), "the form's options stand");
+        assert!(entry.web_local);
+        assert_eq!(entry.device_id.as_deref(), Some("dev-2"));
     }
 
     #[test]
