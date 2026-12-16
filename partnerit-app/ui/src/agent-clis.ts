@@ -57,9 +57,14 @@ export const agentChoiceProblem = computed((): 'cli' | 'directory' | null => {
 
 /** Asks the core whether the chosen CLI and directory are still there. Never fails: without an answer nothing is said. */
 export async function checkAgentChoice(): Promise<void> {
+  await Promise.all([readAgentClis(), checkAgentDirectory()])
+}
+
+/** The directory's part alone: while it is typed, the CLIs are not read again. */
+export async function checkAgentDirectory(): Promise<void> {
   const core = app.state?.active_core ?? null
   const typed = agentChoice.directory.value.trim()
-  const [, found] = await Promise.all([readAgentClis(), api.agentDirectoryCheck(typed, core).catch(() => null)])
+  const found = await api.agentDirectoryCheck(typed, core).catch(() => null)
   if (core === (app.state?.active_core ?? null)) agentMemory.checked = found && { ...found, typed }
 }
 
@@ -163,4 +168,18 @@ export function cliAdvice(
   if (cli === 'opencode') return codeParts(t, 'agent.cliAdvice.loginOpencode', { command: c.login_command })
   if (cli === 'pi') return codeParts(t, 'agent.cliAdvice.loginPi', { command: c.login_command, inside: '/login' })
   return codeParts(t, 'agent.cliAdvice.login', { command: c.login_command })
+}
+
+/** Why a start with the choice would fail, in words, with what to do: the start screen and the Start agent dialog say it
+ *  the same way. Null when nothing is known against it. */
+export function agentProblemParts(t: T, about: 'cli' | 'directory' | null = agentChoiceProblem.value): CodePart[] | null {
+  if (about === 'cli') {
+    const state = agentClis.list?.find((s) => s.cli === agentChoice.cli.value)
+    if (!state || cliTone(state) !== 'warning') return null
+    const text = t(state.installed ? 'agent.start.notLoggedIn' : 'agent.start.notInstalled', { cli: t(`agent.cli.${agentChoice.cli.value}`) })
+    return [{ text: `${text} ` }, ...(cliAdvice(t, state) ?? [])]
+  }
+  const d = agentDirectoryState.value
+  if (about !== 'directory' || !d || d.state === 'ok' || d.state === 'new') return null
+  return codeParts(t, `agent.start.directoryProblem.${d.state}`, { path: d.path || d.typed, home: '~' })
 }

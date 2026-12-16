@@ -53,7 +53,6 @@
     "close": "Close terminal",
     "tabTitle": "Terminal {n}",
     "starting": "Starting the terminal…",
-    "none": "No terminals are open.",
     "closed": {
       "exited": "Exited (code {code})",
       "signaled": "Ended by signal {signal}",
@@ -593,7 +592,14 @@
       "options": "Agent and directory",
       "notInstalled": "{cli} is not installed on the core in use, so the start will be refused.",
       "notLoggedIn": "{cli} is not logged in on the core in use, so the start will be refused.",
-      "freeOnly": "{cli} has no provider connected on the core in use, so the agent will run on OpenCode's free models only."
+      "freeOnly": "{cli} has no provider connected on the core in use, so the agent will run on OpenCode's free models only.",
+      "guardTitle": "What the application adds to the agent",
+      "directoryProblem": {
+        "missing": "The directory {path} does not exist on the core's computer.",
+        "not_a_directory": "{path} on the core's computer is a file, not a directory.",
+        "unreadable": "The core's account cannot open the directory {path}.",
+        "invalid": "Write the whole path of a directory, or one that starts with {home}."
+      }
     },
     "starting": "Starting the agent…",
     "guard": {
@@ -697,7 +703,8 @@
       "piMcpUnread": "Your Pi MCP file {path} could not be read ({why}), so your own MCP servers are not loaded in this launch.",
       "noDisplay": "Programs with a graphical interface cannot be shown: {detail}",
       "opencodeDenyPolicy": "The project's OpenCode configuration file {path} has a policy that denies {action} for {resource}, which would switch off the application's guard. This launch does not load the project's OpenCode configuration, so its AGENTS.md, skills, agents and commands are left out too."
-    }
+    },
+    "tabTitle": "{folder} · {cli}"
   },
   "sessions": {
     "entry": "Sessions",
@@ -720,7 +727,6 @@
       "ended": "Ended",
       "own": "Your own session: no agent can use it",
       "requested": "Your own session. Requested by {agent}",
-      "pausedByAgent": "An agent paused it and left it to you",
       "handedOver": "Handed over by you",
       "handedTo": "Handed over by you to {agent}",
       "waiting": "Waiting: {agent}",
@@ -1326,7 +1332,9 @@
       "dismiss": "Closed, no leak: {what}"
     },
     "next": "Change this secret now: create a new one where it was issued, use it wherever the old one was, then revoke the old one.",
-    "undo": "Undo"
+    "undo": "Undo",
+    "entryTip": "Incidents. Open: {n}",
+    "entryTipUrgent": "Incidents. Open: {n}, need attention: {urgent}"
   },
   "common": {
     "loading": "Loading…",
@@ -1337,9 +1345,13 @@
     "tabs": "Terminals",
     "toolbar": "Tools",
     "notifications": "Notifications",
-    "create": "New terminal or agent",
+    "create": "New tab",
     "panels": "Panels and views",
-    "bands": "Notices under the top bar"
+    "bands": "Notices under the top bar",
+    "connect": "Connect",
+    "tabList": "All tabs ({n})",
+    "tabListAsks": "All tabs ({n}). A tab out of view has a question for you",
+    "tabListShort": "{n} tabs"
   },
   "keys": {
     "title": "Keyboard shortcuts",
@@ -2266,7 +2278,9 @@
     },
     "indicator": {
       "label": "Core",
-      "tip": "The PartnerIT core in use. Choose another core"
+      "tip": "The PartnerIT core in use. Choose another core",
+      "otherDown": "{core}: no link",
+      "othersDown": "cores without a link: {n}"
     },
     "list": {
       "legend": "PartnerIT cores",
@@ -3434,5 +3448,14 @@
       "timedOut": "The question about {session} closed without an answer",
       "timedOutText": "Asked by {agent}. The session stays yours."
     }
+  },
+  "start": {
+    "title": "Open a tab",
+    "terminal": "A shell on this computer.",
+    "terminalOn": "A shell on the core {core}.",
+    "agent": "An agent CLI in a directory, with the guards of PartnerIT.",
+    "agentLast": "Last time: {cli} in",
+    "agentShared": "the shared PartnerIT folder",
+    "connect": "SSH, a remote desktop, VNC or a web panel of a host."
   }
 }

@@ -9,7 +9,9 @@
 // one of them checked (menuitemradio), each with the state of its link and, while the link is up, its single sign-on
 // (server mode, once one was tried): choosing another makes it the active core while the links to the others stay
 // up, so the Systems, knowledge, sessions and agents lists follow it and every tab keeps its own core. The last item
-// opens the settings at the list of cores. The menu is a `popover="auto"` placed over its button with anchor
+// opens the settings at the list of cores. When the link to another core was lost, the button says it too, with the
+// warning icon: its tabs show old pictures and its questions do not arrive, whichever core is in use.
+// The menu is a `popover="auto"` placed over its button with anchor
 // positioning; without popover support this script opens, places and closes it (Escape, a click outside, Tab).
 // Opening with the keyboard puts focus on the checked core; the arrows move between the items; Escape closes and
 // returns focus to the button.
@@ -53,6 +55,13 @@ const coreTone = computed(() => {
   return tone === 'success' || tone === 'neutral' ? undefined : tone
 })
 const rows = computed(() => cores.view?.cores ?? [])
+/** The other cores whose link was lost or cannot be made. Not those another window took over or that were stopped: a
+ *  person did that on purpose. */
+const DELIBERATE = ['core_link_taken_over', 'core_link_stopped']
+const othersDown = computed(() => rows.value.filter((row) => !row.active && row.link?.state === 'failed' && !DELIBERATE.includes(row.link.code)))
+const indicatorTip = computed(() =>
+  [t('cores.indicator.tip'), ...othersDown.value.map((row) => `${coreShortName(t, row)}: ${linkShort(t, row.link)}`)].join('\n'),
+)
 /** A row's link in words; the active core's from the application's state, which says it first. */
 const rowLink = (row: CoreRow) => (row.active ? state.value.core : row.link)
 /** A core the window holds no link to is idle, not a problem: neutral, unlike a link that failed. */
@@ -188,10 +197,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
         <button
           id="core-indicator"
           ref="trigger"
-          v-tip="t('cores.indicator.tip')"
+          v-tip="indicatorTip"
           type="button"
           class="btn status-item core-indicator"
-          :data-tone="coreTone"
+          :data-tone="coreTone ?? (othersDown.length ? 'warning' : undefined)"
           aria-haspopup="menu"
           :aria-expanded="open"
           aria-controls="core-menu"
@@ -205,6 +214,9 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
           <span class="status-label">{{ t('cores.indicator.label') }}:</span>
           <span class="truncate core-indicator-name" data-testid="core-indicator-name">{{ coreLabel(t, core) }}</span>
           <span v-if="state.core?.state !== 'linked'" data-testid="core-indicator-state"> · {{ linkShort(t, state.core) }}</span>
+          <span v-if="othersDown.length" class="core-others-down" data-testid="core-others-down" :data-count="othersDown.length">
+            · <Icon name="alert" />{{ othersDown.length === 1 ? t('cores.indicator.otherDown', { core: coreShortName(t, othersDown[0]) }) : t('cores.indicator.othersDown', { n: othersDown.length }) }}
+          </span>
           <Icon name="chevronDown" class="core-indicator-chevron" />
         </button>
         <div
@@ -277,7 +289,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
         <Icon :name="SYNC_ICON[syncState]" />
         <span class="status-label">{{ t('sync.entry') }}:</span>
         <span data-testid="sync-state">{{ syncWords }}</span>
-        <span class="muted" data-testid="sync-waiting"> · {{ t('sync.waiting', { n: services.sync?.pending ?? 0 }) }}</span>
+        <span v-if="services.sync?.pending" class="muted" data-testid="sync-waiting"> · {{ t('sync.waiting', { n: services.sync.pending }) }}</span>
       </button>
       <button
         v-tip="withKeys(t('keys.title'), 'shortcuts')"

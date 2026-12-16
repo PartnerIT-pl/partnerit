@@ -2,7 +2,8 @@
 // The link to the core under a terminal or a desktop view (link.ts):
 //   - while the link is down and being linked again (`variant` `mark`), a mark over the corner of a terminal or of a
 //     desktop view's picture that what is shown is the last picture received; over it, because neither may change
-//     size while the link is down (a resize would wait for the link);
+//     size while the link is down (a resize would wait for the link). The core in use has the band under the top bar,
+//     which says the same of every view of it (CoreLinkBand.vue), so the mark is for the views of the other cores;
 //   - in the foot of a desktop view while the link is up, what the core measured on it every 2 s (`link_quality`):
 //     the round trip, and the pictures a second and their rate of all desktop views together (the link's, not this
 //     view's alone, which the words say). Numbers follow the interface language (Intl.NumberFormat); nothing is shown
@@ -40,7 +41,7 @@ const quality = computed(() => {
 </script>
 
 <template>
-  <span v-if="variant === 'mark' && down" class="link-down link-down-mark" data-tone="warning" data-testid="link-down-mark">
+  <span v-if="variant === 'mark' && down && !active" class="link-down link-down-mark" data-tone="warning" data-testid="link-down-mark">
     <Icon name="refresh" />{{ t('coreLink.lastPicture') }}
   </span>
   <span v-else-if="quality && !down" class="link-quality" data-testid="link-quality">

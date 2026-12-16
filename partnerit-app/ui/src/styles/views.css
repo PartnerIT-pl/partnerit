@@ -1595,6 +1595,14 @@
   background: var(--bg);
 }
 
+/* The strip and, beside it when the tabs do not all fit, the list of tabs. */
+.tabs-area {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: flex-end;
+  min-inline-size: 0;
+}
+
 /* The strip reaches one pixel over the bar's lower border, so the selected tab can cover the border and join the
    terminal under it. */
 .topbar .tabstrip {
@@ -1617,13 +1625,16 @@
   align-items: center;
 }
 
-.topbar[data-cramped='true'] .tabstrip {
+.topbar[data-cramped='true'] .tabs-area {
   box-sizing: border-box;
   flex: 1 0 100%;
   align-self: stretch;
+  border-block-end: var(--border-width) solid var(--border);
+}
+
+.topbar[data-cramped='true'] .tabstrip {
   margin-block-end: 0;
   padding-block-end: 0;
-  border-block-end: var(--border-width) solid var(--border);
 }
 
 .topbar[data-cramped='true'] .tab[data-selected='true'] {
@@ -1654,6 +1665,11 @@
   display: inline;
 }
 
+/* Narrower here, so the eight icons with three counts share one row at 200 % text in an 800x600 window. */
+.topbar[data-cramped='true'] .toolbar-end {
+  padding-inline-start: var(--space-1);
+}
+
 .topbar[data-cramped='true'] .toolbar .tool {
   margin-block: calc(var(--space-1) / 2);
   margin-inline-end: var(--space-1);
@@ -1675,6 +1691,50 @@
 .topbar .tab[data-selected='true'] {
   margin-block-end: calc(-1 * var(--border-width));
   padding-block-end: var(--border-width);
+}
+
+.tab-list {
+  flex: none;
+  align-self: center;
+  margin-inline: var(--space-1);
+}
+
+.tab-list-button {
+  gap: var(--space-1);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A tab out of view waits for the person. */
+.tab-list-asks {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+[data-testid='tab-list-menu'] {
+  inline-size: max-content;
+  max-inline-size: min(30rem, calc(100% - 2 * var(--space-2)));
+  max-block-size: min(32rem, 80%);
+  overflow-y: auto;
+}
+
+.tab-list-item[aria-checked='true'] {
+  background: var(--surface-2);
+  font-weight: var(--weight-strong);
+}
+
+.tab-list-item:is(:hover, :focus-visible) {
+  background: var(--surface-3);
+}
+
+.tab-list-name {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.tab-list-mark {
+  flex: none;
+  font-weight: 400;
 }
 
 .topbar .toolbar {
@@ -1725,8 +1785,90 @@
   min-inline-size: 0;
 }
 
-.deck-empty {
-  align-self: center;
+/* ---- the start screen: three equal ways to begin, in one column; it scrolls in a window too small for it. */
+.start-screen {
+  display: flex;
+  overflow: auto;
+  padding: var(--space-4);
+}
+
+.start-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  inline-size: min(26rem, 100%);
+  margin: auto;
+}
+
+.start-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.start-item {
+  justify-content: flex-start;
+  gap: var(--space-2) var(--space-3);
+  inline-size: 100%;
+  min-block-size: 2.5rem;
+  padding: var(--space-2) var(--space-3);
+  text-align: start;
+}
+
+.start-name {
+  flex: 1 1 auto;
+}
+
+.start-keys {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.start-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-1) var(--space-3) 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.start-note p {
+  margin: 0;
+}
+
+.start-note .message {
+  color: var(--text);
+}
+
+.agent-start-more {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.agent-start-more > summary {
+  inline-size: fit-content;
+  min-block-size: var(--target-size);
+  align-content: center;
+  cursor: pointer;
+}
+
+.agent-start-more > p {
+  margin: var(--space-1) 0 0;
+}
+
+.core-others-down {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
 }
 
 .workarea > .side-panel {

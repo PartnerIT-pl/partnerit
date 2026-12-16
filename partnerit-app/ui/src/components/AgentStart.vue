@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // The "Start agent" dialog: which CLI and in which directory. The agent then runs in a new tab, guarded by the
 // application; errors of the start (CLI not installed, no such directory) are shown in that tab. Each CLI says its
-// state on the PartnerIT core in use, and one the core would refuse says what to do on the core's computer. Mounted
-// only while open; Escape, a click outside and Cancel close it.
-import { computed, watch } from 'vue'
+// state on the PartnerIT core in use, and one the core would refuse says what to do on the core's computer. A directory
+// that is not there is said under its field, as the dialog opens (the remembered one may have gone) and while it is
+// typed; the start is still offered, the core decides. Mounted only while open; Escape, a click outside and Cancel close it.
+import { computed, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AGENT_CLIS, agentChoice, agentClis, agentDefault, cliAdvice, cliStateParts, cliTone, readAgentClis, readAgentDefaultDirectory, runsWithoutLogin } from '../agent-clis'
+import { AGENT_CLIS, agentChoice, agentClis, agentDefault, agentDirectoryState, agentProblemParts, checkAgentChoice, checkAgentDirectory, cliAdvice, cliStateParts, cliTone, readAgentDefaultDirectory, runsWithoutLogin } from '../agent-clis'
 import type { AgentCli, AgentCliState } from '../api'
 import { codeParts } from '../code-parts'
 import { app } from '../state'
@@ -27,7 +28,14 @@ const directory = agentChoice.directory
 // The state of each CLI on the core in use, read as the dialog opens. A CLI the core would refuse (not installed, not
 // logged in) is said under the choice with what to do; the start is still offered, and the tab says the refusal.
 // OpenCode without a provider is not refused: it runs on its free models, which is said as information.
-void readAgentClis()
+void checkAgentChoice()
+let checking: number | undefined
+watch(directory, () => {
+  clearTimeout(checking)
+  checking = window.setTimeout(() => void checkAgentDirectory(), 400)
+})
+onBeforeUnmount(() => clearTimeout(checking))
+const directoryProblem = computed(() => (agentDirectoryState.value ? agentProblemParts(t, 'directory') : null))
 const stateOf = (c: AgentCli): AgentCliState | undefined => agentClis.list?.find((s) => s.cli === c)
 const note = computed(() => {
   const state = stateOf(cli.value)
@@ -95,11 +103,18 @@ function start(): void {
             autocorrect="off"
             spellcheck="false"
             autofocus
-            :aria-describedby="describedby"
+            :aria-invalid="directoryProblem ? true : undefined"
+            :aria-describedby="[directoryProblem && 'agent-directory-problem', describedby].filter(Boolean).join(' ') || undefined"
           />
+          <p v-if="directoryProblem" id="agent-directory-problem" class="field-error" data-testid="agent-directory-problem" :data-state="agentDirectoryState?.state">
+            <Icon name="alert" /><span><CodeText :parts="directoryProblem" /></span>
+          </p>
         </template>
       </FormField>
-      <p class="message" data-tone="info"><Icon name="shieldCheck" /><span>{{ t('agent.start.guardHelp') }}</span></p>
+      <details class="agent-start-more">
+        <summary>{{ t('agent.start.guardTitle') }}</summary>
+        <p>{{ t('agent.start.guardHelp') }}</p>
+      </details>
       </ScrollArea>
       <div class="actions">
         <button type="button" class="btn" data-testid="agent-start-cancel" @click="emit('close')">{{ t('agent.start.cancel') }}</button>

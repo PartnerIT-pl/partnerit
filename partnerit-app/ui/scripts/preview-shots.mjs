@@ -742,6 +742,8 @@ const VIEWS = [
   ['approvals-other-tab', 'panel=approvals&tab=1'],
   // The pictures of the README (branding/screenshot-agent-approval-*.png) are this view.
   ['readme-agent-approval', 'panel=approvals&tab=2'],
+  // And this one (branding/screenshot-sessions-*.png): the first row with its details unfolded.
+  ['readme-sessions', 'panel=sessions&tab=1&rowdetails=ssh-1'],
   ['toast-incident', 'toast=incident'],
   ['toast-sync', 'toast=sync'],
   ['toast-notice', 'toast=notice'],
@@ -869,6 +871,14 @@ const VIEWS = [
   ['mc-tabs', 'tab=5&cores=many&coretabs=1'],
   ['mc-tab-away-desktop', 'tab=last&cores=many&coretabs=1'],
   ['mc-tab-away-agent', 'tab=6&cores=many&coretabs=1&active=wss'],
+  ['start', 'start=1'],
+  ['start-last', 'start=1&lastagent=codex:~/projects/demo-site'],
+  ['start-problem', 'start=1&lastagent=codex:~/projects/demo-site&agentdir=missing'],
+  ['start-agent-problem', 'start=1&lastagent=codex:~/projects/demo-site&agentdir=missing&dialog=agent'],
+  ['bar-tabs-mixed', 'tab=1&tabs=mixed'],
+  ['bar-tab-list', 'tab=1&tabs=mixed&tablist=1'],
+  ['bar-quiet', 'tab=1&incquiet=1'],
+  ['bar-core-down', 'tab=1&cores=many&linkdown=wss'],
   ['mc-tab-link-down', 'tab=last&cores=many&coretabs=1&linkdown=wss'],
   ['mc-menu', 'tab=1&cores=many&linkdown=wss'],
   ['mc-menu-sso', 'tab=1&cores=many&ssoother=failed'],
@@ -1036,6 +1046,9 @@ const VARIANTS = [
   ['wide', { width: 2560, height: 1080 }, ''],
   ['hd', { width: 1920, height: 1080 }, ''],
   ['hd-pl-dark', { width: 1920, height: 1080, dark: true }, '&lang=pl'],
+  ['1440', { width: 1440, height: 900 }, ''],
+  ['1920', { width: 1920, height: 1080 }, ''],
+  ['pl-1440', { width: 1440, height: 900 }, '&lang=pl'],
   ['text200', { scale: 2 }, ''],
   ['text200-narrow', { width: 800, height: 600, scale: 2 }, ''],
   ['fallback-light', {}, '&fallback=1'],
@@ -1049,9 +1062,10 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
+const CRAMPED = new Set(['start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
+const BAR = /^(start|bar-|sessions-control)/
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
 // Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT), and so are the
 // notifications over an open side panel.
@@ -1064,6 +1078,7 @@ if (!args.includes('--no-shots')) {
       if (variant === 'wide' && !WIDE.has(view)) continue
       // The common full screen, for the two views that list records.
       if (variant.startsWith('hd') && !/^(audit|incidents)/.test(view)) continue
+      if (/1440|1920/.test(variant) && !BAR.test(view)) continue
       if (variant.endsWith('text200-narrow') && !CRAMPED.has(view) && !DIALOG.test(query)) continue
       const name = `${view}--${variant}`
       if (only && !only.split(',').some((part) => name.includes(part))) continue
@@ -1278,15 +1293,43 @@ async function keyChecks(mode, extra) {
     await key('ArrowRight')
     ok((await active()) === 'start-agent', 'ArrowRight in the toolbar moves to the next tool', await active())
     await key('ArrowRight')
+    ok((await active()) === 'connect-entry', 'then Connect, at its fixed place', await active())
+    await key('ArrowRight')
     ok((await active()) === 'approvals-entry', 'ArrowRight crosses from one group of the toolbar to the next', await active())
     await key('ArrowLeft')
-    ok((await active()) === 'start-agent', 'ArrowLeft moves back', await active())
+    ok((await active()) === 'connect-entry', 'ArrowLeft moves back', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=host-picker]')`)
+    await key('Escape')
+    await sleep(200)
+    ok((await active()) === 'connect-entry', 'Connect opens the list of hosts, and Escape returns to it', await active())
     await key('End')
     ok((await active()) === 'kb-entry', 'End moves to the last tool', await active())
     await key('ArrowRight')
     ok((await active()) === 'new-terminal', 'ArrowRight on the last tool wraps to the first', await active())
     const tabStops = await evaluate(`[...document.querySelectorAll('[role=toolbar] button')].filter((b) => b.tabIndex === 0).length`)
     ok(tabStops === 1 || (await evaluate(`document.querySelector('[role=toolbar]').hasAttribute('focusgroup')`)), 'the toolbar is one tab stop', `${tabStops} tab stops`)
+    // Which tools show their words, at each width; every tool is there and named at all of them.
+    const words = () => evaluate(`[...document.querySelectorAll('.toolbar .tool-label')].filter((l) => l.getBoundingClientRect().width > 2).map((l) => l.closest('button').dataset.testid).join(' ')`)
+    const all = 'start-agent connect-entry approvals-entry sessions-entry audit-entry incidents-entry kb-entry'
+    for (const [width, wanted] of [[1920, all], [1440, all], [1439, 'start-agent connect-entry approvals-entry sessions-entry'], [1280, 'start-agent connect-entry approvals-entry sessions-entry'], [800, '']]) {
+      await setup({ width, height: 800 })
+      await open(`tab=1${extra}`)
+      const got = await words()
+      ok(got === wanted, `${width} px: ${wanted ? 'the labelled tools' : 'icons alone'}`, got)
+      ok((await evaluate(`[...document.querySelectorAll('.toolbar button')].filter((b) => b.textContent.trim() && b.getBoundingClientRect().right <= innerWidth && b.getBoundingClientRect().width > 0).length`)) === 8, 'all eight tools are there, each with its name', '')
+    }
+    await setup({})
+    // The colour of Incidents: for what is probably real or already out, not for every open one.
+    const incidents = () => evaluate(`(() => { const b = document.querySelector('[data-testid=incidents-entry]'); return [b.dataset.attention, b.querySelector('[data-testid=incidents-count]')?.textContent.trim(), b.getAttribute('aria-description')].join(' | ') })()`)
+    await open(`tab=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=incidents-count]')`)
+    await sleep(200)
+    ok((await incidents()) === 'true | 2 | Incidents. Open: 2, need attention: 1', 'a secret that reached a host: the attention colour, and the count of every open incident', await incidents())
+    await open(`tab=1&incquiet=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=incidents-count]')`)
+    await sleep(200)
+    ok((await incidents()) === 'false | 2 | Incidents. Open: 2', 'an output too large to check and a probable example: counted, without the colour', await incidents())
   })
 
   await group(mode, 'the view of a session', async (ok) => {
@@ -1408,6 +1451,86 @@ async function keyChecks(mode, extra) {
     await key('D', CTRL | SHIFT)
     await waitFor(`document.querySelector('[data-testid=person-resume]')`)
     ok((await count('session_pause')) === 1 && (await inTerm()), "the person's own session that an agent has: Ctrl+Shift+D takes control", await calls())
+  })
+
+  // The window opens with the start screen (StartScreen.vue), and shows it again when the last tab closes.
+  await group(mode, 'the start screen', async (ok) => {
+    const note = () => evaluate(`document.querySelector('[data-testid=start-agent-note]').textContent.replace(/\\s+/g, ' ').trim()`)
+    await open(`start=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=start-screen]')`)
+    await sleep(300)
+    ok((await count('terminal_open')) === 0 && (await evaluate(`document.querySelectorAll('[role=tab]').length`)) === 0, 'the window opens with no terminal', String(await count('terminal_open')))
+    ok((await active()) === 'start-terminal', 'the keyboard is on New terminal', await active())
+    await key('Tab')
+    ok((await active()) === 'start-agent-last', 'Tab goes to Start an agent', await active())
+    await key('Tab')
+    ok((await active()) === 'start-connect', 'and to Connect to a host', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=host-picker]')`)
+    await key('Escape')
+    await sleep(200)
+    ok((await active()) === 'start-connect', 'the dialog returns the keyboard to its button', await active())
+    await key('F6')
+    await key('F6', SHIFT)
+    ok((await active())?.startsWith('start-'), 'F6 finds the start screen as the window\'s main part', await active())
+    await evaluate(`document.querySelector('[data-testid=start-terminal]').focus()`)
+    await key('Enter')
+    await waitFor(`document.activeElement?.closest('.xterm')`)
+    ok((await count('terminal_open')) === 1 && !(await shown('start-screen')), 'Enter opens a terminal, which has the keyboard', await active())
+    await key('W', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=start-screen]')`)
+    await sleep(200)
+    ok((await active()) === 'start-terminal', 'closing the last tab shows it again, with the keyboard', await active())
+    // The agent started last on this core, and why it would not start now.
+    await open(`start=1&lastagent=codex:~/projects/demo-site${extra}`)
+    await waitFor(`document.querySelector('.start-last')`)
+    ok((await note()) === 'Last time: Codex CLI in ~/projects/demo-site', 'the agent started last and its directory are named', await note())
+    await evaluate(`document.querySelector('[data-testid=start-agent-last]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=agent-start]')`)
+    ok(await evaluate(`document.querySelector('[data-testid=agent-cli-codex]').checked && document.querySelector('[data-testid=agent-directory]').value === '~/projects/demo-site'`), 'the dialog opens with that choice', '')
+    await open(`start=1&lastagent=codex:~/projects/demo-site&agentdir=missing${extra}`)
+    await waitFor(`document.querySelector('[data-testid=start-agent-problem]')`)
+    ok((await note()).includes('does not exist on the core\'s computer') && (await note()).includes('/home/admin/projects/demo-site'), 'a directory that has gone is said before the press', await note())
+    await evaluate(`document.querySelector('[data-testid=start-agent-last]').click()`)
+    await waitFor(`document.querySelector('[data-testid=agent-directory-problem]')`)
+    ok(await evaluate(`(() => { const f = document.querySelector('[data-testid=agent-directory]'); return f.getAttribute('aria-invalid') === 'true' && f.getAttribute('aria-describedby').includes('agent-directory-problem') })()`), 'and under its field in the dialog', '')
+  })
+
+  // More tabs than fit: the list of tabs (MenuButton.vue).
+  await group(mode, 'the list of tabs', async (ok) => {
+    await open(`tab=1${extra}`)
+    ok(!(await shown('tab-list')), 'a few tabs that fit need no list', 'shown')
+    ok((await evaluate(`document.querySelector('[data-testid=tab-2] [data-testid=tab-title]').textContent`)).startsWith('demo-site'), "an agent's tab is named after its folder", await evaluate(`document.querySelector('[data-testid=tab-2] [data-testid=tab-title]').textContent`))
+    for (const size of [{}, { width: 800, height: 600 }, { width: 800, height: 600, scale: 2 }]) {
+      await setup(size)
+      await open(`tab=1&tabs=mixed${extra}`)
+      await waitFor(`document.querySelector('[data-testid=tab-list]')`)
+      const where = `${size.width ?? 1280} px${size.scale ? ', 200 % text' : ''}`
+      const total = await evaluate(`document.querySelectorAll('[role=tab]').length`)
+      await evaluate(`document.querySelector('[role=tab][aria-selected=true]').focus()`)
+      await key('Tab')
+      ok((await active()) === 'tab-list', `${where}: Tab from the strip reaches the list of tabs`, await active())
+      await key('Enter')
+      ok((await evaluate(`document.activeElement.dataset.testid + ' ' + document.activeElement.getAttribute('aria-checked')`)) === 'tab-list-item true' && (await evaluate(`document.querySelectorAll('[data-testid=tab-list-item]').length`)) === total, 'it opens on the tab that is shown and lists every tab', await active())
+      ok(await evaluate(`(() => { const r = document.querySelector('[data-testid=tab-list-menu]').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight })()`), 'inside the window', await evaluate(`JSON.stringify(document.querySelector('[data-testid=tab-list-menu]').getBoundingClientRect())`))
+      await key('End')
+      await key('Enter')
+      await sleep(400)
+      ok(await evaluate(`(() => { const t = [...document.querySelectorAll('.tab')].pop(), s = document.querySelector('.tabstrip').getBoundingClientRect(), b = t.getBoundingClientRect(); return t.dataset.selected === 'true' && b.left >= s.left - 1 && b.right <= s.right + 1 })()`), 'choosing the last tab shows it, in view in the strip', '')
+      ok(await evaluate(`Boolean(document.activeElement && document.activeElement !== document.body && !document.activeElement.closest('.topbar'))`), 'and the keyboard goes into it', await active())
+    }
+    await setup({})
+  })
+
+  // Another core's lost link shows on the core indicator, whichever core is in use.
+  await group(mode, 'the lost link of another core', async (ok) => {
+    const down = () => evaluate(`document.querySelector('[data-testid=core-others-down]')?.textContent.replace(/\\s+/g, ' ').trim() ?? null`)
+    await open(`tab=1&cores=many${extra}`)
+    ok((await down()) === null, 'with every link up the indicator says nothing more', await down())
+    await open(`tab=1&cores=many&linkdown=wss${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-others-down]')`)
+    ok(/no link/.test(await down()) && (await evaluate(`document.querySelector('[data-testid=core-indicator]').dataset.tone`)) === 'warning', 'the link of another core broke: the indicator names it', await down())
   })
 
   await group(mode, 'the tab strip', async (ok) => {

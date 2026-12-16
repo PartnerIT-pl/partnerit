@@ -1662,6 +1662,24 @@ input[type='checkbox'] {
   margin: 0;
 }
 
+/* Below 1440 px (at 100 % text) the three views that are looked up less often are icons with their count, so the tabs get
+   the room; their name stays in the tooltip and for assistive technology. They never go into a menu. */
+@media (max-width: 89.99em) {
+  .tool-view .tool-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .tool-view {
+    gap: var(--space-1);
+    padding-inline: var(--space-1);
+  }
+}
+
 /* A compact window (see --side-panel-size in tokens.css for the number): the tools and the status items keep their
    icon, count and state; their label stays for assistive technology and in the tooltip. */
 @media (max-width: 70em) {

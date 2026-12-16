@@ -53,7 +53,6 @@
     "close": "Zamknij terminal",
     "tabTitle": "Terminal {n}",
     "starting": "Uruchamianie terminala…",
-    "none": "Brak otwartych terminali.",
     "closed": {
       "exited": "Zakończony (kod {code})",
       "signaled": "Zakończony sygnałem {signal}",
@@ -593,7 +592,14 @@
       "options": "Agent i katalog",
       "notInstalled": "{cli} nie jest zainstalowany w używanym rdzeniu, więc uruchomienie zostanie odrzucone.",
       "notLoggedIn": "{cli} nie jest zalogowany w używanym rdzeniu, więc uruchomienie zostanie odrzucone.",
-      "freeOnly": "{cli} nie ma podłączonego dostawcy w używanym rdzeniu, więc agent będzie korzystał tylko z darmowych modeli OpenCode."
+      "freeOnly": "{cli} nie ma podłączonego dostawcy w używanym rdzeniu, więc agent będzie korzystał tylko z darmowych modeli OpenCode.",
+      "guardTitle": "Co aplikacja dokłada agentowi",
+      "directoryProblem": {
+        "missing": "Na komputerze rdzenia nie ma katalogu {path}.",
+        "not_a_directory": "{path} na komputerze rdzenia to plik, a nie katalog.",
+        "unreadable": "Konto rdzenia nie może otworzyć katalogu {path}.",
+        "invalid": "Wpisz pełną ścieżkę katalogu albo ścieżkę od {home}."
+      }
     },
     "starting": "Uruchamianie agenta…",
     "guard": {
@@ -697,7 +703,8 @@
       "piMcpUnread": "Nie udało się odczytać Twojego pliku MCP Pi {path} ({why}), więc Twoje własne serwery MCP nie są w tym uruchomieniu wczytywane.",
       "noDisplay": "Nie można pokazywać programów z interfejsem graficznym: {detail}",
       "opencodeDenyPolicy": "Plik konfiguracji OpenCode projektu {path} ma regułę, która zabrania {action} dla {resource}, a to wyłączyłoby strażnika aplikacji. To uruchomienie nie wczytuje konfiguracji OpenCode projektu, więc pomija też jego AGENTS.md, umiejętności, agentów i polecenia."
-    }
+    },
+    "tabTitle": "{folder} · {cli}"
   },
   "sessions": {
     "entry": "Sesje",
@@ -720,7 +727,6 @@
       "ended": "Zakończona",
       "own": "Twoja sesja: żaden agent nie może jej użyć",
       "requested": "Twoja sesja. Prosi o nią: {agent}",
-      "pausedByAgent": "Agent wstrzymał ją i zostawił Tobie",
       "handedOver": "Przekazana przez Ciebie",
       "handedTo": "Przekazana przez Ciebie: {agent}",
       "waiting": "Czeka: {agent}",
@@ -1326,7 +1332,9 @@
       "dismiss": "Zamknięte, bez wycieku: {what}"
     },
     "next": "Zmień teraz ten sekret: utwórz nowy tam, gdzie go wydano, podmień go wszędzie, gdzie był używany, i unieważnij stary.",
-    "undo": "Cofnij"
+    "undo": "Cofnij",
+    "entryTip": "Incydenty. Otwarte: {n}",
+    "entryTipUrgent": "Incydenty. Otwarte: {n}, wymagają uwagi: {urgent}"
   },
   "common": {
     "loading": "Wczytywanie…",
@@ -1337,9 +1345,13 @@
     "tabs": "Terminale",
     "toolbar": "Narzędzia",
     "notifications": "Powiadomienia",
-    "create": "Nowy terminal lub agent",
+    "create": "Nowa karta",
     "panels": "Panele i widoki",
-    "bands": "Komunikaty pod górnym paskiem"
+    "bands": "Komunikaty pod górnym paskiem",
+    "connect": "Połącz",
+    "tabList": "Wszystkie karty ({n})",
+    "tabListAsks": "Wszystkie karty ({n}). Karta spoza widoku ma do Ciebie pytanie",
+    "tabListShort": "Karty: {n}"
   },
   "keys": {
     "title": "Skróty klawiszowe",
@@ -2266,7 +2278,9 @@
     },
     "indicator": {
       "label": "Rdzeń",
-      "tip": "Używany rdzeń PartnerIT. Wybierz inny rdzeń"
+      "tip": "Używany rdzeń PartnerIT. Wybierz inny rdzeń",
+      "otherDown": "{core}: brak połączenia",
+      "othersDown": "rdzenie bez połączenia: {n}"
     },
     "list": {
       "legend": "Rdzenie PartnerIT",
@@ -3434,5 +3448,14 @@
       "timedOut": "Pytanie o sesję {session} wygasło bez odpowiedzi",
       "timedOutText": "Pytanie od: {agent}. Sesja zostaje u Ciebie."
     }
+  },
+  "start": {
+    "title": "Otwórz kartę",
+    "terminal": "Powłoka na tym komputerze.",
+    "terminalOn": "Powłoka na rdzeniu {core}.",
+    "agent": "Agent w wybranym katalogu, z zabezpieczeniami PartnerIT.",
+    "agentLast": "Ostatnio: {cli}, katalog",
+    "agentShared": "wspólny PartnerIT",
+    "connect": "SSH, pulpit zdalny, VNC albo panel WWW hosta."
   }
 }

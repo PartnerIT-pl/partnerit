@@ -34,6 +34,8 @@
 //   panel=approvals|sessions|sync
 //   view=audit|incidents|kb  (kb-mock.ts lists the parameters of the Systems view and of the question about a new host)
 //   incfilter=all         with view=incidents: the filter set to every incident, so the decided ones show
+//   incquiet=1            the open incidents are one too large to check and one that is probably an example: no attention
+//   tablist=1             the list of all tabs, open (with tabs=mixed or tabs=many)
 //   incformat=all         with view=incidents: three more incidents, whose secret's format is valid, invalid and expired
 //   dialog=password|passphrase|code|su|hostkey|agent|shortcuts|disconnect|again (a password asked again after an answer)
 //   asker=agent|view      with dialog=password|passphrase|code|su|hostkey|again (or toast=notice): who caused the question
@@ -374,7 +376,7 @@ let vncPrompts: VncQuestion[] =dialog?.startsWith('vnc-') && F.vncQuestions[dial
 const thirdCli: AgentCli = (['codex', 'opencode', 'pi'] as const).find((c) => c === q.get('agentcli')) ?? 'copilot'
 let incidents: Incident[] = empty
   ? []
-  : structuredClone(q.get('incformat') === 'all' ? [...F.incidents.slice(0, 1), ...F.incidentsWithFormat, ...F.incidents.slice(1)] : F.incidents).map((i) =>
+  : structuredClone(q.get('incquiet') === '1' ? [F.incidents[0], ...F.incidentsWithFormat.filter((i) => i.format === 'invalid')] : q.get('incformat') === 'all' ? [...F.incidents.slice(0, 1), ...F.incidentsWithFormat, ...F.incidents.slice(1)] : F.incidents).map((i) =>
       i.cli === 'copilot' && thirdCli !== 'copilot'
         ? { ...i, cli: thirdCli, route: `${thirdCli}_tool`, location: { ...i.location, origin: { ...i.location.origin, cli: thirdCli } } }
         : i,
@@ -1433,7 +1435,13 @@ async function endAgent(kind: string): Promise<void> {
 }
 
 async function workspaceScenario(): Promise<void> {
-  await until(() => workspace.tabs.length > 0)
+  await until(() => document.querySelector('[data-testid=start-screen]'))
+  // start=1: the window as it opens, with the start screen (with lastagent, agentdir and clis for what it says).
+  if (q.get('start') === '1') {
+    if (q.get('dialog') === 'agent') ui.agentStartOpen = true
+    return
+  }
+  openTab()
   if (x11Param?.startsWith('nodisplay')) void emit('core-x11-notice', { kind: 'no_display', trust: x11Param.endsWith('trusted') ? 'trusted' : 'untrusted' }, F.coreSsh.id)
   openAgentTab('claude', '~/projects/demo-site')
   openAgentTab(thirdCli, '~/projects/demo-infra')
@@ -1628,6 +1636,10 @@ async function workspaceScenario(): Promise<void> {
     document.querySelector(`${row} ${press}`)?.scrollIntoView({ block: 'center' })
     await new Promise((r) => setTimeout(r, 100))
     document.querySelector<HTMLElement>(`${row} ${press}`)?.click()
+  }
+  if (q.get('tablist') === '1') {
+    await until(() => document.querySelector('[data-testid=tab-list]'))
+    document.querySelector<HTMLButtonElement>('[data-testid=tab-list]')?.click()
   }
   if (q.get('menu') === 'account') {
     await until(() => document.getElementById('account-trigger'))

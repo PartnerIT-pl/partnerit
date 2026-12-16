@@ -220,11 +220,15 @@ async function openShell(): Promise<Tab> {
 const type = (s: TerminalSession, text: string) => s.term.input(text, true)
 
 /**
- * The workspace opens a first tab by itself, with the user's shell. The scripted steps replace it with the known test
- * shell; closing it while its terminal is still being made would leave an unawaited close behind, so wait until it runs.
+ * The window opens with the start screen and no terminal (owner's decision 7). This opens the first one as a person
+ * does, with the screen's "New terminal" and the user's shell. The scripted steps replace it with the known test shell; closing it while its terminal is still being made would leave an unawaited close behind, so wait until it runs.
  */
 async function firstTabRunning(): Promise<Tab> {
+  const button = await waitFor('the start screen', () => document.querySelector<HTMLButtonElement>('[data-testid=start-screen] [data-testid=start-terminal]'))
+  if (workspace.tabs.length) throw new Error(`the start screen is shown with ${workspace.tabs.length} open terminals`)
+  button.click()
   const tab = await waitFor('the first tab', () => workspace.tabs[0])
+  await waitFor('the start screen to give way to the terminal', () => !byId('start-screen'))
   await waitFor('the first tab to run', () => {
     if (tab.session.state.status === 'error') throw new Error(`terminal failed: ${JSON.stringify(tab.session.state.error)}`)
     return tab.session.state.status === 'running'
@@ -308,7 +312,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
     await step('terminal opens and shows a prompt', async () => {
       tab1 = await firstTabRunning()
-      // The first tab opened by itself with the user's shell; replace it with the known test shell.
+      // The first terminal has the user's shell; replace it with the known test shell.
       await closeTab(tab1.key)
       tab1 = await openShell()
       return `prompt "${lastNonEmpty(tab1.session.term)}"`
@@ -1530,7 +1534,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
     await step('the indicator is in the bar and the window sends what its audit log holds', async () => {
       const entry = await waitFor('the synchronisation entry', () => byId('sync-entry'))
-      if (!stateText() || !/\d/.test(waitingText())) throw new Error(`the entry reads "${entry.textContent?.trim()}"`)
+      // The number is there exactly while something waits.
+      await waitFor('the entry to say its state and what waits', () => stateText() && waitingText() === (services.sync?.pending ? `· ${tr('sync.waiting', { n: services.sync.pending })}` : ''), 5000)
+      if (!entry.dataset.pending) throw new Error(`the entry reads "${entry.textContent?.trim()}"`)
       out.start = await upToDate(60000)
       return JSON.stringify(out.start)
     })
@@ -1546,7 +1552,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await api.incidentConfirm(id)
       out.incident_id = id
       const done = await upToDate(60000)
-      if (stateText() !== tr('sync.state.up_to_date') || waitingText() !== `· ${tr('sync.waiting', { n: 0 })}`) throw new Error(`the entry reads "${stateText()} ${waitingText()}"`)
+      if (stateText() !== tr('sync.state.up_to_date') || waitingText() !== '' || byId('sync-entry')?.dataset.pending !== '0') throw new Error(`the entry reads "${stateText()} ${waitingText()}"`)
       if (byId('sync-entry')!.dataset.state !== 'up_to_date' || byId('sync-entry')!.dataset.pending !== '0') throw new Error('the entry data differs from its words')
       byId('sync-entry')!.click()
       const panel = await waitFor('the synchronisation panel', () => {
@@ -1711,8 +1717,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     await step('Start agent: the stand-in lists the tools through partnerit-core mcp-bridge and the launch is guarded', async () => {
       await closeTab((await firstTabRunning()).key)
       guarded = await startThroughForm('claude', `${workdir}/guarded`, true)
-      if (tabTitle(guarded) !== tr('agent.cli.claude')) throw new Error(`the tab is titled "${tabTitle(guarded)}"`)
       await agentRunning(guarded)
+      const titled = tr('agent.tabTitle', { folder: 'guarded', cli: tr('agent.cli.claude') })
+      await waitFor('the tab named after its folder and its CLI', () => tabTitle(guarded) === titled, 3000)
       const tools = await waitFor('the tool list in the terminal', () => {
         const lines = bufferLines(guarded.session.term)
         return lines.some((l) => l.startsWith('PARTNERIT-TOOLS:')) ? lines.filter((l) => l.startsWith('PARTNERIT-TOOL: ')).map((l) => l.slice('PARTNERIT-TOOL: '.length).trim()) : null
@@ -2909,6 +2916,7 @@ Then report the exact output of step 2.`
     }
     case 'leave': {
       await step('the workspace opens from the stored login', workspaceOpens)
+      await step('a terminal runs', async () => (await firstTabRunning()).session.id ?? '')
       await step('logout from a stored login shows the login screen', async () => {
         byId('logout-button')!.click()
         const detail = await loginScreenWith('logout')

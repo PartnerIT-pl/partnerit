@@ -18,6 +18,7 @@ import { reactive, watch } from 'vue'
 import { cores, itemKey } from './cores'
 import { readTools } from './tools'
 import { app, isStandalone } from './state'
+import { needsAttention } from './incident-alert'
 import { isDesktopKind } from './session-control'
 import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type EndedHoldView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
@@ -75,6 +76,8 @@ export const services = reactive({
   syncOpen: false,
   /** How many incidents wait for a decision, and the revision that tells the incident view its list is stale. */
   incidents: { open: 0, total: 0, revision: 0 } as IncidentCounts,
+  /** How many of the open ones ask for attention (incident-alert.ts); null when their list could not be read. */
+  incidentsUrgent: 0 as number | null,
   /** The counts above were read once after the login: later increases are new incidents (a notification). */
   inboxRead: false,
 })
@@ -356,6 +359,7 @@ export async function initServices(): Promise<void> {
   })
   await listenShown<IncidentCounts>('incidents', (counts) => {
     services.incidents = counts
+    void readUrgent()
   })
   // The window may start with no linked core (the choice of the work mode, the login screen without an address, a core
   // not linked yet): the lists cannot be read then (`core_not_linked`) and that is no failure of the window; the core's
@@ -450,10 +454,22 @@ export async function reloadServices(): Promise<void> {
 }
 
 /** The status and the counts of the inbox, once the services run (they are refused before the login). */
+/** Reads which of the open incidents ask for attention; the counts alone do not say it. The last answer stays until the next. */
+async function readUrgent(): Promise<void> {
+  if (!services.incidents.open) {
+    services.incidentsUrgent = 0
+    return
+  }
+  const revision = services.incidents.revision
+  const urgent = await api.incidentsList('open').then((l) => l.incidents.filter(needsAttention).length, () => null)
+  if (revision === services.incidents.revision) services.incidentsUrgent = urgent
+}
+
 export async function readInbox(): Promise<void> {
   try {
     services.sync = await api.syncStatus()
     services.incidents = await api.incidentsCounts()
+    void readUrgent()
     services.inboxRead = true
   } catch {
     // Not logged in, or the services are not up yet: the events bring the first values.
@@ -465,6 +481,7 @@ export function resetInbox(): void {
   services.sync = null
   services.syncOpen = false
   services.incidents = { open: 0, total: 0, revision: 0 }
+  services.incidentsUrgent = 0
   services.inboxRead = false
 }
 

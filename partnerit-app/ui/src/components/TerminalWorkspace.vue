@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // The workspace: one thin top bar, the work area and a status bar.
-//   Top bar: the terminal tabs (a tablist); one toolbar in two groups, "New terminal" and "Start agent" next to the
-//   tabs and, at the end, what opens beside or over the terminals (Approvals, Sessions, Audit, Incidents); the account
-//   menu. The tools stay where they are when tabs open or close: the tab strip gives way, not the tools. Only when
+//   Top bar: the terminal tabs (a tablist) and, when they do not all fit, the list of all tabs; one toolbar in two
+//   groups, what opens a tab ("New terminal", "Start agent", "Connect") next to the tabs and, at the end, what opens
+//   beside or over the terminals (Approvals, Sessions, Audit, Incidents, Systems); the account menu. The last three
+//   tools are icons with their count below 90em, every tool below 70em; none of them ever goes into a menu. The tools stay where they are when tabs open or close: the tab strip gives way, not the tools. Only when
 //   the strip is down to its floor (the selected tab, readable) does the bar take two rows: the strip across the whole
 //   window, the tools and the account under it (views.css); no tool is cut.
-//   Work area: the terminals, or the audit or incidents view over them, with one side panel at its end.
+//   Work area: the start screen while no tab is open (StartScreen.vue); the terminals, or the audit or incidents view over them, with one side panel at its end.
 //   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
 //   Status bar: a failed login renewal, the synchronisation indicator, the shortcut list.
 // In the standalone work mode nothing of the synchronisation exists: no indicator, no panel, no notification.
@@ -41,7 +42,8 @@ import TerminalPanel from './TerminalPanel.vue'
 import ToolsFailed from './ToolsFailed.vue'
 import CoreLinkBand from './CoreLinkBand.vue'
 import { linkDown } from '../link'
-import EmptyState from './ui/EmptyState.vue'
+import StartScreen from './StartScreen.vue'
+import MenuButton from './ui/MenuButton.vue'
 import CliMark from './ui/CliMark.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ToastRegion from './ui/ToastRegion.vue'
@@ -64,16 +66,23 @@ const tablist = ref<HTMLElement | null>(null)
 const toolbar = ref<HTMLElement | null>(null)
 let uninstall: (() => void) | null = null
 
-// The first terminal opens by itself; the panel waits for the bundled core to be ready.
 onMounted(() => {
-  if (workspace.tabs.length === 0) openTab()
   uninstall = installShortcuts()
 })
 onBeforeUnmount(() => uninstall?.())
 
 // The terminal tabs and the desktop tabs, in the order they were opened.
 const strip = computed(() => stripTabs())
-const title = (tab: AnyTab) =>
+/** The agent's CLI by its name; for the sentences about the agent itself. */
+const cliName = (tab: AnyTab) => (isDesktop(tab) || !tab.agent ? '' : t(`agent.cli.${tab.agent}`))
+/** An agent's tab is named after the folder it was started in, which tells three tabs of one CLI apart, then the CLI.
+ *  The folder is the one of the start, so the name stays while the agent works in others (the tooltip says where). */
+function agentTitle(tab: Tab): string {
+  const directory = started(tab) ? (agentOf(tab.session.id, tab.session.core)?.directory ?? endOf(tab)?.directory) : undefined
+  const folder = directory?.split(/[\\/]/).filter(Boolean).pop()
+  return folder ? t('agent.tabTitle', { folder, cli: cliName(tab) }) : cliName(tab)
+}
+const title = (tab: AnyTab): string =>
   isDesktop(tab)
     ? tab.kind === 'display'
       ? displayLabel(t, displaySeen(tab.name, tab.desktop.core))
@@ -83,7 +92,7 @@ const title = (tab: AnyTab) =>
       : tab.view
         ? t('sessions.view.title', { name: tab.view })
         : tab.agent
-          ? t(`agent.cli.${tab.agent}`)
+          ? agentTitle(tab)
           : t('terminal.tabTitle', { n: tab.number })
 /** A long title in two parts: the end is the last eight characters of the name with what the title adds in brackets. */
 function longTitle(tab: AnyTab): { start: string; end: string } | null {
@@ -135,6 +144,22 @@ const tabLinkDown = (tab: AnyTab) => {
 }
 /** A web tab whose browser runs on this computer (the opt-in local-browser mode): the tab says so in a word. */
 const localBrowser = (tab: AnyTab) => isDesktop(tab) && tab.kind === 'web' && sessionOf(tab.name, 'web', tab.desktop.core)?.web?.placement === 'local'
+/** The one mark a tab shows, the first that applies: what waits for the person there (its ssh asks a question, an agent
+ *  asks for the session), then what is wrong or different about it. The tooltip says all of them. */
+function markOf(tab: AnyTab): { id: string; icon: IconName; tone: string; label: string; asking?: string } | null {
+  const asking = askingOf(tab)
+  if (asking) return { id: 'asking', icon: asking === 'question' ? 'lock' : 'key', tone: 'info', label: t(asking === 'question' ? 'prompt.tab.short' : 'prompt.tab.noticeShort'), asking }
+  if (personAsks(tab)) return { id: 'person-asks', icon: 'agent', tone: 'info', label: t('person.tab.asks') }
+  if (guardOf(tab) === 'not_guarded') return { id: 'unguarded', icon: 'shieldOff', tone: 'danger', label: t('agent.guard.notGuardedShort') }
+  // What the tab shows is the last picture (CoreLinkBand.vue says more).
+  if (tabLinkDown(tab) && !endedTab(tab)) return { id: 'link-down', icon: 'refresh', tone: 'warning', label: t('coreLink.tab') }
+  if (endOf(tab)) return { id: 'ended', icon: 'alert', tone: 'warning', label: t('agent.ended.short') }
+  if (personWith(tab)) return { id: 'person-with', icon: 'agent', tone: 'warning', label: t('person.tab.with') }
+  if (controlled(tab)) return { id: 'control', icon: 'keyboard', tone: 'warning', label: t('rdp.view.userShort') }
+  if (warningsOf(tab)) return { id: 'warnings', icon: 'alert', tone: 'warning', label: t('agent.warnings.short') }
+  if (waitingOf(tab)) return { id: 'waiting', icon: 'message', tone: 'neutral', label: t('agent.guard.waitingShort') }
+  return null
+}
 /** The tab's core by its short name, when tabs name their core (cores.ts `coreTag`). */
 const tagOf = (tab: AnyTab) => coreTag(t, tabCore(tab))
 /** The tab's tooltip: an agent's tab also says where the agent works now, or how it ended. An inactive tab shows its
@@ -155,10 +180,10 @@ function tip(tab: AnyTab): string {
   const tag = tagOf(tab)
   const core = tag ? `\n${t('cores.tag.line', { core: tag })}` : ''
   const end = endOf(tab)
-  if (end) return agentEndText(t, title(tab), end) + core + marks
+  if (end) return agentEndText(t, cliName(tab), end) + core + marks
   if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}${core}${local}`
   const a = started(tab) ? agentOf(tab.session.id, tab.session.core) : undefined
-  return (a ? t('agent.tabTip', { cli: title(tab), directory: a.current_directory }) : title(tab)) + core + local + marks
+  return (a ? t('agent.tabTip', { cli: cliName(tab), directory: a.current_directory }) : title(tab)) + core + local + marks
 }
 const tabOf = (el: HTMLElement) => stripTabs().find((x) => String(x.key) === el.dataset.key)
 
@@ -178,6 +203,13 @@ useRoving(toolbar, { items: 'button', focusgroup: 'toolbar wrap' })
 function select(tab: AnyTab): void {
   activate(tab.key)
   requestAnimationFrame(() => (isDesktop(tab) ? tab.desktop.focus() : tab.session.focus()))
+}
+
+/** From the list of tabs: the tab is shown, scrolled into the strip's view, and has the keyboard. */
+const tabMenu = ref<InstanceType<typeof MenuButton> | null>(null)
+function chooseTab(tab: AnyTab): void {
+  tabMenu.value?.close()
+  select(tab)
 }
 
 function onTabKey(e: KeyboardEvent): void {
@@ -216,6 +248,8 @@ const fadeEnd = ref(false)
 // The fade is 2.5rem, narrower when the selected tab leaves less room beside it: a fade never covers the selected tab.
 const FADE_REM = 2.5
 const fade = ref(0)
+/** A tab that waits for the person lies outside the part of the strip in view: the list of tabs says so. */
+const hiddenAsks = ref(false)
 let stripObserver: ResizeObserver | null = null
 function markEdges(): void {
   const strip = tablist.value
@@ -225,6 +259,13 @@ function markEdges(): void {
   const room = strip.scrollWidth - strip.clientWidth
   fadeStart.value = overflowing.value && from > 1
   fadeEnd.value = overflowing.value && from < room - 1
+  const box = strip.getBoundingClientRect()
+  hiddenAsks.value =
+    overflowing.value &&
+    [...strip.querySelectorAll<HTMLElement>('.tab[data-asking], .tab[data-person-asks=true]')].some((el) => {
+      const b = el.getBoundingClientRect()
+      return b.right < box.left + 8 || b.left > box.right - 8
+    })
 }
 function settleStrip(): void {
   const strip = tablist.value
@@ -250,7 +291,6 @@ function settleStrip(): void {
 // not change when they wrap, so the bar leaves the cramped state as soon as one row fits again.
 const topbar = ref<HTMLElement | null>(null)
 const cramped = ref(false)
-const stripFloor = ref(0)
 /** The width of a flex container's items laid on one row, with its gaps and padding. */
 function rowWidth(el: HTMLElement): number {
   const s = getComputedStyle(el)
@@ -270,8 +310,9 @@ function settleBar(): void {
   const account = bar.querySelector<HTMLElement>('.account')?.offsetWidth ?? 0
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
   const floor = Math.min(10 * rem, room / 2, strip.scrollWidth)
-  stripFloor.value = Math.floor(floor)
-  cramped.value = floor + rowWidth(tools) + account + 2 * gap > room + 0.5
+  // The list of tabs stands beside the strip as soon as the tabs do not all fit; with one or two tabs it never does.
+  const list = overflowing.value ? (bar.querySelector<HTMLElement>('.tab-list')?.offsetWidth ?? 0) : 0
+  cramped.value = floor + list + rowWidth(tools) + account + 2 * gap > room + 0.5
 }
 const settleSoon = () =>
   requestAnimationFrame(() =>
@@ -320,6 +361,8 @@ onBeforeUnmount(() => {
 watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.length, services.ended.length], settleSoon)
 // So does the mark of a desktop the user takes control of.
 watch(() => strip.value.map((tab) => controlled(tab)).join(), settleSoon)
+// An agent's tab gets its folder's name when the launch is known.
+watch(() => strip.value.map(title).join('\n'), settleSoon)
 // And the mark of a tab whose ssh asks a question.
 watch(() => strip.value.map((tab) => askingOf(tab)).join(), settleSoon)
 watch(() => strip.value.map((tab) => `${Boolean(personAsks(tab))}${personWith(tab)}`).join(), settleSoon)
@@ -329,6 +372,14 @@ const holds = computed(() => services.holds.length)
 // and all of them, quietly, when none does.
 const waiting = computed(() => waitingKeys().length)
 const sessionsTip = computed(() => (waiting.value ? t('sessions.waiting', { n: waiting.value, total: Math.max(waiting.value, remoteSessions().length) }) : t('sessions.entry')))
+// The Incidents button counts every open incident; it has the attention colour only while one of them is very probably a
+// real secret or has already reached something (incident-alert.ts), and while that cannot be told.
+const incidentsUrgent = computed(() => services.incidents.open > 0 && services.incidentsUrgent !== 0)
+const incidentsTip = computed(() => {
+  const n = services.incidents.open
+  if (!n) return t('incidents.entry')
+  return services.incidentsUrgent ? t('incidents.entryTipUrgent', { n, urgent: services.incidentsUrgent }) : t('incidents.entryTip', { n })
+})
 /** The key of a hold's notification: hold ids are each core's own. */
 const holdKey = (h: { id: string; core?: string }) => `hold-${itemKey(h.core, h.id)}`
 
@@ -492,15 +543,15 @@ watch(
 
 <template>
   <div class="shell" :data-side="side() ?? undefined">
-    <header ref="topbar" class="topbar" :data-cramped="cramped" :style="cramped ? { '--strip-floor': `${stripFloor}px` } : undefined">
+    <header ref="topbar" class="topbar" :data-cramped="cramped">
       <h1 class="visually-hidden">{{ t('app.title') }}</h1>
+      <div class="tabs-area" data-region="tabs">
       <div
         ref="tablist"
         class="tabstrip"
         role="tablist"
         :aria-label="t('shell.tabs')"
         data-testid="tabs"
-        data-region="tabs"
         :data-overflow="overflowing"
         :data-fade-start="fadeStart"
         :data-fade-end="fadeEnd"
@@ -547,65 +598,15 @@ watch(
             <!-- A web tab whose browser runs on this computer: a word, never colour alone. -->
             <span v-if="localBrowser(tab)" class="tab-local" :data-testid="`tab-local-${tab.key}`"><span class="visually-hidden">, {{ t('web.local.tabLabel') }}</span><span aria-hidden="true">{{ t('web.local.tab') }}</span></span>
             <span v-if="tagOf(tab)" class="tab-core" data-testid="tab-core"><span class="visually-hidden">, {{ t('cores.tag.line', { core: tagOf(tab) }) }}</span><span aria-hidden="true">{{ tagOf(tab) }}</span></span>
-            <!-- Its ssh asks a question, or waits for a security key: the first mark, since the person has to go there
-                 (ssh-questions.ts; the question itself is on the tab, TabQuestion.vue). -->
+            <!-- Its mark (markOf). What waits for the person is drawn stronger, since the answer is in the tab. -->
             <span
-              v-if="askingOf(tab)"
-              class="badge tab-flag tab-flag-asking"
-              data-tone="info"
-              :data-testid="`tab-asking-${tab.key}`"
-              :data-asking="askingOf(tab)"
-            ><Icon :name="askingOf(tab) === 'question' ? 'lock' : 'key'" /><span class="tab-flag-label">{{ t(askingOf(tab) === 'question' ? 'prompt.tab.short' : 'prompt.tab.noticeShort') }}</span></span>
-            <!-- An agent asks for the person's session in this tab (HandoverQuestion.vue is under the tab's bar). -->
-            <span
-              v-else-if="personAsks(tab)"
-              class="badge tab-flag tab-flag-asking"
-              data-tone="info"
-              :data-testid="`tab-person-asks-${tab.key}`"
-            ><Icon name="agent" /><span class="tab-flag-label">{{ t('person.tab.asks') }}</span></span>
-            <span
-              v-else-if="guardOf(tab) === 'not_guarded'"
+              v-if="markOf(tab)"
               class="badge tab-flag"
-              data-tone="danger"
-              :data-testid="`tab-unguarded-${tab.key}`"
-            ><Icon name="shieldOff" /><span class="tab-flag-label">{{ t('agent.guard.notGuardedShort') }}</span></span>
-            <!-- The link to the core is down: what the tab shows is the last picture (CoreLinkBand.vue says more). -->
-            <span
-              v-else-if="tabLinkDown(tab) && !endedTab(tab)"
-              class="badge tab-flag"
-              data-tone="warning"
-              :data-testid="`tab-link-down-${tab.key}`"
-            ><Icon name="refresh" /><span class="tab-flag-label">{{ t('coreLink.tab') }}</span></span>
-            <span
-              v-else-if="endOf(tab)"
-              class="badge tab-flag"
-              data-tone="warning"
-              :data-testid="`tab-ended-${tab.key}`"
-            ><Icon name="alert" /><span class="tab-flag-label">{{ t('agent.ended.short') }}</span></span>
-            <span
-              v-else-if="personWith(tab)"
-              class="badge tab-flag"
-              data-tone="warning"
-              :data-testid="`tab-person-with-${tab.key}`"
-            ><Icon name="agent" /><span class="tab-flag-label">{{ t('person.tab.with') }}</span></span>
-            <span
-              v-else-if="controlled(tab)"
-              class="badge tab-flag"
-              data-tone="warning"
-              :data-testid="`tab-control-${tab.key}`"
-            ><Icon name="keyboard" /><span class="tab-flag-label">{{ t('rdp.view.userShort') }}</span></span>
-            <span
-              v-else-if="warningsOf(tab)"
-              class="badge tab-flag"
-              data-tone="warning"
-              :data-testid="`tab-warnings-${tab.key}`"
-            ><Icon name="alert" /><span class="tab-flag-label">{{ t('agent.warnings.short') }}</span></span>
-            <span
-              v-else-if="waitingOf(tab)"
-              class="badge tab-flag"
-              data-tone="neutral"
-              :data-testid="`tab-waiting-${tab.key}`"
-            ><Icon name="message" /><span class="tab-flag-label">{{ t('agent.guard.waitingShort') }}</span></span>
+              :class="{ 'tab-flag-asking': markOf(tab)!.id === 'asking' || markOf(tab)!.id === 'person-asks' }"
+              :data-tone="markOf(tab)!.tone"
+              :data-testid="`tab-${markOf(tab)!.id}-${tab.key}`"
+              :data-asking="markOf(tab)!.asking"
+            ><Icon :name="markOf(tab)!.icon" /><span class="tab-flag-label">{{ markOf(tab)!.label }}</span></span>
           </button>
           <!-- Pointer only: the keyboard closes the focused tab with Delete, or the shown one with Ctrl+Shift+W. -->
           <span
@@ -616,6 +617,37 @@ watch(
             @click.stop="closeTab(tab.key)"
           ><Icon name="x" /></span>
         </div>
+      </div>
+      <!-- More tabs than fit: every tab by its whole name. Shown only then, so a few tabs have the whole strip. -->
+      <MenuButton
+        v-if="overflowing"
+        ref="tabMenu"
+        class="tab-list"
+        :tip="t(hiddenAsks ? 'shell.tabListAsks' : 'shell.tabList', { n: strip.length })"
+        :label="t(hiddenAsks ? 'shell.tabListAsks' : 'shell.tabList', { n: strip.length })"
+        :button-class="hiddenAsks ? 'btn tool tab-list-button tab-list-asks' : 'btn tool tab-list-button'"
+        button-testid="tab-list"
+        menu-testid="tab-list-menu"
+      >
+        <template #button><Icon v-if="hiddenAsks" name="message" /><span class="tab-list-count">{{ strip.length }}</span><Icon name="chevronDown" /></template>
+        <button
+          v-for="tab in strip"
+          :key="tab.key"
+          type="button"
+          class="menu-item tab-list-item"
+          data-menu-item
+          role="menuitemradio"
+          :aria-checked="tab.key === workspace.activeKey"
+          data-testid="tab-list-item"
+          :data-key="tab.key"
+          @click="chooseTab(tab)"
+        >
+          <CliMark v-if="agentCliOf(tab)" :cli="agentCliOf(tab)!" />
+          <Icon v-else :name="iconOf(tab)" />
+          <span class="tab-list-name">{{ title(tab) }}<span v-if="tagOf(tab)" class="muted"> · {{ tagOf(tab) }}</span></span>
+          <span v-if="markOf(tab)" class="badge tab-list-mark" :data-tone="markOf(tab)!.tone"><Icon :name="markOf(tab)!.icon" />{{ markOf(tab)!.label }}</span>
+        </button>
+      </MenuButton>
       </div>
       <div ref="toolbar" class="toolbar" role="toolbar" :aria-label="t('shell.toolbar')" data-region="toolbar">
         <div class="toolbar-group" role="group" :aria-label="t('shell.create')">
@@ -637,6 +669,17 @@ watch(
             @click="ui.agentStartOpen = true"
           >
             <Icon name="agent" /><span class="tool-label">{{ t('agent.start.entry') }}</span>
+          </button>
+          <button
+            v-tip="withKeys(t('connect.picker.title'), 'connect')"
+            type="button"
+            class="btn tool"
+            data-testid="connect-entry"
+            aria-keyshortcuts="Control+Shift+O"
+            aria-haspopup="dialog"
+            @click="connectUi.picker = true"
+          >
+            <Icon name="plug" /><span class="tool-label">{{ t('shell.connect') }}</span>
           </button>
         </div>
         <div class="toolbar-group toolbar-end" role="group" :aria-label="t('shell.panels')">
@@ -672,7 +715,7 @@ watch(
           <button
             v-tip="withKeys(t('audit.entry'), 'audit')"
             type="button"
-            class="btn tool"
+            class="btn tool tool-view"
             :aria-expanded="audit.open"
             aria-controls="audit-view"
             aria-keyshortcuts="Control+Shift+L"
@@ -682,24 +725,25 @@ watch(
             <Icon name="list" /><span class="tool-label">{{ t('audit.entry') }}</span>
           </button>
           <button
-            v-tip="withKeys(t('incidents.entry'), 'incidents')"
+            v-tip="withKeys(incidentsTip, 'incidents')"
             type="button"
-            class="btn tool"
-            :data-attention="services.incidents.open > 0"
+            class="btn tool tool-view"
+            :data-attention="incidentsUrgent"
+            :aria-description="services.incidents.open ? incidentsTip : undefined"
             :aria-expanded="inbox.open"
             aria-controls="incidents-view"
             aria-keyshortcuts="Control+Shift+X"
             data-testid="incidents-entry"
             @click="toggleView('incidents')"
           >
-            <Icon name="key" /><span class="tool-label">{{ t('incidents.entry') }}</span>
+            <Icon name="alertOctagon" /><span class="tool-label">{{ t('incidents.entry') }}</span>
             <span v-if="services.incidents.open" class="count" data-testid="incidents-count">{{ services.incidents.open }}</span>
           </button>
           <!-- The systems and the knowledge base; the count is the new hosts that wait for a system and what agents added. -->
           <button
             v-tip="withKeys(t('kb.entry'), 'knowledge')"
             type="button"
-            class="btn tool"
+            class="btn tool tool-view"
             :data-attention="systemsCount() > 0"
             :aria-expanded="kb.open"
             aria-controls="kb-view"
@@ -737,12 +781,7 @@ watch(
           <DisplayPanel v-else-if="tab.kind === 'display'" :key="`${tab.key}:${tab.renewed ?? 0}`" :tab="tab" :active="tab.key === workspace.activeKey" />
           <DesktopPanel v-else :tab="tab" :active="tab.key === workspace.activeKey" />
         </template>
-        <EmptyState v-if="strip.length === 0" icon="terminal" class="deck-empty">
-          {{ t('terminal.none') }}
-          <template #action>
-            <button type="button" class="btn btn-primary" @click="openTab()"><Icon name="plus" />{{ t('terminal.new') }}</button>
-          </template>
-        </EmptyState>
+        <StartScreen v-if="strip.length === 0" :inert="view() !== null" />
         <AuditView />
         <IncidentsView />
         <KbView />

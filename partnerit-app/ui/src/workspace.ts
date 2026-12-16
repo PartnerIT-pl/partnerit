@@ -349,7 +349,7 @@ export function activeTab(): Tab | undefined {
 
 /**
  * Gives the keyboard to the terminal or the desktop that is shown (the place focus goes back to when an overlay
- * closes).
+ * closes); with no tab open, to the first button of the start screen.
  */
 export function focusActiveTerminal(): boolean {
   const desktop = activeDesktop()
@@ -359,7 +359,12 @@ export function focusActiveTerminal(): boolean {
     return true
   }
   const tab = activeTab()
-  if (!tab || tab.session.state.status === 'error') return false
+  if (!tab) {
+    const start = document.querySelector<HTMLElement>('[data-testid=start-screen] [data-start]')
+    start?.focus()
+    return Boolean(start)
+  }
+  if (tab.session.state.status === 'error') return false
   tab.session.focus()
   return true
 }

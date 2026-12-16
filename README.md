@@ -139,7 +139,8 @@ The pages read the JSON API under `/api/manager/`; the comment at the top of eac
 </details>
 
 **First start.** Start PartnerIT from the application menu and choose **Standalone**: no server, no login, nothing
-uploaded. "Start agent" (Ctrl+Shift+N) runs Claude Code, Copilot CLI, Codex CLI, OpenCode or Pi, which you install
+uploaded. The window opens with three ways to begin: a terminal, an agent, a connection to a host. "Start an agent"
+(Ctrl+Shift+N) runs Claude Code, Copilot CLI, Codex CLI, OpenCode or Pi, which you install
 and log in to yourself.
 Ask the agent to work on a server: it connects over SSH in a terminal you see, the window asks you for the password,
 and a destructive command waits in Approvals.
@@ -483,7 +484,9 @@ the core runs. Closing the window ends nothing: the core keeps its terminals, se
 "Start agent" (Ctrl+Shift+N) starts the CLI in a new tab, with PartnerIT's MCP
 server on a private socket and a launch directory with hooks, instructions and deny rules. The CLI starts
 `partnerit-core mcp-bridge` as its MCP server and `partnerit-core hook-bridge` as its hook command. Each agent tab
-shows whether the launch is guarded and says plainly when it is not. Closing the tab or logging out ends the agent;
+is named after its folder, shows whether the launch is guarded and says plainly when it is not. The window remembers for
+each core the CLI and the directory started last, offers them on the start screen and in the dialog, and says there why
+the choice would not start now, for example because the directory is gone. Closing the tab or logging out ends the agent;
 closing the window does not, because the agent runs in the core. The working directory is the folder `PartnerIT` in
 the home of the account that runs the core (`~/PartnerIT`, or `%USERPROFILE%\PartnerIT` on Windows), created when it
 is missing, shared by all agents; leave the directory field empty for it, or type another existing directory (`~` is
@@ -791,9 +794,13 @@ the window is not built yet.
 <details>
 <summary><b>The window and its keyboard</b></summary>
 
-The terminal is the content; the rest is a thin frame: tabs and tools at the top (Approvals, Sessions, Audit,
-Incidents and Systems, each with a count), the terminal of the selected tab, and a status bar with the synchronisation
-state and the shortcuts. The window follows the system's light or dark appearance and forced colours, and holds its
+The terminal is the content; the rest is a thin frame: tabs and tools at the top, the terminal of the selected tab, and
+a status bar with the core in use, the synchronisation state and the shortcuts. The window opens with a start screen (a
+terminal, an agent, a connection), not with a terminal. When the tabs do not all fit, a button with their number lists
+every one. The tools are New terminal, Start agent and Connect, then Approvals, Sessions, Audit, Incidents and Systems
+with the number of what is open in each; in a window narrower than 1440 px the last three are icons, and below 1120 px
+all of them are. Incidents is coloured only while an open one is very probably a real secret or has already reached the
+model, a host or a disk. The core in the status bar also says when another core has lost its link. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
 server; a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. Checked on Linux (WebKitGTK). On Windows (WebView2) it was used
 and checked by hand across most of its screens; not yet in WKWebView (macOS) or with a screen reader.
