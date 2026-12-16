@@ -57,6 +57,7 @@ import { displayLabel, displayOwner, programNames, showDisplay } from '../displa
 import type { DisplayView } from '../api'
 import { errorText, formatTime } from '../text'
 import { activate, displayTab, openDesktopTab, openPersonView, openSessionTab, personTabOf, workspace } from '../workspace'
+import { connectUi } from '../access'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { linkDown } from '../link'
 import { app } from '../state'
@@ -227,6 +228,7 @@ function detailsText(s: SessionRow): string {
 
 /** The row's menu: Disconnect last and apart, because it ends something; it asks first. */
 const rowActions = (s: SessionRow, c: SessionControl): RowAction[] => [
+  ...(delegated(s) ? [{ label: t('sessions.takeBack'), icon: 'arrowLeft', testid: 'session-take-back', run: () => void takeBack(s) } as RowAction] : []),
   { label: t('sessions.audit'), icon: 'list', testid: 'session-audit', run: () => showAudit({ session: s.name }) },
   ...(isDesktopKind(s.kind) && c.who !== 'none' && canHand(s) ? [{ label: t('rdp.takeover.entry'), icon: 'agent', testid: 'session-takeover', dialog: true, run: () => startHanding(s) } as RowAction] : []),
   { label: t('sessions.disconnect'), icon: 'power', testid: 'session-disconnect', dialog: true, apart: true, run: () => askDisconnect(s) },
@@ -415,7 +417,12 @@ async function handOver(): Promise<void> {
     <!-- The sessions and agents are the active core's: one line names it, when things name their core (cores.ts
          `coreTag`), instead of the same name on every row. -->
     <p v-if="listCore" class="panel-core" data-testid="sessions-core" :data-core="app.state?.active_core"><Icon name="server" /><span>{{ t('cores.tag.line', { core: listCore }) }}</span></p>
-    <EmptyState v-if="!rows.length && !services.displays.length" icon="sessions" testid="sessions-none">{{ t('sessions.none') }}</EmptyState>
+    <EmptyState v-if="!rows.length && !services.displays.length" icon="sessions" testid="sessions-none">
+      {{ t('sessions.none') }}
+      <template #action>
+        <button type="button" class="btn" aria-haspopup="dialog" data-testid="sessions-connect" @click="connectUi.picker = true"><Icon name="plug" />{{ t('shell.connect') }}</button>
+      </template>
+    </EmptyState>
     <div v-if="groups.length" ref="list" class="session-list" @pointerenter="onPointer(true)" @pointerleave="onPointer(false)" @focusout="placeWhenLeft">
     <section v-for="g in groups" :key="g.id" class="session-group" :aria-labelledby="grouped ? `sessions-group-${g.id}` : undefined" :data-testid="`sessions-${g.id}`">
     <h3 v-if="grouped" :id="`sessions-group-${g.id}`" class="panel-section-title" :class="{ 'session-group-waiting': g.id === 'waiting' }" tabindex="-1" :data-autofocus="g.id === 'waiting' || undefined" :data-testid="`sessions-${g.id}-title`">
@@ -548,15 +555,15 @@ async function handOver(): Promise<void> {
           </p>
         </div>
       </details>
-      <!-- Two actions: open it, change who has control. The others are in the row's menu. -->
+      <!-- Two actions: open it, change who has control. The others are in the row's menu, also the end of a hand-over: the
+           control is what stops an agent at once, it can be undone, and its button stands here in every row. -->
       <div v-if="s.kind !== 'tunnel'" class="session-actions">
         <div class="actions">
         <button type="button" class="btn btn-sm" :data-testid="isDesktopKind(s.kind) ? 'session-desktop' : isPerson(s) ? 'session-show' : 'session-watch'" @click="watchSession(s)">
           <Icon :name="KIND_ICON[s.kind]" />{{ t('sessions.show') }}
         </button>
-        <button v-if="delegated(s)" type="button" class="btn btn-sm btn-primary" data-testid="session-take-back" @click="takeBack(s)"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
         <!-- One button whose words change, so the keyboard stays on it when the control changes hands. -->
-        <button v-if="canControl(s, c)" type="button" class="btn btn-sm" :class="{ 'btn-primary': s.paused && !isPerson(s) }" :data-testid="s.paused ? 'session-resume' : 'session-pause'" @click="s.paused ? resume(s) : pause(s)">
+        <button v-if="canControl(s, c)" type="button" class="btn btn-sm" :class="{ 'btn-primary': s.paused }" :data-testid="s.paused ? 'session-resume' : 'session-pause'" @click="s.paused ? resume(s) : pause(s)">
           <Icon :name="s.paused ? 'play' : 'keyboard'" />{{ !s.paused ? t('sessions.control.take') : s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? t('web.ask.done') : t('sessions.control.giveBack') }}
         </button>
         </div>

@@ -493,10 +493,9 @@ export async function directCase(k: DirectKit): Promise<void> {
     return `${r.text.slice(0, 80)}; the command ran`
   })
 
-  await step('the person takes the session back from its row; the agent\'s next call is told so', async () => {
+  await step('the person takes the session back from the menu of its row; the agent\'s next call is told so', async () => {
     await openSessions()
-    ;(inRow('ssh', 'session-take-back') as HTMLButtonElement | null)?.click()
-    if (!inRow('ssh', 'session-take-back') && inRow('ssh', 'session-person')?.dataset.state !== 'yours') throw new Error('there is no Take back in the row')
+    pressInRowMenu(sessionRow('ssh'), 'session-take-back')
     await waitFor('the row to be the person\'s again', () => inRow('ssh', 'session-person')?.dataset.state === 'yours', 10000)
     const r = await call('tmux_ssh_run', { session: sessionOf.ssh, command: 'echo after-take-back' })
     if (!r.is_error || !r.text.includes('person_session_open') || !/took session.*back/.test(r.text)) throw new Error(`the agent's next call answered: ${r.text.slice(0, 300)}`)

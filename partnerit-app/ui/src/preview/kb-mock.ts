@@ -46,6 +46,7 @@ import * as K from './kb-fixtures'
 /** `clouds`: the clusters and cloud accounts (targets-mock.ts), which the registry lists among the hosts. */
 export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hosts: () => HostRow[]; systems: Omit<SystemRow, 'hosts'>[] }) {
   const mode = q.get('kb')
+  let failed = false
   let systems: Omit<SystemRow, 'hosts'>[] = mode === 'empty' ? [] : [...structuredClone(K.systems), ...clouds.systems]
   let hosts: HostRow[] = mode === 'empty' ? [] : structuredClone(K.hosts)
   const switches = new Map<string, { disabled: string[]; off: boolean }>([
@@ -109,7 +110,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
   function handle(cmd: string, args: Record<string, unknown>): { value: unknown } | undefined {
     switch (cmd) {
       case 'registry_systems_list':
-        if (mode === 'fail') fail('registry_unavailable', { detail: 'the registry of hosts and systems is not open' })
+        if (mode === 'fail' || (mode === 'failonce' && !failed && (failed = true))) fail('registry_unavailable', { detail: 'the registry of hosts and systems is not open' })
         return { value: listed().sort((a, b) => a.name.localeCompare(b.name)) }
       case 'registry_hosts_unassigned':
         if (mode === 'fail') fail('registry_unavailable')

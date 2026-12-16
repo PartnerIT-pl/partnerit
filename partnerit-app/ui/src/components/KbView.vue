@@ -119,6 +119,15 @@ function focusStart(): void {
   if (!list.value?.focusFilter()) heading.value?.focus()
 }
 
+/** After a failed reading. The button goes with the message when it succeeds, and the keyboard goes on to the list. */
+async function readAgain(): Promise<void> {
+  if (kb.loading) return
+  await reloadKb()
+  if (kb.problem) return
+  await nextTick()
+  if (document.activeElement === document.body) focusStart()
+}
+
 watch(
   () => kb.open,
   (open) => {
@@ -368,9 +377,10 @@ watch(() => kb.unassigned, pruneWaiting)
     <p v-if="coreTag(t, app.state?.active_core)" class="panel-core" data-testid="kb-core" :data-core="app.state?.active_core">
       <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, app.state?.active_core) }) }}</span>
     </p>
-    <p v-if="kb.problem" class="message" data-tone="danger" role="alert" data-testid="kb-problem">
-      <Icon name="alert" /><span>{{ kbErrorText(t, te, kb.problem) }}</span>
-    </p>
+    <div v-if="kb.problem" class="message kb-failed" data-tone="danger">
+      <Icon name="alert" /><span role="alert" data-testid="kb-problem">{{ kbErrorText(t, te, kb.problem) }}</span>
+      <button type="button" class="btn btn-sm" data-testid="kb-retry" :aria-disabled="kb.loading" @click="readAgain()"><Icon name="refresh" />{{ kb.loading ? t('cores.failed.retrying') : t('cores.failed.retry') }}</button>
+    </div>
     <p v-else-if="kb.overviewProblem" class="message" data-tone="warning" data-testid="kb-overview-problem">
       <Icon name="alert" /><span>{{ t('kb.overviewProblem', { reason: kbErrorText(t, te, kb.overviewProblem) }) }}</span>
     </p>

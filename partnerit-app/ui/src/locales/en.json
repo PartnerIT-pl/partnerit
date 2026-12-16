@@ -827,7 +827,8 @@
       "desktopTunnel": "Address, system, screen size, tunnel",
       "web": "Address, purpose, tabs",
       "tunnel": "Address and ends of the tunnel"
-    }
+    },
+    "takeBack": "Take back from the agent"
   },
   "audit": {
     "entry": "Audit",

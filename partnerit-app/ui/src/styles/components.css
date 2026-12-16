@@ -1330,6 +1330,12 @@ input[type='checkbox'] {
   overflow-wrap: anywhere;
 }
 
+/* The way on from it, at its end. */
+.message > .btn {
+  flex: none;
+  margin-inline-start: auto;
+}
+
 .message > .icon {
   margin-block-start: 0.15em;
 }

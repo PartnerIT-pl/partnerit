@@ -1974,6 +1974,27 @@ async function keyChecks(mode, extra) {
         }
       }
     }
+    // A handed-over session: its row opens it and changes control; taking it back is in the row's menu.
+    await open(`panel=sessions&control=own${extra}`)
+    const handed = `document.querySelector('[data-testid=session-row][data-name=handed]')`
+    await waitFor(handed)
+    ok((await evaluate(`[...${handed}.querySelectorAll('.session-actions > .actions > button')].map((b) => b.dataset.testid).join()`)) === 'session-watch,session-pause' || (await evaluate(`[...${handed}.querySelectorAll('.session-actions > .actions > button')].map((b) => b.dataset.testid).join()`)) === 'session-show,session-pause', 'a handed-over session shows two buttons: open it, take control', await evaluate(`[...${handed}.querySelectorAll('.session-actions button')].map((b) => b.dataset.testid).join()`))
+    await evaluate(`${handed}.querySelector('[data-testid=session-menu]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok((await active()) === 'session-take-back', 'its menu opens on Take back', await active())
+    await key('Enter')
+    await sleep(300)
+    ok((await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'session_take_back').length`)) === 1, 'which takes the session back once', 'no call')
+    ok((await active()) === 'session-menu', 'and leaves the keyboard on the menu of the row', await active())
+    await open(`panel=sessions&empty=1${extra}`)
+    await evaluate(`document.querySelector('[data-testid=sessions-connect]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('dialog[open]')`, 3000).catch(() => {})
+    ok(await evaluate(`Boolean(document.querySelector('dialog[open]')?.contains(document.activeElement))`), 'with no session open, Connect in the panel opens the list of hosts', await active())
+    await key('Escape')
+    await sleep(300)
+    ok((await active()) === 'sessions-connect', 'and Escape returns to it', await active())
   })
 
   await group(mode, 'the incidents view', async (ok) => {
@@ -3716,6 +3737,14 @@ async function keyChecks(mode, extra) {
     ok(row === 'fact-w01-04/true', 'Enter on "Show the collected fact" moves the keyboard to that row, marked', row)
     const regions = await evaluate(`[...document.querySelectorAll('[data-testid=kb-facts-collected]')].every((r) => r.tabIndex === 0 && r.getAttribute('aria-label'))`)
     ok(regions, 'the table of collected facts is a named region the keyboard can scroll', 'no name or tab stop')
+    await open(`view=kb&kb=failonce${extra}`)
+    await waitFor(`document.querySelector('[data-testid=kb-retry]')`)
+    await evaluate(`document.querySelector('[data-testid=kb-retry]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=kb-host]')`, 3000).catch(() => {})
+    await sleep(200)
+    ok(!(await shown('kb-problem')) && (await shown('kb-host')), 'after a failed reading Try again reads the list', 'still failed')
+    ok(await evaluate(`document.activeElement !== document.body && document.querySelector('#kb-view').contains(document.activeElement)`), 'and the keyboard goes on to it', await active())
   })
 
   // Deleting a system (job-8nok): the name field has the keyboard; nothing is sent until the typed name matches; Escape

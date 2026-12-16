@@ -827,7 +827,8 @@
       "desktopTunnel": "Adres, system, rozmiar ekranu, tunel",
       "web": "Adres, cel, karty",
       "tunnel": "Adres i końce tunelu"
-    }
+    },
+    "takeBack": "Odbierz agentowi"
   },
   "audit": {
     "entry": "Audyt",
