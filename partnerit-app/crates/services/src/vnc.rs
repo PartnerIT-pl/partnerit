@@ -282,7 +282,7 @@ mod tests {
     }
 
     fn other(c: &ConversationId) -> HolderView {
-        HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None }
+        HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None, workspace: None }
     }
 
     fn audit_writer(dir: &Path) -> (Arc<Writer>, PathBuf) {

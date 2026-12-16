@@ -32,6 +32,7 @@
 
 use crate::error::ApiError;
 use crate::services::Services;
+use crate::workspaces::Scope;
 use partnerit_audit::{ProblemKind, VerifyError, MAX_LINE_LEN};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -82,6 +83,13 @@ pub struct AuditFilter {
     pub from: Option<String>,
     /// Only records at or before this time.
     pub to: Option<String>,
+    /// Only the records of this workspace and the workspaces under it: those whose system or host is in it, or whose
+    /// conversation was started in it (`workspaces.rs`). A record that has none of the three belongs to no workspace and is
+    /// found only without this filter. An unknown workspace holds nothing. [`audit_page`] turns it into `scope`.
+    pub workspace: Option<String>,
+    /// The sets of identifiers of `workspace`, made by the core for one call; never read from the page.
+    #[serde(skip)]
+    pub scope: Option<Arc<Scope>>,
 }
 
 /// Whether a session key is unique to its session. Keys are `<transport>-<uid>` with a 12-digit hexadecimal uid since
@@ -94,7 +102,8 @@ pub fn is_unique_key(key: &str) -> bool {
 
 impl AuditFilter {
     fn needs_data(&self) -> bool {
-        !self.sessions.is_empty() || !self.session_keys.is_empty() || !self.servers.is_empty() || !self.outcomes.is_empty() || self.text.as_ref().is_some_and(|t| !t.is_empty())
+        self.scope.is_some()
+            || !self.sessions.is_empty() || !self.session_keys.is_empty() || !self.servers.is_empty() || !self.outcomes.is_empty() || self.text.as_ref().is_some_and(|t| !t.is_empty())
     }
 }
 
@@ -107,6 +116,7 @@ struct Lite {
     conversation: Option<String>,
     kind: String,
 }
+
 
 fn cheap_match(f: &AuditFilter, l: &Lite) -> bool {
     f.conversation.as_ref().is_none_or(|c| l.conversation.as_ref() == Some(c))
@@ -128,6 +138,12 @@ fn data_match(f: &AuditFilter, v: &Value) -> bool {
         let name = str_field(data, "session");
         let named = f.sessions.iter().any(|s| Some(s.as_str()) == key || Some(s.as_str()) == name);
         if !named && !key.is_some_and(|k| f.session_keys.iter().any(|x| x == k)) {
+            return false;
+        }
+    }
+    if let Some(scope) = &f.scope {
+        let by_address = data.get("context").and_then(|c| str_field(c, "server")).is_some_and(|a| scope.has_address(a));
+        if !by_address && !scope.holds(str_field(v, "system"), str_field(v, "host"), str_field(v, "conversation")) {
             return false;
         }
     }
@@ -518,6 +534,8 @@ struct FacetLine {
     session: Option<String>,
     #[serde(default)]
     host: Option<String>,
+    #[serde(default)]
+    system: Option<String>,
     kind: String,
     #[serde(default)]
     data: FacetData,
@@ -527,6 +545,9 @@ struct FacetLine {
 struct FacetData {
     #[serde(default)]
     cli: Option<Value>,
+    /// Of `agent_launch_workspace`: the workspace the conversation was started in.
+    #[serde(default)]
+    workspace: Option<Value>,
     #[serde(default)]
     session: Option<Value>,
     #[serde(default)]
@@ -550,6 +571,39 @@ struct FacetState {
     keys: BTreeMap<String, BTreeSet<String>>,
     kinds: BTreeMap<String, u64>,
     servers: BTreeMap<String, ServerFacet>,
+    /// The workspace each conversation was started in (the records `agent_launch_workspace`), as it was stored.
+    launches: BTreeMap<String, String>,
+    /// What the records of each conversation and of each session key refer to, for the facets of a workspace.
+    conversation_refs: BTreeMap<String, Refs>,
+    key_refs: BTreeMap<String, Refs>,
+}
+
+/// The systems, hosts and conversations that the records of a conversation or of a session refer to.
+#[derive(Default)]
+struct Refs {
+    systems: BTreeSet<String>,
+    hosts: BTreeSet<String>,
+    conversations: BTreeSet<String>,
+}
+
+impl Refs {
+    fn add(&mut self, system: Option<&str>, host: Option<&str>, conversation: Option<&str>) {
+        // Bounded: a conversation reaches a few hosts, and a runaway log must not grow the cache without limit.
+        const MOST: usize = 2000;
+        if let Some(s) = system.filter(|_| self.systems.len() < MOST) {
+            self.systems.insert(s.to_string());
+        }
+        if let Some(h) = host.filter(|_| self.hosts.len() < MOST) {
+            self.hosts.insert(h.to_string());
+        }
+        if let Some(c) = conversation.filter(|_| self.conversations.len() < MOST) {
+            self.conversations.insert(c.to_string());
+        }
+    }
+
+    fn in_scope(&self, scope: &Scope) -> bool {
+        self.systems.iter().any(|s| scope.has_system(s)) || self.hosts.iter().any(|h| scope.has_host(h)) || self.conversations.iter().any(|c| scope.has_conversation(c))
+    }
 }
 
 impl FacetState {
@@ -557,6 +611,18 @@ impl FacetState {
         self.head_seq = self.head_seq.max(l.seq);
         *self.kinds.entry(l.kind.clone()).or_default() += 1;
         let cli = l.data.cli.as_ref().and_then(Value::as_str).filter(|c| matches!(*c, "claude" | "copilot" | "codex" | "opencode" | "pi"));
+        if let Some(c) = &l.conversation {
+            let refs = self.conversation_refs.entry(c.clone()).or_default();
+            refs.add(l.system.as_deref(), l.host.as_deref(), None);
+            if l.kind == crate::workspaces::AGENT_LAUNCH_WORKSPACE {
+                if let Some(w) = l.data.workspace.as_ref().and_then(Value::as_str) {
+                    self.launches.insert(c.clone(), w.to_string());
+                }
+            }
+        }
+        if let Some(k) = &l.session {
+            self.key_refs.entry(k.clone()).or_default().add(l.system.as_deref(), l.host.as_deref(), l.conversation.as_deref());
+        }
         if let Some(c) = l.conversation {
             let e = self.conversations.entry(c.clone()).or_insert_with(|| ConversationFacet { id: c, cli: None, first: l.ts.clone(), last: l.ts.clone(), records: 0 });
             if l.ts < e.first {
@@ -616,9 +682,12 @@ impl FacetState {
         Ok(())
     }
 
-    fn view(&self) -> Facets {
+    fn view(&self, scope: Option<&Scope>) -> Facets {
         let mut by_name: BTreeMap<String, SessionFacet> = BTreeMap::new();
         for (key, names) in &self.keys {
+            if scope.is_some_and(|s| !self.key_refs.get(key).is_some_and(|r| r.in_scope(s))) {
+                continue;
+            }
             let unique = is_unique_key(key);
             // A key without a name is a session of its own to pick, unless the key is an old one (it selects nothing).
             if names.is_empty() && unique {
@@ -632,9 +701,14 @@ impl FacetState {
             }
         }
         let sessions: Vec<SessionFacet> = by_name.into_values().collect();
-        let mut conversations: Vec<ConversationFacet> = self.conversations.values().cloned().collect();
+        let mut conversations: Vec<ConversationFacet> = self
+            .conversations
+            .values()
+            .filter(|c| scope.is_none_or(|s| s.has_conversation(&c.id) || self.conversation_refs.get(&c.id).is_some_and(|r| r.in_scope(s))))
+            .cloned()
+            .collect();
         conversations.sort_by(|a, b| b.last.cmp(&a.last));
-        let mut servers: Vec<ServerFacet> = self.servers.values().cloned().collect();
+        let mut servers: Vec<ServerFacet> = self.servers.values().filter(|f| scope.is_none_or(|s| s.has_address(&f.server) || f.host_ids.iter().any(|h| s.has_host(h)))).cloned().collect();
         servers.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.server.cmp(&b.server)));
         Facets {
             head_seq: self.head_seq,
@@ -727,7 +801,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 /// One page of records, newest first. `before` is the cursor of an older page (`next_before` of the last one); `after`
 /// asks only for records newer than that sequence number (the live update); `limit` is at most 500.
-pub async fn audit_page(services: &Arc<Services>, filter: Option<AuditFilter>, before: Option<u64>, limit: Option<usize>, after: Option<u64>) -> Result<Page, ApiError> {
+pub async fn audit_page(services: &Arc<Services>, cache: &Arc<FacetCache>, filter: Option<AuditFilter>, before: Option<u64>, limit: Option<usize>, after: Option<u64>) -> Result<Page, ApiError> {
     let path = services.audit_path()?;
     // Nothing was appended since the page's newest record: answered from the writer's head, without reading the file.
     if let (Some(a), Some(head)) = (after, services.audit_head(&path)) {
@@ -735,20 +809,31 @@ pub async fn audit_page(services: &Arc<Services>, filter: Option<AuditFilter>, b
             return Ok(Page { head_seq: head, ..empty_page() });
         }
     }
-    let filter = filter.unwrap_or_default();
+    let mut filter = filter.unwrap_or_default();
+    filter.scope = crate::workspaces::scope_for(services, cache, filter.workspace.as_deref(), true).await?;
     blocking(move || page_from(&path, &filter, before, after, limit.unwrap_or(DEFAULT_LIMIT), SCAN_LINES)).await?.map_err(io_error)
 }
 
-/// What the filters can offer.
-pub async fn audit_facets(services: &Arc<Services>, cache: &Arc<FacetCache>) -> Result<Facets, ApiError> {
+/// What the filters can offer. With a `workspace`, only the conversations, sessions and servers that the records of that
+/// workspace and the workspaces under it refer to (`AuditFilter::workspace`); the kinds are those of the whole log.
+pub async fn audit_facets(services: &Arc<Services>, cache: &Arc<FacetCache>, workspace: Option<String>) -> Result<Facets, ApiError> {
+    let scope = crate::workspaces::scope_for(services, cache, workspace.as_deref(), true).await?;
     let path = services.audit_path()?;
     let cache = cache.clone();
     blocking(move || {
         let mut state = cache.0.lock().unwrap_or_else(|p| p.into_inner());
-        state.update(&path).map(|()| state.view())
+        state.update(&path).map(|()| state.view(scope.as_deref()))
     })
     .await?
     .map_err(io_error)
+}
+
+/// The workspace each conversation was started in, from the records `agent_launch_workspace` read so far (the facet cache
+/// reads only what was appended since the last call).
+pub fn launch_workspaces(cache: &FacetCache, path: &Path) -> io::Result<BTreeMap<String, String>> {
+    let mut state = cache.0.lock().unwrap_or_else(|p| p.into_inner());
+    state.update(path)?;
+    Ok(state.launches.clone())
 }
 
 /// Verifies the chain of the whole log in the background.
@@ -988,7 +1073,7 @@ mod tests {
         put(&mut f, None, None, "login", serde_json::json!({}));
         let mut state = FacetState::default();
         state.update(&path).unwrap();
-        let v = state.view();
+        let v = state.view(None);
         assert_eq!(v.head_seq, 5);
         assert_eq!(v.conversations.len(), 2);
         let a = v.conversations.iter().find(|c| c.id == "conv-a").unwrap();
@@ -1007,8 +1092,8 @@ mod tests {
         put(&mut f, Some("conv-a"), None, "agent_stopped", serde_json::json!({"cli": "claude", "guarded": true}));
         state.update(&path).unwrap();
         assert!(state.offset > before);
-        assert_eq!(state.view().head_seq, 6);
-        assert_eq!(state.view().conversations.iter().find(|c| c.id == "conv-a").unwrap().records, 4);
+        assert_eq!(state.view(None).head_seq, 6);
+        assert_eq!(state.view(None).conversations.iter().find(|c| c.id == "conv-a").unwrap().records, 4);
     }
 
     /// A session is renamed once after login; its records that carry only the key (a lease, a closing) still belong
@@ -1036,7 +1121,7 @@ mod tests {
         put("lease_acquired", "rdp-cccccccccccc", serde_json::json!({}));
         let mut state = FacetState::default();
         state.update(&path).unwrap();
-        let facets = state.view();
+        let facets = state.view(None);
         let of = |n: &str| facets.sessions.iter().find(|s| s.name == n).unwrap().clone();
         assert_eq!(of("ai-host-a").keys, vec![KEY_A.to_string()]);
         assert_eq!(of("ssh-host-a").keys, vec![KEY_A.to_string()], "the name before the rename selects the same session");
@@ -1073,7 +1158,7 @@ mod tests {
         put("lease_acquired", "ssh-7", serde_json::json!({}));
         let mut state = FacetState::default();
         state.update(&path).unwrap();
-        let facets = state.view();
+        let facets = state.view(None);
         assert_eq!(
             facets.sessions,
             vec![
@@ -1117,7 +1202,7 @@ mod tests {
         put(Some("host-fake-1"), None, "kb_note_added");
         let mut state = FacetState::default();
         state.update(&path).unwrap();
-        let facets = state.view();
+        let facets = state.view(None);
         assert_eq!(
             facets.servers,
             vec![

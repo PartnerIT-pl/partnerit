@@ -110,6 +110,7 @@ use crate::ui::{self, UiPort};
 
 use crate::error::ApiError;
 use crate::registry::shown;
+use crate::workspaces::Places;
 use crate::services::Services;
 
 pub const EVENT: &str = "kb_changed";
@@ -224,6 +225,10 @@ pub struct HostEntry {
     pub address: Option<String>,
     /// Every system of the host, in placement order.
     pub system_ids: Vec<String>,
+    /// The workspaces the host is in (those of its systems, or its own while it is in no system), as they are read now.
+    pub workspaces: Vec<String>,
+    /// The host's own workspace, which counts only while it is in no system.
+    pub own_workspace: Option<String>,
     pub facts: usize,
     /// The host's notes in the system the entry is under; its unplaced notes in `unassigned_hosts`.
     pub notes: usize,
@@ -239,6 +244,8 @@ pub struct SystemEntry {
     pub name: String,
     pub prefix: String,
     pub area: Option<String>,
+    /// The workspace of the system as it is read now; `None` is "No workspace".
+    pub workspace: Option<String>,
     pub notes: usize,
     pub document: Option<DocInfo>,
     pub switches: SwitchSummary,
@@ -261,7 +268,7 @@ fn doc_info(kb: &Kb, target: &Target) -> Result<Option<DocInfo>, ApiError> {
 /// The entry of a host under `system` (`None`: under the hosts that have no system). The facts are the host's, so they
 /// count in every system (of a cluster or an account: those of its scope there); the notes are those of the placement,
 /// or the unplaced ones.
-fn host_entry(kb: &Kb, settings: &Settings, catalog: &Catalog, h: &Host, system: Option<&str>) -> Result<Option<HostEntry>, ApiError> {
+fn host_entry(kb: &Kb, settings: &Settings, catalog: &Catalog, places: &Places, h: &Host, system: Option<&str>) -> Result<Option<HostEntry>, ApiError> {
     let target = Target::host(&h.id).map_err(kb_error)?;
     let facts = match system {
         Some(s) => kb.facts_in_system(catalog, &h.id, s).map_err(kb_error)?.0.len(),
@@ -274,7 +281,7 @@ fn host_entry(kb: &Kb, settings: &Settings, catalog: &Catalog, h: &Host, system:
     if facts == 0 && notes == 0 {
         return Ok(None);
     }
-    let row = crate::registry::host_row(h, &Default::default()); // only the identity fields are used below: no clones needed
+    let row = crate::registry::host_row(h, &Default::default(), &Default::default()); // only the identity fields are used below: no clones needed
     Ok(Some(HostEntry {
         host_id: row.host_id,
         short_id: row.short_id,
@@ -283,6 +290,8 @@ fn host_entry(kb: &Kb, settings: &Settings, catalog: &Catalog, h: &Host, system:
         given_name: row.given_name,
         address: row.address,
         system_ids: row.system_ids,
+        workspaces: places.host(&h.id),
+        own_workspace: places.own(&h.id),
         facts,
         notes,
         last_collected: kb.runs(&h.id).into_iter().filter(|r| r.complete).map(|r| r.collected_at).max(),
@@ -295,13 +304,14 @@ fn host_entry(kb: &Kb, settings: &Settings, catalog: &Catalog, h: &Host, system:
 pub fn overview(registry: &Registry, kb: &Kb, settings: &Settings) -> Result<Overview, ApiError> {
     let hosts = registry.hosts();
     let catalog = partnerit_feed::catalog_of(registry);
+    let places = Places::of(registry);
     let mut systems = Vec::new();
     for s in registry.systems() {
         let target = Target::system(&s.id).map_err(kb_error)?;
         let notes = kb.notes(&target).len();
         let mut mine = Vec::new();
         for h in hosts.iter().filter(|h| h.systems.contains(&s.id)) {
-            mine.extend(host_entry(kb, settings, &catalog, h, Some(&s.id))?);
+            mine.extend(host_entry(kb, settings, &catalog, &places, h, Some(&s.id))?);
         }
         if notes == 0 && mine.is_empty() {
             continue;
@@ -311,6 +321,7 @@ pub fn overview(registry: &Registry, kb: &Kb, settings: &Settings) -> Result<Ove
             name: shown(&s.name),
             prefix: s.prefix.clone(),
             area: s.area.clone(),
+            workspace: places.system(&s.id),
             notes,
             document: doc_info(kb, &target)?,
             switches: SwitchSummary::from(&settings.switches("", Some(&s.id))),
@@ -321,7 +332,7 @@ pub fn overview(registry: &Registry, kb: &Kb, settings: &Settings) -> Result<Ove
     systems.sort_by_key(|s| (s.name.to_lowercase(), s.id.clone()));
     let mut unassigned_hosts = Vec::new();
     for h in hosts.iter().filter(|h| h.systems.is_empty()) {
-        unassigned_hosts.extend(host_entry(kb, settings, &catalog, h, None)?);
+        unassigned_hosts.extend(host_entry(kb, settings, &catalog, &places, h, None)?);
     }
     unassigned_hosts.sort_by_key(|h| (h.given_name.as_deref().or(h.machine_name.as_deref()).unwrap_or("").to_lowercase(), h.host_id.clone()));
     Ok(Overview { systems, unassigned_hosts })
@@ -626,7 +637,7 @@ fn host_facts(h: &Host, collected: &[Fact], agent: &[AgentFact]) -> HostFacts {
             }
         })
         .collect();
-    let row = crate::registry::host_row(h, &Default::default());
+    let row = crate::registry::host_row(h, &Default::default(), &Default::default());
     HostFacts { host_id: row.host_id, short_id: row.short_id, machine_name: row.machine_name, given_name: row.given_name, collected, agent }
 }
 

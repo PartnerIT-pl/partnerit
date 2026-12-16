@@ -16,7 +16,7 @@
 //!
 //! # Reading
 //!
-//! - `issues_list {status?, target?, host?, issueType?, priority?, text?, limit?}` →
+//! - `issues_list {status?, target?, host?, issueType?, priority?, text?, limit?, workspace?}` →
 //!   `{issues: [IssueRow], total, limit, cut, counts: Counts, databases: [{db: DbInfo, counts: Counts}], failed: [{db: DbInfo,
 //!   error: {code, data}}], revision}`. One call reads every issue database of the core (each `bd` runs on its own database,
 //!   four at a time; a read of one database that does not finish within 45 s of the call is named in `failed`), so an
@@ -29,7 +29,7 @@
 //!   `databases[].counts` always cover every issue of the databases read, whatever the filter. A database that is broken,
 //!   locked by another process or too slow is in `failed` (`error.code`: `issue_busy`, `issue_timed_out`, `issue_failed`
 //!   with `data.detail`, `issue_error`); the others are listed. `revision` is `issues_revision` of this answer.
-//! - `issues_counts` → `{counts, databases, failed, revision}`: the same `counts`, `databases` and `failed` without the
+//! - `issues_counts {workspace?}` → `{counts, databases, failed, revision}`: the same `counts`, `databases` and `failed` without the
 //!   issues, for an overview that must not ship them. It reads the databases as `issues_list` does.
 //! - `issue_show {target, id}` → `IssueDetail` (an `IssueRow` with its fields at the same level, and `description`,
 //!   `notes`, `design`, `acceptance`, `close_reason`, `comments: [{id, author: Actor, text, created_at}]`,
@@ -85,7 +85,9 @@
 //! it is plain. The answer is the launch (`AgentView`). `issue_given_to_agent` is written to the audit log with the
 //! issue, its database and the launch's conversation. The agent claims the issue itself: its claim is its change.
 //! Errors besides those of `agent_start`: `issue_not_found`, `issue_closed`, `issue_unknown_system`.
-//! The issue is not given in a workspace yet: the launch has the folder the request names (workspaces are another package).
+//! The agent starts in the workspace the request names (`agent_start {workspace}`). A request that names none starts it in the
+//! workspace of the issue's system, so that it sees the system it works on; an issue of a system group or the general database,
+//! and a system in no workspace, start it without one.
 //!
 //! # Event
 //!
@@ -629,6 +631,10 @@ pub struct ListQuery {
     pub text: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// Only the issues of the systems in this workspace and the workspaces under it. The databases of system groups and the
+    /// general one belong to no system, so they are left out. An unknown workspace holds nothing.
+    #[serde(default)]
+    pub workspace: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1292,6 +1298,9 @@ pub struct IssueRef {
 pub struct AgentTask {
     pub prompt: String,
     pub note: Note,
+    /// The workspace of the issue's system (as it is read now), where an agent given the issue starts when the request names
+    /// none; `None` for an issue of a system group or the general database, and for a system in no workspace.
+    pub workspace: Option<String>,
 }
 
 /// The name of a system the prompt may carry: plain words only, because the name may have been written by an agent.
@@ -1309,6 +1318,10 @@ pub fn agent_task(c: &Ctx, r: &IssueRef) -> Result<AgentTask, ApiError> {
     if issue.status == "closed" {
         return Err(ApiError::new("issue_closed"));
     }
+    let workspace = match db.target() {
+        DbTarget::System(sid) => crate::workspaces::workspace_of_system(&c.registry, sid),
+        _ => None,
+    };
     let (selector, place) = match db.target() {
         DbTarget::System(sid) => {
             let s = c.registry.system(sid).ok_or_else(|| ApiError::new("issue_unknown_system"))?;
@@ -1329,7 +1342,7 @@ pub fn agent_task(c: &Ctx, r: &IssueRef) -> Result<AgentTask, ApiError> {
         call(&format!("[\"update\", \"--claim\", \"{id}\"]")),
     );
     let host_id = host_label(&issue.labels).and_then(|s| Hosts::of(&c.registry).get(s).host_id);
-    Ok(AgentTask { prompt, note: note(&db, GIVEN_TO_AGENT, &id, host_id.as_deref(), json!({})) })
+    Ok(AgentTask { prompt, workspace, note: note(&db, GIVEN_TO_AGENT, &id, host_id.as_deref(), json!({})) })
 }
 
 /// The prompt for an agent that is about to start with an issue (`agent_start` with `issue`).
@@ -1395,12 +1408,27 @@ async fn change(services: &Arc<Services>, target: &TargetRef, create: bool, op: 
 
 /// Lists the issues of all databases (see the module documentation).
 pub async fn issues_list(services: &Arc<Services>, q: ListQuery) -> Result<ListAnswer, ApiError> {
-    read(services, move |c| list(c, &q, None)).await
+    read(services, move |c| {
+        let visible = visible_in(c, q.workspace.as_deref());
+        list(c, &q, visible.as_ref())
+    })
+    .await
 }
 
-/// The counts of the overview.
-pub async fn issues_counts(services: &Arc<Services>) -> Result<CountsAnswer, ApiError> {
-    read(services, |c| Ok(counts(c, None))).await
+/// The counts of the overview; with a `workspace`, those of the databases of its systems.
+pub async fn issues_counts(services: &Arc<Services>, workspace: Option<String>) -> Result<CountsAnswer, ApiError> {
+    read(services, move |c| {
+        let visible = visible_in(c, workspace.as_deref());
+        Ok(counts(c, visible.as_ref()))
+    })
+    .await
+}
+
+/// The systems whose databases a list shows for `workspace` (`None`: all of them). The workspace and those under it; a
+/// workspace that is not known has no systems, so it shows nothing and never everything.
+fn visible_in(c: &Ctx, workspace: Option<&str>) -> Option<BTreeSet<String>> {
+    let id = workspace.map(str::trim).filter(|w| !w.is_empty())?;
+    Some(crate::workspaces::Scope::build(&c.registry, id, &Default::default()).system_ids())
 }
 
 /// The number of writes to the issue databases so far.

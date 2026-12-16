@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, display, handover, inbox, issues, kb_view, notes, rdp, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use crate::{access, access_probe, agents, audit_view, display, handover, inbox, issues, kb_view, notes, rdp, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -140,6 +140,14 @@ pub const COMMANDS: &[&str] = &[
     "registry_host_assign",
     "registry_host_unassign",
     "registry_system_rename",
+    "workspaces_list",
+    "workspace_create",
+    "workspace_rename",
+    "workspace_move",
+    "workspace_delete_info",
+    "workspace_delete",
+    "registry_system_workspace_set",
+    "registry_host_workspace_set",
     "registry_system_delete",
     "registry_system_add",
     "registry_system_edit_info",
@@ -240,6 +248,12 @@ struct NumId {
 
 #[derive(Deserialize)]
 struct Name {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct IdName {
+    id: String,
     name: String,
 }
 
@@ -378,13 +392,23 @@ impl Commands {
             "agents_list" => ok(agents::agents_list(s)),
             "agents_ended" => ok(agents::agents_ended(s)),
             "agent_clis" => ok(agents::agent_clis().await),
-            "agent_default_directory" => done(agents::agent_default_directory()),
+            "agent_default_directory" => {
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    workspace: Option<String>,
+                }
+                done(agents::agent_default_directory(args::<A>(raw)?.workspace.as_deref()))
+            }
             "agent_directory_check" => {
                 #[derive(Deserialize)]
                 struct A {
                     directory: String,
+                    #[serde(default)]
+                    workspace: Option<String>,
                 }
-                ok(agents::agent_directory_check(&args::<A>(raw)?.directory))
+                let a: A = args(raw)?;
+                ok(agents::agent_directory_check(&a.directory, a.workspace.as_deref()))
             }
             "sessions_list" => ok(sessions::sessions_list(s)),
             "session_pause" => done(sessions::session_pause(s, args::<Name>(raw)?.name)),
@@ -643,9 +667,16 @@ impl Commands {
                     after: Option<u64>,
                 }
                 let a: A = args(raw)?;
-                done(audit_view::audit_page(s, a.filter, a.before, a.limit, a.after).await)
+                done(audit_view::audit_page(s, &self.facets, a.filter, a.before, a.limit, a.after).await)
             }
-            "audit_facets" => done(audit_view::audit_facets(s, &self.facets).await),
+            "audit_facets" => {
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    workspace: Option<String>,
+                }
+                done(audit_view::audit_facets(s, &self.facets, args::<A>(raw)?.workspace).await)
+            }
             "audit_verify" => done(audit_view::audit_verify(s).await),
             "sync_status" => done(sync::sync_status(s)),
             "sync_send_now" => done(sync::sync_send_now(s).await),
@@ -685,6 +716,61 @@ impl Commands {
             "registry_host_unassign" => {
                 let a: HostSystem = args(raw)?;
                 done(registry::registry_host_unassign(s, a.host_id, a.system_id).await)
+            }
+            "workspaces_list" => done(workspaces::workspaces_list(s).await),
+            "workspace_create" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    #[serde(default)]
+                    parent: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(workspaces::workspace_create(s, a.name, a.parent).await)
+            }
+            "workspace_rename" => {
+                let a: IdName = args(raw)?;
+                done(workspaces::workspace_rename(s, a.id, a.name).await)
+            }
+            "workspace_move" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    #[serde(default)]
+                    parent: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(workspaces::workspace_move(s, a.id, a.parent).await)
+            }
+            "workspace_delete_info" => done(workspaces::workspace_delete_info(s, args::<Id>(raw)?.id).await),
+            "workspace_delete" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    expected: workspaces::Expected,
+                }
+                let a: A = args(raw)?;
+                done(workspaces::workspace_delete(s, a.id, a.expected).await)
+            }
+            "registry_system_workspace_set" => {
+                #[derive(Deserialize)]
+                struct A {
+                    system: String,
+                    #[serde(default)]
+                    workspace: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(workspaces::registry_system_workspace_set(s, a.system, a.workspace).await)
+            }
+            "registry_host_workspace_set" => {
+                #[derive(Deserialize)]
+                struct A {
+                    host: String,
+                    #[serde(default)]
+                    workspace: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(workspaces::registry_host_workspace_set(s, a.host, a.workspace).await)
             }
             "registry_system_rename" => {
                 #[derive(Deserialize)]
@@ -1024,10 +1110,20 @@ impl Commands {
                 struct A {
                     #[serde(default)]
                     filter: Option<inbox::Filter>,
+                    #[serde(default)]
+                    workspace: Option<String>,
                 }
-                done(inbox::incidents_list(s, args::<A>(raw)?.filter))
+                let a: A = args(raw)?;
+                done(inbox::incidents_list(s, &self.facets, a.filter, a.workspace).await)
             }
-            "incidents_counts" => done(inbox::incidents_counts(s)),
+            "incidents_counts" => {
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    workspace: Option<String>,
+                }
+                done(inbox::incidents_counts(s, &self.facets, args::<A>(raw)?.workspace).await)
+            }
             "incident_confirm" => done(inbox::incident_confirm(s, args::<Id>(raw)?.id)),
             "incident_dismiss" => done(inbox::incident_dismiss(s, args::<Id>(raw)?.id)),
             "incident_reopen" => {
@@ -1042,7 +1138,14 @@ impl Commands {
             }
             // ---- the issues of all systems
             "issues_list" => done(issues::issues_list(s, args(raw)?).await),
-            "issues_counts" => done(issues::issues_counts(s).await),
+            "issues_counts" => {
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default)]
+                    workspace: Option<String>,
+                }
+                done(issues::issues_counts(s, args::<A>(raw)?.workspace).await)
+            }
             "issues_revision" => done(issues::issues_revision(s).await),
             "issue_show" => {
                 let a: issues::IssueRef = args(raw)?;
@@ -1095,9 +1198,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 161);
+        assert_eq!(COMMANDS.len(), 169);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 161);
+        assert_eq!(unique.len(), 169);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

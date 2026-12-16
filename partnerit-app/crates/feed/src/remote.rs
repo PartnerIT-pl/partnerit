@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use partnerit_kb::{Catalog, Confidence, DocumentWrite, HostInfo, ImportReport, ImportSet, ImportedAgentFact, ImportedFact, ImportedNote, Kb, NoteDocument, NoteKind, SystemInfo, Target, Value};
 use partnerit_sync::{DescriptionPages, LookupCluster, LookupRequest, RegistryClient, RemoteSystem, SystemDescription, TokenSource, TransportError, WireFingerprint, AGENT_FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE};
-use partnerit_systems::{Adoption, FingerprintKind, Host, Reach, RecordKind, Registry, System};
+use partnerit_systems::{Adoption, DeletedWorkspace, FingerprintKind, Host, Reach, RecordKind, Registry, System, SystemWorkspace, Workspace, WorkspaceDownload};
 use serde::Serialize;
 
 /// Timeout of one request of the download side.
@@ -321,6 +321,46 @@ fn only_hosts(host: &Host) -> Result<(), AttachError> {
         return Ok(());
     }
     Err(partnerit_systems::Error::WrongKind { host: host.id.clone(), found: host.kind, needed: partnerit_systems::RecordKind::Host }.into())
+}
+
+/// Takes over the workspaces of the organisation from the server ([`Registry::sync_workspaces`]): the tree, and the workspace
+/// of each system this core has. Returns whether anything changed here. Nothing is added to the change list. A server that
+/// predates workspaces (404) has none to give: that is `Ok(false)`, not an error. The server's value of a field wins when its
+/// time is equal to or later than the local one, so a local change that has not been sent yet stays.
+///
+/// It is not an upload and not a download of a system's knowledge, so it does not need a system to be attached: the refresh
+/// pass asks it first, and attaching a host asks it at once, after the system is in the local registry.
+pub fn refresh_workspaces(client: &RegistryClient, tokens: &dyn TokenSource, registry: &Registry) -> Result<bool, AttachError> {
+    let not_now = |e: &dyn std::fmt::Display| AttachError::NotKnownNow(e.to_string());
+    let token = tokens.access_token(false).map_err(|e| not_now(&e))?;
+    let mut answer = client.workspaces(&token);
+    if matches!(&answer, Err(TransportError::Unauthorized { code }) if code == "invalid_token") {
+        let token = tokens.access_token(true).map_err(|e| not_now(&e))?;
+        answer = client.workspaces(&token);
+    }
+    let answer = match answer {
+        Ok(a) => a,
+        Err(TransportError::Refused { status: 404, .. }) => return Ok(false),
+        Err(e) => return Err(not_now(&e)),
+    };
+    let download = WorkspaceDownload {
+        workspaces: answer
+            .workspaces
+            .into_iter()
+            .map(|w| Workspace {
+                id: w.workspace_id,
+                name: w.name,
+                parent: w.parent_id,
+                created_at: w.created_at,
+                created_by: w.created_by,
+                name_at: w.name_at,
+                parent_at: w.parent_at,
+            })
+            .collect(),
+        deleted: answer.deleted.into_iter().map(|d| DeletedWorkspace { id: d.workspace_id, moved_to: d.moved_to, deleted_at: d.deleted_at, deleted_by: None }).collect(),
+        systems: answer.systems.into_iter().map(|s| SystemWorkspace { system: s.system_id, workspace: s.workspace_id, at: s.at }).collect(),
+    };
+    Ok(registry.sync_workspaces(&download)?)
 }
 
 /// What one [`refresh_system`] did.

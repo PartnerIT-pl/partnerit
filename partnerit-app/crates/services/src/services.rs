@@ -1169,6 +1169,9 @@ impl Services {
             self.hooks.test_conversation.clone(),
         );
         agents.set_displays(display.clone());
+        if let Some(registry) = &systems {
+            agents.set_registry(registry.clone());
+        }
         if let Some(layer) = knowledge.clone() {
             agents.set_core_instructions(Box::new(move |scope| layer.start_text(scope)));
         }

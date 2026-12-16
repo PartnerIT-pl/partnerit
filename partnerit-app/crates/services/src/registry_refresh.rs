@@ -1,4 +1,10 @@
-//! The periodic refresh of the systems this core's hosts are attached to (job-4lj.76).
+//! The periodic refresh of the systems this core's hosts are attached to (job-4lj.76), and of the workspaces of the
+//! organisation (design `workspaces.md`, section 3.6).
+//!
+//! Each pass asks the server for the workspaces first ([`partnerit_feed::refresh_workspaces`]; it needs no attached system, and
+//! an older server answers 404, which is not a failure), then for the systems. When the download changed the tree or the
+//! workspace of a system, the page is told once (`workspaces-changed`, `workspaces.rs`); a pass that finds nothing new sends
+//! nothing.
 //!
 //! An attach (`registry_attach_host`) copies what the server knows into this core once: the cores that reached the machine
 //! (`reachable_from`), the facts and notes of its other collectors and the agents' facts of other cores. Later changes
@@ -29,7 +35,7 @@ use std::time::Duration;
 
 use partnerit_feed::partnerit_kb::Kb;
 use partnerit_feed::partnerit_systems::Registry;
-use partnerit_feed::{refresh_system, AttachError};
+use partnerit_feed::{refresh_system, refresh_workspaces, AttachError};
 use partnerit_sync::{RegistryClient, TokenSource};
 
 use crate::rt;
@@ -94,6 +100,9 @@ pub struct Pass {
     pub added: usize,
     /// Messages not logged before.
     pub messages: Vec<String>,
+    /// The workspaces of the organisation that the server gave changed something here: the page is told
+    /// ([`crate::workspaces::EVENT`]).
+    pub workspaces_changed: bool,
 }
 
 const OFFLINE: &str = "the server cannot be asked now";
@@ -103,12 +112,23 @@ const OFFLINE: &str = "the server cannot be asked now";
 #[allow(clippy::too_many_arguments)]
 pub fn pass(client: &RegistryClient, tokens: &dyn TokenSource, registry: &Registry, kb: &Kb, by: &str, spacing: Duration, cancel: &AtomicBool, logged: &mut BTreeSet<String>) -> Pass {
     let systems: BTreeSet<String> = registry.hosts().into_iter().flat_map(|h| h.systems).map(|s| s.to_ascii_lowercase()).collect();
-    let mut result = Pass { ok: true, systems: 0, added: 0, messages: Vec::new() };
+    let mut result = Pass { ok: true, systems: 0, added: 0, messages: Vec::new(), workspaces_changed: false };
     let mut note = |result: &mut Pass, m: String| {
         if logged.insert(m.clone()) {
             result.messages.push(m);
         }
     };
+    // The workspaces first, also when no system is attached: the tree is the organisation's, and a system that arrives later
+    // finds its place at once. An older server has none and answers 404, which is not a failure.
+    match refresh_workspaces(client, tokens, registry) {
+        Ok(changed) => result.workspaces_changed = changed,
+        Err(AttachError::NotKnownNow(reason)) => {
+            result.ok = false;
+            note(&mut result, format!("{OFFLINE}: {reason}"));
+            return result;
+        }
+        Err(other) => note(&mut result, format!("workspaces: {other}")),
+    }
     for (n, system) in systems.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             break;
@@ -210,18 +230,23 @@ pub fn start(services: &Services, registry: Arc<Registry>, kb: Arc<Kb>, device: 
     let tokens = Arc::new(TicketFileTokens::new(services.data_dir()));
     let by = services.user_label();
     let device = device.to_string();
+    let ui = services.ui().clone();
     Some(rt::spawn(async move {
         let cancel = Arc::new(AtomicBool::new(false));
         let _guard = CancelOnDrop(cancel.clone());
         let logged = Arc::new(Mutex::new(BTreeSet::new()));
         run(Schedule::DEFAULT, &device, || {
-            let (client, tokens, registry, kb, by, cancel, logged) = (client.clone(), tokens.clone(), registry.clone(), kb.clone(), by.clone(), cancel.clone(), logged.clone());
+            let (client, tokens, registry, kb, by, cancel, logged, ui) = (client.clone(), tokens.clone(), registry.clone(), kb.clone(), by.clone(), cancel.clone(), logged.clone(), ui.clone());
             async move {
                 let blocking = rt::spawn_blocking(move || {
                     let mut seen = logged.lock().unwrap_or_else(|p| p.into_inner());
                     pass(&client, &*tokens, &registry, &kb, &by, Schedule::DEFAULT.spacing, &cancel, &mut seen)
                 });
-                blocking.await.unwrap_or(Pass { ok: true, systems: 0, added: 0, messages: Vec::new() })
+                let result = blocking.await.unwrap_or(Pass { ok: true, systems: 0, added: 0, messages: Vec::new(), workspaces_changed: false });
+                if result.workspaces_changed {
+                    crate::ui::emit(&*ui, crate::workspaces::EVENT, ());
+                }
+                result
             }
         })
         .await;
@@ -297,7 +322,7 @@ mod tests {
                 let n = c.fetch_add(1, Ordering::SeqCst);
                 t.lock().unwrap().push(start.elapsed());
                 // Two failures, then success.
-                Pass { ok: n >= 2, systems: 0, added: 0, messages: Vec::new() }
+                Pass { ok: n >= 2, systems: 0, added: 0, messages: Vec::new(), workspaces_changed: false }
             }
         }));
         tokio::time::sleep(Duration::from_millis(400)).await;
@@ -333,9 +358,79 @@ mod tests {
         assert!(!first.ok && first.systems == 0 && first.messages.len() == 1, "{first:?}");
         let second = pass(&client, &Token, &registry, &kb, "user-a", Duration::ZERO, &cancel, &mut logged);
         assert!(!second.ok && second.messages.is_empty(), "the same failure is not logged again: {second:?}");
-        // A registry with no host in a system asks nobody and is a success.
+        // A registry with no host in a system asks no system, but the workspaces are asked first: the unreachable server is
+        // the same failure, logged once.
         let empty = Registry::open(&dir.path().join("systems2")).unwrap();
         let none = pass(&client, &Token, &empty, &kb, "user-a", Duration::ZERO, &cancel, &mut logged);
-        assert!(none.ok && none.systems == 0 && none.messages.is_empty(), "{none:?}");
+        assert!(!none.ok && none.systems == 0 && none.messages.is_empty() && !none.workspaces_changed, "{none:?}");
+    }
+
+    /// A stand-in of the server that answers every request with `status` and `body`, and counts the requests it got.
+    fn stand_in(status: u16, body: String) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with("GET /api/sync/registry/workspaces "), "{line}");
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                }
+                seen.fetch_add(1, Ordering::SeqCst);
+                let _ = write!(stream, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        (base, count)
+    }
+
+    #[test]
+    fn the_pass_downloads_the_workspaces_first_and_says_when_something_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(&dir.path().join("systems")).unwrap();
+        let kb = Kb::open(&dir.path().join("kb")).unwrap();
+        let (system, workspace) = ("5e5e5e5e-0000-4000-8000-000000000001", "7a7a7a7a-0000-4000-8000-000000000001");
+        registry.adopt_system(system, "Billing", "bil", None, "user-a").unwrap();
+        let body = serde_json::json!({
+            "v": 1,
+            "workspaces": [{"workspace_id": workspace, "name": "Production", "parent_id": null, "name_at": "2026-12-16T10:00:00.000Z", "parent_at": "2026-12-16T10:00:00.000Z",
+                            "created_at": "2026-12-16T10:00:00.000Z", "created_by": "user-b"}],
+            "deleted": [],
+            "systems": [{"system_id": system, "workspace_id": workspace, "at": "2026-12-16T10:01:00.000Z"}],
+            "truncated": false
+        })
+        .to_string();
+        let (base, requests) = stand_in(200, body);
+        let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+        let (cancel, mut logged) = (AtomicBool::new(false), BTreeSet::new());
+        let first = pass(&client, &Token, &registry, &kb, "user-a", Duration::ZERO, &cancel, &mut logged);
+        assert!(first.ok && first.workspaces_changed && first.systems == 0, "{first:?}");
+        assert_eq!(registry.workspaces().iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["Production"]);
+        assert_eq!(crate::workspaces::Places::of(&registry).system(system).as_deref(), Some(workspace), "the system found its workspace");
+        // The same answer again changes nothing, so nothing is announced.
+        let second = pass(&client, &Token, &registry, &kb, "user-a", Duration::ZERO, &cancel, &mut logged);
+        assert!(second.ok && !second.workspaces_changed, "{second:?}");
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_server_without_workspaces_is_not_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(&dir.path().join("systems")).unwrap();
+        let kb = Kb::open(&dir.path().join("kb")).unwrap();
+        let (base, _) = stand_in(404, r#"{"error":"not_found"}"#.to_string());
+        let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+        let (cancel, mut logged) = (AtomicBool::new(false), BTreeSet::new());
+        let r = pass(&client, &Token, &registry, &kb, "user-a", Duration::ZERO, &cancel, &mut logged);
+        assert!(r.ok && !r.workspaces_changed && r.messages.is_empty(), "{r:?}");
     }
 }

@@ -142,6 +142,7 @@ use std::sync::Weak;
 use crate::error::ApiError;
 use crate::services::Services;
 use crate::sync::TicketFileTokens;
+use crate::workspaces::Places;
 
 pub const OBSERVED_EVENT: &str = "registry_host_observed";
 pub const SYSTEM_ADDED_EVENT: &str = "registry_system_added";
@@ -257,7 +258,13 @@ pub async fn registry_attach_host(services: &Arc<Services>, host_id: String, sys
         };
         let (client, tokens) = remote(&services)?;
         let by = services.user_label();
-        partnerit_feed::attach_host(&client, &tokens, &systems, &kb, &host_id, &system_id, &by).map_err(|e| match e {
+        let attached = partnerit_feed::attach_host(&client, &tokens, &systems, &kb, &host_id, &system_id, &by);
+        // The system is in the local registry now, so the workspace the organisation gave it can be taken over at once. The
+        // attach does not fail for it: the refresh pass asks again.
+        if attached.is_ok() && matches!(partnerit_feed::refresh_workspaces(&client, &tokens, &systems), Ok(true)) {
+            crate::workspaces::changed(&services);
+        }
+        attached.map_err(|e| match e {
             AttachError::NotKnownNow(r) => detail("registry_offline", r),
             AttachError::UnknownSystem(_) => ApiError::new("registry_unknown_system"),
             AttachError::UnknownHost(_) => ApiError::new("registry_unknown_host"),
@@ -296,7 +303,8 @@ pub fn announce_new_host(services: &Weak<Services>, host: Host) {
 /// Tells the page about a system an agent created, and keeps it for a page that is away.
 pub fn announce_new_system(services: &Weak<Services>, system: &System) {
     let Some(services) = services.upgrade() else { return };
-    let head = head_of(system);
+    let places = services.running().and_then(|r| r.systems.as_deref().map(Places::of)).unwrap_or_default();
+    let head = head_of(system, &places);
     if let Some(running) = services.running() {
         running.note_system(head.clone());
     }
@@ -343,6 +351,11 @@ pub struct HostRow {
     pub added_by_person: Option<PersonRow>,
     /// The name a person gave the host, shown instead of `machine_name`.
     pub given_name: Option<String>,
+    /// The workspaces the host is in, as they are read now: those of its systems (each once), or its own while it is in no
+    /// system. Empty is "No workspace".
+    pub workspaces: Vec<String>,
+    /// The host's own workspace, as it is read now; it counts only while the host is in no system.
+    pub own_workspace: Option<String>,
 }
 
 /// The person who added a host by its address, and when.
@@ -399,6 +412,9 @@ pub struct SystemHead {
     pub created_at: String,
     pub created_by: String,
     pub added_by_agent: Option<AddedRow>,
+    /// The workspace of the system as it is read now (a deleted one is replaced by the first live one above it); `None` is
+    /// "No workspace".
+    pub workspace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -423,7 +439,7 @@ pub struct Placement {
     pub documents: Documents,
 }
 
-pub fn head_of(s: &System) -> SystemHead {
+pub fn head_of(s: &System, places: &Places) -> SystemHead {
     SystemHead {
         id: s.id.clone(),
         name: shown(&s.name),
@@ -432,10 +448,12 @@ pub fn head_of(s: &System) -> SystemHead {
         created_at: s.created_at.clone(),
         created_by: shown(&s.created_by),
         added_by_agent: s.added_by_agent.as_ref().map(added_row),
+        workspace: places.system(&s.id),
     }
 }
 
-pub fn host_row(h: &Host, clones: &Clones) -> HostRow {
+/// `places` says the workspaces; `Places::default()` where the row's workspaces are not used.
+pub fn host_row(h: &Host, clones: &Clones, places: &Places) -> HostRow {
     let newest = h.addresses.iter().max_by(|a, b| a.last_seen.cmp(&b.last_seen));
     HostRow {
         host_id: h.id.clone(),
@@ -462,6 +480,8 @@ pub fn host_row(h: &Host, clones: &Clones) -> HostRow {
         added_by_agent: h.added_by_agent.as_ref().map(added_row),
         added_by_person: person_row(h),
         given_name: h.given_name.as_deref().map(shown),
+        workspaces: places.host(&h.id),
+        own_workspace: places.own(&h.id),
     }
 }
 
@@ -473,13 +493,14 @@ fn newest_first(rows: &mut [HostRow]) {
 pub fn systems_list(registry: &Registry) -> Vec<SystemRow> {
     let hosts = registry.hosts();
     let clones = registry.clones();
+    let places = Places::of(registry);
     let mut rows: Vec<SystemRow> = registry
         .systems()
         .iter()
         .map(|s| {
-            let mut mine: Vec<HostRow> = hosts.iter().filter(|h| h.systems.contains(&s.id)).map(|h| host_row(h, &clones)).collect();
+            let mut mine: Vec<HostRow> = hosts.iter().filter(|h| h.systems.contains(&s.id)).map(|h| host_row(h, &clones, &places)).collect();
             newest_first(&mut mine);
-            SystemRow { system: head_of(s), hosts: mine }
+            SystemRow { system: head_of(s, &places), hosts: mine }
         })
         .collect();
     rows.sort_by(|a, b| a.system.name.to_lowercase().cmp(&b.system.name.to_lowercase()).then_with(|| a.system.id.cmp(&b.system.id)));
@@ -489,8 +510,8 @@ pub fn systems_list(registry: &Registry) -> Vec<SystemRow> {
 /// The hosts that have no system.
 pub fn hosts_unassigned(registry: &Registry) -> Vec<HostRow> {
     let mut rows: Vec<HostRow> = {
-        let clones = registry.clones();
-        registry.hosts().iter().filter(|h| h.systems.is_empty()).map(|h| host_row(h, &clones)).collect()
+        let (clones, places) = (registry.clones(), Places::of(registry));
+        registry.hosts().iter().filter(|h| h.systems.is_empty()).map(|h| host_row(h, &clones, &places)).collect()
     };
     newest_first(&mut rows);
     rows
@@ -536,7 +557,8 @@ pub fn host_assign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system_i
     let system = registry.system(system_id).ok_or_else(|| ApiError::new("registry_unknown_system"))?;
     let host = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
     let documents = kb.map(|kb| regenerate(registry, kb, host_id, system_id, first)).unwrap_or_default();
-    Ok(Placement { system: Some(head_of(&system)), host: host_row(&host, &registry.clones()), documents })
+    let places = Places::of(registry);
+    Ok(Placement { system: Some(head_of(&system, &places)), host: host_row(&host, &registry.clones(), &places), documents })
 }
 
 /// Names a new system and assigns the host to it. The host is checked before anything is created.
@@ -567,7 +589,8 @@ pub fn host_unassign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system
         (Some(kb), Some(_)) => regenerate(registry, kb, host_id, system_id, false),
         _ => Documents::default(),
     };
-    Ok(Placement { system: system.as_ref().map(head_of), host: host_row(&host, &registry.clones()), documents })
+    let places = Places::of(registry);
+    Ok(Placement { system: system.as_ref().map(|s| head_of(s, &places)), host: host_row(&host, &registry.clones(), &places), documents })
 }
 
 /// What [`system_delete`] removed (see the module documentation).
@@ -651,7 +674,7 @@ pub fn system_rename(registry: &Registry, kb: Option<&Kb>, system_id: &str, name
             eprintln!("[PartnerIT] the document of a renamed system could not be written again: {e}");
         }
     }
-    Ok(head_of(&system))
+    Ok(head_of(&system, &Places::of(registry)))
 }
 
 fn local(services: &Services) -> Result<(Arc<Registry>, Option<Arc<Kb>>), ApiError> {
@@ -803,7 +826,7 @@ mod tests {
         assert!(host_only(&h).is_ok());
         assert!(host_only(&c).unwrap_err().ends_with("is a cluster, not a host"));
         // The page learns the kind; a host's row is what it was.
-        let row = |h: &Host| serde_json::to_value(host_row(h, &Default::default())).unwrap();
+        let row = |h: &Host| serde_json::to_value(host_row(h, &Default::default(), &Default::default())).unwrap();
         assert_eq!(row(&c)["kind"], json!("cluster"));
         assert!(row(&h).get("kind").is_none());
         // Also in the event of a new record: the page asks for the system of a host, never for a cluster's.
@@ -1109,7 +1132,7 @@ mod tests {
         // The first connection: connected, and still the agent's record.
         let fp = Fingerprint::new(FingerprintKind::SshHostKey, "SHA256", "SHA256:fakeFingerprint7").unwrap();
         f.registry.observe(&Evidence::new("web01.example.test", 22, Some("web01"), vec![fp])).unwrap();
-        let row = host_row(&f.registry.host(&h.id).unwrap(), &f.registry.clones());
+        let row = host_row(&f.registry.host(&h.id).unwrap(), &f.registry.clones(), &Places::of(&f.registry));
         assert!(row.connected && row.added_by_agent.is_some());
         // A cluster that an agent linked is announced too, although the check that linked it recorded this core's reach.
         let mut cluster = f.registry.host(&h.id).unwrap();
@@ -1134,7 +1157,7 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap().replace("\"web01\"", &format!("\"web {token}\""));
         std::fs::write(&file, text).unwrap();
         let registry = Registry::open(&path).unwrap();
-        let row = host_row(&registry.host(&id).unwrap(), &registry.clones());
+        let row = host_row(&registry.host(&id).unwrap(), &registry.clones(), &Places::of(&registry));
         let name = row.machine_name.unwrap();
         assert!(!name.contains(&token) && name.contains("[REDACTED:"), "{name}");
     }

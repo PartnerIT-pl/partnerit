@@ -374,7 +374,7 @@ impl HandOver {
 
     /// Who the conversation is, for a question.
     pub(crate) fn holder(&self, who: &ConversationId, cli: Option<&'static str>) -> HolderView {
-        self.asker.get().and_then(|f| f(who)).unwrap_or_else(|| HolderView { kind: "other", id: who.short().to_string(), cli, terminal: None })
+        self.asker.get().and_then(|f| f(who)).unwrap_or_else(|| HolderView { kind: "other", id: who.short().to_string(), cli, terminal: None, workspace: None })
     }
 
     /// Adds a protocol's person sessions. A family added again for the same protocol replaces the earlier one.

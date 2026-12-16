@@ -20,8 +20,10 @@
 //! The `incidents` event carries only counts (`open`, `total`) and a revision; the page asks for the list again while
 //! the view is open.
 
+use crate::audit_view::FacetCache;
 use crate::error::ApiError;
 use crate::services::Services;
+use crate::workspaces::Scope;
 use partnerit_audit::{Context, Event};
 use partnerit_secrets::{DecideError, Decision, Incident, IncidentStore, Origin, Route, State, StateKind};
 use serde::{Deserialize, Serialize};
@@ -42,10 +44,32 @@ pub struct Counts {
     pub total: usize,
     /// Grows with every change, so the page can tell that the list is stale.
     pub revision: u64,
+    /// The same numbers for every workspace, so that a badge can show that incidents wait elsewhere. Without a workspace
+    /// filter (and in the event) they equal `open` and `total`.
+    pub all: AllCounts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AllCounts {
+    pub open: usize,
+    pub total: usize,
 }
 
 pub fn counts(store: &IncidentStore) -> Counts {
-    Counts { open: store.open_count(), total: store.len(), revision: REVISION.load(Ordering::SeqCst) }
+    let (open, total) = (store.open_count(), store.len());
+    Counts { open, total, revision: REVISION.load(Ordering::SeqCst), all: AllCounts { open, total } }
+}
+
+/// Whether an incident is in a workspace: its system or its host is in it, or its conversation was started in it.
+fn in_scope(i: &Incident, scope: &Scope) -> bool {
+    scope.holds(i.where_.system.as_deref(), i.where_.host.as_deref(), i.who.conversation.as_ref().map(|c| c.as_str()))
+}
+
+/// The counts of the incidents in `scope`; `all` are those of every incident.
+fn scoped_counts(store: &IncidentStore, scope: &Scope) -> Counts {
+    let mine: Vec<Incident> = store.list(None).into_iter().filter(|i| in_scope(i, scope)).collect();
+    let open = mine.iter().filter(|i| StateKind::of(&i.state) == StateKind::Open).count();
+    Counts { open, total: mine.len(), ..counts(store) }
 }
 
 /// Tells the page that something changed.
@@ -99,8 +123,8 @@ fn cli_of(i: &Incident, launch_cli: impl Fn(&str) -> Option<&'static str>) -> Op
     i.who.conversation.as_ref().and_then(|c| launch_cli(c.as_str()))
 }
 
-fn rows(store: &IncidentStore, only: Option<StateKind>, launch_cli: impl Fn(&str) -> Option<&'static str>) -> Vec<IncidentRow> {
-    store.list(only).into_iter().map(|incident| IncidentRow { cli: cli_of(&incident, &launch_cli), incident }).collect()
+fn rows(store: &IncidentStore, only: Option<StateKind>, scope: Option<&Scope>, launch_cli: impl Fn(&str) -> Option<&'static str>) -> Vec<IncidentRow> {
+    store.list(only).into_iter().filter(|i| scope.is_none_or(|s| in_scope(i, s))).map(|incident| IncidentRow { cli: cli_of(&incident, &launch_cli), incident }).collect()
 }
 
 /// What the audit record of a decision is about.
@@ -142,18 +166,24 @@ pub fn decide(services: &Services, id: &str, decision: Decision) -> Result<Incid
     Ok(IncidentRow { cli: cli_of(&incident, |c| r.launch_cli(c)), incident })
 }
 
-/// The incidents, newest first; `open` only those waiting for a decision.
-pub fn incidents_list(services: &Arc<Services>, filter: Option<Filter>) -> Result<IncidentsList, ApiError> {
+/// The incidents, newest first; `open` only those waiting for a decision. With a `workspace`, only those of that workspace and
+/// the workspaces under it (`counts` are then its numbers, and `counts.all` those of every incident).
+pub async fn incidents_list(services: &Arc<Services>, facets: &Arc<FacetCache>, filter: Option<Filter>, workspace: Option<String>) -> Result<IncidentsList, ApiError> {
+    let scope = crate::workspaces::scope_for(services, facets, workspace.as_deref(), true).await?;
     let r = services.require_login()?;
     let store = r.incident_store();
     let only = (filter.unwrap_or(Filter::All) == Filter::Open).then_some(StateKind::Open);
-    Ok(IncidentsList { counts: counts(store), incidents: rows(store, only, |c| r.launch_cli(c)) })
+    let counts = scope.as_deref().map_or_else(|| counts(store), |s| scoped_counts(store, s));
+    Ok(IncidentsList { counts, incidents: rows(store, only, scope.as_deref(), |c| r.launch_cli(c)) })
 }
 
-/// The open incidents and the total, for the button (the page reads them once, then follows `incidents`).
-pub fn incidents_counts(services: &Arc<Services>) -> Result<Counts, ApiError> {
+/// The open incidents and the total, for the button (the page reads them once, then follows `incidents`). With a `workspace`,
+/// the numbers of that workspace, and `all` those of every incident.
+pub async fn incidents_counts(services: &Arc<Services>, facets: &Arc<FacetCache>, workspace: Option<String>) -> Result<Counts, ApiError> {
+    let scope = crate::workspaces::scope_for(services, facets, workspace.as_deref(), true).await?;
     let r = services.require_login()?;
-    Ok(counts(r.incident_store()))
+    let store = r.incident_store();
+    Ok(scope.as_deref().map_or_else(|| counts(store), |s| scoped_counts(store, s)))
 }
 
 /// The user confirms that a real secret leaked.

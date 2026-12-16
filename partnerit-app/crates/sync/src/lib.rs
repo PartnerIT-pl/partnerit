@@ -38,7 +38,7 @@ pub use error::{Error, Result};
 pub use queue::{QueuedItem, Queue, Rewind, Stream, StreamCounts, MAX_ITEM_BYTES};
 pub use registry::{
     DescriptionPages, FactPage, LookupAnswer, LookupCluster, LookupRequest, MatchedHost, Named, RegistryClient, RemoteAgentFact, RemoteFact, RemoteHost, RemoteNote, RemoteSystem, SeenBy,
-    SystemDescription, SystemHeader, WireFingerprint, AGENT_FACTS_MAX_PAGE, FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE,
+    SystemDescription, SystemHeader, WireDeletedWorkspace, WireFingerprint, WireSystemWorkspace, WireWorkspace, WorkspacesAnswer, AGENT_FACTS_MAX_PAGE, FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE,
 };
 pub use token::TokenSource;
 pub use transport::{Answer, HttpTransport, ItemAnswer, ServerState, Transport, TransportError};

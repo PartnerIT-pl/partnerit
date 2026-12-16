@@ -79,6 +79,7 @@ use crate::error::ApiError;
 use crate::registry::{head_of, host_row, registry_error, HostRow, SystemHead};
 use crate::rt;
 use crate::services::{Running, Services};
+use crate::workspaces::Places;
 
 pub const SYSTEM_ADDED: &str = "system_added";
 pub const SYSTEM_CHANGED: &str = "system_changed";
@@ -142,15 +143,18 @@ pub enum HostSaved {
 
 pub fn system_add(s: &Stores<'_>, name: &str, prefix: &str, area: Option<&str>, another: bool, by: &str) -> Result<SystemAdded, ApiError> {
     match s.registry.create_system_by_person(name, prefix.trim(), given(area), by, another).map_err(error)? {
-        SystemAddition::Created(system) => Ok(SystemAdded::Added { document_error: documents(s, None, std::slice::from_ref(&system.id)), system: head_of(&system) }),
-        SystemAddition::Similar(list) => Ok(SystemAdded::Similar { systems: list.iter().map(head_of).collect() }),
+        SystemAddition::Created(system) => Ok(SystemAdded::Added { document_error: documents(s, None, std::slice::from_ref(&system.id)), system: head_of(&system, &Places::of(s.registry)) }),
+        SystemAddition::Similar(list) => {
+            let places = Places::of(s.registry);
+            Ok(SystemAdded::Similar { systems: list.iter().map(|x| head_of(x, &places)).collect() })
+        }
         SystemAddition::LimitReached => Err(ApiError::new("registry_error")), // a person has no limit
     }
 }
 
 fn similar(registry: &Registry, c: HostConflict) -> HostSaved {
-    let clones = registry.clones();
-    let rows = |hosts: &[Host]| hosts.iter().map(|h| host_row(h, &clones)).collect();
+    let (clones, places) = (registry.clones(), Places::of(registry));
+    let rows = |hosts: &[Host]| hosts.iter().map(|h| host_row(h, &clones, &places)).collect();
     match &c {
         HostConflict::SameAddress { hosts, another_possible } => HostSaved::Similar { reason: "address", hosts: rows(hosts), can_go_on: *another_possible },
         HostConflict::Similar(hosts) => HostSaved::Similar { reason: "similar", hosts: rows(hosts), can_go_on: true },
@@ -176,7 +180,7 @@ pub struct NewHost {
 pub fn host_add(s: &Stores<'_>, n: &NewHost, by: &str) -> Result<HostSaved, ApiError> {
     let added = s.registry.add_host_by_person(n.address.trim(), n.port, given(n.machine_name.as_deref()), given(n.name.as_deref()), given(n.system_id.as_deref()), by, n.another).map_err(error)?;
     Ok(match added {
-        PersonHostAddition::Created(h) => HostSaved::Added { document_error: documents(s, Some(&h.id), &h.systems), host: host_row(&h, &s.registry.clones()) },
+        PersonHostAddition::Created(h) => HostSaved::Added { document_error: documents(s, Some(&h.id), &h.systems), host: host_row(&h, &s.registry.clones(), &Places::of(s.registry)) },
         PersonHostAddition::Conflict(c) => similar(s.registry, c),
     })
 }
@@ -203,7 +207,7 @@ pub fn system_edit_info(s: &Stores<'_>, system: &str) -> Result<SystemEditInfo, 
         Some(Ok(Some(db))) => (Some("issues"), Some(db.prefix().to_string())),
         Some(Err(_)) | None => (Some("unknown"), None),
     };
-    Ok(SystemEditInfo { system: head_of(&system), prefix_editable: prefix_reason.is_none(), prefix_reason, issues_prefix })
+    Ok(SystemEditInfo { system: head_of(&system, &Places::of(s.registry)), prefix_editable: prefix_reason.is_none(), prefix_reason, issues_prefix })
 }
 
 /// The system before the edit and the answer.
@@ -281,7 +285,7 @@ pub fn host_update(s: &Stores<'_>, c: HostChange) -> Result<(HostSaved, Option<(
         systems.extend(after.systems.iter().filter(|x| !before.systems.contains(x)).cloned());
         document_error = document_error.or_else(|| documents(s, Some(&after.id), &systems));
     }
-    Ok((HostSaved::Changed { host: host_row(&after, &s.registry.clones()), document_error }, Some((before, after))))
+    Ok((HostSaved::Changed { host: host_row(&after, &s.registry.clones(), &Places::of(s.registry)), document_error }, Some((before, after))))
 }
 
 // ---- deleting a host
@@ -346,10 +350,11 @@ pub fn host_delete_info(s: &Stores<'_>, host: &str, sessions: Vec<OpenSession>) 
     let host = host_of(s.registry, host)?;
     let held = s.kb.map(|kb| kb.host_holdings(&host.id)).unwrap_or_default();
     let (issues, unread) = tied_issues(s, &host);
-    let row = host_row(&host, &s.registry.clones());
+    let places = Places::of(s.registry);
+    let row = host_row(&host, &s.registry.clones(), &places);
     Ok(HostDeleteInfo {
         confirm_name: confirm_name(&row),
-        systems: host.systems.iter().filter_map(|id| s.registry.system(id)).map(|x| head_of(&x)).collect(),
+        systems: host.systems.iter().filter_map(|id| s.registry.system(id)).map(|x| head_of(&x, &places)).collect(),
         notes: held.notes,
         facts: held.facts,
         ways_in: s.kb.map_or(0, |kb| kb.access_entries(&host.id, &host.systems, false).len()),
@@ -362,7 +367,7 @@ pub fn host_delete_info(s: &Stores<'_>, host: &str, sessions: Vec<OpenSession>) 
 /// Deletes a host (see the module documentation). The second value is the name it was confirmed with.
 pub fn host_delete(s: &Stores<'_>, host: &str, confirm: &str, sessions: Vec<OpenSession>, by: &str) -> Result<(HostDeleted, String), ApiError> {
     let host = host_of(s.registry, host)?;
-    let name = confirm_name(&host_row(&host, &Default::default()));
+    let name = confirm_name(&host_row(&host, &Default::default(), &Default::default()));
     if confirm.trim() != name {
         return Err(ApiError::new("host_name_mismatch"));
     }
@@ -527,7 +532,7 @@ pub async fn registry_system_update(services: &Arc<Services>, system: String, na
         if let Some(data) = system_edits(&before, &after) {
             note_change(services, running, s, SYSTEM_CHANGED, Some(&after.id), None, data);
         }
-        Ok(SystemUpdated { system: head_of(&after), document_error })
+        Ok(SystemUpdated { system: head_of(&after, &Places::of(s.registry)), document_error })
     })
     .await
 }
@@ -674,7 +679,7 @@ mod tests {
         // The first connection completes the same record.
         let seen = f.registry.observe(&evidence("web01.example.test", Some("web01"), 1)).unwrap();
         assert_eq!(seen.first_connection().unwrap().id, h.host_id);
-        let row = host_row(&f.registry.host(&h.host_id).unwrap(), &Default::default());
+        let row = host_row(&f.registry.host(&h.host_id).unwrap(), &Default::default(), &Default::default());
         assert!(!row.awaits_identity && row.added_by_person.is_some());
     }
 

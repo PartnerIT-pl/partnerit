@@ -481,7 +481,7 @@ mod tests {
     }
 
     fn other(c: &ConversationId) -> HolderView {
-        HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None }
+        HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None, workspace: None }
     }
 
     fn header(m: &[u8]) -> (u8, u8, [u16; 6]) {
@@ -1044,7 +1044,7 @@ mod tests {
         assert_eq!(user_failed(layer.mgr.user_tab_close(&name, &first).await.unwrap_err()).data["kind"], "last_tab", "the only tab stays");
 
         // 7. The rows of the sessions panel carry the same tabs.
-        let row = web_rows_with(&layer.mgr, |c| HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None }).remove(0);
+        let row = web_rows_with(&layer.mgr, |c| HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None, workspace: None }).remove(0);
         assert_eq!(row.web.unwrap().tabs.len(), 1);
 
         let user = |kind: &str, field: &str, value: &str| {

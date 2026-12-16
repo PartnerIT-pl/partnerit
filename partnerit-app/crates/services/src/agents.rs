@@ -49,6 +49,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use crate::rt;
 use crate::ui::{self, UiPort};
+use crate::workspaces::{Places, WorkspaceRef};
 
 /// The event that carries the agent launches to the page.
 /// Tells whether a conversation is one of the self-test's own (only the self-test build passes one).
@@ -200,6 +201,25 @@ pub const DEFAULT_DIRECTORY_NAME: &str = "PartnerIT";
 /// The shared default working directory of agents on this core: `PartnerIT` in the account's home, written with the
 /// separators of the core's own operating system (the window may run on another one, for example through a jumphost).
 pub fn default_directory(home: Option<&Path>) -> Result<PathBuf, ApiError> {
+    default_directory_in(home, None)
+}
+
+/// [`default_directory`] for an agent that starts in a workspace: `PartnerIT/workspace-<first 8 characters of the id>`, so
+/// that the files an agent leaves, and the memory the CLIs keep per directory, do not carry notes from one workspace to
+/// another. The identifier and not the name, because a rename must not lose the folder. Only a person-typed directory is used
+/// as typed.
+pub fn default_directory_in(home: Option<&Path>, workspace: Option<&str>) -> Result<PathBuf, ApiError> {
+    let shared = default_directory_of(home)?;
+    let Some(id) = workspace.map(str::trim).filter(|w| !w.is_empty()) else { return Ok(shared) };
+    let short: String = id.chars().take(8).collect();
+    // An identifier is a UUID: nothing else may become part of a path.
+    if short.len() != 8 || !short.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ApiError::with("agent_directory_invalid", json!({ "detail": "" })));
+    }
+    Ok(shared.join(format!("workspace-{}", short.to_ascii_lowercase())))
+}
+
+fn default_directory_of(home: Option<&Path>) -> Result<PathBuf, ApiError> {
     home.map(|h| h.join(DEFAULT_DIRECTORY_NAME)).ok_or_else(|| ApiError::with("agent_directory_invalid", json!({ "detail": "" })))
 }
 
@@ -214,9 +234,9 @@ fn create_private_directory(path: &Path) -> std::io::Result<()> {
 }
 
 /// The path that the text of a directory field names (see [`resolve_directory`]), whether or not it exists.
-fn typed_path(input: &str, home: Option<&Path>) -> Result<PathBuf, ApiError> {
+fn typed_path(input: &str, home: Option<&Path>, workspace: Option<&str>) -> Result<PathBuf, ApiError> {
     Ok(match (input.trim(), home) {
-        ("", _) => default_directory(home)?,
+        ("", _) => default_directory_in(home, workspace)?,
         ("~", Some(h)) => h.to_path_buf(),
         ("~", None) => return Err(ApiError::with("agent_directory_invalid", json!({ "detail": "" }))),
         (s, Some(h)) if s.starts_with("~/") || (cfg!(windows) && s.starts_with("~\\")) => h.join(&s[2..]),
@@ -229,8 +249,14 @@ fn typed_path(input: &str, home: Option<&Path>) -> Result<PathBuf, ApiError> {
 /// `~/…` is under it, so an explicit choice never becomes the default. Any other value must be an absolute path. The
 /// result is an absolute path of an existing directory.
 pub fn resolve_directory(input: &str, home: Option<&Path>) -> Result<PathBuf, ApiError> {
+    resolve_directory_in(input, home, None)
+}
+
+/// [`resolve_directory`] for an agent that starts in `workspace`: the empty value is that workspace's own folder
+/// ([`default_directory_in`]), created when missing.
+pub fn resolve_directory_in(input: &str, home: Option<&Path>, workspace: Option<&str>) -> Result<PathBuf, ApiError> {
     let invalid = |detail: &str| ApiError::with("agent_directory_invalid", json!({ "detail": detail }));
-    let path = typed_path(input, home)?;
+    let path = typed_path(input, home, workspace)?;
     if input.trim().is_empty() {
         create_private_directory(&path).map_err(|_| invalid(&path.display().to_string()))?;
     }
@@ -472,6 +498,9 @@ pub struct AgentView {
     /// settings file, an MCP name clash, ...), in English; file paths and names, never file contents. Empty when
     /// there was nothing to say. The same texts are in the audit record `agent_launch_warnings` and on stderr.
     pub launch_warnings: Vec<String>,
+    /// The workspace the launch was started in, with its name; `None` is a launch without one, which sees everything. It
+    /// never changes. The name is empty for a workspace that was deleted and has no live one above it.
+    pub workspace: Option<WorkspaceRef>,
 }
 
 /// The payload of [`AGENT_ENDED_EVENT`]: the program of an agent's tab ended by itself.
@@ -498,11 +527,13 @@ fn keep_ended(kept: &mut Vec<AgentEnded>, ended: AgentEnded) {
 // ---- the launches
 
 /// A first prompt for the CLI and a model: set by the self-test build (`selftest_agent_start`) and, for the prompt, by
-/// `agent_start` with an issue.
+/// `agent_start` with an issue. `workspace` is the workspace the launch is started in, checked by [`start_with`]; it goes into
+/// the launch table at registration and has no setter after that.
 #[derive(Debug, Clone, Default)]
 pub struct Extra {
     pub prompt: Option<String>,
     pub model: Option<String>,
+    pub workspace: Option<String>,
 }
 
 pub struct Launch {
@@ -561,6 +592,9 @@ pub struct Agents {
     core_instructions: std::sync::OnceLock<CoreInstructions>,
     /// Told about the end of every launch, with who it was (`holds.rs`: its pending holds are cancelled). Set once.
     conversation_end: std::sync::OnceLock<ConversationEnd>,
+    /// The registry that names the workspaces of the launches (set once by the services; without it a launch's workspace is
+    /// shown by its identifier only).
+    registry: std::sync::OnceLock<Arc<partnerit_systems::Registry>>,
 }
 
 /// See [`Agents::set_core_instructions`].
@@ -603,6 +637,7 @@ impl Agents {
             persons: std::sync::OnceLock::new(),
             core_instructions: std::sync::OnceLock::new(),
             conversation_end: std::sync::OnceLock::new(),
+            registry: std::sync::OnceLock::new(),
         });
         // Launch directories an earlier run of the application left when it ended without removing them (a crash, a
         // kill): they hold launch credentials and Copilot CLI's session state with unredacted tool results (job-5d5.1).
@@ -630,6 +665,21 @@ impl Agents {
     /// The display sessions the launches take their desktop from (set once; later calls are ignored).
     pub fn set_displays(&self, displays: Arc<crate::display::DisplayLayer>) {
         let _ = self.displays.set(displays);
+    }
+
+    /// The registry that gives the names of the workspaces of the launches (set once; later calls are ignored).
+    pub fn set_registry(&self, registry: Arc<partnerit_systems::Registry>) {
+        let _ = self.registry.set(registry);
+    }
+
+    /// The workspace `conversation` was started in, with its name; `None` for a launch without one, and for a conversation
+    /// the window did not start.
+    pub fn workspace_of(&self, conversation: &ConversationId) -> Option<WorkspaceRef> {
+        let id = self.host.launches().scope(conversation).workspace?;
+        Some(match self.registry.get() {
+            Some(r) => Places::of(r).named(&id),
+            None => WorkspaceRef { id, name: String::new() },
+        })
     }
 
     /// The text every launch gets after the common instructions, asked for at each launch (set once).
@@ -725,6 +775,10 @@ impl Agents {
     }
 
     fn view_of(&self, l: &Launch) -> AgentView {
+        self.view_with(l, self.workspace_of(&l.conversation))
+    }
+
+    fn view_with(&self, l: &Launch, workspace: Option<WorkspaceRef>) -> AgentView {
         let ended = l.ended.load(Ordering::SeqCst);
         let state = if ended { *lock(&l.final_guard) } else { self.host.guard_state(&l.conversation) }.unwrap_or_default();
         let deadline_from = *lock(&l.deadline_from);
@@ -742,12 +796,23 @@ impl Agents {
             ended,
             used: lock(&l.used).iter().cloned().collect(),
             launch_warnings: l.warnings.clone(),
+            workspace,
         }
     }
 
     pub fn views(&self) -> Vec<AgentView> {
         let all: Vec<Arc<Launch>> = lock(&self.launches).values().cloned().collect();
-        all.iter().map(|l| self.view_of(l)).collect()
+        // The names are read once for the list.
+        let places = self.registry.get().map(|r| Places::of(r));
+        all.iter()
+            .map(|l| {
+                let workspace = self.host.launches().scope(&l.conversation).workspace.map(|id| match &places {
+                    Some(p) => p.named(&id),
+                    None => WorkspaceRef { id, name: String::new() },
+                });
+                self.view_with(l, workspace)
+            })
+            .collect()
     }
 
     pub fn emit(&self) {
@@ -771,7 +836,7 @@ impl Agents {
         extra: Extra,
     ) -> Result<AgentView, ApiError> {
         let home = home_dir();
-        let workdir = resolve_directory(directory, home.as_deref())?;
+        let workdir = resolve_directory_in(directory, home.as_deref(), extra.workspace.as_deref())?;
         let waits_for_prompt = deadline_waits_for_prompt(cli, extra.prompt.as_deref());
         // The CLI must be installed and logged in under the core's account: a CLI that is not would stop at its own
         // login prompt in the terminal.
@@ -781,8 +846,8 @@ impl Agents {
         }
         let conversation = new_conversation()?;
         let failed = |e: String| ApiError::with("agent_start_failed", json!({ "detail": e }));
-        // No workspace: the choice at the start comes with the person's commands (`workspaces.rs`).
-        let secrets = self.host.register_launch_in(&conversation, cli, None).map_err(|e| failed(e.to_string()))?;
+        // The workspace is the person's choice at the start (`workspaces::check_launch`); there is no way to change it later.
+        let secrets = self.host.register_launch_in(&conversation, cli, extra.workspace.clone()).map_err(|e| failed(e.to_string()))?;
         let start_directory = workdir.display().to_string();
         self.host.set_launch_directory(&conversation, &start_directory);
         // From here on, every failure ends the launch again (its credentials must not outlive it).
@@ -1003,7 +1068,7 @@ impl Agents {
         // The conversation has ended: the sessions the person handed it go back to the person.
         self.return_person_sessions(&l.conversation);
         if let Some(told) = self.conversation_end.get() {
-            let who = crate::sessions::HolderView { kind: "agent", id: l.conversation.short().to_string(), cli: Some(l.cli.as_str()), terminal: Some(l.terminal.clone()) };
+            let who = crate::sessions::HolderView { kind: "agent", id: l.conversation.short().to_string(), cli: Some(l.cli.as_str()), terminal: Some(l.terminal.clone()), workspace: self.workspace_of(&l.conversation) };
             told(&l.conversation, who);
         }
         // After the program: what it started in its display session ended with its terminal.
@@ -1056,6 +1121,11 @@ pub struct StartRequest {
     /// An issue to give to the agent as its first task (`issues.rs`): the core writes the first prompt from it.
     #[serde(default)]
     pub issue: Option<crate::issues::IssueRef>,
+    /// The workspace to start the agent in (its identifier); absent or `null` starts it without one, which sees everything.
+    /// With an issue and no workspace, the agent starts in the workspace of the issue's system. Errors: `workspace_unknown`,
+    /// `workspace_unavailable` (the registry or the knowledge base is not open).
+    #[serde(default)]
+    pub workspace: Option<String>,
 }
 
 pub fn parse_cli(s: &str) -> Result<CliKind, ApiError> {
@@ -1068,27 +1138,39 @@ pub async fn start_with(
     manager: &Manager,
     gate: &Gate,
     request: StartRequest,
-    extra: Extra,
+    mut extra: Extra,
 ) -> Result<AgentView, ApiError> {
     gate.may_start_work()?;
     let cli = parse_cli(&request.cli)?;
     let running = services.require()?;
+    // The choice of the person: checked before anything is prepared, and the launch table keeps it for the launch's life.
+    extra.workspace = crate::workspaces::check_launch(&running, request.workspace.as_deref().or(extra.workspace.as_deref()))?;
     // The contexts of the agent's kubectl may have changed since the last launch. Beside the launch, which never waits
     // for it; a file that did not change is not read.
     running.discover_contexts();
-    running.agents.start(manager, gate, cli, &request.directory, (request.cols, request.rows), extra).await
+    let workspace = extra.workspace.clone();
+    let view = running.agents.start(manager, gate, cli, &request.directory, (request.cols, request.rows), extra).await?;
+    // The conversation's workspace is found later through this record (audit view and incidents).
+    if let Some(workspace) = workspace {
+        crate::workspaces::write_launch_record(services, &running, &view.conversation, &workspace);
+    }
+    Ok(view)
 }
 
 // ---- commands of the page
 
 /// Starts Claude Code, Copilot CLI or Codex CLI in a new terminal of the window, guarded by the application.
-pub async fn agent_start(services: &Arc<crate::services::Services>, manager: &Manager, gate: &Gate, request: StartRequest) -> Result<AgentView, ApiError> {
+pub async fn agent_start(services: &Arc<crate::services::Services>, manager: &Manager, gate: &Gate, mut request: StartRequest) -> Result<AgentView, ApiError> {
     let Some(issue) = request.issue.clone() else {
         return start_with(&services, &manager, &gate, request, Extra::default()).await;
     };
     // An issue given to the agent: its first prompt names the issue and says to claim it (job-37e2.1).
     gate.may_start_work()?;
     let task = crate::issues::agent_task_for(services, issue).await?;
+    // A request that names no workspace starts the agent where the issue's system is: it must see the system it works on.
+    if request.workspace.as_deref().is_none_or(|w| w.trim().is_empty()) {
+        request.workspace = task.workspace.clone();
+    }
     let extra = Extra { prompt: Some(task.prompt.clone()), ..Extra::default() };
     let view = start_with(&services, &manager, &gate, request, extra).await?;
     crate::issues::agent_given(services, task, &view.conversation, view.cli);
@@ -1103,8 +1185,9 @@ pub async fn agent_clis() -> Vec<AgentCli> {
 
 /// Where an empty working directory leads on this core: the shared `PartnerIT` folder in the home of the account that
 /// runs the core, in this core's own notation. Read-only: the folder is created only when an agent starts with it.
-pub fn agent_default_directory() -> Result<DefaultDirectory, ApiError> {
-    let path = default_directory(home_dir().as_deref())?;
+/// With a `workspace` it is the folder of that workspace under the shared one ([`default_directory_in`]).
+pub fn agent_default_directory(workspace: Option<&str>) -> Result<DefaultDirectory, ApiError> {
+    let path = default_directory_in(home_dir().as_deref(), workspace)?;
     Ok(DefaultDirectory { path: path.display().to_string(), exists: path.is_dir() })
 }
 
@@ -1118,12 +1201,17 @@ pub struct DefaultDirectory {
 
 /// What a start in `directory` would find on this core, without creating anything or refusing: the window asks it for a
 /// directory it remembers, which may have gone since.
-pub fn agent_directory_check(directory: &str) -> DirectoryCheck {
-    directory_check(directory, home_dir().as_deref())
+pub fn agent_directory_check(directory: &str, workspace: Option<&str>) -> DirectoryCheck {
+    directory_check_in(directory, home_dir().as_deref(), workspace)
 }
 
+#[cfg(test)]
 fn directory_check(input: &str, home: Option<&Path>) -> DirectoryCheck {
-    let Ok(path) = typed_path(input, home) else { return DirectoryCheck { path: String::new(), state: "invalid" } };
+    directory_check_in(input, home, None)
+}
+
+fn directory_check_in(input: &str, home: Option<&Path>, workspace: Option<&str>) -> DirectoryCheck {
+    let Ok(path) = typed_path(input, home, workspace) else { return DirectoryCheck { path: String::new(), state: "invalid" } };
     let state = match std::fs::metadata(&path) {
         _ if !path.is_absolute() => "invalid",
         Ok(m) if m.is_dir() => "ok",
@@ -1282,7 +1370,7 @@ mod tests {
 
     #[test]
     fn the_default_directory_is_reported_without_creating_it() {
-        let d = agent_default_directory().map(|r| r.path).unwrap_or_default();
+        let d = agent_default_directory(None).map(|r| r.path).unwrap_or_default();
         assert!(d.is_empty() || d.ends_with(DEFAULT_DIRECTORY_NAME), "{d}");
     }
 
@@ -1444,6 +1532,7 @@ mod tests {
             ended: false,
             used: vec![],
             launch_warnings: vec!["the project settings file /w/.claude/settings.json could not be read".into()],
+            workspace: None,
         })
         .unwrap();
         assert_eq!(v["launch_warnings"], json!(["the project settings file /w/.claude/settings.json could not be read"]));

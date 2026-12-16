@@ -85,6 +85,7 @@ use crate::vnc::VncLayer;
 use partnerit_rdp_tools::{RdpManager, SessionInfo as RdpSessionInfo};
 use partnerit_ssh::{Fail, ForwardInfo, SessionInfo, SshManager};
 use partnerit_systems::Registry;
+use crate::workspaces::{Places, WorkspaceRef};
 use partnerit_vnc_tools::{SessionInfo as VncSessionInfo, VncManager};
 use partnerit_web_tools::{SessionInfo as WebSessionInfo, WebManager};
 use crate::web::WebLayer;
@@ -112,6 +113,9 @@ pub struct HolderView {
     pub id: String,
     pub cli: Option<&'static str>,
     pub terminal: Option<String>,
+    /// The workspace the agent was started in, with its name; `None` for an agent without one and for a holder that is not
+    /// a launch of this window.
+    pub workspace: Option<WorkspaceRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -301,6 +305,10 @@ pub struct SessionRow {
     pub tunnel: Option<TunnelView>,
     /// The person's own sessions only (SSH, RDP and VNC): the custody.
     pub person: Option<PersonView>,
+    /// The workspaces of the host the session is to, as they are read now (those of its systems, or its own); empty for a host in
+    /// none, and for a session whose host the registry does not know. RDP, VNC and web sessions are matched to the host by
+    /// address.
+    pub workspaces: Vec<WorkspaceRef>,
 }
 
 /// `uid:account@machine` (the identity the remote shell reported) in its parts.
@@ -319,12 +327,12 @@ fn target_parts(target: &str) -> (&str, &str) {
 pub(crate) fn holder_view(agents: &Agents, c: &ConversationId) -> HolderView {
     let id = c.short().to_string();
     if let Some((cli, terminal)) = agents.launch_of(c) {
-        return HolderView { kind: "agent", id, cli: Some(cli), terminal: Some(terminal) };
+        return HolderView { kind: "agent", id, cli: Some(cli), terminal: Some(terminal), workspace: agents.workspace_of(c) };
     }
     if agents.is_test_conversation(c) {
-        return HolderView { kind: "selftest", id, cli: None, terminal: None };
+        return HolderView { kind: "selftest", id, cli: None, terminal: None, workspace: None };
     }
-    HolderView { kind: "other", id, cli: None, terminal: None }
+    HolderView { kind: "other", id, cli: None, terminal: None, workspace: None }
 }
 
 fn last_view(l: &partnerit_ssh::LastCommand, busy: bool) -> LastView {
@@ -346,7 +354,7 @@ fn last_view(l: &partnerit_ssh::LastCommand, busy: bool) -> LastView {
 }
 
 /// The host label and the names of the systems of a session, from the registry's record of its host.
-fn place(ssh: &SshManager, systems: Option<&Registry>, i: &SessionInfo) -> (String, Vec<String>) {
+fn place(ssh: &SshManager, systems: Option<&Registry>, i: &SessionInfo) -> (String, Vec<String>, Option<String>) {
     let (_, target_host) = target_parts(&i.target);
     let from_shell = i.identity.as_deref().and_then(identity_parts).map(|(_, m)| m.to_string());
     let record = systems.zip(ssh.host_evidence(&i.name)).and_then(|(reg, ev)| {
@@ -364,7 +372,7 @@ fn place(ssh: &SshManager, systems: Option<&Registry>, i: &SessionInfo) -> (Stri
         .or(from_shell)
         .unwrap_or_else(|| target_host.to_string());
     let names = record.as_ref().zip(systems).map(|(h, reg)| system_names(reg, &h.id)).unwrap_or_default();
-    (host, names)
+    (host, names, record.map(|h| h.id))
 }
 
 /// The names of the systems a host is in, in placement order (none for an unknown host or a host in no system).
@@ -376,10 +384,12 @@ fn system_names(registry: &Registry, host_id: &str) -> Vec<String> {
 pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Vec<SessionRow> {
     let ttl = ssh.settings().lease_ttl.as_secs();
     let jobs = ssh.job_records();
+    let places = systems.map(Places::of).unwrap_or_default();
     ssh.list()
         .into_iter()
         .map(|i| {
-            let (host, systems) = place(ssh, systems, &i);
+            let (host, systems, host_id) = place(ssh, systems, &i);
+            let workspaces = host_id.map(|h| places.refs(&places.host(&h))).unwrap_or_default();
             let (target_user, _) = target_parts(&i.target);
             let account = i.identity.as_deref().and_then(identity_parts).map(|(a, _)| a).unwrap_or(target_user).to_string();
             let busy = i.state == "BUSY";
@@ -409,6 +419,7 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
                 web: None,
                 tunnel: None,
                 person: i.person.as_ref().map(|p| person_view(agents, p)),
+                workspaces,
                 name: i.name,
                 target: i.target,
             }
@@ -450,6 +461,7 @@ fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         web: None,
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), p.host_differs, true)),
+        workspaces: Vec::new(),
         name: i.name,
         target: i.target,
     }
@@ -486,6 +498,7 @@ fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         web: None,
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, true)),
+        workspaces: Vec::new(),
         name: i.name,
         target: i.target,
     }
@@ -546,6 +559,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, p.loaded)),
         web: Some(WebPageView { origin: i.origin.clone(), url: i.url, title: i.title, purpose: i.purpose, tabs, dialog, placement: i.placement }),
         tunnel: None,
+        workspaces: Vec::new(),
         name: i.name,
         target: i.origin,
     }
@@ -577,6 +591,7 @@ fn tunnel_row(f: ForwardInfo) -> SessionRow {
         web: None,
         tunnel: Some(TunnelView { local: f.local, remote: f.remote }),
         person: None,
+        workspaces: Vec::new(),
         name: f.name,
         target: f.target,
     }
@@ -589,7 +604,46 @@ pub fn rows_of(r: &Running) -> Vec<SessionRow> {
     rows.extend(vnc_rows(&r.vnc.mgr, &r.agents));
     rows.extend(web_rows(&r.web.mgr, &r.agents));
     rows.extend(tunnel_rows(&r.ssh));
+    if let Some(registry) = r.systems.as_deref() {
+        fill_workspaces_by_address(&mut rows, registry);
+    }
     rows
+}
+
+/// The host part of the target of a session: `user@host:port`, `host:port` or an origin `https://host:port/`, without the
+/// user, the port and the brackets of an IPv6 address.
+fn target_host_part(target: &str) -> String {
+    let rest = target.split_once("://").map_or(target, |(_, r)| r);
+    let rest = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+    let host = match rest.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => rest.rsplit_once(':').filter(|(h, p)| !h.contains(':') && p.bytes().all(|b| b.is_ascii_digit())).map_or(rest, |(h, _)| h),
+    };
+    host.to_lowercase()
+}
+
+/// Gives the RDP, VNC and web rows the workspaces of the registry host with the address they connect to. These sessions have
+/// no host evidence, so the address is all there is; a row whose address the registry does not hold keeps none.
+fn fill_workspaces_by_address(rows: &mut [SessionRow], registry: &Registry) {
+    let wanted: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| matches!(r.kind, "rdp" | "vnc" | "web") && r.workspaces.is_empty()).map(|(i, _)| i).collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let places = Places::of(registry);
+    let hosts = registry.hosts();
+    for i in wanted {
+        let host = target_host_part(&rows[i].target);
+        let mut ids: Vec<String> = Vec::new();
+        for h in hosts.iter().filter(|h| h.addresses.iter().any(|a| target_host_part(&a.address) == host)) {
+            for w in places.host(&h.id) {
+                if !ids.contains(&w) {
+                    ids.push(w);
+                }
+            }
+        }
+        rows[i].workspaces = places.refs(&ids);
+    }
 }
 
 pub fn emit(ui: &Arc<dyn UiPort>, rows: Vec<SessionRow>) {
@@ -819,7 +873,7 @@ mod tests {
             via: via.map(str::to_string),
             person: None,
         };
-        let holder = |c: &ConversationId| HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None };
+        let holder = |c: &ConversationId| HolderView { kind: "other", id: c.id8().to_string(), cli: None, terminal: None, workspace: None };
         let row = vnc_row(info(None), 120, &holder);
         assert_eq!((row.kind, row.state, row.phase, row.host.as_str(), row.account.as_str()), ("vnc", "PAUSED", "ready", "127.0.0.1", ""));
         assert_eq!(row.paused, Some(PausedView { by: "alice".into(), since_ms: 77 }));
@@ -856,7 +910,7 @@ mod tests {
             account: "tester".into(),
             phase: "ready",
             state: "READY",
-            holder: Some(HolderView { kind: "agent", id: "ab12cd34".into(), cli: Some("claude"), terminal: Some("t1".into()) }),
+            holder: Some(HolderView { kind: "agent", id: "ab12cd34".into(), cli: Some("claude"), terminal: Some("t1".into()), workspace: None }),
             lease_left_secs: Some(100),
             paused: None,
             jobs: vec![JobView { id: "job-1".into(), command: "sleep 5".into(), state: "RUNNING".into(), started_ms: 1 }],
@@ -866,6 +920,7 @@ mod tests {
             web: None,
             tunnel: None,
             person: None,
+            workspaces: vec![],
         };
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["holder"]["cli"], "claude");

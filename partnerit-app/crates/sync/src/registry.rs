@@ -27,6 +27,12 @@
 //!                      "channel","session","author","recorded_at","device":{"id","name"}}],
 //!      "agent_facts_page","agent_facts_limit","agent_facts_total"}
 //! 404 {"error":"not_found"}     the server knows no such system
+//!
+//! GET /api/sync/registry/workspaces
+//! 200 {"v":1,"workspaces":[{"workspace_id","name","parent_id"|null,"name_at","parent_at","created_at","created_by"}],
+//!      "deleted":[{"workspace_id","moved_to"|null,"deleted_at"}],
+//!      "systems":[{"system_id","workspace_id"|null,"at"}],"truncated":false}
+//! 404 an older server: it has no workspaces and the caller takes it for an empty answer
 //! ```
 //!
 //! Everything in an answer is data other stations uploaded: the caller validates it (and checks it for secrets) like
@@ -314,7 +320,58 @@ pub struct DescriptionPages {
     pub refresh: bool,
 }
 
-/// Blocking HTTP client of the two registry requests.
+/// A live workspace of the organisation as the server gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WireWorkspace {
+    pub workspace_id: String,
+    #[serde(default)]
+    pub name: String,
+    /// `None`: at the top level.
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    pub name_at: String,
+    pub parent_at: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub created_by: String,
+}
+
+/// The tombstone of a deleted workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WireDeletedWorkspace {
+    pub workspace_id: String,
+    /// `None`: its content went to "No workspace".
+    #[serde(default)]
+    pub moved_to: Option<String>,
+    pub deleted_at: String,
+}
+
+/// The workspace somebody gave a system (`workspace_id` `None`: took it out of every workspace), and when.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WireSystemWorkspace {
+    pub system_id: String,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    pub at: String,
+}
+
+/// The answer of `GET /api/sync/registry/workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WorkspacesAnswer {
+    pub v: u32,
+    #[serde(default)]
+    pub workspaces: Vec<WireWorkspace>,
+    #[serde(default)]
+    pub deleted: Vec<WireDeletedWorkspace>,
+    #[serde(default)]
+    pub systems: Vec<WireSystemWorkspace>,
+    /// The server cut a list at its limit.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// Blocking HTTP client of the registry requests.
 pub struct RegistryClient {
     client: reqwest::blocking::Client,
     base: String,
@@ -374,6 +431,12 @@ impl RegistryClient {
     /// `POST /api/sync/registry/lookup`.
     pub fn lookup(&self, token: &str, request: &LookupRequest) -> Result<LookupAnswer, TransportError> {
         let resp = self.client.post(format!("{}/api/sync/registry/lookup", self.base)).bearer_auth(token).json(request).send().map_err(network)?;
+        parse(&answer(resp)?)
+    }
+
+    /// `GET /api/sync/registry/workspaces`. `Refused { status: 404, .. }` from a server that predates workspaces.
+    pub fn workspaces(&self, token: &str) -> Result<WorkspacesAnswer, TransportError> {
+        let resp = self.client.get(format!("{}/api/sync/registry/workspaces", self.base)).bearer_auth(token).send().map_err(network)?;
         parse(&answer(resp)?)
     }
 

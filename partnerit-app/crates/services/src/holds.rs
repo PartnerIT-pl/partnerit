@@ -211,7 +211,7 @@ mod tests {
             Some(if c.as_str() == "conv-claude-1" && a.load(Ordering::SeqCst) {
                 claude()
             } else {
-                HolderView { kind: "other", id: c.short().to_string(), cli: None, terminal: None }
+                HolderView { kind: "other", id: c.short().to_string(), cli: None, terminal: None, workspace: None }
             })
         });
         let lists = Box::new(move || if l.load(Ordering::SeqCst) { sessions() } else { SessionLists::default() });
@@ -220,7 +220,7 @@ mod tests {
     }
 
     fn claude() -> HolderView {
-        HolderView { kind: "agent", id: "conv-cla".into(), cli: Some("claude"), terminal: Some("term-7".into()) }
+        HolderView { kind: "agent", id: "conv-cla".into(), cli: Some("claude"), terminal: Some("term-7".into()), workspace: None }
     }
 
     fn sessions() -> SessionLists {
