@@ -122,6 +122,14 @@ export const AUDIT_KINDS = [
   'clipboard_set',
   // core
   'core_ended_all',
+  'core_link_closed',
+  'core_link_opened',
+  'core_link_resumed',
+  'core_link_taken_over',
+  'web_local_set',
+  // window keys
+  'window_key_paired',
+  'window_key_revoked',
   // display
   'display_close',
   'display_closed',

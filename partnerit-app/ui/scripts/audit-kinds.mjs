@@ -28,8 +28,12 @@ import { fileURLToPath } from 'node:url'
 // fileURLToPath, not URL.pathname: on Windows the pathname is /C:/..., which node reads as C:\C:\... (job-hfs.10). With
 // forward slashes, which Windows takes too: the tables below name their files that way.
 const appRoot = fileURLToPath(new URL('../../', import.meta.url)).split(sep).join('/')
+const CORE = 'partnerit-core/'
+/** The core's own program writes records too (the links of windows). */
+const coreRoot = fileURLToPath(new URL('../../../partnerit-core/', import.meta.url)).split(sep).join('/')
 
-// The Rust files whose code can write a record: the `src` directory of every crate and of `src-tauri`, tests left out.
+// The Rust files whose code can write a record: the `src` directory of every crate, of `src-tauri` and of `partnerit-core`,
+// tests left out.
 function sourceFiles() {
   const out = []
   const walk = (dir) => {
@@ -44,6 +48,7 @@ function sourceFiles() {
     if (statSync(join(appRoot, 'crates', crate)).isDirectory() && readdirSyncSafe(src)) walk(src)
   }
   walk(join(appRoot, 'src-tauri', 'src'))
+  walk(join(coreRoot, 'src'))
   return out.sort()
 }
 
@@ -124,15 +129,22 @@ const KIND = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/
 const LOCAL = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/
 const line = (text, index) => text.slice(0, index).split('\n').length
 
-/** `const NAME: &str = "value";` anywhere: name -> values. */
+/** `const NAME: &str = "value";` anywhere: name -> values, those of the same program (the application, `partnerit-core`) when it has any. */
 function constants(files) {
   const map = new Map()
   for (const f of files) {
     for (const m of f.text.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]*)"/g)) {
-      map.set(m[1], [...(map.get(m[1]) ?? []), m[2]])
+      map.set(m[1], [...(map.get(m[1]) ?? []), { value: m[2], core: f.path.startsWith(CORE) }])
     }
   }
-  return map
+  return (file) => ({
+    has: (name) => map.has(name),
+    get: (name) => {
+      const all = map.get(name)
+      const near = all?.filter((c) => c.core === file.startsWith(CORE))
+      return (near?.length ? near : all)?.map((c) => c.value)
+    },
+  })
 }
 
 /** Every `fn`: its name, parameters (names, and whether it has `self`) and body, with the position in the file. */
@@ -179,7 +191,7 @@ function valueOf(arg, consts) {
 }
 
 /**
- * Calls whose kind is assembled at run time, by the file's path (relative to `crates/` or `src-tauri/src`), the function
+ * Calls whose kind is assembled at run time, by the file's path (relative to `partnerit-app/`, or from `partnerit-core/`), the function
  * that makes the call and the reason, with the kinds the call can write. See the head of this file.
  */
 export const ASSEMBLED = [
@@ -199,7 +211,18 @@ export const ASSEMBLED = [
     reason: '`<transport prefix>_input_blocked`',
     kinds: () => transportPrefixes().map((p) => `${p}_input_blocked`),
   },
+  // `partnerit-core/src/lib.rs`: the kind is the `event` of a change in the journal of window keys (key_changes.rs).
+  { file: 'partnerit-core/src/lib.rs', function: 'audit', reason: 'the `event` of a `KeyChange`', kinds: () => keyChangeKinds() },
+  // There `record` is a closure that calls `audit` above, not a writer function.
+  { file: 'partnerit-core/src/key_changes.rs', function: 'sweep', callee: 'record', reason: 'a closure that calls `Keys::audit`', kinds: () => keyChangeKinds() },
 ]
+
+/** The events of the journal of window keys: the `window_key_*` constants of partnerit-core/src/key_changes.rs. */
+function keyChangeKinds() {
+  const found = [...readFileSync(join(coreRoot, 'src/key_changes.rs'), 'utf8').matchAll(/pub const (?!FILE\b)[A-Z]+: &str = "(window_key_[a-z_]+)"/g)].map((m) => m[1])
+  if (found.length < 2) throw new Error(`key_changes.rs: ${found.length} event(s) read, at least 2 expected`)
+  return found
+}
 
 /** The prefixes of `Transport::prefix` (desktop-tools/src/ctx.rs): `rdp`, `vnc`, `display`, `web`. */
 function transportPrefixes() {
@@ -234,8 +257,8 @@ function eventKinds() {
 
 /** What the sources write. `{ kinds: Map<kind, where[]>, unresolved: [..], stale: [..] }`. */
 export function auditKindSources() {
-  const files = sourceFiles().map((path) => ({ path: path.slice(appRoot.length), text: code(path) }))
-  const consts = constants(files)
+  const files = sourceFiles().map((path) => ({ path: path.startsWith(coreRoot) ? CORE + path.slice(coreRoot.length) : path.slice(appRoot.length), text: code(path) }))
+  const constsOf = constants(files)
   const kinds = new Map()
   const add = (kind, where) => {
     if (!KIND.test(kind)) return
@@ -247,12 +270,15 @@ export function auditKindSources() {
   const textOf = new Map(files.map((f) => [f.path, f.text]))
   // The writer functions: each definition, with the positions of the parameters that reach a kind (a method's `self` is
   // not counted). A call is matched with the definitions of its name in its own file when there are any (a function
-  // defined next to its caller is the one called), else with all the definitions of that name.
+  // defined next to its caller is the one called), else in its own program (`partnerit-core` uses the application's crates,
+  // and has functions of the same names), else with all the definitions of that name.
   for (const f of fns) f.sink = new Set()
   const definitionsFor = (file, name) => {
     const all = fns.filter((f) => f.name === name)
     const own = all.filter((f) => f.file === file)
-    return own.length ? own : all
+    if (own.length) return own
+    const near = all.filter((f) => f.file.startsWith(CORE) === file.startsWith(CORE))
+    return near.length ? near : all
   }
   const positionsOf = (file, name) => {
     const set = new Set()
@@ -287,6 +313,7 @@ export function auditKindSources() {
   /** The literals a local variable can hold where it is used: those of its last `let` before the use, in the function. */
   const localValues = (fn, name, index) => {
     if (!fn) return null
+    const consts = constsOf(fn.file)
     const before = fn.body.slice(0, index - (fn.end - fn.body.length + 1))
     const lets = [...before.matchAll(new RegExp(`\\blet\\s+(?:mut\\s+)?${name}\\b[^=;]*=\\s*`, 'g'))]
     const last = lets.at(-1)
@@ -313,7 +340,7 @@ export function auditKindSources() {
   const resolve = (file, index, arg, callee) => {
     const at = line(file.text, index)
     const fn = enclosing(file.path, index)
-    const values = valueOf(arg, consts)
+    const values = valueOf(arg, constsOf(file.path))
     if (values) {
       values.forEach((v) => add(v, `${file.path}:${at}`))
       return
