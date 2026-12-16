@@ -1282,4 +1282,87 @@ mod tests {
         assert_eq!(summary_of("ssh_command_sent", &serde_json::json!({"text": "uptime", "session": "s"})), "uptime");
         assert_eq!(summary_of("secret_detected", &serde_json::json!({"rule": "r"})), "r");
     }
+    /// A record with the references a workspace attributes it by.
+    fn line_refs(seq: u64, prev: &str, conversation: Option<&str>, system: Option<&str>, host: Option<&str>, kind: &str, data: &Value) -> (String, String) {
+        let c = serde_json::to_string(&conversation).unwrap();
+        let s = serde_json::to_string(&system).unwrap();
+        let h = serde_json::to_string(&host).unwrap();
+        let body = format!(
+            "{{\"v\":1,\"seq\":{seq},\"prev\":\"{prev}\",\"ts\":\"{}\",\"device\":\"{DEVICE}\",\"user\":\"user-fake\",\"conversation\":{c},\"system\":{s},\"host\":{h},\"session\":null,\"kind\":\"{kind}\",\"data\":{data}",
+            ts_of(seq)
+        );
+        chain::seal(&body)
+    }
+
+    #[test]
+    fn a_workspace_filters_the_page_and_the_facets_by_system_host_address_and_conversation() {
+        use crate::workspaces::Scope;
+        use partnerit_systems::{Evidence, Fingerprint, FingerprintKind, Observation, Registry};
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(&dir.path().join("systems")).unwrap();
+        let a = registry.create_workspace("A", None, "alice.example").unwrap();
+        let sub = registry.create_workspace("Sub", Some(&a.id), "alice.example").unwrap();
+        let b = registry.create_workspace("B", None, "alice.example").unwrap();
+        let mk = |name: &str, prefix: &str, w: &str| {
+            let s = registry.create_system(name, prefix, None, "alice.example").unwrap();
+            registry.set_system_workspace(&s.id, Some(w)).unwrap();
+            s.id
+        };
+        let (s_a, s_sub, s_b) = (mk("One", "one", &a.id), mk("Two", "two", &sub.id), mk("Three", "three", &b.id));
+        let mut hosts = Vec::new();
+        for (n, system) in [(1u8, &s_a), (2, &s_sub), (3, &s_b)] {
+            let fp = Fingerprint::new(FingerprintKind::SshHostKey, "SHA256", &format!("SHA256:fakeFingerprint{n}")).unwrap();
+            let Observation::New { host } = registry.observe(&Evidence::new(&format!("h{n}.example.test"), 22, Some(&format!("h{n}")), vec![fp])).unwrap() else { panic!("a new host") };
+            registry.assign(&host.id, system).unwrap();
+            hosts.push(host.id);
+        }
+        let path = dir.path().join("ws.jsonl");
+        let mut f = File::create(&path).unwrap();
+        let mut prev = chain::genesis_hash(DEVICE);
+        let mut seq = 0;
+        let mut put = |conv: Option<&str>, system: Option<&str>, host: Option<&str>, kind: &str, data: Value| {
+            seq += 1;
+            let (l, h) = line_refs(seq, &prev, conv, system, host, kind, &data);
+            writeln!(f, "{l}").unwrap();
+            prev = h;
+        };
+        let launch = |w: &str| serde_json::json!({"workspace": w, "name": "x"});
+        put(Some("conv-a"), None, None, "agent_launch_workspace", launch(&a.id)); // 1
+        put(Some("conv-sub"), None, None, "agent_launch_workspace", launch(&sub.id)); // 2
+        put(Some("conv-b"), None, None, "agent_launch_workspace", launch(&b.id)); // 3
+        put(Some("conv-b"), Some(&s_b), None, "tool_call_started", serde_json::json!({})); // 4: only B
+        put(None, Some(&s_sub), None, "kb_note", serde_json::json!({})); // 5: the sub-workspace's system
+        put(None, None, Some(&hosts[0]), "kb_access", serde_json::json!({})); // 6: a host of A
+        put(None, None, None, "ssh_connect", serde_json::json!({"context": {"server": "h1.example.test:22"}})); // 7: by address
+        put(None, None, None, "login", serde_json::json!({})); // 8: no reference at all
+        put(Some("conv-b"), None, Some(&hosts[0]), "tool_call_started", serde_json::json!({})); // 9: B's agent on a host of A
+        put(Some("conv-sub"), None, None, "tool_call_started", serde_json::json!({})); // 10: by conversation only
+        drop(put);
+
+        let mut state = FacetState::default();
+        state.update(&path).unwrap();
+        let scope_of = |w: &str| Arc::new(Scope::build(&registry, w, &state.launches));
+        let found = |w: Option<&str>| {
+            let f = AuditFilter { scope: w.map(scope_of), ..Default::default() };
+            let mut s = seqs(&page_from(&path, &f, None, None, 100, SCAN_LINES).unwrap());
+            s.sort_unstable();
+            s
+        };
+        assert_eq!(found(None).len(), 10, "without a workspace everything, also what has no reference");
+        assert_eq!(found(Some(&a.id)), vec![1, 2, 5, 6, 7, 9, 10], "A holds the sub-workspace, the address and the guest agent");
+        assert_eq!(found(Some(&sub.id)), vec![2, 5, 10]);
+        assert_eq!(found(Some(&b.id)), vec![3, 4, 9]);
+        assert_eq!(found(Some("no-such")), Vec::<u64>::new(), "an unknown workspace holds nothing");
+
+        // The facets keep what the workspace's records refer to: the conversations, the servers.
+        let ids = |w: &str| {
+            let v = state.view(Some(&scope_of(w)));
+            (v.conversations.iter().map(|c| c.id.clone()).collect::<BTreeSet<_>>(), v.servers.len())
+        };
+        let (convs, servers) = ids(&a.id);
+        assert_eq!((convs.into_iter().collect::<Vec<_>>(), servers), (vec!["conv-a".to_string(), "conv-b".into(), "conv-sub".into()], 1));
+        let (convs, servers) = ids(&sub.id);
+        assert_eq!((convs.into_iter().collect::<Vec<_>>(), servers), (vec!["conv-sub".to_string()], 0));
+        assert_eq!(state.view(None).conversations.len(), 3);
+    }
 }

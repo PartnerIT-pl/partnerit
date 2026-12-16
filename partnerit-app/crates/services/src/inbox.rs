@@ -218,3 +218,58 @@ pub fn incident_reopen(services: &Services, id: &str, decided_at: &str) -> Resul
 fn reopened_data(incident: &Incident, undone: &State, by: &str) -> serde_json::Value {
     json!({ "incident_id": incident.id, "rule": incident.rule, "route": incident.route, "by": by, "undone": undone })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_secrets::{IncidentSink, Occurrence, RedactionContext, Where, Who, REACH_UNKNOWN};
+    use partnerit_systems::Registry;
+    use std::collections::BTreeMap;
+
+    fn incident(id: &str, system: Option<&str>, host: Option<&str>, conversation: Option<&str>) -> Incident {
+        let r = RedactionContext::with_key([4; 32]).redact("line one\npassword=Fk9Q-EXAMPLE-ST\n");
+        let o = Occurrence {
+            id: id.into(),
+            who: Who { user: Some("u".into()), conversation: conversation.map(|c| partnerit_identity::ConversationId::native(c).unwrap()) },
+            where_: Where { system: system.map(str::to_string), host: host.map(str::to_string), session: None },
+            at: OffsetDateTime::from_unix_timestamp(1_767_225_600).unwrap(),
+            route: Route::ToolResult,
+            origin: Origin::ToolCall { tool: "tmux_ssh_run".into(), call_id: "k".into() },
+            field: Some("output".into()),
+            reached: REACH_UNKNOWN,
+        };
+        Incident::from_hit(&r.hits[0], o)
+    }
+
+    #[test]
+    fn a_workspace_counts_and_lists_its_incidents_and_all_counts_every_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(&dir.path().join("systems")).unwrap();
+        let a = registry.create_workspace("A", None, "alice.example").unwrap();
+        let sub = registry.create_workspace("Sub", Some(&a.id), "alice.example").unwrap();
+        let b = registry.create_workspace("B", None, "alice.example").unwrap();
+        let (s_sub, s_b) = (registry.create_system("Two", "two", None, "alice.example").unwrap().id, registry.create_system("Three", "three", None, "alice.example").unwrap().id);
+        registry.set_system_workspace(&s_sub, Some(&sub.id)).unwrap();
+        registry.set_system_workspace(&s_b, Some(&b.id)).unwrap();
+        let store = IncidentStore::open(dir.path().join("incidents.json"), None).unwrap();
+        store.record(incident("i-sub", Some(&s_sub), None, None));
+        store.record(incident("i-b", Some(&s_b), None, None));
+        store.record(incident("i-conv", None, None, Some("conv-a")));
+        store.record(incident("i-none", None, None, None));
+        store.decide("i-sub", Decision::Dismiss, "alice.example", OffsetDateTime::now_utc()).unwrap();
+        let launches: BTreeMap<String, String> = [("conv-a".to_string(), a.id.clone())].into();
+
+        let scope = Scope::build(&registry, &a.id, &launches);
+        let ids: Vec<String> = rows(&store, None, Some(&scope), |_| None).into_iter().map(|r| r.incident.id).collect();
+        assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>(), ["i-conv", "i-sub"].iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>().iter().collect(), "{ids:?}");
+        let c = scoped_counts(&store, &scope);
+        assert_eq!((c.open, c.total, c.all.open, c.all.total), (1, 2, 3, 4), "the badge can show that incidents wait elsewhere");
+        let sub_only = scoped_counts(&store, &Scope::build(&registry, &sub.id, &launches));
+        assert_eq!((sub_only.open, sub_only.total), (0, 1));
+        let nothing = scoped_counts(&store, &Scope::build(&registry, "no-such", &launches));
+        assert_eq!((nothing.open, nothing.total, nothing.all.total), (0, 0, 4));
+        let open_only: Vec<String> = rows(&store, Some(StateKind::Open), Some(&scope), |_| None).into_iter().map(|r| r.incident.id).collect();
+        assert_eq!(open_only, ["i-conv"]);
+        assert_eq!(counts(&store).all.total, 4, "without a workspace all is the total");
+    }
+}

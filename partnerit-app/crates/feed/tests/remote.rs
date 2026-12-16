@@ -475,3 +475,51 @@ fn a_host_deleted_here_does_not_come_back_from_the_server_and_a_new_connection_i
     assert_ne!(again.id, host.id);
     assert!(again.systems.is_empty());
 }
+
+const WS: &str = "7a7a7a7a-0000-4000-8000-000000000001";
+const WS_CHILD: &str = "7a7a7a7a-0000-4000-8000-000000000002";
+
+fn workspaces_answer(child_name: &str) -> Value {
+    json!({
+        "v": 1,
+        "workspaces": [
+            {"workspace_id": WS, "name": "Production", "parent_id": null, "name_at": "2026-12-16T10:00:00.000Z", "parent_at": "2026-12-16T10:00:00.000Z", "created_at": "2026-12-16T10:00:00.000Z", "created_by": "user-b"},
+            {"workspace_id": WS_CHILD, "name": child_name, "parent_id": WS, "name_at": "2026-12-16T10:05:00.000Z", "parent_at": "2026-12-16T10:05:00.000Z", "created_at": "2026-12-16T10:05:00.000Z", "created_by": "user-b"}
+        ],
+        "deleted": [],
+        "systems": [{"system_id": SYS, "workspace_id": WS_CHILD, "at": "2026-12-16T10:06:00.000Z"}],
+        "truncated": false
+    })
+}
+
+#[test]
+fn the_workspaces_of_the_organisation_are_merged_and_a_repeat_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    r.adopt_system(SYS, "Billing", "bil", None, "user-a").unwrap();
+    let (base, seen) = stand_in(Box::new(|path, _| {
+        assert_eq!(path, "/api/sync/registry/workspaces");
+        (200, workspaces_answer("Web"))
+    }));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    assert!(partnerit_feed::refresh_workspaces(&client, &Token, &r).unwrap());
+    let tree = r.workspace_tree();
+    assert_eq!(tree.path(WS_CHILD), ["Production", "Web"]);
+    assert_eq!(r.system(SYS).unwrap().workspace.as_deref(), Some(WS_CHILD));
+    assert!(!partnerit_feed::refresh_workspaces(&client, &Token, &r).unwrap(), "the same answer is no change");
+    assert!(seen.lock().unwrap().iter().all(|l| l.ends_with("auth=true")));
+    // Nothing of it is in the change list: the cores that made the changes sent them.
+    assert!(r.changes_since(0).iter().all(|c| !format!("{c:?}").contains("Workspace")));
+}
+
+#[test]
+fn an_older_server_answers_404_and_an_unreachable_one_is_not_known_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let (base, _) = stand_in(Box::new(|_, _| (404, json!({"error": "not_found"}))));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    assert!(!partnerit_feed::refresh_workspaces(&client, &Token, &r).unwrap());
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let client = RegistryClient::new(&format!("http://127.0.0.1:{port}"), Duration::from_secs(2)).unwrap();
+    assert!(matches!(partnerit_feed::refresh_workspaces(&client, &Token, &r), Err(AttachError::NotKnownNow(_))));
+}

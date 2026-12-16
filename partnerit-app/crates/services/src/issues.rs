@@ -1787,4 +1787,41 @@ mod tests {
             println!("MEASURED {want} databases: {} ms, {} issues, {} failed", start.elapsed().as_millis(), a.total, a.failed.len());
         }
     }
+    #[test]
+    fn a_workspace_narrows_the_lists_and_names_where_an_agent_given_an_issue_starts() {
+        let f = fx();
+        let (shop, billing, loose) = (system(&f, "Web shop", "shop", None), system(&f, "Billing", "bil", None), system(&f, "Loose", "loo", None));
+        let registry = &f.c.registry;
+        let prod = registry.create_workspace("Production", None, BY).unwrap();
+        let sub = registry.create_workspace("Web", Some(&prod.id), BY).unwrap();
+        let dev = registry.create_workspace("Development", None, BY).unwrap();
+        registry.set_system_workspace(&shop.id, Some(&sub.id)).unwrap();
+        registry.set_system_workspace(&billing.id, Some(&dev.id)).unwrap();
+        let (mut by_system, mut ids) = (Vec::new(), Vec::new());
+        for (s, title) in [(&shop, "Renew"), (&billing, "Invoice"), (&loose, "Tidy")] {
+            let t = TargetRef::system(&s.id);
+            let (_, d) = make(&f, &t, title);
+            by_system.push((t.clone(), d.row.id.clone()));
+            ids.push(d.row.id);
+        }
+        let all = |w: Option<&str>| {
+            let visible = visible_in(&f.c, w);
+            list(&f.c, &ListQuery { status: Some("all".into()), ..ListQuery::default() }, visible.as_ref()).unwrap()
+        };
+        assert_eq!(all(None).total, 3);
+        // The parent holds the issue of its sub-workspace; the sub-workspace holds it; another holds only its own.
+        assert_eq!((all(Some(&prod.id)).total, all(Some(&sub.id)).total, all(Some(&dev.id)).total), (1, 1, 1));
+        assert_eq!(all(Some(&prod.id)).issues[0].id, ids[0]);
+        assert_eq!(all(Some("no-such")).total, 0, "an unknown workspace shows nothing, never everything");
+        assert_eq!(counts(&f.c, visible_in(&f.c, Some(&dev.id)).as_ref()).counts.total, 1);
+
+        // An agent given an issue starts in the workspace of the issue's system; none for a system in no workspace.
+        let task = |i: usize| agent_task(&f.c, &IssueRef { target: by_system[i].0.clone(), id: by_system[i].1.clone() }).unwrap();
+        assert_eq!(task(0).workspace.as_deref(), Some(sub.id.as_str()));
+        assert_eq!(task(2).workspace, None);
+        // The workspace is deleted: the issue's system is read one level up.
+        let seen = partnerit_feed::partnerit_systems::WorkspaceContent { systems: vec![shop.id.clone()], hosts: vec![], children: vec![] };
+        registry.delete_workspace(&sub.id, BY, Some(&seen)).unwrap();
+        assert_eq!(task(0).workspace.as_deref(), Some(prod.id.as_str()));
+    }
 }
