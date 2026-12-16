@@ -926,16 +926,12 @@
 }
 
 /* Where anchor positioning works the menu hangs under its button and flips at the window's edges; elsewhere the
-   component's script places it (AccountBar.vue). The anchor is named, because a popover opened from script has no
-   implicit anchor, and it is the button's wrapper: the button's own anchor name belongs to its tooltip (tooltip.ts). */
+   component's script places it (MenuButton.vue, which also names the anchor of each menu). The anchor is named, because a
+   popover opened from script has no implicit anchor, and it is the button's wrapper: the button's own anchor name belongs
+   to its tooltip (tooltip.ts). */
 @supports (position-area: block-end) {
-  :root:not(.no-enhance) .account {
-    anchor-name: --account-trigger;
-  }
-
   :root:not(.no-enhance) .menu[popover] {
     inset: auto;
-    position-anchor: --account-trigger;
     position-area: block-end span-inline-start;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
     margin-block-start: var(--space-1);

@@ -1330,15 +1330,18 @@
   max-inline-size: 16em;
 }
 
-/* The menu of cores opens over the status bar, its end edge on the button's (ui-components/menu), and flips where
-   there is no room; without anchor positioning StatusBar.vue places it. */
-@supports (position-area: block-end) {
-  :root:not(.no-enhance) .core-switch {
-    anchor-name: --core-indicator;
-  }
+/* The lost link of another core gives way too, after its icon: the whole text is in the tooltip and in the menu. */
+.core-indicator > .core-others-down {
+  flex: 0 1 auto;
+  min-inline-size: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
+/* The menu of cores opens over the status bar, its end edge on the button's (ui-components/menu), and flips where
+   there is no room; without anchor positioning MenuButton.vue places it. */
+@supports (position-area: block-end) {
   :root:not(.no-enhance) .menu.core-menu[popover] {
-    position-anchor: --core-indicator;
     position-area: block-start span-inline-start;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
     margin-block: 0 var(--space-1);

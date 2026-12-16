@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// A button that opens a menu (ui-components/menu): the shared part of the row menus (RowMenu.vue) and of the list of
-// tabs. The items are the slot's `[data-menu-item]` elements; they stay in the DOM while the menu is closed.
+// A button that opens a menu (ui-components/menu): the shared part of the row menus (RowMenu.vue), the list of tabs, the
+// account menu and the menu of cores. The items are the slot's `[data-menu-item]` elements; they stay in the DOM while
+// the menu is closed. What stands over the items and is none of them (who is signed in) goes into the slot `head`.
 // Keyboard: Enter, Space and Arrow Down open it on the checked item or the first one, Arrow Up on the last; in it the
 // arrows go round, Home and End go to the ends, a letter goes to the next item that starts with it, Escape closes it
 // and gives the keyboard back to the button, Tab closes it and goes on from the button.
@@ -10,7 +11,7 @@ import { onBeforeUnmount, ref, useId } from 'vue'
 import { has } from '../../features'
 import { useRoving } from '../../roving'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /** The button's tooltip. */
     tip: string
@@ -19,8 +20,16 @@ withDefaults(
     buttonClass?: string
     buttonTestid?: string
     menuTestid?: string
+    /** Ids of their own, where other code finds the button or the menu by them. */
+    buttonId?: string
+    menuId?: string
+    menuClass?: string
+    /** Further attributes of the button (`data-*`). */
+    buttonAttrs?: Record<string, unknown>
+    /** The menu opens over its button (the status bar); with a `menuClass` whose style says so too. */
+    above?: boolean
   }>(),
-  { label: undefined, buttonClass: 'btn', buttonTestid: undefined, menuTestid: undefined },
+  { label: undefined, buttonClass: 'btn', buttonTestid: undefined, menuTestid: undefined, buttonId: undefined, menuId: undefined, menuClass: undefined, buttonAttrs: undefined, above: false },
 )
 const emit = defineEmits<{ open: [] }>()
 // Also the menu's anchor name, so every menu hangs under its own button.
@@ -40,7 +49,9 @@ function place(): void {
   if (anchored || !b || !m) return
   const { clientWidth, clientHeight } = document.documentElement
   const below = b.bottom + 4
-  const top = below + m.offsetHeight <= clientHeight - 4 ? below : Math.max(4, b.top - m.offsetHeight - 4)
+  const over = b.top - m.offsetHeight - 4
+  const fits = below + m.offsetHeight <= clientHeight - 4
+  const top = props.above ? (over >= 4 || !fits ? Math.max(4, over) : below) : fits ? below : Math.max(4, over)
   m.style.insetBlockStart = `${Math.round(top)}px`
   m.style.insetBlockEnd = 'auto'
   m.style.insetInlineEnd = `${Math.round(Math.max(4, Math.min(clientWidth - b.right, clientWidth - m.offsetWidth - 4)))}px`
@@ -124,25 +135,27 @@ defineExpose({ close })
 <template>
   <span class="menu-anchor" :style="{ anchorName: `--${id}` }">
     <button
-      :id="`${id}-button`"
+      :id="buttonId ?? `${id}-button`"
       ref="button"
       v-tip="tip"
       type="button"
       :class="buttonClass"
       aria-haspopup="menu"
       :aria-expanded="open"
-      :aria-controls="id"
+      :aria-controls="menuId ?? id"
       :aria-label="label"
       :data-testid="buttonTestid"
+      v-bind="buttonAttrs"
       @click="open ? close() : show()"
       @keydown="onButtonKey"
     >
       <slot name="button" />
     </button>
     <div
-      :id="id"
+      :id="menuId ?? id"
       ref="menu"
-      class="menu menu-at-button"
+      class="menu"
+      :class="menuClass"
       :style="{ positionAnchor: `--${id}` }"
       :popover="native ? 'auto' : undefined"
       :hidden="native ? undefined : !open"
@@ -150,7 +163,8 @@ defineExpose({ close })
       @toggle="onToggle"
       @keydown="onMenuKey"
     >
-      <div ref="list" role="menu" :aria-labelledby="`${id}-button`"><slot /></div>
+      <slot name="head" />
+      <div ref="list" role="menu" :aria-labelledby="buttonId ?? `${id}-button`"><slot /></div>
     </div>
   </span>
 </template>
