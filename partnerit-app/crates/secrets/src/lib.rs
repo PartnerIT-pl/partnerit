@@ -63,6 +63,16 @@
 //! | `config.netrc` | password | `machine … login … password …` (one or several lines) | prose "machine … password …" |
 //! | `config.pgpass` | password | `host:port:db:user:password` lines | a five-field line whose second field is a number |
 //! | `shadow.hash` | password-hash | `$1$`, `$5$`, `$6$`, `$y$`, `$2b$`, `$apr1$`… hashes in shadow/htpasswd lines | none known (locked `!`/`*` entries have no hash) |
+//! | `cisco.typed-password` | password | `password`/`secret` with an encoding type 4 to 10 and a value of that shape (`password 7 0822…`, `secret 9 $9$…`), `key-string 7`, Arista `secret sha512` | "password 7" followed by an even number of digits (a date) |
+//! | `cisco.account-password` | password | plain `enable secret\|password x`, `username x password\|secret y`, also after a prompt or `file:` | a line of prose that starts with `username x password` and ends with one more word |
+//! | `cisco.server-key` | password | the key of `tacacs-server`, `radius-server`, `server-private`, `server-key`; `key 6\|7 …` alone on a line (an untyped `key x` in a server block is not reported: ambiguous) | a line `key 7 <digits>` of another format |
+//! | `cisco.snmp-community` | snmp-community | `snmp-server community x`, `snmp-server host … version 2c x` | prose "snmp-server community" with an unlisted next word |
+//! | `juniper.encoded-secret`, `juniper.encrypted-password` | password, password-hash | `$9$…`, `encrypted-password "…"` (also XML) | `awk` fields such as `$9$1234567` |
+//! | `sql.identified-by` | password | `IDENTIFIED BY '…'`, `WITH … BY\|AS`, Oracle's unquoted form, after an account name or at the start of a line | "create user accounts identified by email" |
+//! | `sql.role-password`, `sql.set-password` | password | `CREATE\|ALTER USER\|ROLE\|LOGIN … PASSWORD '…'`; `SET PASSWORD FOR … = '…'` (plain `SET PASSWORD = '…'` is an assignment, see the rules above and below) | prose with "create user" and then "password '…'" |
+//! | `redis.password` | password | `requirepass`/`masterauth` as a line of `redis.conf`, in `CONFIG SET`, as `--requirepass` (not behind `#`) | none known |
+//! | `windows.secure-string` | password | the literal of `ConvertTo-SecureString … -AsPlainText`, before it, after it or piped in | a double-quoted string that only interpolates variables |
+//! | `windows.cmdkey` | password | `cmdkey … /pass:x` | none known |
 //! | `windows.unattend` | password | `<Password><Value>…` / `<AdministratorPassword>` of unattend.xml | none known |
 //! | `windows.net-use`, `windows.net-user` | password | `net use … /user:x pass`, `net user name pass` | none known (`*` and `/options` are not values) |
 //! | `cmdline.sshpass`, `cmdline.mysql`, `cmdline.curl-user` | password | `sshpass -p`, `mysql -p…`, `curl -u user:pass` seen in `ps`, history, scripts | `mysql … -p<db-name>`-like misuse |

@@ -136,3 +136,41 @@ fn audit_event_carries_rule_and_route_only() {
     assert!(json.contains("text.secret.config.password"));
     assert!(!json.contains("Fk9Q"));
 }
+
+/// The text rules reach commands through [`command_secret`], in both shells: what the driver rules do not know (SQL in
+/// `mysql -e`, Redis, `cmdkey` typed into a POSIX-checked terminal) is refused, and a command that only names the
+/// setting, or takes the password from a variable, is not.
+#[test]
+fn command_check_refuses_administrator_literals() {
+    let both = [CommandShell::Posix, CommandShell::PowerShell];
+    for (cmd, rule) in [
+        ("cmdkey /add:srv01 /user:fake /pass:Fk9Q-EXAMPLE", "text.secret.windows.cmdkey"),
+        ("net user fakeadmin Fk9Q-EXAMPLE /add", "text.secret.windows.net-user"),
+        ("$p = ConvertTo-SecureString Fk9Q-EXAMPLE -AsPlainText -Force", "text.secret.windows.secure-string"),
+        (r#"mysql -e "CREATE USER 'app'@'%' IDENTIFIED BY 'Fk9Q-EXAMPLE'""#, "text.secret.sql.identified-by"),
+        (r#"psql -c "ALTER ROLE app PASSWORD 'Fk9Q-EXAMPLE'""#, "text.secret.sql.role-password"),
+        (r#"mysql -e "SET PASSWORD FOR app = 'Fk9Q-EXAMPLE'""#, "text.secret.sql.set-password"),
+        ("redis-cli CONFIG SET requirepass Fk9Q-EXAMPLE", "text.secret.redis.password"),
+        ("snmp-server community Fk9Q-EXAMPLE RO", "text.secret.cisco.snmp-community"),
+        ("enable secret Fk9Q-EXAMPLE", "text.secret.cisco.account-password"),
+    ] {
+        assert_eq!(command_secret(cmd, CommandShell::Posix).map(|c| c.rule).as_deref(), Some(rule), "{rule}");
+        for shell in both {
+            assert!(command_secret(cmd, shell).is_some(), "{rule} in {shell:?}");
+        }
+    }
+    for cmd in [
+        "grep requirepass /etc/redis/redis-6379.conf",
+        "redis-cli CONFIG GET requirepass",
+        r#"mysql -e "CREATE USER 'app'@'%' IDENTIFIED BY '$DB_PASS'""#,
+        r#"psql -c "ALTER ROLE app PASSWORD '$PW'""#,
+        "show running-config | include snmp-server community",
+        "show running-config | include enable secret",
+        "cmdkey /list",
+        "net user fakeadmin",
+    ] {
+        for shell in both {
+            assert_eq!(command_secret(cmd, shell), None, "{cmd} in {shell:?}");
+        }
+    }
+}

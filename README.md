@@ -497,8 +497,10 @@ agent's working directory. Only your approval lets the repeated call through, on
 conversation and session; a session that changed since the measurement withdraws the approval. A held command shows
 as a notification and a count on Approvals; the panel never opens by itself, and the keyboard starts on Cancel.
 
-**Secrets.** `partnerit-secrets` has 42 rules for keys, tokens, passwords in configuration, URLs and command lines, and
-Kubernetes `Secret` objects, and writes incidents that never hold the secret. Everything the SSH tools return is
+**Secrets.** `partnerit-secrets` has 54 rules for keys, tokens, passwords in configuration, URLs and command lines,
+Kubernetes `Secret` objects, Cisco and Juniper configurations, SQL account statements, Redis and PowerShell, and writes
+incidents that never hold the secret. Example credentials from the providers' own documentation (AWS `…EXAMPLE`, the
+Azure emulators' keys) are not reported. Everything the SSH tools return is
 redacted; the agents' reads of credential files (private keys, `.env`, cloud credentials, `.netrc`, `.pgpass`, kube
 configs) are denied; their own tools' output is redacted (verified for Claude Code `Read` and Copilot CLI `view`;
 other Copilot CLI tools are only detected). A Claude Code prompt with a secret is blocked, a Copilot CLI one only

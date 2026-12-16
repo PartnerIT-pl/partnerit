@@ -16,7 +16,8 @@
 //!    `string`, `bytes`, `secretstr`, `int`, `env`, `prompt`, `stdin`, `put your unique phrase here` (the
 //!    `wp-config-sample.php` default); or a value starting with `your_` / `your-` (`your_api_key_here`).
 //! 5. Code rather than a value: starts with `=` (a comparison `==`), a call or index on an identifier (`getenv(`,
-//!    `os.environ[`), or a dotted lower-case identifier (`settings.db_password`).
+//!    `os.environ[`), a dotted lower-case identifier (`settings.db_password`), or the PowerShell cmdlet that supplies
+//!    the value (`$password = ConvertTo-SecureString …`, `$password = Read-Host`; the literal after it has its own rule).
 //! 6. An example value that a provider publishes in its own documentation ([`documented_example`]).
 //!
 //! Not on the list, so reported: default and weak passwords such as `changeme`, `password`, `admin`, `secret`; they
@@ -156,12 +157,18 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
         return true;
     }
     // 5. Code.
-    if is_identifier_call(v) || is_dotted_identifier(v) {
+    if CMDLETS.iter().any(|c| v.eq_ignore_ascii_case(c)) || is_identifier_call(v) || is_dotted_identifier(v) {
         return true;
     }
     // 6. Documented example values.
     documented_example(v)
 }
+
+/// PowerShell cmdlets that stand where a value would: `$password = Read-Host -AsSecureString`.
+const CMDLETS: &[&[u8]] = &[
+    b"ConvertTo-SecureString", b"ConvertFrom-SecureString", b"Read-Host", b"Get-Content", b"Get-Credential", b"Get-Secret", b"New-Object",
+    b"Import-Clixml",
+];
 
 /// `name(`… or `name[`… where name is an identifier, possibly dotted (`os.environ[`, `getenv(`).
 fn is_identifier_call(v: &[u8]) -> bool {
@@ -196,7 +203,7 @@ mod tests {
         for p in [
             "<password>", "****", "${DB_PASS}", "$(cat /run/x)", "$PASS", "%s", "%(pw)s", "%DBPASS%", "{{ vault_pw }}", "{}", "{0}",
             "xxxxx", "XXXXXXXX", "########", "[REDACTED:password:1]", "[^ ]*", ".*", "null", "False", "!vault", "ENC[AES256_GCM,data:x]",
-            "getenv(", "os.environ[", "settings.db_password", "==", "your_token_here", "*SENSITIVE*DATA*DELETED*", "•••",
+            "getenv(", "Read-Host", "ConvertTo-SecureString", "os.environ[", "settings.db_password", "==", "your_token_here", "*SENSITIVE*DATA*DELETED*", "•••",
         ] {
             assert!(is_placeholder(p.as_bytes()), "{p} should be a placeholder");
         }

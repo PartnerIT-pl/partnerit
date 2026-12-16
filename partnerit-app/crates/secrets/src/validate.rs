@@ -14,6 +14,9 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
         Check::ConfigPassword => !nsswitch_source(value),
         Check::Pgpass => !hex_fingerprint_tail(value),
         Check::ConfigReference => !path_like(value) && !key.is_some_and(names_other_object),
+        Check::AdminLiteral => {
+            admin_literal(value) && !key.is_some_and(is_username_prose) && (key != Some(&b"6"[..]) || cisco_type6(value))
+        }
     }
 }
 
@@ -79,6 +82,51 @@ fn hex_fingerprint_tail(v: &[u8]) -> bool {
 /// A key that names another object holding the secret (Helm `existingSecret`, `secretName`-like keys end elsewhere).
 fn names_other_object(k: &[u8]) -> bool {
     k.len() >= 8 && k[..8].eq_ignore_ascii_case(b"existing")
+}
+
+/// A literal value in an administrator's command or device configuration, as opposed to:
+/// - a word of the sentence around the command ("enable secret command", "enable password authentication"), or the
+///   `WORD` / `LINE` of Cisco's command help;
+/// - a PowerShell expression (`$env:PW`, `$cred.Password`, `$args[0]`); a plain `$name` is already a placeholder;
+/// - code that builds the statement (`"IDENTIFIED BY '" + pw + "'"`: the text between the quotes is `" + pw + "`).
+///
+/// Weak passwords (`cisco`, `public`, `password`) are not on the list: they are real credentials on a real device.
+fn admin_literal(v: &[u8]) -> bool {
+    const PROSE: &[&[u8]] = &[
+        b"and", b"are", b"authentication", b"can", b"cmdlet", b"command", b"commands", b"directive", b"encryption", b"expiration",
+        b"for", b"from", b"has", b"hashing", b"history", b"line", b"must", b"option", b"parameter", b"policies", b"policy", b"protection",
+        b"prompt", b"reset", b"rotation", b"scanning", b"setting", b"should", b"strings", b"sync", b"synchronization", b"that", b"the",
+        b"using", b"validation", b"value", b"was", b"when", b"will", b"with", b"without", b"word", b"writeback",
+    ];
+    let word = v.strip_suffix(b".").or_else(|| v.strip_suffix(b",")).unwrap_or(v);
+    let concatenation = v.len() >= 2 && matches!(v[0], b'"' | b'\'') && v[v.len() - 1] == v[0];
+    !PROSE.iter().any(|w| word.eq_ignore_ascii_case(w)) && !powershell_expression(v) && !concatenation
+}
+
+/// `$name` followed by a member, a scope or an index: `$cred.Password`, `$env:PW`, `$args[0]`.
+fn powershell_expression(v: &[u8]) -> bool {
+    let Some(rest) = v.strip_prefix(b"$") else { return false };
+    let name = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
+    name > 0
+        && !rest[0].is_ascii_digit()
+        && match rest.get(name) {
+            Some(b'.' | b':') => rest.get(name + 1).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_'),
+            Some(b'[') => true,
+            _ => false,
+        }
+}
+
+/// The shape of a Cisco type 6 (AES) string: ten or more characters, at least two of them upper-case letters, so that
+/// "password 6 characters" is prose.
+fn cisco_type6(v: &[u8]) -> bool {
+    v.len() >= 10 && v.iter().filter(|c| c.is_ascii_uppercase()).count() >= 2
+}
+
+/// `username and password …`: a sentence, not the command `username <name> password …`.
+fn is_username_prose(k: &[u8]) -> bool {
+    let mut words = k.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
+    words.next().is_some_and(|w| w.eq_ignore_ascii_case(b"username"))
+        && words.next().is_some_and(|w| [&b"and"[..], b"or", b"&", b"/", b"with", b"+"].iter().any(|x| w.eq_ignore_ascii_case(x)))
 }
 
 /// The first part of a JWT decodes to a JSON object header.

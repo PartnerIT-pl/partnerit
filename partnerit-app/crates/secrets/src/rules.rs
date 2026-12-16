@@ -51,6 +51,10 @@ pub(crate) enum Check {
     ConfigReference,
     /// A `.pgpass` password: not the tail of a colon-separated hex fingerprint (`AB:12:CD:…`, a public value).
     Pgpass,
+    /// A literal in an administrator's command or device configuration: not prose around the command, not a PowerShell
+    /// expression, not code that builds the statement, and not the words `username and password` read as a command
+    /// (see `validate::admin_literal`).
+    AdminLiteral,
 }
 
 /// One rule: a stable identifier, the type shown in markers, a short description for the incident view.
@@ -143,6 +147,31 @@ macro_rules! assignment_value {
 macro_rules! key_boundary {
     () => {
         r#"(?:^|[\s"'{,;(\[$=:])"#
+    };
+}
+
+/// The start of a device configuration command: the start of the line, optionally after the `file:` or `12:` prefix
+/// of `grep`, or right after a prompt (`sw1(config)#`) or an opening quote (`echo "enable secret …"`).
+macro_rules! command_start {
+    () => {
+        r#"(?:^(?:[^\s:]+:)?(?:[0-9]+[:-])?\s*|[#>"']\s*)(?:no )?"#
+    };
+}
+
+/// An untyped device password: quoted, or a bare word followed by the end of the line, a closing quote, or a keyword
+/// that continues the command. Anything else is prose ("enable secret is set").
+macro_rules! device_value {
+    () => {
+        r#"(?:"([^"]+)"|([^\s"']+)(?:\s*$|["']|\s+(?:encrypted|pbkdf2|mschap|nt-encrypted|privilege|level|role|expire|timeout|retransmit|port|authentication|accounting)\b))"#
+    };
+}
+
+/// A string literal of an SQL statement. The first two forms are the quotes as a shell command carries them
+/// (`'\''x'\''` inside single quotes, `\"x\"` inside double quotes); then `'x'` (with `''` and `\'` inside) and
+/// `"x"`. `N'…'` and `E'…'` are the prefixed literals of SQL Server and PostgreSQL.
+macro_rules! sql_string {
+    () => {
+        r#"[NE]?(?:'\\''([^'\\]+)'\\''|\\"([^"\\]+)\\"|'((?:[^'\\]|''|\\.)*)'|"([^"\\]*)")"#
     };
 }
 
@@ -419,6 +448,138 @@ pub(crate) static RULES: &[Rule] = &[
         r#"^[A-Za-z_][A-Za-z0-9_.-]*\$?:(\$(?:1|2[abxy]|5|6|7|y|gy|sha1|md5|apr1|argon2(?:id|i|d))\$[^:\s]+)(?::|\s*$)"#,
         Check::None,
     ),
+    // --- Network devices ----------------------------------------------------------------------------------------
+    line(
+        "text.secret.cisco.typed-password",
+        "password",
+        "A Cisco (or Arista) password with its encoding type: password 7 …, secret 5 $1$…, secret 9 $9$….",
+        // Single spaces, as the devices print them: `password` alone would run this rule on every login log line.
+        &[
+            "password 4 ", "password 5 ", "password 6 ", "password 7 ", "password 8 ", "password 9 ", "password 10 ", "password sha512 ",
+            "secret 4 ", "secret 5 ", "secret 6 ", "secret 7 ", "secret 8 ", "secret 9 ", "secret 10 ", "secret sha512 ",
+            "password level ", "secret level ",
+            "key-string 6 ", "key-string 7 ", "authentication-key 7 ",
+        ],
+        // The value must have the shape of its type, so "password 7 characters long" is prose. Type 7 (reversible): two
+        // decimal digits and pairs of hex digits. Types 5, 8, 9, 10: a crypt string. Type 4: 43 characters. Type 6
+        // (AES, reversible): one long word at the end of the line with upper-case letters (checked in `validate.rs`).
+        r#"(?:(?i:(?:password|secret)(?: level [0-9]+)?|key-string|authentication-key) 7 "?([0-5][0-9](?:[0-9A-Fa-f]{2}){2,})(?:[^0-9A-Za-z]|$)|(?i:(?:password|secret)(?: level [0-9]+)?) (?:5|8|9|10|(?i:sha512)) "?(\$[0-9a-z]+\$[^\s"']+)|(?i:password|secret) 4 ([A-Za-z0-9./]{43})(?:[^A-Za-z0-9./]|$)|(?i:password|secret|key-string) (?P<k>6) ([^\s"']+)\s*$)"#,
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.cisco.account-password",
+        "password",
+        "A plain-text password of a Cisco enable or username command (enable secret …, username … password 0 …).",
+        &["enable secret ", "enable password ", "username "],
+        concat!(
+            command_start!(),
+            r#"(?P<k>enable (?:secret|password)(?: level [0-9]+)?|username \S+(?: privilege [0-9]+| role \S+)* (?:password|secret))\s+(?:0\s+)?"#,
+            device_value!()
+        ),
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.cisco.server-key",
+        "password",
+        "The shared key of a TACACS+ or RADIUS server in a Cisco configuration.",
+        &["tacacs-server", "radius-server", "server-private", "server-key", "key 6 ", "key 7 "],
+        // Inside a `tacacs server NAME` block the key stands alone on its line; there only the typed forms are
+        // unambiguous (`key cisco` could be a line of anything).
+        concat!(
+            r#"(?:(?i:(?:(?:tacacs|radius)-server|server-private)\s(?:[^\n]*?\s)?key|\bserver-key)\s+(?:[0678]\s+)?"#,
+            device_value!(),
+            r#"|^(?:[^\s:]+:)?\s*key 7 "?([0-5][0-9](?:[0-9A-Fa-f]{2}){2,})"?\s*$|^(?:[^\s:]+:)?\s*key (?P<k>6) "?([^\s"]+)"?\s*$)"#
+        ),
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.cisco.snmp-community",
+        "snmp-community",
+        "An SNMP community string of a Cisco configuration (snmp-server community …, snmp-server host … version 2c …).",
+        &["snmp-server"],
+        r#"(?i)\bsnmp-server\s+(?:community\s+(?:[078]\s+)?|host\s[^\n]*?\sversion\s+(?:1|2c)\s+)(?:"([^"]+)"|([^\s"']+))"#,
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.juniper.encoded-secret",
+        "password",
+        "A Juniper $9$ secret (reversible encoding of the plain password).",
+        &["$9$"],
+        // A Cisco type 9 hash also starts with `$9$` but has another `$` after its salt; its own rule reports it.
+        r#"(\$9\$[A-Za-z0-9./-]{6,})(?:[^A-Za-z0-9./$-]|$)"#,
+        Check::None,
+    ),
+    line(
+        "text.secret.juniper.encrypted-password",
+        "password-hash",
+        "The password hash of a Juniper encrypted-password statement (also in the XML output).",
+        &["encrypted-password"],
+        r#"(?i)\bencrypted-password(?:\s+(?:"([^"]+)"|(\$[^\s";]+))|>([^<]+)<)"#,
+        Check::None,
+    ),
+    // --- SQL and Redis ------------------------------------------------------------------------------------------
+    line(
+        "text.secret.sql.identified-by",
+        "password",
+        "The password or hash of IDENTIFIED BY in SQL (MySQL, MariaDB, ClickHouse, Oracle).",
+        &["identified"],
+        // "identified by" is also prose, so the words of the statement must stand before it on the line, or the line
+        // must start with it (a statement over several lines). Exactly one account name may stand between, so
+        // "the create user form is identified by 'x'" is prose. `*` and 40 hex digits is MySQL's stored hash; the
+        // value starts after the `*`, because a value that starts with `*` counts as a mask.
+        concat!(
+            r#"(?i)(?:(?:\b(?:create (?:or replace )?|alter )(?:user|role)(?: if (?:not )?exists)?|\bgrant\s[^;]*?\sto|\bconnect to|,)\s*\S+(?:\s+on cluster \S+)?\s+|^\s*(?:->\s*|[0-9]+\s+)?)identified\s+"#,
+            r#"(?:(?:(?:with|via)\s+\S+\s+(?:by|as|using)|by)\s+(?:password\s*\(?\s*|values\s+)?(?:'\*([0-9a-f]{40})'|"#,
+            sql_string!(),
+            // Oracle's unquoted password, followed by the end of the statement or its next clause.
+            r#")|by\s+([a-z0-9_][^\s;"'`,()]*)(?:\s*(?:[;"'`]|$)|\s+(?:default|temporary|quota|account|profile|container|password|replace|using)\b))"#
+        ),
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.sql.role-password",
+        "password",
+        "The password of CREATE / ALTER USER, ROLE or LOGIN … PASSWORD '…' in SQL (PostgreSQL, SQL Server).",
+        &[
+            "create user", "create role", "create group", "create login", "alter user", "alter role", "alter group", "alter login",
+            "password '", "password = n'", "password=n'",
+        ],
+        concat!(
+            r#"(?i)(?:\b(?:create|alter) (?:user|role|group|login)\b[^;]*?\spassword(?:\s*=\s*|\s+)"#,
+            sql_string!(),
+            // The clause alone on its line, in a statement over several lines.
+            r#"|^\s*(?:with\s+)?(?:encrypted\s+)?password (?:= ?n)?'((?:[^'\\]|'')+)'\s*(?:[;,]|valid\b|$)|^\s*(?:with\s+)?password=n'((?:[^'\\]|'')+)')"#
+        ),
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.sql.set-password",
+        "password",
+        "The password of SET PASSWORD FOR … = '…' or SET PASSWORD = PASSWORD('…') in MySQL and MariaDB.",
+        &["set password"],
+        // `SET PASSWORD = '…'` alone is an ordinary assignment and stays with `config.password`.
+        concat!(
+            r#"(?i)\bset password(?:\s+for\s[^=;]*=\s*(?:(?:old_)?password\s*\(\s*)?|\s*=\s*(?:old_)?password\s*\(\s*)(?:'\*([0-9a-f]{40})'|"#,
+            sql_string!(),
+            ")"
+        ),
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.redis.password",
+        "password",
+        "The password of Redis: requirepass or masterauth in redis.conf, in CONFIG SET or as a server option.",
+        &["requirepass", "masterauth"],
+        // In a file the directive starts the line and takes one argument that ends it, so `grep requirepass redis.conf`
+        // and "requirepass is not set" do not match. The last form is a line written by `echo '…'` or `sed 's/…/…/'`.
+        concat!(
+            r#"(?i)(?:^(?:[^\s:]+:)?(?:[0-9]+:)?\s*(?:requirepass|masterauth)\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s*$"#,
+            r#"|\bconfig\s+set\s+(?:requirepass|masterauth)\s+(?:\\?"([^"\\]+)\\?"|'([^']+)'|([^\s"';|&)]+)(?:\s*$|\s*["';|&)>]))"#,
+            r#"|\s--(?:requirepass|masterauth)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"'-][^\s"']*))"#,
+            r#"|["'/](?:requirepass|masterauth)\s+([^\s"'/][^\s"']*?)/?["'])"#
+        ),
+        Check::AdminLiteral,
+    ),
     // --- Windows ------------------------------------------------------------------------------------------------
     block(
         "text.secret.windows.unattend",
@@ -442,7 +603,30 @@ pub(crate) static RULES: &[Rule] = &[
         "The password argument of net user <name> <password>.",
         &["net user", "net.exe user"],
         r#"(?i)\bnet(?:\.exe)? user\s+(?:"[^"]+"|[^\s/"]+)\s+(?:"([^"]+)"|([^\s/*"][^\s]*))"#,
-        Check::None,
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.windows.secure-string",
+        "password",
+        "The plain-text literal of PowerShell's ConvertTo-SecureString … -AsPlainText.",
+        &["convertto-securestring"],
+        // The literal before -AsPlainText, after it, or piped in; parameter names may be shortened (`-AsPlain`). Without
+        // -AsPlainText the string is already encrypted for one user and machine. A bare word counts only where
+        // PowerShell takes it as the string.
+        concat!(
+            r#"(?i)(?:convertto-securestring(?:\s+-f[a-z]*)?(?:\s+-s[a-z]*(?::\s*|\s+)|\s+)(?:'((?:[^']|'')+)'|"((?:[^"`]|`.|"")+)"|\\"([^"\\]+)\\"|([^\s"'$(@{|;,&<>`\\-][^\s"'|;,)]*))(?:\s+-f[a-z]*)?\s+-asp[a-z]*"#,
+            r#"|convertto-securestring(?:\s+-f[a-z]*)?\s+-asp[a-z]*(?::\$true)?(?:\s+-f[a-z]*)?(?:(?:\s+-s[a-z]*(?::\s*|\s+)|\s+)(?:'((?:[^']|'')+)'|"((?:[^"`]|`.|"")+)")|\s+-s[a-z]*(?::\s*|\s+)([^\s"'$(@{|;,&<>`-][^\s"'|;,)]*))"#,
+            r#"|(?:'((?:[^']|'')+)'|"((?:[^"`]|`.|"")+)")\s*\|\s*convertto-securestring(?:\s+-f[a-z]*)?\s+-asp)"#
+        ),
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.windows.cmdkey",
+        "password",
+        "The /pass: password of cmdkey (Windows Credential Manager).",
+        &["cmdkey"],
+        r#"(?i)\bcmdkey(?:\.exe)?["']?\s[^\n|]*?[/-]p(?:ass)?:(?:"([^"]+)"|'([^']+)'|([^\s"'|&;]+))"#,
+        Check::AdminLiteral,
     ),
     // --- Command lines seen in output (ps, history, scripts, crontab) ------------------------------------------
     line(
