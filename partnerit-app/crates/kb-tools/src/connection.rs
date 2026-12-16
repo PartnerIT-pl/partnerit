@@ -22,11 +22,16 @@ fn ssh_connection(target: &str) -> Option<Connection> {
 
 impl KnowledgeLayer {
     /// The text that names this core in `reached_from` (`<account>@<computer> (<instance>)`), and its computer.
-    pub(crate) fn core_label(&self) -> (String, String) {
+    pub fn core_label(&self) -> (String, String) {
         match self.core.get() {
             Some(c) => (format!("{}@{} ({})", c.account, c.host, c.instance), c.host.clone()),
             None => (String::new(), String::new()),
         }
+    }
+
+    /// The instance id of this core (`core-` and 32 hex digits), once the core is named. The bindings of other cores name theirs.
+    pub fn core_instance(&self) -> Option<String> {
+        self.core.get().map(|c| c.instance.clone())
     }
 
     /// Records how a session came in on `host`, for the protocol `protocol` (`ssh`, `rdp`, `vnc`, `web`).

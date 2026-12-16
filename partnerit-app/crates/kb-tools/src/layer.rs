@@ -69,6 +69,16 @@ pub struct KnowledgeLayer {
     pub(crate) kube: crate::kube::KubeState,
     /// The AWS profiles of this core (see [`crate::aws`]).
     pub(crate) aws: crate::aws::AwsState,
+    /// The report of the last collection of each cluster and account since this core started (`person.rs`).
+    pub(crate) last_collections: Mutex<std::collections::HashMap<String, KeptCollection>>,
+}
+
+/// The report of a collection, kept for the window's view of the record.
+#[derive(Clone)]
+pub(crate) struct KeptCollection {
+    pub at: String,
+    pub by: &'static str,
+    pub report: Value,
 }
 
 /// A session a tool call means: its protocol and name, and the source that has it (`None` for SSH).

@@ -40,6 +40,7 @@ pub mod rdp_view;
 pub mod registry;
 pub mod registry_person;
 pub mod registry_refresh;
+pub mod registry_targets;
 pub mod rt;
 pub mod services;
 pub mod sessions;

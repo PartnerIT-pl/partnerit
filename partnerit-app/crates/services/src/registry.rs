@@ -521,7 +521,12 @@ fn regenerate(registry: &Registry, kb: &Kb, host: &str, system: &str, move_unpla
 
 /// Adds a placement: the host joins an existing local system, whatever other systems it is in.
 pub fn host_assign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system_id: &str) -> Result<Placement, ApiError> {
-    let first = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?.systems.is_empty();
+    let record = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
+    // An empty scope means the whole cluster or account: that is said (`registry_target_place`), never an omission.
+    if !record.is_host() {
+        return Err(ApiError::with("registry_scope_required", json!({ "detail": format!("{} is a {}: place it with a scope", record.short_id(), record.kind.label()) })));
+    }
+    let first = record.systems.is_empty();
     registry.assign(host_id, system_id).map_err(registry_error)?;
     let system = registry.system(system_id).ok_or_else(|| ApiError::new("registry_unknown_system"))?;
     let host = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;

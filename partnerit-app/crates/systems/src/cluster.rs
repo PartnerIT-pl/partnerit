@@ -114,7 +114,7 @@ impl PlacementScope {
 
     /// The scope in its stored form (sorted, without repetitions), or why a record of `kind` cannot have it. An error
     /// never repeats a value, which may be what looks like a secret.
-    fn checked(&self, kind: RecordKind) -> Result<PlacementScope> {
+    pub fn checked(&self, kind: RecordKind) -> Result<PlacementScope> {
         let bad = |what: &'static str, reason: &'static str| Err(invalid(what, "", reason));
         let word = |s: &str, max: usize| !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !s.starts_with('-') && !s.ends_with('-');
         match kind {
@@ -313,6 +313,11 @@ impl ClusterEvidence {
     /// Whether the check read the cluster's UID.
     pub fn identified(&self) -> bool {
         self.identity.is_some()
+    }
+
+    /// Whether the check read the fingerprint of the certificate authority.
+    pub fn has_authority(&self) -> bool {
+        self.authority.is_some()
     }
 }
 

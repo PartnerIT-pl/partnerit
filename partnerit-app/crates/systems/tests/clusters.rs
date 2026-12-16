@@ -324,3 +324,34 @@ fn joining_two_records_of_one_cluster_keeps_hints_scopes_and_marks() {
     assert_eq!(r.other_kinds().get(&b.id), Some(&RecordKind::Cluster));
     assert!(r.changes_since(0).iter().any(|c| matches!(&c.kind, ChangeKind::PlacementScopeSet { system, .. } if *system == only_b)));
 }
+
+#[test]
+fn a_person_deletes_a_cluster_or_an_account_and_not_a_machine() {
+    let (_d, r) = registry();
+    let c = cluster(&r, &ev(SERVER, Some(UID_A), Some(CA_1)), "shop");
+    let sys = r.create_system("Shop", "shop", None, "alice.example").unwrap();
+    assert!(r.place(&c.id, &sys.id, &PlacementScope::namespaces(["shop"])).unwrap());
+    let before = r.last_change();
+    let done = r.delete_target(&c.id, "alice.example").unwrap();
+    assert_eq!((done.host.id.as_str(), done.host.systems.clone()), (c.id.as_str(), vec![sys.id.clone()]));
+    assert!(r.host(&c.id).is_none() && r.hosts_of(&sys.id).unwrap().is_empty());
+    let changes = r.changes_since(before);
+    assert!(matches!(&changes[0].kind, ChangeKind::HostUnassigned { .. }) && matches!(&changes[1].kind, ChangeKind::HostDeleted { host, .. } if *host == c.id));
+    assert!(matches!(r.delete_target(&c.id, "alice.example"), Err(Error::UnknownHost(_))));
+    // The kind of a deleted record is still known to the synchronisation.
+    assert_eq!(r.other_kinds().get(&c.id), Some(&RecordKind::Cluster));
+
+    let account = match r.add_account(&AccountEvidence::new(Provider::Aws, "aws", "123456789012").unwrap(), "shop-prod", None).unwrap() {
+        AccountAddition::Created(h) => h,
+        o => panic!("{o:?}"),
+    };
+    r.delete_target(&account.id, "alice.example").unwrap();
+    assert!(r.hosts().is_empty());
+
+    let machine = match r.observe(&Evidence::new("web01.example.test", 22, Some("web01"), vec![Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", "SHA256:fakeKey1").unwrap()])).unwrap() {
+        Observation::New { host } => host,
+        o => panic!("{o:?}"),
+    };
+    assert!(matches!(r.delete_target(&machine.id, "alice.example"), Err(Error::WrongKind { .. })));
+    assert!(r.host(&machine.id).is_some());
+}

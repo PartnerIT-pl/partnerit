@@ -59,6 +59,26 @@ pub enum Decision<'a> {
     Another,
 }
 
+/// Why a context cannot be linked until the person decides, and what they need for it: which records are meant, and what the
+/// check found that is the same and what differs. Values are never repeated here (a UID is not shown).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Undecided {
+    /// `rebuilt` (another cluster answers at the address of known ones), `restored_copy` (the cluster's UID at another
+    /// address and with another certificate authority), `address_only` (only the address agrees) or `several` (several
+    /// records match equally well).
+    pub reason: &'static str,
+    /// The records that may be this cluster (ids), best first.
+    pub records: Vec<String>,
+    /// The API address the context names, reduced as the registry keeps it.
+    pub address: String,
+    /// What the check found equal to the records: `address`, `uid`.
+    pub same: Vec<&'static str>,
+    /// What differs from them: `uid`, `address`, `authority`.
+    pub differs: Vec<&'static str>,
+    /// What could not be compared because the account may not read it: `uid`, `authority`.
+    pub not_read: Vec<&'static str>,
+}
+
 /// A context to link.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LinkRequest<'a> {
@@ -387,7 +407,7 @@ impl KnowledgeLayer {
 
     /// Checks one linked context now, whatever its age: an agent or the person asked for exactly this one. `None` when the
     /// person switched the collection of the cluster off, or the context left its file.
-    pub(crate) async fn check_now(&self, by: Asker<'_>, cluster: &Host, config: &str, context: &str) -> Option<ContextCheck> {
+    pub async fn check_now(&self, by: Asker<'_>, cluster: &Host, config: &str, context: &str) -> Option<ContextCheck> {
         if self.kube_setup().is_none() || self.settings.effective(&cluster.id, &cluster.systems).switches.collection_disabled {
             return None;
         }
@@ -458,8 +478,27 @@ impl KnowledgeLayer {
             None => match self.systems.add_cluster(&evidence, name, provider, req.adder).map_err(registry)? {
                 ClusterAddition::Created(h) => (h, true),
                 ClusterAddition::Found(ClusterObservation::Known { host, .. } | ClusterObservation::Unconfirmed { host }) => (host, false),
-                ClusterAddition::Found(ClusterObservation::Rebuilt { hosts }) => return Err(Refusal::new("cluster_rebuilt", format!("Another cluster answers at the address of {}: it was rebuilt, or the address belongs to another cluster now. Nothing was recorded. The person decides it in PartnerIT.", labels(&hosts)))),
-                ClusterAddition::Found(ClusterObservation::Ambiguous { hosts, .. }) => return Err(Refusal::new("cluster_ambiguous", format!("It cannot be told whether this cluster is {}. Nothing was recorded. The person decides it in PartnerIT.", labels(&hosts)))),
+                ClusterAddition::Found(ClusterObservation::Rebuilt { hosts }) => {
+                    let u = Undecided { reason: "rebuilt", records: hosts.iter().map(|h| h.id.clone()).collect(), address: evidence.address().to_string(), same: vec!["address"], differs: vec!["uid"], not_read: Vec::new() };
+                    return Err(Refusal::new("cluster_rebuilt", format!("Another cluster answers at the address of {}: it was rebuilt, or the address belongs to another cluster now. Nothing was recorded. The person decides it in PartnerIT.", labels(&hosts))).undecided(u));
+                }
+                ClusterAddition::Found(ClusterObservation::Ambiguous { hosts, reason }) => {
+                    let mut u = Undecided { reason: "several", records: hosts.iter().map(|h| h.id.clone()).collect(), address: evidence.address().to_string(), same: Vec::new(), differs: Vec::new(), not_read: Vec::new() };
+                    match reason {
+                        AmbiguityReason::PossibleCopy => (u.reason, u.same, u.differs) = ("restored_copy", vec!["uid"], vec!["address", "authority"]),
+                        AmbiguityReason::AddressOnly => {
+                            (u.reason, u.same) = ("address_only", vec!["address"]);
+                            if !evidence.identified() {
+                                u.not_read.push("uid");
+                            }
+                            if !evidence.has_authority() {
+                                u.not_read.push("authority");
+                            }
+                        }
+                        AmbiguityReason::SeveralRecords => {}
+                    }
+                    return Err(Refusal::new("cluster_ambiguous", format!("It cannot be told whether this cluster is {}. Nothing was recorded. The person decides it in PartnerIT.", labels(&hosts))).undecided(u));
+                }
                 ClusterAddition::Found(ClusterObservation::Unknown) => return Err(Refusal::new("registry_error", "The registry gave no answer.")),
                 ClusterAddition::LimitReached => return Err(Refusal::new("limit_reached", "This conversation has added the most clusters one conversation may add. Nothing was recorded. Do not retry; tell the person which clusters are missing.")),
             },

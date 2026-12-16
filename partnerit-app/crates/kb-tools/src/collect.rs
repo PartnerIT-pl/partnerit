@@ -158,15 +158,23 @@ pub struct CollectReport {
 pub struct Refusal {
     pub code: String,
     pub message: String,
+    /// Only for `cluster_rebuilt` and `cluster_ambiguous`: what the person needs to decide (job-iwj4.13). The same call with
+    /// a [`crate::Decision`] goes on.
+    pub undecided: Option<crate::kube_check::Undecided>,
 }
 
 impl Refusal {
     pub(crate) fn new(code: impl Into<String>, message: impl Into<String>) -> Refusal {
-        Refusal { code: code.into(), message: message.into() }
+        Refusal { code: code.into(), message: message.into(), undecided: None }
+    }
+
+    pub(crate) fn undecided(mut self, u: crate::kube_check::Undecided) -> Refusal {
+        self.undecided = Some(u);
+        self
     }
 
     fn from_fail(f: &partnerit_ssh::Fail) -> Refusal {
-        Refusal { code: f.kind.to_string(), message: f.message.clone() }
+        Refusal { code: f.kind.to_string(), message: f.message.clone(), undecided: None }
     }
 }
 

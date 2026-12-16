@@ -298,4 +298,25 @@ impl Registry {
             Ok(HostDeletion { host: gone })
         })
     }
+
+    /// A person deletes a cluster or a cloud account (job-iwj4.13): as [`Registry::delete_host`], with the same changes
+    /// (`host_unassigned` for each placement, then `host_deleted`; the server's deletion is kind-independent). The scopes and
+    /// the marks of its placements go with the record. A context or profile that reached it stays in its file and in this
+    /// core's memory until the knowledge of the record is removed; it never brings the record back by itself, because
+    /// only a link made by a person or an agent creates a record. A machine is [`Error::WrongKind`].
+    pub fn delete_target(&self, record: &str, by: &str) -> Result<HostDeletion> {
+        let by = validate_text("user identifier", by)?;
+        self.mutate(|st, now| {
+            let i = host_index(st, record)?;
+            if st.hosts[i].is_host() {
+                return Err(Error::WrongKind { host: record.to_string(), found: RecordKind::Host, needed: RecordKind::Cluster });
+            }
+            let gone = st.hosts.remove(i);
+            for s in &gone.systems {
+                push_change(st, now, ChangeKind::HostUnassigned { host: gone.id.clone(), system: s.clone() });
+            }
+            push_change(st, now, ChangeKind::HostDeleted { host: gone.id.clone(), deleted_by: by });
+            Ok(HostDeletion { host: gone })
+        })
+    }
 }

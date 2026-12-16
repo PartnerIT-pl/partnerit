@@ -232,6 +232,7 @@ import * as D from './desktop-mock'
 import * as F from './fixtures'
 import { kbPreview } from './kb-mock'
 import { accessPreview } from './access-mock'
+import { targetsPreview } from './targets-mock'
 import OMARCHY_THEMES from './omarchy-themes.json'
 import type { DesktopPalette } from '../desktop-theme'
 
@@ -511,6 +512,7 @@ const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppStat
   })
 /** The Systems view and the question about a new host: their commands and parameters are in kb-mock.ts. */
 const kbMock = kbPreview(q, standalone)
+const targetsMock = targetsPreview(q)
 /** The direct connections: the ways into a host and the person's own sessions; their parameters are in access-mock.ts. */
 const accessMock = accessPreview(q, {
   get: () => sessions,
@@ -696,6 +698,8 @@ mockIPC(
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
     if (kbAnswer) return kbAnswer.value
+    const targetsAnswer = targetsMock.handle(cmd, args)
+    if (targetsAnswer) return targetsAnswer.value
     const accessAnswer = accessMock.handle(cmd, args)
     if (accessAnswer) return accessAnswer.value
     switch (cmd) {

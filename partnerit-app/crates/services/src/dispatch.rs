@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, display, handover, inbox, kb_view, notes, rdp, rdp_view, registry, registry_person, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use crate::{access, access_probe, agents, audit_view, display, handover, inbox, kb_view, notes, rdp, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -148,6 +148,17 @@ pub const COMMANDS: &[&str] = &[
     "registry_host_update",
     "registry_host_delete_info",
     "registry_host_delete",
+    "registry_targets_list",
+    "registry_context_link",
+    "registry_profile_link",
+    "registry_target_place",
+    "registry_target_scope_set",
+    "registry_target_unplace",
+    "registry_target_production_set",
+    "registry_target_check",
+    "registry_target_collect",
+    "registry_target_delete_info",
+    "registry_target_delete",
     "kb_overview",
     "kb_document",
     "kb_notes",
@@ -183,6 +194,10 @@ pub struct Commands {
 }
 
 type Answer = Result<Box<RawValue>, ApiError>;
+
+fn yes() -> bool {
+    true
+}
 
 fn args<T: DeserializeOwned>(raw: &RawValue) -> Result<T, ApiError> {
     // `null` (no arguments) reads as an empty object, so a command whose arguments are all optional takes it.
@@ -733,6 +748,80 @@ impl Commands {
                 let a: A = args(raw)?;
                 done(registry_person::registry_host_delete(s, a.host_id, a.confirm_name).await)
             }
+            "registry_targets_list" => {
+                #[derive(Deserialize)]
+                struct A {
+                    #[serde(default = "yes")]
+                    discover: bool,
+                }
+                done(registry_targets::registry_targets_list(s, args::<A>(raw)?.discover).await)
+            }
+            "registry_context_link" => done(registry_targets::registry_context_link(s, args(raw)?).await),
+            "registry_profile_link" => done(registry_targets::registry_profile_link(s, args(raw)?).await),
+            "registry_target_place" => done(registry_targets::registry_target_place(s, args(raw)?).await),
+            "registry_target_scope_set" => done(registry_targets::registry_target_scope_set(s, args(raw)?).await),
+            "registry_target_unplace" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    record_id: String,
+                    system_id: String,
+                }
+                let a: A = args(raw)?;
+                done(registry_targets::registry_target_unplace(s, a.record_id, a.system_id).await)
+            }
+            "registry_target_production_set" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    record_id: String,
+                    #[serde(default)]
+                    system_id: Option<String>,
+                    production: bool,
+                }
+                let a: A = args(raw)?;
+                done(registry_targets::registry_target_production_set(s, a.record_id, a.system_id, a.production).await)
+            }
+            "registry_target_check" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    record_id: String,
+                    #[serde(default)]
+                    binding: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(registry_targets::registry_target_check(s, a.record_id, a.binding).await)
+            }
+            "registry_target_collect" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    record_id: String,
+                    #[serde(default)]
+                    system_id: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(registry_targets::registry_target_collect(s, a.record_id, a.system_id).await)
+            }
+            "registry_target_delete_info" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    record_id: String,
+                }
+                done(registry_targets::registry_target_delete_info(s, args::<A>(raw)?.record_id).await)
+            }
+            "registry_target_delete" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    record_id: String,
+                    confirm_name: String,
+                }
+                let a: A = args(raw)?;
+                done(registry_targets::registry_target_delete(s, a.record_id, a.confirm_name).await)
+            }
             "kb_overview" => done(kb_view::kb_overview(s).await),
             "kb_document" => {
                 let a: Target = args(raw)?;
@@ -980,9 +1069,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 139);
+        assert_eq!(COMMANDS.len(), 150);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 139);
+        assert_eq!(unique.len(), 150);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

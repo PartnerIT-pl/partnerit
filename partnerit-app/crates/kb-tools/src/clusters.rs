@@ -373,6 +373,7 @@ impl KnowledgeLayer {
         let req = ClusterRequest { system: system.as_ref().map(|s| s.id.clone()), context: str_arg(a, "context").map(str::to_string), collectors, refresh };
         let report = self.collect_cluster(Asker::Agent(&who), &cluster.id, &req).await.map_err(|r| fail(&r.code, r.message))?;
         let mut v = serde_json::to_value(&report).unwrap_or_default();
+        self.keep_collection(&cluster.id, "agent", v.clone());
         // The commands name the namespaces of every system; the audit log has them.
         if let Some(o) = v.as_object_mut() {
             let n = o.remove("commands").and_then(|c| c.as_array().map(Vec::len)).unwrap_or(0);
