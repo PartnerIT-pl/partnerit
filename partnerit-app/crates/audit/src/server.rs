@@ -30,9 +30,15 @@ pub struct Server {
     pub host_id: Option<String>,
 }
 
+/// A bound session: its address now, and the host id with the address it was given for.
+struct Entry {
+    label: String,
+    host_id: Option<(String, String)>,
+}
+
 #[derive(Default)]
 struct Bound {
-    map: HashMap<String, Server>,
+    map: HashMap<String, Entry>,
     order: VecDeque<String>,
 }
 
@@ -46,7 +52,8 @@ fn lock() -> std::sync::MutexGuard<'static, Bound> {
 }
 
 /// Binds the session `key` to the server at `address` (a host name, an address, `host:port` or an origin; see
-/// [`server_label`]). Binding again replaces the address (a web session moves between sites) and keeps the host id.
+/// [`server_label`]). Binding again replaces the address (a web session moves between sites). The host id counts only for
+/// the address it was given for: a page on another site is not that host, and it counts again when the session is back.
 /// An address that [`server_label`] refuses leaves the session without a server.
 pub fn bind_session(key: &str, address: &str) {
     let Some(label) = server_label(address) else {
@@ -58,7 +65,7 @@ pub fn bind_session(key: &str, address: &str) {
         s.label = label;
         return;
     }
-    b.map.insert(key.to_string(), Server { label, host_id: None });
+    b.map.insert(key.to_string(), Entry { label, host_id: None });
     b.order.push_back(key.to_string());
     while b.order.len() > MAX_BOUND {
         if let Some(old) = b.order.pop_front() {
@@ -67,10 +74,10 @@ pub fn bind_session(key: &str, address: &str) {
     }
 }
 
-/// Records the registry's host id of the session's server, when the session is bound.
+/// Records the registry's host id of the server the session is bound to now.
 pub fn bind_host_id(key: &str, host_id: &str) {
     if let Some(s) = lock().map.get_mut(key) {
-        s.host_id = Some(host_id.to_string());
+        s.host_id = Some((s.label.clone(), host_id.to_string()));
     }
 }
 
@@ -83,7 +90,10 @@ fn unbind(key: &str) {
 
 /// The server a session is bound to.
 pub fn server_of(key: &str) -> Option<Server> {
-    lock().map.get(key).cloned()
+    lock().map.get(key).map(|e| Server {
+        label: e.label.clone(),
+        host_id: e.host_id.as_ref().filter(|(label, _)| *label == e.label).map(|(_, id)| id.clone()),
+    })
 }
 
 /// The part of an address that is stored: a lower-case host and, when there is one that is not the scheme's default
@@ -168,12 +178,14 @@ mod tests {
     }
 
     #[test]
-    fn binding_again_moves_the_address_and_keeps_the_host_id() {
+    fn the_host_id_counts_only_for_the_address_it_was_given_for() {
         let key = "web-test-bind-again";
         bind_session(key, "https://one.example.test");
         bind_host_id(key, "host-fake-1");
         bind_session(key, "https://two.example.test");
-        assert_eq!(server_of(key), Some(Server { label: "two.example.test".into(), host_id: Some("host-fake-1".into()) }));
+        assert_eq!(server_of(key), Some(Server { label: "two.example.test".into(), host_id: None }), "another site is another server");
+        bind_session(key, "https://one.example.test/back");
+        assert_eq!(server_of(key), Some(Server { label: "one.example.test".into(), host_id: Some("host-fake-1".into()) }));
         bind_session(key, "/not a host");
         assert_eq!(server_of(key), None);
     }

@@ -1484,7 +1484,8 @@ pub(crate) fn observe_one(services: &Weak<Services>, systems: &Registry, evidenc
         }
         Ok(partnerit_systems::Observation::Known { name_changed: Some(_), host, .. }) => {
             eprintln!("[PartnerIT] host {} reports another machine name; nothing recorded", host.short_id());
-            Some(host.id)
+            // Perhaps a clone of the known host: the session's records keep the address and name no host.
+            None
         }
         Ok(partnerit_systems::Observation::Known { host, .. }) => {
             record_reach(systems, &host, core);
