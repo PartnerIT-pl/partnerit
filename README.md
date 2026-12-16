@@ -316,6 +316,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted), shared through the server | works |
 | Knowledge base | systems and hosts agents add as they find them, collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
+| Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them | in progress: the core's side is tested against k3s in a container; the agents' tools and the window's screens for it do not exist yet, so nothing links or reads a cluster |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
@@ -534,10 +535,19 @@ kubectl`, `minikube kubectl`), `helm`, `aws` and `eksctl`. Reading, dry runs and
 | `aws` | operations that start with `delete`, `terminate`, `deregister`, `remove`, `purge`, `stop`, `reboot` or `disable` (not tags, a processed queue message, a change set, or your own query or session); `s3 rb`, `s3 rm --recursive`, `s3 sync --delete`; single ones such as `kms schedule-key-deletion`; switching off deletion protection, backups, versioning or logs; opening a bucket, a snapshot, a database or a security group to everyone; scaling to 0 |
 | `eksctl`, `az`, `gcloud`, `gsutil` | only the plainly destructive ones: `delete`, `purge`, stopping a machine, recursive removal from storage |
 
-These commands are not measured, because PartnerIT runs nothing against your cluster or account. The hold shows the
+These commands are not measured: PartnerIT runs nothing against your cluster or account for a hold. The hold shows the
 objects the command names and its context, namespace, profile or region, or says that it names none and so uses the
 current one. The agent is told which command shows the effect without an approval, for example the same one with
 `--dry-run=server`.
+
+**The contexts of `kubectl`.** When the core starts and when you launch an agent, the core reads which contexts exist in
+the files of `KUBECONFIG` and in `~/.kube/config`: the names of contexts, clusters and namespaces and the addresses of the API
+servers. It runs `kubectl config view` for it and prints no other field, so no token, key or plugin argument reaches it, and
+it contacts no cluster. A file that did not change is not read again, and without `kubectl` on the core nothing is read.
+Each command is a record in the audit log ("Command run by the core to read a cluster"). Agents get `KUBECONFIG`,
+`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` as your login shell sets them, so their `kubectl` and `aws` use the same
+files as yours; on Windows these are the account's own variables. Linking a context to a cluster and reading the cluster is in
+progress.
 
 **Secrets.** `partnerit-secrets` has 57 rules for keys, tokens, passwords in configuration, URLs and command lines,
 Kubernetes `Secret` objects, Cisco and Juniper configurations, SNMP communities, SQL account statements, Redis and
@@ -847,6 +857,10 @@ The CLI must also be in `PARTNERIT_E2E_CLIS`; a name that matches no case there 
 | `e2e-keystore.sh` | the refresh token in gnome-keyring in a private D-Bus session |
 | `scripts/e2e-repos.sh`, `scripts/e2e-arch.sh` | the package repositories with real `dnf`, `apt` and `pacman` |
 
+The test of the Kubernetes collectors starts the control plane of k3s in a container (about 300 MiB, no published port):
+`docker pull rancher/k3s:v1.37.3-k3s1`, then `cargo test -p partnerit-kb-tools --test k3s -- --ignored --nocapture`. It prints
+SKIPPED without Docker or the image.
+
 Tests against a Windows machine are `cargo test … -- --ignored` cases that read `PARTNERIT_RDP_WIN_HOST` and related
 variables; each describes itself in its header.
 
@@ -875,6 +889,9 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
 - An agent CLI installed with nvm or a per-user npm prefix is found only when your login profile (`~/.profile`,
   `~/.bash_profile`, `~/.zprofile`) puts it on `PATH`: the core reads `PATH` from a non-interactive login shell, so a
   line in `~/.bashrc` behind its interactive guard does not count. Override it with `path = "..."` in `core.toml`.
+- `KUBECONFIG`, `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` are read from the same login shell at the start of the core:
+  set them in your login profile, not in `~/.bashrc`, and restart the core after a change. With `path` set in `core.toml` the
+  shell is not run, so they are not read either.
 - On a Windows core, install an agent CLI with its official installer or with npm. PartnerIT reads npm's `.cmd`
   launcher (and Pi installer's `pi.cmd`) and starts the program behind it, never through `cmd.exe`, so it refuses a
   batch file of any other shape. Claude Code's installer puts `claude.exe` in `%USERPROFILE%\.local\bin`; add that

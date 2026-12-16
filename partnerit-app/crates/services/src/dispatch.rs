@@ -965,6 +965,7 @@ mod tests {
             core: crate::services::test_core(),
             standalone: true,
             hooks: Default::default(),
+            kube: None,
         });
         crate::rt::block_on(manager.start()).unwrap();
         Commands { services, manager, gate, facets: Arc::new(FacetCache::default()) }

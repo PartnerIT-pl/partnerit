@@ -705,6 +705,8 @@ fn serve_main() -> i32 {
         resource_dir: std::env::current_exe().ok().and_then(|exe| partnerit_core::bundle_resource_dir(&exe)),
         env,
         hooks: test_hooks(&args),
+        // Not in a test build: the end-to-end scripts run it under the account of whoever tests.
+        kube: (!cfg!(feature = "test-driver")).then(|| partnerit_services::KubeSetup::from_env(|k| std::env::var_os(k))),
         login: config.server().map(|server| {
             #[allow(unused_mut)]
             let mut login = partnerit_core::login::LoginSettings::new(server, config.refresh_token().and_then(partnerit_core::login::RefreshTokenPlace::parse).unwrap_or(partnerit_core::login::RefreshTokenPlace::Window));

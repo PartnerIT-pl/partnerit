@@ -104,6 +104,8 @@ pub struct Settings {
     /// The environment of the programs in the core's terminals.
     pub env: Vec<(OsString, OsString)>,
     pub hooks: TestHooks,
+    /// Where the Kubernetes contexts of this machine are ([`partnerit_services::services::ServicesConfig::kube`]).
+    pub kube: Option<partnerit_services::KubeSetup>,
     /// The server and the login of the server mode; `None` is the standalone mode.
     pub login: Option<LoginSettings>,
     /// The transports the core accepts links over ([`config::Switches`]); a link over another is refused with the reason.
@@ -146,7 +148,7 @@ impl Program {
     /// only with a valid ticket (restored from the cache, renewed, or from the next login), and a core without one
     /// starts and waits for the login.
     pub async fn start(settings: Settings) -> io::Result<Program> {
-        let Settings { state_dir, data_dir, program, resource_dir, env, hooks, login, switches, wss_tls, display, web_local, work_mode } = settings;
+        let Settings { state_dir, data_dir, program, resource_dir, env, hooks, kube, login, switches, wss_tls, display, web_local, work_mode } = settings;
         #[cfg(feature = "test-driver")]
         let hooks = with_test_hooks(hooks, &data_dir);
         create_private_dir(&state_dir)?;
@@ -173,6 +175,7 @@ impl Program {
             core: core.clone(),
             standalone,
             hooks,
+            kube,
         });
         ui.set_services(&services);
         services.set_display_enabled(display);

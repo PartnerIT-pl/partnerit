@@ -59,6 +59,7 @@ impl Core {
             resource_dir: None,
             env: vec![("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()), ("LANG".into(), "C.UTF-8".into()), ("TERM".into(), "xterm-256color".into())],
             hooks,
+            kube: None,
             work_mode: partnerit_core::work_mode::WorkModeConfig::fixed(login.as_ref().map(|l| l.server.clone())),
             login,
             switches,

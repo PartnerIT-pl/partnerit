@@ -281,6 +281,11 @@ const AGENT_ENV: &[&str] = &[
     // Codex CLI's login variables (work package C1): `codex exec` is logged in by them without `auth.json`.
     "CODEX_API_KEY",
     "CODEX_ACCESS_TOKEN",
+    // Where kubectl and the AWS CLI keep their configuration: paths, no secrets (job-iwj4.4). An agent then sees the
+    // contexts the core found.
+    "KUBECONFIG",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -1051,6 +1056,9 @@ pub async fn start_with(
     gate.may_start_work()?;
     let cli = parse_cli(&request.cli)?;
     let running = services.require()?;
+    // The contexts of the agent's kubectl may have changed since the last launch. Beside the launch, which never waits
+    // for it; a file that did not change is not read.
+    running.discover_contexts();
     running.agents.start(manager, gate, cli, &request.directory, (request.cols, request.rows), extra).await
 }
 
@@ -1270,10 +1278,14 @@ mod tests {
                 "DBUS_SESSION_BUS_ADDRESS" => Some("unix:path=/run/user/1/bus".into()),
                 "TMUX" => Some("/tmp/tmux-1000/default,1,0".into()),
                 "CLAUDE_CODE_SESSION_ID" => Some("outer-session".into()),
+                "KUBECONFIG" => Some("/home/x/.kube/a".into()),
+                "AWS_SECRET_ACCESS" => Some("fake-not-real".into()),
                 _ => None,
             },
             &launch,
         );
+        assert_eq!(env.get("KUBECONFIG").map(String::as_str), Some("/home/x/.kube/a"));
+        assert!(!env.contains_key("AWS_CONFIG_FILE") && !env.contains_key("AWS_SECRET_ACCESS"));
         assert_eq!(env.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str), Some("unix:path=/run/user/1/bus"));
         assert_eq!(env.get("COPILOT_HOME").map(String::as_str), Some("/run/x/copilot-home"));
         assert!(!env.contains_key("TMUX") && !env.contains_key("CLAUDE_CODE_SESSION_ID"));

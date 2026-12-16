@@ -7,7 +7,9 @@
 //!
 //! **How.** The shell from the account database runs as a non-interactive login shell (`-l -c`) with a minimal clean
 //! environment, so the account's profile files run as they do for an SSH login; it prints `PATH` between two marker
-//! lines, so anything a profile prints (a banner, a message of the day) is ignored. Only `PATH` is read: no other
+//! lines, so anything a profile prints (a banner, a message of the day) is ignored. Besides `PATH` only the three names
+//! in [`CLI_FILES`] are read (job-iwj4.4): they say where `kubectl` and `aws` keep their configuration, they are paths and no
+//! secrets, and without them the core would look for clusters in another file than the person's shell. No other
 //! variable of the shell reaches the core, so the shell's own secrets (a token an rc file exports) stay out of it.
 //! The run has a time limit; a shell that fails, prints no path or hangs is killed with its process group and the
 //! caller gets the reason, to log it and use [`fallback_path`].
@@ -29,6 +31,21 @@ const OUTPUT_LIMIT: usize = 64 * 1024;
 
 const BEGIN: &str = "PARTNERIT-PATH-BEGIN";
 const END: &str = "PARTNERIT-PATH-END";
+const FILES_END: &str = "PARTNERIT-FILES-END";
+
+/// The variables that name the configuration files of `kubectl` and `aws`.
+pub const CLI_FILES: [&str; 3] = ["KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"];
+
+/// Longest value of one of [`CLI_FILES`].
+const MAX_FILE_VALUE: usize = 4096;
+
+/// What the login shell sets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoginEnvironment {
+    pub path: OsString,
+    /// Those of [`CLI_FILES`] that are set.
+    pub cli_files: Vec<(&'static str, OsString)>,
+}
 
 /// The search path of a started core when the shell gives none: the account's own `~/.local/bin` when it exists, then
 /// the system's directories.
@@ -43,15 +60,17 @@ pub fn fallback_path(account: &Account) -> OsString {
     path
 }
 
-/// The `PATH` the account's login shell sets, or why it could not be read (English, to be logged).
-pub fn from_login_shell(account: &Account) -> Result<OsString, String> {
+/// The `PATH` and the [`CLI_FILES`] the account's login shell sets, or why it could not be read (English, to be logged).
+pub fn from_login_shell(account: &Account) -> Result<LoginEnvironment, String> {
     let shell = account.shell.as_deref().ok_or("the account has no login shell in the account database")?;
     read_from(shell, account, SHELL_TIME_LIMIT)
 }
 
 /// [`from_login_shell`] with the shell and the time limit given.
-pub fn read_from(shell: &Path, account: &Account, limit: Duration) -> Result<OsString, String> {
-    let script = format!("printf '\\n{BEGIN}\\n%s\\n{END}\\n' \"$PATH\"");
+pub fn read_from(shell: &Path, account: &Account, limit: Duration) -> Result<LoginEnvironment, String> {
+    // The path and its end mark come first, so nothing in the other values can cost the core its path.
+    let files: String = CLI_FILES.iter().map(|n| format!(" \"${n}\"")).collect();
+    let script = format!("printf '\\n{BEGIN}\\n%s\\n{END}\\n%s\\n%s\\n%s\\n{FILES_END}\\n' \"$PATH\"{files}");
     let mut cmd = Command::new(shell);
     cmd.arg("-l").arg("-c").arg(&script);
     // A minimal clean environment: what a login sets by itself, nothing of the core's starter. `PATH` is only what a
@@ -124,8 +143,8 @@ fn kill_group(child: &std::process::Child) {
     unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
 }
 
-/// The line between the two marker lines of the shell's output.
-fn parse(out: &[u8]) -> Result<OsString, String> {
+/// The line between the two marker lines of the shell's output, and the lines of the files after it.
+fn parse(out: &[u8]) -> Result<LoginEnvironment, String> {
     use std::os::unix::ffi::OsStringExt;
     let mut lines = out.split(|b| *b == b'\n');
     let mut found = None;
@@ -140,7 +159,12 @@ fn parse(out: &[u8]) -> Result<OsString, String> {
             if path.is_empty() {
                 Err("the shell's PATH is empty".into())
             } else {
-                Ok(OsString::from_vec(path.to_vec()))
+                let rest: Vec<&[u8]> = lines.take(CLI_FILES.len() + 1).collect();
+                // A value with a line break moves the mark: then none is taken.
+                let files = rest.split_last().filter(|(end, files)| **end == FILES_END.as_bytes() && files.len() == CLI_FILES.len()).map(|(_, f)| f).unwrap_or_default();
+                let usable = |v: &[u8]| !v.is_empty() && v.len() <= MAX_FILE_VALUE && !v.iter().any(u8::is_ascii_control);
+                let cli_files = CLI_FILES.iter().zip(files).filter(|(_, v)| usable(v)).map(|(n, v)| (*n, OsString::from_vec(v.to_vec()))).collect();
+                Ok(LoginEnvironment { path: OsString::from_vec(path.to_vec()), cli_files })
             }
         }
         _ => Err("the shell did not print its path".into()),
@@ -159,7 +183,7 @@ mod tests {
     /// `super::read_from`, tried again while the script is "Text file busy" (ETXTBSY). The tests run in threads of one
     /// process: a child that another thread forks between `fork` and `exec` still holds the write handle of the script
     /// this test has just written, and the kernel refuses to execute a file open for writing. It lasts moments.
-    fn read_from(shell: &Path, account: &Account, limit: Duration) -> Result<OsString, String> {
+    fn read_from(shell: &Path, account: &Account, limit: Duration) -> Result<LoginEnvironment, String> {
         let mut tries = 0;
         loop {
             let r = super::read_from(shell, account, limit);
@@ -185,8 +209,9 @@ mod tests {
     fn the_path_a_login_shell_sets_is_read() {
         let d = tempfile::tempdir().unwrap();
         let sh = fake_shell(d.path(), "[ \"$1\" = -l ] && [ \"$2\" = -c ] || exit 3\nPATH=/opt/tools/bin:$PATH\nexport SECRET=hidden\neval \"$3\"");
-        let path = read_from(&sh, &account(d.path()), Duration::from_secs(5)).unwrap();
-        let path = path.to_string_lossy().into_owned();
+        let env = read_from(&sh, &account(d.path()), Duration::from_secs(5)).unwrap();
+        assert_eq!(env.cli_files, []);
+        let path = env.path.to_string_lossy().into_owned();
         assert!(path.starts_with("/opt/tools/bin:"), "{path}");
         assert!(!path.contains("hidden"));
     }
@@ -195,7 +220,18 @@ mod tests {
     fn a_banner_of_the_profile_is_ignored() {
         let d = tempfile::tempdir().unwrap();
         let sh = fake_shell(d.path(), "echo 'Welcome to the server'\necho 'PATH=/not/this'\nPATH=/real/bin:/usr/bin\neval \"$3\"\necho 'bye'");
-        assert_eq!(read_from(&sh, &account(d.path()), Duration::from_secs(5)).unwrap(), OsString::from("/real/bin:/usr/bin"));
+        assert_eq!(read_from(&sh, &account(d.path()), Duration::from_secs(5)).unwrap().path, OsString::from("/real/bin:/usr/bin"));
+    }
+
+    #[test]
+    fn the_files_of_kubectl_and_aws_are_read_and_nothing_else() {
+        let d = tempfile::tempdir().unwrap();
+        let sh = fake_shell(d.path(), "PATH=/usr/bin\nKUBECONFIG=/home/x/.kube/a:/home/x/.kube/b\nAWS_CONFIG_FILE='/srv/aws config'\nAWS_PROFILE=other\nAWS_SECRET_ACCESS_KEY=fake-not-real\neval \"$3\"");
+        let env = read_from(&sh, &account(d.path()), Duration::from_secs(5)).unwrap();
+        assert_eq!(env.cli_files, [("KUBECONFIG", "/home/x/.kube/a:/home/x/.kube/b".into()), ("AWS_CONFIG_FILE", "/srv/aws config".into())]);
+        // A value that is no path costs the files, never the search path.
+        let sh = fake_shell(d.path(), "PATH=/usr/bin\nKUBECONFIG='/a\n/b'\neval \"$3\"");
+        assert_eq!(read_from(&sh, &account(d.path()), Duration::from_secs(5)).unwrap(), LoginEnvironment { path: "/usr/bin".into(), cli_files: vec![] });
     }
 
     #[test]
@@ -204,7 +240,7 @@ mod tests {
         // The test's own variable must not reach the shell: the script puts it into the path when it does.
         std::env::set_var("PARTNERIT_TEST_LEAK", "leaked");
         let sh = fake_shell(d.path(), "PATH=\"${PARTNERIT_TEST_LEAK:-clean}:/usr/bin\"\neval \"$3\"");
-        assert_eq!(read_from(&sh, &account(d.path()), Duration::from_secs(5)).unwrap(), OsString::from("clean:/usr/bin"));
+        assert_eq!(read_from(&sh, &account(d.path()), Duration::from_secs(5)).unwrap().path, OsString::from("clean:/usr/bin"));
     }
 
     #[test]

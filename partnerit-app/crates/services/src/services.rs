@@ -143,6 +143,8 @@ pub struct Running {
     kb_watcher: Option<tokio::task::JoinHandle<()>>,
     /// Records the way in (an access entry) of every session after an agent's successful connect.
     connection_recorder: Option<tokio::task::JoinHandle<()>>,
+    /// The discoveries of Kubernetes contexts that still run ([`Running::discover_contexts`]).
+    discoveries: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// The MCP socket; taken (and so stopped) first when the services stop.
     server: Mutex<Option<ServerHandle>>,
     pub mcp_dir: PathBuf,
@@ -177,6 +179,17 @@ pub struct Running {
 }
 
 impl Running {
+    /// Looks for the Kubernetes contexts of this machine in the files that changed, beside whatever called it: names and
+    /// addresses, without contact with a cluster (`partnerit_kb_tools::kube`).
+    pub(crate) fn discover_contexts(&self) {
+        let Some(layer) = self.knowledge.clone().filter(|l| l.has_kube()) else { return };
+        let mut running = lock(&self.discoveries);
+        running.retain(|d| !d.is_finished());
+        running.push(rt::spawn(async move {
+            layer.discover_contexts(partnerit_kb_tools::Asker::Core).await;
+        }));
+    }
+
     /// Remembers a host a connect recorded (see [`crate::registry::keep_observed`]).
     pub(crate) fn note_observed(&self, view: crate::registry::LookupView) {
         crate::registry::keep_observed(&mut lock(&self.observed), view);
@@ -273,6 +286,9 @@ pub struct ServicesConfig {
     /// The standalone work mode: no login, no server, no synchronisation.
     pub standalone: bool,
     pub hooks: TestHooks,
+    /// The `kubectl` of this machine and its kubeconfig files. `None`: the services know no Kubernetes context. The program
+    /// `partnerit-core` fills it in from its environment; a test must not read the files of the account it runs under.
+    pub kube: Option<partnerit_kb_tools::KubeSetup>,
 }
 
 /// The owner of the services (managed by Tauri as `Arc<Services>`).
@@ -285,6 +301,7 @@ pub struct Services {
     program: PathBuf,
     core: CoreContext,
     hooks: TestHooks,
+    kube: Option<partnerit_kb_tools::KubeSetup>,
     gate: Arc<Gate>,
     /// Everything the application records goes below it: the data directory of the work mode in force.
     data_dir: PathBuf,
@@ -412,7 +429,7 @@ fn end_code(reason: partnerit_auth::EndReason) -> &'static str {
 impl Services {
     /// `data_dir` is the directory of the work mode in force (`settings::data_dir_for`).
     pub fn new(config: ServicesConfig) -> Arc<Services> {
-        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, program, core, standalone, hooks } = config;
+        let ServicesConfig { ui, gate, manager, data_dir, runtime_dir, resource_dir, program, core, standalone, hooks, kube } = config;
         let operator = {
             let ui = ui.clone();
             Operator::new(Arc::new(move || ui.attached()), Arc::new(partnerit_secrets::AuditRedactor))
@@ -426,6 +443,7 @@ impl Services {
             program,
             core,
             hooks,
+            kube,
             gate,
             data_dir,
             runtime_dir,
@@ -1054,6 +1072,9 @@ impl Services {
                         // The layer records a new host while the connect runs (its `knowledge` field), before the
                         // observer below sees the connect finish; it announces the host, the observer then finds it known.
                         layer.set_core(core_ref(&self.core));
+                        if let Some(setup) = &self.kube {
+                            layer.set_kube(setup.clone());
+                        }
                         let me = self.me.clone();
                         layer.on_new_host(Arc::new(move |host| announce_recorded(&me, host)));
                         let me = self.me.clone();
@@ -1174,7 +1195,7 @@ impl Services {
             (Ok(_), Some(systems), Some(kb)) => crate::registry_refresh::start(self, systems.clone(), kb.clone(), &device),
             _ => None,
         };
-        Ok(Arc::new(Running {
+        let running = Arc::new(Running {
             handover,
             rdp,
             vnc,
@@ -1190,6 +1211,7 @@ impl Services {
             knowledge,
             kb_watcher,
             connection_recorder,
+            discoveries: Mutex::default(),
             server: Mutex::new(Some(server)),
             mcp_dir,
             panel,
@@ -1208,7 +1230,9 @@ impl Services {
             login_user: user,
             observed: Mutex::new(Vec::new()),
             added_systems: Mutex::new(Vec::new()),
-        }))
+        });
+        running.discover_contexts();
+        Ok(running)
     }
 
     /// Opens the queue and the feeder and starts the two threads of the synchronisation (see `sync.rs`).
@@ -1287,6 +1311,10 @@ impl Services {
             }
             if let Some(w) = &r.connection_recorder {
                 w.abort();
+            }
+            // Ends a `kubectl` that still runs, and releases the knowledge base and the registry.
+            for d in lock(&r.discoveries).drain(..) {
+                d.abort();
             }
             if let Some(o) = &r.observer {
                 o.abort();
@@ -1771,6 +1799,7 @@ mod tests {
             core: test_core(),
             standalone: true,
             hooks: Default::default(),
+            kube: None,
         });
         assert_eq!(services.take_login_method(), "stored");
         services.note_interactive_login();
@@ -1779,6 +1808,57 @@ mod tests {
         services.note_delegated_login();
         assert_eq!(services.take_login_method(), "delegated");
         assert_eq!(services.take_login_method(), "stored");
+    }
+
+    /// The services look for the Kubernetes contexts beside their start: a `kubectl` that answers late delays neither the start
+    /// nor the stop (job-iwj4.4).
+    #[cfg(unix)]
+    #[test]
+    fn the_contexts_are_found_beside_the_start_and_a_slow_kubectl_holds_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let (kubectl, config) = (dir.path().join("kubectl"), dir.path().join("config"));
+        std::fs::write(&config, "c\tdemo\tdemo\t\ns\tdemo\thttps://k8s.example.test:6443\n").unwrap();
+        // Answers the first time and then not any more.
+        std::fs::write(&kubectl, format!("#!/bin/sh\n[ -e {d}/ran ] && sleep 60\ntouch {d}/ran\ncat \"$4\"\n", d = dir.path().display())).unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program = partnerit_kb_tools::local::LocalProgram { program: kubectl.into(), env: Vec::new(), directory: None };
+        let kube = partnerit_kb_tools::KubeSetup { program, files: vec![config.clone()], home: None, default_file: None };
+        let manager = Arc::new(Manager::new(Vec::new(), std::path::PathBuf::from("/")));
+        rt::handle().block_on(manager.start()).map_err(|e| e.code).unwrap();
+        let services = Services::new(ServicesConfig {
+            ui: Arc::new(crate::ui::NoUi),
+            gate: Gate::new(true),
+            manager,
+            data_dir: dir.path().join("data"),
+            runtime_dir: dir.path().join("run"),
+            resource_dir: None,
+            program: dir.path().join("bin/partnerit-core"),
+            core: test_core(),
+            standalone: true,
+            hooks: Default::default(),
+            kube: Some(kube),
+        });
+        services.want();
+        rt::handle().block_on(services.start());
+        let running = services.running().expect("the services run");
+        let layer = running.knowledge.clone().expect("the knowledge layer");
+        let until = Instant::now() + Duration::from_secs(10);
+        while layer.contexts().contexts.is_empty() {
+            assert!(Instant::now() < until, "the context was not found");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(layer.contexts().contexts[0].context, "demo");
+        drop(layer);
+        // The file changed; this reading hangs when the services stop.
+        std::fs::write(&config, "c\tother\tdemo\t\n").unwrap();
+        running.discover_contexts();
+        drop(running);
+        std::thread::sleep(Duration::from_millis(200));
+        let stopping = Instant::now();
+        services.stop_blocking("the test ended", "test");
+        assert!(stopping.elapsed() < Duration::from_secs(4), "{:?}", stopping.elapsed());
     }
 
     fn status(session: Option<&str>) -> Status {

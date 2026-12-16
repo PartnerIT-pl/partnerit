@@ -6,23 +6,28 @@
 //! the reason is logged. The core calls [`choose`] once at its start and puts the result into its own `PATH`, which
 //! its terminals, its agent launches and the CLI detection all read, so one place decides for every way a core starts
 //! (the window, `stdio`, the front's `partnerit-core@.service`).
+//!
+//! The same run of the shell gives the configuration files of `kubectl` and `aws` ([`login_path::CLI_FILES`]). With the `path`
+//! setting the shell is not run (it may be the reason for the setting), so the files are then those of the core's own
+//! environment, or the tools' defaults.
 
-use partnerit_link::login_path;
+use partnerit_link::login_path::{self, LoginEnvironment};
 use partnerit_link::start::Account;
 use std::ffi::OsString;
 
-/// The path the core's programs get and a line saying where it comes from (for the core's log).
-pub fn choose(configured: Option<&str>, account: &Account, read_shell: impl FnOnce(&Account) -> Result<OsString, String>) -> (OsString, String) {
+/// What the core's programs get and a line saying where it comes from (for the core's log).
+pub fn choose(configured: Option<&str>, account: &Account, read_shell: impl FnOnce(&Account) -> Result<LoginEnvironment, String>) -> (LoginEnvironment, String) {
+    let only = |path: OsString| LoginEnvironment { path, cli_files: Vec::new() };
     if let Some(path) = configured {
-        return (path.into(), "the PATH is the `path` setting".into());
+        return (only(path.into()), "the PATH is the `path` setting".into());
     }
     match read_shell(account) {
-        Ok(path) => (path, "the PATH is the one of the account's login shell".into()),
-        Err(why) => (login_path::fallback_path(account), format!("the PATH of the account's login shell could not be read, the fixed PATH is used: {why}")),
+        Ok(env) => (env, "the PATH is the one of the account's login shell".into()),
+        Err(why) => (only(login_path::fallback_path(account)), format!("the PATH of the account's login shell could not be read, the fixed PATH is used: {why}")),
     }
 }
 
-/// [`choose`] with the account's login shell, and the result set as this process's `PATH`. Call it before the core
+/// [`choose`] with the account's login shell, and the result set in this process's environment. Call it before the core
 /// starts threads: changing the environment of a running multithreaded process is not safe.
 pub fn apply(configured: Option<&str>) -> String {
     let account = match Account::current() {
@@ -30,8 +35,11 @@ pub fn apply(configured: Option<&str>) -> String {
         // Without the account database there is nothing to read: the starter's bootstrap path stays.
         Err(e) => return format!("the account could not be read, the PATH stays as it was started: {e}"),
     };
-    let (path, source) = choose(configured, &account, login_path::from_login_shell);
-    std::env::set_var("PATH", path);
+    let (env, source) = choose(configured, &account, login_path::from_login_shell);
+    std::env::set_var("PATH", env.path);
+    for (name, value) in env.cli_files {
+        std::env::set_var(name, value);
+    }
     source
 }
 
@@ -45,22 +53,23 @@ mod tests {
 
     #[test]
     fn the_setting_wins_and_the_shell_is_not_run() {
-        let (path, why) = choose(Some("/set/bin"), &account(), |_| panic!("the shell must not run"));
-        assert_eq!(path, OsString::from("/set/bin"));
+        let (env, why) = choose(Some("/set/bin"), &account(), |_| panic!("the shell must not run"));
+        assert_eq!(env, LoginEnvironment { path: "/set/bin".into(), cli_files: vec![] });
         assert!(why.contains("`path` setting"), "{why}");
     }
 
     #[test]
     fn without_the_setting_the_login_shell_gives_the_path() {
-        let (path, why) = choose(None, &account(), |_| Ok("/shell/bin:/usr/bin".into()));
-        assert_eq!(path, OsString::from("/shell/bin:/usr/bin"));
+        let shell = LoginEnvironment { path: "/shell/bin:/usr/bin".into(), cli_files: vec![("KUBECONFIG", "/home/x/.kube/a".into())] };
+        let (env, why) = choose(None, &account(), |_| Ok(shell.clone()));
+        assert_eq!(env, shell);
         assert!(why.contains("login shell"), "{why}");
     }
 
     #[test]
     fn a_shell_that_fails_leaves_the_fixed_path_with_the_reason() {
-        let (path, why) = choose(None, &account(), |_| Err("it hung".into()));
-        assert_eq!(path, OsString::from("/usr/local/bin:/usr/bin:/bin"));
+        let (env, why) = choose(None, &account(), |_| Err("it hung".into()));
+        assert_eq!(env.path, OsString::from("/usr/local/bin:/usr/bin:/bin"));
         assert!(why.contains("fixed PATH") && why.contains("it hung"), "{why}");
     }
 }

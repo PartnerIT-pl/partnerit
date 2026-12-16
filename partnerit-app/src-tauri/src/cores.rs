@@ -1128,6 +1128,7 @@ pub(crate) mod tests {
                     resource_dir: None,
                     env: vec![("PATH".into(), "/usr/bin:/bin".into())],
                     hooks: Default::default(),
+                    kube: None,
                     work_mode: partnerit_core::work_mode::WorkModeConfig::fixed(server.map(str::to_string)),
                     login,
                     switches: Switches { ssh: false, wss: true },

@@ -56,3 +56,6 @@ pub mod web_person;
 pub mod web_prompts;
 pub mod web_relay;
 pub mod web_view;
+
+/// What [`services::ServicesConfig::kube`] takes, for the programs that make the services.
+pub use partnerit_kb_tools::KubeSetup;
