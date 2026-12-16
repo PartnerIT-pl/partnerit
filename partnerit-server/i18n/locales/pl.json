@@ -458,8 +458,8 @@
   },
   "incidentState": {
     "open": "Otwarty",
-    "confirmed": "Potwierdzony",
-    "dismissed": "Odrzucony",
+    "confirmed": "Prawdziwy sekret",
+    "dismissed": "To nie wyciek",
     "rejected": "Nieprzyjęty przez serwer"
   },
   "incidentEvent": {
@@ -671,8 +671,8 @@
     "web_crashed": "Strona uległa awarii",
     "web_disconnect": "Sesja web rozłączona",
     "web_ended": "Sesja web zakończona",
-    "incident_confirmed": "Incydent potwierdzony",
-    "incident_dismissed": "Incydent odrzucony",
+    "incident_confirmed": "Decyzja o incydencie: prawdziwy sekret",
+    "incident_dismissed": "Decyzja o incydencie: to nie wyciek",
     "incident_reopened": "Cofnięcie decyzji o incydencie",
     "work_mode_changed": "Zmiana trybu pracy",
     "kb_settings_changed": "Zmiana ustawień zbierania wiedzy",

@@ -458,8 +458,8 @@
   },
   "incidentState": {
     "open": "Open",
-    "confirmed": "Confirmed",
-    "dismissed": "Dismissed",
+    "confirmed": "Real secret",
+    "dismissed": "Not a leak",
     "rejected": "Refused by the server"
   },
   "incidentEvent": {
@@ -671,9 +671,9 @@
     "web_crashed": "Web page crashed",
     "web_disconnect": "Web session disconnected",
     "web_ended": "Web session ended",
-    "incident_confirmed": "Incident confirmed",
-    "incident_dismissed": "Incident dismissed",
-    "incident_reopened": "Incident decision taken back",
+    "incident_confirmed": "Incident decided: real secret",
+    "incident_dismissed": "Incident decided: not a leak",
+    "incident_reopened": "Incident decision undone",
     "work_mode_changed": "Work mode changed",
     "kb_settings_changed": "Knowledge base collection settings changed",
     "system_deleted": "System deleted",
