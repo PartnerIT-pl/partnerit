@@ -40,6 +40,8 @@
 
 pub mod add;
 pub mod clusters;
+pub mod aws;
+pub mod aws_check;
 pub mod collect;
 mod connection;
 mod hook;
@@ -62,6 +64,8 @@ use partnerit_secrets::IncidentSink;
 use partnerit_ssh::SshManager;
 
 pub use collect::{wrapped_command, Caller, CollectReport, CollectRequest, CollectorReport, Refusal, Status, COLLECT_TOOL, PLATFORM_PROBE};
+pub use aws::{AwsSetup, LinkedAccountSystem, LinkedProfile, ProfileView, Profiles};
+pub use aws_check::{AccountReport, AccountRequest, ClusterAccount, LinkedAccount, ProfileCheck, ProfileLink};
 pub use kube::{Asker, CommandRun, ContextView, Contexts, KubeSetup, LinkedContext, LinkedSystem};
 pub use kube_check::{ClusterReport, ClusterRequest, ContextCheck, Decision, LinkRequest, Linked};
 pub use layer::{KnowledgeLayer, NewHostCallback, NewSystemCallback, Options};
@@ -99,7 +103,7 @@ pub fn register_tools_with(
     settings: Settings,
     options: Options,
 ) -> Result<Arc<KnowledgeLayer>, RegistryError> {
-    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default() });
+    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default(), aws: Default::default() });
     tools::register(registry, &layer)?;
     // Without a hook the connect result is as before; a second layer does not replace the first.
     ssh.set_connect_hook(layer.clone());

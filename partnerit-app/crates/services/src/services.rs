@@ -179,14 +179,15 @@ pub struct Running {
 }
 
 impl Running {
-    /// Looks for the Kubernetes contexts of this machine in the files that changed, beside whatever called it: names and
-    /// addresses, without contact with a cluster (`partnerit_kb_tools::kube`).
+    /// Looks for the Kubernetes contexts and the AWS profiles of this machine in the files that changed, beside whatever called it:
+    /// names and addresses, without contact with a cluster or an account (`partnerit_kb_tools::kube`, `::aws`).
     pub(crate) fn discover_contexts(&self) {
-        let Some(layer) = self.knowledge.clone().filter(|l| l.has_kube()) else { return };
+        let Some(layer) = self.knowledge.clone().filter(|l| l.has_kube() || l.has_aws()) else { return };
         let mut running = lock(&self.discoveries);
         running.retain(|d| !d.is_finished());
         running.push(rt::spawn(async move {
             layer.discover_contexts(partnerit_kb_tools::Asker::Core).await;
+            layer.discover_profiles(partnerit_kb_tools::Asker::Core).await;
         }));
     }
 
@@ -1074,6 +1075,9 @@ impl Services {
                         layer.set_core(core_ref(&self.core));
                         if let Some(setup) = &self.kube {
                             layer.set_kube(setup.clone());
+                            // The AWS files are read where the kubeconfig files are: a build that discovers nothing for kubectl reads
+                            // no file of the person for aws either.
+                            layer.set_aws(partnerit_kb_tools::AwsSetup::following(setup, |k| std::env::var_os(k)));
                         }
                         // The pre-tool hook corrects a kubectl command without a context and names the cluster of a held one.
                         host.set_cluster_knowledge(Arc::new(partnerit_kb_tools::ClusterGuide(layer.clone())));

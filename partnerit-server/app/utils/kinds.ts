@@ -136,6 +136,7 @@ export const AUDIT_KINDS = [
   'kb_cluster_linked',
   'kb_cluster_placed',
   'kb_scope_extended',
+  'kb_account_linked',
   'kb_fact_added',
   'kb_person_note_added',
   'kb_person_note_edited',

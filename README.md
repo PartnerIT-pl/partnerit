@@ -321,6 +321,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Knowledge base | systems and hosts agents add as they find them, collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
 | Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); the window has no screens for it yet |
+| AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; the agents' tools and the window's screens for it do not exist yet, so nothing links or reads an account |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
@@ -550,7 +551,7 @@ command shows the effect without an approval, for example the same one with `--d
 the files of `KUBECONFIG` and in `~/.kube/config`: the names of contexts, clusters and namespaces and the addresses of the API
 servers. It runs `kubectl config view` for it and prints no other field, so no token, key or plugin argument reaches it, and
 it contacts no cluster. A file that did not change is not read again, and without `kubectl` on the core nothing is read.
-Each command is a record in the audit log ("Command run by the core to read a cluster"). Agents get `KUBECONFIG`,
+Each command is a record in the audit log ("Command run by the core to read a cluster or an account"). Agents get `KUBECONFIG`,
 `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` as your login shell sets them, so their `kubectl` and `aws` use the same
 files as yours; on Windows these are the account's own variables.
 
@@ -579,6 +580,15 @@ expired, the agent is told to ask you.
 command that names no context does not run in the agent's shell. The agent gets the list of clusters and the corrected command
 instead. The same happens to a command that switches the current context, and to a context that now points at another server
 than the checked one.
+
+**The profiles of `aws`.** In the same way the core reads `~/.aws/config` (or `AWS_CONFIG_FILE`) in its own process, without
+running `aws` and without contacting AWS: the names of profiles and, of each, the region, the account and role of an SSO
+or role profile, and how it logs in (SSO, role, instance, helper program or keys). Keys, the text of a credential helper and
+the SSO cache are never read; of the credentials file only the names of its sections. When a profile is linked, the core runs
+`aws sts get-caller-identity` and `aws iam list-account-aliases` with that profile; a collection adds `aws eks list-clusters`,
+`aws eks describe-cluster` and `aws resourcegroupstaggingapi get-resources`. Every call is read-only and free of charge; it
+shows in CloudTrail as the profile's own. An expired SSO login is a state with the command for you to run: PartnerIT never
+starts `aws sso login`. Linking a profile and collecting an account are in progress (see the table above).
 
 **Secrets.** `partnerit-secrets` has 57 rules for keys, tokens, passwords in configuration, URLs and command lines,
 Kubernetes `Secret` objects, Cisco and Juniper configurations, SNMP communities, SQL account statements, Redis and
@@ -895,6 +905,11 @@ The CLI must also be in `PARTNERIT_E2E_CLIS`; a name that matches no case there 
 The test of the Kubernetes collectors starts the control plane of k3s in a container (about 300 MiB, no published port):
 `docker pull rancher/k3s:v1.37.3-k3s1`, then `cargo test -p partnerit-kb-tools --test k3s -- --ignored --nocapture`. It prints
 SKIPPED without Docker or the image.
+
+The test of the AWS collectors runs moto (an emulated AWS, 512 MiB, port on 127.0.0.1 only) and the AWS CLI in containers:
+`docker pull motoserver/moto:5.2.7 amazon/aws-cli:2.44.1`, then `cargo test -p partnerit-kb-tools --test moto -- --ignored
+--nocapture`. It checks with moto's own record of requests that only the five reads were made, and prints SKIPPED without
+Docker, `curl` or the images.
 
 Tests against a Windows machine are `cargo test … -- --ignored` cases that read `PARTNERIT_RDP_WIN_HOST` and related
 variables; each describes itself in its header.
