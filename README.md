@@ -196,7 +196,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-server-system-dark.png">
-    <img alt="The server's page of the system Billing, marked with a prefix collision: its prefix, area and first and last seen times, links to its incidents, issues and audit records, and a table of four hosts with their addresses, SSH host keys or RDP certificate and the number of current facts" src="branding/screenshot-server-system-light.png" width="720">
+    <img alt="The server's page of the system Billing, marked with a prefix collision: its prefix, area and first and last seen times, links to its incidents, issues and audit records, and the first three of its four hosts with their addresses, SSH host keys or RDP certificate and the number of collected facts, each marked Duplicate keys with the host that has the same key" src="branding/screenshot-server-system-light.png" width="720">
   </picture>
 
 **Agents.** PartnerIT starts the agent's own CLI in one of its terminals and gives it PartnerIT's tools through an MCP
@@ -531,7 +531,7 @@ records of every device are on the server's `/audit` pages, and the manager's in
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-server-report-dark.png">
-  <img alt="The server's incidents report: 70 incidents (67 detections, 2 outputs too large to check, 1 refused by the server), 90 occurrences, and bar tables by state (41 confirmed, 19 dismissed, 9 open, 1 refused) and by route" src="branding/screenshot-server-report-light.png" width="720">
+  <img alt="The server's incidents report: 75 incidents (72 detections, 2 outputs too large to check, 1 refused by the server), 93 occurrences, and bar tables by state (41 confirmed, 19 dismissed, 14 open, 1 refused) and by route, from the result of a tool, the prompt of the user and the tool of Claude Code down" src="branding/screenshot-server-report-light.png" width="720">
 </picture>
 </details>
 
