@@ -7,7 +7,8 @@
 //!   window and the user's switches ([`settings`]) bound what runs.
 //! - **Tools** ([`tools`]): `kb_collect`, `kb_system`, `kb_search`, `kb_note`, and `kb_fact`, with which an agent records
 //!   at once what it learned about a host's architecture during any work, kept beside the collected facts with its
-//!   source and audited as `kb_fact_added`.
+//!   source and audited as `kb_fact_added`; `kb_add_system` and `kb_add_host` ([`add`]), with which an agent adds a system
+//!   and hosts it found to the registry, without a connection.
 //! - **Digest after a connect** ([`hook`]): the `knowledge` field of `tmux_ssh_connect`'s result (the SSH manager's
 //!   connect hook): the digest, the open issues, how old the facts are, and the instruction to call `kb_collect` when
 //!   nothing or only old facts are known. The connect types nothing more than before.
@@ -31,6 +32,7 @@
 //!
 //! Not here: the window's wiring of the sources (`partnerit-services`) and the view of the documents.
 
+pub mod add;
 pub mod collect;
 mod connection;
 mod hook;
@@ -49,12 +51,12 @@ use partnerit_secrets::IncidentSink;
 use partnerit_ssh::SshManager;
 
 pub use collect::{wrapped_command, Caller, CollectReport, CollectRequest, CollectorReport, Refusal, Status, COLLECT_TOOL, PLATFORM_PROBE};
-pub use layer::{KnowledgeLayer, NewHostCallback, Options};
+pub use layer::{KnowledgeLayer, NewHostCallback, NewSystemCallback, Options};
 pub use settings::{Effective, Settings, SettingsTarget, Switches, SETTINGS_FILE};
 pub use sources::{Connection, FarEnd, PsOutput, SessionSource, SourceFail};
 pub use tools::TOOL_NAMES;
 
-/// Builds the knowledge layer, attaches it to the SSH manager as its connect hook and registers the five tools, with
+/// Builds the knowledge layer, attaches it to the SSH manager as its connect hook and registers the tools, with
 /// the default [`Options`] and the settings file next to the knowledge base. Returns the layer (for the window's
 /// settings and views).
 pub fn register_tools(
@@ -83,7 +85,7 @@ pub fn register_tools_with(
     settings: Settings,
     options: Options,
 ) -> Result<Arc<KnowledgeLayer>, RegistryError> {
-    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), sources: Default::default(), core: Default::default() });
+    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default() });
     tools::register(registry, &layer)?;
     // Without a hook the connect result is as before; a second layer does not replace the first.
     ssh.set_connect_hook(layer.clone());

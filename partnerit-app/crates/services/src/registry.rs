@@ -18,6 +18,13 @@
 //! `collision` means the prefix is used by another system (the same machine in another system is information, not a
 //! collision; job-1tm.2 adds `placed` to the candidate, true when this host already has that system); `local` means this workstation has the system already. Offline the lookup is `not_known_now` and nothing waits.
 //!
+//! The payload also has `connected` (false while nobody has connected to the host), `added_by_agent` (an `AddedRow`, see
+//! below, or `null`) and `system_ids`. An agent adds a host without a connection with `kb_add_host` (job-68v7): the event
+//! is sent when the host is added (`connected` false), and again at its first connection, when the server can be asked
+//! about its fingerprints.
+//!
+//! `registry_system_added`, sent after an agent created a system (`kb_add_system`): the `SystemHead` of the system.
+//!
 //! # Commands
 //!
 //! - `registry_lookup_host {hostId}` → `{host_id, lookup}` as in the event (asks the server again; for a host
@@ -58,6 +65,11 @@
 //!   in several systems is listed in `hosts` of each of them, as the same `HostRow`. `reachable_from` of a `HostRow` is
 //!   `[{instance, host, account, last_connected}]`, the cores the host is reached from, newest connection first
 //!   (`host` and `account` are those of the core's computer and account; the core of the payload is this core).
+//!   `connected` of a `HostRow` is false while nobody has connected to the host: an agent wrote its address down.
+//!   `added_by_agent` of a `HostRow` and a `SystemRow` is `{agent, at, why}|null`: the agent (`<cli>:<conversation id>`)
+//!   that added the record, when, and the reason it gave (the agent's text, shown as data).
+//! - `registry_systems_observed` → `[SystemHead]`, the latest systems agents created in this login (32 at most, oldest
+//!   first), for a page that missed `registry_system_added`.
 //! - `registry_hosts_observed` → `[LookupView]`, the latest hosts a connect recorded in this login (32 at most, oldest
 //!   first, each once, as the event carried them): the page reads them after a gap in its link, because the event is
 //!   sent once.
@@ -128,6 +140,7 @@ use crate::services::Services;
 use crate::sync::TicketFileTokens;
 
 pub const OBSERVED_EVENT: &str = "registry_host_observed";
+pub const SYSTEM_ADDED_EVENT: &str = "registry_system_added";
 
 /// How many observed hosts the core keeps for `registry_hosts_observed`.
 const OBSERVED_KEPT: usize = 32;
@@ -140,11 +153,22 @@ pub(crate) fn keep_observed(kept: &mut Vec<LookupView>, view: LookupView) {
     kept.drain(..over);
 }
 
+/// Remembers a system an agent created, as [`keep_observed`] a host.
+pub(crate) fn keep_system(kept: &mut Vec<SystemHead>, head: SystemHead) {
+    kept.retain(|v| v.id != head.id);
+    kept.push(head);
+    let over = kept.len().saturating_sub(OBSERVED_KEPT);
+    kept.drain(..over);
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LookupView {
     pub host_id: String,
     pub machine_name: Option<String>,
     pub address: Option<String>,
+    pub connected: bool,
+    pub added_by_agent: Option<AddedRow>,
+    pub system_ids: Vec<String>,
     pub lookup: Lookup,
 }
 
@@ -168,6 +192,9 @@ fn view_of(host: &Host, lookup: Lookup) -> LookupView {
         host_id: host.id.clone(),
         machine_name: host.machine_name.clone(),
         address: host.addresses.last().map(|a| a.address.clone()),
+        connected: !host.not_connected_yet(),
+        added_by_agent: host.added_by_agent.as_ref().map(added_row),
+        system_ids: host.systems.clone(),
         lookup,
     }
 }
@@ -241,6 +268,16 @@ pub fn announce_new_host(services: &Weak<Services>, host: Host) {
     });
 }
 
+/// Tells the page about a system an agent created, and keeps it for a page that is away.
+pub fn announce_new_system(services: &Weak<Services>, system: &System) {
+    let Some(services) = services.upgrade() else { return };
+    let head = head_of(system);
+    if let Some(running) = services.running() {
+        running.note_system(head.clone());
+    }
+    ui::emit(&**services.ui(), SYSTEM_ADDED_EVENT, head);
+}
+
 // ---- local commands
 
 /// A name of the registry as the page shows it: a detected secret is replaced by its marker.
@@ -270,6 +307,21 @@ pub struct HostRow {
     /// The cores the host is reached from, the newest connection first (this core's own entry and the ones the server's
     /// shared registry gave); empty while no core has connected to it.
     pub reachable_from: Vec<ReachRow>,
+    /// False while nobody has connected to the host (an agent added it by its address).
+    pub connected: bool,
+    pub added_by_agent: Option<AddedRow>,
+}
+
+/// Which agent added a record, when, and the reason it gave (its own text: data).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddedRow {
+    pub agent: String,
+    pub at: String,
+    pub why: String,
+}
+
+fn added_row(a: &partnerit_feed::partnerit_systems::AddedByAgent) -> AddedRow {
+    AddedRow { agent: shown(&a.agent), at: a.at.clone(), why: shown(&a.why) }
 }
 
 /// One core a host is reached from: the core's instance, the computer and the account it runs under, and the time of
@@ -302,6 +354,7 @@ pub struct SystemHead {
     pub area: Option<String>,
     pub created_at: String,
     pub created_by: String,
+    pub added_by_agent: Option<AddedRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -334,6 +387,7 @@ pub fn head_of(s: &System) -> SystemHead {
         area: s.area.clone(),
         created_at: s.created_at.clone(),
         created_by: shown(&s.created_by),
+        added_by_agent: s.added_by_agent.as_ref().map(added_row),
     }
 }
 
@@ -358,6 +412,8 @@ pub fn host_row(h: &Host, clones: &Clones) -> HostRow {
             list.sort_by(|a, b| b.last_connected.cmp(&a.last_connected).then_with(|| a.instance.cmp(&b.instance)));
             list
         },
+        connected: !h.not_connected_yet(),
+        added_by_agent: h.added_by_agent.as_ref().map(added_row),
     }
 }
 
@@ -561,6 +617,11 @@ pub fn registry_hosts_observed(services: &Arc<Services>) -> Result<Vec<LookupVie
     Ok(services.require_login()?.observed())
 }
 
+/// The latest systems agents created in this login, oldest first (as [`registry_hosts_observed`]).
+pub fn registry_systems_observed(services: &Arc<Services>) -> Result<Vec<SystemHead>, ApiError> {
+    Ok(services.require_login()?.added_systems())
+}
+
 /// The hosts no system has yet.
 pub fn registry_hosts_unassigned(services: &Arc<Services>) -> Result<Vec<HostRow>, ApiError> {
     Ok(hosts_unassigned(&local(&services)?.0))
@@ -667,7 +728,7 @@ mod tests {
 
     #[test]
     fn observed_hosts_are_kept_once_each_and_the_latest_are_kept() {
-        let view = |id: &str| LookupView { host_id: id.into(), machine_name: None, address: None, lookup: Lookup::Unknown };
+        let view = |id: &str| LookupView { host_id: id.into(), machine_name: None, address: None, connected: true, added_by_agent: None, system_ids: vec![], lookup: Lookup::Unknown };
         let mut kept = Vec::new();
         for n in 0..OBSERVED_KEPT + 5 {
             keep_observed(&mut kept, view(&format!("h{n}")));
@@ -952,6 +1013,31 @@ mod tests {
         assert_eq!(row.reachable_from.iter().map(|r| r.instance.as_str()).collect::<Vec<_>>(), ["core-new", "core-old"]);
         let json = serde_json::to_value(row).unwrap();
         assert_eq!(json["reachable_from"][0], serde_json::json!({"instance": "core-new", "host": "pc-core-new", "account": "account-fake", "last_connected": "2026-12-02T10:00:00.000Z"}));
+    }
+
+    #[test]
+    fn what_an_agent_added_is_marked_until_the_first_connection() {
+        use partnerit_feed::partnerit_systems::{HostAddition, SystemAddition};
+        let f = fixture();
+        let agent = "claude:conv-example";
+        let SystemAddition::Created(s) = f.registry.create_system_by_agent("Shop", "shop", None, agent, "The user's shop.", false, 10).unwrap() else { panic!() };
+        let HostAddition::Created(h) = f.registry.add_host_by_agent("web01.example.test", 22, Some("web01"), agent, "From the inventory.", false, 50).unwrap() else { panic!() };
+        f.registry.assign(&h.id, &s.id).unwrap();
+        let row = &systems_list(&f.registry)[0];
+        assert_eq!(row.system.created_by, agent);
+        let json = serde_json::to_value(row).unwrap();
+        assert_eq!(json["added_by_agent"]["why"], "The user's shop.");
+        assert_eq!((&json["hosts"][0]["connected"], &json["hosts"][0]["added_by_agent"]["agent"]), (&json!(false), &json!(agent)));
+        let view = serde_json::to_value(view_of(&f.registry.host(&h.id).unwrap(), Lookup::Unknown)).unwrap();
+        assert_eq!((&view["connected"], &view["system_ids"]), (&json!(false), &json!([s.id])));
+        // The first connection: connected, and still the agent's record.
+        let fp = Fingerprint::new(FingerprintKind::SshHostKey, "SHA256", "SHA256:fakeFingerprint7").unwrap();
+        f.registry.observe(&Evidence::new("web01.example.test", 22, Some("web01"), vec![fp])).unwrap();
+        let row = host_row(&f.registry.host(&h.id).unwrap(), &f.registry.clones());
+        assert!(row.connected && row.added_by_agent.is_some());
+        // A person's system has no such mark.
+        f.registry.create_system("Other", "other", None, BY).unwrap();
+        assert!(systems_list(&f.registry).iter().find(|r| r.system.prefix == "other").unwrap().system.added_by_agent.is_none());
     }
 
     #[test]

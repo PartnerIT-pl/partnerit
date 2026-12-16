@@ -38,7 +38,7 @@
 //!
 //! The knowledge base (`partnerit-kb`, through `partnerit-feed`) is opened at `<data directory>/kb/` after the registry, like it
 //! released between logins; its change list and the registry's are sources of the feeder (`kb`, `registry`). The
-//! knowledge tools for agents (`partnerit-kb-tools`: `kb_collect`, `kb_system`, `kb_search`, `kb_note`, `kb_fact`, and the digest after a
+//! knowledge tools for agents (`partnerit-kb-tools`: `kb_collect`, `kb_system`, `kb_search`, `kb_note`, `kb_fact`, `kb_add_system`, `kb_add_host`, and the digest after a
 //! connect) are registered after the incident sink is set, with the window's knowledge base, registry, Beads handle,
 //! audit writer and sink; without the registry or the knowledge base they are absent (one log line). The layer is kept
 //! in [`Running::knowledge`] for the view's settings (`kb_view.rs`), which also sends `kb_changed` while the services
@@ -169,6 +169,8 @@ pub struct Running {
     /// The latest hosts a connect recorded (what `registry_host_observed` said), for `registry_hosts_observed`: the
     /// event is sent once, and a window that was away reads them back.
     observed: Mutex<Vec<crate::registry::LookupView>>,
+    /// The latest systems agents created, for `registry_systems_observed`.
+    added_systems: Mutex<Vec<crate::registry::SystemHead>>,
 }
 
 impl Running {
@@ -180,6 +182,14 @@ impl Running {
     /// The latest hosts a connect recorded in this login, oldest first.
     pub(crate) fn observed(&self) -> Vec<crate::registry::LookupView> {
         lock(&self.observed).clone()
+    }
+
+    pub(crate) fn note_system(&self, head: crate::registry::SystemHead) {
+        crate::registry::keep_system(&mut lock(&self.added_systems), head);
+    }
+
+    pub(crate) fn added_systems(&self) -> Vec<crate::registry::SystemHead> {
+        lock(&self.added_systems).clone()
     }
 
     pub fn incident_store(&self) -> &Arc<IncidentStore> {
@@ -1031,6 +1041,8 @@ impl Services {
                         layer.set_core(core_ref(&self.core));
                         let me = self.me.clone();
                         layer.on_new_host(Arc::new(move |host| announce_recorded(&me, host)));
+                        let me = self.me.clone();
+                        layer.on_new_system(Arc::new(move |system| crate::registry::announce_new_system(&me, &system)));
                         // The RDP, VNC and web sessions: the tools find their hosts too, and the Windows collectors run
                         // through an RDP session's worker.
                         crate::kb_sources::attach(&layer, &rdp.mgr, &vnc.mgr, &web.mgr);
@@ -1167,6 +1179,7 @@ impl Services {
             standalone: self.standalone,
             login_user: user,
             observed: Mutex::new(Vec::new()),
+            added_systems: Mutex::new(Vec::new()),
         }))
     }
 
@@ -1401,10 +1414,10 @@ impl Services {
     }
 }
 
-/// A host the registry recorded for the first time: logged and announced to the page. Called by the knowledge layer
+/// A host the registry recorded for the first time, or the first connection of one an agent had added: logged and announced to the page. Called by the knowledge layer
 /// (which records it while the connect runs) or, without the layer, by [`observe_connects`].
-fn announce_recorded(services: &Weak<Services>, host: partnerit_systems::Host) {
-    eprintln!("[PartnerIT] new host recorded: {}", host.short_id());
+pub(crate) fn announce_recorded(services: &Weak<Services>, host: partnerit_systems::Host) {
+    eprintln!("[PartnerIT] new host recorded: {}{}", host.short_id(), if host.not_connected_yet() { " (added by an agent, not connected yet)" } else { "" });
     crate::registry::announce_new_host(services, host);
 }
 
@@ -1471,7 +1484,11 @@ fn observe_connects(services: &Weak<Services>, host: &Host, ssh: &Arc<SshManager
 /// known one gets the core's reach, a changed key or machine name is only logged. Also the hand-over of a person
 /// session without the knowledge layer (`ssh_person.rs`).
 pub(crate) fn observe_one(services: &Weak<Services>, systems: &Registry, evidence: &partnerit_systems::Evidence, core: &partnerit_systems::CoreRef) -> Option<String> {
-    match systems.observe(evidence) {
+    let observed = systems.observe(evidence);
+    if let Some(host) = observed.as_ref().ok().and_then(|o| o.first_connection()) {
+        announce_recorded(services, host.clone());
+    }
+    match observed {
         Ok(partnerit_systems::Observation::New { host }) => {
             record_reach(systems, &host, core);
             let id = host.id.clone();

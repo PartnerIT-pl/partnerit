@@ -1166,6 +1166,14 @@
       "title": "{host} należy teraz do systemu {system}",
       "show": "Pokaż"
     },
+    "added": {
+      "term": "Dodany",
+      "notConnected": "Jeszcze bez połączenia",
+      "by": "Przez agenta {agent}, {time}: „{why}”",
+      "toastOne": "Agent dodał: {name}",
+      "toastMany": "Agenci dodali systemy i hosty: {n}, ostatnio {name}",
+      "toastText": "Wpisał to {agent} w widoku Systemy, bez łączenia się z hostem."
+    },
     "host": {
       "address": "Adres",
       "id": "Identyfikator",
@@ -1349,6 +1357,7 @@
       "facts": "Fakty: {n}",
       "notes": "Notatki: {n}",
       "notDescribed": "jeszcze bez opisu",
+      "notConnected": "jeszcze bez połączenia",
       "new": "Nowy",
       "alsoIn": "także w: {systems}"
     },

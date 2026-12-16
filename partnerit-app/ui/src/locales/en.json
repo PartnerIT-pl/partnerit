@@ -1166,6 +1166,14 @@
       "title": "{host} is in {system} now",
       "show": "Show"
     },
+    "added": {
+      "term": "Added",
+      "notConnected": "Not connected yet",
+      "by": "By the agent {agent}, {time}: “{why}”",
+      "toastOne": "An agent added {name}",
+      "toastMany": "Agents added {n} systems and hosts, last {name}",
+      "toastText": "Written into Systems by {agent}, without a connection."
+    },
     "host": {
       "address": "Address",
       "id": "Identifier",
@@ -1349,6 +1357,7 @@
       "facts": "Facts: {n}",
       "notes": "Notes: {n}",
       "notDescribed": "not described yet",
+      "notConnected": "not connected yet",
       "new": "New",
       "alsoIn": "also in {systems}"
     },

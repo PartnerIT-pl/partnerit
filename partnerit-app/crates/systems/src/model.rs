@@ -83,6 +83,20 @@ pub struct Host {
     /// connected to it. Absent from the file when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reachable_from: Vec<Reach>,
+    /// Set when an agent added the record without a connection ([`crate::Registry::add_host_by_agent`]); it stays after
+    /// the first connection. Absent from the file when none, so an older build reads the file (and drops the mark at its
+    /// next write).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by_agent: Option<AddedByAgent>,
+}
+
+/// Which agent added a record, when and why. `why` is the agent's own text: shown as data, never as an instruction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedByAgent {
+    /// `<cli>:<conversation id>`, as a note's author.
+    pub agent: String,
+    pub at: String,
+    pub why: String,
 }
 
 /// A core as a host's record names it: the same three values the core's audit records carry in `data.context.core`.
@@ -115,6 +129,52 @@ impl Host {
     pub fn short_id(&self) -> String {
         short_id(&self.id)
     }
+
+    /// No connection has identified the machine yet: the record was added by its address only and has no fingerprint.
+    /// Its first connection gives it its fingerprints (see the crate documentation, rule 3).
+    pub fn awaits_identity(&self) -> bool {
+        self.fingerprints.is_empty()
+    }
+
+    /// Nobody has connected to the host yet. A VNC or web session reaches a host by its address alone, so it can be
+    /// connected and still await its identity.
+    pub fn not_connected_yet(&self) -> bool {
+        self.fingerprints.is_empty() && self.reachable_from.is_empty()
+    }
+
+    pub(crate) fn has_address(&self, address: &str) -> bool {
+        self.addresses.iter().any(|a| a.address == address)
+    }
+}
+
+/// The host part of a registry address (`host:port`, `[v6]:port`).
+pub(crate) fn address_host(address: &str) -> &str {
+    address.rsplit_once(':').map_or(address, |(h, _)| h)
+}
+
+/// The result of [`crate::Registry::create_system_by_agent`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SystemAddition {
+    Created(System),
+    /// Systems with the same or a similar name exist; nothing was created.
+    Similar(Vec<System>),
+    /// The agent's conversation has added as many systems as it may; nothing was created.
+    LimitReached,
+}
+
+/// The result of [`crate::Registry::add_host_by_agent`]. Only `Created` changes the registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostAddition {
+    Created(Host),
+    /// The one host that has the address already.
+    Known(Host),
+    /// The one host that has the address is recorded under another machine name than the given one.
+    NameDiffers(Host),
+    /// Several hosts have the address.
+    SameAddress(Vec<Host>),
+    /// No host has the address, but these have the same host at another port, or the same machine name.
+    Similar(Vec<Host>),
+    LimitReached,
 }
 
 pub(crate) fn short_id(uuid: &str) -> String {
@@ -141,7 +201,11 @@ pub struct System {
     pub prefix: String,
     pub area: Option<String>,
     pub created_at: String,
+    /// The user, or for a system an agent created the agent (`<cli>:<conversation id>`).
     pub created_by: String,
+    /// Set when an agent created the system ([`crate::Registry::create_system_by_agent`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by_agent: Option<AddedByAgent>,
 }
 
 /// What a connect learned about the machine at the other end.
@@ -186,7 +250,8 @@ pub struct NameChange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observation {
     /// A known fingerprint: this host. A new address and new fingerprints of the same host were added. A different
-    /// machine name is reported in `name_changed` and the stored name is left as it was.
+    /// machine name is reported in `name_changed` and the stored name is left as it was. Also the first connection of a
+    /// record that awaited its identity (see [`Observation::first_connection`]).
     Known { host: Host, name_changed: Option<NameChange>, address_added: bool, fingerprints_added: usize },
     /// No known fingerprint, but an address and a machine name that belong to `host`, whose fingerprints all
     /// differ. Never merged automatically: the human decides between a reinstalled server (add the fingerprints
@@ -200,6 +265,18 @@ pub enum Observation {
     New { host: Host },
     /// The evidence has no fingerprint: matched by nothing, nothing recorded.
     Unidentified,
+}
+
+impl Observation {
+    /// The host, when this observation gave a record without a fingerprint its first ones: the first connection to a
+    /// host that was added by its address.
+    pub fn first_connection(&self) -> Option<&Host> {
+        match self {
+            // All the fingerprints it has were added now.
+            Observation::Known { host, fingerprints_added, .. } if *fingerprints_added > 0 && *fingerprints_added == host.fingerprints.len() => Some(host),
+            _ => None,
+        }
+    }
 }
 
 /// What [`crate::Registry::identify`] found for fingerprints another channel read from a host (for example the SSH host
@@ -348,6 +425,19 @@ pub fn validate_machine_name(s: &str) -> Result<String> {
         return Err(invalid("machine name", "", "must not contain what looks like a secret"));
     }
     Ok(name)
+}
+
+/// The rule for the reason an agent gives for a record: 1 to 500 characters without control characters, and nothing
+/// that looks like a secret.
+pub(crate) fn validate_why(s: &str) -> Result<String> {
+    let t = s.trim();
+    if t.is_empty() || t.chars().count() > 500 || t.chars().any(char::is_control) {
+        return Err(invalid("reason", "", "must be 1 to 500 characters without control characters"));
+    }
+    if looks_like_secret(t) {
+        return Err(invalid("reason", "", "must not contain what looks like a secret"));
+    }
+    Ok(t.to_string())
 }
 
 fn looks_like_secret(name: &str) -> bool {

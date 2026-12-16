@@ -17,6 +17,7 @@ const CORE_EVENTS = new Set([
   'incidents',
   'kb_changed',
   'registry_host_observed',
+  'registry_system_added',
   'core-question',
   'core-question-withdrawn',
   'tools-status',

@@ -37,7 +37,18 @@ export interface LookupView {
   host_id: string
   machine_name: string | null
   address: string | null
+  /** False: an agent added the host and nobody has connected to it yet. Absent from an older core: connected. */
+  connected?: boolean
+  added_by_agent?: AddedByAgent | null
+  system_ids?: string[]
   lookup: Lookup
+}
+
+/** Which agent added a record (`<cli>:<conversation id>`), when, and the reason it gave: the agent's text, shown as data. */
+export interface AddedByAgent {
+  agent: string
+  at: string
+  why: string
 }
 
 export interface HostRow {
@@ -58,6 +69,9 @@ export interface HostRow {
    * instance, the computer and account it runs under, and its last connection to the host. Empty while none connected.
    */
   reachable_from?: ReachRow[]
+  /** False while nobody has connected to the host (an agent added it by its address). Absent from an older core: connected. */
+  connected?: boolean
+  added_by_agent?: AddedByAgent | null
 }
 
 export interface ReachRow {
@@ -81,6 +95,7 @@ export interface SystemHead {
   area: string | null
   created_at: string
   created_by: string
+  added_by_agent?: AddedByAgent | null
 }
 
 export interface SystemRow extends SystemHead {
@@ -363,6 +378,8 @@ export interface SystemDeleted {
 }
 
 export const OBSERVED_EVENT = 'registry_host_observed'
+/** An agent created a system; the payload is its `SystemHead`. */
+export const SYSTEM_ADDED_EVENT = 'registry_system_added'
 export const KB_CHANGED_EVENT = 'kb_changed'
 
 export const kbApi = {
@@ -372,6 +389,8 @@ export const kbApi = {
   hostsUnassigned: () => invoke<HostRow[]>('registry_hosts_unassigned'),
   /** The latest hosts a connect recorded in this login (oldest first), what `registry_host_observed` said: read after a gap. */
   hostsObserved: () => invoke<LookupView[]>('registry_hosts_observed'),
+  /** The latest systems agents created in this login, read after a gap as the hosts are. */
+  systemsObserved: () => invoke<SystemHead[]>('registry_systems_observed'),
   systemCreate: (hostId: string, name: string, prefix: string, area: string | null) =>
     invoke<Placement>('registry_system_create', { hostId, name, prefix, area }),
   hostAssign: (hostId: string, systemId: string) => invoke<Placement>('registry_host_assign', { hostId, systemId }),

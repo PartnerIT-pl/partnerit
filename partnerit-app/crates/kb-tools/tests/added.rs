@@ -1,0 +1,262 @@
+//! An agent adds a system and a host it found, through the tools as an MCP client calls them (job-68v7).
+//!
+//! - The acceptance test: one conversation creates the system, adds the host, writes a note, a fact and an issue, without a
+//!   connection or a restart; then the first connection to the address (the SSH test container, `tests/sshd`, at 127.0.0.1)
+//!   joins the same record, keeps what was written, and still asks about the unknown host key.
+//! - The refusals, the placement of a known host, the limit and the secrets. Needs no container.
+//!
+//! The issue goes to the bundled `bd` in a temporary directory. `PARTNERIT_BEADS_SKIP_WITHOUT_BD=1` skips when it is missing.
+
+#[path = "../../ssh/tests/common/mod.rs"]
+mod common;
+
+use common::*;
+use partnerit_beads::{Beads, Config, VerifiedBd};
+use partnerit_kb::{Kb, Target as KbTarget};
+use partnerit_kb_tools::{register_tools_with, KnowledgeLayer, Options, Settings};
+use partnerit_mcp::{CliKind, Host, HostConfig};
+use partnerit_secrets::{Incident, IncidentSink};
+use partnerit_ssh::askpass::PromptKind;
+use partnerit_ssh::Target;
+use partnerit_systems::{Evidence, Fingerprint, FingerprintKind, Observation, Registry};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct Recorded(Mutex<Vec<Incident>>);
+
+impl IncidentSink for Recorded {
+    fn record(&self, incident: Incident) {
+        self.0.lock().unwrap().push(incident);
+    }
+}
+
+struct World {
+    fx: Fx,
+    data: tempfile::TempDir,
+    kb: Arc<Kb>,
+    systems: Arc<Registry>,
+    host: Arc<Host>,
+    layer: Arc<KnowledgeLayer>,
+    incidents: Arc<Recorded>,
+    /// What was announced: `system <prefix>`, `host <id> connected|waiting`.
+    told: Arc<Mutex<Vec<String>>>,
+}
+
+async fn world(script: Arc<Script>) -> World {
+    let fx = Fx::new(script, |_| {}).await;
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
+    let incidents = Arc::new(Recorded::default());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let t = told.clone();
+    layer.on_new_host(Arc::new(move |h| t.lock().unwrap().push(format!("host {} {}", h.id, if h.not_connected_yet() { "waiting" } else { "connected" }))));
+    let t = told.clone();
+    layer.on_new_system(Arc::new(move |s| t.lock().unwrap().push(format!("system {}", s.prefix))));
+    World { fx, data, kb, systems, host, layer, incidents, told }
+}
+
+impl World {
+    async fn call(&self, tool: &str, args: Value) -> (Value, bool) {
+        let (text, is_error) = self.host.call_tool_direct(&conv(81), CliKind::Claude, tool, args.as_object().cloned()).await;
+        (serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)), is_error)
+    }
+
+    async fn ok(&self, tool: &str, args: Value) -> Value {
+        let (v, e) = self.call(tool, args).await;
+        assert!(!e, "{tool}: {v}");
+        v
+    }
+
+    /// The text of a refusal with this code.
+    async fn refused(&self, tool: &str, args: Value, code: &str) -> String {
+        let (v, e) = self.call(tool, args).await;
+        let text = v.as_str().unwrap_or_default().to_string();
+        assert!(e && text.starts_with(&format!("{code}: ")), "{tool}: expected {code}, got {v}");
+        text
+    }
+
+    fn told(&self) -> Vec<String> {
+        std::mem::take(&mut self.told.lock().unwrap())
+    }
+}
+
+fn key(v: &str) -> Vec<Fingerprint> {
+    vec![Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", &format!("SHA256:fake{v}")).unwrap()]
+}
+
+const HOW: &str = "Listed in the inventory of the test.";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_conversation_adds_a_system_and_the_first_connection_joins_its_host() {
+    let name = "one_conversation_adds_a_system_and_the_first_connection_joins_its_host";
+    let bd = match VerifiedBd::locate(None) {
+        Ok(bd) => bd,
+        Err(e) if std::env::var_os("PARTNERIT_BEADS_SKIP_WITHOUT_BD").is_some() => return eprintln!("SKIPPED: the bundled bd is not available ({e})"),
+        Err(e) => panic!("the bundled bd is not available: {e}. Run partnerit-app/sidecars/fetch.sh"),
+    };
+    let Some(sshd) = Sshd::start(name) else { return };
+    let script = Script::new();
+    let w = world(script.clone()).await;
+    let beads = Beads::new(Config::new(w.data.path().join("beads"), "app-test"), bd).unwrap();
+    partnerit_beads::tool::register_tools(w.host.registry(), beads, w.systems.clone(), w.fx.audit.clone(), Some("partnerit-test-user".into())).unwrap();
+
+    // What is missing is said with the tool that adds it, by the kb tools and by bd.
+    assert!(w.refused("kb_system", json!({"system": "shop"}), "unknown_system").await.contains("kb_add_system"));
+    let (v, e) = w.call("bd", json!({"system": "shop", "args": ["list"]})).await;
+    assert!(e && v.to_string().contains("kb_add_system"), "{v}");
+
+    // The system, its host, a note, a fact and an issue: one conversation, nobody is asked and nothing connects.
+    let s = w.ok("kb_add_system", json!({"name": "Web shop", "prefix": "shop", "area": "retail", "why": HOW})).await;
+    assert_eq!((&s["created"], &s["system"]["prefix"], &s["area"]), (&json!(true), &json!("shop"), &json!("retail")), "{s}");
+    let h = w.ok("kb_add_host", json!({"address": "127.0.0.1", "port": sshd.port, "machine_name": CONTAINER_HOSTNAME, "system": "shop", "how": HOW})).await;
+    assert_eq!((&h["added"], &h["placed"], &h["connected"], &h["systems"][0]["prefix"]), (&json!(true), &json!(true), &json!(false), &json!("shop")), "{h}");
+    assert!(h["next"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("kb_note ")), "{h}");
+    let id = h["host"].as_str().unwrap().to_string();
+    w.ok("kb_note", json!({"host": id, "kind": "observation", "text": "The shop's front end runs here.", "basis": HOW})).await;
+    w.ok("kb_fact", json!({"host": id, "subject": "role", "value": "web front end", "basis": HOW, "protocol": "other"})).await;
+    w.ok("bd", json!({"system": "shop", "args": ["create", "--title=Describe the front end", "--type=task", "--description=Found in the inventory."]})).await;
+    assert!(script.kinds().is_empty(), "nobody was asked");
+    assert_eq!(w.told(), ["system shop".to_string(), format!("host {id} waiting")]);
+
+    let seen = w.ok("kb_system", json!({"system": "shop"})).await;
+    let row = &seen["hosts"][0];
+    assert_eq!((&row["host"], &row["connected"], &row["added_by"]["how_found"]), (&json!(id), &json!(false), &json!(HOW)), "{seen}");
+    assert!(row["connection_note"].as_str().unwrap().starts_with("not connected yet"), "{seen}");
+    assert!(row["added_by"]["agent"].as_str().unwrap().starts_with("claude:"), "{seen}");
+
+    // The first connection: the question about the unknown key is asked as for any host, and a No leaves the record as it was.
+    let target = |h: &str| Target::parse(&format!("tester@{h}"), Some(sshd.port as i64)).unwrap();
+    let m = w.fx.mgr().clone();
+    script.push(PromptKind::HostKeyUnknown, Answer::No);
+    let refused = m.connect(&conv(81), target("127.0.0.1"), None, false, None).await;
+    assert_eq!(script.kinds(), [PromptKind::HostKeyUnknown], "{refused:?}");
+    assert!(w.systems.host(&id).unwrap().not_connected_yet() && w.systems.hosts().len() == 1);
+    assert!(w.told().is_empty());
+
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let v = m.connect(&conv(81), target("127.0.0.1"), None, false, None).await.unwrap();
+    assert_eq!(script.kinds(), [PromptKind::HostKeyUnknown, PromptKind::HostKeyUnknown, PromptKind::Password], "adding a host trusts no key");
+    let k = &v["knowledge"];
+    assert_eq!((&k["host"], &k["systems"][0]["prefix"]), (&json!(id), &json!("shop")), "{k}");
+    assert!(k["systems"][0]["digest"].as_str().unwrap().contains("web front end"), "{k}");
+    let host = w.systems.host(&id).unwrap();
+    assert!(w.systems.hosts().len() == 1 && !host.fingerprints.is_empty() && !host.not_connected_yet() && host.added_by_agent.is_some());
+    assert_eq!(w.kb.notes(&KbTarget::host(&id).unwrap()).len(), 1);
+    assert_eq!(w.told(), [format!("host {id} connected")]);
+    let seen = w.ok("kb_system", json!({"host": id})).await;
+    assert_eq!(seen["connected"], json!(true), "{seen}");
+
+    // The same machine under another address that was added too: the added record joins the known host, with its note.
+    let other = w.ok("kb_add_host", json!({"address": "localhost", "port": sshd.port, "how": HOW})).await;
+    let other = other["host"].as_str().unwrap().to_string();
+    assert_ne!(other, id);
+    w.ok("kb_note", json!({"host": other, "kind": "observation", "text": "Written for the other address.", "basis": HOW})).await;
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let v = m.connect(&conv(82), target("localhost"), None, false, None).await.unwrap();
+    assert_eq!(v["knowledge"]["host"], json!(id), "{v}");
+    assert_eq!(w.systems.hosts().len(), 1);
+    assert_eq!(w.kb.notes(&KbTarget::host(&id).unwrap()).len(), 2);
+    assert_eq!(w.fx.audit_records("kb_host_merged").len(), 1);
+
+    let records = |kind: &str| w.fx.audit_records(kind);
+    assert_eq!((records("kb_system_added").len(), records("kb_host_added").len(), records("kb_host_placed").len()), (1, 2, 1));
+    let r = &records("kb_host_added")[0];
+    assert!(r["data"]["how"] == json!(HOW) && r["data"]["agent"].as_str().unwrap().starts_with("claude:") && r.to_string().contains(conv(81).as_str()), "{r}");
+    let World { fx, layer, .. } = w;
+    drop(layer);
+    fx.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_with_another_name_is_a_new_host_and_the_connect_says_so() {
+    let Some(sshd) = Sshd::start("a_machine_with_another_name_is_a_new_host_and_the_connect_says_so") else { return };
+    let script = Script::new();
+    let w = world(script.clone()).await;
+    let h = w.ok("kb_add_host", json!({"address": "127.0.0.1", "port": sshd.port, "machine_name": "db09", "how": HOW})).await;
+    let id = h["host"].as_str().unwrap().to_string();
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let v = w.fx.mgr().clone().connect(&conv(81), Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap(), None, false, None).await.unwrap();
+    let k = &v["knowledge"];
+    assert_ne!(k["host"], json!(id), "{k}");
+    assert!(k["not_joined"].as_str().unwrap().contains("db09"), "{k}");
+    assert!(w.systems.host(&id).unwrap().not_connected_yet() && w.systems.hosts().len() == 2);
+    let World { fx, layer, .. } = w;
+    drop(layer);
+    fx.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refusals_name_the_candidates_and_leave_nothing_behind() {
+    let w = world(Script::new()).await;
+    w.ok("kb_add_system", json!({"name": "Web shop", "prefix": "shop", "why": HOW})).await;
+    let text = w.refused("kb_add_system", json!({"name": "Web-Shop", "prefix": "webs", "why": HOW}), "similar_system").await;
+    assert!(text.contains("shop") && text.contains("another_system"), "{text}");
+    let text = w.refused("kb_add_system", json!({"name": "Billing", "prefix": "shop", "why": HOW}), "prefix_taken").await;
+    assert!(text.contains("Web shop"), "{text}");
+    w.refused("kb_add_system", json!({"name": "Billing", "prefix": "Bad prefix", "why": HOW}), "invalid_argument").await;
+    w.ok("kb_add_system", json!({"name": "Web-Shop", "prefix": "webs", "why": HOW, "another_system": true})).await;
+
+    // An unknown system leaves no host behind; a missing port and both ways of naming a host are usage errors.
+    let text = w.refused("kb_add_host", json!({"address": "web01.example.test", "port": 22, "system": "nosuch", "how": HOW}), "unknown_system").await;
+    assert!(text.contains("kb_add_system"), "{text}");
+    w.refused("kb_add_host", json!({"address": "web01.example.test", "how": HOW}), "usage").await;
+    w.refused("kb_add_host", json!({"address": "web01.example.test", "port": 70000, "how": HOW}), "usage").await;
+    w.refused("kb_add_host", json!({"address": "web01.example.test", "port": 22, "host": "x", "how": HOW}), "usage").await;
+    assert!(w.systems.hosts().is_empty());
+
+    // A host that a connection recorded: found by its address, placed, and its earlier note goes with it.
+    let Observation::New { host: known } = w.systems.observe(&Evidence::new("web01.example.test", 22, Some("web01"), key("1"))).unwrap() else { panic!() };
+    w.ok("kb_note", json!({"host": known.id, "kind": "observation", "text": "Written before.", "basis": HOW})).await;
+    let v = w.ok("kb_add_host", json!({"address": "WEB01.example.test", "port": 22, "system": "shop", "how": HOW})).await;
+    assert_eq!((&v["added"], &v["placed"], &v["host"], &v["connected"]), (&json!(false), &json!(true), &json!(known.id), &json!(true)), "{v}");
+    let shop = w.systems.systems().into_iter().find(|s| s.prefix == "shop").unwrap();
+    assert_eq!(w.kb.notes_in(&KbTarget::host(&known.id).unwrap(), Some(&shop.id)).len(), 1);
+    let v = w.ok("kb_add_host", json!({"host": known.short_id(), "system": "shop", "how": HOW})).await;
+    assert_eq!((&v["added"], &v["placed"]), (&json!(false), &json!(false)), "{v}");
+    let v = w.ok("kb_add_host", json!({"host": known.short_id(), "system": "webs", "how": HOW})).await;
+    assert_eq!(v["systems"].as_array().unwrap().len(), 2, "{v}");
+
+    let text = w.refused("kb_add_host", json!({"address": "web01.example.test", "port": 22, "machine_name": "db1", "how": HOW}), "address_in_use").await;
+    assert!(text.contains(&known.id), "{text}");
+    let text = w.refused("kb_add_host", json!({"address": "web01.example.test", "port": 3389, "how": HOW}), "similar_host").await;
+    assert!(text.contains(&known.id) && text.contains("another_host"), "{text}");
+    w.systems.create_host(&Evidence::new("web01.example.test", 22, Some("copy"), key("2"))).unwrap();
+    let text = w.refused("kb_add_host", json!({"address": "web01.example.test", "port": 22, "how": HOW}), "host_ambiguous").await;
+    assert!(text.contains(&known.id) && text.contains("copy"), "{text}");
+    assert_eq!(w.systems.hosts().len(), 2);
+
+    // A secret in any text: refused, an incident recorded, and the value is nowhere.
+    let secret = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let before = w.incidents.0.lock().unwrap().len();
+    for (tool, args) in [
+        ("kb_add_system", json!({"name": secret, "prefix": "sec", "why": HOW})),
+        ("kb_add_system", json!({"name": "Sec", "prefix": "sec", "why": format!("token {secret}")})),
+        ("kb_add_host", json!({"address": "h1.example.test", "port": 22, "how": format!("token {secret}")})),
+        ("kb_add_host", json!({"address": secret, "port": 22, "how": HOW})),
+    ] {
+        let (v, e) = w.call(tool, args).await;
+        assert!(e && !v.to_string().contains(&secret), "{v}");
+    }
+    assert_eq!(w.incidents.0.lock().unwrap().len(), before + 4);
+    assert!(!std::fs::read_to_string(&w.fx.audit_path).unwrap().contains(&secret));
+    assert_eq!((w.systems.systems().len(), w.systems.hosts().len()), (2, 2));
+
+    // The limit of one conversation; another conversation goes on.
+    for i in w.systems.systems().len()..partnerit_kb_tools::add::MAX_SYSTEMS_PER_CONVERSATION {
+        w.ok("kb_add_system", json!({"name": format!("{i} unlike {}", "x".repeat(i * 3)), "prefix": format!("lim{i}"), "why": HOW})).await;
+    }
+    let text = w.refused("kb_add_system", json!({"name": "One more", "prefix": "more", "why": HOW}), "limit_reached").await;
+    assert!(text.contains("10 systems"), "{text}");
+    let World { fx, layer, .. } = w;
+    drop(layer);
+    fx.finish().await;
+}

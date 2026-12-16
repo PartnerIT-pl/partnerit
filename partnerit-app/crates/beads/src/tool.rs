@@ -394,7 +394,7 @@ impl Tool {
                 Err(fail(
                     "unknown_system",
                     format!(
-                        "There is no system {:?}. Known systems (prefix and name): {known}. Use `general` for an issue that belongs to no system, or `area:<id>` for an area.",
+                        "There is no system {:?}. Known systems (prefix and name): {known}. Use `general` for an issue that belongs to no system, or `area:<id>` for an area. A system you found that is missing can be created with kb_add_system, when your tool list has it; its prefix works here at once.",
                         shown(system)
                     ),
                 ))
@@ -418,7 +418,7 @@ impl Tool {
                 Err(fail(
                     "unknown_host",
                     format!(
-                        "There is no host {:?}. Known hosts (short id and name): {}.",
+                        "There is no host {:?}. Known hosts (short id and name): {}. A host you found that is missing can be added with kb_add_host, when your tool list has it.",
                         shown(host),
                         if known.is_empty() { "none yet".to_string() } else { known.join(", ") }
                     ),

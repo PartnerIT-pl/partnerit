@@ -36,12 +36,15 @@ impl KnowledgeLayer {
             "more": "kb_system gives the whole document of a system or of this host; kb_search finds facts and notes; kb_note records what you learn that is not in the facts (name the system the note is about when the host is in several).",
         });
         self.add_reach(&mut v, &host);
+        if let Some(text) = self.not_joined(&host) {
+            v["not_joined"] = json!(text);
+        }
         if systems.is_empty() {
             // Only a host with no system has a digest and issues of its own.
             let digest = self.kb.system_digest(&Target::Host(host.id.clone()), &self.catalog(), self.options.digest_bytes).unwrap_or_else(|e| format!("(the digest could not be made: {e})"));
             v["digest"] = json!(digest);
             v["open_issues"] = self.open_issues(&host, None).await;
-            v["assignment"] = json!("This host is not assigned to a system yet; the user assigns it in the application. Its issues are in the `general` database with the label host:<short id>.");
+            v["assignment"] = json!("This host is not in a system yet. When you know which system it belongs to, place it with kb_add_host (`host` and `system`; kb_add_system creates a system that is missing); otherwise leave it, the user assigns it in the application. Its issues are in the `general` database with the label host:<short id>.");
         }
         if switches.collection_disabled {
             let off: Vec<String> = effective

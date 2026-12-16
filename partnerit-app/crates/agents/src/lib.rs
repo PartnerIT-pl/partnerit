@@ -1528,6 +1528,8 @@ mod tests {
             // Knowledge from all work (job-4lj.73): facts from every channel, web panels included, the RDP collection, the person decides
             // an ambiguous host.
             "kb_fact", "web administration panel", "Telnet or serial console", "also when your task was about", "serves the panel", "record it at once", "`conflict`", "with the RDP session", "host_ambiguous", "Never put a secret in a note or a fact",
+            // Systems and hosts an agent adds by itself (job-68v7): when it does, and when it asks.
+            "`kb_add_system`", "`kb_add_host`", "Ask the user instead when you cannot tell", "`similar_system`", "`limit_reached`", "still asks", "You cannot rename or delete",
             // The browser of work package 8.5: what it is for, how it is opened, the work loop, new sites, credentials,
             // approvals, and that it replaces every other browser.
             "web administration panel", "tmux_web_open", "`purpose`", "tmux_web_snapshot", "last snapshot of this conversation",

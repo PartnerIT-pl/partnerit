@@ -12,6 +12,8 @@
 //   kbchange=1            a collector switched off and not saved; kbsave=error: saving it is refused
 //   host=known|unknown|offline   a connect recorded mail01 and the server answered so (in the standalone mode the
 //                         window sends not_known_now); a notification says so
+//   kbadded=1             agents added the system Intranet and its host intra01, which nobody has connected to (kbsel=intra01);
+//                         without view=kb the notification says so
 //   hostdialog=1          the question opened from the notification
 //   kbadd=1               with kbsel=web01: "Add to a system" pressed (the question for a host that has systems)
 //   kbout=1               with kbsel=web01: taken out of its first system (Shop)
@@ -39,6 +41,10 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
     [`system:${K.BILLING}`, { disabled: ['linux.updates', 'linux.accounts'], off: false }],
     [`host:${K.WEB01}`, { disabled: ['linux.packages'], off: false }],
   ])
+  if (q.get('kbadded') === '1') {
+    systems = [...systems, K.addedSystem]
+    hosts = [...hosts, K.addedHost]
+  }
   const hostState = q.get('host')
   let created = 0
 
@@ -171,9 +177,16 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
     bare: { kind: 'host', id: K.BARE },
     web02: { kind: 'host', id: K.WEB02 },
     web04: { kind: 'host', id: K.WEB04 },
+    intra01: { kind: 'host', id: K.INTRA01 },
   }
 
   async function scenario(): Promise<void> {
+    if (q.get('kbadded') === '1' && q.get('view') !== 'kb') {
+      const h = K.addedHost
+      void emit('registry_system_added', K.addedSystem)
+      void emit('registry_host_observed', { host_id: h.host_id, machine_name: h.machine_name, address: h.address, connected: h.connected, added_by_agent: h.added_by_agent, system_ids: h.system_ids, lookup: { state: 'unknown' } })
+      await until(() => el('toast-agent-added'))
+    }
     if (q.get('view') === 'kb') {
       showView('kb')
       await until(() => kb.loaded)

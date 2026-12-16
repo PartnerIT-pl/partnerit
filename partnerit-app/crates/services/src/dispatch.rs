@@ -131,6 +131,7 @@ pub const COMMANDS: &[&str] = &[
     "registry_attach_host",
     "registry_systems_list",
     "registry_hosts_observed",
+    "registry_systems_observed",
     "registry_hosts_unassigned",
     "registry_system_create",
     "registry_host_assign",
@@ -613,6 +614,7 @@ impl Commands {
             }
             "registry_systems_list" => done(registry::registry_systems_list(s)),
             "registry_hosts_observed" => done(registry::registry_hosts_observed(s)),
+            "registry_systems_observed" => done(registry::registry_systems_observed(s)),
             "registry_hosts_unassigned" => done(registry::registry_hosts_unassigned(s)),
             "registry_system_create" => {
                 #[derive(Deserialize)]

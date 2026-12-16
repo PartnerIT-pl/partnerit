@@ -59,6 +59,8 @@ pub struct KnowledgeLayer {
     pub(crate) options: Options,
     /// Told of a host this layer recorded for the first time (see [`KnowledgeLayer::on_new_host`]).
     pub(crate) new_host: Mutex<Option<NewHostCallback>>,
+    /// Told of a system an agent created (see [`KnowledgeLayer::on_new_system`]).
+    pub(crate) new_system: Mutex<Option<NewSystemCallback>>,
     /// The sessions of the other protocols (see [`KnowledgeLayer::add_session_source`]).
     pub(crate) sources: Mutex<Vec<Arc<dyn SessionSource>>>,
     /// This core ([`KnowledgeLayer::set_core`]): the core whose sessions this layer resolves to hosts.
@@ -75,6 +77,9 @@ pub(crate) struct SessionRef {
 
 /// What the layer calls when its connect recorded a host the registry did not know.
 pub type NewHostCallback = Arc<dyn Fn(Host) + Send + Sync>;
+
+/// What the layer calls when an agent created a system.
+pub type NewSystemCallback = Arc<dyn Fn(System) + Send + Sync>;
 
 /// The registry's host of a session, or why there is none.
 pub(crate) enum HostOf {
@@ -153,8 +158,15 @@ impl KnowledgeLayer {
     /// `tmux_ssh_connect` is built while the connect runs, so the layer is always the first to observe a new host:
     /// whoever else observes the same connect afterwards sees it as known. The registry answers `New` exactly once
     /// per host, so the function is called exactly once; it must not block. It replaces a function set earlier.
+    /// A host an agent adds without a connection ([`crate::add`]) is told twice: when it is added
+    /// (`Host::not_connected_yet`) and at the first connection, which is when its machine is known.
     pub fn on_new_host(&self, f: NewHostCallback) {
         *self.new_host.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
+    }
+
+    /// Sets the function called once for each system an agent creates; it must not block. It replaces one set earlier.
+    pub fn on_new_system(&self, f: NewSystemCallback) {
+        *self.new_system.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
     }
 
     /// Names the core this layer works for. From then on every session of the core that is resolved to a host of the
@@ -377,7 +389,7 @@ impl KnowledgeLayer {
                     [] => HostOf::Refused {
                         status: "host_not_identified",
                         message: format!(
-                            "The host of the {} session '{session}' is known only by {what}, and no host of the registry was reached at {host:?}. Nothing is read from or written to the knowledge base for the session. When you know which host of the registry serves it, name it with `host`; otherwise ask the user.",
+                            "The host of the {} session '{session}' is known only by {what}, and no host of the registry was reached at {host:?}. Nothing is read from or written to the knowledge base for the session. When you know which host of the registry serves it, name it with `host`; a host that is missing there is added with kb_add_host; otherwise ask the user.",
                             s.protocol
                         ),
                     },
@@ -425,15 +437,18 @@ impl KnowledgeLayer {
     /// Matches a session's evidence against the registry with the SSH rules. `what` names the session for a message.
     fn observe(&self, evidence: &partnerit_systems::Evidence, what: &str) -> HostOf {
         let session = what;
-        match self.systems.observe(evidence) {
+        let observed = self.systems.observe(evidence);
+        if let Some(host) = observed.as_ref().ok().and_then(Observation::first_connection) {
+            // The record an agent added is now a machine: announced as a new host is, so the window can ask the server.
+            self.write_documents(host);
+            self.announce_host(host);
+        }
+        match observed {
             Ok(Observation::New { host }) => {
-                let f = self.new_host.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                if let Some(f) = f {
-                    f(host.clone());
-                }
+                self.announce_host(&host);
                 HostOf::Known(host)
             }
-            Ok(Observation::Known { host, name_changed: None, .. }) => HostOf::Known(host),
+            Ok(Observation::Known { host, name_changed: None, .. }) => HostOf::Known(self.join_added(host, evidence)),
             Ok(Observation::Known { host, name_changed: Some(_), .. }) => HostOf::Refused {
                 status: "machine_name_changed",
                 message: format!(

@@ -27,8 +27,9 @@
 //! Without the login probe the session has no machine name, so the registry is not asked to observe it before the
 //! hand-over (design 6.2). At login ([`PersonRecorder`]'s `logged_in`), when a host of this core's registry has one of
 //! the session's fingerprints (the host the person chose, else exactly one such host), the core's reach is recorded on
-//! it and the knowledge layer records the way in (an access entry with the address, port and account); otherwise
-//! nothing is recorded. Deliberate difference from the design's "the address on that host (a narrow registry call)":
+//! it and the knowledge layer records the way in (an access entry with the address, port and account). Else, when an
+//! agent had added a host for exactly this address without a connection and no host has the key, this login is the
+//! record's first connection and gives it its fingerprints (`Registry::observe_added`); otherwise nothing is recorded. Deliberate difference from the design's "the address on that host (a narrow registry call)":
 //! the registry has no call that adds only an address, and the access entry already records it; a new address on the
 //! host itself is recorded at the hand-over's full `observe`. At the hand-over the full record runs as after an
 //! agent's connect: the registry observes the host (a new one is announced) and the knowledge layer records the
@@ -195,12 +196,20 @@ impl PersonRecorder {
         let Some(info) = ssh.list().into_iter().find(|i| i.name == session) else { return };
         let Some(seen) = ssh.person_fingerprints(session) else { return };
         let chosen = info.person.as_ref().and_then(|p| p.host_id.clone());
-        let Some(host) = reached_host(&systems, chosen.as_deref(), &seen) else { return };
-        crate::services::record_reach(&systems, &host, &self.core);
-        let Some(layer) = self.knowledge.as_ref().and_then(Weak::upgrade) else { return };
         // The row's target is `account@host:port` (`Target::label`).
         let (destination, port) = info.target.rsplit_once(':').unwrap_or((&info.target, "22"));
-        let Ok(target) = Target::parse(destination, port.parse().ok()) else { return };
+        let target = Target::parse(destination, port.parse().ok()).ok();
+        let first = || {
+            let t = target.as_ref()?;
+            let evidence = partnerit_feed::partnerit_systems::Evidence::new(&t.host, t.port, None, seen.clone());
+            let host = systems.observe_added(&evidence).ok().flatten()?;
+            crate::services::announce_recorded(&self.services, host.clone());
+            Some(host)
+        };
+        let Some(host) = reached_host(&systems, chosen.as_deref(), &seen).or_else(first) else { return };
+        crate::services::record_reach(&systems, &host, &self.core);
+        let Some(layer) = self.knowledge.as_ref().and_then(Weak::upgrade) else { return };
+        let Some(target) = target else { return };
         let c = Connection { address: Some(target.host.clone()), port: Some(target.port), account: Some(target.user.clone()), ..Default::default() };
         if let Err(e) = layer.record_connection(&host, "ssh", &c) {
             eprintln!("[PartnerIT] the connection to host {} could not be recorded: {e}", host.short_id());

@@ -47,7 +47,7 @@ import ToastRegion from './ui/ToastRegion.vue'
 // The systems and the knowledge base (a separate block, so the imports above stay as they were).
 import { kb } from '../kb'
 import { view } from '../panels'
-import { registry } from '../registry'
+import { systemsCount } from '../registry'
 import KbView from './KbView.vue'
 import { askingOf } from '../ssh-questions'
 import { connectUi } from '../access'
@@ -674,12 +674,12 @@ watch(
             <Icon name="key" /><span class="tool-label">{{ t('incidents.entry') }}</span>
             <span v-if="services.incidents.open" class="count" data-testid="incidents-count">{{ services.incidents.open }}</span>
           </button>
-          <!-- The systems and the knowledge base; the count is the new hosts that wait for a system. -->
+          <!-- The systems and the knowledge base; the count is the new hosts that wait for a system and what agents added. -->
           <button
             v-tip="withKeys(t('kb.entry'), 'knowledge')"
             type="button"
             class="btn tool"
-            :data-attention="registry.waiting.length > 0"
+            :data-attention="systemsCount() > 0"
             :aria-expanded="kb.open"
             aria-controls="kb-view"
             aria-keyshortcuts="Control+Shift+K"
@@ -687,7 +687,7 @@ watch(
             @click="toggleView('kb')"
           >
             <Icon name="layers" /><span class="tool-label">{{ t('kb.entry') }}</span>
-            <span v-if="registry.waiting.length" class="count" data-testid="kb-count">{{ registry.waiting.length }}</span>
+            <span v-if="systemsCount()" class="count" data-testid="kb-count">{{ systemsCount() }}</span>
           </button>
         </div>
       </div>

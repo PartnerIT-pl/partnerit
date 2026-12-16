@@ -175,3 +175,26 @@ fn the_index_rule_of_the_registry_stream() {
     assert!(partnerit_feed::check_index(Stream::Registry, &json!({"host_id": "h"})).is_err());
     assert!(partnerit_feed::check_index(Stream::Registry, &json!({"kind": "x"})).is_err());
 }
+
+/// A host an agent added without a connection (job-68v7) is sent without fingerprints; its first connection sends them for
+/// the same host. Which agent added it and why stays on the core: the stream has no field for it.
+#[test]
+fn an_added_host_is_sent_without_fingerprints_and_gets_them_at_its_first_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Arc::new(Registry::open(&dir.path().join("systems")).unwrap());
+    let agent = "claude:conv-example";
+    let partnerit_systems::SystemAddition::Created(s) = r.create_system_by_agent("Shop", "shop", None, agent, "A reason that stays here.", false, 10).unwrap() else { panic!() };
+    let partnerit_systems::HostAddition::Created(h) = r.add_host_by_agent("web01.example.test", 22, None, agent, "A reason that stays here.", false, 50).unwrap() else { panic!() };
+    r.assign(&h.id, &s.id).unwrap();
+    let fp = Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", FP).unwrap();
+    r.observe(&Evidence::new("web01.example.test", 22, Some("web01"), vec![fp])).unwrap();
+    let (feeder, queue) = feeder_for(dir.path(), &r, 50);
+    let rep = feeder.pump_registry().unwrap();
+    assert!(rep.error.is_none() && rep.warnings.is_empty(), "{rep:?}");
+    let sent = items(&queue, Stream::Registry);
+    let kinds: Vec<&str> = sent.iter().map(|p| p["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["system_created", "host_created", "host_assigned", "host_fingerprints_added", "host_name_set"], "{sent:?}");
+    assert_eq!(sent[1]["fingerprints"], serde_json::json!([]), "{}", sent[1]);
+    assert_eq!((&sent[3]["host_id"], sent[3]["fingerprints"].as_array().unwrap().len()), (&serde_json::json!(h.id), 1), "{}", sent[3]);
+    assert!(!serde_json::to_string(&sent).unwrap().contains("A reason that stays here."));
+}

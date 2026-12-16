@@ -226,6 +226,19 @@ only when your tool list has them. A `session` argument names a session of any c
 6. When a tool cannot tell which host a session is (`host_ambiguous`, `host_not_identified`, `host_key_changed`,
    `machine_name_changed`), do not guess: ask the user which host it is, then name it with `host`, or let the user
    decide in the application. Never put a secret in a note or a fact: it is refused; write where the secret is kept.
+7. When you find a system or a host that the knowledge base does not have (in an inventory, a configuration, a
+   monitoring panel, the user's words), add it yourself: `kb_add_system` creates the system (`name`, `prefix`, `why`),
+   `kb_add_host` adds each of its hosts (`address`, `port`, `system`, `how`) or places a known host in a system
+   (`host`, `system`, `how`). No connection and no restart is needed: notes, facts and issues work for them at once.
+   Create a system when your source names it or describes it clearly, your work or the next task needs it, and no
+   system there is the same one. Ask the user instead when you cannot tell where one system ends and another begins,
+   what it is called, or whether it is one of the similar systems or hosts the tool lists (`similar_system`,
+   `similar_host`, `host_ambiguous`, `address_in_use`), and when the tool answers `limit_reached`. Repeat a refused
+   call with `another_system` or `another_host` only when you know that yours is a different one. The user is told of
+   every addition. A host added like this is marked as not connected yet; its first connection to the same address and
+   port completes the record and still asks the user about the host key or certificate. You cannot rename or delete a
+   system, merge hosts or take a host out of a system: ask the user. A host record cannot be deleted at all, so add
+   only hosts you are sure exist.
 
 ## Commands that need the user's approval
 
@@ -258,7 +271,8 @@ for one shared by the systems of an area) and `args`, the `bd` subcommand and it
 example `["ready"]`, `["list", "--status=open"]`, `["show", "<id>"]`, `["create", "--title=...", "--type=task",
 "--priority=2", "--description=..."]`, `["update", "<id>", "--claim"]`, `["note", "<id>", "<text>"]`,
 `["close", "<id>", "--reason=..."]`). A value that starts with `-` is written `--flag=value`. An unknown system returns
-the list of known systems; the first `create` for a system makes its database. With `general`, give `host` (the short
+the list of known systems (a missing one is created with `kb_add_system`); the first `create` for a system makes its
+database. With `general`, give `host` (the short
 host id) so a created issue gets the label `host:<id>`. When a call answers `busy`, another conversation is writing to
 the same database: call again. A call that contains a secret is refused.
 

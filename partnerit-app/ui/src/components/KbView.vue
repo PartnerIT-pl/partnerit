@@ -31,7 +31,7 @@
 // question itself, HostSystemDialog.vue, opened from the notification or from here.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { HostRow, ReachRow, SystemRow, Target } from '../kb-api'
+import type { AddedByAgent, HostRow, ReachRow, SystemRow, Target } from '../kb-api'
 import { cores, coreLabel, coreTag } from '../cores'
 import { app } from '../state'
 import { closeKb, hostEntry, hostEntryIn, hostRow, kb, KB_TABS, reloadKb, sameTarget, selectTarget, systemEntry, systemRow, type KbTab } from '../kb'
@@ -40,7 +40,7 @@ import { kbErrorText, shortId, when } from '../kb-text'
 import { withKeys } from '../keyboard'
 import { notify, withdraw } from '../notify'
 import { showView } from '../panels'
-import { hostName, openHostDialog, pruneWaiting, registry, showInKb, unassignHost } from '../registry'
+import { hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb, unassignHost } from '../registry'
 import type { SystemDeleted } from '../kb-api'
 import { useRoving } from '../roving'
 import { formatSize } from '../text'
@@ -78,6 +78,8 @@ const hostLabel = (h: HostRow) => hostName(h)
 const sel = computed(() => kb.selected)
 const selSystem = computed<SystemRow | undefined>(() => (sel.value?.kind === 'system' ? systemRow(sel.value.id) : undefined))
 const selHost = computed<HostRow | undefined>(() => (sel.value?.kind === 'host' ? hostRow(sel.value.id) : undefined))
+/** Which agent added a record, when and why (the agent's own words, quoted). */
+const addedText = (a: AddedByAgent) => t('registry.added.by', { agent: a.agent, time: when(a.at), why: a.why })
 /** The systems of the shown host, in placement order; one the registry no longer names shows its identifier. */
 const hostSystems = computed(() => (selHost.value?.system_ids ?? []).map((id) => systemRow(id) ?? { id, name: shortId(id), prefix: '' }))
 const selName = computed(() => (selSystem.value ? selSystem.value.name : selHost.value ? hostLabel(selHost.value) : ''))
@@ -121,6 +123,7 @@ function systemLine(s: SystemRow): string {
 function hostLine(h: HostRow, systemId: string | null): string {
   const e = hostEntryIn(h.host_id, systemId) ?? hostEntry(h.host_id)
   const parts = [e ? t('kb.list.facts', { n: e.facts }) : t('kb.list.notDescribed')]
+  if (h.connected === false) parts.unshift(t('kb.list.notConnected'))
   const notes = hostEntryIn(h.host_id, systemId)?.notes ?? 0
   if (notes) parts.push(t('kb.list.notes', { n: notes }))
   const others = h.system_ids.filter((id) => id !== systemId)
@@ -151,6 +154,7 @@ watch(
   (open) => {
     if (!open) return
     opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+    seenAdded()
     void reloadKb().then(pruneWaiting)
     void nextTick(() => requestAnimationFrame(() => heading.value?.focus()))
   },
@@ -256,7 +260,8 @@ watch(
     const old = new Set(before ?? [])
     for (const id of before ?? []) if (!ids.includes(id)) withdraw(`host-${id}`)
     for (const w of registry.waiting) {
-      if (old.has(w.host_id)) continue
+      // A host an agent added is told of below.
+      if (old.has(w.host_id) || w.connected === false) continue
       const host = hostName(w)
       notify({
         key: `host-${w.host_id}`,
@@ -269,6 +274,27 @@ watch(
         action: { label: t('registry.toast.choose'), run: () => openHostDialog(w, w.lookup), testid: 'toast-host-choose' },
       })
     }
+  },
+  { immediate: true },
+)
+
+/** One notification for all an agent added since the user last looked: an inventory can be dozens of hosts. */
+watch(
+  () => registry.added.length,
+  (n, before) => {
+    if (!n) return withdraw('agent-added')
+    if (n <= (before ?? 0)) return
+    const last = registry.added[n - 1]!
+    notify({
+      key: 'agent-added',
+      tone: 'info',
+      icon: last.target.kind === 'system' ? 'layers' : 'server',
+      title: n === 1 ? t('registry.added.toastOne', { name: last.name }) : t('registry.added.toastMany', { n, name: last.name }),
+      text: t('registry.added.toastText', { agent: last.agent }),
+      timeout: 15000,
+      testid: 'toast-agent-added',
+      action: { label: t('registry.placed.show'), run: () => showInKb(last.target), testid: 'toast-agent-added-show' },
+    })
   },
   { immediate: true },
 )
@@ -430,7 +456,8 @@ watch(() => kb.unassigned, pruneWaiting)
               <dt>{{ t('registry.system.area') }}</dt>
               <dd><code v-if="selSystem.area">{{ selSystem.area }}</code><span v-else class="muted">{{ t('registry.system.noArea') }}</span></dd>
               <dt>{{ t('registry.system.created') }}</dt>
-              <dd>{{ t('registry.system.createdBy', { time: when(selSystem.created_at), user: selSystem.created_by }) }}</dd>
+              <dd v-if="selSystem.added_by_agent" data-testid="kb-added">{{ addedText(selSystem.added_by_agent) }}</dd>
+              <dd v-else>{{ t('registry.system.createdBy', { time: when(selSystem.created_at), user: selSystem.created_by }) }}</dd>
             </template>
             <template v-else-if="selHost">
               <template v-if="selHost.address">
@@ -439,8 +466,18 @@ watch(() => kb.unassigned, pruneWaiting)
               </template>
               <dt>{{ t('registry.host.id') }}</dt>
               <dd><code :title="selHost.host_id">{{ selHost.short_id || shortId(selHost.host_id) }}</code></dd>
-              <dt>{{ t('registry.host.seen') }}</dt>
-              <dd>{{ t('registry.host.seenSpan', { first: when(selHost.first_seen), last: when(selHost.last_seen) }) }}</dd>
+              <template v-if="selHost.added_by_agent || selHost.connected === false">
+                <dt>{{ t('registry.added.term') }}</dt>
+                <dd data-testid="kb-added" :data-connected="selHost.connected !== false">
+                  <StatusBadge v-if="selHost.connected === false" tone="warning" data-testid="kb-not-connected">{{ t('registry.added.notConnected') }}</StatusBadge>
+                  {{ selHost.added_by_agent ? addedText(selHost.added_by_agent) : '' }}
+                </dd>
+              </template>
+              <!-- Nobody has seen a host that was only written down. -->
+              <template v-if="selHost.connected !== false">
+                <dt>{{ t('registry.host.seen') }}</dt>
+                <dd>{{ t('registry.host.seenSpan', { first: when(selHost.first_seen), last: when(selHost.last_seen) }) }}</dd>
+              </template>
               <dt class="kb-reach-term">{{ t('kb.reach.title') }}</dt>
               <dd class="kb-reach" data-testid="kb-reach" :data-count="selReach.length">
                 <span v-if="!selReach.length" class="muted">{{ t('kb.reach.none') }}</span>

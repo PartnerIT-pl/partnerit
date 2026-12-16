@@ -500,5 +500,34 @@ await inRollback(async (tx) => {
   }
 }
 
+// ---- A host an agent added without a connection (job-68v7): it has no fingerprints until a core connects to it. ----
+{
+  const SA = 'f01d0000-0000-4000-8000-0000000000f1'
+  const HA = 'f01d0000-0000-4000-8000-0000000000f2'
+  const KEY = 'SHA256:YWRkZWQtaG9zdC1maW5nZXJwcmludC1vbmx5LWZha2U'
+  const fake = { kind: 'ssh-host-key', algorithm: 'ED25519', value: KEY }
+  const ask = parseLookup({ v: 1, fingerprints: [fake], machine_name: 'added01' })
+  await inRollback(async (tx) => {
+    const conn = tx as unknown as Db
+    const hostsOf = async () => (await describe(conn, { userId: 'user-of-manager', deviceId: 'dev-added' }, SA, {})).hosts as any[]
+    await applyRegistry(tx, [
+      item('dev-added', 1, 'system_created', { at: '2026-12-16T10:00:00Z', system_id: SA, name: 'Added by an agent', prefix: 'added', area: null, created_by: 'claude:conv-fake' }),
+      item('dev-added', 2, 'host_created', { at: '2026-12-16T10:01:00Z', host_id: HA, machine_name: null, address: 'added01.example.test:22', fingerprints: [] }),
+      item('dev-added', 3, 'host_assigned', { at: '2026-12-16T10:02:00Z', host_id: HA, system_id: SA }),
+    ])
+    const before = await hostsOf()
+    check(before.length === 1 && before[0].host_id === HA && before[0].fingerprints.length === 0 && JSON.stringify(before[0].addresses).includes('added01.example.test:22'), 'a host without fingerprints is stored and listed in its system', JSON.stringify(before))
+    check((await lookup(conn, ask)).systems.length === 0, 'and no lookup by a fingerprint finds it')
+    await applyRegistry(tx, [
+      item('dev-added', 4, 'host_fingerprints_added', { at: '2026-12-16T11:00:00Z', host_id: HA, fingerprints: [fake] }),
+      item('dev-added', 5, 'host_name_set', { at: '2026-12-16T11:00:00Z', host_id: HA, machine_name: 'added01' }),
+    ])
+    const after = await hostsOf()
+    check(after.length === 1 && after[0].machine_name === 'added01' && after[0].fingerprints.length === 1, 'its first connection gives the same host the fingerprints and the name', JSON.stringify(after))
+    const found = (await lookup(conn, ask)).systems as any[]
+    check(JSON.stringify(found).includes(HA) && JSON.stringify(found).includes(SA), 'and the lookup finds its system from then on', JSON.stringify(found))
+  })
+}
+
 await pool.end()
 process.exit(fails > 0 ? 1 : 0)

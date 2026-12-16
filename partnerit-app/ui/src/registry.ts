@@ -6,12 +6,16 @@
 // system", from where the same dialog opens at any time. The same dialog adds a host that already has systems to
 // one more (a host may be in several systems); a placement is taken back one system at a time.
 //
+// An agent can also add a system or a host by itself, without a connection (kb_add_system, kb_add_host). Nothing is asked
+// then: the notification says who added what, and the count on the tool holds it until the Systems view is opened. A host
+// added without a system waits for a decision like any other new host.
+//
 // In the standalone work mode there is no server: the lookup is `not_known_now`, no question is sent, and the dialog
 // offers only the local choices.
 import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
 import { kb, reloadKb, selectTarget } from './kb'
-import { kbApi, OBSERVED_EVENT, type AttachReport, type DuplicateRow, type HostRow, type Lookup, type LookupView, type Placement, type SystemDeleted, type SystemRow, type Target } from './kb-api'
+import { kbApi, OBSERVED_EVENT, SYSTEM_ADDED_EVENT, type AttachReport, type DuplicateRow, type HostRow, type Lookup, type LookupView, type Placement, type SystemDeleted, type SystemHead, type SystemRow, type Target } from './kb-api'
 import { showView } from './panels'
 import { app, isStandalone } from './state'
 
@@ -43,6 +47,8 @@ const rowOf = (id: string, unassigned: HostRow[], systems: SystemRow[]): HostRow
 export const registry = reactive({
   /** Hosts observed in this login that still wait for a decision, oldest first. */
   waiting: [] as LookupView[],
+  /** What agents added and the user has not looked at yet (the Systems view was not open since), oldest first. */
+  added: [] as { target: Target; name: string; agent: string }[],
   /** Every host observed in this login, decided or not (the "New" mark in the lists). */
   recent: [] as string[],
   dialog: null as HostDialog | null,
@@ -57,6 +63,14 @@ export const serverMode = () => !isStandalone()
 
 /** The name a host is shown with: its machine name, else its address, else the start of its identifier. */
 export const hostName = (h: HostIdent) => h.machine_name ?? h.address ?? h.host_id.slice(0, 8)
+
+/** The count on the Systems tool: hosts that wait for a decision, and what agents added since the view was last open. */
+export const systemsCount = () => registry.waiting.length + registry.added.filter((a) => !registry.waiting.some((w) => w.host_id === a.target.id)).length
+
+/** The Systems view is open: what agents added is in front of the user. */
+export function seenAdded(): void {
+  registry.added = []
+}
 
 function drop(hostId: string): void {
   const i = registry.waiting.findIndex((w) => w.host_id === hostId)
@@ -188,6 +202,7 @@ export function showInKb(target?: Target): void {
 export function resetRegistry(): void {
   heard.clear()
   registry.waiting = []
+  registry.added = []
   registry.recent = []
   registry.dialog = null
   registry.placed = null
@@ -199,8 +214,20 @@ const heard = new Set<string>()
 function takeIn(view: LookupView): void {
   heard.add(view.host_id)
   drop(view.host_id)
+  if (view.connected === false) noteAdded({ kind: 'host', id: view.host_id }, hostName(view), view.added_by_agent?.agent)
+  // A host an agent put in a system, when it was added or before its first connection: there is nothing to decide.
+  if (view.system_ids?.length) return
   registry.waiting.push(view)
   if (!registry.recent.includes(view.host_id)) registry.recent.push(view.host_id)
+}
+
+function noteAdded(target: Target, name: string, agent: string | undefined): void {
+  if (!kb.open && !registry.added.some((a) => a.target.id === target.id)) registry.added.push({ target, name, agent: agent ?? '' })
+}
+
+function takeInSystem(system: SystemHead): void {
+  heard.add(system.id)
+  noteAdded({ kind: 'system', id: system.id }, system.name, system.added_by_agent?.agent)
 }
 
 /**
@@ -222,12 +249,23 @@ export async function reloadObserved(): Promise<void> {
   } catch {
     // Not logged in, or the services are not up: the events bring them.
   }
+  try {
+    const fresh = (await kbApi.systemsObserved()).filter((s) => !heard.has(s.id))
+    for (const s of fresh) takeInSystem(s)
+    if (fresh.length > 0 && kb.open) void reloadKb()
+  } catch {
+    // As above, or an older core without the command.
+  }
 }
 
 /** Subscribes to the hosts a connect records on the active core. */
 export async function initRegistry(): Promise<void> {
   await listenShown<LookupView>(OBSERVED_EVENT, (view) => {
     takeIn(view)
+    if (kb.open) void reloadKb()
+  })
+  await listenShown<SystemHead>(SYSTEM_ADDED_EVENT, (system) => {
+    takeInSystem(system)
     if (kb.open) void reloadKb()
   })
   // The hosts that wait for a system were recorded by the active core: another active core has its own.

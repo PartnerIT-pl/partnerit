@@ -293,7 +293,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Installing the core on another computer | from "Add a core": probe the computer, ask how to install, run the installation with you watching | in progress: tested against containers and the Windows 11 VM; the screens checked in the preview |
 | Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | works on Linux and Windows; macOS not tested |
 | System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted), shared through the server | works |
-| Knowledge base | collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
+| Knowledge base | systems and hosts agents add as they find them, collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
@@ -591,13 +591,26 @@ container and local test pages.
 <details>
 <summary><b>Systems, knowledge base and issues</b></summary>
 
-PartnerIT starts without any system. An agent's first connection to a host records it by the fingerprint of its SSH host key
-(or RDP certificate) and announces it with a notification and a count on Systems, never with a dialog that interrupts
-work. In the Systems view (Ctrl+Shift+K) you name a new system (name, issue prefix, area), assign the host to an
-existing one, attach it to a system another station already named, or decide later. Hosts that share a host key under
-different names (copies of one image) stay separate and are marked as clones. A Windows machine reached over both SSH
-and RDP is joined into one host when its collector reads the machine's own SSH host keys (in progress: not run on a
-real Windows host).
+PartnerIT starts without any system. A host gets into the registry in two ways. An agent's first connection to it
+records it by the fingerprint of its SSH host key (or RDP certificate) and announces it with a notification and a count
+on Systems, never with a dialog that interrupts work. In the Systems view (Ctrl+Shift+K) you name a new system (name,
+issue prefix, area), assign the host to an existing one, attach it to a system another station already named, or decide
+later. Hosts that share a host key under different names (copies of one image) stay separate and are marked as clones.
+A Windows machine reached over both SSH and RDP is joined into one host when its collector reads the machine's own SSH
+host keys (in progress: not run on a real Windows host).
+
+The second way needs no connection: an agent that finds a system or a host (in an inventory, a configuration, a
+monitoring panel, or because you named it) adds it by itself with `kb_add_system` (name, issue prefix, optional area,
+reason) and `kb_add_host` (address and port, optional machine name and system, where it was found), and can write
+notes, facts and issues for it in the same conversation. `kb_add_host` also places a known host in a system. You are
+not asked, but told: a notification, the count on Systems until you open the view, and a record in the audit log; the
+Systems view shows which agent added the entry, when and why. An agent cannot rename or delete a system, merge hosts or
+take a host out of a system. A host record cannot be deleted yet, by you either; you can take the host out of its
+system. When a similar system or host exists the tool refuses and lists it, and one conversation can add at most 10
+systems and 50 hosts. Such a host is marked "Not connected yet". Its first connection to the same address and port
+completes the same record with the host key or certificate, so its notes stay; that connection still asks you about the
+unknown key as always. When a machine with another name answers at the address, it becomes a host of its own and the
+added one keeps waiting.
 
 `kb_collect` runs read-only collectors through the host's guarded SSH session, visible in the terminal and audited
 command by command, or on Windows through the RDP session's PowerShell worker. Whatever an agent notices about a host's

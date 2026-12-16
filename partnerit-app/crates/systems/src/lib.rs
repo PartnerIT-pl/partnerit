@@ -11,8 +11,23 @@
 //!    unanswered nothing else of the observation is recorded either (see [`Registry::set_machine_name`]);
 //! 2. no known fingerprint, but an address and a machine name that match a host: [`Observation::KeyChanged`]. Never
 //!    merged automatically; the caller asks the human;
-//! 3. otherwise a new host record;
-//! 4. evidence without any fingerprint is [`Observation::Unidentified`] and creates nothing.
+//! 3. no known fingerprint, but a record without any fingerprint was added for exactly this address
+//!    ([`Registry::add_host_by_agent`]): this is its first connection, and the record takes the fingerprints (and the
+//!    machine name when it has none). The record's name must be the reported one. When one of the two names is missing,
+//!    the address decides alone, and only while no identified host was reached at it. Another name is another machine
+//!    (an address in use by something else than the agent thought): rule 4, and the added record keeps waiting;
+//! 4. otherwise a new host record;
+//! 5. evidence without any fingerprint is [`Observation::Unidentified`] and creates nothing.
+//!
+//! Rules 1 and 2 come before rule 3, so an added record never hides a known machine, a clone or a changed key: a
+//! fingerprint that belongs to a host under another name stays a question, also when the added record has that name. A
+//! known host that turns up at an added record's address is the machine the record was about; the caller joins the two
+//! ([`Registry::added_duplicates`], [`Registry::merge_hosts`]). The address is compared as `host:port`, not by the host
+//! part: behind one address two ports can be two machines, and an RDP certificate and an SSH key are told to be one
+//! machine's by [`Registry::identify`], as for every host.
+//!
+//! All of this is identity in the registry and never trust: the registry holds no known-hosts data, and whether `ssh` or
+//! the RDP client accepts a key is asked and decided elsewhere, before anything is observed here.
 //!
 //! Cloned machines (two hosts sharing a fingerprint, made with [`Registry::create_host`] after the human said "a
 //! different machine") are told apart by the machine name. When a fingerprint matches several hosts: the hosts whose
@@ -62,13 +77,13 @@ use time::{OffsetDateTime, UtcOffset};
 
 pub use error::{Error, Result};
 pub use model::{
-    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
-    Host, Identification, IssueHome, NameChange, Observation, Reach, System,
+    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByAgent, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
+    Host, HostAddition, Identification, IssueHome, NameChange, Observation, Reach, System, SystemAddition,
 };
 pub use store::{FILE_NAME, FORMAT_VERSION};
 
 use error::invalid;
-use model::short_id;
+use model::{address_host, short_id, validate_why};
 use store::{State, Store};
 
 type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
@@ -250,7 +265,85 @@ fn clones_in(hosts: &[Host]) -> std::collections::HashMap<String, Vec<CloneOf>> 
     out
 }
 
-fn create_host_in(st: &mut State, ev: &Evidence, now: &str) -> Host {
+/// The record without a fingerprint whose first connection `ev` is (crate documentation, rule 3).
+fn added_record_for(st: &State, ev: &Evidence) -> Option<usize> {
+    let waiting: Vec<usize> = (0..st.hosts.len()).filter(|&i| st.hosts[i].awaits_identity() && st.hosts[i].has_address(&ev.address)).collect();
+    let only = |list: Vec<usize>| if let [one] = list.as_slice() { Some(*one) } else { None };
+    if let Some(n) = &ev.machine_name {
+        let named: Vec<usize> = waiting.iter().copied().filter(|&i| st.hosts[i].machine_name.as_deref().is_some_and(|m| same_name(m, n))).collect();
+        if !named.is_empty() {
+            return only(named);
+        }
+    }
+    // The address alone decides: not when an identified host was reached there too.
+    if st.hosts.iter().any(|h| !h.awaits_identity() && h.has_address(&ev.address)) {
+        return None;
+    }
+    only(waiting.into_iter().filter(|&i| ev.machine_name.is_none() || st.hosts[i].machine_name.is_none()).collect())
+}
+
+/// The first connection of an added record: it takes the fingerprints, and the name when it has none.
+fn identify_added(st: &mut State, i: usize, ev: &Evidence, now: &str) -> Observation {
+    let id = st.hosts[i].id.clone();
+    let added = merge_fingerprints(&mut st.hosts[i], &ev.fingerprints);
+    let fingerprints_added = added.len();
+    push_change(st, now, ChangeKind::HostFingerprintsAdded { host: id.clone(), fingerprints: added });
+    if let (Some(reported), None) = (&ev.machine_name, &st.hosts[i].machine_name) {
+        st.hosts[i].machine_name = Some(reported.clone());
+        push_change(st, now, ChangeKind::HostNameSet { host: id, machine_name: reported.clone() });
+    }
+    // Until now the times said when the address was written down; from now on they say when it was reached.
+    if let Some(a) = st.hosts[i].addresses.iter_mut().find(|a| a.address == ev.address) {
+        (a.first_seen, a.last_seen) = (now.to_string(), now.to_string());
+    }
+    Observation::Known { host: st.hosts[i].clone(), name_changed: None, address_added: false, fingerprints_added }
+}
+
+/// Whether two system names may mean one system: equal without case, spaces and punctuation, one contained in the other
+/// (from 4 characters), or one typing mistake apart (from 5 characters). It only makes an agent look at the candidates,
+/// so it may be wide.
+fn similar_system_name(a: &str, b: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<Vec<char>>();
+    let (a, b) = (plain(a), plain(b));
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if short == long {
+        return true;
+    }
+    (short.len() >= 4 && long.windows(short.len()).any(|w| w == short)) || (short.len() >= 5 && one_edit_apart(&short, &long))
+}
+
+/// One character replaced, or one left out (`short` is not the longer one).
+fn one_edit_apart(short: &[char], long: &[char]) -> bool {
+    let same = short.iter().zip(long).take_while(|(x, y)| x == y).count();
+    match long.len() - short.len() {
+        0 => short[same + 1..] == long[same + 1..],
+        1 => short[same..] == long[same + 1..],
+        _ => false,
+    }
+}
+
+fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, area: Option<&str>, by: String, added_by_agent: Option<AddedByAgent>) -> Result<System> {
+    if st.systems.iter().any(|s| s.prefix == prefix) {
+        return Err(Error::DuplicatePrefix(prefix.to_string()));
+    }
+    let s = System { id: new_uuid(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent };
+    push_change(
+        st,
+        now,
+        ChangeKind::SystemCreated {
+            system: s.id.clone(),
+            name: s.name.clone(),
+            prefix: s.prefix.clone(),
+            area: s.area.clone(),
+            created_by: s.created_by.clone(),
+            adopted: false,
+        },
+    );
+    st.systems.push(s.clone());
+    Ok(s)
+}
+
+fn create_host_in(st: &mut State, ev: &Evidence, now: &str, added_by_agent: Option<AddedByAgent>) -> Host {
     let host = Host {
         id: new_uuid(),
         fingerprints: unique_fingerprints(&ev.fingerprints),
@@ -258,6 +351,7 @@ fn create_host_in(st: &mut State, ev: &Evidence, now: &str) -> Host {
         addresses: vec![AddressRecord { address: ev.address.clone(), first_seen: now.to_string(), last_seen: now.to_string() }],
         systems: Vec::new(),
         reachable_from: Vec::new(),
+        added_by_agent,
     };
     push_change(
         st,
@@ -366,14 +460,49 @@ impl Registry {
                 let moved = st
                     .hosts
                     .iter()
-                    .filter(|h| h.machine_name.as_deref().is_some_and(|m| same_name(m, n)))
+                    // A record without a fingerprint has no key that could have changed (rule 3 below).
+                    .filter(|h| !h.awaits_identity() && h.machine_name.as_deref().is_some_and(|m| same_name(m, n)))
                     .filter_map(|h| h.addresses.iter().find(|a| a.address == evidence.address).map(|a| (a.last_seen.clone(), h)))
                     .max_by(|a, b| a.0.cmp(&b.0));
                 if let Some((_, h)) = moved {
                     return Ok(Observation::KeyChanged { host: h.clone() });
                 }
             }
-            Ok(Observation::New { host: create_host_in(st, evidence, now) })
+            if let Some(i) = added_record_for(st, evidence) {
+                return Ok(identify_added(st, i, evidence, now));
+            }
+            Ok(Observation::New { host: create_host_in(st, evidence, now, None) })
+        })
+    }
+
+    /// Only rule 3 of the matching: gives an added record its fingerprints when `evidence` is its first connection and
+    /// no host has one of the fingerprints yet. Nothing else is recorded. For a connection whose machine name is not
+    /// known, where [`Registry::observe`] is not asked (the person's own SSH session before a hand-over).
+    pub fn observe_added(&self, evidence: &Evidence) -> Result<Option<Host>> {
+        let evidence = &evidence.without_secret_name();
+        check_address(&evidence.address)?;
+        self.mutate(|st, now| {
+            if evidence.fingerprints.is_empty() || st.hosts.iter().any(|h| evidence.fingerprints.iter().any(|f| h.fingerprints.iter().any(|o| o.same(f)))) {
+                return Ok(None);
+            }
+            Ok(added_record_for(st, evidence).map(|i| {
+                identify_added(st, i, evidence, now);
+                st.hosts[i].clone()
+            }))
+        })
+    }
+
+    /// The records without a fingerprint that were added for `address` although the machine there is `host`, which was
+    /// known already under another address: the name agrees or is missing. Asked right after `host` was observed at
+    /// `address`; the caller joins them with [`Registry::merge_hosts`] (`host` stays).
+    pub fn added_duplicates(&self, host: &str, address: &str) -> Vec<Host> {
+        self.read(|st| {
+            let Some(known) = st.hosts.iter().find(|h| h.id == host && !h.awaits_identity() && h.has_address(address)) else { return Vec::new() };
+            let agrees = |h: &Host| match (&h.machine_name, &known.machine_name) {
+                (Some(a), Some(b)) => same_name(a, b),
+                _ => true,
+            };
+            st.hosts.iter().filter(|h| h.id != host && h.awaits_identity() && h.has_address(address) && agrees(h)).cloned().collect()
         })
     }
 
@@ -383,7 +512,53 @@ impl Registry {
     pub fn create_host(&self, evidence: &Evidence) -> Result<Host> {
         let evidence = &evidence.without_secret_name();
         check_address(&evidence.address)?;
-        self.mutate(|st, now| Ok(create_host_in(st, evidence, now)))
+        self.mutate(|st, now| Ok(create_host_in(st, evidence, now, None)))
+    }
+
+    /// An agent adds a host it found without connecting to it: a record with the address, the machine name when known,
+    /// who added it and why, and no fingerprint. Nothing is guessed: an address a host has already gives that host, and
+    /// what could be the same machine (the same host at another port, the same machine name) is returned unless
+    /// `another` says it is another machine. `limit` bounds the hosts of one agent (`agent` is `<cli>:<conversation
+    /// id>`), counted in the registry, so a restart does not reset it. All in one step, so two calls at once make one
+    /// record.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_host_by_agent(&self, host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<HostAddition> {
+        let machine_name = machine_name.map(validate_machine_name).transpose()?;
+        let evidence = Evidence::new(host, port, machine_name.as_deref(), Vec::new());
+        let well_formed = {
+            let h = address_host(&evidence.address);
+            let bare = h.trim_start_matches('[').trim_end_matches(']');
+            !bare.is_empty() && bare.len() <= 253 && bare.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b) || (h.starts_with('[') && b":%".contains(&b)))
+        };
+        if port == 0 || !well_formed {
+            return Err(invalid("address", host, "must be a host name or an IP address, with a port from 1 to 65535 given apart"));
+        }
+        let agent = validate_text("agent", agent)?;
+        let why = validate_why(why)?;
+        self.mutate(|st, now| {
+            let there: Vec<&Host> = st.hosts.iter().filter(|h| h.has_address(&evidence.address)).collect();
+            let name_is = |h: &Host| match (&h.machine_name, &evidence.machine_name) {
+                (Some(a), Some(b)) => Some(same_name(a, b)),
+                _ => None,
+            };
+            match there.as_slice() {
+                [] => {}
+                [one] if name_is(one) == Some(false) => return Ok(HostAddition::NameDiffers((*one).clone())),
+                [one] => return Ok(HostAddition::Known((*one).clone())),
+                many => return Ok(HostAddition::SameAddress(many.iter().map(|h| (*h).clone()).collect())),
+            }
+            if !another {
+                let part = address_host(&evidence.address);
+                let similar: Vec<Host> = st.hosts.iter().filter(|h| name_is(h) == Some(true) || h.addresses.iter().any(|a| address_host(&a.address) == part)).cloned().collect();
+                if !similar.is_empty() {
+                    return Ok(HostAddition::Similar(similar));
+                }
+            }
+            if st.hosts.iter().filter(|h| h.added_by_agent.as_ref().is_some_and(|a| a.agent == agent)).count() >= limit {
+                return Ok(HostAddition::LimitReached);
+            }
+            Ok(HostAddition::Created(create_host_in(st, &evidence, now, Some(AddedByAgent { agent, at: now.to_string(), why }))))
+        })
     }
 
     /// The human said the machine was reinstalled: its new fingerprints belong to `host`. Returns how many were new.
@@ -468,6 +643,8 @@ impl Registry {
             }
             for addr in &gone.addresses {
                 match st.hosts[k].addresses.iter_mut().find(|r| r.address == addr.address) {
+                    // The times of an added record say when the address was written down, not when it was reached.
+                    Some(_) if gone.awaits_identity() => {}
                     Some(r) => {
                         r.first_seen = r.first_seen.clone().min(addr.first_seen.clone());
                         r.last_seen = r.last_seen.clone().max(addr.last_seen.clone());
@@ -603,25 +780,33 @@ impl Registry {
             validate_area(a)?;
         }
         let by = validate_text("user identifier", by)?;
+        self.mutate(|st, now| create_system_in(st, now, name, prefix, area, by, None))
+    }
+
+    /// An agent creates a system: the checks of [`Registry::create_system`], and the systems with the same or a similar
+    /// name are returned instead unless `another` says it is another one. `agent` (`<cli>:<conversation id>`) is recorded
+    /// as the creator with `why`; `limit` bounds the systems of one agent, counted in the registry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_system_by_agent(&self, name: &str, prefix: &str, area: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<SystemAddition> {
+        let name = validate_system_name(name)?;
+        validate_prefix(prefix)?;
+        if let Some(a) = area {
+            validate_area(a)?;
+        }
+        let agent = validate_text("agent", agent)?;
+        let why = validate_why(why)?;
         self.mutate(|st, now| {
-            if st.systems.iter().any(|s| s.prefix == prefix) {
-                return Err(Error::DuplicatePrefix(prefix.to_string()));
+            if !another {
+                let similar: Vec<System> = st.systems.iter().filter(|s| similar_system_name(&s.name, &name)).cloned().collect();
+                if !similar.is_empty() {
+                    return Ok(SystemAddition::Similar(similar));
+                }
             }
-            let s = System { id: new_uuid(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by };
-            push_change(
-                st,
-                now,
-                ChangeKind::SystemCreated {
-                    system: s.id.clone(),
-                    name: s.name.clone(),
-                    prefix: s.prefix.clone(),
-                    area: s.area.clone(),
-                    created_by: s.created_by.clone(),
-                    adopted: false,
-                },
-            );
-            st.systems.push(s.clone());
-            Ok(s)
+            if st.systems.iter().filter(|s| s.added_by_agent.as_ref().is_some_and(|a| a.agent == agent)).count() >= limit {
+                return Ok(SystemAddition::LimitReached);
+            }
+            let added = AddedByAgent { agent: agent.clone(), at: now.to_string(), why };
+            create_system_in(st, now, name, prefix, area, agent, Some(added)).map(SystemAddition::Created)
         })
     }
 
@@ -662,7 +847,7 @@ impl Registry {
             if st.systems.iter().any(|s| s.prefix == prefix) {
                 return Err(Error::DuplicatePrefix(prefix.to_string()));
             }
-            let s = System { id: id.clone(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by };
+            let s = System { id: id.clone(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent: None };
             push_change(
                 st,
                 now,
