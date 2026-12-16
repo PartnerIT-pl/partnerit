@@ -90,6 +90,8 @@
 //   dialog=rdp-unknown|rdp-changed|rdp-vouched|rdp-password  a question of an RDP connection (a certificate, the password)
 //   desktop=agent|user|closed  the desktop of the RDP session ai-win-app01 in a tab of its own, shown: the agents have
 //                         control, the user has control, or the session has just ended
+//   holds=cluster|clusters   a kubectl command on a production cluster whose context may have moved; a line that deletes on
+//                         a cluster PartnerIT does not know and on an AWS account
 //   holds=rdp             one command held from an RDP session
 //   dialog=vnc-password|vnc-via|vnc-apple  the password question of a VNC connection: direct, through an SSH tunnel, or
 //                         an Apple Remote Desktop server with the macOS account the agent named
@@ -286,6 +288,10 @@ let holds: HoldView[] =
       ? [F.holdVnc]
       : q.get('holds') === 'web'
         ? [F.holdWeb]
+      : q.get('holds') === 'cluster'
+        ? [F.holdCluster]
+      : q.get('holds') === 'clusters'
+        ? [F.holdClusters]
       : q.get('holds') === 'shell'
         ? [F.holdShell]
       : q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
@@ -516,8 +522,8 @@ const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppStat
     ...extra,
   })
 /** The Systems view and the question about a new host: their commands and parameters are in kb-mock.ts. */
-const kbMock = kbPreview(q, standalone)
 const targetsMock = targetsPreview(q)
+const kbMock = kbPreview(q, standalone, targetsMock)
 /** The direct connections: the ways into a host and the person's own sessions; their parameters are in access-mock.ts. */
 const accessMock = accessPreview(q, {
   get: () => sessions,
@@ -2014,6 +2020,7 @@ async function scenario(): Promise<void> {
   await coresScenario()
   if (screen === 'workspace') await kbMock.scenario()
   if (screen === 'workspace') await accessMock.scenario()
+  if (screen === 'workspace') await targetsMock.scenario()
   if (q.get('linknotice') === '1') {
     // The page subscribes while it starts (App.vue); the notice is sent once it listens, as the window would.
     await until(() => calls.some((c) => c.cmd === 'ssh_link_prompts_open'))

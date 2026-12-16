@@ -53,7 +53,7 @@ export const hosts: HostRow[] = [
 const INTRANET = '7b8c9d0e-0000-4000-8000-0000000000a1'
 export const INTRA01 = '7b8c9d0e-0000-4000-8000-0000000000a2'
 export const addedSystem: Omit<SystemRow, 'hosts'> = { id: INTRANET, name: 'Intranet', prefix: 'intra', area: null, created_at: ago(1), created_by: 'claude:conv-demo-0001', added_by_agent: { agent: 'claude:conv-demo-0001', at: ago(1), why: 'The staff portal, named in the proxy configuration of web01.' } }
-export const addedHost: HostRow = { ...host(INTRA01, 'intra01', [INTRANET], 1, 'intra01.example.test:22'), connected: false, added_by_agent: { agent: 'claude:conv-demo-0001', at: ago(1), why: 'Upstream of portal.example.test in the proxy configuration of web01.' } }
+export const addedHost: HostRow = { ...host(INTRA01, 'intra01', [INTRANET], 1, 'intra01.example.test:22'), connected: false, awaits_identity: true, added_by_agent: { agent: 'claude:conv-demo-0001', at: ago(1), why: 'Upstream of portal.example.test in the proxy configuration of web01.' } }
 
 /** The systems without their hosts (the mock lists each host under each of its systems). */
 export const systems: Omit<SystemRow, 'hosts'>[] = [

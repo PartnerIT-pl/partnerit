@@ -3400,6 +3400,29 @@
   overflow-wrap: anywhere;
 }
 
+/* The cluster or the account the command acts on: as strong as the place, its doubt in words beside a sign. */
+.hold-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  font-weight: var(--weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.hold-doubt {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  font-weight: 400;
+}
+
+.hold-doubt > .icon {
+  flex: none;
+  margin-block-start: 0.2em;
+  color: var(--warning);
+}
+
 .hold-section {
   display: flex;
   flex-direction: column;

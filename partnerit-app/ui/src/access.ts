@@ -19,7 +19,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { reactive } from 'vue'
 import { asApiError, shownCore, type ApiError, type CoreRow } from './api'
 import { cores } from './cores'
-import { hostRow, kb } from './kb'
+import { hostRow, isHost, kb } from './kb'
 import type { HostRow } from './kb-api'
 import { hostName } from './registry'
 
@@ -509,11 +509,12 @@ export function openConnectAddress(typed: TypedAddress, draft?: ConnectDraft): v
   connectUi.address = { typed, draft, key: ++dialogKey }
 }
 
-/** Every host of the shown registry once (a host in several systems is listed once). */
+/** Every host of the shown registry once (a host in several systems is listed once). A cluster or a cloud account has no
+ *  session to open. */
 export function allHosts(): HostRow[] {
   const seen = new Map<string, HostRow>()
-  for (const s of kb.systems) for (const h of s.hosts) seen.set(h.host_id, h)
-  for (const h of kb.unassigned) seen.set(h.host_id, h)
+  for (const s of kb.systems) for (const h of s.hosts) if (isHost(h)) seen.set(h.host_id, h)
+  for (const h of kb.unassigned) if (isHost(h)) seen.set(h.host_id, h)
   return [...seen.values()].sort((a, b) => hostName(a).localeCompare(hostName(b)))
 }
 
@@ -534,7 +535,7 @@ export function openAskAgent(hostId: string): void {
  * that host; anywhere else the picker "Connect to a host".
  */
 export function connectFromHere(): void {
-  const row = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-testid="kb-host"],[data-testid="kb-unassigned-host"]')
+  const row = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-testid="kb-host"]:not([data-kind]),[data-testid="kb-unassigned-host"]:not([data-kind])')
   if (row?.dataset.id) return openConnect(row.dataset.id)
   const shown = document.querySelector<HTMLElement>('[data-testid="kb-detail"][data-kind="host"]')
   if (shown?.dataset.id && shown.getClientRects().length) return openConnect(shown.dataset.id)

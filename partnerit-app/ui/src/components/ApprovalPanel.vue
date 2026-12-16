@@ -12,7 +12,7 @@ import { closeSide, showView } from '../panels'
 import { withKeys } from '../keyboard'
 import { decideHold, heldUntil, services } from '../services'
 import { coreTag, itemKey } from '../cores'
-import { errorText, noteText, originParts, outcomeText } from '../text'
+import { errorText, clusterOf, noteText, originParts, outcomeText } from '../text'
 import { agentTab, holderWords } from '../person-text'
 import { lookedAt } from '../ssh-questions'
 import { activate, type Tab } from '../workspace'
@@ -66,6 +66,20 @@ watch(
   },
   { immediate: true },
 )
+
+type HoldNote = HoldView['sections'][number]['notes'][number]
+/** The clusters and accounts the command acts on, each once: where it lands, so it stands with the place, above the command. */
+function clusters(h: HoldView): ReturnType<typeof clusterOf>[] {
+  const seen = new Map<string, ReturnType<typeof clusterOf>>()
+  for (const n of h.sections.flatMap((s) => s.notes)) {
+    if (n.kind !== 'cloud_cluster') continue
+    const c = clusterOf(t, n)
+    seen.set(`${c.what} ${c.doubt}`, c)
+  }
+  return [...seen.values()]
+}
+/** A command of one part has its cluster above; of several, each part also says which is its own. */
+const notesOf = (h: HoldView, notes: HoldNote[]) => (h.sections.length > 1 ? notes : notes.filter((n) => n.kind !== 'cloud_cluster'))
 
 const isWeb = (h: HoldView) => h.origin.kind === 'web'
 /** An id for the hold's elements: hold ids are each core's own. */
@@ -162,6 +176,15 @@ function showTab(tab: Tab): void {
           <span>{{ originParts(t, h.view.origin).label }}</span>{{ ' ' }}<code v-if="originParts(t, h.view.origin).detail">{{ originParts(t, h.view.origin).detail }}</code>
         </span>
       </p>
+      <!-- The cluster or the cloud account it acts on (job-iwj4.5): the name, its systems, production and any doubt about the
+           name, in full strength: approving on the wrong cluster is the mistake this panel is for. -->
+      <div v-for="(c, i) in clusters(h.view)" :key="`c${i}`" class="hold-where" data-testid="hold-cluster" :data-known="c.known" :data-production="c.production || undefined">
+        <Icon :name="c.account ? 'cloud' : 'cluster'" />
+        <span class="hold-cluster">
+          <span><StatusBadge v-if="c.production" tone="warning" icon="alert" data-testid="hold-production">{{ t('targets.production.badge') }}</StatusBadge> {{ c.what }}</span>
+          <span v-if="c.doubt || !c.known" class="hold-doubt" data-testid="hold-cluster-doubt"><Icon name="alert" /><span>{{ c.doubt || t('approvals.cluster.unknownDo') }}</span></span>
+        </span>
+      </div>
       <!-- The core that holds the command, when holds name their core (cores.ts `coreTag`): the decision goes there. -->
       <p v-if="coreTag(t, h.view.core)" class="hold-where" data-testid="hold-core" :data-core="h.view.core">
         <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, h.view.core) }) }}</span>
@@ -183,7 +206,7 @@ function showTab(tab: Tab): void {
           <li v-for="item in s.items" :key="item" class="mono">{{ item }}</li>
           <li v-if="s.more" class="muted">{{ t('approvals.more', { n: s.more }) }}</li>
         </ul>
-        <p v-for="(n, j) in s.notes" :key="j" class="muted" data-testid="hold-note">{{ noteText(t, n, isWeb(h.view)) }}</p>
+        <p v-for="(n, j) in notesOf(h.view, s.notes)" :key="j" class="muted" data-testid="hold-note">{{ noteText(t, n, isWeb(h.view)) }}</p>
       </section>
       <!-- In a short panel the impact is below the fold while these buttons are not: its line then stands above them
            too (views.css), so nobody approves without seeing it. The whole of it is read above, once. -->

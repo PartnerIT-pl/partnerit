@@ -190,7 +190,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-systems-dark.png">
-    <img alt="The Systems view: the systems Billing and Shop with their hosts, and two hosts without a system. Shop is selected and shows its generated ARCHITECTURE.md, with a Nodes table for web01.example.test (Debian 12) and db01.example.test (Rocky Linux 9.5) and a note that one detected secret is shown as a marker" src="branding/screenshot-systems-light.png" width="720">
+    <img alt="The Systems view: at the left the field Find and the systems Billing, Platform and Shop with their hosts, clusters and cloud accounts. Shop is shown: its hosts, each with its address and Connect, and its clusters and cloud accounts, prod-eu with the namespaces shop and checkout, marked Production and working, and shop-aws with the region eu-west-1, whose login has expired; then its notes and its generated document" src="branding/screenshot-systems-light.png" width="720">
   </picture>
 
 - **A server for the team (optional).** Sign-in with password and TOTP, roles (`admin`, `manager`, `operator`), and
@@ -322,8 +322,8 @@ like the core and its terminals. A launch without working guards is visible in t
 | System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted), shared through the server | works |
 | Knowledge base | systems and hosts agents add as they find them, collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O, also to an address you type (the host is recorded after the login): the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
-| Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); the window has no screens for it yet, the server shows uploaded clusters read-only |
-| AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`; the window has no screens for accounts yet, the server shows uploaded accounts read-only |
+| Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); in Systems you link a context, say which namespaces belong to which system, answer whether it is production, check, collect and delete; the window's screens were tried with fake data only; the server shows uploaded clusters read-only |
+| AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`, and you do the same and more in Systems (tried with fake data only); the server shows uploaded accounts read-only |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
@@ -555,9 +555,10 @@ kubectl`, `minikube kubectl`), `helm`, `aws` and `eksctl`. Reading, dry runs and
 These commands are not measured: PartnerIT runs nothing against your cluster or account for a hold. The hold shows the
 objects the command names and its context, namespace, profile or region, or says that it names none and so uses the
 current one. When the command's context is linked to a cluster of the knowledge base, the hold also names the cluster and the
-systems that use it, for example "deletes namespace shop on prod-eu (system Web shop)", and says when a person marked it as
-production. For any other context it says that PartnerIT does not know which cluster this is. The agent is told which
-command shows the effect without an approval, for example the same one with `--dry-run=server`.
+systems it belongs to, above the command ("Cluster prod-eu, belongs to Web shop"), with "Production" when a person confirmed
+it and with the reason when the name may be wrong, for example because the context now leads to another server. For any other
+context it says that PartnerIT does not know which cluster this is. The agent is told which command shows the effect without
+an approval, for example the same one with `--dry-run=server`.
 
 **The contexts of `kubectl`.** When the core starts and when you launch an agent, the core reads which contexts exist in
 the files of `KUBECONFIG` and in `~/.kube/config`: the names of contexts, clusters and namespaces and the addresses of the API
@@ -572,8 +573,26 @@ the cluster who it is (version, the identifier of the namespace `kube-system`, t
 so two contexts of one cluster become one record. The agent also says which namespaces belong to which system
 (`kb_set_scope`). You are not asked: a new cluster shows as a notification, and every step is in the audit log. An agent only
 adds. When the core cannot tell whether a cluster is the recorded one (rebuilt, restored, a reused address), the agent is
-refused and told to ask you. The window has no screens for clusters yet, so these decisions, taking a namespace away from a
-system and the production mark wait for them.
+refused and told to ask you.
+
+**Clusters and accounts in the Systems view.** A cluster or an AWS account stands in the list like a host, with its own icon,
+and on the page of every system it belongs to, with the part that belongs there, "Production", and the state of its login.
+"Link a cluster or an account…" at the end of the list offers the contexts and profiles of this core that are not linked
+yet, and names the files that could not be read; "Add…" on a system's page also offers what is linked already. The page of
+a cluster or an account has:
+
+- the contexts or profiles that lead to it, with the state of each login at the last check. An expired login shows the
+  command to copy; you run it in a terminal, PartnerIT never does. "Unlink" in a row's menu forgets the way and leaves its
+  file alone;
+- its systems, each with its part: namespaces of a cluster; regions and tags of an account. "The whole cluster" is a choice
+  of its own, never an empty field;
+- the production question: PartnerIT suggests the mark from a name, and it has no effect until you confirm it;
+- "Check now" and "Collect now". These, and linking, are the only actions that contact a cluster or AWS, and each says so.
+  After a collection the page lists what each collector found and every command that ran;
+- "Delete from PartnerIT…" in its menu, which says what goes, asks for the name, and does not touch the cluster or the account.
+
+When the core cannot tell whether a cluster is the recorded one, linking it asks you: what is the same, what differs, what
+could not be read, and what each answer does. Nothing is saved until you answer.
 
 What an agent gets from it:
 
@@ -605,7 +624,7 @@ starts `aws sso login`.
 An agent that needs an account links its profile with `kb_add_cloud_account` and says which regions and tags belong to which
 system (`kb_set_scope` with `account`, which only adds regions: a tag is given when the account is placed). It works like a
 cluster: you are not asked, a new account shows as a notification, every step is in the audit log, and the agent is refused
-and told to ask you for anything that takes a region, a tag or an account away. The start instructions list linked accounts
+and told to ask you for anything that takes a region, a tag or an account away; you do that in Systems. The start instructions list linked accounts
 in the same index as clusters (`aws --profile … --region …`, the systems and their regions). `kb_system` gives each system
 the command to start with, the state of the login (with the command for you to run when it has expired), its regions and
 tags, the EKS clusters and the resources of its tags only, and for an EKS cluster the account it belongs to. `kb_collect` with
@@ -793,7 +812,7 @@ was changed on another device meanwhile, you see that version before you choose 
 the host's name to confirm. Issues about it stay, without its name, and so do the audit log and the trusted SSH keys. While
 this core has an open session to the host, it cannot be deleted. A later connection to the machine adds it again.
 A system can be deleted for good, whatever it holds: choose **Delete system…** in the menu of its page and type the
-system's name to confirm (the core command is `registry_system_delete`). Its hosts go back to "Hosts without a system",
+system's name to confirm (the core command is `registry_system_delete`). Its hosts go back to "Without a system",
 and its notes, generated document, collection settings and issue database are removed on the core and, through the
 synchronisation, on the server, which also refuses later uploads about it. Another core that still holds the system
 keeps its own copy.

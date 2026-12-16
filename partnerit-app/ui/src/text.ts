@@ -1,4 +1,5 @@
 // Translated texts for things that come from Rust as codes plus data.
+import { doubtKey } from './cluster-doubts'
 import type { AgentEnded, ApiError, ApprovalEndedData, HoldOrigin, HoldSection } from './api'
 import { connectErrorKey } from './connect-errors'
 import type { CloseInfo } from './terminal-session'
@@ -175,6 +176,24 @@ export function outcomeText(t: T, s: HoldSection, web = false): string {
   }
 }
 
+/** The cluster or the account a held command acts on, from its note `cloud_cluster`: the name with its systems, the
+ *  production mark, and why the name may be wrong. Without a name PartnerIT does not know it, and that is said. */
+export function clusterOf(t: T, n: Record<string, unknown>): { known: boolean; account: boolean; what: string; production: boolean; doubt: string } {
+  const account = n.account === true
+  const kind = account ? 'account' : 'cluster'
+  if (typeof n.cluster !== 'string') return { known: false, account, what: t('approvals.cluster.unknown'), production: false, doubt: '' }
+  const systems = Array.isArray(n.systems) ? n.systems.map(String) : []
+  const doubt = str(n.doubt)
+  const key = doubtKey(doubt)
+  return {
+    known: true,
+    account,
+    what: systems.length ? t(`approvals.cluster.${kind}`, { name: n.cluster, systems: systems.join(', ') }) : t(`approvals.cluster.${kind}Alone`, { name: n.cluster }),
+    production: n.production === true,
+    doubt: key ? t(`approvals.cluster.doubt.${key}`) : doubt,
+  }
+}
+
 /**
  * A note under a section, translated where the page knows the kind; else the gate's English text. A held web action has
  * the note `web_unmeasured` (job-jmb). `web`: the hold comes from a web session; a hold recorded before job-jmb carries
@@ -211,6 +230,11 @@ export function noteText(t: T, n: { kind: string; text: string } & Record<string
     // A cluster or cloud command (job-iwj4.2): the context, namespace or profile it names, or that it names none.
     case 'cloud_scope':
       return n.value == null ? t(`approvals.note.cloud_unnamed.${str(n.scope)}`) : t(`approvals.note.cloud_named.${str(n.scope)}`, { value: str(n.value) })
+    // The cluster or the account behind it, from the knowledge base (job-iwj4.5).
+    case 'cloud_cluster': {
+      const c = clusterOf(t, n)
+      return [c.what, c.production ? t('approvals.cluster.production') : '', c.doubt].filter(Boolean).join(' ')
+    }
     case 'cloud_warning':
       return t(`approvals.note.cloud_warning.${str(n.about)}`)
     case 'cloud_unmeasured':

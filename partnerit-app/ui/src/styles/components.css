@@ -1764,3 +1764,21 @@ input[type='checkbox'] {
     color: CanvasText;
   }
 }
+
+/* ---- a command to run elsewhere (CopyCommand.vue): whole, selectable, with its copy button after it */
+.copy-command {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+}
+
+.copy-command > code {
+  min-inline-size: 0;
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+  user-select: text;
+}

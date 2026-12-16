@@ -43,9 +43,10 @@ import { pressInRowMenu } from '../selftest-menu'
 import { showView } from '../panels'
 import * as K from './kb-fixtures'
 
-export function kbPreview(q: URLSearchParams, standalone: boolean) {
+/** `clouds`: the clusters and cloud accounts (targets-mock.ts), which the registry lists among the hosts. */
+export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hosts: () => HostRow[]; systems: Omit<SystemRow, 'hosts'>[] }) {
   const mode = q.get('kb')
-  let systems: Omit<SystemRow, 'hosts'>[] = mode === 'empty' ? [] : structuredClone(K.systems)
+  let systems: Omit<SystemRow, 'hosts'>[] = mode === 'empty' ? [] : [...structuredClone(K.systems), ...clouds.systems]
   let hosts: HostRow[] = mode === 'empty' ? [] : structuredClone(K.hosts)
   const switches = new Map<string, { disabled: string[]; off: boolean }>([
     [`system:${K.SHOP}`, { disabled: ['linux.updates'], off: false }],
@@ -60,9 +61,9 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
   let created = 0
 
   /** A host is listed under each of its systems, newest first as the application lists them. */
-  const listed = (): SystemRow[] => systems.map((s) => ({ ...s, hosts: hosts.filter((h) => h.system_ids.includes(s.id)) }))
-  const unassigned = () => hosts.filter((h) => !h.system_ids.length)
-  const findHost = (id: string) => hosts.find((h) => h.host_id === id)
+  const listed = (): SystemRow[] => systems.map((s) => ({ ...s, hosts: [...hosts, ...clouds.hosts()].filter((h) => h.system_ids.includes(s.id)) }))
+  const unassigned = () => [...hosts, ...(mode === 'empty' ? [] : clouds.hosts())].filter((h) => !h.system_ids.length)
+  const findHost = (id: string) => hosts.find((h) => h.host_id === id) ?? clouds.hosts().find((h) => h.host_id === id)
   const fail = (code: string, data?: Record<string, unknown>): never => {
     throw { code, data }
   }

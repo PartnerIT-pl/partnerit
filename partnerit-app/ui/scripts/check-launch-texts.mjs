@@ -1,9 +1,11 @@
 // Reads the English texts an agent launch's preparation sends (the launch warnings and the refusals of Codex's keyring
 // login and guard hooks) from the Rust sources, fills in their variable parts, and checks that the page knows each one
-// (src/launch-texts.ts) and has its catalogue entry. A backend text changed without the page would otherwise fall back
+// (src/launch-texts.ts) and has its catalogue entry. The same for the doubts about the cluster of a held command
+// (src/cluster-doubts.ts). A backend text changed without the page would otherwise fall back
 // to English unnoticed. Needs a Node that runs TypeScript files (Node 22.18 or later).
 import { readFileSync } from 'node:fs'
 import { refusalKey, warningKey } from '../src/launch-texts.ts'
+import { doubtKey } from '../src/cluster-doubts.ts'
 
 const crates = new URL('../../crates/', import.meta.url)
 // A Windows checkout has CRLF line ends; Rust joins a `\` continuation across them, so the copy read here does too.
@@ -91,5 +93,26 @@ for (const [want, text] of refusals) {
   if (key !== want || !known('refusal', key)) fail(`codex.rs: the refusal "${text.slice(0, 80)}…" is known as ${key}, not ${want}`)
 }
 
+// Why the name of the cluster or the account of a held command may be wrong: the `doubt: match` of the clusters and the
+// `let doubt = match` of the accounts.
+let doubts = 0
+for (const [file, start] of [['kb-tools/src/targets.rs', 'doubt: match k.state'], ['kb-tools/src/accounts.rs', 'let doubt = match l.state']]) {
+  const source = read(file)
+  const at = source.indexOf(start)
+  if (at < 0) {
+    fail(`${file}: the doubts about a cluster's name were not found`)
+    continue
+  }
+  const block = source.slice(at, source.indexOf('};', at) > 0 && file.includes('accounts') ? source.indexOf('};', at) : source.indexOf('});', at))
+  for (const m of block.matchAll(/=> Some\("/g)) {
+    const text = literal(block, m.index + m[0].length - 1)
+    if (text === 'ok') continue
+    doubts++
+    const key = doubtKey(text)
+    if (key === null || typeof catalogue.approvals?.cluster?.doubt?.[key] !== 'string') fail(`${file}: the page does not know the doubt "${text}" (key ${key})`)
+  }
+}
+if (doubts !== 7) fail(`${doubts} doubts about a cluster's name were read from the Rust sources, not 7`)
+
 if (failed) process.exit(1)
-console.log(`launch texts: ${warnings} warnings and ${refusals.length} refusals of the Rust sources are known to the page`)
+console.log(`launch texts: ${warnings} warnings and ${refusals.length} refusals of the Rust sources, and ${doubts} doubts about a cluster, are known to the page`)

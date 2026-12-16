@@ -2,7 +2,7 @@
 // registry did not know sends `registry_host_observed`, usually while an agent is working. Nothing opens by itself:
 // the host is put on a short list of hosts that wait for a decision (a notification and a count on the knowledge-base
 // tool say so), and the question is asked in a dialog only when the user opens it. Closing the dialog without a choice
-// is "decide later": the host leaves the waiting list and stays in the knowledge-base view under "Hosts without a
+// is "decide later": the host leaves the waiting list and stays in the knowledge-base view under "Without a
 // system", from where the same dialog opens at any time. The same dialog adds a host that already has systems to
 // one more (a host may be in several systems); a placement is taken back one system at a time.
 //
@@ -49,7 +49,7 @@ export const registry = reactive({
   /** Hosts observed in this login that still wait for a decision, oldest first. */
   waiting: [] as LookupView[],
   /** What agents added and the user has not looked at yet (the Systems view was not open since), oldest first. */
-  added: [] as { target: Target; name: string; agent: string }[],
+  added: [] as { target: Target; name: string; agent: string; /** A cluster or an account, which an agent linked. */ other?: 'cluster' | 'cloud_account' }[],
   /** Every host observed in this login, decided or not (the "New" mark in the lists). */
   recent: [] as string[],
   dialog: null as HostDialog | null,
@@ -260,6 +260,9 @@ const heard = new Set<string>()
 function takeIn(view: LookupView): void {
   heard.add(view.host_id)
   drop(view.host_id)
+  // A cluster or an account an agent linked: it is told of, and nothing waits. It goes into a system with a scope, on its
+  // page, which the question for a host does not ask for.
+  if (view.kind === 'cluster' || view.kind === 'cloud_account') return noteAdded({ kind: 'host', id: view.host_id }, hostName(view), view.added_by_agent?.agent, view.kind)
   if (view.connected === false) noteAdded({ kind: 'host', id: view.host_id }, hostName(view), view.added_by_agent?.agent)
   // A host an agent put in a system, when it was added or before its first connection: there is nothing to decide.
   if (view.system_ids?.length) return
@@ -267,8 +270,8 @@ function takeIn(view: LookupView): void {
   if (!registry.recent.includes(view.host_id)) registry.recent.push(view.host_id)
 }
 
-function noteAdded(target: Target, name: string, agent: string | undefined): void {
-  if (!kb.open && !registry.added.some((a) => a.target.id === target.id)) registry.added.push({ target, name, agent: agent ?? '' })
+function noteAdded(target: Target, name: string, agent: string | undefined, other?: 'cluster' | 'cloud_account'): void {
+  if (!kb.open && !registry.added.some((a) => a.target.id === target.id)) registry.added.push({ target, name, agent: agent ?? '', other })
 }
 
 function takeInSystem(system: SystemHead): void {

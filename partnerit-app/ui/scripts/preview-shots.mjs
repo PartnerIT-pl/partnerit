@@ -947,6 +947,35 @@ const VIEWS = [
   ['core-refused-open', 'tab=1&refused=1'],
   ['desktop-quality', 'desktop=agent&quality=1'],
   ['desktop-quality-slow', 'desktop=web-agent&quality=slow'],
+  // Kubernetes clusters and cloud accounts in the Systems view (src/preview/targets-mock.ts); all named kt-…
+  ['kt-system', 'view=kb&targets=on&kbsel=shop'],
+  ['kt-cluster', 'view=kb&targets=on&targetsel=prod-eu'],
+  ['kt-cluster-person', 'view=kb&targets=on&targetsel=prod-eu&targetstate=needs_person'],
+  ['kt-cluster-moved', 'view=kb&targets=on&targetsel=staging-eu'],
+  ['kt-cluster-elsewhere', 'view=kb&targets=on&targetsel=archive-eu'],
+  ['kt-cluster-off', 'view=kb&targets=on&targetsel=prod-eu&targetoff=1'],
+  ['kt-cluster-unreachable', 'view=kb&targets=on&targetsel=prod-eu&targetstate=unreachable&targetdo=check'],
+  ['kt-account', 'view=kb&targets=on&targetsel=shop-aws'],
+  ['kt-report', 'view=kb&targets=on&targetsel=prod-eu&targetdo=commands'],
+  ['kt-production', 'view=kb&targets=on&targetsel=prod-eu&targetdo=production'],
+  ['kt-link', 'view=kb&targets=on&kbsel=shop&targetdo=link'],
+  ['kt-link-errors', 'view=kb&targets=on&kbsel=shop&targetdo=link-errors'],
+  ['kt-link-refused', 'view=kb&targets=on&kbsel=shop&targetdo=link-refused&targeterr=login'],
+  ['kt-link-add', 'view=kb&targets=on&kbsel=shop&targetdo=link-add'],
+  ['kt-link-again', 'view=kb&targets=on&targetsel=staging-eu&targetdo=link-again'],
+  ['kt-link-nothing', 'view=kb&targets=empty&kbsel=shop&targetdo=link-add'],
+  ['kt-question-rebuilt', 'view=kb&targets=on&kbsel=shop&targetdo=link-question&targetq=rebuilt'],
+  ['kt-question-restored', 'view=kb&targets=on&kbsel=shop&targetdo=link-question&targetq=restored'],
+  ['kt-question-address', 'view=kb&targets=on&kbsel=shop&targetdo=link-question&targetq=address'],
+  ['kt-question-several', 'view=kb&targets=on&kbsel=shop&targetdo=link-answered&targetq=several'],
+  ['kt-place', 'view=kb&targets=on&targetsel=prod-eu&targetdo=place'],
+  ['kt-scope', 'view=kb&targets=on&targetsel=prod-eu&targetdo=scope'],
+  ['kt-scope-account', 'view=kb&targets=on&targetsel=shop-aws&targetdo=scope'],
+  ['kt-delete', 'view=kb&targets=on&targetsel=prod-eu&targetdo=delete'],
+  ['kt-list-fail', 'view=kb&targets=fail&kbsel=shop'],
+  ['kt-toast', 'targets=on&targetdo=toast'],
+  ['kt-hold', 'panel=approvals&holds=cluster'],
+  ['kt-hold-two', 'panel=approvals&holds=clusters'],
   ['kb-reach', 'view=kb&kbsel=web01&kbat=manage'],
   ['kb-facts', 'view=kb&kbsel=web01&kbtab=facts'],
   ['kb-facts-system', 'view=kb&kbsel=shop&kbtab=facts'],
@@ -1108,14 +1137,14 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
 // Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT), and so are the
 // notifications over an open side panel.
-const DIALOG = /(^|&)(dialog|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|accessdialog)=|(^|&)panel=.*&handover=/
+const DIALOG = /(^|&)(dialog|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|accessdialog)=|(^|&)panel=.*&handover=|(^|&)targetdo=(link|place|scope|delete)/
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1123,7 +1152,7 @@ if (!args.includes('--no-shots')) {
     for (const [view, query] of VIEWS) {
       if (variant === 'wide' && !WIDE.has(view)) continue
       // The common full screen, for the views that list records and the screens of cores.
-      if (variant.startsWith('hd') && !/^(audit|incidents|cores-list$|core-setup-ssh$|install-plan$)/.test(view)) continue
+      if (variant.startsWith('hd') && !/^(audit|incidents|cores-list$|core-setup-ssh$|install-plan$|kb-multi-host$|kt-system$|kt-cluster$)/.test(view)) continue
       if (/1440|1920/.test(variant) && !BAR.test(view)) continue
       if (variant.endsWith('text200-narrow') && !CRAMPED.has(view) && !DIALOG.test(query)) continue
       const name = `${view}--${variant}`
@@ -1296,6 +1325,7 @@ const KEYS = {
   X: [88, 'KeyX', 'X'],
   Y: [89, 'KeyY', 'Y'],
   K: [75, 'KeyK', 'K'],
+  O: [79, 'KeyO'],
 }
 const key = async (k, mods = 0) => {
   const [code, codeName, text] = KEYS[k]
@@ -3760,6 +3790,128 @@ async function keyChecks(mode, extra) {
     await menuItem('.kb-detail-head', 'kb-system-edit')
     await waitFor(`document.querySelector('[data-testid=system-form-prefix-fixed]')`)
     ok(!(await shown('system-form-prefix')), 'the prefix of a system with issues is text with the reason, not a field', 'a field')
+  })
+
+  // Kubernetes clusters and cloud accounts (src/preview/targets-mock.ts). Looking contacts nothing: only the presses below may.
+  const contacts = async () => (await count('registry_target_check')) + (await count('registry_target_collect')) + (await count('registry_context_link')) + (await count('registry_profile_link'))
+  await group(mode, 'clusters and accounts in the Systems view', async (ok) => {
+    await open(`view=kb&targets=on${extra}`)
+    await evaluate(`document.getElementById('kb-filter').focus()`)
+    await page('Input.insertText', { text: 'prod-eu' })
+    await sleep(200)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=target-ways]')`)
+    ok((await active()) === 'kb-detail-title' && (await evaluate(`document.querySelector('[data-testid=kb-detail]').dataset.kind`)) === 'cluster', 'a cluster is found by its name like a host', await active())
+    ok(!(await shown('kb-connect')) && !(await shown('access')), 'a cluster has no Connect and no ways into a host', 'it has')
+    ok((await contacts()) === 0, 'looking at it contacts nothing', 'a command that contacts was sent')
+    await key('O', CTRL | SHIFT)
+    await sleep(300)
+    ok(await evaluate(`!document.querySelector('[data-testid=connect-dialog]') && Boolean(document.querySelector('[data-testid=host-picker]'))`), 'Ctrl+Shift+O on a cluster asks for a host instead of connecting to it', 'it opened the connect dialog')
+    ok(await evaluate(`![...document.querySelectorAll('[data-testid=host-picker] *')].some((e) => !e.children.length && e.textContent.includes('prod-eu'))`), 'the picker lists no cluster', 'it does')
+    await key('Escape')
+    await sleep(200)
+    ok((await shown('target-production-suggested')) && !(await shown('kb-production')), 'a suggested production mark is a question, not a mark', 'the mark is shown')
+    await evaluate(`document.querySelector('[data-testid=target-production-confirm]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=kb-production]')`)
+    ok((await active()) === 'kb-detail-title' && !(await shown('target-production-suggested')), 'the answer marks it, and the keyboard goes to the name', await active())
+    await evaluate(`document.querySelector('[data-testid=target-check]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=kb-status]')`)
+    ok((await count('registry_target_check')) === 1 && (await active()) === 'target-check', 'Check now asks once and the keyboard stays on it', await active())
+    await evaluate(`document.querySelector('[data-testid=target-collect]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=target-report]')`)
+    ok((await shown('target-commands')) && (await active()) === 'target-collect', 'Collect now lists what was collected and the commands that ran', await active())
+    await open(`view=kb&targets=on&targetsel=shop-aws${extra}`)
+    ok(await evaluate(`document.querySelector('[data-testid=target-login-command] code').textContent === 'aws sso login --profile shop-sso'`), 'an expired login shows the command to run', 'another text')
+    await evaluate(`document.querySelector('[data-testid=copy-command]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok(await evaluate(`Boolean(document.querySelector('[data-testid=copy-command]').dataset.state)`) && (await contacts()) === 0, 'copying it says the result and starts nothing', 'no result')
+    await open(`view=kb&targets=on&targetsel=prod-eu${extra}`)
+    await menuItem('[data-testid=target-placement]', 'target-unplace')
+    await waitFor(`document.querySelector('[data-testid=kb-status]')`)
+    ok((await count('registry_target_unplace')) === 1 && (await count('registry_host_unassign')) === 0, 'taking a cluster out of a system uses its own command', 'the command for hosts')
+    ok((await active()) !== 'BODY' && (await active()) !== 'body', 'the keyboard stays on the page', await active())
+  })
+
+  await group(mode, 'linking a cluster', async (ok) => {
+    await open(`view=kb&kbsel=shop&targets=on&targetq=rebuilt${extra}`)
+    await evaluate(`document.querySelector('[data-testid=kb-free-link]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=target-link]')`)
+    await sleep(200)
+    ok((await active()) === 'target-link-what' && (await shown('target-link-contact')), 'the dialog opens with the keyboard on the choice and says that it contacts the cluster', await active())
+    await evaluate(`{ const s = document.querySelector('[data-testid=target-link-system]'); s.value = [...s.options].find((o) => o.textContent.startsWith('Shop')).value; s.dispatchEvent(new Event('change', { bubbles: true })) }`)
+    await sleep(100)
+    ok(await evaluate(`document.querySelector('[data-testid=scope-part]').checked && !document.querySelector('[data-testid=scope-whole]').checked`), 'in a system, a part is asked for; the whole is a choice of its own', 'the whole is chosen')
+    await evaluate(`document.querySelector('[data-testid=target-link-ok]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok((await contacts()) === 0 && (await active()) === 'scope-namespaces' && (await shown('scope-namespaces-error')), 'without a namespace nothing is sent and the field says why', await active())
+    await fill('scope-namespaces', 'shop, checkout')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=target-link]').dataset.step === 'question'`)
+    await sleep(100)
+    ok((await active()) === 'target-question-title' && (await evaluate(`![...document.querySelectorAll('[name=target-answer]')].some((r) => r.checked)`)), 'a cluster that cannot be told is a question with no answer chosen', await active())
+    await evaluate(`document.querySelector('[data-testid=target-link-ok]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok((await count('registry_context_link')) === 1 && (await shown('target-question-error')) && (await active()) === 'target-answer-same', 'without an answer nothing is sent', await active())
+    await key('ArrowDown')
+    await sleep(100)
+    ok((await active()) === 'target-answer-another', 'the arrow keys move between the answers', await active())
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=target-link]') && document.querySelector('[data-testid=target-ways]')`)
+    ok((await active()) === 'kb-detail-title' && (await shown('kb-status')), 'the linked cluster is shown, with the keyboard on its name', await active())
+    await open(`view=kb&kbsel=shop&targets=on${extra}`)
+    await evaluate(`document.querySelector('[data-testid=kb-target-add]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=target-link]')`)
+    await evaluate(`{ const s = document.querySelector('[data-testid=target-link-what]'); s.value = [...s.options].find((o) => o.textContent === 'staging-eu').value; s.dispatchEvent(new Event('change', { bubbles: true })) }`)
+    await sleep(100)
+    await evaluate(`document.querySelector('[data-testid=scope-whole]').click()`)
+    await evaluate(`document.querySelector('[data-testid=target-link-ok]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=kb-status]')`)
+    await sleep(200)
+    ok((await count('registry_target_place')) === 1 && (await contacts()) === 0, 'what is linked already is only put in the system', 'it was contacted')
+    ok((await active()) === 'kb-target-add', 'the keyboard is back on Add', await active())
+    await evaluate(`document.querySelector('[data-testid=kb-target-add]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=target-link]')`)
+    await key('Escape')
+    await sleep(300)
+    ok((await active()) === 'kb-target-add' && (await shown('kb-view')), 'Escape closes only the dialog', await active())
+  })
+
+  await group(mode, 'the part of a cluster and deleting a cluster', async (ok) => {
+    await open(`view=kb&targets=on&targetsel=prod-eu${extra}`)
+    await menuItem('[data-testid=target-placement]', 'target-scope-change')
+    await waitFor(`document.querySelector('[data-testid=target-place-dialog]')`)
+    ok((await evaluate(`document.querySelector('[data-testid=scope-namespaces]').value`)) === 'shop, checkout', 'the part in force is in the field', 'it is not')
+    await fill('scope-namespaces', 'Shop!')
+    await evaluate(`document.querySelector('[data-testid=scope-namespaces]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok((await count('registry_target_scope_set')) === 0 && (await active()) === 'scope-namespaces' && (await shown('scope-namespaces-error')), 'a name that cannot be one is refused at the field', await active())
+    await fill('scope-namespaces', 'shop')
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=target-place-dialog]')`)
+    ok((await count('registry_target_scope_set')) === 1 && (await shown('kb-status')), 'the change is saved and said', 'not saved')
+    await menuItem('.kb-detail-head', 'target-delete-open')
+    await waitFor(`document.querySelector('[data-testid=target-delete-name]')`)
+    await sleep(200)
+    ok((await active()) === 'target-delete-name' && (await shown('target-delete-stays')), 'the question says what goes and what stays, with the keyboard in the name field', await active())
+    await key('Enter')
+    await sleep(200)
+    ok((await count('registry_target_delete')) === 0 && (await shown('target-delete-name-error')), 'Enter with no name deletes nothing and says why', 'sent')
+    await fill('target-delete-name', 'prod-eu')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=toast-target-deleted]')`)
+    await sleep(200)
+    ok(await evaluate(`Boolean(document.activeElement?.matches('[data-kb-item]'))`), 'after the deletion the keyboard is in the list', await active())
   })
 
   await group(mode, 'deleting a host', async (ok) => {

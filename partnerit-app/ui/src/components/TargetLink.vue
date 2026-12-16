@@ -1,0 +1,248 @@
+<script setup lang="ts">
+// "Link a cluster or an account" (job-iwj4.6): a context of kubectl or a profile of AWS that this core has and PartnerIT does
+// not know yet becomes a record, at once in a system when the person says so, with the part that belongs to it
+// (ScopeFields.vue). Opened from a system's page it also offers what is linked already, because there the question is "what
+// belongs to this system"; that only writes down the placement and contacts nothing. Linking contacts the cluster or AWS
+// once, and the dialog says it before the press.
+//
+// Where the registry cannot tell whether the cluster is one it knows (rebuilt, restored from a copy, only the address
+// agrees, several fit), nothing was recorded and the dialog becomes the question: what is the same, what differs, what could
+// not be read, and what each answer does. No answer is chosen beforehand.
+import { computed, nextTick, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { asApiError } from '../api'
+import { kb } from '../kb'
+import type { SystemHead } from '../kb-api'
+import { kbErrorText, when } from '../kb-text'
+import { afterLink, emptyScope, placementIn, placeTarget, readScope, targets, type ScopeErrors } from '../targets'
+import { targetsApi, type Decision, type LinkAnswer, type TargetKind, type TargetRow } from '../targets-api'
+import ScopeFields from './ScopeFields.vue'
+import CopyCommand from './ui/CopyCommand.vue'
+import FormField from './ui/FormField.vue'
+import Icon from './ui/Icon.vue'
+import ModalDialog from './ui/ModalDialog.vue'
+import ScrollArea from './ui/ScrollArea.vue'
+
+const props = defineProps<{ system: Pick<SystemHead, 'id' | 'name'> | null; /** A linked context whose cluster is not certain. */ context: { context: string; config: string } | null }>()
+const emit = defineEmits<{ cancel: []; linked: [answer: Extract<LinkAnswer, { state: 'linked' }>]; placed: [row: TargetRow, system: Pick<SystemHead, 'id' | 'name'>] }>()
+const { t, te } = useI18n()
+const form = ref<HTMLFormElement | null>(null)
+
+// ---- what can be chosen
+
+const contexts = computed(() => targets.view?.contexts_free ?? [])
+const profiles = computed(() => targets.view?.profiles_free ?? [])
+const records = computed(() => (props.system ? (targets.view?.records ?? []).filter((r) => !placementIn(r, props.system!.id)) : []))
+const nothing = computed(() => !props.context && !contexts.value.length && !profiles.value.length && !records.value.length)
+/** Two files may have a context of one name: then the file tells them apart. */
+const twice = (list: { name: string }[], name: string) => list.filter((x) => x.name === name).length > 1
+const contextLabel = (c: { context: string; config: string }) => (twice(contexts.value.map((x) => ({ name: x.context })), c.context) ? `${c.context} (${c.config})` : c.context)
+
+// The first thing that can be chosen stands in the field, so what it is shows at once under it.
+const pick = ref(contexts.value.length ? 'c:0' : profiles.value.length ? 'p:0' : records.value.length ? `r:${records.value[0]!.record_id}` : '')
+const chosen = computed(() => {
+  const at = pick.value.slice(2)
+  if (pick.value.startsWith('c:')) return { context: contexts.value[Number(at)] }
+  if (pick.value.startsWith('p:')) return { profile: profiles.value[Number(at)] }
+  return { record: records.value.find((r) => r.record_id === at) }
+})
+const kind = computed<TargetKind>(() => (props.context || chosen.value.context ? 'cluster' : chosen.value.profile ? 'cloud_account' : (chosen.value.record?.kind ?? 'cluster')))
+
+const f = reactive({ name: '', region: '', system: props.system?.id ?? '' })
+const scope = ref(emptyScope())
+const system = computed(() => props.system ?? kb.systems.find((s) => s.id === f.system) ?? null)
+const errors = reactive({ region: null as string | null, scope: {} as ScopeErrors })
+const problem = ref<string | null>(null)
+/** The command that signs in, when the login stopped the link. */
+const login = ref<string | null>(null)
+const busy = ref(false)
+
+function changed(): void {
+  errors.region = null
+  errors.scope = {}
+  problem.value = null
+  login.value = null
+}
+function picked(): void {
+  changed()
+  scope.value = emptyScope()
+}
+
+// ---- the question
+
+const question = ref<Extract<LinkAnswer, { state: 'undecided' }> | null>(null)
+const answer = ref<string | null>(null)
+const answerError = ref<string | null>(null)
+const askedNames = computed(() => question.value?.records.map((r) => r.label).join(', ') ?? '')
+const evidence = (names: string[]) => names.map((n) => (te(`targets.question.what.${n}`) ? t(`targets.question.what.${n}`, { address: question.value!.details.address }) : n)).join(', ')
+
+async function focusError(): Promise<void> {
+  await nextTick()
+  form.value?.querySelector<HTMLElement>('[aria-invalid=true]')?.focus()
+}
+
+/** `~/…` and plain names need no quotes in a shell. */
+const word = (s: string) => (/^[\w@%+=:,./~-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`)
+
+async function submit(): Promise<void> {
+  if (busy.value || nothing.value) return
+  changed()
+  let decision: Decision | undefined
+  if (question.value) {
+    answerError.value = answer.value ? null : t('targets.question.needed')
+    if (!answer.value) return focusError()
+    decision = answer.value === 'another' ? { choice: 'another' } : { choice: 'same', recordId: answer.value }
+  }
+  const { profile, record } = props.context ? { profile: undefined, record: undefined } : chosen.value
+  if (profile && !profile.region && !f.region.trim()) errors.region = t('targets.link.regionNeeded')
+  const said = system.value && !props.context ? readScope(t, kind.value, scope.value) : null
+  if (said) errors.scope = said.errors
+  if (errors.region || (said && !said.scope)) return focusError()
+  busy.value = true
+  const place = system.value && said?.scope ? { systemId: system.value.id, scope: said.scope } : {}
+  const name = f.name.trim() ? { name: f.name.trim() } : {}
+  try {
+    if (record) return emit('placed', await placeTarget(record.record_id, system.value!.id, said!.scope!), system.value!)
+    const c = props.context ?? chosen.value.context
+    const done = await afterLink(
+      profile
+        ? await targetsApi.linkProfile({ profile: profile.profile, ...(profile.region ? {} : { region: f.region.trim() }), ...name, ...place })
+        : await targetsApi.linkContext({ context: c!.context, config: c!.config, ...name, ...place, ...(decision ? { decision } : {}) }),
+    )
+    if (done.state === 'linked') return emit('linked', done)
+    question.value = done
+    answer.value = null
+    await nextTick()
+    form.value?.querySelector<HTMLElement>('[data-testid=target-question-title]')?.focus()
+  } catch (e) {
+    const err = asApiError(e)
+    problem.value = kbErrorText(t, te, err)
+    if (err.code === 'target_login_expired' || err.code === 'target_needs_person')
+      login.value = profile
+        ? profile.login === 'sso' ? `aws sso login --profile ${word(profile.profile)}` : `aws --profile ${word(profile.profile)} sts get-caller-identity`
+        : `kubectl ${(props.context ?? chosen.value.context)!.config === '~/.kube/config' ? '' : `--kubeconfig ${word((props.context ?? chosen.value.context)!.config)} `}--context ${word((props.context ?? chosen.value.context)!.context)} version`
+  } finally {
+    busy.value = false
+  }
+}
+
+const title = computed(() => (question.value ? t('targets.question.title') : props.context ? t('targets.link.titleAgain', { context: props.context.context }) : props.system ? t('targets.link.titleIn', { system: props.system.name }) : t('targets.link.title')))
+const action = computed(() =>
+  question.value ? t('targets.question.ok') : chosen.value.record && !props.context ? t('targets.place.ok', { system: props.system?.name ?? '' }) : t(props.context ? 'targets.link.okAgain' : kind.value === 'cluster' ? 'targets.link.okCluster' : 'targets.link.okAccount'),
+)
+</script>
+
+<template>
+  <ModalDialog labelledby="target-link-title" @cancel="emit('cancel')" @dismissed="emit('cancel')">
+    <form ref="form" class="modal-body target-link" novalidate data-testid="target-link" :data-step="question ? 'question' : 'form'" :data-reason="question?.details.reason" @submit.prevent="submit()">
+      <div class="modal-head">
+        <Icon :name="kind === 'cluster' ? 'cluster' : 'cloud'" />
+        <h2 id="target-link-title" tabindex="-1" data-testid="target-question-title">{{ title }}</h2>
+      </div>
+
+      <ScrollArea v-if="question" :label="title">
+        <p>{{ t(`targets.question.lead.${question.details.reason}`, { name: askedNames }) }}</p>
+        <dl v-if="question.details.same.length || question.details.differs.length || question.details.not_read.length" class="facts" data-testid="target-question-evidence">
+          <template v-for="k in (['same', 'differs', 'not_read'] as const)" :key="k">
+            <template v-if="question.details[k].length">
+              <dt>{{ t(`targets.question.${k}`) }}</dt>
+              <dd :data-testid="`target-question-${k}`">{{ evidence(question.details[k]) }}</dd>
+            </template>
+          </template>
+        </dl>
+        <fieldset class="host-choices" :aria-describedby="answerError ? 'target-question-error' : undefined">
+          <legend>{{ t('targets.question.legend', { context: question.context }) }}</legend>
+          <div v-for="r in question.records" :key="r.record_id" class="host-choice" :data-checked="answer === r.record_id">
+            <label class="choice"><input v-model="answer" type="radio" name="target-answer" :value="r.record_id" :aria-invalid="answerError ? true : undefined" data-testid="target-answer-same" @change="answerError = null" /><span>{{ t('targets.question.same_as', { name: r.label }) }}</span></label>
+            <div class="host-choice-body">
+              <p class="field-hint">{{ t('targets.question.sameHint', { systems: r.systems.map((p) => p.system.name).join(', ') || t('kb.host.inNoSystem'), time: r.ways[0]?.verified_at ? when(r.ways[0].verified_at) : t('targets.question.never') }) }}</p>
+            </div>
+          </div>
+          <div class="host-choice" :data-checked="answer === 'another'">
+            <label class="choice"><input v-model="answer" type="radio" name="target-answer" value="another" data-testid="target-answer-another" @change="answerError = null" /><span>{{ t('targets.question.another') }}</span></label>
+            <div class="host-choice-body"><p class="field-hint">{{ t('targets.question.anotherHint', { name: askedNames }) }}</p></div>
+          </div>
+        </fieldset>
+        <p v-if="answerError" id="target-question-error" class="field-error" role="alert" data-testid="target-question-error"><Icon name="alert" /><span>{{ answerError }}</span></p>
+        <p class="field-hint">{{ t('targets.question.nothingYet') }}</p>
+      </ScrollArea>
+
+      <ScrollArea v-else :label="title">
+        <p v-if="nothing" data-testid="target-link-nothing">{{ t(targets.view?.kube || targets.view?.aws ? 'targets.link.nothing' : 'targets.link.noTool') }}</p>
+        <template v-else>
+          <p data-testid="target-link-contact">{{ t(context ? 'targets.link.leadAgain' : chosen.record ? 'targets.link.leadKnown' : kind === 'cluster' ? 'targets.link.leadCluster' : 'targets.link.leadAccount') }}</p>
+          <template v-if="!context">
+            <FormField id="target-link-what" :label="t(system && props.system && records.length ? 'targets.link.whatAny' : 'targets.link.what')">
+              <template #default="{ describedby }">
+                <span class="select-wrap">
+                  <select id="target-link-what" v-model="pick" class="input" name="target" autofocus :aria-describedby="[describedby, 'target-link-details'].filter(Boolean).join(' ')" data-testid="target-link-what" @change="picked()">
+                    <optgroup v-if="contexts.length" :label="t('targets.link.contexts')"><option v-for="(c, i) in contexts" :key="i" :value="`c:${i}`">{{ contextLabel(c) }}</option></optgroup>
+                    <optgroup v-if="profiles.length" :label="t('targets.link.profiles')"><option v-for="(p, i) in profiles" :key="i" :value="`p:${i}`">{{ p.profile }}</option></optgroup>
+                    <optgroup v-if="records.length" :label="t('targets.link.known')"><option v-for="r in records" :key="r.record_id" :value="`r:${r.record_id}`">{{ r.label }}</option></optgroup>
+                  </select>
+                  <Icon name="chevronDown" />
+                </span>
+              </template>
+            </FormField>
+            <p id="target-link-details" class="access-meta" data-testid="target-link-details">
+              <template v-if="chosen.context">
+                <span v-if="chosen.context.server"><code>{{ chosen.context.server }}</code></span>
+                <span v-if="chosen.context.namespace">{{ t('targets.link.namespace', { name: chosen.context.namespace }) }}</span>
+                <span><code>{{ chosen.context.config }}</code></span>
+              </template>
+              <template v-else-if="chosen.profile">
+                <span v-if="chosen.profile.account">{{ t('targets.link.account', { id: chosen.profile.account }) }}</span>
+                <span v-if="chosen.profile.role">{{ t('targets.link.role', { name: chosen.profile.role }) }}</span>
+                <span v-if="chosen.profile.region">{{ t('targets.way.region', { region: chosen.profile.region }) }}</span>
+                <span v-if="te(`targets.login.${chosen.profile.login}`)">{{ t(`targets.login.${chosen.profile.login}`) }}</span>
+                <span><code>{{ chosen.profile.config }}</code></span>
+              </template>
+              <template v-else-if="chosen.record">
+                <span>{{ t(chosen.record.kind === 'cluster' ? 'targets.kind.cluster' : 'targets.kind.account') }}</span>
+                <span v-if="chosen.record.systems.length">{{ t('targets.link.inSystems', { systems: chosen.record.systems.map((p) => p.system.name).join(', ') }) }}</span>
+              </template>
+            </p>
+            <FormField v-if="chosen.profile && !chosen.profile.region" id="target-link-region" :label="t('targets.link.region')" :hint="t('targets.link.regionHint')" :error="errors.region" error-testid="target-link-region-error">
+              <template #default="{ describedby, invalid }">
+                <input id="target-link-region" v-model="f.region" class="input" type="text" name="region" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="target-link-region" @input="changed()" />
+              </template>
+            </FormField>
+            <FormField v-if="!chosen.record" id="target-link-name" :label="t('targets.link.name')" optional :hint="t('targets.link.nameHint', { name: chosen.context?.context ?? chosen.profile?.profile ?? '' })">
+              <template #default="{ describedby }">
+                <input id="target-link-name" v-model="f.name" class="input" type="text" name="target-name" autocomplete="off" :aria-describedby="describedby" data-testid="target-link-name" />
+              </template>
+            </FormField>
+            <FormField v-if="!props.system && kb.systems.length" id="target-link-system" :label="t('registry.dialog.field.system')" optional>
+              <template #default="{ describedby }">
+                <span class="select-wrap">
+                  <select id="target-link-system" v-model="f.system" class="input" name="system" :aria-describedby="describedby" data-testid="target-link-system" @change="changed()">
+                    <option value="">{{ t('kb.host.field.noSystem') }}</option>
+                    <option v-for="s in kb.systems" :key="s.id" :value="s.id">{{ t('registry.dialog.field.systemOption', { name: s.name, prefix: s.prefix }) }}</option>
+                  </select>
+                  <Icon name="chevronDown" />
+                </span>
+              </template>
+            </FormField>
+            <ScopeFields v-if="system" :key="kind" v-model="scope" :kind="kind" :system="system.name" :errors="errors.scope" @change="errors.scope = {}" />
+          </template>
+        </template>
+        <div v-if="!context && (targets.view?.problems.length || targets.view?.left_out)" class="message" data-tone="warning" data-testid="target-file-problems">
+          <Icon name="alert" />
+          <div class="stack">
+            <p v-for="p in targets.view.problems" :key="p.config">{{ t(`targets.file.${p.state}`, { file: p.config, tool: p.tool === 'aws' ? 'aws' : 'kubectl' }) }}</p>
+            <p v-if="targets.view.left_out">{{ t('targets.file.leftOut', { n: targets.view.left_out }) }}</p>
+          </div>
+        </div>
+      </ScrollArea>
+
+      <div v-if="problem" class="message" data-tone="danger" role="alert" data-testid="target-link-problem">
+        <Icon name="alert" />
+        <div class="stack"><p>{{ problem }}</p><template v-if="login"><CopyCommand :command="login" testid="target-login-command" /><p>{{ t('targets.way.run') }}</p></template></div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" data-testid="target-link-cancel" @click="emit('cancel')">{{ t(nothing ? 'targets.link.close' : 'registry.dialog.cancel') }}</button>
+        <button v-if="!nothing" type="submit" class="btn btn-primary" :aria-disabled="busy || undefined" data-testid="target-link-ok">{{ busy && !chosen.record ? t('targets.link.running') : action }}</button>
+      </div>
+    </form>
+  </ModalDialog>
+</template>

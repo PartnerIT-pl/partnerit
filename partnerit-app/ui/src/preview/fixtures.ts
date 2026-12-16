@@ -312,6 +312,35 @@ export const holdShell: HoldView = {
   ],
 }
 
+/** A command of the agent's own shell on a cluster the knowledge base names (`Note::CloudCluster`, crates/gate/src/report.rs). */
+export const holdCluster: HoldView = {
+  ...hold2,
+  id: 'hold-demo-cluster',
+  command: 'kubectl --context prod-eu delete namespace checkout',
+  remaining_ms: 4 * 60_000 + 30_000,
+  sections: [
+    {
+      title: 'kubectl --context prod-eu delete namespace checkout', server: null, outcome: { kind: 'cloud', effect: 'delete', label: 'namespace checkout', place: 'namespace checkout on prod-eu (system Shop)' }, summary: '', items: [], more: 0,
+      notes: [
+        { kind: 'cloud_cluster', text: '', cluster: 'prod-eu', systems: ['Shop'], production: true, doubt: 'The context points at another server than the one that was checked, so it may be another cluster now.', account: false },
+        { kind: 'cloud_scope', text: '', scope: 'context', value: 'prod-eu' },
+        { kind: 'cloud_warning', text: '', about: 'namespace' },
+        { kind: 'cloud_unmeasured', text: '', preview: 'kubectl --context prod-eu get all -n checkout' },
+      ],
+    },
+  ],
+}
+/** Two parts: a cluster that is not known, and an account. */
+export const holdClusters: HoldView = {
+  ...holdCluster,
+  id: 'hold-demo-clusters',
+  command: 'kubectl delete pvc --all && aws --profile shop-sso s3 rb s3://demo-assets --force',
+  sections: [
+    { title: 'kubectl delete pvc --all', server: null, outcome: { kind: 'cloud', effect: 'delete', label: 'pvc --all', place: null }, summary: '', items: [], more: 0, notes: [{ kind: 'cloud_cluster', text: '', cluster: null, systems: [], production: false, doubt: null, account: false }, { kind: 'cloud_scope', text: '', scope: 'context', value: null }, { kind: 'cloud_unmeasured', text: '', preview: null }] },
+    { title: 'aws --profile shop-sso s3 rb s3://demo-assets --force', server: null, outcome: { kind: 'cloud', effect: 'delete', label: 's3://demo-assets', place: 's3://demo-assets on shop-aws (system Shop, Platform)' }, summary: '', items: [], more: 0, notes: [{ kind: 'cloud_cluster', text: '', cluster: 'shop-aws', systems: ['Shop', 'Platform'], production: false, doubt: null, account: true }, { kind: 'cloud_scope', text: '', scope: 'profile', value: 'shop-sso' }, { kind: 'cloud_unmeasured', text: '', preview: null }] },
+  ],
+}
+
 /**
  * The long error of an agent start that the application may return (English, not translated): the hook bridge of the
  * core's own program answers another protocol (`check_hook_bridge`, crates/agents/src/lib.rs).

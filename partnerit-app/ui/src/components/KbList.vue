@@ -1,5 +1,7 @@
 <script setup lang="ts">
-// The list of the Systems view (KbView.vue): the systems with their hosts, then the hosts without a system.
+// The list of the Systems view (KbView.vue): the systems with their hosts, clusters and cloud accounts, then those without
+// a system, then one line for the contexts of kubectl and the profiles of AWS this core has and nobody linked yet (it opens
+// TargetLink.vue; linking from here is also in a system's page).
 //
 // At its top a field finds an item (forms/forms: a `<search>` with a visible label): it has the keyboard when the view
 // opens, so a known host is the shortcut, a few letters and Enter. Every word typed has to occur in the name, the
@@ -13,6 +15,8 @@ import { useI18n } from 'vue-i18n'
 import type { HostRow, SystemRow, Target } from '../kb-api'
 import { hostRow, kb, sameTarget } from '../kb'
 import { hostName } from '../registry'
+import { openKbDialog } from '../kb-dialogs'
+import { freeCount, targetRow, targets } from '../targets'
 import { useRoving } from '../roving'
 import Icon from './ui/Icon.vue'
 import KbListItem from './KbListItem.vue'
@@ -26,7 +30,7 @@ const field = ref<HTMLInputElement | null>(null)
 
 const words = computed(() => kb.filter.trim().toLowerCase().split(/\s+/).filter(Boolean))
 const systemText = (s: SystemRow) => `${s.name} ${s.prefix} ${s.area ?? ''}`
-const hostText = (h: HostRow) => [hostName(h), h.machine_name ?? '', h.address ?? '', ...h.addresses, h.short_id].join(' ')
+const hostText = (h: HostRow) => [hostName(h), targetRow(h.host_id)?.label ?? '', h.machine_name ?? '', h.address ?? '', ...h.addresses, h.short_id].join(' ')
 const has = (text: string) => words.value.every((w) => text.toLowerCase().includes(w))
 
 /** The systems that match, or that have a host that does; a system that matches keeps all its hosts. */
@@ -40,7 +44,12 @@ const systems = computed(() =>
 )
 const unassigned = computed(() => (words.value.length ? kb.unassigned.filter((h) => has(hostText(h))) : kb.unassigned))
 const found = computed(() => new Set([...systems.value.flatMap((s) => s.hosts), ...unassigned.value].map((h) => h.host_id)).size)
-const nothing = computed(() => words.value.length > 0 && !systems.value.length && !unassigned.value.length)
+/** How many contexts and profiles are not linked; while something is searched for, how many of them match. */
+const free = computed(() =>
+  words.value.length ? [...(targets.view?.contexts_free.map((c) => `${c.context} ${c.server ?? ''}`) ?? []), ...(targets.view?.profiles_free.map((p) => `${p.profile} ${p.account ?? ''}`) ?? [])].filter(has).length : freeCount(),
+)
+const unread = computed(() => (words.value.length ? 0 : (targets.view?.problems.length ?? 0)))
+const nothing = computed(() => words.value.length > 0 && !systems.value.length && !unassigned.value.length && !free.value)
 
 /** What Enter in the field shows: the first item that matches by itself, else the first that is listed. */
 const first = computed<{ target: Target; via: string | null } | null>(() => {
@@ -164,6 +173,16 @@ defineExpose({
             <KbListItem :host="h" :system-id="null" :current="current({ kind: 'host', id: h.host_id })" @show="emit('show', { kind: 'host', id: h.host_id }, null, false)" />
           </li>
         </ul>
+      </section>
+      <section v-if="free || unread" class="kb-group" aria-labelledby="kb-free-title" data-testid="kb-free" :data-count="free">
+        <h3 id="kb-free-title" class="kb-group-title">{{ t('targets.free.title') }} <span class="muted">{{ free }}</span></h3>
+        <button type="button" class="kb-item" data-kb-item aria-haspopup="dialog" data-testid="kb-free-link" @click="openKbDialog({ kind: 'target-link', system: null, context: null })">
+          <Icon name="cluster" />
+          <span class="kb-item-text">
+            <span class="kb-item-name">{{ t('targets.link.open') }}</span>
+            <span v-if="unread" class="kb-item-line"><span class="kb-item-trouble" data-testid="kb-free-unread"><Icon name="alert" />{{ t('targets.free.unread', { n: unread }) }}</span></span>
+          </span>
+        </button>
       </section>
     </nav>
   </div>

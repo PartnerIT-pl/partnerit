@@ -10,6 +10,10 @@
 //     (AccessList.vue) or the system's hosts (KbMembers.vue); the notes, the newest first (KbNotes.vue); the long
 //     descriptions as tabs (KbDescription.vue); and at the end, closed, "Manage" with the host's systems, the
 //     settings of the collection and the history (KbManage.vue).
+// A Kubernetes cluster or a cloud account is a host's row in the registry's lists (`kind`) and has a page of its own order
+// (targets.ts has what only they have): how it is reached and the state of its login (TargetWays.vue), its systems with the
+// part that is theirs (TargetPlacements.vue), the notes, what was collected (TargetCollection.vue), then the same end. A
+// production mark that its name suggested is a question on its page, without effect until the person answers.
 // Rare actions on the item (edit, add to a system, delete) are in the menu beside Connect.
 // A compact window shows one pane at a time, with a way back to the list.
 //
@@ -24,7 +28,7 @@ import { useI18n } from 'vue-i18n'
 import type { AddedByAgent, AddedByPerson, HostDeleted, HostRow, SystemDeleted, SystemHead, SystemRow, Target } from '../kb-api'
 import { coreTag } from '../cores'
 import { app } from '../state'
-import { closeKb, hostRow, kb, reloadKb, selectTarget, systemRow } from '../kb'
+import { closeKb, hostRow, isHost, kb, reloadKb, selectTarget, systemRow } from '../kb'
 import { closeKbDialog, kbDialogs, openKbDialog } from '../kb-dialogs'
 import { cloneGroups, listParts } from '../clones'
 import { kbErrorText, shortId, when } from '../kb-text'
@@ -34,6 +38,9 @@ import { showView } from '../panels'
 import { hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb } from '../registry'
 import { focusActiveTerminal } from '../workspace'
 import { openConnect } from '../access'
+import { followTargets, linkable, setProduction, targetIcon, targetRow, targets } from '../targets'
+import type { LinkAnswer, TargetDeleted, TargetRow } from '../targets-api'
+import { asApiError } from '../api'
 import AccessList from './AccessList.vue'
 import HostDelete from './HostDelete.vue'
 import HostForm from './HostForm.vue'
@@ -43,8 +50,15 @@ import KbList from './KbList.vue'
 import KbManage from './KbManage.vue'
 import KbMembers from './KbMembers.vue'
 import KbNotes from './KbNotes.vue'
+import KbTargets from './KbTargets.vue'
 import SystemDeleteConfirm from './SystemDeleteConfirm.vue'
 import SystemForm from './SystemForm.vue'
+import TargetCollection from './TargetCollection.vue'
+import TargetDelete from './TargetDelete.vue'
+import TargetLink from './TargetLink.vue'
+import TargetPlace from './TargetPlace.vue'
+import TargetPlacements from './TargetPlacements.vue'
+import TargetWays from './TargetWays.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -61,10 +75,14 @@ let opener: HTMLElement | null = null
 const nothing = computed(() => kb.loaded && !kb.problem && !kb.systems.length && !kb.unassigned.length)
 const sel = computed(() => kb.selected)
 const selSystem = computed<SystemRow | undefined>(() => (sel.value?.kind === 'system' ? systemRow(sel.value.id) : undefined))
-const selHost = computed<HostRow | undefined>(() => (sel.value?.kind === 'host' ? hostRow(sel.value.id) : undefined))
-const selName = computed(() => (selSystem.value ? selSystem.value.name : selHost.value ? hostName(selHost.value) : ''))
+const selRow = computed<HostRow | undefined>(() => (sel.value?.kind === 'host' ? hostRow(sel.value.id) : undefined))
+const selHost = computed(() => (selRow.value && isHost(selRow.value) ? selRow.value : undefined))
+/** A cluster or an account: its row in the registry, and what targets.ts knows of it once it is read. */
+const selOther = computed(() => (selRow.value && !isHost(selRow.value) ? selRow.value : undefined))
+const selTarget = computed(() => (selOther.value ? targetRow(selOther.value.host_id) : undefined))
+const selName = computed(() => (selSystem.value ? selSystem.value.name : (selTarget.value?.label ?? (selRow.value ? hostName(selRow.value) : ''))))
 /** The systems of the shown host, in placement order; one the registry no longer names shows its identifier. */
-const hostSystems = computed(() => (selHost.value?.system_ids ?? []).map((id) => systemRow(id) ?? { id, name: shortId(id) }))
+const hostSystems = computed(() => (selRow.value?.system_ids ?? []).map((id) => systemRow(id) ?? { id, name: shortId(id) }))
 /** The hosts that share a key with the shown host, by the keys they share. */
 const selClones = computed(() => cloneGroups(selHost.value?.duplicate_of))
 const cloneNames = (g: { hosts: { name: string }[] }) => listParts(locale.value, g.hosts.map((x) => x.name))
@@ -72,7 +90,7 @@ const cloneNames = (g: { hosts: { name: string }[] }) => listParts(locale.value,
 /** Who wrote the item down, while nobody has connected to it (a system an agent added keeps it): an agent with its reason
  *  in its own words, or a person. Afterwards it is in the history under "Manage". */
 const addedText = computed(() => {
-  const row: { added_by_agent?: AddedByAgent | null; added_by_person?: AddedByPerson | null } | undefined = selSystem.value ?? (selHost.value?.connected === false ? selHost.value : undefined)
+  const row: { added_by_agent?: AddedByAgent | null; added_by_person?: AddedByPerson | null } | undefined = selSystem.value ?? (selHost.value?.connected === false ? selHost.value : selOther.value?.added_by_agent ? selOther.value : undefined)
   if (row?.added_by_agent) return t('registry.added.by', { agent: row.added_by_agent.agent, time: when(row.added_by_agent.at), why: row.added_by_agent.why })
   if (row?.added_by_person) return t('registry.added.byPerson', { user: row.added_by_person.user, time: when(row.added_by_person.at) })
   return ''
@@ -119,6 +137,7 @@ watch(
   { immediate: true },
 )
 onBeforeUnmount(() => closeKb())
+followTargets()
 
 /** Shows an item (a host as listed under `via`). In a compact window the page replaces the list, and after a search the
  *  person is done with the list: then the keyboard goes to the page's heading. */
@@ -154,6 +173,14 @@ const actions = computed<RowAction[]>(() => {
       { label: t('kb.system.edit'), icon: 'sliders', testid: 'kb-system-edit', dialog: true, run: () => openKbDialog({ kind: 'system-form', system }) },
       { label: t('kb.delete.open'), icon: 'trash', testid: 'kb-system-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'system-delete', system }) },
     ]
+  const target = selTarget.value
+  if (target) {
+    const marked = target.production === 'confirmed'
+    return [
+      ...(target.production === 'suggested' ? [] : [{ label: t(marked ? 'targets.production.remove' : 'targets.production.mark'), icon: 'check' as const, testid: 'target-production-set', run: () => void production(target, !marked) }]),
+      { label: t('targets.delete.open'), icon: 'trash', testid: 'target-delete-open', dialog: true, apart: target.production !== 'suggested', run: () => openKbDialog({ kind: 'target-delete', target }) },
+    ]
+  }
   const host = selHost.value
   if (!host) return []
   return [
@@ -173,6 +200,41 @@ function systemSaved(system: SystemHead, added: boolean, documentLater: boolean)
 function hostSaved(host: HostRow, added: boolean, documentLater: boolean): void {
   follow({ kind: 'host', id: host.host_id })
   kb.status = { tone: 'info', text: t(added ? 'kb.host.added' : 'kb.host.changed', { host: hostName(host) }) + later(documentLater) }
+}
+
+// ---- clusters and accounts
+
+/** The person's answer about production; the mark of the whole record. A suggestion they decline does not come back. */
+async function production(target: TargetRow, on: boolean): Promise<void> {
+  try {
+    await setProduction(target.record_id, null, on)
+    kb.status = { tone: 'info', text: t(on ? 'targets.production.on' : 'targets.production.off', { name: target.label }) }
+  } catch (e) {
+    kb.status = { tone: 'danger', text: kbErrorText(t, te, asApiError(e)) }
+  }
+  // The buttons of the question are gone with it.
+  await nextTick()
+  if (document.activeElement === document.body) detailHeading.value?.focus()
+}
+
+function targetLinked(a: Extract<LinkAnswer, { state: 'linked' }>): void {
+  const again = kbDialogs.open?.kind === 'target-link' && kbDialogs.open.context !== null
+  follow({ kind: 'host', id: a.record.record_id })
+  const name = a.record.label
+  kb.status = { tone: 'info', text: t(a.created ? 'targets.link.doneNew' : again ? 'targets.link.doneAgain' : 'targets.link.doneKnown', { name }) + (a.placement === 'already' ? ` ${t('targets.link.already')}` : '') }
+}
+function targetPlaced(row: TargetRow, system: { id: string; name: string }, added: boolean): void {
+  // From the system's page the person stays there: the cluster is in its list now.
+  if (selSystem.value) closeKbDialog()
+  else follow({ kind: 'host', id: row.record_id })
+  kb.status = { tone: 'info', text: t(added ? 'targets.place.done' : 'targets.place.changed', { name: row.label, system: system.name }) }
+}
+async function targetDeleted(r: TargetDeleted, name: string): Promise<void> {
+  closeKbDialog()
+  registry.added = registry.added.filter((x) => x.target.id !== r.record)
+  const left = r.problems.length > 0 || r.issues_failed > 0
+  notify({ key: `target-deleted-${r.record}`, tone: left ? 'warning' : 'info', icon: left ? 'alert' : 'check', title: t('kb.hostDelete.done', { name }), text: left ? t('kb.hostDelete.left') : undefined, timeout: left ? undefined : 12000, testid: 'toast-target-deleted' })
+  await toList()
 }
 
 /** After a deletion the page of the item is gone: the keyboard goes to the list. */
@@ -244,9 +306,9 @@ watch(
     notify({
       key: 'agent-added',
       tone: 'info',
-      icon: last.target.kind === 'system' ? 'layers' : 'server',
+      icon: last.target.kind === 'system' ? 'layers' : last.other ? targetIcon(last.other) : 'server',
       title: n === 1 ? t('registry.added.toastOne', { name: last.name }) : t('registry.added.toastMany', { n, name: last.name }),
-      text: t('registry.added.toastText', { agent: last.agent }),
+      text: t(last.other ? 'registry.added.toastLinked' : 'registry.added.toastText', { agent: last.agent }),
       timeout: 15000,
       testid: 'toast-agent-added',
       action: { label: t('registry.placed.show'), run: () => showInKb(last.target), testid: 'toast-agent-added-show' },
@@ -320,6 +382,7 @@ watch(() => kb.unassigned, pruneWaiting)
       <template #action>
         <button type="button" class="btn btn-primary" aria-haspopup="dialog" data-testid="kb-host-add" @click="openKbDialog({ kind: 'host-form', host: null, systemId: null })"><Icon name="plus" />{{ t('kb.add.host') }}</button>
         <button type="button" class="btn" aria-haspopup="dialog" data-testid="kb-system-add" @click="openKbDialog({ kind: 'system-form', system: null })"><Icon name="plus" />{{ t('kb.add.system') }}</button>
+        <button v-if="linkable()" type="button" class="btn" aria-haspopup="dialog" data-testid="kb-target-link" @click="openKbDialog({ kind: 'target-link', system: null, context: null })"><Icon name="plus" />{{ t('targets.link.open') }}</button>
       </template>
     </EmptyState>
 
@@ -327,13 +390,14 @@ watch(() => kb.unassigned, pruneWaiting)
       <KbList ref="list" @show="show" />
 
       <!-- The page of the item that is shown. -->
-      <section v-if="sel && (selSystem || selHost)" ref="detail" class="kb-detail" aria-labelledby="kb-detail-title" data-testid="kb-detail" :data-kind="sel.kind" :data-id="sel.id">
+      <section v-if="sel && (selSystem || selRow)" ref="detail" class="kb-detail" aria-labelledby="kb-detail-title" data-testid="kb-detail" :data-kind="selOther ? selOther.kind : sel.kind" :data-id="sel.id">
         <button type="button" class="btn btn-sm btn-quiet kb-back" data-testid="kb-back" @click="backToList()">
           <Icon name="chevronLeft" />{{ t('kb.detail.back') }}
         </button>
         <header class="kb-detail-head">
           <h3 id="kb-detail-title" ref="detailHeading" tabindex="-1" data-testid="kb-detail-title">
-            <Icon :name="selSystem ? 'layers' : 'server'" /><span>{{ selName }}</span>
+            <Icon :name="selSystem ? 'layers' : selOther ? targetIcon(selOther.kind) : 'server'" /><span>{{ selName }}</span>
+            <StatusBadge v-if="selTarget?.counts_as_production" data-testid="kb-production">{{ t('targets.production.badge') }}</StatusBadge>
             <StatusBadge v-if="selHost?.connected === false" tone="warning" data-testid="kb-not-connected">{{ t('registry.added.notConnected') }}</StatusBadge>
           </h3>
           <!-- Where it is: the address and the systems of a host; the prefix and the area of a system. -->
@@ -345,6 +409,16 @@ watch(() => kb.unassigned, pruneWaiting)
             <template v-else-if="selHost">
               <code v-if="selHost.address && selHost.address !== selName" class="kb-address" data-testid="kb-address">{{ selHost.address }}</code>
               <span v-if="selHost.given_name && selHost.machine_name && selHost.given_name !== selHost.machine_name" class="muted">{{ t('kb.host.reports', { name: selHost.machine_name }) }}</span>
+            </template>
+            <template v-else-if="selOther">
+              <span>{{ t(selOther.kind === 'cluster' ? 'targets.kind.cluster' : 'targets.kind.account') }}</span>
+              <code v-for="a in selTarget?.addresses ?? (selOther.address ? [selOther.address] : [])" :key="a" class="kb-address">{{ a }}</code>
+              <span v-if="selTarget?.account">
+                <span class="muted">{{ t('targets.ident.account') }}</span> <button v-if="hostRow(selTarget.account.record)" type="button" class="btn-link" data-testid="target-account" @click="follow({ kind: 'host', id: selTarget.account.record })">{{ selTarget.account.account }}</button><code v-else>{{ selTarget.account.account }}</code>
+                <span class="muted">{{ ' ' }}{{ t('targets.way.region', { region: selTarget.account.region }) }}</span>
+              </span>
+            </template>
+            <template v-if="selHost">
               <span v-if="hostSystems.length" class="kb-ident-systems">
                 <span class="muted">{{ t('kb.detail.in') }}</span>
                 <span v-for="p in hostSystems" :key="p.id"><button type="button" class="btn-link" data-testid="kb-host-system-link" :data-system="p.id" @click="follow({ kind: 'system', id: p.id })">{{ p.name }}</button></span>
@@ -365,7 +439,7 @@ watch(() => kb.unassigned, pruneWaiting)
             >
               <Icon name="plug" />{{ t('connect.action.connectHost') }}
             </button>
-            <RowMenu :key="sel.id" :of="selName" :actions="actions" testid="kb-item-menu" />
+            <RowMenu v-if="actions.length" :key="sel.id" :of="selName" :actions="actions" testid="kb-item-menu" />
           </div>
         </header>
         <p v-if="kb.status" class="message" :data-tone="kb.status.tone" role="status" data-testid="kb-status"><Icon :name="kb.status.tone === 'danger' ? 'alert' : 'check'" /><span>{{ kb.status.text }}</span></p>
@@ -373,6 +447,21 @@ watch(() => kb.unassigned, pruneWaiting)
           <Icon name="info" /><span>{{ t('kb.detail.noSystem') }}</span>
           <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-choose-system" @click="openHostDialog(selHost)">{{ t('kb.detail.choose') }}</button>
         </div>
+        <template v-if="selOther">
+          <p v-if="!selTarget && targets.problem" class="message" data-tone="danger" role="alert" data-testid="target-problem"><Icon name="alert" /><span>{{ kbErrorText(t, te, targets.problem) }}</span></p>
+          <LoadingState v-else-if="!selTarget && targets.loading" :label="t('common.loading')" />
+        </template>
+        <div v-if="selTarget?.production === 'suggested'" class="message" data-tone="info" data-testid="target-production-suggested">
+          <Icon name="question" />
+          <div class="stack">
+            <p>{{ t('targets.production.suggested') }}</p>
+            <span class="actions">
+              <button type="button" class="btn btn-sm" data-testid="target-production-confirm" @click="production(selTarget, true)">{{ t('targets.production.confirm') }}</button>
+              <button type="button" class="btn btn-sm" data-testid="target-production-deny" @click="production(selTarget, false)">{{ t('targets.production.deny') }}</button>
+            </span>
+          </div>
+        </div>
+        <p v-if="selTarget && !selTarget.identity_confirmed" class="message" data-tone="info" data-testid="target-unconfirmed"><Icon name="info" /><span>{{ t('targets.ident.unconfirmed') }}</span></p>
         <!-- Copies of one machine: in words, each other host a way to it (ui-components/tooltip keeps what a person needs in
              order to act out of a hint). -->
         <div v-if="selHost && selClones.length" class="message kb-clones" data-tone="warning" data-testid="kb-clones" :data-count="selHost.duplicate_of.length">
@@ -393,10 +482,16 @@ watch(() => kb.unassigned, pruneWaiting)
         </div>
 
         <AccessList v-if="selHost" :key="selHost.host_id" :host="selHost" />
-        <KbMembers v-if="selSystem" :system="selSystem" :hosts="selSystem.hosts" @shown="shown" />
+        <template v-if="selTarget">
+          <TargetWays :key="`w${selTarget.record_id}`" :target="selTarget" />
+          <TargetPlacements :key="`p${selTarget.record_id}`" :target="selTarget" @shown="shown" />
+        </template>
+        <KbMembers v-if="selSystem" :system="selSystem" :hosts="selSystem.hosts.filter(isHost)" @shown="shown" />
+        <KbTargets v-if="selSystem" :system="selSystem" :rows="selSystem.hosts.filter((h) => !isHost(h))" @shown="shown" />
         <KbNotes />
+        <TargetCollection v-if="selTarget" :key="`c${selTarget.record_id}`" :target="selTarget" />
         <KbDescription />
-        <KbManage :system="selSystem" :host="selHost" @shown="shown" />
+        <KbManage :system="selSystem" :host="selRow" @shown="shown" />
       </section>
       <div v-else class="kb-detail kb-detail-none">
         <EmptyState icon="layers" testid="kb-detail-none">{{ t('kb.detail.none') }}</EmptyState>
@@ -409,5 +504,8 @@ watch(() => kb.unassigned, pruneWaiting)
     <HostForm v-else-if="d.kind === 'host-form'" :host="d.host" :system-id="d.systemId" @cancel="closeKbDialog()" @saved="hostSaved" @show="(id: string) => follow({ kind: 'host', id })" />
     <SystemDeleteConfirm v-else-if="d.kind === 'system-delete'" :system="d.system" @cancel="closeKbDialog()" @deleted="systemDeleted" />
     <HostDelete v-else-if="d.kind === 'host-delete'" :host="d.host" @cancel="closeKbDialog()" @deleted="hostDeleted" />
+    <TargetLink v-else-if="d.kind === 'target-link'" :system="d.system" :context="d.context" @cancel="closeKbDialog()" @linked="targetLinked" @placed="(row, system) => targetPlaced(row, system, true)" />
+    <TargetPlace v-else-if="d.kind === 'target-place'" :target="d.target" :placement="d.placement" @cancel="closeKbDialog()" @saved="targetPlaced" />
+    <TargetDelete v-else-if="d.kind === 'target-delete'" :target="d.target" @cancel="closeKbDialog()" @deleted="targetDeleted" />
   </template>
 </template>

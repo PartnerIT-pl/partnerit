@@ -13,7 +13,7 @@
 // says so, the systems it is in are named, and the button that leaves is "Cancel" (nothing waits).
 // Nothing is chosen in advance when there is more than one option; with one option (no server, no local system) the
 // form is that option. "Decide later", Escape and a close request leave the host without a system: it stays in the
-// knowledge-base view under "Hosts without a system". The server is asked in the background and the local choices
+// knowledge-base view under "Without a system". The server is asked in the background and the local choices
 // work meanwhile; in the standalone work mode there is no server and nothing here mentions one.
 //
 // After an attach the same dialog shows what it did (ui-components/dialog: one dialog, a second step with the

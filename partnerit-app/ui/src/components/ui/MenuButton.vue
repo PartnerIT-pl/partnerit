@@ -82,6 +82,8 @@ function close(restore = true): void {
   open.value = false
   listen(false)
   if (native && menu.value?.matches(':popover-open')) menu.value.hidePopover()
+  // By hand as it was shown: opened and closed within one tick, the binding below sees no change.
+  if (!native) menu.value?.setAttribute('hidden', '')
 }
 
 /** The browser closed it (a press outside). */

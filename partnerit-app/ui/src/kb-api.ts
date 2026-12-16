@@ -35,6 +35,8 @@ export type Lookup = { state: 'known'; systems: Candidate[] } | { state: 'unknow
 /** Payload of `registry_host_observed`, and the answer of `registry_lookup_host`. */
 export interface LookupView {
   host_id: string
+  /** Absent for a host. */
+  kind?: 'host' | 'cluster' | 'cloud_account'
   machine_name: string | null
   address: string | null
   /** False: an agent added the host and nobody has connected to it yet. Absent from an older core: connected. */

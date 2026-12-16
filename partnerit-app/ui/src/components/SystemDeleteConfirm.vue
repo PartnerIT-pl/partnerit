@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The question before a system is deleted for good (job-8nok, owner's decisions 2026-12-15; ui-components/dialog, the
 // confirmation of a destructive action, as CoreRemoveConfirm.vue). It says plainly what goes: the system's hosts leave
-// it first (those in no other system move to "Hosts without a system"; the hosts themselves stay in the registry), then
+// it first (those in no other system move to "Without a system"; the hosts themselves stay in the registry), then
 // its knowledge base (ARCHITECTURE.md, the facts, the notes, the collection settings) and its issue database, on the
 // server too, and that nothing can be undone. The person confirms by typing the system's name.
 //

@@ -1,7 +1,8 @@
 // The dialogs the Systems view opens on what it lists. One at a time; KbView.vue shows it. Kept apart from the view, so
 // that a row, a page and an empty state open the same dialog without passing events through each other.
 import { reactive } from 'vue'
-import type { HostRow, SystemRow } from './kb-api'
+import type { HostRow, SystemHead, SystemRow } from './kb-api'
+import type { PlacementView, TargetRow } from './targets-api'
 
 export type KbDialog =
   /** A system to add (`system` null) or to edit. */
@@ -10,6 +11,11 @@ export type KbDialog =
   | { kind: 'host-form'; host: HostRow | null; systemId: string | null }
   | { kind: 'system-delete'; system: SystemRow }
   | { kind: 'host-delete'; host: HostRow }
+  /** A context or a profile to link (`system`: the one it is added from; `context`: a linked one whose cluster is not certain). */
+  | { kind: 'target-link'; system: Pick<SystemHead, 'id' | 'name'> | null; context: { context: string; config: string } | null }
+  /** A cluster or an account to put in a system (`placement` null), or the part of it that belongs to one to change. */
+  | { kind: 'target-place'; target: TargetRow; placement: PlacementView | null }
+  | { kind: 'target-delete'; target: TargetRow }
 
 export const kbDialogs = reactive({
   /** A new number for every opening: the dialog is keyed by it. */

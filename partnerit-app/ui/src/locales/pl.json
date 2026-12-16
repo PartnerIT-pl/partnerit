@@ -156,22 +156,22 @@
     "target_not_placed": "Ten rekord nie jest w tym systemie. Nic nie zmieniono.",
     "target_no_such_way": "Ten rdzeń nie ma takiego kontekstu ani profilu dla rekordu. Lista się zmieniła; wczytaj ją ponownie.",
     "target_name_mismatch": "Wpisana nazwa nie jest nazwą rekordu. Wpisz ją dokładnie tak, jak jest pokazana; nic nie usunięto.",
-    "target_tool_unavailable": "Ten rdzeń nie może czytać plików konfiguracji kubectl ani AWS. Nic nie zostało odpytane.",
+    "target_tool_unavailable": "Ten rdzeń nie może czytać plików konfiguracji kubectl ani AWS. Z niczym się nie połączono.",
     "target_unknown_context": "Ten rdzeń nie ma takiego kontekstu w plikach kubectl. Wczytaj listę ponownie.",
     "target_unknown_profile": "Ten rdzeń nie ma takiego profilu w konfiguracji AWS. Wczytaj listę ponownie.",
     "target_needs_file": "Kilka plików kubectl ma kontekst o tej nazwie. Wskaż plik.",
-    "target_tool_missing": "Ten rdzeń nie ma programu kubectl ani aws, by to zrobić. Nic nie zostało odpytane.",
+    "target_tool_missing": "Ten rdzeń nie ma programu kubectl ani aws, żeby to zrobić. Z niczym się nie połączono.",
     "target_file_unreadable": "Pliku konfiguracji nie da się odczytać. Nic nie zmieniono.",
     "target_login_expired": "Logowanie tego kontekstu lub profilu wygasło. Zaloguj się pokazanym poleceniem i spróbuj ponownie.",
     "target_needs_person": "To logowanie wymaga Ciebie przy komputerze, na przykład przeglądarki lub kodu. PartnerIT go nie uruchomił.",
     "target_unreachable": "Klaster lub konto nie odpowiada. Nic nie zmieniono.",
     "target_region_needed": "Ten profil nie ma regionu. Podaj region.",
-    "target_bad_region": "To nie jest nazwa regionu. Nic nie zostało odpytane.",
-    "target_no_way_in": "Żaden kontekst ani profil tego rdzenia nie sięga do tego rekordu. Najpierw połącz jeden.",
+    "target_bad_region": "To nie jest nazwa regionu. Z niczym się nie połączono.",
+    "target_no_way_in": "Żaden kontekst ani profil tego rdzenia do tego nie prowadzi. Najpierw jakiś powiąż.",
     "target_not_in_system": "Ten rekord nie jest w tym systemie.",
     "target_failed": "Nie udało się tego zrobić ({reason}). Nic nie zmieniono.",
     "registry_not_a_target": "To nie jest klaster ani konto.",
-    "registry_scope_required": "Klaster lub konto wstawia się do systemu z zakresem, nie bez niego. Użyj polecenia wstawienia klastra lub konta.",
+    "registry_scope_required": "Klaster lub konto wstawia się do systemu razem z zakresem, który do niego należy. Dodaj je na jego stronie w widoku Systemy.",
     "windows_session_not_needed": "Żaden ekran tego rdzenia nie czeka na swoją sesję Windows.",
     "windows_session_wss_only": "PartnerIT otwiera sesję Windows w ten sposób tylko dla rdzenia połączonego przez WSS.",
     "windows_session_opening": "Sesja Windows jest już otwierana.",
@@ -574,6 +574,24 @@
         "refusedElsewhere": "Odmowa w innym oknie",
         "approvedElsewhere": "Zatwierdzono w innym oknie",
         "other": "Nie czeka już na decyzję"
+      }
+    },
+    "cluster": {
+      "cluster": "Klaster {name}, należy do: {systems}",
+      "clusterAlone": "Klaster {name}, bez znanego systemu",
+      "account": "Konto {name}, należy do: {systems}",
+      "accountAlone": "Konto {name}, bez znanego systemu",
+      "production": "Oznaczony jako produkcja.",
+      "unknown": "PartnerIT nie wie, który to klaster.",
+      "unknownDo": "Sprawdź kontekst, zanim zdecydujesz.",
+      "doubt": {
+        "current": "Polecenie nie podaje kontekstu, więc działa bieżący, a ten może się zmienić, zanim polecenie ruszy.",
+        "moved": "Kontekst prowadzi teraz do innego serwera niż ten, który sprawdzono, więc to może być inny klaster.",
+        "ambiguous": "Nie ma pewności, że to nadal ten sam klaster.",
+        "earlier": "Ostatnie sprawdzenie tego kontekstu się nie udało, więc nazwa pochodzi z wcześniejszego.",
+        "movedAccount": "Profil prowadzi teraz do innego konta niż to, które sprawdzono.",
+        "ambiguousAccount": "Nie ma pewności, że to nadal to samo konto.",
+        "earlierAccount": "Ostatnie sprawdzenie tego profilu się nie udało, więc nazwa pochodzi z wcześniejszego."
       }
     }
   },
@@ -1348,7 +1366,11 @@
     "optional": "(opcjonalnie)",
     "moreActions": "Więcej czynności: {of}",
     "steps": "Kroki",
-    "stepDone": "gotowe"
+    "stepDone": "gotowe",
+    "copy": "Kopiuj",
+    "copied": "Skopiowano",
+    "copyFailed": "Nie skopiowano",
+    "copyCommand": "Kopiuj polecenie {command}"
   },
   "shell": {
     "tabs": "Terminale",
@@ -1433,7 +1455,8 @@
       "toastOne": "Agent dodał: {name}",
       "toastMany": "Agenci dodali systemy i hosty: {n}, ostatnio {name}",
       "toastText": "Wpisał to {agent} w widoku Systemy, bez łączenia się z hostem.",
-      "byPerson": "Dodane przez: {user}, {time}"
+      "byPerson": "Dodane przez: {user}, {time}",
+      "toastLinked": "Powiązał to {agent}. Do systemu wstawisz to na jego stronie, kiedy zechcesz."
     },
     "host": {
       "address": "Adres",
@@ -1457,7 +1480,7 @@
       "newOnly": "Nazwij system, do którego należy ten host.",
       "existing": "Przypisz do systemu z tej stacji",
       "later": "Zdecyduj później",
-      "laterHint": "Zdecyduj później: host poczeka w widoku Systemy (Ctrl+Shift+K), w grupie „Hosty bez systemu”.",
+      "laterHint": "Zdecyduj później: host poczeka w widoku Systemy (Ctrl+Shift+K), w grupie „Bez systemu”.",
       "lookup": {
         "asking": "Pytam serwer organizacji o tę maszynę…",
         "known": "Serwer organizacji zna tę maszynę z innej stacji. Dołączenie przejmuje tamten system i opis tej maszyny.",
@@ -1613,11 +1636,11 @@
       "hint": "Dodaj hosta po adresie albo połącz się z nim: pierwsze połączenie zapisze go tutaj. Agenci też dopisują to, co znajdą. Pod każdym hostem zbierają się potem notatki i fakty."
     },
     "list": {
-      "label": "Systemy i hosty",
+      "label": "Systemy, hosty, klastry i konta",
       "systems": "Systemy",
-      "unassigned": "Hosty bez systemu",
+      "unassigned": "Bez systemu",
       "noSystems": "Nie ma jeszcze systemów.",
-      "noUnassigned": "Każdy host ma system.",
+      "noUnassigned": "Wszystko ma swój system.",
       "notes": "Notatki: {n}",
       "notConnected": "jeszcze bez połączenia",
       "new": "Nowy"
@@ -1632,7 +1655,7 @@
       "unassigned": "{host} został wyjęty z systemu {system}. Jego notatki z tego systemu zostają tam i pokażą się znowu, gdy host wróci.",
       "documentsLater": "Dokumenty zostaną zapisane ponownie przy następnym połączeniu albo zbieraniu.",
       "add": "Dodaj do systemu…",
-      "unassignedLast": "{host} został wyjęty z systemu {system} i czeka w grupie „Hosty bez systemu”. Jego notatki z tego systemu zostają tam i pokażą się znowu, gdy host wróci.",
+      "unassignedLast": "{host} został wyjęty z systemu {system} i czeka w grupie „Bez systemu”. Jego notatki z tego systemu zostają tam i pokażą się znowu, gdy host wróci.",
       "in": "W systemach:"
     },
     "tabs": {
@@ -1893,7 +1916,7 @@
       "leadLocal": "Usunięcie systemu kasuje wszystko, co PartnerIT o nim przechowuje na tym komputerze:",
       "hosts": "Najpierw zostaną z niego wyjęte wszystkie jego hosty (łącznie: {n}); same hosty zostają w rejestrze.",
       "noHosts": "System nie ma hostów.",
-      "lone": "Hosty, które nie należą do żadnego innego systemu, trafią do grupy „Hosty bez systemu”: {n}.",
+      "lone": "To, co nie należy do żadnego innego systemu, trafi do grupy „Bez systemu”: {n}.",
       "loneNone": "Każdy z nich należy też do innego systemu i tam zostaje.",
       "knowledge": "Jego baza wiedzy: dokument ARCHITECTURE.md, fakty, notatki i ustawienia zbierania.",
       "issues": "Jego baza zgłoszeń (Beads) ze wszystkimi zgłoszeniami.",
@@ -1906,7 +1929,7 @@
       "cancel": "Anuluj",
       "ok": "Usuń system",
       "done": "Usunięto system „{name}”",
-      "doneHosts": "Wyjęte z niego hosty: {n}. Te, które nie należą do innego systemu, są w grupie „Hosty bez systemu”.",
+      "doneHosts": "Wyjęte z niego hosty i klastry: {n}. Te, które nie należą do innego systemu, są w grupie „Bez systemu”.",
       "doneBoth": "Usunięto jego bazę wiedzy i bazę zgłoszeń.",
       "doneKnowledge": "Usunięto jego bazę wiedzy.",
       "doneIssues": "Usunięto jego bazę zgłoszeń.",
@@ -1916,7 +1939,7 @@
     "find": {
       "label": "Szukaj",
       "example": "nazwa, adres lub system",
-      "count": "Znaleziono: systemy {systems}, hosty {hosts}",
+      "count": "Znaleziono: systemy {systems}, hosty, klastry i konta {hosts}",
       "none": "Nic nie pasuje do „{text}”.",
       "clear": "Pokaż wszystko"
     },
@@ -3686,5 +3709,313 @@
     "agentLast": "Ostatnio: {cli}, katalog",
     "agentShared": "wspólny PartnerIT",
     "connect": "SSH, pulpit zdalny, VNC albo panel WWW hosta."
+  },
+  "targets": {
+    "kind": {
+      "cluster": "Klaster Kubernetesa",
+      "account": "Konto AWS"
+    },
+    "ident": {
+      "account": "na koncie",
+      "unconfirmed": "PartnerIT zna ten klaster tylko po adresie: konto użyte w kontekście nie ma prawa odczytać tożsamości klastra. Jeśli ten adres przejmie inny klaster, PartnerIT tego nie zauważy."
+    },
+    "list": {
+      "title": "Klastry i konta w chmurze",
+      "add": "Dodaj…",
+      "none": "W tym systemie nie ma jeszcze klastra ani konta w chmurze.",
+      "elsewhere": "dostęp ma tylko inny rdzeń",
+      "noWay": "żaden kontekst ani profil do tego nie prowadzi",
+      "problem": "Nie udało się odczytać klastrów i kont, więc brakuje tu ich stanu. {reason}"
+    },
+    "free": {
+      "title": "Jeszcze niepowiązane",
+      "unread": "nieczytelne pliki: {n}"
+    },
+    "login": {
+      "sso": "logowanie przez SSO",
+      "role": "przyjmuje rolę",
+      "instance": "używa roli maszyny",
+      "static": "używa zapisanego klucza",
+      "process": "logowanie przez program"
+    },
+    "ways": {
+      "title": "Dostęp z tego rdzenia",
+      "check": "Sprawdź teraz",
+      "checking": "Sprawdzanie…",
+      "hint": {
+        "cluster": "„Sprawdź teraz” łączy się z klastrem. Ta strona pokazuje wyniki wcześniejszych sprawdzeń.",
+        "account": "„Sprawdź teraz” łączy się z AWS. Ta strona pokazuje wyniki wcześniejszych sprawdzeń."
+      },
+      "elsewhere": {
+        "cluster": "Żaden kontekst tego rdzenia nie prowadzi do tego klastra. Dostęp mają tylko rdzenie poniżej.",
+        "account": "Żaden profil tego rdzenia nie prowadzi do tego konta. Dostęp mają tylko rdzenie poniżej."
+      },
+      "none": {
+        "cluster": "Żaden kontekst tego rdzenia nie prowadzi do tego klastra. Gdy kubectl na tym rdzeniu będzie go miał, powiąż go na liście, w grupie „Jeszcze niepowiązane”.",
+        "account": "Żaden profil tego rdzenia nie prowadzi do tego konta. Gdy konfiguracja AWS tego rdzenia będzie go miała, powiąż go na liście, w grupie „Jeszcze niepowiązane”."
+      }
+    },
+    "other": {
+      "title": "Z innych rdzeni"
+    },
+    "way": {
+      "context": "Kontekst",
+      "profile": "Profil",
+      "region": "region {region}",
+      "identity": "jako {name}",
+      "checked": "sprawdzono {time}",
+      "notChecked": "jeszcze nie sprawdzono",
+      "check": "Sprawdź teraz tylko to",
+      "unlink": "Odwiąż",
+      "unlinked": "{way} nie jest już powiązane z: {name}. Plik konfiguracji się nie zmienił, a powiązać możesz to znowu z grupy „Jeszcze niepowiązane”.",
+      "decide": "Wskaż, który to klaster…",
+      "run": "PartnerIT go nie uruchamia: uruchom je w terminalu, a potem sprawdź ponownie.",
+      "runThere": "PartnerIT go nie uruchamia: uruchom je w terminalu na rdzeniu {core}, a potem sprawdź ponownie.",
+      "gone": "Znikło z pliku",
+      "goneHint": "W pliku {file} już tego nie ma. Odwiąż je albo przywróć w pliku.",
+      "state": {
+        "usable": "Działa",
+        "needs_login": "Logowanie wygasło",
+        "needs_person": "Czeka na Twoje logowanie",
+        "not_reached": "Brak odpowiedzi",
+        "tool_missing": "Brak programu",
+        "do_not_use": "Nie używaj",
+        "failed": "Sprawdzenie się nie udało",
+        "not_checked": "Jeszcze niesprawdzone"
+      },
+      "hint": {
+        "needs_login": "Zaloguj się ponownie tym poleceniem:",
+        "needs_person": "To logowanie wymaga Ciebie: kodu, przeglądarki albo klucza. Uruchamia je to polecenie:",
+        "not_reached": {
+          "cluster": "Klaster nie odpowiedział przy ostatnim sprawdzeniu. Czy sieć albo VPN działa?",
+          "account": "AWS nie odpowiedział przy ostatnim sprawdzeniu. Czy sieć albo VPN działa?"
+        },
+        "tool_missing": "Na tym rdzeniu brakuje programu {tool}. Zainstaluj go tam, a potem sprawdź ponownie.",
+        "moved": {
+          "cluster": "Plik wskazuje teraz inny serwer niż ten, który sprawdzono, więc to może być inny klaster. Sprawdzenie zapyta klaster o jego tożsamość.",
+          "account": "Profil prowadzi teraz do innego konta niż to, które sprawdzono."
+        },
+        "ambiguous": {
+          "cluster": "PartnerIT nie wie, czy to nadal ten sam klaster: odbudowano go, odtworzono z kopii albo jego adres dostał inny klaster.",
+          "account": "PartnerIT nie wie, czy to nadal to samo konto."
+        },
+        "failed": "Ostatnie sprawdzenie się nie udało. Sprawdź ponownie, żeby zobaczyć powód."
+      }
+    },
+    "check": {
+      "one": "{name}: {state}.",
+      "ok": {
+        "cluster": "{name} odpowiada i jest to ten sam klaster.",
+        "account": "{name} odpowiada i jest to to samo konto."
+      },
+      "collection_disabled": "Z niczym się nie połączono: zbieranie jest wyłączone dla: {name}. Włączysz je w części „Zarządzaj”.",
+      "no_way_in": "Z niczym się nie połączono: żaden kontekst ani profil tego rdzenia nie prowadzi do: {name}."
+    },
+    "place": {
+      "titleCluster": "Systemy tego klastra",
+      "titleAccount": "Systemy tego konta",
+      "noneCluster": "Ten klaster nie ma jeszcze systemu. Dodaj go do systemu razem z przestrzeniami nazw, które do niego należą.",
+      "noneAccount": "To konto nie ma jeszcze systemu. Dodaj je do systemu razem z regionami i tagami, które do niego należą.",
+      "change": "Zmień zakres…",
+      "out": "Wyjęto z systemu {system}: {name}. Notatki z tego systemu zostają i pokażą się znowu po powrocie.",
+      "title": "Dodaj do systemu: {name}",
+      "changeTitle": "{name} w systemie {system}",
+      "changeLead": "To, co pominiesz, przestanie należeć do systemu {system}. W samym klastrze ani na koncie nic się nie zmieni.",
+      "choose": "Wybierz system",
+      "systemNeeded": "Wybierz system.",
+      "ok": "Dodaj do: {system}",
+      "okAny": "Dodaj do systemu",
+      "save": "Zapisz zmianę",
+      "everywhere": "Należy już do wszystkich systemów.",
+      "noSystems": "Nie ma jeszcze żadnego systemu. Najpierw dodaj system i wróć tutaj.",
+      "done": "Dodano do systemu {system}: {name}.",
+      "changed": "Zmieniono zakres w systemie {system}: {name}."
+    },
+    "scope": {
+      "wholeCluster": "cały klaster",
+      "wholeAccount": "całe konto",
+      "namespaces": "przestrzenie nazw: {names}",
+      "regions": "regiony: {names}",
+      "tags": "tagi: {names}",
+      "legendCluster": "Co z klastra należy do systemu {system}?",
+      "legendAccount": "Co z konta należy do systemu {system}?",
+      "partCluster": "Tylko te przestrzenie nazw",
+      "partAccount": "Tylko te regiony i tagi",
+      "wholeClusterChoice": "Cały klaster, także przestrzenie nazw dodane później",
+      "wholeAccountChoice": "Całe konto, także to, co dojdzie później",
+      "field": {
+        "namespaces": "Przestrzenie nazw",
+        "listHint": "Kilka rozdziel przecinkiem albo spacją.",
+        "regions": "Regiony",
+        "regionsHint": "Na przykład eu-west-1. Puste pole: każdy region z tagami poniżej.",
+        "tags": "Tagi",
+        "tagsHint": "Jako klucz=wartość, rozdzielone przecinkami. Zasób musi mieć wszystkie. Puste pole: wszystko w regionach powyżej."
+      },
+      "error": {
+        "namespacesNeeded": "Podaj co najmniej jedną przestrzeń nazw albo wybierz cały klaster.",
+        "accountNeeded": "Podaj region lub tag albo wybierz całe konto.",
+        "name": "„{name}” nie może być tu nazwą. Użyj małych liter, cyfr i łączników.",
+        "tag": "„{tag}” nie ma postaci klucz=wartość.",
+        "many": "Najwyżej {n}."
+      }
+    },
+    "production": {
+      "badge": "Produkcja",
+      "mark": "Oznacz jako produkcję",
+      "remove": "Usuń oznaczenie produkcji",
+      "suggested": "Nazwa sugeruje, że to produkcja. Dopóki tego nie potwierdzisz, oznaczenie nie działa.",
+      "suggestedIn": "Nazwa sugeruje, że część w systemie {system} to produkcja. Dopóki tego nie potwierdzisz, oznaczenie nie działa.",
+      "confirm": "To produkcja",
+      "deny": "To nie produkcja",
+      "on": "{name}: oznaczono jako produkcję. Widać to przy wstrzymanych poleceniach i na listach agentów.",
+      "off": "{name}: bez oznaczenia produkcji.",
+      "onIn": "{name}: oznaczono jako produkcję w systemie {system}.",
+      "offIn": "{name}: bez oznaczenia produkcji w systemie {system}."
+    },
+    "collect": {
+      "title": "Zebrane fakty",
+      "now": "Zbierz teraz",
+      "running": "Zbieranie…",
+      "hint": {
+        "cluster": "„Zbierz teraz” łączy się z klastrem i tylko czyta. Wszystkie uruchomione polecenia będą potem tutaj.",
+        "account": "„Zbierz teraz” łączy się z AWS i tylko czyta. Wszystkie uruchomione polecenia będą potem tutaj."
+      },
+      "off": {
+        "cluster": "Zbieranie jest dla tego klastra wyłączone, więc PartnerIT się z nim nie łączy. Włączysz je w części „Zarządzaj”.",
+        "account": "Zbieranie jest dla tego konta wyłączone, więc PartnerIT nie łączy się w jego sprawie z AWS. Włączysz je w części „Zarządzaj”."
+      },
+      "last": "Ostatnio zebrano {time}.",
+      "never": "Nic jeszcze nie zebrano.",
+      "outcome": {
+        "collected": "Zebrano wszystko.",
+        "partial": "Części nie zebrano; lista pokazuje której.",
+        "nothing_to_run": "Nie było czego zbierać: wszystkie kolektory są wyłączone albo nie mają tu czego czytać.",
+        "disabled": "Z niczym się nie połączono: zbieranie jest wyłączone.",
+        "not_collected": "Nic nie zebrano."
+      },
+      "clustersLinked": "Powiązane klastry tego konta: {n}.",
+      "status": {
+        "run": "nic nowego",
+        "fresh": "jeszcze aktualne",
+        "skipped": "wyłączone",
+        "failed": "nie udało się",
+        "notrun": "nie uruchomiono"
+      },
+      "number": {
+        "added": "nowe {n}",
+        "superseded": "zmienione {n}",
+        "unchanged": "bez zmian {n}",
+        "gone": "znikłe {n}",
+        "to_confirm": "do potwierdzenia {n}",
+        "secrets": "ukryte sekrety {n}"
+      },
+      "commands": "Uruchomione polecenia: {n}",
+      "commandOk": "{n} s",
+      "commandBad": "{state}",
+      "offShort": "Zbieranie jest wyłączone."
+    },
+    "collector": {
+      "k8s_config": "Plik konfiguracji",
+      "k8s_identity": "Tożsamość i wersja",
+      "k8s_rights": "Uprawnienia logowania",
+      "k8s_api": "Rodzaje obiektów",
+      "k8s_classes": "Klasy pamięci i wejścia",
+      "k8s_namespaces": "Przestrzenie nazw",
+      "k8s_workloads": "Obciążenia",
+      "k8s_gitops": "GitOps",
+      "k8s_entry": "Punkty wejścia",
+      "aws_config": "Plik konfiguracji",
+      "aws_identity": "Tożsamość",
+      "aws_eks": "Klastry EKS",
+      "aws_resources": "Zasoby"
+    },
+    "link": {
+      "open": "Powiąż klaster lub konto…",
+      "title": "Powiąż klaster lub konto",
+      "titleIn": "Dodaj klaster lub konto do: {system}",
+      "titleAgain": "Do którego klastra prowadzi {context}?",
+      "leadCluster": "PartnerIT połączy się raz z klastrem, żeby go rozpoznać. Nic w nim nie zmieni.",
+      "leadAccount": "PartnerIT zapyta raz AWS, które to konto. Nic na nim nie zmieni.",
+      "leadKnown": "PartnerIT już to zna. Z niczym się nie połączy.",
+      "leadAgain": "PartnerIT połączy się z klastrem i porówna go z tym, co o nim wie. Jeśli nie rozstrzygnie, zdecydujesz Ty.",
+      "what": "Kontekst lub profil",
+      "whatAny": "Kontekst, profil, klaster lub konto",
+      "contexts": "Konteksty kubectl",
+      "profiles": "Profile AWS",
+      "known": "Już w PartnerIT",
+      "namespace": "jego przestrzeń nazw: {name}",
+      "account": "konto {id}",
+      "role": "rola {name}",
+      "inSystems": "w: {systems}",
+      "region": "Region",
+      "regionHint": "Profil żadnego nie podaje. Na przykład eu-central-1.",
+      "regionNeeded": "Podaj region.",
+      "name": "Wyświetlana nazwa",
+      "nameHint": "Jak to nazywasz. Puste pole: {name}.",
+      "okCluster": "Powiąż klaster",
+      "okAccount": "Powiąż konto",
+      "running": "Łączenie…",
+      "close": "Zamknij",
+      "nothing": "Wszystkie konteksty kubectl i profile AWS tego rdzenia są już powiązane.",
+      "noTool": "Ten rdzeń nie ma konfiguracji kubectl ani AWS. Zaloguj się najpierw przez kubectl albo aws w terminalu; PartnerIT sam znajdzie potem kontekst lub profil.",
+      "doneNew": "Powiązano: {name}.",
+      "doneKnown": "To {name}, wpis już tu był. Dodano do niego nową drogę.",
+      "already": "Był już w tym systemie; zakres się nie zmienił.",
+      "doneAgain": "Kontekst prowadzi do: {name}. Jego stan zaktualizowano.",
+      "okAgain": "Porównaj teraz"
+    },
+    "file": {
+      "tool_missing": "Nie odczytano {file}: na tym rdzeniu brakuje programu {tool}.",
+      "unreadable": "Nie można odczytać {file}, więc nie ma tu jego kontekstów ani profili.",
+      "leftOut": "Pominięte, bo nazwa wygląda na sekret albo ma znaki sterujące: {n}."
+    },
+    "question": {
+      "title": "Czy to ten sam klaster?",
+      "lead": {
+        "rebuilt": "Pod adresem {name} odpowiada inny klaster. Albo go odbudowano, albo ten adres ma teraz inny klaster.",
+        "restored_copy": "Ten klaster ma tożsamość {name}, ale odpowiada gdzie indziej. Albo go przeniesiono, albo to kopia odtworzona z zapasowej.",
+        "address_only": "Ten klaster odpowiada pod adresem {name}, ale nie udało się porównać tożsamości.",
+        "several": "Ten klaster może być jednym z tych: {name}."
+      },
+      "same": "Takie samo",
+      "differs": "Inne",
+      "not_read": "Nie odczytano",
+      "what": {
+        "address": "adres ({address})",
+        "uid": "tożsamość klastra, która zmienia się przy odbudowie",
+        "authority": "urząd certyfikacji"
+      },
+      "legend": "Dokąd prowadzi kontekst {context}?",
+      "same_as": "To {name}",
+      "sameHint": "Zachowa notatki, fakty i systemy ({systems}) i przejmie nową tożsamość. Ostatnie sprawdzenie: {time}.",
+      "never": "nigdy",
+      "another": "To inny klaster",
+      "anotherHint": "Dostanie własny wpis, bez notatek i systemów. Nic się nie zmieni dla: {name}.",
+      "needed": "Wybierz, co to jest.",
+      "nothingYet": "Nic jeszcze nie zapisano. Jeśli nie masz pewności, anuluj i najpierw sprawdź, na przykład węzły i ich wiek.",
+      "ok": "Powiąż klaster"
+    },
+    "delete": {
+      "open": "Usuń z PartnerIT…",
+      "title": "Usunąć {name} z PartnerIT?",
+      "scroll": "Co zostanie usunięte",
+      "final": {
+        "cluster": "Tego nie da się cofnąć. Sam klaster zostaje nietknięty.",
+        "account": "Tego nie da się cofnąć. Samo konto zostaje nietknięte."
+      },
+      "issues": "Zgłoszenia na ten temat zostają, już bez nazwy: {n}.",
+      "noIssues": "Żadne zgłoszenie go nie dotyczy.",
+      "issuesUnknown": "Nie można teraz odczytać bazy zgłoszeń. Zgłoszenia i tak zostają.",
+      "stays": {
+        "cluster": "Klaster, to, co w nim działa, Twoja konfiguracja kubectl i dziennik audytu zostają bez zmian.",
+        "account": "Konto, jego zasoby, Twoja konfiguracja AWS i dziennik audytu zostają bez zmian."
+      },
+      "field": "Aby potwierdzić, wpisz nazwę: {name}",
+      "notYet": "Najpierw wpisz nazwę {name}: wpis zostanie usunięty dopiero wtedy, gdy nazwa się zgadza.",
+      "ok": {
+        "cluster": "Usuń wpis klastra",
+        "account": "Usuń wpis konta"
+      }
+    }
   }
 }

@@ -1701,3 +1701,93 @@ details.kb-collector-groups > .kb-collectors {
   flex-basis: 100%;
   margin: 0;
 }
+
+/* ---- Kubernetes clusters and cloud accounts (TargetWays.vue, TargetPlacements.vue, TargetCollection.vue, KbTargets.vue and
+   their dialogs). Their rows are those of the ways in (`.access-entry`). */
+
+/* What is wrong with a way, and under it the command to copy: read before anything beside it. */
+.target-way-hint {
+  max-inline-size: var(--measure);
+}
+
+.target-scope {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.target-subtitle {
+  margin: var(--space-2) 0 0;
+  font-size: inherit;
+  font-weight: var(--weight-strong);
+}
+
+.target-suggestion {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+}
+
+.target-commands {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding-inline-start: var(--space-5);
+  font-size: var(--text-sm);
+}
+
+.target-commands code {
+  margin-inline-end: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+/* In the list: the login needs the person. The word carries it, the colour only helps. */
+.kb-item-trouble {
+  display: inline-flex;
+  gap: 0.25em;
+  align-items: center;
+  color: var(--warning);
+}
+
+/* Not to be used at all: the stronger of the two. */
+.kb-item-trouble[data-tone='danger'] {
+  color: var(--danger);
+}
+
+/* A badge is taller than the line it stands in: centred on it, not on its baseline. */
+.access-line > .badge {
+  align-self: center;
+}
+
+/* The fields of "only a part" stand under their radio button, in line with its text. */
+.scope-fields {
+  gap: var(--space-1);
+}
+
+.scope-fields > .choice {
+  align-items: flex-start;
+  padding-block: var(--space-1);
+}
+
+.scope-fields > .choice > input {
+  margin-block-start: 0.25em;
+}
+
+.scope-part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-block-end: var(--space-2);
+  margin-inline-start: calc(1em + var(--space-2));
+}
+
+.target-link .facts {
+  margin: 0;
+}
+
+/* The details of what is chosen belong to the field above them. */
+.target-link #target-link-details {
+  margin: calc(-1 * var(--space-2)) 0 0;
+  overflow-wrap: anywhere;
+}

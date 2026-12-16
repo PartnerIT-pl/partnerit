@@ -167,11 +167,11 @@
     "target_unreachable": "The cluster or the account does not answer. Nothing was changed.",
     "target_region_needed": "This profile has no region. Give one.",
     "target_bad_region": "This is not a region name. Nothing was contacted.",
-    "target_no_way_in": "No context or profile of this core reaches this record. Link one first.",
+    "target_no_way_in": "No context or profile of this core leads to it. Link one first.",
     "target_not_in_system": "This record is not in that system.",
     "target_failed": "This could not be done ({reason}). Nothing was changed.",
     "registry_not_a_target": "This is not a cluster or an account.",
-    "registry_scope_required": "A cluster or an account is placed in a system with a scope, not without one. Use the place command of the cluster or account.",
+    "registry_scope_required": "A cluster or an account goes into a system with the part that belongs to it. Add it on its page in Systems.",
     "windows_session_not_needed": "No display session of this core is waiting for its Windows session.",
     "windows_session_wss_only": "PartnerIT opens the Windows session this way only for a core linked over WSS.",
     "windows_session_opening": "The Windows session is already being opened.",
@@ -574,6 +574,24 @@
         "refusedElsewhere": "Refused in another window",
         "approvedElsewhere": "Approved in another window",
         "other": "It no longer waits for a decision"
+      }
+    },
+    "cluster": {
+      "cluster": "Cluster {name}, belongs to {systems}",
+      "clusterAlone": "Cluster {name}, in no known system",
+      "account": "Account {name}, belongs to {systems}",
+      "accountAlone": "Account {name}, in no known system",
+      "production": "Marked as production.",
+      "unknown": "PartnerIT does not know which cluster this is.",
+      "unknownDo": "Check the context before you decide.",
+      "doubt": {
+        "current": "The command names no context, so the current one applies, and it can change before the command runs.",
+        "moved": "The context now leads to another server than the one that was checked, so this may be another cluster.",
+        "ambiguous": "It is not certain that this is still the same cluster.",
+        "earlier": "The last check of this context failed, so the name is from an earlier one.",
+        "movedAccount": "The profile now leads to another account than the one that was checked.",
+        "ambiguousAccount": "It is not certain that this is still the same account.",
+        "earlierAccount": "The last check of this profile failed, so the name is from an earlier one."
       }
     }
   },
@@ -1348,7 +1366,11 @@
     "optional": "(optional)",
     "moreActions": "More actions for {of}",
     "steps": "Steps",
-    "stepDone": "done"
+    "stepDone": "done",
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Not copied",
+    "copyCommand": "Copy the command {command}"
   },
   "shell": {
     "tabs": "Terminals",
@@ -1433,7 +1455,8 @@
       "toastOne": "An agent added {name}",
       "toastMany": "Agents added {n} systems and hosts, last {name}",
       "toastText": "Written into Systems by {agent}, without a connection.",
-      "byPerson": "Added by {user}, {time}"
+      "byPerson": "Added by {user}, {time}",
+      "toastLinked": "Linked by {agent}. Put it in a system on its page when you are ready."
     },
     "host": {
       "address": "Address",
@@ -1457,7 +1480,7 @@
       "newOnly": "Name the system this host belongs to.",
       "existing": "Assign to a system of this workstation",
       "later": "Decide later",
-      "laterHint": "Decide later: the host waits under “Hosts without a system” in Systems (Ctrl+Shift+K).",
+      "laterHint": "Decide later: the host waits under “Without a system” in Systems (Ctrl+Shift+K).",
       "lookup": {
         "asking": "Asking the organisation's server about this machine…",
         "known": "The organisation's server knows this machine from another workstation. Attaching takes over that system and the description of the machine.",
@@ -1613,11 +1636,11 @@
       "hint": "Add a host by its address, or connect to one: the first connection records it here. Agents also add what they find. Notes and facts then collect under each host."
     },
     "list": {
-      "label": "Systems and hosts",
+      "label": "Systems, hosts, clusters and accounts",
       "systems": "Systems",
-      "unassigned": "Hosts without a system",
+      "unassigned": "Without a system",
       "noSystems": "No system yet.",
-      "noUnassigned": "Every host has a system.",
+      "noUnassigned": "Everything has a system.",
       "notes": "Notes: {n}",
       "notConnected": "not connected yet",
       "new": "New"
@@ -1632,7 +1655,7 @@
       "unassigned": "{host} was taken out of {system}. Its notes there are kept and show again if it returns.",
       "documentsLater": "The documents will be written again at the next connect or collection.",
       "add": "Add to a system…",
-      "unassignedLast": "{host} was taken out of {system} and waits under “Hosts without a system”. Its notes there are kept and show again if it returns.",
+      "unassignedLast": "{host} was taken out of {system} and waits under “Without a system”. Its notes there are kept and show again if it returns.",
       "in": "In"
     },
     "tabs": {
@@ -1893,7 +1916,7 @@
       "leadLocal": "Deleting the system removes everything PartnerIT keeps about it on this computer:",
       "hosts": "Its hosts leave it first ({n} in all); the hosts themselves stay in the registry.",
       "noHosts": "It has no hosts.",
-      "lone": "Hosts that are in no other system move to “Hosts without a system”: {n}.",
+      "lone": "What is in no other system moves to “Without a system”: {n}.",
       "loneNone": "Each of them is also in another system and stays there.",
       "knowledge": "Its knowledge base: the document ARCHITECTURE.md, the facts, the notes and the collection settings.",
       "issues": "Its issue database (Beads), with every issue in it.",
@@ -1906,7 +1929,7 @@
       "cancel": "Cancel",
       "ok": "Delete the system",
       "done": "The system “{name}” was deleted",
-      "doneHosts": "Hosts taken out of it: {n}. Those in no other system are under “Hosts without a system”.",
+      "doneHosts": "Hosts and clusters taken out of it: {n}. Those in no other system are under “Without a system”.",
       "doneBoth": "Its knowledge base and its issue database were removed.",
       "doneKnowledge": "Its knowledge base was removed.",
       "doneIssues": "Its issue database was removed.",
@@ -1916,7 +1939,7 @@
     "find": {
       "label": "Find",
       "example": "name, address or system",
-      "count": "Found: {systems} systems, {hosts} hosts",
+      "count": "Found: systems {systems}, hosts, clusters and accounts {hosts}",
       "none": "Nothing here matches “{text}”.",
       "clear": "Show everything"
     },
@@ -3686,5 +3709,313 @@
     "agentLast": "Last time: {cli} in",
     "agentShared": "the shared PartnerIT folder",
     "connect": "SSH, a remote desktop, VNC or a web panel of a host."
+  },
+  "targets": {
+    "kind": {
+      "cluster": "Kubernetes cluster",
+      "account": "AWS account"
+    },
+    "ident": {
+      "account": "in the account",
+      "unconfirmed": "PartnerIT knows this cluster by its address only: the account of the context may not read the cluster's identity. If another cluster takes over the address, PartnerIT will not notice."
+    },
+    "list": {
+      "title": "Clusters and cloud accounts",
+      "add": "Add…",
+      "none": "No cluster and no cloud account is in this system yet.",
+      "elsewhere": "only another core reaches it",
+      "noWay": "no context or profile reaches it",
+      "problem": "The clusters and accounts could not be read, so their state is missing here. {reason}"
+    },
+    "free": {
+      "title": "Not linked yet",
+      "unread": "files that cannot be read: {n}"
+    },
+    "login": {
+      "sso": "signs in through SSO",
+      "role": "takes a role",
+      "instance": "uses the machine's own role",
+      "static": "uses a stored key",
+      "process": "signs in through a program"
+    },
+    "ways": {
+      "title": "How this core reaches it",
+      "check": "Check now",
+      "checking": "Checking…",
+      "hint": {
+        "cluster": "“Check now” contacts the cluster. This page shows what earlier checks found.",
+        "account": "“Check now” contacts AWS. This page shows what earlier checks found."
+      },
+      "elsewhere": {
+        "cluster": "No context of this core leads to this cluster. Only the cores below reach it.",
+        "account": "No profile of this core leads to this account. Only the cores below reach it."
+      },
+      "none": {
+        "cluster": "No context of this core leads to this cluster. When kubectl on this core has one, link it from “Not linked yet” in the list.",
+        "account": "No profile of this core leads to this account. When the AWS configuration of this core has one, link it from “Not linked yet” in the list."
+      }
+    },
+    "other": {
+      "title": "From other cores"
+    },
+    "way": {
+      "context": "Context",
+      "profile": "Profile",
+      "region": "region {region}",
+      "identity": "as {name}",
+      "checked": "checked {time}",
+      "notChecked": "not checked yet",
+      "check": "Check this one now",
+      "unlink": "Unlink",
+      "unlinked": "{way} is no longer linked to {name}. Its file was not changed, and you can link it again from “Not linked yet”.",
+      "decide": "Say which cluster it is…",
+      "run": "PartnerIT does not run it: run it in a terminal, then check again.",
+      "runThere": "PartnerIT does not run it: run it in a terminal on {core}, then check again.",
+      "gone": "Gone from its file",
+      "goneHint": "{file} no longer has it. Unlink it, or put it back in the file.",
+      "state": {
+        "usable": "Works",
+        "needs_login": "Login expired",
+        "needs_person": "Waits for your login",
+        "not_reached": "No answer",
+        "tool_missing": "Program missing",
+        "do_not_use": "Do not use",
+        "failed": "Check failed",
+        "not_checked": "Not checked yet"
+      },
+      "hint": {
+        "needs_login": "Sign in again with this command:",
+        "needs_person": "The login needs you: a code, a browser or a key. This command starts it:",
+        "not_reached": {
+          "cluster": "The cluster did not answer at the last check. Is the network or the VPN up?",
+          "account": "AWS did not answer at the last check. Is the network or the VPN up?"
+        },
+        "tool_missing": "{tool} is missing on this core. Install it there, then check again.",
+        "moved": {
+          "cluster": "The file now names another server than the one that was checked, so this may be another cluster. A check asks the cluster who it is.",
+          "account": "The profile now leads to another account than the one that was checked."
+        },
+        "ambiguous": {
+          "cluster": "PartnerIT cannot tell whether this is still the same cluster: it was rebuilt, restored from a copy, or its address went to another one.",
+          "account": "PartnerIT cannot tell whether this is still the same account."
+        },
+        "failed": "The last check failed. Check again to read why."
+      }
+    },
+    "check": {
+      "one": "{name}: {state}.",
+      "ok": {
+        "cluster": "{name} answered, and it is the same cluster.",
+        "account": "{name} answered, and it is the same account."
+      },
+      "collection_disabled": "Nothing was contacted: collection is switched off for {name}. Switch it on under “Manage”.",
+      "no_way_in": "Nothing was contacted: no context or profile of this core leads to {name}."
+    },
+    "place": {
+      "titleCluster": "Systems of this cluster",
+      "titleAccount": "Systems of this account",
+      "noneCluster": "This cluster is in no system yet. Add it to one, with the namespaces that belong to it.",
+      "noneAccount": "This account is in no system yet. Add it to one, with the regions and tags that belong to it.",
+      "change": "Change the part…",
+      "out": "{name} was taken out of {system}. Its notes there are kept and show again if it returns.",
+      "title": "Add {name} to a system",
+      "changeTitle": "{name} in {system}",
+      "changeLead": "What you leave out no longer belongs to {system}. Nothing changes in the cluster or the account itself.",
+      "choose": "Choose a system",
+      "systemNeeded": "Choose a system.",
+      "ok": "Add to {system}",
+      "okAny": "Add to the system",
+      "save": "Save the change",
+      "everywhere": "It is in every system already.",
+      "noSystems": "There is no system yet. Add one first, then come back here.",
+      "done": "{name} was added to {system}.",
+      "changed": "The part of {name} in {system} was changed."
+    },
+    "scope": {
+      "wholeCluster": "the whole cluster",
+      "wholeAccount": "the whole account",
+      "namespaces": "namespaces: {names}",
+      "regions": "regions: {names}",
+      "tags": "tags: {names}",
+      "legendCluster": "What of the cluster belongs to {system}?",
+      "legendAccount": "What of the account belongs to {system}?",
+      "partCluster": "Only these namespaces",
+      "partAccount": "Only these regions and tags",
+      "wholeClusterChoice": "The whole cluster, also namespaces added later",
+      "wholeAccountChoice": "The whole account, also what is added later",
+      "field": {
+        "namespaces": "Namespaces",
+        "listHint": "Separate several with a comma or a space.",
+        "regions": "Regions",
+        "regionsHint": "For example eu-west-1. Empty: every region with the tags below.",
+        "tags": "Tags",
+        "tagsHint": "As key=value, separated by commas. A resource needs all of them. Empty: everything in the regions above."
+      },
+      "error": {
+        "namespacesNeeded": "Name at least one namespace, or choose the whole cluster.",
+        "accountNeeded": "Name a region or a tag, or choose the whole account.",
+        "name": "“{name}” cannot be a name here. Use lowercase letters, digits and hyphens.",
+        "tag": "“{tag}” is not key=value.",
+        "many": "At most {n}."
+      }
+    },
+    "production": {
+      "badge": "Production",
+      "mark": "Mark as production",
+      "remove": "Remove the production mark",
+      "suggested": "The name suggests that this is production. Until you confirm it, the mark has no effect.",
+      "suggestedIn": "A name suggests that its part in {system} is production. Until you confirm it, the mark has no effect.",
+      "confirm": "It is production",
+      "deny": "Not production",
+      "on": "{name} is marked as production. Held commands and agents' lists say so.",
+      "off": "{name} is not marked as production.",
+      "onIn": "{name} is marked as production in {system}.",
+      "offIn": "{name} is not marked as production in {system}."
+    },
+    "collect": {
+      "title": "Collected facts",
+      "now": "Collect now",
+      "running": "Collecting…",
+      "hint": {
+        "cluster": "“Collect now” contacts the cluster and only reads. Every command it runs is listed here afterwards.",
+        "account": "“Collect now” contacts AWS and only reads. Every command it runs is listed here afterwards."
+      },
+      "off": {
+        "cluster": "Collection is switched off for this cluster, so PartnerIT does not contact it. Switch it on under “Manage”.",
+        "account": "Collection is switched off for this account, so PartnerIT does not contact AWS for it. Switch it on under “Manage”."
+      },
+      "last": "Last collected {time}.",
+      "never": "Nothing was collected yet.",
+      "outcome": {
+        "collected": "Everything was collected.",
+        "partial": "A part was not collected; the list says which.",
+        "nothing_to_run": "There was nothing to collect: every collector is switched off or has nothing to read here.",
+        "disabled": "Nothing was contacted: collection is switched off.",
+        "not_collected": "Nothing was collected."
+      },
+      "clustersLinked": "Clusters of this account linked: {n}.",
+      "status": {
+        "run": "nothing new",
+        "fresh": "still fresh",
+        "skipped": "switched off",
+        "failed": "failed",
+        "notrun": "not started"
+      },
+      "number": {
+        "added": "new {n}",
+        "superseded": "changed {n}",
+        "unchanged": "the same {n}",
+        "gone": "gone {n}",
+        "to_confirm": "to confirm {n}",
+        "secrets": "secrets hidden {n}"
+      },
+      "commands": "Commands that ran: {n}",
+      "commandOk": "{n} s",
+      "commandBad": "{state}",
+      "offShort": "Collection is switched off."
+    },
+    "collector": {
+      "k8s_config": "Configuration file",
+      "k8s_identity": "Identity and version",
+      "k8s_rights": "Rights of the login",
+      "k8s_api": "Kinds of objects",
+      "k8s_classes": "Storage and entry classes",
+      "k8s_namespaces": "Namespaces",
+      "k8s_workloads": "Workloads",
+      "k8s_gitops": "GitOps",
+      "k8s_entry": "Entry points",
+      "aws_config": "Configuration file",
+      "aws_identity": "Identity",
+      "aws_eks": "EKS clusters",
+      "aws_resources": "Resources"
+    },
+    "link": {
+      "open": "Link a cluster or an account…",
+      "title": "Link a cluster or an account",
+      "titleIn": "Add a cluster or an account to {system}",
+      "titleAgain": "Which cluster does {context} lead to?",
+      "leadCluster": "PartnerIT contacts the cluster once to learn which one it is. Nothing is changed in it.",
+      "leadAccount": "PartnerIT asks AWS once which account this is. Nothing is changed in it.",
+      "leadKnown": "PartnerIT knows it already. Nothing is contacted.",
+      "leadAgain": "PartnerIT contacts the cluster and compares it with what it knows. When it cannot tell, you decide.",
+      "what": "Context or profile",
+      "whatAny": "Context, profile, cluster or account",
+      "contexts": "Contexts of kubectl",
+      "profiles": "Profiles of AWS",
+      "known": "Already in PartnerIT",
+      "namespace": "its namespace: {name}",
+      "account": "account {id}",
+      "role": "role {name}",
+      "inSystems": "in {systems}",
+      "region": "Region",
+      "regionHint": "The profile names none. For example eu-central-1.",
+      "regionNeeded": "Give a region.",
+      "name": "Name to show",
+      "nameHint": "What you call it. Empty: {name}.",
+      "okCluster": "Link the cluster",
+      "okAccount": "Link the account",
+      "running": "Contacting…",
+      "close": "Close",
+      "nothing": "Every context of kubectl and every AWS profile of this core is linked.",
+      "noTool": "This core has no kubectl or AWS configuration. Log in with kubectl or aws in a terminal first; PartnerIT then finds the context or the profile by itself.",
+      "doneNew": "{name} was linked.",
+      "doneKnown": "It is {name}, which was here already. The new way to it was added.",
+      "already": "It was in that system already; the part that belongs to it was not changed.",
+      "doneAgain": "The context leads to {name}. Its state was updated.",
+      "okAgain": "Compare now"
+    },
+    "file": {
+      "tool_missing": "{file} was not read: {tool} is missing on this core.",
+      "unreadable": "{file} cannot be read, so its contexts or profiles are not here.",
+      "leftOut": "Left out, because the name looks like a secret or has control characters: {n}."
+    },
+    "question": {
+      "title": "Is it the same cluster?",
+      "lead": {
+        "rebuilt": "Another cluster answers at the address of {name}. Either it was rebuilt, or the address now belongs to a different cluster.",
+        "restored_copy": "This cluster has the identity of {name}, but answers elsewhere. Either it moved, or it is a copy restored from a backup.",
+        "address_only": "This cluster answers at the address of {name}, but its identity could not be compared.",
+        "several": "This cluster could be any of these: {name}."
+      },
+      "same": "The same",
+      "differs": "Different",
+      "not_read": "Could not be read",
+      "what": {
+        "address": "the address ({address})",
+        "uid": "the cluster's identity, which a rebuild changes",
+        "authority": "the certificate authority"
+      },
+      "legend": "What does the context {context} lead to?",
+      "same_as": "It is {name}",
+      "sameHint": "It keeps its notes, facts and systems ({systems}) and takes over the new identity. Last checked: {time}.",
+      "never": "never",
+      "another": "It is another cluster",
+      "anotherHint": "It gets its own entry, without notes and systems. Nothing changes for {name}.",
+      "needed": "Choose what it is.",
+      "nothingYet": "Nothing was saved yet. If you are not sure, cancel and look first, for example at the nodes and their age.",
+      "ok": "Link the cluster"
+    },
+    "delete": {
+      "open": "Delete from PartnerIT…",
+      "title": "Delete {name} from PartnerIT?",
+      "scroll": "What the deletion removes",
+      "final": {
+        "cluster": "This cannot be undone. The cluster itself is not touched.",
+        "account": "This cannot be undone. The account itself is not touched."
+      },
+      "issues": "Issues about it stay, without its name: {n}.",
+      "noIssues": "No issue is about it.",
+      "issuesUnknown": "An issue database cannot be read now. Issues about it stay in any case.",
+      "stays": {
+        "cluster": "The cluster, what runs in it, your kubectl configuration and the audit log stay as they are.",
+        "account": "The account, its resources, your AWS configuration and the audit log stay as they are."
+      },
+      "field": "To confirm, type its name: {name}",
+      "notYet": "Type the name {name} first: it is deleted only when the name matches.",
+      "ok": {
+        "cluster": "Delete the cluster's entry",
+        "account": "Delete the account's entry"
+      }
+    }
   }
 }

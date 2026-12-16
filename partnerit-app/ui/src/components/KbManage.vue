@@ -2,7 +2,7 @@
 // "Manage" at the end of an item's page (KbView.vue): what is set up once or looked up rarely. One disclosure
 // (ui-components/accordion: `<details>`, no heading in its summary) named after what it holds, kept open from one item to
 // the next (`kb.manage`). Inside, in this order:
-//   - for a host, its systems, each with "Take out of"; the hint says that the notes there are kept, hidden while the host
+//   - for a host (a cluster's and an account's are on their page, with the part that belongs to each), its systems, each with "Take out of"; the hint says that the notes there are kept, hidden while the host
 //     is out;
 //   - the settings of the collection (KbCollection.vue);
 //   - the history: the identifier, who added it and when, when it was seen, and the PartnerIT cores it is reached from
@@ -13,7 +13,7 @@ import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { HostRow, ReachRow, SystemRow } from '../kb-api'
 import { coreLabel, cores } from '../cores'
-import { draftOf, hostEntry, hostRow, kb, selectTarget, systemRow } from '../kb'
+import { draftOf, hostEntry, hostRow, isHost, kb, selectTarget, systemRow } from '../kb'
 import { kbErrorText, shortId, when } from '../kb-text'
 import { hostName, openHostDialog, unassignHost } from '../registry'
 import { app } from '../state'
@@ -65,10 +65,10 @@ async function unassign(h: HostRow, system: { id: string; name: string }): Promi
 <template>
   <details ref="root" class="kb-manage kb-more-part" :open="kb.manage || undefined" data-testid="kb-manage" @toggle="(e) => e.target === root && (kb.manage = (e.target as HTMLDetailsElement).open)">
     <summary data-testid="kb-manage-summary">
-      {{ t(host ? 'kb.manage.host' : 'kb.manage.system') }}<span v-if="dirty && !kb.manage" class="kb-manage-dirty" data-testid="kb-manage-dirty">{{ ' ' }}{{ t('kb.collection.changed') }}</span>
+      {{ t(host && isHost(host) ? 'kb.manage.host' : 'kb.manage.system') }}<span v-if="dirty && !kb.manage" class="kb-manage-dirty" data-testid="kb-manage-dirty">{{ ' ' }}{{ t('kb.collection.changed') }}</span>
     </summary>
     <div class="kb-manage-body">
-      <section v-if="host" class="kb-part" aria-labelledby="kb-placements-title" data-testid="kb-placements" :data-count="systems.length">
+      <section v-if="host && isHost(host)" class="kb-part" aria-labelledby="kb-placements-title" data-testid="kb-placements" :data-count="systems.length">
         <div class="kb-part-head">
           <h4 id="kb-placements-title" class="kb-section-title">{{ t('kb.placements.title') }} <span class="muted">{{ systems.length }}</span></h4>
           <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-add-system" @click="openHostDialog(host)"><Icon name="plus" />{{ t('kb.detail.add') }}</button>

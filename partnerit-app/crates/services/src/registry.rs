@@ -168,6 +168,10 @@ pub(crate) fn keep_system(kept: &mut Vec<SystemHead>, head: SystemHead) {
 #[derive(Debug, Clone, Serialize)]
 pub struct LookupView {
     pub host_id: String,
+    /// `cluster` or `cloud_account`; absent for a host. The page asks for the system of a host only: a cluster or an account
+    /// is placed with a scope.
+    #[serde(skip_serializing_if = "RecordKind::is_host")]
+    pub kind: RecordKind,
     pub machine_name: Option<String>,
     pub address: Option<String>,
     pub connected: bool,
@@ -196,6 +200,7 @@ fn remote(services: &Services) -> Result<(RegistryClient, TicketFileTokens), Api
 fn view_of(host: &Host, lookup: Lookup) -> LookupView {
     LookupView {
         host_id: host.id.clone(),
+        kind: host.kind,
         machine_name: host.machine_name.clone(),
         address: host.addresses.last().map(|a| a.address.clone()),
         // Nobody connects to a cluster: the check that links it is not a connection. `false` makes the page show that an
@@ -777,7 +782,7 @@ mod tests {
 
     #[test]
     fn observed_hosts_are_kept_once_each_and_the_latest_are_kept() {
-        let view = |id: &str| LookupView { host_id: id.into(), machine_name: None, address: None, connected: true, added_by_agent: None, added_by_person: None, given_name: None, system_ids: vec![], lookup: Lookup::Unknown };
+        let view = |id: &str| LookupView { host_id: id.into(), kind: RecordKind::Host, machine_name: None, address: None, connected: true, added_by_agent: None, added_by_person: None, given_name: None, system_ids: vec![], lookup: Lookup::Unknown };
         let mut kept = Vec::new();
         for n in 0..OBSERVED_KEPT + 5 {
             keep_observed(&mut kept, view(&format!("h{n}")));
@@ -801,6 +806,11 @@ mod tests {
         let row = |h: &Host| serde_json::to_value(host_row(h, &Default::default())).unwrap();
         assert_eq!(row(&c)["kind"], json!("cluster"));
         assert!(row(&h).get("kind").is_none());
+        // Also in the event of a new record: the page asks for the system of a host, never for a cluster's.
+        let observed = |h: &Host| serde_json::to_value(view_of(h, Lookup::Unknown)).unwrap();
+        assert_eq!(observed(&c)["kind"], json!("cluster"));
+        assert_eq!(observed(&c)["connected"], json!(false));
+        assert!(observed(&h).get("kind").is_none());
         // The two are never one machine, and the page gets a code it knows.
         assert_eq!(registry_error(f.registry.merge_hosts(&h.id, &c.id).unwrap_err()).code, "registry_invalid");
         assert_eq!(f.registry.hosts().len(), 2);
