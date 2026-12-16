@@ -1204,7 +1204,7 @@
     "lastSuccess": "Last sent: {time}",
     "never": "Nothing has been sent yet in this session.",
     "sendNow": "Send now",
-    "sending": "Sending...",
+    "sending": "Sending…",
     "streams": "Waiting per stream",
     "stream": {
       "audit": "Audit log",
@@ -3454,7 +3454,7 @@
       "checking": "Checking…",
       "edit": "Edit",
       "retire": "Retire",
-      "add": "Add…",
+      "add": "Add a way in…",
       "probe": "Check the default ports",
       "ask": "Ask an agent to find it",
       "showRetired": "Show retired",
@@ -3732,7 +3732,7 @@
     },
     "list": {
       "title": "Clusters and cloud accounts",
-      "add": "Add…",
+      "add": "Add a cluster or account…",
       "none": "No cluster and no cloud account is in this system yet.",
       "elsewhere": "only another core reaches it",
       "noWay": "no context or profile reaches it",

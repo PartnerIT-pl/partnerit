@@ -218,7 +218,7 @@
       "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
       "no_account": "Wpisz nazwę konta.",
       "bad_target": "Tego adresu, portu albo nazwy konta nie da się użyć do połączenia SSH.",
-      "no_entry": "Tej drogi dostępu nie ma już w zapisie hosta."
+      "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta."
     },
     "session_handed_over": "Sesja jest przekazana agentowi, więc Twoje klawisze do niej nie trafiają. Najpierw przejmij kontrolę albo odbierz sesję.",
     "session_handing_over": "Sesja jest właśnie przekazywana agentowi; Twoje klawisze do niej nie dotarły.",
@@ -369,10 +369,10 @@
       "passphrase": "Hasło do klucza SSH",
       "keyboard_interactive": "Pytanie serwera",
       "confirm": "Potwierdzenie",
-      "su_password": "Hasło dla su",
+      "su_password": "Hasło do su",
       "other": "Pytanie ssh",
       "code": "Kod jednorazowy",
-      "sudo_password": "Hasło dla sudo"
+      "sudo_password": "Hasło do sudo"
     },
     "session": "Sesja: {session}",
     "fingerprint": "Odcisk klucza",
@@ -391,10 +391,10 @@
       "password": "Hasło",
       "passphrase": "Hasło do klucza (passphrase)",
       "keyboard_interactive": "Twoja odpowiedź",
-      "su_password": "Hasło dla su",
+      "su_password": "Hasło do su",
       "code": "Kod jednorazowy",
       "passwordFor": "Hasło konta {account}",
-      "sudo_password": "Hasło dla sudo"
+      "sudo_password": "Hasło do sudo"
     },
     "neverStored": "Wpisywane znaki są ukryte. Odpowiedź trafia tylko do ssh i nigdzie nie jest zapisywana.",
     "label": {
@@ -1204,7 +1204,7 @@
     "lastSuccess": "Ostatnio wysłano: {time}",
     "never": "W tej sesji nic jeszcze nie wysłano.",
     "sendNow": "Wyślij teraz",
-    "sending": "Wysyłanie...",
+    "sending": "Wysyłanie…",
     "streams": "Oczekujące w strumieniach",
     "stream": {
       "audit": "Dziennik audytu",
@@ -2097,7 +2097,7 @@
       "userTitle": "Sterujesz Ty.",
       "user": "Agenci czekają, aż oddasz kontrolę nad pulpitem {name}.",
       "userByAgent": "Agent wstrzymał sesję {name} i zostawił ją Tobie; agenci czekają, aż oddasz kontrolę.",
-      "userShort": "Sterujesz",
+      "userShort": "Sterujesz Ty",
       "keys": "Wyślij klawisze do sesji",
       "send": "Wyślij:",
       "sendCombo": "Wyślij {keys}",
@@ -2369,7 +2369,7 @@
       "why": "Przyczyna:",
       "details": "Szczegóły techniczne",
       "retry": "Spróbuj ponownie",
-      "retrying": "Ponawianie…",
+      "retrying": "Ponowna próba…",
       "retryFailed": "Ponowna próba nie pomogła: {detail}",
       "announce": "Narzędzia aplikacji nie wystartowały. {reason}",
       "stillFailing": "Narzędzia nadal nie wystartowały.",
@@ -3271,7 +3271,7 @@
       "keyboard_interactive": "Pytanie jumphosta",
       "code": "Kod jednorazowy",
       "confirm": "Potwierdzenie",
-      "su_password": "Hasło dla su",
+      "su_password": "Hasło do su",
       "other": "Pytanie ssh"
     },
     "hostKeyHelp": "Zaakceptuj tylko wtedy, gdy odcisk jest taki, jaki podał administrator jumphosta. ssh zapamięta wtedy klucz w Twoim known_hosts.",
@@ -3454,7 +3454,7 @@
       "checking": "Sprawdzanie…",
       "edit": "Edytuj",
       "retire": "Wycofaj",
-      "add": "Dodaj…",
+      "add": "Dodaj drogę dostępu…",
       "probe": "Sprawdź domyślne porty",
       "ask": "Poproś agenta o ustalenie",
       "showRetired": "Pokaż wycofane",
@@ -3544,7 +3544,7 @@
     },
     "ask": {
       "title": "Poproś agenta o drogi dostępu do {host}",
-      "text": "Zadanie poniżej trafi do wybranego agenta tak, jakbyś je wpisał i nacisnął Enter. Jeśli chcesz, najpierw je zmień.",
+      "text": "Zadanie poniżej trafi do wybranego agenta tak samo jak tekst wpisany w jego karcie i zatwierdzony klawiszem Enter. Jeśli chcesz, najpierw je zmień.",
       "task": "Zadanie dla agenta",
       "taskHint": "Po angielsku, jak wszystko, co aplikacja przekazuje agentom.",
       "empty": "Najpierw wpisz zadanie: puste nie zostanie wysłane.",
@@ -3732,7 +3732,7 @@
     },
     "list": {
       "title": "Klastry i konta w chmurze",
-      "add": "Dodaj…",
+      "add": "Dodaj klaster lub konto…",
       "none": "W tym systemie nie ma jeszcze klastra ani konta w chmurze.",
       "elsewhere": "dostęp ma tylko inny rdzeń",
       "noWay": "żaden kontekst ani profil do tego nie prowadzi",

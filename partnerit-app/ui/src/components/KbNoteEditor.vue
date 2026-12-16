@@ -91,8 +91,8 @@ function cancel(): void {
     </div>
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="kb-note-refused"><Icon name="alert" /><span>{{ problem }}</span></p>
     <div class="actions">
-      <button v-if="!changed" type="submit" class="btn btn-primary" :aria-disabled="d.saving" data-testid="kb-note-save">{{ t('kb.notes.save') }}</button>
       <button type="button" class="btn" data-testid="kb-note-cancel" @click="cancel()">{{ changed ? t('kb.notes.takeStored') : t('kb.notes.cancel') }}</button>
+      <button v-if="!changed" type="submit" class="btn btn-primary" :aria-disabled="d.saving" data-testid="kb-note-save">{{ t('kb.notes.save') }}</button>
       <button v-if="changed" type="button" class="btn" :aria-disabled="d.saving" data-testid="kb-note-overwrite" @click="overwrite()">{{ t('kb.notes.overwrite') }}</button>
     </div>
   </form>
