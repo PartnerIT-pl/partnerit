@@ -88,6 +88,8 @@ macro_rules! commands {
             app_state::work_mode_set,
             app_state::connect_core_get,
             app_state::connect_core_set,
+            app_state::agent_choice_get,
+            app_state::agent_choice_set,
             terminals::terminal_subscribe,
             terminals::terminal_ack,
             views::rdp_view_open,

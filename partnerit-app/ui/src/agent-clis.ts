@@ -1,9 +1,10 @@
 // The agent CLIs of the PartnerIT core in use (the core's command `agent_clis`): whether each one is installed and
 // logged in under the core's account. Read when a view that shows them opens. The words say "on the core's computer",
 // which is this computer only for the local core: a CLI is installed and logged in where the core runs.
-import { reactive, ref } from 'vue'
-import { api, type AgentCli, type AgentCliState } from './api'
+import { computed, reactive, ref, watch } from 'vue'
+import { api, type AgentCli, type AgentCliState, type AgentDirectoryCheck } from './api'
 import { codeParts, type CodePart } from './code-parts.ts'
+import { app } from './state'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 
@@ -28,11 +29,58 @@ export async function readAgentClis(): Promise<void> {
 export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'copilot', 'codex', 'opencode', 'pi']
 
 /**
- * The CLI and directory last chosen in the Start agent dialog, kept while the window is open. An empty directory is the
+ * The CLI and directory last chosen in the Start agent dialog. A start that the core accepted is kept by the window for its
+ * core (`rememberAgentChoice`), so after a restart, and when another core comes into use, the choice of that core is here
+ * again (Claude Code and an empty directory when there is none). An empty directory is the
  * shared `PartnerIT` folder in the home of the core's account, which the core creates at the launch; `~` is that home
  * (the core resolves both). "Ask an agent to find it" starts a new agent with the same choice (ask-agent.ts).
  */
 export const agentChoice = { cli: ref<AgentCli>('claude'), directory: ref('') }
+
+/**
+ * What is known of the choice above on the core in use. `remembered`: it is of an earlier start there, and not the
+ * default. `directory` is what the core found when asked (`checkAgentChoice`): null until then, or when it did not answer.
+ */
+export const agentMemory = reactive({ core: null as string | null, remembered: false, checked: null as (AgentDirectoryCheck & { typed: string }) | null })
+
+/** The core's answer about the directory, as long as it is about the one now chosen. */
+export const agentDirectoryState = computed(() => (agentMemory.checked?.typed === agentChoice.directory.value.trim() ? agentMemory.checked : null))
+
+/** Whether a start with the choice would fail, as far as the window knows: a CLI that is not installed or not logged in, a
+ *  directory that has gone. `null`: nothing is known against it. The start is still offered; the core decides. */
+export const agentChoiceProblem = computed((): 'cli' | 'directory' | null => {
+  const state = agentClis.list?.find((s) => s.cli === agentChoice.cli.value)
+  if (state && cliTone(state) === 'warning') return 'cli'
+  const d = agentDirectoryState.value
+  return d && d.state !== 'ok' && d.state !== 'new' ? 'directory' : null
+})
+
+/** Asks the core whether the chosen CLI and directory are still there. Never fails: without an answer nothing is said. */
+export async function checkAgentChoice(): Promise<void> {
+  const core = app.state?.active_core ?? null
+  const typed = agentChoice.directory.value.trim()
+  const [, found] = await Promise.all([readAgentClis(), api.agentDirectoryCheck(typed, core).catch(() => null)])
+  if (core === (app.state?.active_core ?? null)) agentMemory.checked = found && { ...found, typed }
+}
+
+/** Keeps a start that the core accepted. A failed write only means that it is chosen again after a restart. */
+export async function rememberAgentChoice(core: string | null, cli: AgentCli, directory: string): Promise<void> {
+  if (!core) return
+  if (core === agentMemory.core) agentMemory.remembered = true
+  await api.agentChoiceSet(core, cli, directory).catch(() => {})
+}
+
+/** Puts the choice of `core` in place of the one of the core in use before. */
+async function useAgentChoice(core: string | null): Promise<void> {
+  Object.assign(agentMemory, { core, remembered: false, checked: null })
+  const kept = core ? await api.agentChoice(core).catch(() => null) : null
+  if (agentMemory.core !== core) return
+  const cli = AGENT_CLIS.find((c) => c === kept?.cli)
+  agentMemory.remembered = Boolean(kept && cli)
+  agentChoice.cli.value = cli ?? 'claude'
+  agentChoice.directory.value = (cli && kept?.directory) || ''
+}
+watch(() => app.state?.active_core ?? null, (core) => void useAgentChoice(core), { immediate: true })
 
 /**
  * Where an empty directory leads on the core in use (the core's command `agent_default_directory`, read-only): its path

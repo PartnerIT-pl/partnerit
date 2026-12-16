@@ -2,6 +2,7 @@
 // (`tabCore`), whichever core is active later: what it does goes to that core, and it matches only that core's agent
 // or session.
 import { markRaw, reactive } from 'vue'
+import { rememberAgentChoice } from './agent-clis'
 import { api, asApiError, shownCore, type AgentCli, type OpenRequest } from './api'
 import { DesktopSession } from './desktop-session'
 import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type ControlKind, type DesktopKind } from './services'
@@ -189,7 +190,13 @@ export function openAgentTab(
   start: (cols: number, rows: number) => Promise<{ terminal: string }> = (cols, rows) => api.agentStart({ cli, directory, cols, rows }),
 ): Tab {
   const key = nextKey++
-  const opener = async (cols: number, rows: number) => ({ id: (await start(cols, rows)).terminal })
+  const core = shownCore()
+  const opener = async (cols: number, rows: number) => {
+    const id = (await start(cols, rows)).terminal
+    // The start was accepted: it is the choice that this core offers next time, also after a restart.
+    void rememberAgentChoice(core, cli, directory)
+    return { id }
+  }
   const tab: Tab = markRaw({ key, number: key, session: new TerminalSession(opener), agent: cli })
   workspace.tabs.push(tab)
   workspace.activeKey = key

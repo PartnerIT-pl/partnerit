@@ -279,6 +279,8 @@ let displays: DisplayView[] = empty
 const winParam = q.get('winsession') ?? ''
 /** The window's setting of the core chosen last per host (`connect_core_get`, `connect_core_set`). */
 const connectCores = new Map<string, string>()
+/** The window's setting of the agent started last per core (`agent_choice_get`, `agent_choice_set`). */
+const agentChoices = new Map<string, { cli: string; directory: string }>()
 let winState: 'opening' | 'open' | 'closed' = 'closed'
 /** Answers the RDP question of the opening: the person's choice. */
 let winAnswer: ((choice: string) => void) | null = null
@@ -899,6 +901,18 @@ mockIPC(
         if (d === 'fail') throw { code: 'agent_directory_invalid', data: { detail: 'the account has no home directory' } }
         if (d === 'windows') return { path: 'C:\\Users\\User\\PartnerIT', exists: false }
         return { path: '/home/admin/PartnerIT', exists: d !== 'missing' }
+      }
+      // The remembered agent: `lastagent=codex:~/projects/demo-site`; `agentdir=missing` (or another state of the check).
+      case 'agent_choice_get': {
+        const [cli, ...directory] = (q.get('lastagent') ?? '').split(':')
+        return agentChoices.get(String(args.onCore)) ?? (cli ? { cli, directory: directory.join(':') } : null)
+      }
+      case 'agent_choice_set':
+        agentChoices.set(String(args.onCore), { cli: String(args.cli), directory: String(args.directory) })
+        return null
+      case 'agent_directory_check': {
+        const typed = String(args.directory)
+        return { path: typed ? typed.replace(/^~/, '/home/admin') : '/home/admin/PartnerIT', state: q.get('agentdir') ?? 'ok' }
       }
       case 'login_cancel':
       case 'logout':

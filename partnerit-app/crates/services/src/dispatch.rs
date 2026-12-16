@@ -53,6 +53,7 @@ pub const COMMANDS: &[&str] = &[
     "agents_ended",
     "agent_clis",
     "agent_default_directory",
+    "agent_directory_check",
     "sessions_list",
     "session_pause",
     "session_resume",
@@ -347,6 +348,13 @@ impl Commands {
             "agents_ended" => ok(agents::agents_ended(s)),
             "agent_clis" => ok(agents::agent_clis().await),
             "agent_default_directory" => done(agents::agent_default_directory()),
+            "agent_directory_check" => {
+                #[derive(Deserialize)]
+                struct A {
+                    directory: String,
+                }
+                ok(agents::agent_directory_check(&args::<A>(raw)?.directory))
+            }
             "sessions_list" => ok(sessions::sessions_list(s)),
             "session_pause" => done(sessions::session_pause(s, args::<Name>(raw)?.name)),
             "session_resume" => done(sessions::session_resume(s, args::<Name>(raw)?.name)),
@@ -920,9 +928,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 133);
+        assert_eq!(COMMANDS.len(), 134);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 133);
+        assert_eq!(unique.len(), 134);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

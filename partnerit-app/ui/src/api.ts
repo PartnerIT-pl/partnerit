@@ -732,6 +732,20 @@ export interface AgentDefaultDirectory {
   exists: boolean
 }
 
+/** What a start in a directory would find on the core (`agent_directory_check`): `new` is the shared folder, which the
+ *  start creates; `invalid` is not an absolute path (or the account has no home). Nothing is created and nothing refused. */
+export interface AgentDirectoryCheck {
+  /** The whole path in the core's own notation; empty for `invalid` without a path. */
+  path: string
+  state: 'ok' | 'new' | 'missing' | 'not_a_directory' | 'unreadable' | 'invalid'
+}
+
+/** The agent last started on a core (a window setting). `cli` may be one this version does not know. */
+export interface AgentChoice {
+  cli: string
+  directory: string
+}
+
 /**
  * The state of one agent CLI on the core in use (the core's command `agent_clis`, crates/services/src/agents.rs).
  * `login` is null when the CLI is not installed; `outside_path` names where it was found outside the core's search
@@ -1381,6 +1395,10 @@ export const api = {
   agentClis: () => invoke<AgentCliState[]>('agent_clis'),
   /** Where an empty working directory leads on the core (`core`, or the one in use): read-only, creates nothing. */
   agentDefaultDirectory: (core?: string | null) => invoke<AgentDefaultDirectory>('agent_default_directory', on(core)),
+  agentDirectoryCheck: (directory: string, core?: string | null) => invoke<AgentDirectoryCheck>('agent_directory_check', { directory, ...on(core) }),
+  /** The agent last started on the core, kept by the window (src-tauri/src/settings.rs). */
+  agentChoice: (core: string) => invoke<AgentChoice | null>('agent_choice_get', { onCore: core }),
+  agentChoiceSet: (core: string, cli: AgentCli, directory: string) => invoke<void>('agent_choice_set', { onCore: core, cli, directory }),
   serverUrlSet: (url: string) => invoke<void>('server_url_set', { url }),
   /** Ends every terminal, session and agent and restarts the application in the mode: a normal build does not answer. */
   workModeSet: (mode: WorkMode) => invoke<void>('work_mode_set', { mode }),

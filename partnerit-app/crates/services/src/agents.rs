@@ -213,24 +213,27 @@ fn create_private_directory(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
+/// The path that the text of a directory field names (see [`resolve_directory`]), whether or not it exists.
+fn typed_path(input: &str, home: Option<&Path>) -> Result<PathBuf, ApiError> {
+    Ok(match (input.trim(), home) {
+        ("", _) => default_directory(home)?,
+        ("~", Some(h)) => h.to_path_buf(),
+        ("~", None) => return Err(ApiError::with("agent_directory_invalid", json!({ "detail": "" }))),
+        (s, Some(h)) if s.starts_with("~/") || (cfg!(windows) && s.starts_with("~\\")) => h.join(&s[2..]),
+        (s, _) => PathBuf::from(s),
+    })
+}
+
 /// The working directory the user chose. Empty means the shared default folder [`DEFAULT_DIRECTORY_NAME`] in the home
 /// directory, which is created when missing (only this case creates anything). `~` is the home directory itself and
 /// `~/…` is under it, so an explicit choice never becomes the default. Any other value must be an absolute path. The
 /// result is an absolute path of an existing directory.
 pub fn resolve_directory(input: &str, home: Option<&Path>) -> Result<PathBuf, ApiError> {
     let invalid = |detail: &str| ApiError::with("agent_directory_invalid", json!({ "detail": detail }));
-    let input = input.trim();
-    let path = match (input, home) {
-        ("", _) => {
-            let path = default_directory(home)?;
-            create_private_directory(&path).map_err(|_| invalid(&path.display().to_string()))?;
-            path
-        }
-        ("~", Some(h)) => h.to_path_buf(),
-        ("~", None) => return Err(invalid("")),
-        (s, Some(h)) if s.starts_with("~/") || (cfg!(windows) && s.starts_with("~\\")) => h.join(&s[2..]),
-        (s, _) => PathBuf::from(s),
-    };
+    let path = typed_path(input, home)?;
+    if input.trim().is_empty() {
+        create_private_directory(&path).map_err(|_| invalid(&path.display().to_string()))?;
+    }
     if !path.is_absolute() {
         return Err(invalid(&path.display().to_string()));
     }
@@ -1079,6 +1082,35 @@ pub struct DefaultDirectory {
     pub exists: bool,
 }
 
+/// What a start in `directory` would find on this core, without creating anything or refusing: the window asks it for a
+/// directory it remembers, which may have gone since.
+pub fn agent_directory_check(directory: &str) -> DirectoryCheck {
+    directory_check(directory, home_dir().as_deref())
+}
+
+fn directory_check(input: &str, home: Option<&Path>) -> DirectoryCheck {
+    let Ok(path) = typed_path(input, home) else { return DirectoryCheck { path: String::new(), state: "invalid" } };
+    let state = match std::fs::metadata(&path) {
+        _ if !path.is_absolute() => "invalid",
+        Ok(m) if m.is_dir() => "ok",
+        Ok(_) => "not_a_directory",
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && input.trim().is_empty() => "new",
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => "missing",
+        Err(_) => "unreadable",
+    };
+    DirectoryCheck { path: path.display().to_string(), state }
+}
+
+/// The answer of `agent_directory_check`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct DirectoryCheck {
+    /// The whole path in the core's own notation; empty when the text names none.
+    pub path: String,
+    /// `ok`; `new` (the shared folder, which the start creates); `missing`; `not_a_directory`; `unreadable` (the account
+    /// may not look at it); `invalid` (not an absolute path, or an account without a home).
+    pub state: &'static str,
+}
+
 /// The agent launches of this login (the page reads them once, then follows `agents`).
 pub fn agents_list(services: &Arc<crate::services::Services>) -> Vec<AgentView> {
     services.running().map(|r| r.agents.views()).unwrap_or_default()
@@ -1199,6 +1231,19 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join(DEFAULT_DIRECTORY_NAME), "x").unwrap();
         assert_eq!(resolve_directory("", Some(&other)).unwrap_err().code, "agent_directory_invalid");
+    }
+
+    #[test]
+    fn a_remembered_directory_is_checked_without_creating_or_refusing() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().to_path_buf();
+        std::fs::create_dir(home.join("demo")).unwrap();
+        std::fs::write(home.join("file"), "x").unwrap();
+        let state = |t: &str| directory_check(t, Some(&home)).state;
+        assert_eq!((state("~/demo"), state("~"), state("~/gone"), state("~/file"), state("~/file/below"), state("demo")), ("ok", "ok", "missing", "not_a_directory", "missing", "invalid"));
+        assert_eq!((state(""), home.join(DEFAULT_DIRECTORY_NAME).exists()), ("new", false));
+        assert_eq!(directory_check("~/demo", Some(&home)).path, home.join("demo").display().to_string());
+        assert_eq!(directory_check("", None).state, "invalid");
     }
 
     #[test]

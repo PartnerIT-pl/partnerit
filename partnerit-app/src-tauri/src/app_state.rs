@@ -664,6 +664,31 @@ impl Controller {
         Ok(())
     }
 
+    /// The agent the person last started on core `core_id` (`agent_choice_get`), a window setting.
+    pub(crate) fn agent_choice(&self, core_id: &str) -> Option<settings::AgentChoice> {
+        lock(&self.inner).file.agent_choices.get(core_id).cloned()
+    }
+
+    /// Remembers the agent the person started on core `core_id` (`agent_choice_set`).
+    pub(crate) fn set_agent_choice(&self, core_id: &str, choice: settings::AgentChoice) -> Result<(), ApiErrorOut> {
+        let mut inner = lock(&self.inner);
+        let mut file = inner.file.clone();
+        if settings::remember_agent_choice(&mut file, core_id, choice).map_err(|()| ApiError::new("settings_invalid"))? {
+            settings::save(&self.config_dir, &file).map_err(|e| ApiError::with("settings_not_saved", json!({ "detail": e.to_string() })))?;
+            inner.file = file;
+        }
+        Ok(())
+    }
+
+    /// A core that left the list: its remembered agent goes with it. A file that cannot be written keeps a stale entry,
+    /// which names a directory of a core that is not there and is never read.
+    fn forget_agent_choice(&self, core_id: &str) {
+        let mut inner = lock(&self.inner);
+        if inner.file.agent_choices.remove(core_id).is_some() {
+            let _ = settings::save(&self.config_dir, &inner.file);
+        }
+    }
+
     /// Keeps whether the registered core `id` is linked at the window's start (`core_set_connect_at_start`).
     pub(crate) fn set_connect_at_start(&self, id: &str, connect: bool) -> Result<cores::View, ApiErrorOut> {
         self.cores.set_connect_at_start(id, connect).map_err(api)?;
@@ -724,6 +749,7 @@ impl Controller {
         self.links.end(id);
         let was_active = self.links.active_id().as_deref() == Some(id);
         let next = self.cores.remove(id).map_err(api)?;
+        self.forget_agent_choice(id);
         if was_active {
             self.login.cancel();
             self.links.set_active(next.clone());
@@ -1121,6 +1147,18 @@ pub fn connect_core_get(controller: State<'_, Arc<Controller>>, host_id: String)
 #[tauri::command]
 pub fn connect_core_set(controller: State<'_, Arc<Controller>>, host_id: String, core_id: String) -> Result<(), ApiErrorOut> {
     controller.set_connect_core(&host_id, &core_id)
+}
+
+/// The agent the person last started on a core, or none (a window setting).
+#[tauri::command]
+pub fn agent_choice_get(controller: State<'_, Arc<Controller>>, on_core: String) -> Option<settings::AgentChoice> {
+    controller.agent_choice(&on_core)
+}
+
+/// Remembers the agent the person started on a core: its CLI and its directory.
+#[tauri::command]
+pub fn agent_choice_set(controller: State<'_, Arc<Controller>>, on_core: String, cli: String, directory: String) -> Result<(), ApiErrorOut> {
+    controller.set_agent_choice(&on_core, settings::AgentChoice { cli, directory })
 }
 
 /// Stores a new server address (only while logged out and when neither `PARTNERIT_SERVER_URL` nor the core's

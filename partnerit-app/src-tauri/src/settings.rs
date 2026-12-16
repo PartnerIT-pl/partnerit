@@ -81,6 +81,37 @@ pub struct SettingsFile {
     /// section 5: a window setting, not the page's storage). Ids only: no address, account or secret.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub connect_cores: BTreeMap<String, String>,
+    /// The agent the person last started on each core, keyed by the core's id on the window's list (owner's decision,
+    /// 2026-12-16). Only the choice: never a prompt, an argument or a credential.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_choices: BTreeMap<String, AgentChoice>,
+}
+
+/// The CLI and the directory of an agent's start, as the person chose them.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentChoice {
+    /// The CLI's identifier (`claude`, `codex`, ...). Kept as text: the page skips one this version does not know.
+    #[serde(default)]
+    pub cli: String,
+    /// As typed, in the core's own notation; empty is the core's shared folder.
+    #[serde(default)]
+    pub directory: String,
+}
+
+/// The longest directory that is remembered (the longest path of the systems a core runs on is of this order).
+const MAX_DIRECTORY_LEN: usize = 4096;
+
+/// Remembers the agent last started on `core_id`. Returns whether the file changed; `Err` for a value the page never
+/// sends (an id that is not plain, a directory with control characters).
+pub fn remember_agent_choice(file: &mut SettingsFile, core_id: &str, choice: AgentChoice) -> Result<bool, ()> {
+    if !is_plain_id(core_id) || !is_plain_id(&choice.cli) || choice.directory.len() > MAX_DIRECTORY_LEN || choice.directory.chars().any(char::is_control) {
+        return Err(());
+    }
+    if file.agent_choices.get(core_id) == Some(&choice) {
+        return Ok(false);
+    }
+    file.agent_choices.insert(core_id.to_string(), choice);
+    Ok(true)
 }
 
 /// The most hosts the window remembers a core for; past it the keys that sort first go, so the file stays small.
@@ -292,6 +323,26 @@ mod tests {
         }
         assert_eq!(file.connect_cores.len(), MAX_CONNECT_CORES);
         assert!(file.connect_cores.contains_key(&format!("host-{:05}", MAX_CONNECT_CORES + 4)), "the newest id stays");
+    }
+
+    #[test]
+    fn the_last_agent_of_each_core_is_kept_and_only_the_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let choice = |cli: &str, directory: &str| AgentChoice { cli: cli.into(), directory: directory.into() };
+        let mut file = SettingsFile::default();
+        assert_eq!(remember_agent_choice(&mut file, "local", choice("claude", "~/projects/demo")), Ok(true));
+        assert_eq!(remember_agent_choice(&mut file, "local", choice("claude", "~/projects/demo")), Ok(false), "the same choice changes nothing");
+        assert_eq!(remember_agent_choice(&mut file, "core-b", choice("codex", "C:\\work dir")), Ok(true));
+        assert_eq!(remember_agent_choice(&mut file, "core-c", choice("pi", "")), Ok(true), "the shared folder is a choice");
+        for (core, c) in [("", choice("claude", "")), ("local", choice("", "")), ("local", choice("claude --resume x", "")), ("local", choice("claude", "/a\nb")), ("local", choice("claude", &"d".repeat(MAX_DIRECTORY_LEN + 1)))] {
+            assert_eq!(remember_agent_choice(&mut file, core, c), Err(()));
+        }
+        save(dir.path(), &file).unwrap();
+        assert_eq!(load(dir.path()), file);
+        // A file of an older version has none, and half an entry loses nothing else.
+        std::fs::write(settings_path(dir.path()), r#"{"server_url":"https://a.example","agent_choices":{"local":{"cli":"claude"}}}"#).unwrap();
+        let back = load(dir.path());
+        assert_eq!((back.server_url.as_deref(), &back.agent_choices["local"]), (Some("https://a.example"), &choice("claude", "")));
     }
 
     #[test]
