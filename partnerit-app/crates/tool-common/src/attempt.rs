@@ -1,5 +1,5 @@
 //! One attempt of the person to connect (SSH, RDP, VNC or web): what the window needs to show it and to stop it
-//! (owner's decision of 2026-12-15, point 6; job-lt3t).
+//! (owner's decision of 2026-12-16, point 6; job-lt3t).
 //!
 //! The services make an [`Attempt`] for every `user_*_open` and give it to the manager that connects. The manager
 //! names the session ([`Attempt::named`]) before it asks anything, stops when the person cancels

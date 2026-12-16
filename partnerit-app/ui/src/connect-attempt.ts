@@ -1,4 +1,4 @@
-// The person's attempts to connect while they run (owner's decision of 2026-12-15, point 6; job-lt3t): what the window
+// The person's attempts to connect while they run (owner's decision of 2026-12-16, point 6; job-lt3t): what the window
 // needs to show an attempt, its question in the place of the Connect dialog instead of over it, and to stop it.
 //
 // How to use it: `startAttempt(kind, core, target)`, then the open command with `attempt: a.id`. The core says the name

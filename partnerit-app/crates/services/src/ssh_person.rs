@@ -33,7 +33,7 @@
 //! agent had added a host for exactly this address without a connection and no host has the key, this login is the
 //! record's first connection and gives it its fingerprints (`Registry::observe_added`). Else, when the person
 //! typed the address (no `hostId`) and no host has the key, the machine is new and is recorded with its key and address, as
-//! after an agent's connect (owner's decision of 2026-12-15, point 6): only once a prompt was seen, because the person's
+//! after an agent's connect (owner's decision of 2026-12-16, point 6): only once a prompt was seen, because the person's
 //! typing alone does not prove a login, and not when another host has this address with another key (a reinstalled
 //! machine or a different one: the person decides). A failed or cancelled login records nothing. Deliberate difference from the design's "the address on that host (a narrow registry call)":
 //! the registry has no call that adds only an address, and the access entry already records it; a new address on the

@@ -468,7 +468,7 @@ export function typedAddress(text: string): TypedAddress | null {
 export const connectUi = reactive({
   /** The connection dialog: the host and, from a row of the ways in, the entry chosen (`<protocol>:<id>`). */
   connect: null as { hostId: string; entry: string | null; key: number } | null,
-  /** The connection to an address no host of the list has (owner's decision of 2026-12-15, point 6): what was typed. */
+  /** The connection to an address no host of the list has (owner's decision of 2026-12-16, point 6): what was typed. */
   address: null as { typed: TypedAddress; key: number } | null,
   /** The access-entry dialog: a new entry (with a protocol chosen or not) or an existing one to edit. */
   entry: null as { hostId: string; protocol: Protocol | null; edit: AccessEntry | null; key: number } | null,

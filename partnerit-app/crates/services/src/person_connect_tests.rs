@@ -1,5 +1,5 @@
 //! The person's connect to an address the registry does not know, against the test sshd container (owner's decision of
-//! 2026-12-15, point 6): the host is recorded after the login and not before, and a cancelled attempt leaves no process, no
+//! 2026-12-16, point 6): the host is recorded after the login and not before, and a cancelled attempt leaves no process, no
 //! question, no session and no host.
 
 #[path = "../../ssh/tests/common/mod.rs"]

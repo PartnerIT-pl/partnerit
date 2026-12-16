@@ -1,6 +1,6 @@
 //! The person's attempts to connect (`user_ssh_open`, `user_rdp_open`, `user_vnc_open`, `user_web_open`) while they run:
 //! which session an attempt opens, so the window can show its questions in the place of the Connect dialog, and the
-//! command that stops it (owner's decision of 2026-12-15, point 6; job-lt3t).
+//! command that stops it (owner's decision of 2026-12-16, point 6; job-lt3t).
 //!
 //! # `attempt`
 //!

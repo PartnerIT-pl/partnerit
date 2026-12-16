@@ -1,6 +1,6 @@
 //! What a session the person opened to a typed address leaves in the registry, when the protocol cannot identify the
 //! machine: a web panel, and a VNC server that is reached directly or on another machine than the tunnel's SSH host
-//! (owner's decision of 2026-12-15, point 6). SSH and RDP have a key or a certificate and go through the registry's
+//! (owner's decision of 2026-12-16, point 6). SSH and RDP have a key or a certificate and go through the registry's
 //! matching (`ssh_person.rs`, `desktop_person.rs`).
 //!
 //! Deliberate difference from the rule for agents, for whom an address alone never makes a host: the person chose the
