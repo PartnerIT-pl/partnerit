@@ -150,7 +150,8 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     await openSystems()
     // Nothing is known yet, so the list does not exist: the empty page offers the link by itself.
     await waitFor('the empty page', () => byId('kb-none'), 10000)
-    if (!byId('kb-target-link')) throw new Error('the empty page does not offer to link a cluster')
+    // The button comes when the core has looked for contexts, a moment after the page.
+    await waitFor('the button that links a cluster, on the empty page', () => byId('kb-target-link'), 10000)
     document.querySelector<HTMLElement>('[data-testid=kb-system-add]')!.click()
     await waitFor('the form of a system', () => byId('system-form'), 5000)
     fill('system-form-name', SYSTEM)
