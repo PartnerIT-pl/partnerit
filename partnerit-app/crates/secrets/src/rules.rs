@@ -15,8 +15,8 @@
 //! - The **Kubernetes** rule is code (`k8s.rs`): it needs the structure of the YAML or JSON document.
 //!
 //! The secret is the first participating capture group whose name is not `k`; a rule without groups hides its whole
-//! match. A group named `k` captures the key of an assignment for the rule's check. Only the value is hidden: the
-//! key of an assignment, the user of a URL and the public prefix of a vendor token (`ghp_`, `xoxb-`, `sk_live_`)
+//! match. A group named `k` captures what the rule's check needs besides the value, mostly the key of an assignment.
+//! Only the value is hidden: the key of an assignment, the user of a URL and the public prefix of a vendor token (`ghp_`, `xoxb-`, `sk_live_`)
 //! stay readable, which says no more than the marker's type. When a generic rule also covers the prefix (for example
 //! `GITHUB_TOKEN=ghp_…`), the merged hit is the union and hides the prefix too.
 
@@ -45,7 +45,7 @@ pub(crate) enum Check {
     Jwt,
     /// [`Check::MixedCase`], and not the body of an Anthropic key (`sk-ant-…`, which its own rule reports).
     OpenAiKey,
-    /// High entropy (see `validate::high_entropy`).
+    /// High entropy of the group `k` (see `validate::high_entropy`).
     Entropy,
     /// A password assignment: not an `nsswitch.conf` source (`passwd: files`).
     ConfigPassword,
@@ -199,8 +199,9 @@ pub(crate) static RULES: &[Rule] = &[
         &["-----BEGIN "],
         false,
         // With an END line: the body up to the first `--`. Without one (a truncated key): the header lines, blank
-        // lines and lines of base64 only, each to its end of line, so text after the key is not swallowed.
-        r#"(?m)\A-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:(?:[^-]|-[^-])*-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|(?:\r?\n[A-Za-z][A-Za-z-]*: [^\n]*$|\r?\n[ \t\r]*$|\r?\n[A-Za-z0-9+/=]+[ \t\r]*$|\\r?\\n[A-Za-z0-9+/=]*)*)"#,
+        // lines and lines of base64 only, each to its end of line, so text after the key is not swallowed; also base64
+        // that follows the header on its own line.
+        r#"(?m)\A-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:(?:[^-]|-[^-])*-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|[A-Za-z0-9+/=]*(?:\r?\n[A-Za-z][A-Za-z-]*: [^\n]*$|\r?\n[ \t\r]*$|\r?\n[A-Za-z0-9+/=]+[ \t\r]*$|\\r?\\n[A-Za-z0-9+/=]*)*)"#,
     ),
     block(
         "text.secret.private-key.putty",
@@ -297,7 +298,8 @@ pub(crate) static RULES: &[Rule] = &[
         "gitlab-token",
         "A GitLab personal, project, deploy, runner or CI token.",
         &["glpat-", "glptt-", "gldt-", "glrt-", "glcbt-", "glft-"],
-        r#"\b(?:glpat|glptt|gldt|glrt|glcbt|glft)-([A-Za-z0-9_-]{20,255})"#,
+        // A routable token goes on behind its payload of up to 300 characters: `.<version>.<length and checksum>`.
+        r#"\b(?:glpat|glptt|gldt|glrt|glcbt|glft)-([A-Za-z0-9_-]{20,}(?:\.[0-9a-z]{2,}){0,2})"#,
         Check::None,
     ),
     line(
@@ -305,7 +307,7 @@ pub(crate) static RULES: &[Rule] = &[
         "slack-token",
         "A Slack bot, user, app or refresh token (xox…).",
         &["xoxa-", "xoxb-", "xoxe-", "xoxp-", "xoxr-", "xoxs-"],
-        r#"\bxox[abeprs]-([A-Za-z0-9-]{10,255})"#,
+        r#"\bxox[abeprs]-([A-Za-z0-9-]{10,})"#,
         Check::None,
     ),
     line(
@@ -313,7 +315,7 @@ pub(crate) static RULES: &[Rule] = &[
         "slack-webhook",
         "The secret path of a Slack incoming webhook URL.",
         &["hooks.slack.com/"],
-        r#"hooks\.slack\.com/(?:services|workflows|triggers)/([A-Za-z0-9/_-]{20,})"#,
+        r#"hooks\.slack\.com/(?:services|workflows|triggers)/([A-Za-z0-9/+_-]{20,})"#,
         Check::None,
     ),
     line(
@@ -371,7 +373,9 @@ pub(crate) static RULES: &[Rule] = &[
             "bearer-token",
             "A Bearer token (HTTP header, curl argument, log line).",
             &["bearer"],
-            r#"(?i)\bbearer\s+([A-Za-z0-9._~+/-]{12,}=*)"#,
+            // Wider than the header's grammar (RFC 6750): tokens such as `<id>|<secret>`, `<id>:<secret>` or base64 parts
+            // joined after their `=` are sent all the same, and whatever is left out of the match stays readable.
+            r#"(?i)\bbearer\s+([A-Za-z0-9._~+/-][A-Za-z0-9._~+/=:|%@$!-]{11,})"#,
             Check::LetterAndDigit,
         ),
         12,
@@ -382,7 +386,8 @@ pub(crate) static RULES: &[Rule] = &[
         "password",
         "The password of a URL with credentials (scheme://user:password@host).",
         &["://"],
-        r#"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@"'<>]+:([^\s/?#@"'<>]+)@"#,
+        // Up to the last `@` before the path: a password with an unescaped `@` is invalid in a URL but common.
+        r#"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@"'<>]+:([^\s/?#"'<>]+)@"#,
         Check::None,
     ),
     line(
@@ -729,7 +734,9 @@ pub(crate) static RULES: &[Rule] = &[
             "token",
             "A random-looking string of 20 or more characters right after a credential keyword (never entropy alone).",
             &["pass", "secret", "token", "key", "credential"],
-            r#"(?i)(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|auth[_-]?key|credentials?)[a-z0-9_-]{0,20}["']?(?:\s*[:=]\s*|\s+)["']?([A-Za-z0-9+/_.~=-]{20,})"#,
+            // The check looks at the first run (`k`) alone; parts joined to it (`<id>:<secret>`) are hidden with it. Not
+            // `@` and `&`: behind them stand the host of a URL and the next parameter of a query.
+            r#"(?i)(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|auth[_-]?key|credentials?)[a-z0-9_-]{0,20}["']?(?:\s*[:=]\s*|\s+)["']?((?P<k>[A-Za-z0-9+/_.~=-]{20,})(?:[:|%$!]+[A-Za-z0-9+/_.~=-]+)*)"#,
             Check::Entropy,
         ),
         20,

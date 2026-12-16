@@ -2,7 +2,8 @@
 
 use crate::rules::Check;
 
-/// Whether `value` passes the rule's check. `key` is the assignment key when the rule captures one.
+/// Whether `value` passes the rule's check. `key` is the rule's group `k`: the assignment key, or for
+/// [`Check::Entropy`] the first run of the value.
 pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
     match check {
         Check::None => true,
@@ -10,7 +11,7 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
         Check::MixedCase => mixed_case(value),
         Check::OpenAiKey => mixed_case(value) && !value.starts_with(b"ant-"),
         Check::Jwt => jwt_header(value),
-        Check::Entropy => high_entropy(value),
+        Check::Entropy => high_entropy(key.unwrap_or(value)),
         Check::ConfigPassword => !nsswitch_source(value),
         Check::Pgpass => !hex_fingerprint_tail(value),
         Check::ConfigReference => !path_like(value) && !key.is_some_and(names_other_object),

@@ -7,7 +7,7 @@ mod sample;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use partnerit_secrets::{command_secret, redact, scan, scan_bytes, scan_catalog_raw, CommandShell, Rule};
+use partnerit_secrets::{command_secret, redact, scan, scan_bytes, scan_catalog_raw, scan_own_rules, CommandShell, Rule};
 
 /// A value without words or repetitions: `n` letters and digits from a fixed sequence.
 fn random(n: usize, alphabet: &[u8]) -> String {
@@ -156,6 +156,60 @@ fn our_rule_wins_an_overlap() {
     let r = redact(&format!("{token}\n"));
     assert_eq!(r.hits.iter().map(|h| h.rule.id()).collect::<Vec<_>>(), ["text.secret.github.token"]);
     assert!(r.text.starts_with("ghp_[REDACTED:"));
+}
+
+/// A catalog finding that overlaps ours is dropped, so ours must reach at least as far, or the end of a secret stays
+/// readable (as the checksum of GitLab's routable tokens did). Checked on every rule's own text and with its value where
+/// administrators see tokens. What our hit leaves out in front is the readable prefix of a vendor.
+#[test]
+fn no_catalog_finding_reaches_past_our_overlapping_hit() {
+    /// Findings that hold more than the secret, with what stands behind it.
+    const WIDER: &[(&str, &str)] = &[
+        ("betterleaks.azure-servicebus-connection-string", "the whole connection string: EntityPath, the name of a queue"),
+        ("betterleaks.gcp-application-default-credentials", "the whole JSON object"),
+        ("betterleaks.gcp-service-account", "the JSON object up to its closing brace"),
+        ("betterleaks.upstash-developer-api-key.1", "an address, then the key: in prose the part before the `@` alone looks random"),
+        ("kingfisher.connection-string.password.single-quoted", "a password with `>` or `]`, which neither a URL nor a token has"),
+    ];
+    const CARRIERS: &[(&str, &str)] = &[
+        ("login with ", " from host a\n"),
+        ("the token ", " is used\n"),
+        ("curl -H \"Authorization: Bearer ", "\" https://api.example.test/\n"),
+        ("API_TOKEN=", "\n"),
+        ("  password: ", "\n"),
+        ("{\"secret\": \"", "\"}\n"),
+        ("GET /x?token=", "&v=1 HTTP/1.1\n"),
+        ("agent --token ", " run\n"),
+        ("https://bot:", "@git.example.test/a.git\n"),
+    ];
+    let running: BTreeSet<&str> = Rule::catalog().map(|r| r.id()).collect();
+    let (mut compared, mut short) = (0, BTreeSet::new());
+    let mut check = |text: &str| {
+        let own = scan_own_rules(text.as_bytes());
+        for (id, found) in scan_catalog_raw(text.as_bytes()) {
+            if !running.contains(format!("text.secret.catalog.{}", id.replace('/', ".")).as_str()) || WIDER.iter().any(|w| w.0 == id) {
+                continue;
+            }
+            let over = own.iter().filter(|h| h.range().start < found.end && found.start < h.range().end);
+            let Some(last) = over.max_by_key(|h| h.range().end) else { continue };
+            compared += 1;
+            if last.range().end < found.end {
+                short.insert(format!("{} is {} bytes shorter than {id}", last.rule().id(), found.end - last.range().end));
+            }
+        }
+    };
+    for d in sample::definitions() {
+        let Some(text) = sample::text(&d) else { continue };
+        check(&text);
+        for (id, range) in scan_catalog_raw(text.as_bytes()) {
+            let value = &text[range];
+            if id == d.id && !value.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')) {
+                CARRIERS.iter().for_each(|(before, after)| check(&format!("{before}{value}{after}")));
+            }
+        }
+    }
+    assert!(short.is_empty(), "{short:#?}");
+    assert!(compared >= 1500, "{compared}");
 }
 
 #[test]
