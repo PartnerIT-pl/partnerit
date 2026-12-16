@@ -585,7 +585,7 @@ container and local test pages.
 <details>
 <summary><b>Systems, knowledge base and issues</b></summary>
 
-PartnerIT starts without any system. The first connection to a host records it by the fingerprint of its SSH host key
+PartnerIT starts without any system. An agent's first connection to a host records it by the fingerprint of its SSH host key
 (or RDP certificate) and announces it with a notification and a count on Systems, never with a dialog that interrupts
 work. In the Systems view (Ctrl+Shift+K) you name a new system (name, issue prefix, area), assign the host to an
 existing one, attach it to a system another station already named, or decide later. Hosts that share a host key under
@@ -663,7 +663,7 @@ keeps the core's `PATH`.
 | Ctrl+Shift+X | Open or close the incidents |
 | Ctrl+Shift+Y | Open or close the synchronisation (server mode only) |
 | Ctrl+Shift+K | Open or close the systems |
-| Ctrl+Shift+O | Connect to a host: the host shown or focused in the Systems view, or one you pick by typing (in progress) |
+| Ctrl+Shift+O | Connect to a host: the host shown or focused in the Systems view, or one you pick by typing |
 | Ctrl+Shift+D | In the tab of a remote desktop or web page: take control, or give it back to the agents |
 | Ctrl+Alt+End, Alt+Home, Alt+Page Up, Alt+Page Down | While you control a remote desktop: Ctrl+Alt+Del, the Start menu, switch programs |
 | Ctrl+F6, Ctrl+Shift+F6 | Next or previous part of the window |
