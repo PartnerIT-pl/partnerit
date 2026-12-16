@@ -304,7 +304,7 @@ pub(crate) async fn cmd_ssh_person_cases(o: Opts) -> R<()> {
     let t = partnerit_ssh::Target::parse(&target, Some(i64::from(port))).map_err(|f| f.message)?;
     let opened = ssh
         .mgr
-        .open_person(partnerit_ssh::PersonOpen { target: t, by: person.into(), host_id: None, label: None, expect: Vec::new(), cols: 100, rows: 30 })
+        .open_person(partnerit_ssh::PersonOpen { target: t, by: person.into(), host_id: None, label: None, expect: Vec::new(), cols: 100, rows: 30, attempt: Default::default() })
         .await;
     let (name, id) = match &opened {
         Ok(p) => (p.session.clone(), p.id),

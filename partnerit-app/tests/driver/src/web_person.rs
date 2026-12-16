@@ -104,7 +104,7 @@ pub(crate) async fn cmd_web_person_cases(o: Opts) -> R<()> {
     partnerit_services::handover::register_tool(app.host.registry(), &h).map_err(|e| format!("register session_request: {e:?}"))?;
 
     // ---- 1. the person opens the panel (as `user_web_open` does)
-    let opened = web.mgr.open_person(PersonOpen { url: format!("{origin}/"), by: PERSON.into(), host_id: Some("fakehostweb".into()), entry: Some("8701".into()), label: None }).await;
+    let opened = web.mgr.open_person(PersonOpen { url: format!("{origin}/"), by: PERSON.into(), host_id: Some("fakehostweb".into()), entry: Some("8701".into()), label: None, attempt: Default::default() }).await;
     let name = opened.as_ref().map(|p| p.session.clone()).unwrap_or_default();
     let mut loaded = false;
     for _ in 0..300 {

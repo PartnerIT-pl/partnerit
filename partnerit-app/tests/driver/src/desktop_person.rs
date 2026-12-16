@@ -258,6 +258,7 @@ pub(crate) async fn cmd_rdp_person_cases(o: Opts) -> R<()> {
             label: Some("xrdp-e2e.example.test".into()),
             expect: vec![format!("SHA256:{}", "0".repeat(64))],
             domain: None,
+            attempt: Default::default(),
         })
         .await;
     let name = opened.as_ref().map(|p| p.session.clone()).unwrap_or_default();
