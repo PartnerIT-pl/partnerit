@@ -821,6 +821,7 @@ the catalog and prints what changes.
 The marks of the agent CLIs (`partnerit-app/ui/src/assets/cli-icons/`) are their owners' trademarks, used only to name
 each CLI. Claude Code, Copilot and OpenCode come from
 [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT, © 2025 Material
-Extensions), Pi's from [pi.dev](https://pi.dev/logo-auto.svg), and Codex's is a drawing from the herdr repository
-(Apache-2.0); the sources and the licence text are in that folder's
-`NOTICE`.
+Extensions), Codex's from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT, © 2023 LobeHub; its title and style
+are removed and a margin is added, the shape is unchanged), and Pi's from [pi.dev](https://pi.dev/logo-auto.svg). The
+sources and the licence texts are in that folder (`NOTICE`, `LICENSE-…`); the licence texts are also in
+[`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).

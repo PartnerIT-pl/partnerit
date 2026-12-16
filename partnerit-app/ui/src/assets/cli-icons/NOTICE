@@ -1,6 +1,6 @@
 The marks of the agent CLIs (cli-marks.ts shows them next to the CLI's name)
 
-The files in this directory are copied unchanged from their sources. Each mark is the trademark of its owner; PartnerIT
+The files in this directory are copied unchanged from their sources, except for what is said about codex.svg. Each mark is the trademark of its owner; PartnerIT
 uses it only to name the CLI it starts, and implies no endorsement.
 
 claude.svg, copilot.svg, copilot_light.svg, opencode.svg, opencode_light.svg
@@ -9,8 +9,12 @@ claude.svg, copilot.svg, copilot_light.svg, opencode.svg, opencode_light.svg
   The files without a suffix are drawn for a dark background, the _light files for a light one.
 
 codex.svg
-  The PartnerIT owner's own drawing, from the herdr repository (Apache-2.0). It is drawn in currentColor, so it takes
-  the colour of the text next to it.
+  Lobe Icons, https://github.com/lobehub/lobe-icons (codex.svg of the npm package @lobehub/icons-static-svg 1.107.0)
+  MIT licence, Copyright (c) 2023 LobeHub; the licence text is LICENSE-lobe-icons. The licence covers the drawing, not
+  the trademark.
+  Changed: the title element and the style, width and height attributes are removed, and the view box has a margin of 2
+  units on each side, so that the mark looks as large as the others. The shape is unchanged. It is drawn in
+  currentColor, so it takes the colour of the text next to it.
 
 pi.svg
   Pi's logo, https://pi.dev/logo-auto.svg (downloaded 2026-12-15).

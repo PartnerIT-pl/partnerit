@@ -367,7 +367,7 @@ build_app() { # <os>
   # version (build_core_packages names its versions the same way); the rpm names none, because Tauri's rpm bundler turns
   # each entry into a bare package name (Dependency::any): "partnerit-core = 0.2.1" became a package of that whole name
   # and dnf could not resolve it (v0.2.1). The link's handshake refuses a core of another version (version_mismatch).
-  # Every package carries THIRD_PARTY_NOTICES (the notices of the secret rules): on Linux in the documentation folder, from
+  # Every package carries THIRD_PARTY_NOTICES (secret rules, CLI marks): on Linux in the documentation folder, from
   # where the Arch packages take it with the rest of the .deb, elsewhere as a resource (in the .app's Resources, and next to
   # the programs in the Windows install folder; the NSIS template installs and removes resources).
   local linux_cfg="" notices_cfg="" pkgver
