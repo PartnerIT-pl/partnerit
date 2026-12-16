@@ -169,9 +169,78 @@ const fn with_comma(mut r: Rule) -> Rule {
 /// A bare value before `\n"` ends there: that is the last line of a text in a JSON string (a container's log). A `\n` with
 /// more text behind it does not end the value, so the marker then also covers the next line up to its first space. The
 /// backslash may belong to the password (`ab\nc` in an INI file), and a cut there would show the rest of it.
+///
+/// After `=` and `:=` also the literals of source code ([`string_prefix`], backticks), and before `=` a type
+/// ([`declared_type`]); there only the quoted literal counts. Not after `=>`: in the cargo registry every `… => b"…"` behind a
+/// credential word (33 places) is an arm of a `match` that names a label (`MasterSecret => b"exp master"`). Backticks hold a
+/// literal only without white space (else they are a shell's command or prose), and after `:` only before `,`, a closing
+/// bracket or the end of the line, because Markdown writes "the token: `name` is …".
 macro_rules! assignment_value {
     () => {
-        r#"["']?\s*(?:(?::=|=>|=)\s*(?:(?:(?:[a-z_][a-z0-9_]*(?:::|\.))*(?:new|from|from_str|from_static|some|ok)\(\s*)+"([^"]*)"|"([^"]*)"|'([^']*)'|([^\s"';\\]+)(?:\\r)?\\n"|([^\s"';]+))|:(?:\s*(?:"([^"]*)"|'([^']*)')|(?:\s+([^\s"';]+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
+        concat!(
+            r#"["']?\s*(?:(?::=|(?:"#,
+            declared_type!(),
+            r"\s*)?=)\s*(?:",
+            constructor!(),
+            "*",
+            double_quoted!(),
+            "|",
+            single_quoted!(),
+            r#"|`([^`\s]+)`)|(?::=|=>|=)\s*(?:"#,
+            constructor!(),
+            r#"+"([^"]*)"|"([^"]*)"|'([^']*)'|([^\s"';\\]+)(?:\\r)?\\n"|([^\s"';]+))|:(?:\s*(?:"#,
+            double_quoted!(),
+            "|",
+            single_quoted!(),
+            r#"|`([^`\s]+)`\s*(?:[,})\]]|$))|(?:\s+([^\s"';]+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
+        )
+    };
+}
+
+/// A constructor of source code around a literal: `Some(`, `String::from(`, Go's conversion `[]byte(`.
+macro_rules! constructor {
+    () => {
+        r"(?:(?:(?:[a-z_][a-z0-9_]*(?:::|\.))*(?:new|from|from_str|from_static|some|ok)|\[\]byte)\(\s*)"
+    };
+}
+
+/// The prefix of a string literal: Rust (`b`, `c`, `r`, `br`), Python (`b`, `r`, `u`, `f` and their pairs), C and C++ (`L`,
+/// `u8`), C# and Objective-C (`@`, `$`, `$@`), a shell's `$'…'`.
+macro_rules! string_prefix {
+    () => {
+        r"(?:u8|[bcf]?r|r[bf]|[bcful]|\$@?|@\$?)?"
+    };
+}
+
+/// `"…"` with its prefix, or a raw string of Rust. Up to four quotes may stand inside a raw string: with no limit, text
+/// full of openings without an end would take quadratic time.
+macro_rules! double_quoted {
+    () => {
+        concat!(r##"(?:[bc]?r#+"([^"]*(?:"[^"#]*){0,4})"#|"##, string_prefix!(), r#""([^"]*)")"#)
+    };
+}
+
+macro_rules! single_quoted {
+    () => {
+        concat!(string_prefix!(), "'([^']*)'")
+    };
+}
+
+/// What source code puts between a name and its `=`: a type behind `:` (`&'static str`, `[u8; 4]`, `Optional[str]`,
+/// `string | null`, `String?`), the brackets of a C array, or a type behind the name (Go, Visual Basic).
+///
+/// A `,` may stand only inside the brackets of a type and a single `:` nowhere, so that the default value of the next
+/// parameter (`token: Optional[str], mode: Optional[str] = "fast"`) is not taken for this one's. Behind a name only the types
+/// of strings count: Go writes `Token Kind = "token"` for the members of an enumeration.
+macro_rules! declared_type {
+    () => {
+        concat!(
+            r"(?:[?!]?\s*:(?:[&*?\s]|'[a-z_]+\s|\[[a-z0-9_]*\]|(?:mut|const)\s)*",
+            r"(?:[a-z_][a-z0-9_]*(?:(?:::|\.)[a-z_][a-z0-9_]*)*(?:[<\[](?-u:[a-z0-9_&*.,;<>\[\]|?' ]|::){0,60}[>\]])?|\[[a-z0-9_; ]+\])[?!]?",
+            r"(?:\s*\|\s*[a-z_][a-z0-9_.]*)*",
+            r"|(?:\[[a-z0-9_ +*]*\]\s*){1,2}",
+            r"|\s+(?:string|\[\]byte|as\s+string))"
+        )
     };
 }
 
@@ -182,7 +251,7 @@ macro_rules! assignment_value {
 /// key, whether the value is quoted, and the keyword of a declaration in front of the key (`let token = …`).
 macro_rules! assignment_start {
     () => {
-        r#"(?:^|[\s"'{,;(\[$=:])(?P<k>(?:(?:let|const|var|val|mut|static|pub)\s+)*"#
+        r#"(?:^|[\s"'{,;(\[$=:])(?P<k>\*?(?:(?:let|const|var|val|mut|static|pub)\s+)*"#
     };
 }
 

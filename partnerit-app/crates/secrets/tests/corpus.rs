@@ -93,6 +93,15 @@ fn literals_with_the_shape_of_code_and_weak_words_are_found() {
         r#"signing_key: ⟦MasterKey⟧"#,
         r#"secret = ⟦Summer2024⟧;"#,
         r#"password = ⟦parser⟧;"#,
+        r#"const PASSWORD: &str = "⟦password⟧""#,
+        r#"const PASSWORD: &[u8] = b"⟦hunter2⟧""#,
+        r#"password: Summer = "⟦Summer⟧""#,
+        r#"password: str = "⟦correct horse battery staple⟧""#,
+        r#"static const char kPassword[] = "⟦pleaseletmein⟧""#,
+        r#"const char *token = "⟦parser⟧""#,
+        r#"pass := []byte("⟦mypassword⟧")"#,
+        r#"const token: string = "⟦this.apiToken⟧""#,
+        r#"password = "⟦2.5.4.35⟧""#,
         r#"Server=db;Password=⟦Summer![2024]⟧;Encrypt=yes"#,
     ] {
         let start = marked.find('⟦').unwrap();

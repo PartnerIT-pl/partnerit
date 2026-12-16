@@ -22,7 +22,7 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
                 && !system_path(&plain_slashes(value))
                 && !variable_reference(value)
                 && !key.map(|k| Assignment::of(k, value)).is_some_and(|a| {
-                    a.key.eq_ignore_ascii_case(b"nopasswd") || no_value(a.key, value) || source_code(&a, value, true)
+                    a.key.eq_ignore_ascii_case(b"nopasswd") || no_value(a.key, value) || source_code(&a, value, true) || a.names_no_value(value)
                 })
         }
         Check::Pgpass => !hex_fingerprint_tail(value),
@@ -37,7 +37,7 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
         Check::ConfigReference => {
             !path_like(value) && !key_reference(value) && !variable_reference(value)
                 && !key.map(|k| Assignment::of(k, value)).is_some_and(|a| {
-                    names_other_object(a.key, value) || no_value(a.key, value) || source_code(&a, value, false)
+                    names_other_object(a.key, value) || no_value(a.key, value) || source_code(&a, value, false) || a.names_no_value(value)
                 })
         }
         Check::RedisAnswer => admin_literal(value) && !redis_prompt_or_name(value),
@@ -239,12 +239,18 @@ struct Assignment<'a> {
     colon: bool,
     /// Whether the value is neither quoted nor a literal in a constructor.
     bare: bool,
+    /// Whether `*` stands before the key (`char *token = "…"`, `*token = value`).
+    pointer: bool,
+    /// What stands between the separator and the first quote, when that shows a literal only source code has: a type
+    /// (`&str = `), a prefix (`b`), nothing before a backtick. `None` for a plain literal and one in a constructor.
+    literal: Option<(&'a [u8], u8)>,
 }
 
 impl<'a> Assignment<'a> {
     fn of(k: &'a [u8], value: &[u8]) -> Assignment<'a> {
         const KEYWORDS: &[&[u8]] = &[b"let", b"const", b"var", b"val", b"mut", b"static", b"pub"];
-        let (mut rest, mut declared) = (k, false);
+        let pointer = k.starts_with(b"*");
+        let (mut rest, mut declared) = (&k[usize::from(pointer)..], false);
         while let Some(i) = rest.iter().position(u8::is_ascii_whitespace) {
             if !KEYWORDS.iter().any(|w| rest[..i].eq_ignore_ascii_case(w)) {
                 break;
@@ -262,7 +268,36 @@ impl<'a> Assignment<'a> {
         let separator = rest.iter().take_while(|c| matches!(c, b':' | b'=' | b'>')).count();
         // After `:` the value itself may start with `:` (`password: :x`), but not without a space in between.
         let rest = rest[if colon { 1 } else { separator.min(2) }..].trim_ascii_start();
-        Assignment { declared, key, colon, bare: rest.starts_with(value) }
+        // `password: Summer = "Summer"`: the type is not the value. Behind a bare value after `:` stands at most a comment.
+        let behind = rest.strip_prefix(value).map(|r| r.strip_prefix(b",").unwrap_or(r).trim_ascii_start());
+        let bare = behind.is_some_and(|r| !colon || r.is_empty() || r.starts_with(b"#"));
+        let quote = rest.iter().position(|c| matches!(c, b'"' | b'\'' | b'`')).filter(|_| !bare);
+        let literal = quote.map(|i| (&rest[..i], rest[i])).filter(|(head, q)| !head.ends_with(b"(") && !(head.is_empty() && *q != b'`'));
+        Assignment { declared, key, colon, bare, pointer, literal }
+    }
+
+    /// Whether a literal behind a type or with a prefix is none of a credential. Constants of source code often hold the
+    /// name of something instead; counted on 2026-12-16 in the cargo registry:
+    /// - an object identifier (`szOID_USER_PASSWORD: &str = "2.5.4.35"`);
+    /// - the name of the constant itself, in two words or more (`LN_userPassword = b"userPassword\0"`). One word stays a value,
+    ///   because `PASSWORD: &str = "password"` is a weak password as often;
+    /// - a text put together from variables, with fewer than eight letters and digits of its own (`` `file:${name}` ``).
+    ///
+    /// A plain `key = "…"` is judged as before: in a configuration file any of these can be the password.
+    fn names_no_value(&self, v: &[u8]) -> bool {
+        let Some((head, quote)) = self.literal else { return false };
+        let numbers = v.split(|c| *c == b'.').filter(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit)).count();
+        if numbers >= 4 && v.split(|c| *c == b'.').count() == numbers {
+            return true;
+        }
+        let name = v.strip_suffix(b"\\0").unwrap_or(v);
+        let words = name.windows(2).any(|w| matches!(w[0], b'_' | b'-') || w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase());
+        let plain = |n: &[u8]| n.iter().filter(|c| c.is_ascii_alphanumeric()).map(u8::to_ascii_lowercase).collect::<Vec<u8>>();
+        if words && name.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) && plain(self.key).ends_with(&plain(name)) {
+            return true;
+        }
+        let interpolated = quote == b'`' || matches!(head.last(), Some(b'f' | b'F' | b'$')) || head.ends_with(b"$@");
+        interpolated && own_text(v, if quote == b'`' { b"${" } else { b"{" }).is_some_and(|n| n < 8)
     }
 }
 
@@ -278,6 +313,10 @@ fn source_code(a: &Assignment<'_>, v: &[u8], password: bool) -> bool {
     if !a.bare {
         return false;
     }
+    // `*token = value;` writes through a pointer. Without quotes it is no declaration of a C string.
+    if a.pointer {
+        return true;
+    }
     let member = a.key.starts_with(b"self.") || a.key.starts_with(b"this.");
     // `let token = parser`, `pub token: Token`, `this.token = token`: no language here has a bare literal of letters.
     if (a.declared || member) && Path::read(without_operators(v)).is_some() {
@@ -289,6 +328,25 @@ fn source_code(a: &Assignment<'_>, v: &[u8], password: bool) -> bool {
         return true;
     }
     code_shape(v) || a.colon && type_name(inner, password)
+}
+
+/// The number of letters and digits outside the `open … }` of an interpolated string, `None` when it has none of those.
+fn own_text(v: &[u8], open: &[u8]) -> Option<usize> {
+    let (mut own, mut depth, mut found, mut i) = (0, 0usize, false, 0);
+    while i < v.len() {
+        if depth == 0 && v[i..].starts_with(open) {
+            (depth, found, i) = (1, true, i + open.len());
+            continue;
+        }
+        match v[i] {
+            b'{' if depth > 0 => depth += 1,
+            b'}' if depth > 0 => depth -= 1,
+            c if depth == 0 => own += usize::from(c.is_ascii_alphanumeric()),
+            _ => {}
+        }
+        i += 1;
+    }
+    found.then_some(own)
 }
 
 /// `v` without `&`, `*` or `!` in front (`&token`, `!!options.token`).
@@ -627,6 +685,32 @@ mod tests {
         assert!(!high_entropy(b"authentication_failure_reason"));
         assert!(!high_entropy(b"123e4567-e89b-12d3-a456-426614174000"));
         assert!(high_entropy(b"Q7fK2pX9mZ4vR8tL1wN6bH3c"));
+    }
+
+    #[test]
+    fn literals_of_source_code() {
+        let none = |k: &str, v: &str| Assignment::of(k.as_bytes(), v.as_bytes()).names_no_value(v.as_bytes());
+        for (k, v) in [
+            (r#"OID_PASSWORD: &str = "1.2.840.5""#, "1.2.840.5"),
+            (r#"LN_userPassword: &[u8; 13] = b"userPassword\0""#, r"userPassword\0"),
+            ("token = `a:${f({b})}`", "a:${f({b})}"),
+            (r#"token = f"a:{b}""#, "a:{b}"),
+        ] {
+            assert!(none(k, v), "{k}");
+        }
+        for (k, v) in [
+            (r#"password = "1.2.840.5""#, "1.2.840.5"),
+            (r#"user_password = "user_password""#, "user_password"),
+            (r#"PASSWORD: &str = "password""#, "password"),
+            (r#"IP_PASSWORD: &str = "1.2.840""#, "1.2.840"),
+            ("token = `Fk9Q7zX3${b}`", "Fk9Q7zX3${b}"),
+            (r#"token = b"a:{b}""#, "a:{b}"),
+        ] {
+            assert!(!none(k, v), "{k}");
+        }
+        let bare = |k: &str, v: &str| Assignment::of(k.as_bytes(), v.as_bytes()).bare;
+        assert!(bare("token: Token", "Token") && bare("token: Token, # x", "Token") && bare("*token = value", "value"));
+        assert!(!bare("token: Token = \"Token", "Token") && !bare("token: Tokens = \"Token", "Token"));
     }
 
     #[test]
