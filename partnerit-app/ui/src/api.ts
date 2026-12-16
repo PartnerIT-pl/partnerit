@@ -925,8 +925,10 @@ export interface RdpQuestion {
   core?: string
   id: number
   kind: 'certificate_unknown' | 'certificate_changed' | 'password'
-  /** The RDP session's name (`ai-...`). */
+  /** The RDP session's name (`ai-...`, or `user-...` for the person's own connection). */
   session: string
+  /** Who connects: the person (a direct connection) or an agent. Absent for a session of the window's own and in cores older than this field: the texts then claim neither. */
+  opened_by?: 'user' | 'agent'
   /** For example `RDP tester@127.0.0.1:3389`. */
   purpose: string
   /** `host:port`. */
@@ -961,8 +963,10 @@ export interface VncQuestion {
   /** `password`: classic VNC authentication (only the first 8 characters count); `apple_account`: an Apple Remote
    * Desktop server, which may take a macOS account's password or fall back to a VNC password. */
   kind: 'password' | 'apple_account'
-  /** The VNC session's name (`ai-...`). */
+  /** The VNC session's name (`ai-...`, or `user-...` for the person's own connection). */
   session: string
+  /** Who connects: the person (a direct connection) or an agent. Absent in cores older than this field: the texts then claim neither. */
+  opened_by?: 'user' | 'agent'
   /** For example `VNC 127.0.0.1:5901`, or `VNC localhost:5901 through tester@host:22`. */
   purpose: string
   /** `host:port` of the VNC server as the agent named it. */

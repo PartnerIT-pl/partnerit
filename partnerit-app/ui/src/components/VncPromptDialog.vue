@@ -16,7 +16,7 @@
 // keep it (a deliberate difference from forms/forms, which wants autofill for the sign-in of a site).
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, asApiError, type VncChoice } from '../api'
+import { api, asApiError, type VncChoice, type VncQuestion } from '../api'
 import { services } from '../services'
 import { linkAsking } from '../ssh-link'
 import { sshQuestionInView } from '../ssh-questions'
@@ -41,6 +41,9 @@ const currentKey = computed(() => (current.value ? itemKey(current.value.core, c
 const busy = computed(() => currentKey.value !== null && sending.value === currentKey.value)
 
 const apple = computed(() => current.value?.kind === 'apple_account')
+/** The suffix of the text that says who connects: the person, an agent, or (a core that does not say) neither. The
+ *  person's text for an Apple server names the account, so without one it falls back to the neutral text. */
+const who = (q: VncQuestion, needsAccount = false) => (q.opened_by === 'user' && (!needsAccount || q.account) ? 'User' : q.opened_by === 'agent' ? 'Agent' : 'Neutral')
 const fieldLabel = computed(() => {
   const q = current.value
   if (!q) return ''
@@ -90,10 +93,10 @@ async function send(key: string, choice: VncChoice): Promise<void> {
       <p id="vnc-prompt-text" class="field-hint">
         {{
           apple
-            ? t('vnc.prompt.appleText', { target: current.target })
+            ? t(`vnc.prompt.appleText${who(current, true)}`, { target: current.target, account: current.account ?? '' })
             : current.via
-              ? t('vnc.prompt.tunnelText', { target: current.target })
-              : t('vnc.prompt.passwordText', { target: current.target })
+              ? t(`vnc.prompt.tunnelText${who(current)}`, { target: current.target })
+              : t(`vnc.prompt.passwordText${who(current)}`, { target: current.target })
         }}
       </p>
       <!-- What the question is about scrolls when the window is small; the field and the buttons stay in view. -->

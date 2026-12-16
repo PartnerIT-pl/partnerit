@@ -42,6 +42,19 @@ pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// Who opened the session named `name`, as the window's questions say it: `user` for the person's own session
+/// (`user-<label>`), `agent` for an agent's (`ai-<label>`, the only form an agent may give); `None` for any other name
+/// (the window's own links and installations), where neither is true.
+pub fn opened_by(name: &str) -> Option<&'static str> {
+    if name.starts_with("user-") {
+        Some("user")
+    } else if name.starts_with("ai-") {
+        Some("agent")
+    } else {
+        None
+    }
+}
+
 /// Whether `n` is a session name an agent may give: `ai-<letters, digits, - or _>`, at most 64 bytes.
 pub fn valid_session_name(n: &str) -> bool {
     n.len() <= 64 && n.starts_with("ai-") && n.len() > 3 && n[3..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')

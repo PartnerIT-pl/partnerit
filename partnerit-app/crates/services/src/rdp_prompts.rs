@@ -22,7 +22,8 @@
 //! [`RdpQuestionView`] fields:
 //! - `id`; `kind`: `certificate_unknown` (the host is not known), `certificate_changed` (the host is known with another
 //!   certificate: possibly another machine, or an attack), `password`;
-//! - `session` (`ai-...`), `purpose` (for example `RDP tester@127.0.0.1:3389`), `target` (`host:port`);
+//! - `session` (`ai-...`, or `user-...` for the person's own connection), `opened_by` (`user` or `agent`: who connects,
+//!   from the session's name; absent for a session of the window's own, and in cores older than this field), `purpose` (for example `RDP tester@127.0.0.1:3389`), `target` (`host:port`);
 //! - `fingerprint`: for a certificate question the certificate the server presented, for a password question the
 //!   trusted certificate the password will go to (`SHA256:<hex>`);
 //! - `known_fingerprint`: the certificate known before (only `certificate_changed`);
@@ -68,6 +69,9 @@ pub struct RdpQuestionView {
     /// `certificate_unknown`, `certificate_changed` or `password`.
     pub kind: &'static str,
     pub session: String,
+    /// Who connects: `user` (the person, a direct connection) or `agent`; absent when neither is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<&'static str>,
     pub purpose: String,
     /// `host:port`.
     pub target: String,
@@ -321,6 +325,7 @@ impl RdpResponder for WindowRdpPrompts {
             id: 0,
             kind: if q.known.is_some() { "certificate_changed" } else { "certificate_unknown" },
             session: req.session.clone(),
+            opened_by: partnerit_desktop_tools::opened_by(&req.session),
             purpose: req.purpose.clone(),
             target: q.target.label(),
             fingerprint: q.presented.hex(),
@@ -343,6 +348,7 @@ impl RdpResponder for WindowRdpPrompts {
             id: 0,
             kind: "password",
             target: purpose_target(&req.purpose),
+            opened_by: partnerit_desktop_tools::opened_by(&req.session),
             session: req.session,
             purpose: req.purpose,
             fingerprint: req.fingerprint.hex(),
@@ -434,6 +440,22 @@ mod tests {
         let events = serde_json::to_string(&*seen.lock().unwrap()).unwrap();
         assert!(!events.contains("fake-rdp-password-0001"), "no answer is in what the page is told");
         assert!(events.contains("certificate_unknown") && events.contains("\"password\""));
+    }
+
+    /// C03: both kinds of question say who connects, from the session's name.
+    #[tokio::test]
+    async fn the_questions_say_whether_the_person_or_an_agent_connects() {
+        let (p, _) = prompts();
+        let mut cert = certificate(None);
+        cert.session = "user-win11".into();
+        let _c = p.certificate(cert);
+        let mut pw = password();
+        pw.session = "user-win11".into();
+        let _p = p.password(pw);
+        let _a = p.password(password());
+        let by: Vec<_> = p.view().questions.iter().map(|q| q.opened_by).collect();
+        assert_eq!(by, [Some("user"), Some("user"), Some("agent")]);
+        assert_eq!(serde_json::to_value(&p.view().questions[2]).unwrap()["opened_by"], "agent");
     }
 
     #[tokio::test]

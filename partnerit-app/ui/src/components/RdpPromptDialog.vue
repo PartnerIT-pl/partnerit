@@ -67,6 +67,8 @@ const windowsSessionAsk = computed(() => {
   const core = current.value?.core
   return Boolean(linkCore.value && core && windowsSessionOffered(core) && windowsSession(core).state === 'opening')
 })
+/** The suffix of the text that says who connects: the person, an agent, or (a core that does not say) neither. */
+const who = (q: RdpQuestion) => (q.opened_by === 'user' ? 'User' : q.opened_by === 'agent' ? 'Agent' : 'Neutral')
 const account = (q: RdpQuestion) => (q.domain ? `${q.domain}\\${q.account ?? ''}` : (q.account ?? ''))
 
 watch(
@@ -119,7 +121,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
               ? t('rdp.prompt.installPasswordText', { target: current.target })
               : linkCore
               ? t(windowsSessionAsk ? 'rdp.prompt.windowsSessionPasswordText' : 'rdp.prompt.linkPasswordText', { target: current.target, core: linkName })
-              : t('rdp.prompt.passwordText', { target: current.target })
+              : t(`rdp.prompt.passwordText${who(current)}`, { target: current.target, account: account(current) })
             : t('rdp.prompt.unknownText', { target: current.target })
         }}
       </p>

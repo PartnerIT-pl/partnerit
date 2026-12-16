@@ -67,6 +67,9 @@ pub struct VncQuestionView {
     /// `password` or `apple_account`.
     pub kind: &'static str,
     pub session: String,
+    /// Who connects: `user` (the person, a direct connection) or `agent`; absent when neither is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<&'static str>,
     pub purpose: String,
     /// `host:port`.
     pub target: String,
@@ -293,6 +296,7 @@ impl VncResponder for WindowVncPrompts {
         let view = VncQuestionView {
             id: 0,
             kind: if req.kind == CredentialKind::AppleAccount { "apple_account" } else { "password" },
+            opened_by: partnerit_desktop_tools::opened_by(&req.session),
             session: req.session,
             purpose: req.purpose,
             target: req.target,
@@ -356,6 +360,24 @@ mod tests {
         let events = serde_json::to_string(&*seen.lock().unwrap()).unwrap();
         assert!(!events.contains("fake-vnc-password-0001"), "no answer is in what the page is told");
         assert!(events.contains("\"password\""));
+    }
+
+    /// C03: the question says who connects, from the session's name.
+    #[tokio::test]
+    async fn the_question_says_whether_the_person_or_an_agent_connects() {
+        let (p, seen) = prompts();
+        for (session, by) in [("ai-127-0-0-1-vnc-5901", Some("agent")), ("user-lab01-vnc-5901", Some("user")), ("link-core", None)] {
+            let mut req = request(CredentialKind::Password);
+            req.session = session.into();
+            let pw = p.password(req);
+            let q = p.view().questions[0].clone();
+            assert_eq!(q.opened_by, by, "{session}");
+            p.answer(q.id, VncChoice::Cancel, None).unwrap();
+            assert!(matches!(pw.await, PasswordAnswer::Cancel));
+        }
+        let events = seen.lock().unwrap().iter().map(|v| serde_json::to_value(v).unwrap()).collect::<Vec<_>>();
+        assert!(events.iter().any(|e| e["questions"][0]["opened_by"] == "user"));
+        assert!(events.iter().all(|e| e["questions"].as_array().is_none_or(|q| q.iter().all(|q| q["session"] != "link-core" || q.get("opened_by").is_none()))), "absent, not null, when neither is true");
     }
 
     #[tokio::test]
