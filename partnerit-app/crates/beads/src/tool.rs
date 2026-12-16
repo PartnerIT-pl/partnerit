@@ -165,7 +165,7 @@ pub fn register_tools_with(
     });
     let summary: ArgSummary = Arc::new(summarise_args);
     registry.register_with_summary(
-        ToolSpec { name: TOOL_NAME.into(), description: DESCRIPTION.into(), input_schema: schema() },
+        ToolSpec { name: TOOL_NAME.into(), description: DESCRIPTION.into(), input_schema: schema(), reach: partnerit_mcp::Reach::Registry },
         handler,
         Some(summary),
     )

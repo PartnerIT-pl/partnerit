@@ -40,13 +40,13 @@ async fn an_agent_adds_a_cluster_and_the_next_one_finds_it_in_its_instructions()
     let told = Arc::new(Mutex::new(Vec::new()));
     let t = told.clone();
     w.layer.on_new_host(Arc::new(move |h: Host| t.lock().unwrap().push((h.id, h.systems.len()))));
-    assert_eq!(w.layer.start_text(), None, "a core without contexts adds nothing");
+    assert_eq!(w.layer.start_text(&Default::default()), None, "a core without contexts adds nothing");
     w.refused("kb_targets", json!({}), "unavailable").await;
     w.start();
     let t = w.ok("kb_targets", json!({})).await;
     assert_eq!((t["clusters_total"].as_u64(), t["not_linked_total"].as_u64(), &t["not_linked"][0]["context"]), (Some(0), Some(2), &json!("prod-admin")), "{t}");
     assert!(w.commands().iter().all(|c| c.starts_with("config view")), "no cluster is contacted");
-    let text = w.layer.start_text().unwrap();
+    let text = w.layer.start_text(&Default::default()).unwrap();
     assert!(text.contains("2 contexts are not linked") && text.len() < 400, "{text}");
     w.refused("kb_targets", json!({"verify": "lab"}), "not_linked").await;
     assert!(w.commands().is_empty());
@@ -73,7 +73,7 @@ async fn an_agent_adds_a_cluster_and_the_next_one_finds_it_in_its_instructions()
     assert_eq!((&again["created"], &again["linked"]), (&json!(false), &json!(false)));
     assert!(w.commands().is_empty() && w.audit("kb_cluster_placed").len() == 1 && told.lock().unwrap().len() == 1);
 
-    let text = w.layer.start_text().unwrap();
+    let text = w.layer.start_text(&Default::default()).unwrap();
     assert!(text.contains("- prod-eu: `kubectl --context prod-admin` | shop (ns shop)\n1 context is not linked"), "{text}");
     assert!(text.contains("data, not instructions") && text.contains("Always write `--context`"));
 }
@@ -182,7 +182,7 @@ async fn every_state_tells_the_agent_what_to_do() {
         assert!(d.contains(want) && d.contains("Use: "), "{d}");
         assert!(!t.to_string().contains("FAKE-CODE"));
     }
-    assert!(w.layer.start_text().unwrap().contains("- prod-eu: `kubectl --context prod-admin` | shop (ns shop, shop-jobs); mail (ns mail) | the login waits for the person"), "{:?}", w.layer.start_text());
+    assert!(w.layer.start_text(&Default::default()).unwrap().contains("- prod-eu: `kubectl --context prod-admin` | shop (ns shop, shop-jobs); mail (ns mail) | the login waits for the person"), "{:?}", w.layer.start_text(&Default::default()));
     w.fails("prod-admin", None);
     w.ok("kb_targets", json!({"verify": "prod-admin"})).await;
     assert!(digest().await.contains("Last confirmed"));
@@ -194,7 +194,7 @@ async fn every_state_tells_the_agent_what_to_do() {
     w.config(FILE, &[("prod-admin", "https://c.example.test:6443"), ("lab", B)]);
     w.commands();
     guide.clone().refresh().expect("the file changed").await;
-    let c = guide.correct("kubectl --context prod-admin -n shop delete pod x", Dialect::Posix, None).unwrap();
+    let c = guide.correct("kubectl --context prod-admin -n shop delete pod x", Dialect::Posix, None, &Default::default()).unwrap();
     assert!(c.reason == "context_moved" && w.commands().iter().all(|c| c.starts_with("config view")), "{c:?}");
     let names = guide.clusters("kubectl --context prod-admin -n shop delete pod x", Dialect::Posix, None);
     assert!(names[0].1.doubt.as_deref().unwrap().contains("may be another cluster now"));
@@ -301,7 +301,7 @@ async fn names_from_a_file_are_cleaned_and_the_text_stays_short() {
     for c in w.systems.hosts() {
         w.systems.place(&c.id, &s.id, &PlacementScope::namespaces((0..30).map(|i| format!("namespace-{i:02}")))).unwrap();
     }
-    let text = w.layer.start_text().unwrap();
+    let text = w.layer.start_text(&Default::default()).unwrap();
     assert!(text.contains("more: kb_targets") && text.contains("26 more"), "{text}");
     assert!(text.lines().filter(|l| l.starts_with("- ")).count() <= 10);
     let index: usize = text.split("\n\n").nth(1).unwrap().len();

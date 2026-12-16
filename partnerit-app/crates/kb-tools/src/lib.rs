@@ -107,7 +107,7 @@ pub fn register_tools_with(
     settings: Settings,
     options: Options,
 ) -> Result<Arc<KnowledgeLayer>, RegistryError> {
-    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default(), aws: Default::default(), last_collections: Default::default() });
+    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default(), aws: Default::default(), last_collections: Default::default(), gate: Default::default() });
     tools::register(registry, &layer)?;
     // Without a hook the connect result is as before; a second layer does not replace the first.
     ssh.set_connect_hook(layer.clone());

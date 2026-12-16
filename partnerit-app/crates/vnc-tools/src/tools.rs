@@ -11,7 +11,7 @@ use partnerit_desktop_tools::guard::{self, ANY_SHELL};
 use partnerit_desktop_tools::shield::{CallInfo, CALL};
 use partnerit_desktop_tools::tool::{done, int_arg, need_int, region_arg, schema, str_arg};
 use partnerit_desktop_tools::Fail;
-use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolHandler, ToolOutput, ToolSpec};
+use partnerit_mcp::{ArgSummary, CallContext, Reach, Registry, RegistryError, ToolHandler, ToolOutput, ToolSpec};
 use serde_json::{json, Map, Value};
 use std::future::Future;
 use std::sync::Arc;
@@ -87,17 +87,18 @@ fn via_arg(a: &Map<String, Value>) -> Result<Option<Via>, Fail> {
 /// ([`summarise_args`]).
 pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), RegistryError> {
     let summary: ArgSummary = Arc::new(summarise_args);
-    let reg = |name: &str, description: &str, input_schema: Value, h: ToolHandler| {
+    let reg = |name: &str, reach: Reach, description: &str, input_schema: Value, h: ToolHandler| {
         let tool = name.to_string();
         let h: ToolHandler = Arc::new(move |ctx: CallContext, args| {
             let info = CallInfo { tool: tool.clone(), call_id: ctx.call_id.clone() };
             Box::pin(CALL.scope(info, h(ctx, args)))
         });
-        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema }, h, Some(summary.clone()))
+        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema, reach }, h, Some(summary.clone()))
     };
 
     reg(
         "tmux_vnc_connect",
+        Reach::Connects,
         "Open a VNC session to a graphical desktop (Linux, macOS, Windows with a VNC server) with the PartnerIT application's own VNC client, visible to the user in the application. VNC has no command channel: commands are typed into a terminal on the desktop and their output read from a screenshot, so when the host also has SSH, tmux_ssh_connect is the better way to run commands. Ask the user for the host and the port or display number first; NEVER ask for a password: the user types the VNC password in the application's window and you never see it. VNC is NOT encrypted: a direct connection to an address that is not loopback (127.0.0.1, ::1) sends the desktop and every key across the network readable, and its password check is weak. When the host has SSH, prefer `via`, the SSH account and host to tunnel through (the user answers the SSH questions in the window too); then `host` is the VNC server as the SSH host sees it (default localhost). Without `via` the application connects directly to `host`; do not type secrets into such a desktop. If the person has their own session to the desktop (owner \"person\" in tmux_vnc_sessions), do not connect: ask for it with session_request. Returns the session name, the desktop size, the security type (none means the server asked for no password), whether the password was cut to 8 characters (classic VNC uses only 8), and the route (direct or SSH tunnel).",
         schema(
             json!({
@@ -123,6 +124,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_status",
+        Reach::Session,
         "State of a VNC session: READY or PAUSED (the user has control), the server, the desktop size, the route (direct or SSH tunnel), the lease. Does not take the session.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.status(&c.conversation, str_arg(&a, "session")).await }),
@@ -130,6 +132,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_sessions",
+        Reach::Session,
         "List the VNC sessions with their target, route, state and which conversation holds them. Do not use a session held by another conversation; ask the user.",
         schema(json!({}), &[]),
         handler(mgr, |m, c, _a| async move { Ok(m.sessions(&c.conversation)) }),
@@ -137,6 +140,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_release",
+        Reach::Session,
         "Release this conversation's hold on the VNC session, so another conversation may use it at once. The connection stays open.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.release(&c.conversation, str_arg(&a, "session")) }),
@@ -144,6 +148,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_disconnect",
+        Reach::Session,
         "Close the VNC connection and its SSH tunnel, if any (the desktop itself keeps running on the server).",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.disconnect(&c.conversation, str_arg(&a, "session")).await }),
@@ -167,6 +172,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
         });
         reg(
             "tmux_vnc_screenshot",
+            Reach::Session,
             "Take a screenshot of the VNC desktop: a PNG image (a JPEG at the best quality that fits only when the PNG would be over the 2 MiB limit; the result says which) with a red coordinate grid every 100 px (labels give desktop coordinates; click there). The picture is never scaled. Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). This is also how you read the output of a command you typed into a terminal; take a screenshot before and after every action. The picture is not checked for secrets (secret detection reads text only), so whatever the desktop shows reaches you as it is and no incident is recorded; do not open a file or a window with credentials to read it off the screen.",
             schema(
                 json!({
@@ -182,6 +188,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_move",
+        Reach::Session,
         "Move the mouse pointer to desktop coordinates (from the screenshot's grid).",
         schema(xy_props(json!({})), &["x", "y"]),
         handler(mgr, |m, c, a| async move {
@@ -192,6 +199,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_click",
+        Reach::Session,
         "Click at desktop coordinates (from the screenshot's grid). `button`: left (default), right, middle or double. Give `label`, the text of the element you click: a label that looks irreversible (Delete, Format, Shut down, Uninstall, ...) is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat the call with `approval`).",
         schema(
             xy_props(json!({
@@ -210,6 +218,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_scroll",
+        Reach::Session,
         "Scroll the mouse wheel at desktop coordinates: `direction` up or down, `clicks` notches (1-99, default 3).",
         schema(
             xy_props(json!({
@@ -231,6 +240,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_type",
+        Reach::Session,
         "Type text into the focused window of the VNC desktop (Unicode, independent of the keyboard layout). Newline characters press Enter, so a line ending in a newline runs in a terminal; click the terminal first and read the output with tmux_vnc_screenshot. Calls on one session run one at a time, in no fixed order when sent in parallel: send a click, the text and a key one after another, each after the previous result. Never type a password or another secret: it is refused; the user types credentials. Text that looks like a destructive shell or PowerShell command is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`).",
         schema(json!({"text": {"type": "string"}, "session": session_prop(), "approval": approval_prop()}), &["text"]),
         handler(mgr, |m, c, a| async move {
@@ -241,6 +251,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_key",
+        Reach::Session,
         &format!(
             "Press keys in the VNC desktop, in order, for example [\"Return\"], [\"ctrl+c\"], [\"alt+Tab\"]. Each item is {}. alt+F4, ctrl+alt+Delete and super+l are held for the user's approval. Send it after the tmux_vnc_type it follows has returned (parallel calls have no order).",
             crate::keys::accepted()
@@ -254,6 +265,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_pause",
+        Reach::Session,
         "Hand the VNC desktop to the user (for example to type a password or decide something on the screen): every key is released, and your input tools refuse until the user hands control back. Only the user can resume.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.pause(&c.conversation, str_arg(&a, "session")).await }),
@@ -261,6 +273,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
 
     reg(
         "tmux_vnc_resume",
+        Reach::Session,
         "Check whether you have control again. While the user has control (pause) this refuses and changes nothing: only the user resumes.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.resume(&c.conversation, str_arg(&a, "session")) }),

@@ -50,6 +50,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{invalid, Error, Result};
 use crate::model::{address_host, format_address, looks_like_secret, validate_machine_name, validate_text, validate_why, AddedByAgent, AddressRecord, ChangeKind, Fingerprint, FingerprintKind, Host, RecordKind};
 use crate::store::State;
+use crate::workspace::put_host;
 use crate::{added_by, check_uuid, host_index, index_of_kind, merge_fingerprints, new_uuid, push_change, push_record, system_index, touch_address, Registry};
 
 /// Most namespaces, regions and tags of one scope.
@@ -513,14 +514,15 @@ fn observe_in(st: &mut State, ev: &ClusterEvidence, now: &str) -> ClusterObserva
     }
 }
 
-fn create_in(st: &mut State, now: &str, host: Host) -> Host {
+fn create_in(st: &mut State, now: &str, host: Host, workspace: Option<&str>) -> Host {
     let i = st.hosts.len();
     push_record(st, now, &host);
+    put_host(st, i, workspace.map(str::to_string), now);
     suggest_for_record(st, i, &host.machine_name.clone().unwrap_or_default(), now);
     st.hosts[i].clone()
 }
 
-fn create_cluster_in(st: &mut State, now: &str, ev: &ClusterEvidence, name: &str, provider: Option<Provider>, added_by_agent: Option<AddedByAgent>) -> Host {
+fn create_cluster_in(st: &mut State, now: &str, ev: &ClusterEvidence, name: &str, provider: Option<Provider>, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Host {
     create_in(
         st,
         now,
@@ -534,12 +536,80 @@ fn create_cluster_in(st: &mut State, now: &str, ev: &ClusterEvidence, name: &str
             added_by_agent,
             ..Host::default()
         },
+        workspace,
     );
     let i = st.hosts.len() - 1;
     if let Some(a) = &ev.authority {
         add_authority(st, i, a, now);
     }
     st.hosts[i].clone()
+}
+
+/// The label of a record somebody adds, and who adds it.
+pub(crate) struct NewRecord {
+    name: String,
+    by: Option<(String, String, usize)>,
+}
+
+impl NewRecord {
+    pub(crate) fn checked(name: &str, by: Option<Adder<'_>>) -> Result<NewRecord> {
+        Ok(NewRecord { name: validate_machine_name(name)?, by: by.as_ref().map(Adder::checked).transpose()? })
+    }
+
+    fn over_limit(&self, st: &State, kind: RecordKind) -> bool {
+        self.by.as_ref().is_some_and(|(agent, _, limit)| added_by(st, kind, agent) >= *limit)
+    }
+
+    fn mark(self, now: &str) -> (String, Option<AddedByAgent>) {
+        (self.name, self.by.map(|(agent, why, _)| AddedByAgent { agent, at: now.to_string(), why }))
+    }
+}
+
+/// [`Registry::add_cluster`] on the state; a new record starts in `workspace`.
+pub(crate) fn add_cluster_in(st: &mut State, now: &str, evidence: &ClusterEvidence, provider: Option<Provider>, new: NewRecord, workspace: Option<&str>) -> ClusterAddition {
+    match observe_in(st, evidence, now) {
+        ClusterObservation::Unknown => {}
+        found => return ClusterAddition::Found(found),
+    }
+    if new.over_limit(st, RecordKind::Cluster) {
+        return ClusterAddition::LimitReached;
+    }
+    let (name, added) = new.mark(now);
+    ClusterAddition::Created(create_cluster_in(st, now, evidence, &name, provider, added, workspace))
+}
+
+pub(crate) fn account_index(st: &State, evidence: &AccountEvidence) -> Option<usize> {
+    st.hosts.iter().position(|h| h.kind == RecordKind::CloudAccount && h.fingerprints.iter().any(|f| f.same(&evidence.identity)))
+}
+
+/// [`Registry::add_account`] on the state; a new record starts in `workspace`.
+pub(crate) fn add_account_in(st: &mut State, now: &str, evidence: &AccountEvidence, new: NewRecord, workspace: Option<&str>) -> AccountAddition {
+    if let Some(i) = account_index(st, evidence) {
+        return AccountAddition::Known(st.hosts[i].clone());
+    }
+    if new.over_limit(st, RecordKind::CloudAccount) {
+        return AccountAddition::LimitReached;
+    }
+    let (name, added_by_agent) = new.mark(now);
+    let host = Host {
+        id: new_uuid(),
+        kind: RecordKind::CloudAccount,
+        provider: Some(evidence.provider),
+        fingerprints: vec![evidence.identity.clone()],
+        machine_name: Some(name),
+        added_by_agent,
+        ..Host::default()
+    };
+    AccountAddition::Created(create_in(st, now, host, workspace))
+}
+
+/// The records the evidence of a cluster may be about. Changes nothing.
+pub(crate) fn clusters_matching(st: &State, evidence: &ClusterEvidence) -> Vec<usize> {
+    match match_cluster(st, evidence) {
+        Match::Identity(i) | Match::Completes(i) | Match::AddressAndAuthority(i) => vec![i],
+        Match::Rebuilt(list) | Match::Ambiguous(list, _) => list,
+        Match::Nothing => Vec::new(),
+    }
 }
 
 // ---- marks and placements, for the rest of the registry
@@ -640,6 +710,50 @@ fn divisible(st: &State, host: &str) -> Result<usize> {
     Ok(i)
 }
 
+pub(crate) fn place_in(st: &mut State, now: &str, host: &str, system: &str, scope: &PlacementScope) -> Result<bool> {
+    let i = divisible(st, host)?;
+    system_index(st, system)?;
+    let scope = scope.checked(st.hosts[i].kind)?;
+    if st.hosts[i].systems.iter().any(|s| s == system) {
+        return Ok(false);
+    }
+    st.hosts[i].systems.push(system.to_string());
+    push_change(st, now, ChangeKind::HostAssigned { host: host.to_string(), system: system.to_string() });
+    let says_so = scope.suggests_production();
+    write_scope(st, i, system, scope, now);
+    suggest(st, i, Some(system), says_so, now);
+    Ok(true)
+}
+
+pub(crate) fn extend_scope_in(st: &mut State, now: &str, host: &str, system: &str, add: &PlacementScope) -> Result<ScopeChange> {
+    let i = divisible(st, host)?;
+    placed(st, i, system)?;
+    let add = add.checked(st.hosts[i].kind)?;
+    let current = st.hosts[i].scope(system);
+    if current.is_empty() {
+        return Ok(ScopeChange::WholeRecord);
+    }
+    if let Some(k) = add.tags.iter().find(|(k, v)| current.tags.get(*k).is_some_and(|c| c != *v)).map(|(k, _)| k.clone()) {
+        return Ok(ScopeChange::OtherTagValue(k));
+    }
+    // Another region or tag next to an account's empty half would narrow the scope as well: no region means
+    // every region, and each further tag excludes resources.
+    if (current.regions.is_empty() && !add.regions.is_empty()) || add.tags.keys().any(|k| !current.tags.contains_key(k)) {
+        return Ok(ScopeChange::WholeRecord);
+    }
+    let scope = current.union(&add).checked(st.hosts[i].kind)?;
+    if scope == current {
+        return Ok(ScopeChange::Unchanged);
+    }
+    // Only what is new can suggest the mark: one that the person removed does not return for an old name.
+    let new = PlacementScope { namespaces: scope.namespaces.iter().filter(|n| !current.namespaces.contains(n)).cloned().collect(), ..PlacementScope::default() };
+    write_scope(st, i, system, scope.clone(), now);
+    if new.suggests_production() {
+        suggest(st, i, Some(system), true, now);
+    }
+    Ok(ScopeChange::Extended(scope))
+}
+
 impl Registry {
     // ---- clusters and cloud accounts
 
@@ -652,26 +766,15 @@ impl Registry {
     /// Adds the cluster unless it matches something known, in one step, so two calls at once make one record. `name` is the
     /// label; `by` is the agent that adds it, `None` for the person.
     pub fn add_cluster(&self, evidence: &ClusterEvidence, name: &str, provider: Option<Provider>, by: Option<Adder<'_>>) -> Result<ClusterAddition> {
-        let name = validate_machine_name(name)?;
-        let by = by.as_ref().map(Adder::checked).transpose()?;
-        self.mutate(|st, now| {
-            match observe_in(st, evidence, now) {
-                ClusterObservation::Unknown => {}
-                found => return Ok(ClusterAddition::Found(found)),
-            }
-            if by.as_ref().is_some_and(|(agent, _, limit)| added_by(st, RecordKind::Cluster, agent) >= *limit) {
-                return Ok(ClusterAddition::LimitReached);
-            }
-            let added = by.map(|(agent, why, _)| AddedByAgent { agent, at: now.to_string(), why });
-            Ok(ClusterAddition::Created(create_cluster_in(st, now, evidence, &name, provider, added)))
-        })
+        let new = NewRecord::checked(name, by)?;
+        self.mutate(|st, now| Ok(add_cluster_in(st, now, evidence, provider, new, None)))
     }
 
     /// The person said, after [`ClusterObservation::Rebuilt`] or [`ClusterObservation::Ambiguous`], that it is another
     /// cluster than the known ones: a record without matching.
     pub fn create_cluster(&self, evidence: &ClusterEvidence, name: &str, provider: Option<Provider>) -> Result<Host> {
         let name = validate_machine_name(name)?;
-        self.mutate(|st, now| Ok(create_cluster_in(st, now, evidence, &name, provider, None)))
+        self.mutate(|st, now| Ok(create_cluster_in(st, now, evidence, &name, provider, None, None)))
     }
 
     /// The person said that the evidence is about the cluster `host` (rebuilt, moved or restored): its identity, address and
@@ -690,31 +793,13 @@ impl Registry {
 
     /// The record of the account, when there is one.
     pub fn find_account(&self, evidence: &AccountEvidence) -> Option<Host> {
-        self.read(|st| st.hosts.iter().find(|h| h.kind == RecordKind::CloudAccount && h.fingerprints.iter().any(|f| f.same(&evidence.identity))).cloned())
+        self.read(|st| account_index(st, evidence).map(|i| st.hosts[i].clone()))
     }
 
     /// Adds the account unless it is known; `name` and `by` as in [`Registry::add_cluster`].
     pub fn add_account(&self, evidence: &AccountEvidence, name: &str, by: Option<Adder<'_>>) -> Result<AccountAddition> {
-        let name = validate_machine_name(name)?;
-        let by = by.as_ref().map(Adder::checked).transpose()?;
-        self.mutate(|st, now| {
-            if let Some(h) = st.hosts.iter().find(|h| h.kind == RecordKind::CloudAccount && h.fingerprints.iter().any(|f| f.same(&evidence.identity))) {
-                return Ok(AccountAddition::Known(h.clone()));
-            }
-            if by.as_ref().is_some_and(|(agent, _, limit)| added_by(st, RecordKind::CloudAccount, agent) >= *limit) {
-                return Ok(AccountAddition::LimitReached);
-            }
-            let host = Host {
-                id: new_uuid(),
-                kind: RecordKind::CloudAccount,
-                provider: Some(evidence.provider),
-                fingerprints: vec![evidence.identity.clone()],
-                machine_name: Some(name),
-                added_by_agent: by.map(|(agent, why, _)| AddedByAgent { agent, at: now.to_string(), why }),
-                ..Host::default()
-            };
-            Ok(AccountAddition::Created(create_in(st, now, host)))
-        })
+        let new = NewRecord::checked(name, by)?;
+        self.mutate(|st, now| Ok(add_account_in(st, now, evidence, new, None)))
     }
 
     /// Every record that is or was in the registry and is not a machine, with its kind. Also the records that were merged
@@ -736,20 +821,7 @@ impl Registry {
     /// Places a cluster or an account in a system with a scope, in one step, so the system never has the whole record in
     /// between. False, with nothing changed, when it is in the system already (then [`Registry::extend_scope`]).
     pub fn place(&self, host: &str, system: &str, scope: &PlacementScope) -> Result<bool> {
-        self.mutate(|st, now| {
-            let i = divisible(st, host)?;
-            system_index(st, system)?;
-            let scope = scope.checked(st.hosts[i].kind)?;
-            if st.hosts[i].systems.iter().any(|s| s == system) {
-                return Ok(false);
-            }
-            st.hosts[i].systems.push(system.to_string());
-            push_change(st, now, ChangeKind::HostAssigned { host: host.to_string(), system: system.to_string() });
-            let says_so = scope.suggests_production();
-            write_scope(st, i, system, scope, now);
-            suggest(st, i, Some(system), says_so, now);
-            Ok(true)
-        })
+        self.mutate(|st, now| place_in(st, now, host, system, scope))
     }
 
     /// The person sets the scope of a placement; an empty one is the whole record.
@@ -769,34 +841,7 @@ impl Registry {
 
     /// Adds to the scope of a placement and takes nothing away: what an agent may do.
     pub fn extend_scope(&self, host: &str, system: &str, add: &PlacementScope) -> Result<ScopeChange> {
-        self.mutate(|st, now| {
-            let i = divisible(st, host)?;
-            placed(st, i, system)?;
-            let add = add.checked(st.hosts[i].kind)?;
-            let current = st.hosts[i].scope(system);
-            if current.is_empty() {
-                return Ok(ScopeChange::WholeRecord);
-            }
-            if let Some(k) = add.tags.iter().find(|(k, v)| current.tags.get(*k).is_some_and(|c| c != *v)).map(|(k, _)| k.clone()) {
-                return Ok(ScopeChange::OtherTagValue(k));
-            }
-            // Another region or tag next to an account's empty half would narrow the scope as well: no region means
-            // every region, and each further tag excludes resources.
-            if (current.regions.is_empty() && !add.regions.is_empty()) || add.tags.keys().any(|k| !current.tags.contains_key(k)) {
-                return Ok(ScopeChange::WholeRecord);
-            }
-            let scope = current.union(&add).checked(st.hosts[i].kind)?;
-            if scope == current {
-                return Ok(ScopeChange::Unchanged);
-            }
-            // Only what is new can suggest the mark: one that the person removed does not return for an old name.
-            let new = PlacementScope { namespaces: scope.namespaces.iter().filter(|n| !current.namespaces.contains(n)).cloned().collect(), ..PlacementScope::default() };
-            write_scope(st, i, system, scope.clone(), now);
-            if new.suggests_production() {
-                suggest(st, i, Some(system), true, now);
-            }
-            Ok(ScopeChange::Extended(scope))
-        })
+        self.mutate(|st, now| extend_scope_in(st, now, host, system, add))
     }
 
     /// The person marks the record (`system` `None`) or one placement as production, or removes the mark or the suggestion.

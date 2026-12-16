@@ -10,6 +10,8 @@ use partnerit_classify::cloud::CloudRisk;
 use partnerit_classify::Dialect;
 use partnerit_gate::measure::ClusterName;
 
+use crate::launch::LaunchScope;
+
 /// Longest time a command waits until a changed configuration file was read: the hook bridge gives the whole answer 5 s.
 pub(crate) const REFRESH_LIMIT: Duration = Duration::from_millis(2500);
 
@@ -27,9 +29,17 @@ pub trait ClusterKnowledge: Send + Sync {
     fn refresh(self: Arc<Self>) -> Option<Pin<Box<dyn Future<Output = ()> + Send>>>;
 
     /// The correction of a command line that leaves the choice of the cluster to the current context. A help, not a guard:
-    /// in doubt `None`.
-    fn correct(&self, line: &str, dialect: Dialect, cwd: Option<&str>) -> Option<Correction>;
+    /// in doubt `None`. `scope` is the launch's: only what it may see is named, and a command for a target of another
+    /// workspace is corrected too.
+    fn correct(&self, line: &str, dialect: Dialect, cwd: Option<&str>, scope: &LaunchScope) -> Option<Correction>;
 
-    /// The cluster of each held command of the line that runs on this machine. From memory.
+    /// The cluster of each held command of the line that runs on this machine. From memory. It is for the question to the
+    /// person, who sees everything.
     fn clusters(&self, line: &str, dialect: Dialect, cwd: Option<&str>) -> Vec<(CloudRisk, ClusterName)>;
+
+    /// A text about a held command (the refusal in the hook, the result of `approval_wait`) as the agent may read it. It is
+    /// made from the question to the person, so it can name systems outside the launch's workspace.
+    fn for_agent(&self, text: String, _scope: &LaunchScope) -> String {
+        text
+    }
 }

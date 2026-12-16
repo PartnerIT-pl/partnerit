@@ -464,7 +464,8 @@ impl Registry {
     /// Takes over what the server has. Nothing is added to the change list: the cores that made the changes sent them. The
     /// server's value of a field wins when its time is equal to or later than the local one, so a local change that is not
     /// sent yet stays. Workspaces the server does not list stay too, for the same reason. An entry that fails the checks is
-    /// skipped, and so is a system this core does not have. Returns whether anything changed.
+    /// skipped (a time is written exactly as this crate writes it, in UTC with milliseconds), and so is a system this core does
+    /// not have. Returns whether anything changed.
     pub fn sync_workspaces(&self, from: &WorkspaceDownload) -> Result<bool> {
         let id = |s: &str| check_uuid(s).ok();
         // `Some(None)`: no identifier was given; `None`: a bad one.

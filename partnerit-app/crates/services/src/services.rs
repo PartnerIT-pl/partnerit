@@ -1080,6 +1080,11 @@ impl Services {
                             layer.set_aws(partnerit_kb_tools::AwsSetup::following(setup, |k| std::env::var_os(k)));
                         }
                         // The pre-tool hook corrects a kubectl command without a context and names the cluster of a held one.
+                        let names = systems.clone();
+                        host.set_workspace_names(Arc::new(move |id| {
+                            let tree = names.workspace_tree();
+                            tree.effective(id).and_then(|w| tree.name(w)).map(str::to_string)
+                        }));
                         host.set_cluster_knowledge(Arc::new(partnerit_kb_tools::ClusterGuide(layer.clone())));
                         let me = self.me.clone();
                         layer.on_new_host(Arc::new(move |host| announce_recorded(&me, host)));
@@ -1139,7 +1144,7 @@ impl Services {
         );
         agents.set_displays(display.clone());
         if let Some(layer) = knowledge.clone() {
-            agents.set_core_instructions(Box::new(move || layer.start_text()));
+            agents.set_core_instructions(Box::new(move |scope| layer.start_text(scope)));
         }
         // The end of a launch returns the person's sessions handed to its conversation (job-w646.3) and closes its open
         // requests, which ends their questions (`handover.rs`).

@@ -109,23 +109,9 @@ pub trait SessionSource: Send + Sync {
     }
 }
 
-/// The host part of `host:port`, `[v6]:port`, a bare host or an origin (`https://host:8443`), in lower case and without
-/// brackets; `None` when nothing is left.
-pub fn host_part(address: &str) -> Option<String> {
-    let a = address.trim();
-    let a = a.split_once("://").map_or(a, |(_, rest)| rest);
-    let a = a.split(['/', '?', '#']).next().unwrap_or("");
-    let a = a.rsplit_once('@').map_or(a, |(_, h)| h);
-    let host = if let Some(rest) = a.strip_prefix('[') {
-        rest.split_once(']').map_or(rest, |(h, _)| h)
-    } else if a.matches(':').count() == 1 {
-        a.split_once(':').map_or(a, |(h, _)| h)
-    } else {
-        a
-    };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
-}
+/// The rule by which an address names a host. The registry has it, because the question whether an agent may connect to an
+/// address uses the same one.
+pub use partnerit_systems::host_part;
 
 /// A name or address of this computer (`localhost`, `127.0.0.0/8`, `::1`): no host of the registry.
 pub fn is_loopback(host: &str) -> bool {

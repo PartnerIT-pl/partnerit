@@ -12,6 +12,8 @@
 //!   [`lease::LeaseCtx`]), including the hand-over of a person session ([`lease::LeaseBook::hand_over`]).
 //! - [`person`]: what the hand-over tool `session_request` asks of each family ([`person::PersonSessions`], design
 //!   job-w646.1 7.2).
+//! - [`workspace`]: the question before an agent of a workspace works on a host of another one
+//!   ([`workspace::WorkspaceGate`]).
 //!
 //! What stays with a family: its audit record kinds and texts (`ssh_…`, `rdp_…`, `vnc_…`, `web_…`), its exit codes,
 //! the message of a refused lease and of a takeover, and the SSH tools' terminal-specific cuts (`cut_tail`, `screen`,
@@ -21,3 +23,4 @@ pub mod lease;
 pub mod attempt;
 pub mod person;
 pub mod shield;
+pub mod workspace;

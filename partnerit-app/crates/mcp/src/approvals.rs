@@ -17,7 +17,7 @@
 //! working directory the CLI reports is the strongest check available here. A risky command with a secret on its line is refused, not
 //! held: a secret is never shown for approval (plan, secret leak table).
 
-use crate::registry::{CallContext, Registry, RegistryError, ToolError, ToolOutput, ToolSpec};
+use crate::registry::{CallContext, Reach, Registry, RegistryError, ToolError, ToolOutput, ToolSpec};
 use partnerit_approvals::{Approvals, HoldError, HoldSpec, State, Status};
 use partnerit_classify::cloud::CloudRisk;
 use partnerit_classify::posix::PosixRisk;
@@ -57,6 +57,7 @@ pub(crate) fn register(registry: &Registry, approvals: Arc<Approvals>) -> Result
                 "required": ["approval"],
                 "additionalProperties": false,
             }),
+            reach: Reach::NoTarget,
         },
         Arc::new(move |ctx: CallContext, args: Map<String, Value>| {
             let approvals = approvals.clone();

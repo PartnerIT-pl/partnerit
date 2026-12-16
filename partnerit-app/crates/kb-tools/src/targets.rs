@@ -19,7 +19,7 @@ use partnerit_classify::cloud::{kube_commands, Choice, CloudRisk, CloudTool, Kub
 use partnerit_classify::Dialect;
 use partnerit_gate::measure::ClusterName;
 use partnerit_kb::{kubernetes as k8s, rights_in_scope, Fact, Value};
-use partnerit_mcp::{ClusterKnowledge, Correction};
+use partnerit_mcp::{ClusterKnowledge, Correction, LaunchScope};
 use partnerit_systems::Host;
 
 use crate::kube::{Asker, ContextView, LinkedContext, LinkedSystem};
@@ -142,7 +142,8 @@ impl KnowledgeLayer {
 
     /// The part of the start instructions about the clusters and the cloud accounts of this core; `None` when the core has no
     /// context and no profile at all. The linked ones are in one index, within the limits of one.
-    pub fn start_text(&self) -> Option<String> {
+    /// `scope` is the launch's. It does not change the text yet: no agent can be started in a workspace so far.
+    pub fn start_text(&self, _scope: &LaunchScope) -> Option<String> {
         let linked = self.index();
         let accounts = self.account_index();
         let unlinked: Vec<String> = self.unlinked_text().into_iter().chain(self.unlinked_profiles_text()).collect();
@@ -525,7 +526,7 @@ impl ClusterKnowledge for ClusterGuide {
         }))
     }
 
-    fn correct(&self, line: &str, dialect: Dialect, cwd: Option<&str>) -> Option<Correction> {
+    fn correct(&self, line: &str, dialect: Dialect, cwd: Option<&str>, _scope: &LaunchScope) -> Option<Correction> {
         self.0.correct_command(line, dialect, cwd)
     }
 

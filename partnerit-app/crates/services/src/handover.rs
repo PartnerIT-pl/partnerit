@@ -677,6 +677,7 @@ pub fn register_tool(registry: &Registry, handover: &Arc<HandOver>) -> Result<()
                 "required": ["protocol", "session", "purpose"],
                 "additionalProperties": false,
             }),
+            reach: partnerit_mcp::Reach::Connects,
         },
         handler,
     )

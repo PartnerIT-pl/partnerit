@@ -7,7 +7,7 @@ use crate::hooks::{
     PromptFilter, ShellProgramPolicy,
 };
 use crate::launch::{CliKind, GuardState, LaunchSecrets, LaunchTable, RegisterError};
-use crate::registry::{CallContext, Registry, ToolOutput, ToolSpec};
+use crate::registry::{CallContext, Reach, Registry, ToolOutput, ToolSpec};
 use crate::secret_hooks::{audit_fields, SecretHooks};
 use partnerit_audit::{Context, Event, Outcome, Writer};
 use partnerit_secrets::{Incident, IncidentSink};
@@ -142,6 +142,8 @@ pub struct Host {
     call_check: std::sync::OnceLock<CallCheck>,
     /// What is known about the clusters behind shell commands, once set (job-iwj4.5).
     clusters: std::sync::OnceLock<Arc<dyn ClusterKnowledge>>,
+    /// Finds the name of a workspace, once set ([`Host::set_workspace_names`]).
+    workspace_names: Arc<std::sync::OnceLock<WorkspaceNames>>,
     /// The secret checks of the hook events (work package 6.2).
     secrets: SecretHooks,
     /// Where the incidents of the hook routes go (default: the audit log).
@@ -154,6 +156,9 @@ pub const STATUS_TOOL: &str = "partnerit_status";
 /// A check run before every tool call ([`Host::set_call_check`]): `Ok` when work may start now, else the English text
 /// for the agent. The window passes its login gate here, so a call without a valid ticket is refused.
 pub type CallCheck = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// The name of the workspace that an identifier means now ([`Host::set_workspace_names`]).
+pub type WorkspaceNames = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// The error code of a tool call refused by the [`CallCheck`] (in the audit record and the tool error).
 pub const CALL_REFUSED: &str = "work_refused";
@@ -187,10 +192,12 @@ impl Host {
             approvals: std::sync::OnceLock::new(),
             call_check: std::sync::OnceLock::new(),
             clusters: std::sync::OnceLock::new(),
+            workspace_names: Default::default(),
             secrets: SecretHooks::default(),
             incidents: RwLock::new(sink),
         });
         let version = host.config.app_version.clone();
+        let names = host.workspace_names.clone();
         host.registry
             .register(
                 ToolSpec {
@@ -201,10 +208,15 @@ impl Host {
                                   no parameters."
                         .into(),
                     input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+                    reach: Reach::NoTarget,
                 },
                 Arc::new(move |ctx: CallContext, _args| {
                     let version = version.clone();
-                    Box::pin(async move { Ok(status_output(&ctx, &version)) })
+                    let names = names.clone();
+                    Box::pin(async move {
+                        let name = ctx.scope.workspace.as_deref().and_then(|id| names.get().and_then(|f| f(id)));
+                        Ok(status_output(&ctx, &version, name))
+                    })
                 }),
             )
             .expect("partnerit_status registers on an empty registry");
@@ -244,6 +256,11 @@ impl Host {
     /// command without a context, and the cluster's name for a held command. Set once.
     pub fn set_cluster_knowledge(&self, clusters: Arc<dyn ClusterKnowledge>) -> bool {
         self.clusters.set(clusters).is_ok()
+    }
+
+    /// Sets where `partnerit_status` finds the name of the launch's workspace. Set once.
+    pub fn set_workspace_names(&self, names: WorkspaceNames) -> bool {
+        self.workspace_names.set(names).is_ok()
     }
 
     /// Before a pre-tool event is decided: a kubeconfig that changed is read again, so that a context which was pointed at
@@ -296,6 +313,11 @@ impl Host {
     /// Registers a launch and returns its credentials for the launch directory.
     pub fn register_launch(&self, conversation: &ConversationId, cli: CliKind) -> Result<LaunchSecrets, RegisterError> {
         self.launches.register(conversation, cli)
+    }
+
+    /// As [`Host::register_launch`], in a workspace ([`LaunchTable::register_in`]).
+    pub fn register_launch_in(&self, conversation: &ConversationId, cli: CliKind, workspace: Option<String>) -> Result<LaunchSecrets, RegisterError> {
+        self.launches.register_in(conversation, cli, workspace)
     }
 
     /// The guard state of an active launch.
@@ -504,8 +526,10 @@ impl Host {
             }
             Ok(crate::registry::Resolved { handler, args, .. }) => {
                 let guard = self.guard_state(conversation).unwrap_or_default();
-                let cctx = CallContext { conversation: conversation.clone(), cli, guard, call_id: call_id.clone() };
+                let scope = self.launches.scope(conversation);
+                let cctx = CallContext { conversation: conversation.clone(), cli, guard, call_id: call_id.clone(), scope: scope.clone() };
                 match handler(cctx, args).await {
+                    Ok(ToolOutput { text }) if name == crate::approvals::APPROVAL_WAIT_TOOL => (self.for_agent(text, &scope), Outcome::Ok),
                     Ok(ToolOutput { text }) => (text, Outcome::Ok),
                     Err(e) => (e.message, Outcome::Error { code: e.code }),
                 }
@@ -615,7 +639,7 @@ impl Host {
                 let cwd = tool.cwd.clone().or_else(|| self.launches.directory(&conversation));
                 // Before the approval gate: the person is not asked about a command that does not say its cluster.
                 let correction = match (&denied, &pd.decision, &tool.command, self.clusters.get()) {
-                    (None, Decision::Allow, Some(cmd), Some(c)) => c.correct(cmd, crate::hooks::line_dialect(&tool), cwd.as_deref()),
+                    (None, Decision::Allow, Some(cmd), Some(c)) => c.correct(cmd, crate::hooks::line_dialect(&tool), cwd.as_deref(), &self.launches.scope(&conversation)),
                     _ => None,
                 };
                 match (denied, &pd.decision, &tool.command, self.approvals.get()) {
@@ -747,6 +771,14 @@ impl Host {
 }
 
 impl Host {
+    /// [`ClusterKnowledge::for_agent`], when there is a knowledge layer.
+    fn for_agent(&self, text: String, scope: &crate::launch::LaunchScope) -> String {
+        match self.clusters.get() {
+            Some(c) => c.for_agent(text, scope),
+            None => text,
+        }
+    }
+
     /// The approval gate's part of a pre-tool decision; `None` leaves the program rule's decision.
     fn local_gate(
         &self,
@@ -770,7 +802,7 @@ impl Host {
                 data.insert("gate".into(), json!("held"));
                 data.insert("approval".into(), json!(approval));
                 data.insert("risks".into(), json!(risks));
-                Some(Decision::Deny { reason: message })
+                Some(Decision::Deny { reason: self.for_agent(message, &self.launches.scope(conversation)) })
             }
             LocalGate::Secret { rule } => {
                 data.insert("gate".into(), json!("refused_secret"));
@@ -827,8 +859,8 @@ fn summarise(args: &Map<String, Value>) -> String {
     s
 }
 
-fn status_output(ctx: &CallContext, version: &str) -> ToolOutput {
-    let v = json!({
+fn status_output(ctx: &CallContext, version: &str, workspace_name: Option<String>) -> ToolOutput {
+    let mut v = json!({
         "conversation": ctx.conversation.as_str(),
         "cli": ctx.cli.as_str(),
         "application": "PartnerIT",
@@ -836,6 +868,10 @@ fn status_output(ctx: &CallContext, version: &str) -> ToolOutput {
         "guarded": ctx.guard.guarded(),
         "not_guarded_because": ctx.guard.missing(),
     });
+    if let Some(id) = &ctx.scope.workspace {
+        // Without a name: the workspace was deleted at the top level, or nothing finds names here.
+        v["workspace"] = json!({"id": id, "name": workspace_name});
+    }
     ToolOutput::text(serde_json::to_string_pretty(&v).unwrap_or_default())
 }
 
@@ -880,7 +916,7 @@ mod tests {
         fn refresh(self: Arc<Self>) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
             None
         }
-        fn correct(&self, line: &str, _: partnerit_classify::Dialect, cwd: Option<&str>) -> Option<crate::Correction> {
+        fn correct(&self, line: &str, _: partnerit_classify::Dialect, cwd: Option<&str>, _: &crate::LaunchScope) -> Option<crate::Correction> {
             assert_eq!(cwd, Some("/srv/fake"));
             (!line.contains("--context")).then(|| crate::Correction { reason: "no_context", message: "Nothing ran. Add --context.".into() })
         }
@@ -925,6 +961,85 @@ mod tests {
         }
         let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
         assert_eq!(log.matches("\"cluster_check\":\"no_context\"").count(), 5);
+    }
+
+    /// The scope comes from the launch's row at the moment of the call; a conversation without a launch has none.
+    #[tokio::test]
+    async fn a_tool_call_carries_the_scope_of_its_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let spec = ToolSpec { name: "fake_scope".into(), description: "test".into(), input_schema: json!({"type": "object", "properties": {}}), reach: Reach::Registry };
+        host.registry
+            .register(
+                spec,
+                Arc::new(move |ctx, _| {
+                    s.lock().unwrap().push(ctx.scope);
+                    Box::pin(async { Ok(ToolOutput::text("ok")) })
+                }),
+            )
+            .unwrap();
+        assert!(host.set_workspace_names(Arc::new(|id| (id == "ws-a").then(|| "Client X".to_string()))));
+        let (scoped, free) = (ConversationId::native("conv-in-a").unwrap(), ConversationId::native("conv-free").unwrap());
+        host.register_launch_in(&scoped, CliKind::Claude, Some("ws-a".into())).unwrap();
+        host.register_launch(&free, CliKind::Claude).unwrap();
+        host.call_tool(&scoped, CliKind::Claude, "fake_scope", None).await;
+        assert!(host.launches().grant(&scoped, &["host-b".into()]));
+        host.call_tool(&scoped, CliKind::Claude, "fake_scope", None).await;
+        host.call_tool(&free, CliKind::Claude, "fake_scope", None).await;
+        let of = |granted: &[&str]| crate::LaunchScope { workspace: Some("ws-a".into()), granted: granted.iter().map(|g| g.to_string()).collect() };
+        assert_eq!(*seen.lock().unwrap(), [of(&[]), of(&["host-b"]), crate::LaunchScope::default()]);
+
+        let (text, _) = host.call_tool(&scoped, CliKind::Claude, STATUS_TOOL, None).await;
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["workspace"], json!({"id": "ws-a", "name": "Client X"}));
+        let (text, _) = host.call_tool(&free, CliKind::Claude, STATUS_TOOL, None).await;
+        assert!(!text.contains("workspace"), "{text}");
+    }
+
+    /// The knowledge layer gets the launch's scope with each shell command, and the last word on the text of a hold.
+    #[tokio::test]
+    async fn the_hook_gives_the_scope_to_the_knowledge_layer_and_the_agent_its_text() {
+        struct Scoped;
+        impl ClusterKnowledge for Scoped {
+            fn refresh(self: Arc<Self>) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+                None
+            }
+            fn correct(&self, line: &str, _: partnerit_classify::Dialect, _: Option<&str>, scope: &crate::LaunchScope) -> Option<crate::Correction> {
+                (scope.workspace.is_some() && line.contains("other")).then(|| crate::Correction { reason: "outside_workspace", message: "Nothing ran.".into() })
+            }
+            fn clusters(&self, line: &str, d: partnerit_classify::Dialect, cwd: Option<&str>) -> Vec<(partnerit_classify::CloudRisk, partnerit_gate::measure::ClusterName)> {
+                FakeClusters.clusters(line, d, cwd)
+            }
+            fn for_agent(&self, text: String, scope: &crate::LaunchScope) -> String {
+                if scope.workspace.is_some() { text.replace("Web shop", "another system") } else { text }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let (approvals, panel) = partnerit_approvals::Approvals::new(host.audit.clone(), partnerit_approvals::Config::new(Arc::new(crate::PassThroughRedactor), None));
+        host.enable_approvals(approvals).unwrap();
+        host.set_cluster_knowledge(Arc::new(Scoped));
+        for (name, workspace, sees) in [("conv-hook-in-a", Some("ws-a".to_string()), false), ("conv-hook-free", None, true)] {
+            let conv = ConversationId::native(name).unwrap();
+            let secrets = host.register_launch_in(&conv, CliKind::Claude, workspace).unwrap();
+            let ask = |line: &str| host.handle_hook(secrets.hook_key(), CliKind::Claude, "PreToolUse", json!({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": "/srv/fake"}).to_string().as_bytes());
+            assert_eq!(ask("kubectl --context other get pods") == Decision::Allow, sees);
+            let Decision::Deny { reason } = ask("kubectl --context prod delete ns shop") else { panic!("not held") };
+            assert_eq!(reason.contains("Web shop"), sees, "{reason}");
+            let held = panel.pending().remove(0);
+            for _ in 0..100 {
+                if !panel.pending()[0].measuring {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(panel.pending()[0].summary.contains("Web shop"), "the person reads the name");
+            let args = json!({"approval": held.id.as_str(), "timeout_s": 1}).as_object().cloned();
+            let (text, _) = host.call_tool(&conv, CliKind::Claude, crate::approvals::APPROVAL_WAIT_TOOL, args).await;
+            assert_eq!(text.contains("Web shop"), sees, "{text}");
+            panel.decide(&held.id, partnerit_approvals::PanelDecision::Cancel).unwrap();
+        }
     }
 
     #[tokio::test]

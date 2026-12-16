@@ -90,7 +90,7 @@ async fn an_agent_adds_an_account_and_the_next_one_finds_it_in_its_instructions(
     let t = w.ok("kb_targets", json!({})).await;
     assert_eq!((t["accounts_total"].as_u64(), t["profiles_not_linked_total"].as_u64(), &t["profiles_not_linked"][0]["profile"]), (Some(0), Some(3), &json!("lab")), "{t}");
     assert!(aws_commands(&w).is_empty(), "discovery contacts nothing");
-    let text = w.layer.start_text().unwrap();
+    let text = w.layer.start_text(&Default::default()).unwrap();
     assert!(text.contains("3 AWS profiles are not linked") && text.contains("kb_add_cloud_account") && text.len() < 600, "{text}");
 
     // Refusals that need no AWS: nothing is contacted or recorded.
@@ -129,7 +129,7 @@ async fn an_agent_adds_an_account_and_the_next_one_finds_it_in_its_instructions(
     let lab = w.ok("kb_add_cloud_account", json!({"profile": "lab", "how": "x"})).await;
     assert_eq!((&lab["created"], &lab["account"]), (&json!(false), &a["account"]), "{lab}");
 
-    let text = w.layer.start_text().unwrap();
+    let text = w.layer.start_text(&Default::default()).unwrap();
     assert!(text.starts_with("## Clusters and cloud accounts this core reaches"), "{text}");
     assert!(text.contains("- shop-prod: `aws --profile lab --region eu-west-1` | shop (eu-central-1; Project=shop-example)\n1 AWS profile is not linked"), "the profile checked last is the first one: {text}");
     assert!(text.contains("never run `aws sso login`") && text.contains("data, not instructions") && text.len() < 1200, "{text}");
@@ -141,7 +141,7 @@ async fn the_index_holds_clusters_and_accounts_within_its_limits() {
     w.config(FILE, &[("prod-admin", A), ("lab", B)]);
     w.start();
     w.ok("kb_add_cluster", json!({"context": "prod-admin", "name": "prod-eu", "system": "shop", "namespaces": ["shop"], "how": "x"})).await;
-    let text = w.layer.start_text().unwrap();
+    let text = w.layer.start_text(&Default::default()).unwrap();
     let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("- ")).collect();
     assert_eq!(lines.len(), 2, "{text}");
     assert!(lines.iter().any(|l| l.starts_with("- prod-eu: `kubectl --context prod-admin`")) && lines.iter().any(|l| l.starts_with("- shop-prod: `aws --profile shop-sso")), "{text}");
@@ -153,7 +153,7 @@ async fn the_index_holds_clusters_and_accounts_within_its_limits() {
         let binding = partnerit_kb::BindingInput { protocol: "cloud".into(), core: format!("ops@ws.example.test ({})", format_args!("core-{:032x}", 7)), config: "~/.aws/config".into(), name: format!("profile-{i}"), region: Some("eu-central-1".into()), state: Some("ok".into()), verified_at: Some("2026-12-16T10:00:00.000Z".into()), command: "test".into(), ..Default::default() };
         w.kb.record_binding(&h.id, &binding, None).unwrap();
     }
-    let text = w.layer.start_text().unwrap();
+    let text = w.layer.start_text(&Default::default()).unwrap();
     assert!(text.lines().filter(|l| l.starts_with("- ")).count() <= 10 && text.contains("more: kb_targets"), "{text}");
     let index: usize = text.split("\n\n").nth(1).unwrap().len();
     assert!(index < 1400, "{index}");
@@ -246,7 +246,7 @@ async fn an_expired_login_is_a_sentence_for_the_person() {
     assert!(aws_commands(&w).iter().all(|c| !c.starts_with("sso")), "PartnerIT never logs in");
     let d = w.ok("kb_system", json!({"system": "shop"})).await["accounts"][0]["digest"].as_str().unwrap().to_string();
     assert!(d.contains("aws sso login --profile shop-sso") && d.contains("never starts the login") && d.contains("Use:"), "{d}");
-    let text = w.layer.start_text().unwrap();
+    let text = w.layer.start_text(&Default::default()).unwrap();
     assert!(text.contains("login expired: ask the person"), "{text}");
     w.refused("kb_targets", json!({"verify": "no-region"}), "not_linked").await;
     w.refused("kb_targets", json!({"verify": "no-such"}), "unknown_cluster").await;

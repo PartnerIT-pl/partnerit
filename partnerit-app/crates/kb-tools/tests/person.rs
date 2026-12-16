@@ -380,7 +380,7 @@ async fn a_retired_binding_unlinks_the_context_and_a_new_link_brings_it_back() {
     let v = w.layer.targets_view(true).await;
     assert!(v.records[0].ways.is_empty() && v.records[0].gone_ways.is_empty(), "no longer a way in of this core");
     assert_eq!(v.contexts_free.iter().map(|c| c.context.as_str()).collect::<Vec<_>>(), ["prod"], "the context is offered again");
-    assert_eq!(w.layer.start_text().map(|t| t.contains("kubectl --context prod")), Some(false));
+    assert_eq!(w.layer.start_text(&Default::default()).map(|t| t.contains("kubectl --context prod")), Some(false));
     // Linking it again reaches the same record; the way in must be there again.
     let (again, created, _) = linked(w.layer.link_context_by_person(BY, &context_input("prod")).await.unwrap());
     assert!(!created && again.record_id == row.record_id);

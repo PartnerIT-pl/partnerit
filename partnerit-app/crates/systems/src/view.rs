@@ -1,0 +1,428 @@
+//! The registry as an agent may see it.
+//!
+//! The code of the agents' tools holds an [`AgentRegistry`] and not a [`Registry`]. What it reads for an agent it reads
+//! through [`AgentRegistry::view`], which is made from the scope of the launch: its workspace and the hosts the person
+//! allowed it to connect to. The source is filtered, not the text of an answer, so counts, suggestions and refusals are
+//! right too. [`AgentRegistry::person`] is the whole registry: for the window, for the application's own work (documents,
+//! reachability, merges), and nothing of it goes to an agent.
+//!
+//! The scope is read again at each call: when a person moves a system out, the agent loses it with its next call.
+//!
+//! - Without a workspace a view is the whole registry, exactly as before there were workspaces.
+//! - A system is in view when its workspace is the scope's or below it. One in no workspace is not.
+//! - A host is in view when one of its systems is, or, while it is in no system, when its own workspace is.
+//! - A host the person allowed ([`Standing::Granted`]) is in view as a machine only: without its systems, scopes and marks
+//!   in them, and without who added it. It looks like a host in no system, so ask [`View::standing`] before saying so.
+//! - A host that is in view shows only those of its systems that are in view too.
+//! - What is added through a view starts in its workspace, and an outside record is neither returned nor changed: it does
+//!   not exist for the caller ([`Error::UnknownHost`], [`Error::UnknownSystem`]), except where silence would mislead
+//!   ([`Error::OutsideWorkspace`]).
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use crate::cluster::{account_index, add_account_in, add_cluster_in, clusters_matching, extend_scope_in, place_in, NewRecord};
+use crate::cluster::{AccountAddition, AccountEvidence, Adder, ClusterAddition, ClusterEvidence, ClusterObservation, PlacementScope, Provider, ScopeChange};
+use crate::error::{Error, Result};
+use crate::model::{Evidence, Host, HostAddition, Observation, System, SystemAddition};
+use crate::store::State;
+use crate::workspace::{stored_of_host, Tree};
+use crate::{add_host_in, add_system_in, assign_in, check_evidence, host_index, match_machine, observe_in, MachineMatch, NewHost, NewSystem, Registry};
+
+/// The registry for the code that answers agents; see the module.
+#[derive(Clone)]
+pub struct AgentRegistry {
+    registry: Arc<Registry>,
+}
+
+impl AgentRegistry {
+    pub fn new(registry: Arc<Registry>) -> AgentRegistry {
+        AgentRegistry { registry }
+    }
+
+    /// The whole registry. Never for what an agent reads or names.
+    pub fn person(&self) -> &Arc<Registry> {
+        &self.registry
+    }
+
+    /// The registry as a launch sees it: `workspace` is the launch's workspace (`None`: it sees everything), `granted` the
+    /// hosts the person allowed it.
+    pub fn view(&self, workspace: Option<&str>, granted: &[String]) -> View {
+        View { registry: self.registry.clone(), workspace: workspace.map(str::to_string), granted: granted.iter().cloned().collect() }
+    }
+}
+
+/// Why a host is in a view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// It is in the workspace, or the view has no workspace.
+    InScope,
+    /// The person allowed the agent to connect to it; it is in another workspace or in none.
+    Granted,
+}
+
+/// The systems and the hosts of a view, read at one moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Catalog {
+    pub systems: Vec<System>,
+    pub hosts: Vec<Host>,
+}
+
+/// Which records some evidence is about, without changing anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recognised {
+    /// The evidence has no fingerprint: the machine is not known to be any record.
+    Unidentified,
+    /// No record matches: adding it makes a new one, in the view's workspace.
+    Unknown,
+    /// The records it may be are all in view; the first is the one the registry would take.
+    Visible(Vec<Host>),
+    /// It is, or may be, one of these records outside the view. Whole records, for the question to the person: nothing of
+    /// them goes to the agent.
+    Outside(Vec<Host>),
+}
+
+/// The registry as one launch sees it; see the module.
+#[derive(Clone)]
+pub struct View {
+    registry: Arc<Registry>,
+    workspace: Option<String>,
+    granted: HashSet<String>,
+}
+
+/// A view at one state of the registry.
+struct Sight<'a> {
+    view: &'a View,
+    tree: Tree,
+}
+
+impl Sight<'_> {
+    fn holds(&self, stored: Option<&str>) -> bool {
+        match (&self.view.workspace, stored) {
+            (None, _) => true,
+            (Some(scope), Some(id)) => self.tree.within(id, scope),
+            (Some(_), None) => false,
+        }
+    }
+
+    fn system(&self, s: &System) -> bool {
+        self.holds(s.workspace.as_deref())
+    }
+
+    fn standing(&self, st: &State, h: &Host) -> Option<Standing> {
+        if self.view.workspace.is_none() || stored_of_host(st, h).into_iter().any(|w| self.holds(w)) {
+            Some(Standing::InScope)
+        } else {
+            self.view.granted.contains(&h.id).then_some(Standing::Granted)
+        }
+    }
+
+    /// The host as the view shows it; `None` when it is not in view.
+    fn show(&self, st: &State, h: &Host) -> Option<Host> {
+        let standing = self.standing(st, h)?;
+        let mut shown = h.clone();
+        if self.view.workspace.is_none() {
+            return Some(shown);
+        }
+        let seen: HashSet<&str> = st.systems.iter().filter(|s| self.system(s)).map(|s| s.id.as_str()).collect();
+        shown.systems.retain(|s| seen.contains(s.as_str()));
+        shown.scopes.retain(|s, _| seen.contains(s.as_str()));
+        shown.production_in.retain(|s, _| seen.contains(s.as_str()));
+        if !self.holds(h.workspace.as_deref()) {
+            (shown.workspace, shown.workspace_at) = (None, None);
+        }
+        if standing == Standing::Granted {
+            // The words of another agent, which say what the host belongs to.
+            shown.added_by_agent = None;
+        }
+        Some(shown)
+    }
+
+    fn show_all(&self, st: &State, list: Vec<Host>) -> Vec<Host> {
+        list.iter().filter_map(|h| self.show(st, h)).collect()
+    }
+
+    fn recognised(&self, st: &State, matched: Vec<usize>) -> Recognised {
+        if matched.is_empty() {
+            return Recognised::Unknown;
+        }
+        let outside: Vec<Host> = matched.iter().map(|&i| &st.hosts[i]).filter(|h| self.standing(st, h).is_none()).cloned().collect();
+        if outside.is_empty() {
+            Recognised::Visible(matched.iter().filter_map(|&i| self.show(st, &st.hosts[i])).collect())
+        } else {
+            Recognised::Outside(outside)
+        }
+    }
+
+    fn machine(&self, st: &State, evidence: &Evidence) -> Recognised {
+        if evidence.fingerprints.is_empty() {
+            return Recognised::Unidentified;
+        }
+        let matched = match match_machine(st, evidence, &|h| self.standing(st, h).is_some()) {
+            MachineMatch::Fingerprint { hosts, .. } => hosts,
+            MachineMatch::KeyChanged(i) | MachineMatch::Added(i) => vec![i],
+            MachineMatch::Nothing => Vec::new(),
+        };
+        self.recognised(st, matched)
+    }
+
+    fn system_named(&self, st: &State, id: &str) -> Result<()> {
+        st.systems.iter().find(|s| s.id == id && self.system(s)).map(|_| ()).ok_or_else(|| Error::UnknownSystem(id.to_string()))
+    }
+
+    /// A host and a system that an agent may join: both in the workspace. A host of another workspace would be in two
+    /// afterwards, which only the person decides.
+    fn may_place(&self, st: &State, host: &str, system: &str) -> Result<()> {
+        match self.standing(st, &st.hosts[host_index(st, host)?]) {
+            None => return Err(Error::UnknownHost(host.to_string())),
+            Some(Standing::Granted) => return Err(Error::OutsideWorkspace),
+            Some(Standing::InScope) => {}
+        }
+        self.system_named(st, system)
+    }
+}
+
+impl View {
+    /// The workspace of the launch; `None`: the view is the whole registry.
+    pub fn workspace(&self) -> Option<&str> {
+        self.workspace.as_deref()
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&State, &Sight<'_>) -> R) -> R {
+        self.registry.read(|st| f(st, &Sight { view: self, tree: st.tree() }))
+    }
+
+    /// A change by the agent. `f` gets the view as it is before the change, with a copy of the state it is about.
+    fn change<R>(&self, f: impl FnOnce(&mut State, &str, &State, &Sight<'_>) -> Result<R>) -> Result<R> {
+        self.registry.mutate(|st, now| {
+            let before = st.clone();
+            f(st, now, &before, &Sight { view: self, tree: before.tree() })
+        })
+    }
+
+    // ---- reading
+
+    pub fn systems(&self) -> Vec<System> {
+        self.read(|st, sight| st.systems.iter().filter(|s| sight.system(s)).cloned().collect())
+    }
+
+    pub fn system(&self, id: &str) -> Option<System> {
+        self.read(|st, sight| st.systems.iter().find(|s| s.id == id && sight.system(s)).cloned())
+    }
+
+    /// The system an agent names by its prefix or its identifier, in any letter case.
+    pub fn find_system(&self, name: &str) -> Option<System> {
+        self.read(|st, sight| st.systems.iter().find(|s| (s.prefix.eq_ignore_ascii_case(name) || s.id.eq_ignore_ascii_case(name)) && sight.system(s)).cloned())
+    }
+
+    /// Every record in view, of every kind.
+    pub fn hosts(&self) -> Vec<Host> {
+        self.read(|st, sight| st.hosts.iter().filter_map(|h| sight.show(st, h)).collect())
+    }
+
+    pub fn host(&self, id: &str) -> Option<Host> {
+        self.read(|st, sight| st.hosts.iter().find(|h| h.id == id).and_then(|h| sight.show(st, h)))
+    }
+
+    /// The record an agent names by its identifier or its short one, in any letter case.
+    pub fn find_host(&self, id: &str) -> Option<Host> {
+        self.read(|st, sight| st.hosts.iter().filter(|h| h.id.eq_ignore_ascii_case(id) || h.short_id().eq_ignore_ascii_case(id)).find_map(|h| sight.show(st, h)))
+    }
+
+    /// Why the host is in view; `None` when it is not, or there is no such host.
+    pub fn standing(&self, host: &str) -> Option<Standing> {
+        self.read(|st, sight| st.hosts.iter().find(|h| h.id == host).and_then(|h| sight.standing(st, h)))
+    }
+
+    /// The systems in view that the host is placed in, in placement order.
+    pub fn systems_of(&self, host: &str) -> Result<Vec<System>> {
+        self.read(|st, sight| {
+            let h = st.hosts.iter().find(|h| h.id == host).and_then(|h| sight.show(st, h)).ok_or_else(|| Error::UnknownHost(host.to_string()))?;
+            Ok(h.systems.iter().filter_map(|id| st.systems.iter().find(|s| s.id == *id).cloned()).collect())
+        })
+    }
+
+    pub fn hosts_of(&self, system: &str) -> Result<Vec<Host>> {
+        self.read(|st, sight| {
+            sight.system_named(st, system)?;
+            Ok(st.hosts.iter().filter(|h| h.systems.iter().any(|s| s == system)).filter_map(|h| sight.show(st, h)).collect())
+        })
+    }
+
+    pub fn catalog(&self) -> Catalog {
+        self.read(|st, sight| Catalog { systems: st.systems.iter().filter(|s| sight.system(s)).cloned().collect(), hosts: st.hosts.iter().filter_map(|h| sight.show(st, h)).collect() })
+    }
+
+    /// Whether the agent may use what the systems of a group (`area`) share: every one of them is in view. A group without a
+    /// system is nobody's, so only a view of everything has it.
+    pub fn has_area(&self, area: &str) -> bool {
+        self.read(|st, sight| {
+            let mut members = st.systems.iter().filter(|s| s.area.as_deref() == Some(area)).peekable();
+            self.workspace.is_none() || (members.peek().is_some() && members.all(|s| sight.system(s)))
+        })
+    }
+
+    // ---- the questions of the connect gate
+
+    /// The machines outside the view that were reached at `address` (`host:port`, a bare host or an origin; the port does not
+    /// count). Empty when nothing has to be asked: a machine in view has the address, or none has it. Whole records, for the
+    /// person.
+    pub fn outside(&self, address: &str) -> Vec<Host> {
+        let Some(wanted) = host_part(address) else { return Vec::new() };
+        self.read(|st, sight| {
+            // A cluster is never the far end of a session: its record has the address of its API server.
+            let there: Vec<&Host> = st.hosts.iter().filter(|h| h.is_host() && h.addresses.iter().any(|a| host_part(&a.address).as_deref() == Some(wanted.as_str()))).collect();
+            if there.iter().any(|h| sight.standing(st, h).is_some()) {
+                return Vec::new();
+            }
+            there.into_iter().cloned().collect()
+        })
+    }
+
+    /// Which record a session's evidence is about, by the rules of [`Registry::observe`] and without its changes. With several
+    /// candidates one outside is enough for [`Recognised::Outside`].
+    pub fn recognise(&self, evidence: &Evidence) -> Result<Recognised> {
+        let evidence = &evidence.without_secret_name();
+        check_evidence(evidence)?;
+        Ok(self.read(|st, sight| sight.machine(st, evidence)))
+    }
+
+    /// As [`View::recognise`], for a cluster.
+    pub fn recognise_cluster(&self, evidence: &ClusterEvidence) -> Recognised {
+        self.read(|st, sight| sight.recognised(st, clusters_matching(st, evidence)))
+    }
+
+    /// As [`View::recognise`], for a cloud account.
+    pub fn recognise_account(&self, evidence: &AccountEvidence) -> Recognised {
+        self.read(|st, sight| sight.recognised(st, account_index(st, evidence).into_iter().collect()))
+    }
+
+    // ---- what an agent adds
+
+    /// [`Registry::observe`] for a session of the agent: a new host starts in the workspace. A machine that is a record
+    /// outside is [`Error::OutsideWorkspace`], and nothing is recorded.
+    pub fn observe(&self, evidence: &Evidence) -> Result<Observation> {
+        let evidence = &evidence.without_secret_name();
+        check_evidence(evidence)?;
+        self.change(|st, now, before, sight| {
+            match sight.machine(before, evidence) {
+                Recognised::Unidentified => return Ok(Observation::Unidentified),
+                Recognised::Outside(_) => return Err(Error::OutsideWorkspace),
+                Recognised::Unknown | Recognised::Visible(_) => {}
+            }
+            let observed = observe_in(st, now, evidence, &|h| sight.standing(before, h).is_some(), self.workspace());
+            let show = |h: Host| sight.show(st, &h).unwrap_or(h);
+            Ok(match observed {
+                Observation::Known { host, name_changed, address_added, fingerprints_added } => Observation::Known { host: show(host), name_changed, address_added, fingerprints_added },
+                Observation::KeyChanged { host } => Observation::KeyChanged { host: show(host) },
+                Observation::Ambiguous { hosts } => Observation::Ambiguous { hosts: hosts.into_iter().map(show).collect() },
+                other => other,
+            })
+        })
+    }
+
+    /// [`Registry::create_system_by_agent`]: the new system starts in the workspace, and only systems in view count as
+    /// similar. [`Error::DuplicatePrefix`] also for a prefix used outside, without saying by which system.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_system(&self, name: &str, prefix: &str, area: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<SystemAddition> {
+        let new = NewSystem::checked(name, prefix, area, agent, why, another, limit)?;
+        self.change(|st, now, _, sight| add_system_in(st, now, new, &|s| sight.system(s), self.workspace()))
+    }
+
+    /// [`Registry::add_host_by_agent`]: the new host starts in the workspace, and only hosts in view are compared. An address
+    /// that only an outside host has makes a new record: two networks may use one private address, and the first connection
+    /// tells whether it is the same machine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_host(&self, host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<HostAddition> {
+        let new = NewHost::checked(host, port, machine_name, agent, why, another, limit)?;
+        self.change(|st, now, before, sight| {
+            let show = |h: Host| sight.show(before, &h).unwrap_or(h);
+            Ok(match add_host_in(st, now, new, &|h| sight.standing(before, h).is_some(), self.workspace()) {
+                HostAddition::Known(h) => HostAddition::Known(show(h)),
+                HostAddition::NameDiffers(h) => HostAddition::NameDiffers(show(h)),
+                HostAddition::SameAddress(list) => HostAddition::SameAddress(sight.show_all(before, list)),
+                HostAddition::Similar(list) => HostAddition::Similar(sight.show_all(before, list)),
+                other => other,
+            })
+        })
+    }
+
+    /// [`Registry::add_cluster`]: a new record starts in the workspace. One that is, or may be, a cluster outside is
+    /// [`Error::OutsideWorkspace`]; the caller asks the person first ([`View::recognise_cluster`]).
+    pub fn add_cluster(&self, evidence: &ClusterEvidence, name: &str, provider: Option<Provider>, by: Option<Adder<'_>>) -> Result<ClusterAddition> {
+        let new = NewRecord::checked(name, by)?;
+        self.change(|st, now, before, sight| {
+            if let Recognised::Outside(_) = sight.recognised(before, clusters_matching(before, evidence)) {
+                return Err(Error::OutsideWorkspace);
+            }
+            let show = |h: Host| sight.show(before, &h).unwrap_or(h);
+            Ok(match add_cluster_in(st, now, evidence, provider, new, self.workspace()) {
+                ClusterAddition::Found(found) => ClusterAddition::Found(match found {
+                    ClusterObservation::Known { host, identified, address_added } => ClusterObservation::Known { host: show(host), identified, address_added },
+                    ClusterObservation::Unconfirmed { host } => ClusterObservation::Unconfirmed { host: show(host) },
+                    ClusterObservation::Rebuilt { hosts } => ClusterObservation::Rebuilt { hosts: sight.show_all(before, hosts) },
+                    ClusterObservation::Ambiguous { hosts, reason } => ClusterObservation::Ambiguous { hosts: sight.show_all(before, hosts), reason },
+                    ClusterObservation::Unknown => ClusterObservation::Unknown,
+                }),
+                other => other,
+            })
+        })
+    }
+
+    /// [`Registry::add_account`], as [`View::add_cluster`].
+    pub fn add_account(&self, evidence: &AccountEvidence, name: &str, by: Option<Adder<'_>>) -> Result<AccountAddition> {
+        let new = NewRecord::checked(name, by)?;
+        self.change(|st, now, before, sight| {
+            if let Recognised::Outside(_) = sight.recognised(before, account_index(before, evidence).into_iter().collect()) {
+                return Err(Error::OutsideWorkspace);
+            }
+            Ok(match add_account_in(st, now, evidence, new, self.workspace()) {
+                AccountAddition::Known(h) => AccountAddition::Known(sight.show(before, &h).unwrap_or(h)),
+                other => other,
+            })
+        })
+    }
+
+    /// [`Registry::assign`] between a host and a system of the workspace. A host that is only allowed
+    /// ([`Standing::Granted`]) is [`Error::OutsideWorkspace`]: the person places it, in the window.
+    pub fn assign(&self, host: &str, system: &str) -> Result<()> {
+        self.change(|st, now, before, sight| {
+            sight.may_place(before, host, system)?;
+            assign_in(st, now, host, system)
+        })
+    }
+
+    /// [`Registry::place`], with the rule of [`View::assign`].
+    pub fn place(&self, host: &str, system: &str, scope: &PlacementScope) -> Result<bool> {
+        self.change(|st, now, before, sight| {
+            sight.may_place(before, host, system)?;
+            place_in(st, now, host, system, scope)
+        })
+    }
+
+    /// [`Registry::extend_scope`], with the rule of [`View::assign`].
+    pub fn extend_scope(&self, host: &str, system: &str, add: &PlacementScope) -> Result<ScopeChange> {
+        self.change(|st, now, before, sight| {
+            sight.may_place(before, host, system)?;
+            extend_scope_in(st, now, host, system, add)
+        })
+    }
+}
+
+/// The host part of `host:port`, `[v6]:port`, a bare host or an origin (`https://host:8443`), in lower case and without
+/// brackets; `None` when nothing is left.
+pub fn host_part(address: &str) -> Option<String> {
+    let a = address.trim();
+    let a = a.split_once("://").map_or(a, |(_, rest)| rest);
+    let a = a.split(['/', '?', '#']).next().unwrap_or("");
+    let a = a.rsplit_once('@').map_or(a, |(_, h)| h);
+    let host = if let Some(rest) = a.strip_prefix('[') {
+        rest.split_once(']').map_or(rest, |(h, _)| h)
+    } else if a.matches(':').count() == 1 {
+        a.split_once(':').map_or(a, |(h, _)| h)
+    } else {
+        a
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}

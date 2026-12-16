@@ -47,6 +47,8 @@ pub mod sessions;
 pub mod ssh_person;
 pub mod sync;
 pub mod terminals;
+#[cfg(all(test, unix))]
+mod tool_reach_tests;
 pub mod tools_status;
 pub mod ui;
 pub mod vnc;
@@ -57,6 +59,8 @@ pub mod web_person;
 pub mod web_prompts;
 pub mod web_relay;
 pub mod web_view;
+pub mod workspace_gate;
+pub mod workspaces;
 
 /// What [`services::ServicesConfig::kube`] takes, for the programs that make the services.
 pub use partnerit_kb_tools::KubeSetup;

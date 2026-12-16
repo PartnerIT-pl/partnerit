@@ -14,7 +14,7 @@ use crate::guard::summarise_args;
 use crate::manager::{Fail, RdpManager};
 use partnerit_desktop_tools::shield::{CallInfo, CALL};
 use partnerit_desktop_tools::tool::{done, int_arg, need, need_int, region_arg, schema, str_arg};
-use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolHandler, ToolOutput, ToolSpec};
+use partnerit_mcp::{ArgSummary, CallContext, Reach, Registry, RegistryError, ToolHandler, ToolOutput, ToolSpec};
 use serde_json::{json, Map, Value};
 use std::future::Future;
 use std::sync::Arc;
@@ -74,17 +74,18 @@ fn xy_props(extra: Value) -> Value {
 /// coordinates, key names, the length of typed text, the PowerShell command unless it holds a secret).
 pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), RegistryError> {
     let summary: ArgSummary = Arc::new(summarise_args);
-    let reg = |name: &str, description: &str, input_schema: Value, h: ToolHandler| {
+    let reg = |name: &str, reach: Reach, description: &str, input_schema: Value, h: ToolHandler| {
         let tool = name.to_string();
         let h: ToolHandler = Arc::new(move |ctx: CallContext, args| {
             let info = CallInfo { tool: tool.clone(), call_id: ctx.call_id.clone() };
             Box::pin(CALL.scope(info, h(ctx, args)))
         });
-        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema }, h, Some(summary.clone()))
+        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema, reach }, h, Some(summary.clone()))
     };
 
     reg(
         "tmux_rdp_connect",
+        Reach::Connects,
         "Open a remote desktop (RDP) session to a Windows server with the PartnerIT application's own RDP client, visible to the user in the application. Ask the user for the host (DNS name or IP), the RDP port and the account name (and the domain for a domain account) first; NEVER ask for a password. The user accepts the server's certificate and types the password in the application's window; you never see them. On success the PowerShell worker for tmux_rdp_exec is started (Win+R). Returns the session name, the computer name, the desktop size, the certificate fingerprint and whether the worker runs.",
         schema(
             json!({
@@ -105,6 +106,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_status",
+        Reach::Session,
         "State of an RDP session: READY or PAUSED (the user has control), the computer, the desktop size, the PowerShell worker, the lease. Does not take the session.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.status(&c.conversation, str_arg(&a, "session")).await }),
@@ -112,6 +114,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_sessions",
+        Reach::Session,
         "List the RDP sessions with their target, state and which conversation holds them. Do not use a session held by another conversation; ask the user.",
         schema(json!({}), &[]),
         handler(mgr, |m, c, _a| async move { Ok(m.sessions(&c.conversation)) }),
@@ -119,6 +122,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_release",
+        Reach::Session,
         "Release this conversation's hold on the RDP session, so another conversation may use it at once. The connection stays open.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.release(&c.conversation, str_arg(&a, "session")) }),
@@ -126,6 +130,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_disconnect",
+        Reach::Session,
         "Close the RDP connection (the Windows session stays signed in on the server) and remove the session's share directory.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.disconnect(&c.conversation, str_arg(&a, "session")).await }),
@@ -149,6 +154,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
         });
         reg(
             "tmux_rdp_screenshot",
+            Reach::Session,
             "Take a screenshot of the remote desktop: a PNG image (a JPEG at the best quality that fits only when the PNG would be over the 2 MiB limit; the result says which) with a red coordinate grid every 100 px (labels give desktop coordinates; click there). The picture is never scaled. Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). Prefer tmux_rdp_exec to reading text off the screen (its text output is redacted); take a screenshot before and after every GUI action. The picture is not checked for secrets (secret detection reads text only), so whatever the desktop shows reaches you as it is and no incident is recorded; do not open a file or a window with credentials to read it off the screen.",
             schema(
                 json!({
@@ -164,6 +170,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_move",
+        Reach::Session,
         "Move the mouse pointer to desktop coordinates (from the screenshot's grid).",
         schema(xy_props(json!({})), &["x", "y"]),
         handler(mgr, |m, c, a| async move {
@@ -174,6 +181,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_click",
+        Reach::Session,
         "Click at desktop coordinates (from the screenshot's grid). `button`: left (default), right, middle or double. Give `label`, the text of the element you click: a label that looks irreversible (Delete, Format, Shut down, Uninstall, ...) is held for the user's approval (repeat with `approval`, see tmux_rdp_exec).",
         schema(
             xy_props(json!({
@@ -192,6 +200,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_scroll",
+        Reach::Session,
         "Scroll the mouse wheel at desktop coordinates: `direction` up or down, `clicks` notches (1-99, default 3).",
         schema(
             xy_props(json!({
@@ -213,6 +222,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_type",
+        Reach::Session,
         "Type text into the active window of the remote desktop (Unicode, independent of the keyboard layout). Newline characters press Enter. Never type a password or another secret: it is refused; the user types credentials. Text that looks like a destructive PowerShell command is held for the user's approval (see tmux_rdp_exec). For commands prefer tmux_rdp_exec.",
         schema(json!({"text": {"type": "string"}, "session": session_prop(), "approval": approval_prop()}), &["text"]),
         handler(mgr, |m, c, a| async move {
@@ -223,6 +233,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_key",
+        Reach::Session,
         &format!(
             "Press keys in the remote desktop, in order, for example [\"Return\"], [\"ctrl+c\"], [\"alt+Tab\"], [\"super+r\"]. Each item is {}. alt+F4, ctrl+alt+Delete and super+l are held for the user's approval.",
             crate::keys::accepted()
@@ -236,6 +247,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_exec",
+        Reach::Session,
         "Run a PowerShell command on the Windows server through the application's PowerShell worker in the RDP session, and return its output (as text) and exit code. Prefer this to reading the screen. The worker keeps its state between calls (current directory, variables), like one console. A destructive or risky command (Stop-Service, Remove-Item -Recurse, Restart-Computer, ...) is not sent: it is held for the user's approval with its measured impact, and the result is the error held_for_approval with an approval id. Then call approval_wait with that id; if it reports approved, repeat this exact call with `approval` set to the id. Commands containing secrets are refused. On a time limit the command may still run: read <job>.out later with tmux_rdp_read.",
         schema(
             json!({
@@ -259,6 +271,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_worker",
+        Reach::Session,
         "The PowerShell worker of tmux_rdp_exec: `action` start (a new worker through Win+R; the old one ends after its command), status, or stop.",
         schema(json!({"action": {"type": "string", "enum": ["start", "status", "stop"]}, "session": session_prop()}), &["action"]),
         handler(mgr, |m, c, a| async move {
@@ -269,6 +282,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_log",
+        Reach::Session,
         "Show this conversation's entries of the session's PowerShell log (every tmux_rdp_exec with its command, exit code and output).",
         schema(json!({"lines": {"type": "integer", "description": "Last lines (default 30)"}, "session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move {
@@ -283,6 +297,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_put",
+        Reach::Session,
         "Write a text file to the session's share; in the Windows session it is \\\\tsclient\\ai\\<file>. Content with a secret is refused. Up to 1 MiB.",
         schema(json!({"file": {"type": "string", "description": "Plain file name, no path"}, "content": {"type": "string"}, "session": session_prop()}), &["file", "content"]),
         handler(mgr, |m, c, a| async move {
@@ -294,6 +309,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_read",
+        Reach::Session,
         "Read a file of the session's share (\\\\tsclient\\ai\\<file> in the Windows session): a file a command wrote there, or <job>.out of a tmux_rdp_exec that hit its time limit. Plain file name only.",
         schema(json!({"file": {"type": "string", "description": "Plain file name, no path"}, "session": session_prop()}), &["file"]),
         handler(mgr, |m, c, a| async move {
@@ -304,6 +320,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_pause",
+        Reach::Session,
         "Hand the remote desktop to the user (for example to type a password or decide something on the screen): every key is released, and your input tools and tmux_rdp_exec refuse until the user hands control back. Only the user can resume.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.pause(&c.conversation, str_arg(&a, "session")).await }),
@@ -311,6 +328,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
 
     reg(
         "tmux_rdp_resume",
+        Reach::Session,
         "Check whether you have control again. While the user has control (pause) this refuses and changes nothing: only the user resumes.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.resume(&c.conversation, str_arg(&a, "session")) }),

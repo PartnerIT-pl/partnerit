@@ -14,7 +14,7 @@ use crate::manager::{WaitFor, WebManager};
 use partnerit_desktop_tools::shield::{CallInfo, CALL};
 use partnerit_desktop_tools::tool::{done, int_arg, need, schema, str_arg};
 use partnerit_desktop_tools::Fail;
-use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolHandler, ToolImage, ToolOutput, ToolSpec};
+use partnerit_mcp::{ArgSummary, CallContext, Reach, Registry, RegistryError, ToolHandler, ToolImage, ToolOutput, ToolSpec};
 use partnerit_web::OptionChoice;
 use serde_json::{json, Map, Value};
 use std::future::Future;
@@ -83,17 +83,18 @@ fn seconds(a: &Map<String, Value>, key: &str, max: Duration) -> Result<Option<Du
 /// as origin and path, the length of typed text, never a secret).
 pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), RegistryError> {
     let summary: ArgSummary = Arc::new(summarise_args);
-    let reg = |name: &str, description: &str, input_schema: Value, h: ToolHandler| {
+    let reg = |name: &str, reach: Reach, description: &str, input_schema: Value, h: ToolHandler| {
         let tool = name.to_string();
         let h: ToolHandler = Arc::new(move |ctx: CallContext, args| {
             let info = CallInfo { tool: tool.clone(), call_id: ctx.call_id.clone() };
             Box::pin(CALL.scope(info, h(ctx, args)))
         });
-        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema }, h, Some(summary.clone()))
+        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema, reach }, h, Some(summary.clone()))
     };
 
     reg(
         "tmux_web_open",
+        Reach::Connects,
         "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the PartnerIT application's own browser, visible to the user in the application. Use it whenever the work needs a web page of a system; for a shell prefer the SSH tools. This browser replaces any other: do not start a browser, Playwright, a WebDriver or a debugging port from your shell. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. Returns the session name and the page; then take a snapshot.",
         schema(
             json!({
@@ -113,6 +114,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_status",
+        Reach::Session,
         "State of a web session: READY or PAUSED (the user has control of the page), the page, the lease, the fields the user edited (without values). Does not take the session.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.status(&c.conversation, str_arg(&a, "session")).await }),
@@ -120,6 +122,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_sessions",
+        Reach::Session,
         "List the web sessions with their page, state and which conversation holds them. Do not use a session held by another conversation; ask the user.",
         schema(json!({}), &[]),
         handler(mgr, |m, c, _a| async move { Ok(m.sessions(&c.conversation)) }),
@@ -127,6 +130,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_release",
+        Reach::Session,
         "Release this conversation's hold on the web session, so another conversation may use it at once. The browser stays open.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.release(&c.conversation, str_arg(&a, "session")) }),
@@ -134,6 +138,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_close",
+        Reach::Session,
         "Close the web session: the browser ends and its profile (cookies, the login) is removed.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.close(&c.conversation, str_arg(&a, "session")).await }),
@@ -141,6 +146,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_navigate",
+        Reach::Session,
         "Open a URL in the session's current tab and wait for it to load. A site new to this session is asked of the user first (the call waits for the answer); a refused site stays refused for the session.",
         schema(json!({"url": {"type": "string", "description": "The full address, http:// or https://"}, "session": session_prop()}), &["url"]),
         handler(mgr, |m, c, a| async move {
@@ -151,6 +157,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_back",
+        Reach::Session,
         "Go one page back in the current tab (the browser's Back).",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.back(&c.conversation, str_arg(&a, "session")).await }),
@@ -158,6 +165,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_snapshot",
+        Reach::Session,
         "Read the current page as text: one line per element, `- <role> \"<name>\" [ref=<reference>]`, with headings, text, links, buttons, fields (and their values), options, frames. Act on elements by these references; they are valid until the page changes, and only for the conversation that took the snapshot, so take a new one after every navigation and before acting. Values of password fields and of fields the user edited are never shown; secrets on the page are replaced by a marker. Prefer this to screenshots.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.snapshot(&c.conversation, str_arg(&a, "session")).await }),
@@ -176,6 +184,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
         });
         reg(
             "tmux_web_screenshot",
+            Reach::Session,
             "A PNG picture of the current tab's visible part, or of one element (`reference`). Use it when the layout matters (a chart, a console, a map); read text with tmux_web_snapshot. Refused when the page shows a secret (a picture cannot be redacted). Fields the user edited are covered.",
             schema(json!({"reference": reference_prop(), "session": session_prop()}), &[]),
             h,
@@ -184,6 +193,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_click",
+        Reach::Session,
         "Click an element by its reference (it is scrolled into view first). A click on an element whose name looks irreversible (Delete, Remove, Reset, Restart, Uninstall, ...) is held for the user's approval: the result is the error held_for_approval with an approval id; call approval_wait with it and, if approved, repeat this exact call with `approval`. An approval is void once anything else happened on the page.",
         schema(json!({"reference": reference_prop(), "session": session_prop(), "approval": approval_prop()}), &["reference"]),
         handler(mgr, |m, c, a| async move {
@@ -194,6 +204,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_type",
+        Reach::Session,
         "Type text into a field by its reference (`clear`: replace what is there, default true). Never type a password, a one-time code or another secret: text with a secret is refused. Typing into a password or one-time-code field is refused too, and the application asks the user to enter the value instead; the result says whether the user did (refused_field with user_answer provided) and the field then holds it. Text that looks like a destructive shell command is held for the user's approval (see tmux_web_click).",
         schema(
             json!({
@@ -215,6 +226,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_select",
+        Reach::Session,
         "Choose an option of a drop-down list (<select>) by its reference: give `option` (the visible label), `value`, or `index` (from 0). An option whose label looks irreversible is held for the user's approval (see tmux_web_click).",
         schema(
             json!({
@@ -241,6 +253,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_key",
+        Reach::Session,
         "Press one key with modifiers, for example \"Enter\", \"Escape\", \"Tab\", \"Control+a\", \"Shift+Tab\", \"ArrowDown\", to the element `reference` (focused first) or to the focused element. Enter or Space on an element with an irreversible name, Enter that submits a form through such a button, and dangerous combinations (Alt+F4, Control+Alt+Delete) are held for the user's approval (see tmux_web_click).",
         schema(
             json!({
@@ -259,6 +272,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_dialog",
+        Reach::Session,
         "Answer the page's dialog (alert, confirm, prompt, or leaving the page), which results report under `dialog`: `accept` true (OK) or false (Cancel). For a prompt, `text` is the answer; it must not hold a secret. Accepting a confirmation whose message looks irreversible is held for the user's approval (see tmux_web_click).",
         schema(
             json!({
@@ -277,6 +291,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_wait",
+        Reach::Session,
         "Wait until the current page has loaded (`for` load), shows a text (`for` text with `text`), or has an element (`for` element with `role` and/or `name`, a part of its name), at most `timeout_s` seconds (default 10, at most 120). Returns found true or false, and the element's reference.",
         schema(
             json!({
@@ -309,6 +324,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_tabs",
+        Reach::Session,
         "The session's tabs: `action` list, switch (to `tab`, its id or number in the list) or close (`tab`). A tab the page opens from the current one becomes the current one. Take a snapshot after switching.",
         schema(
             json!({
@@ -326,6 +342,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 
     reg(
         "tmux_web_ask_user",
+        Reach::Session,
         "Ask the user to do something on the page themselves (log in with more than a password, such as a passkey or a security key; solve a check; confirm a choice only they can make). The user sees your `message` in the application, takes control of the page, and gives it back. The call returns when the user is done or declines, or after `timeout_s` (default 120, at most 900): outcome done, declined or timed_out, and the fields the user edited (without their values). Do not put a secret in the message.",
         schema(
             json!({

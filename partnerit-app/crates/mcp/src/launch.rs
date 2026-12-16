@@ -13,7 +13,7 @@
 
 use partnerit_identity::ConversationId;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Mutex;
 
@@ -158,6 +158,18 @@ impl fmt::Display for RegisterError {
 
 impl std::error::Error for RegisterError {}
 
+/// What a launch may see and reach: its workspace and the hosts the person allowed it to connect to. The host reads it from
+/// the launch's row at each tool call and each hook event; the agent cannot name it. The default is a launch without a
+/// workspace, which sees everything.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LaunchScope {
+    /// The workspace the person started the launch in (its identifier). It never changes while the launch runs.
+    pub workspace: Option<String>,
+    /// Hosts of other workspaces the person allowed, by identifier, sorted. Without a workspace nothing is asked, so it is
+    /// empty.
+    pub granted: Vec<String>,
+}
+
 type Digest32 = [u8; 32];
 
 struct Launch {
@@ -172,12 +184,20 @@ struct Launch {
     /// ([`LaunchTable::set_directory`]), then the `cwd` of the latest hook event (job-gpf: a CLI may change it, for
     /// example Copilot CLI's `/cd`).
     directory: Option<String>,
+    /// The workspace, fixed at the registration.
+    workspace: Option<String>,
+    /// The hosts outside the workspace the person allowed. They end with the launch.
+    granted: BTreeSet<String>,
 }
 
 /// Active launches, by conversation.
 #[derive(Default)]
 pub struct LaunchTable {
     inner: Mutex<HashMap<ConversationId, Launch>>,
+    /// The workspace of each launch that had one and ended. A call that is still on its way when its launch ends must not
+    /// be taken for one of a launch without a workspace, which sees everything. One short entry per launch, for as long as
+    /// the core runs.
+    ended: Mutex<HashMap<ConversationId, String>>,
 }
 
 fn digest(s: &str) -> Digest32 {
@@ -205,8 +225,14 @@ pub(crate) struct Transition {
 }
 
 impl LaunchTable {
-    /// Registers a launch and returns its credentials.
+    /// Registers a launch without a workspace and returns its credentials.
     pub fn register(&self, conversation: &ConversationId, cli: CliKind) -> Result<LaunchSecrets, RegisterError> {
+        self.register_in(conversation, cli, None)
+    }
+
+    /// Registers a launch in a workspace (`None`: in none) and returns its credentials. There is no way to change the
+    /// workspace afterwards: what the agent has read cannot be taken back, so the person starts another agent.
+    pub fn register_in(&self, conversation: &ConversationId, cli: CliKind, workspace: Option<String>) -> Result<LaunchSecrets, RegisterError> {
         let mut map = self.lock();
         if map.contains_key(conversation) {
             return Err(RegisterError::AlreadyActive);
@@ -223,9 +249,34 @@ impl LaunchTable {
                 guard: GuardState::default(),
                 launched_recorded: false,
                 directory: None,
+                workspace,
+                granted: BTreeSet::new(),
             },
         );
         Ok(secrets)
+    }
+
+    /// What the launch may see and reach. A launch that ended keeps its workspace and loses what was allowed. A
+    /// conversation without a launch (only the test driver has one) has no workspace.
+    pub fn scope(&self, conversation: &ConversationId) -> LaunchScope {
+        let map = self.lock();
+        if let Some(l) = map.get(conversation) {
+            return LaunchScope { workspace: l.workspace.clone(), granted: l.granted.iter().cloned().collect() };
+        }
+        let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner());
+        LaunchScope { workspace: ended.get(conversation).cloned(), granted: Vec::new() }
+    }
+
+    /// The person allowed the launch to connect to these hosts, until it ends. `false` when it has ended, or has no
+    /// workspace and needs no permission: nothing is kept then.
+    pub fn grant(&self, conversation: &ConversationId, hosts: &[String]) -> bool {
+        match self.lock().get_mut(conversation) {
+            Some(l) if l.workspace.is_some() => {
+                l.granted.extend(hosts.iter().cloned());
+                true
+            }
+            _ => false,
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ConversationId, Launch>> {
@@ -313,7 +364,15 @@ impl LaunchTable {
     /// Removes a launch; its credentials stop working. Returns the CLI, the final state and whether `AgentLaunched`
     /// was already written.
     pub(crate) fn remove(&self, conversation: &ConversationId) -> Option<(CliKind, GuardState, bool)> {
-        self.lock().remove(conversation).map(|l| (l.cli, l.guard, l.launched_recorded))
+        let mut map = self.lock();
+        let l = map.remove(conversation)?;
+        // Under the lock of the table: no call sees the launch in neither place.
+        let mut ended = self.ended.lock().unwrap_or_else(|p| p.into_inner());
+        match l.workspace {
+            Some(w) => ended.insert(conversation.clone(), w),
+            None => ended.remove(conversation),
+        };
+        Some((l.cli, l.guard, l.launched_recorded))
     }
 }
 
@@ -352,6 +411,27 @@ mod tests {
         assert!(b.state.guarded() && b.became_guarded);
         assert!(!t.mark_initialized(&c).unwrap().became_guarded);
         assert!(t.record_unguarded(&c).is_none());
+    }
+
+    #[test]
+    fn a_launch_keeps_its_workspace_and_its_permissions_end_with_it() {
+        let t = LaunchTable::default();
+        let (a, b) = (ConversationId::native("conv-test-scoped").unwrap(), ConversationId::native("conv-test-free").unwrap());
+        t.register_in(&a, CliKind::Claude, Some("ws-a".into())).unwrap();
+        t.register(&b, CliKind::Claude).unwrap();
+        assert_eq!(t.scope(&a), LaunchScope { workspace: Some("ws-a".into()), granted: vec![] });
+        assert!(t.grant(&a, &["h2".into(), "h1".into()]) && t.grant(&a, &["h2".into()]));
+        assert_eq!(t.scope(&a).granted, ["h1", "h2"]);
+        assert!(!t.grant(&b, &["h1".into()]), "nothing is asked without a workspace");
+        assert_eq!(t.scope(&b), LaunchScope::default());
+        t.remove(&a);
+        t.remove(&b);
+        assert_eq!(t.scope(&a), LaunchScope { workspace: Some("ws-a".into()), granted: vec![] }, "a late call sees no more than before");
+        assert!(!t.grant(&a, &["h1".into()]));
+        assert_eq!(t.scope(&b), LaunchScope::default());
+        // The conversation is resumed in another workspace: the row decides.
+        t.register_in(&a, CliKind::Claude, Some("ws-b".into())).unwrap();
+        assert_eq!(t.scope(&a).workspace.as_deref(), Some("ws-b"));
     }
 
     #[test]

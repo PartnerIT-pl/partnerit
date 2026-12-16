@@ -13,7 +13,7 @@
 use crate::guard::summarise_args;
 use crate::manager::{Fail, SshManager, Target};
 use crate::shield::{CallInfo, CALL};
-use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
+use partnerit_mcp::{ArgSummary, CallContext, Reach, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
 use serde_json::{json, Map, Value};
 use std::future::Future;
 use std::sync::Arc;
@@ -107,18 +107,19 @@ where
 /// replaced by its rule (see [`summarise_args`]).
 pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), RegistryError> {
     let summary: ArgSummary = Arc::new(summarise_args);
-    let reg = |name: &str, description: &str, input_schema: Value, h: ToolHandler| {
+    let reg = |name: &str, reach: Reach, description: &str, input_schema: Value, h: ToolHandler| {
         // The call being served, for the incidents of its result (crate::shield).
         let tool = name.to_string();
         let h: ToolHandler = Arc::new(move |ctx: CallContext, args| {
             let info = CallInfo { tool: tool.clone(), call_id: ctx.call_id.clone() };
             Box::pin(CALL.scope(info, h(ctx, args)))
         });
-        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema }, h, Some(summary.clone()))
+        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema, reach }, h, Some(summary.clone()))
     };
 
     reg(
         "tmux_ssh_connect",
+        Reach::Connects,
         "Open an SSH session to a server in a terminal of the PartnerIT application, visible to the user. Ask the user for the host (DNS name or IP), the SSH port and the account name first; NEVER ask for a password. The user answers the password, MFA code, host-key question and security-key touch in the application's password window; you never see them. Returns the session name (ai-<host>) and the remote identity when the remote shell prompt appears. If it times out, the login is still waiting for the user: check with tmux_ssh_status, do not connect again. `twin` opens a second, separate session to the same target (when another conversation holds the first one).",
         schema(
             json!({
@@ -140,6 +141,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_run",
+        Reach::Session,
         "Run one shell command on the server in the SSH session and return its output and exit code. The command must finish by itself (no editors, pagers or prompts: use flags like --no-pager, -y only when the user agreed). A destructive or risky command (deleting, git reset --hard, stopping services, migrations, ...) is not sent: it is held for the user's approval with its measured impact, and the result is the error held_for_approval with an approval id. Then call approval_wait with that id; if it reports approved, repeat this exact call with `approval` set to the id. Commands containing secrets are refused. For long jobs use tmux_ssh_start. Refuses when the terminal is not at a free shell prompt.",
         schema(
             json!({
@@ -159,6 +161,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_status",
+        Reach::Session,
         "State of an SSH session: READY, BUSY (a command runs or a prompt waits), BLOCKED (after a failure; check with tmux_ssh_capture), CONNECTING (the user is still logging in). Does not take the session.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.status(&c.conversation, str_arg(&a, "session")).await }),
@@ -166,6 +169,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_sessions",
+        Reach::Session,
         "List the SSH sessions with their target, state and which conversation holds them. Do not use a session held by another conversation; ask the user.",
         schema(json!({}), &[]),
         handler(mgr, |m, c, _a| async move { Ok(m.sessions(&c.conversation)) }),
@@ -173,6 +177,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_capture",
+        Reach::Session,
         "Show the last lines of the session's terminal screen (only what appeared since this conversation took the session).",
         schema(json!({"session": session_prop(), "lines": {"type": "integer", "description": "Number of lines (default 50)"}}), &[]),
         handler(mgr, |m, c, a| async move {
@@ -183,6 +188,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_keys",
+        Reach::Session,
         "Send keys to the session's terminal, e.g. [\"C-c\"], [\"q\"], [\"Escape\"], [\"Enter\"]: to stop a command or leave a pager. Returns the screen. A shell prompt coming back clears the BLOCKED state.",
         schema(
             json!({"keys": {"type": "array", "items": {"type": "string"}, "description": "Key names (tmux send-keys syntax)"}, "session": session_prop(), "approval": approval_prop()}),
@@ -199,6 +205,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_send_raw",
+        Reach::Session,
         "Type text and Enter into the session's terminal without the shell-prompt check: to answer a program's question (y/n, a menu choice). Never use it for passwords; secrets are refused. Destructive or risky text is held for the user's approval (see tmux_ssh_run).",
         schema(json!({"text": {"type": "string", "description": "The text to type"}, "session": session_prop(), "approval": approval_prop()}), &["text"]),
         handler(mgr, |m, c, a| async move {
@@ -209,6 +216,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_start",
+        Reach::Session,
         "Start a long command as a background job on the server (it survives the session); returns the job id. Follow it with tmux_ssh_log and tmux_ssh_wait. A destructive or risky command is held for the user's approval first (see tmux_ssh_run).",
         schema(json!({"command": {"type": "string"}, "session": session_prop(), "approval": approval_prop()}), &["command"]),
         handler(mgr, |m, c, a| async move {
@@ -219,6 +227,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_jobs",
+        Reach::Session,
         "List this conversation's background jobs on the server with their state.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.jobs(&c.conversation, str_arg(&a, "session")).await }),
@@ -226,6 +235,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_log",
+        Reach::Session,
         "Show the last lines of a background job's log.",
         schema(json!({"job": {"type": "string"}, "lines": {"type": "integer", "description": "default 50"}, "session": session_prop()}), &["job"]),
         handler(mgr, |m, c, a| async move {
@@ -237,6 +247,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_wait",
+        Reach::Session,
         "Wait for a background job to end and return its exit code; a timeout means it still runs.",
         schema(json!({"job": {"type": "string"}, "timeout_s": {"type": "integer", "description": "default 100"}, "session": session_prop()}), &["job"]),
         handler(mgr, |m, c, a| async move {
@@ -248,6 +259,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_stop",
+        Reach::Session,
         "Stop a background job of this conversation (SIGTERM to its process group).",
         schema(json!({"job": {"type": "string"}, "session": session_prop()}), &["job"]),
         handler(mgr, |m, c, a| async move {
@@ -258,6 +270,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_clean",
+        Reach::Session,
         "Delete the files of this conversation's finished background jobs.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.clean(&c.conversation, str_arg(&a, "session")).await }),
@@ -265,6 +278,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_su",
+        Reach::Session,
         "Switch the session to another account with `su - <account>` (root by default). The user types the password in the application's password window; you never see it and must never ask for it. Give the purpose: the user sees it in the window.",
         schema(
             json!({
@@ -285,6 +299,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_release",
+        Reach::Session,
         "Release this conversation's hold on the session, so another conversation may use it at once. The connection stays open.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.release(&c.conversation, str_arg(&a, "session")) }),
@@ -292,6 +307,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
 
     reg(
         "tmux_ssh_disconnect",
+        Reach::Session,
         "Close the SSH session (ends ssh and removes its terminal). Background jobs on the server keep running.",
         schema(json!({"session": session_prop()}), &[]),
         handler(mgr, |m, c, a| async move { m.disconnect(&c.conversation, str_arg(&a, "session")).await }),

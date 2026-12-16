@@ -4,7 +4,7 @@
 //! connection: it returns a tool error that names what was expected, so the agent can correct the call (agents
 //! sometimes change the letter case of a name or rename a parameter).
 
-use crate::launch::{CliKind, GuardState};
+use crate::launch::{CliKind, GuardState, LaunchScope};
 use partnerit_identity::ConversationId;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -24,6 +24,9 @@ pub struct CallContext {
     pub guard: GuardState,
     /// Identifier of this call; it joins the start and the end of the call in the audit log.
     pub call_id: String,
+    /// What the launch may see and reach, read from its row when the call arrived. A tool that answers from the registry
+    /// reads it through the view of this scope (`partnerit_systems::AgentRegistry::view`).
+    pub scope: LaunchScope,
 }
 
 /// The successful result of a tool. The text goes to the model: English, and never text the user typed.
@@ -76,6 +79,21 @@ pub type ToolHandler = Arc<dyn Fn(CallContext, Map<String, Value>) -> ToolFuture
 /// redactor may not know the rule. Added in 1.6b for the `tmux_ssh_*` tools.
 pub type ArgSummary = Arc<dyn Fn(&Map<String, Value>) -> String + Send + Sync>;
 
+/// How far a tool reaches, for an agent that works in a workspace. Every tool says it where it is registered. It enforces
+/// nothing: a test of all the tools (`partnerit-services`, `tool_reach_tests`) compares it with the design, so that a new tool
+/// cannot be added without the question having been asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Touches no system: the state of the launch, its own holds and its own display.
+    NoTarget,
+    /// Answers from the registry or the knowledge base, or writes to them: through the view of [`CallContext::scope`].
+    Registry,
+    /// Opens a connection, or asks the person for one: through the workspace gate, before the first packet.
+    Connects,
+    /// Works in a session of the conversation, which had to pass the gate to be usable.
+    Session,
+}
+
 /// The description of a tool as the agent sees it.
 #[derive(Debug, Clone)]
 pub struct ToolSpec {
@@ -85,6 +103,8 @@ pub struct ToolSpec {
     pub description: String,
     /// JSON schema of the arguments: an object schema with `properties` (and optionally `required`).
     pub input_schema: Value,
+    /// How far the tool reaches. Not sent to the agent.
+    pub reach: Reach,
 }
 
 /// Why a tool could not be registered.
@@ -349,6 +369,7 @@ mod tests {
                 name: "partnerit_echo".into(),
                 description: "d".into(),
                 input_schema: json!({"type":"object","properties":{"text":{"type":"string"},"count":{"type":"integer"}},"required":["text"]}),
+                reach: Reach::NoTarget,
             },
             noop(),
         )
@@ -359,7 +380,7 @@ mod tests {
     #[test]
     fn names_and_schemas_are_checked_at_registration() {
         let r = reg();
-        let spec = |n: &str, s: Value| ToolSpec { name: n.into(), description: "d".into(), input_schema: s };
+        let spec = |n: &str, s: Value| ToolSpec { name: n.into(), description: "d".into(), input_schema: s, reach: Reach::NoTarget };
         let obj = json!({"type":"object","properties":{}});
         assert_eq!(r.register(spec("Bad", obj.clone()), noop()), Err(RegistryError::InvalidName("Bad".into())));
         assert_eq!(r.register(spec("partnerit_echo", obj.clone()), noop()), Err(RegistryError::Duplicate("partnerit_echo".into())));

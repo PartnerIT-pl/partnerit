@@ -1544,7 +1544,7 @@ async fn risky_shell_commands_are_held_decided_by_the_panel_and_redeemed_once() 
 async fn an_attached_image_becomes_an_image_content_block_after_the_text() {
     use partnerit_mcp::{ToolError, ToolHandler, ToolImage, ToolOutput, ToolSpec};
     let app = App::start(PeerCheck::default());
-    let spec = |name: &str| ToolSpec { name: name.into(), description: "test".into(), input_schema: json!({"type": "object", "properties": {}}) };
+    let spec = |name: &str| ToolSpec { name: name.into(), description: "test".into(), input_schema: json!({"type": "object", "properties": {}}), reach: partnerit_mcp::Reach::NoTarget };
     let ok: ToolHandler = Arc::new(|_, _| Box::pin(async { Ok(ToolOutput::text_with_image("shot taken", ToolImage::png(vec![0x89, b'P', b'N', b'G']))) }));
     let failing: ToolHandler = Arc::new(|_, _| {
         Box::pin(async {

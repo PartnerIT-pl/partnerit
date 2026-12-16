@@ -563,7 +563,7 @@ pub struct Agents {
 }
 
 /// See [`Agents::set_core_instructions`].
-pub type CoreInstructions = Box<dyn Fn() -> Option<String> + Send + Sync>;
+pub type CoreInstructions = Box<dyn Fn(&partnerit_mcp::LaunchScope) -> Option<String> + Send + Sync>;
 
 /// See [`Agents::on_conversation_end`].
 pub type ConversationEnd = Box<dyn Fn(&ConversationId, crate::sessions::HolderView) + Send + Sync>;
@@ -780,7 +780,8 @@ impl Agents {
         }
         let conversation = new_conversation()?;
         let failed = |e: String| ApiError::with("agent_start_failed", json!({ "detail": e }));
-        let secrets = self.host.register_launch(&conversation, cli).map_err(|e| failed(e.to_string()))?;
+        // No workspace: the choice at the start comes with the person's commands (`workspaces.rs`).
+        let secrets = self.host.register_launch_in(&conversation, cli, None).map_err(|e| failed(e.to_string()))?;
         let start_directory = workdir.display().to_string();
         self.host.set_launch_directory(&conversation, &start_directory);
         // From here on, every failure ends the launch again (its credentials must not outlive it).
@@ -802,7 +803,7 @@ impl Agents {
                 user_config: true,
                 home: home.clone().unwrap_or_default(),
                 extra_args,
-                core_instructions: self.core_instructions.get().and_then(|f| f()),
+                core_instructions: self.core_instructions.get().and_then(|f| f(&self.host.launches().scope(&conversation))),
             };
             let prepared = prepare(&request, &secrets).map_err(|e| failed(e.to_string()))?;
             // The conversation's desktop: on a link that is not local, its display session, started before the CLI.

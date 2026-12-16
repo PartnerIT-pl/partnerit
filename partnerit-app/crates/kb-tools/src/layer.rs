@@ -12,6 +12,7 @@ use partnerit_kb::{Catalog, HostInfo, Kb, SystemInfo, Target};
 use partnerit_secrets::IncidentSink;
 use partnerit_ssh::SshManager;
 use partnerit_systems::{CoreRef, Host, Observation, Reach, Registry, System};
+use partnerit_tool_common::workspace::WorkspaceGate;
 use serde_json::{json, Value};
 use time::OffsetDateTime;
 
@@ -71,6 +72,8 @@ pub struct KnowledgeLayer {
     pub(crate) aws: crate::aws::AwsState,
     /// The report of the last collection of each cluster and account since this core started (`person.rs`).
     pub(crate) last_collections: Mutex<std::collections::HashMap<String, KeptCollection>>,
+    /// Asks the person before an agent uses a record of another workspace ([`KnowledgeLayer::set_workspace_gate`]).
+    pub(crate) gate: OnceLock<Arc<dyn WorkspaceGate>>,
 }
 
 /// The report of a collection, kept for the window's view of the record.
@@ -178,6 +181,12 @@ impl KnowledgeLayer {
     /// (`Host::not_connected_yet`) and at the first connection, which is when its machine is known.
     pub fn on_new_host(&self, f: NewHostCallback) {
         *self.new_host.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
+    }
+
+    /// Sets the gate that a tool asks before it uses a cluster or an account of another workspace. Once; without it nothing is
+    /// asked. No tool asks it yet.
+    pub fn set_workspace_gate(&self, gate: Arc<dyn WorkspaceGate>) -> bool {
+        self.gate.set(gate).is_ok()
     }
 
     /// Sets the function called once for each system an agent creates; it must not block. It replaces one set earlier.

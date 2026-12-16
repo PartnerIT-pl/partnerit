@@ -81,6 +81,7 @@ mod error;
 mod model;
 mod person;
 mod store;
+mod view;
 pub mod workspace;
 
 use std::path::Path;
@@ -99,6 +100,7 @@ pub use model::{
 };
 pub use person::{HostConflict, HostDeletion, HostEdit, HostEdited, PersonHostAddition, SystemEdit};
 pub use store::{FILE_NAME, FORMAT_VERSION};
+pub use view::{host_part, AgentRegistry, Catalog, Recognised, Standing, View};
 pub use workspace::{
     resolve, validate_workspace_name, DeletedWorkspace, SystemWorkspace, Tree, Workspace, WorkspaceContent, WorkspaceDeletion, WorkspaceDownload, MAX_WORKSPACES, MAX_WORKSPACE_DEPTH,
 };
@@ -310,8 +312,8 @@ fn clones_in(hosts: &[Host]) -> std::collections::HashMap<String, Vec<CloneOf>> 
 }
 
 /// The record without a fingerprint whose first connection `ev` is (crate documentation, rule 3).
-fn added_record_for(st: &State, ev: &Evidence) -> Option<usize> {
-    let waiting: Vec<usize> = (0..st.hosts.len()).filter(|&i| st.hosts[i].is_host() && st.hosts[i].awaits_identity() && st.hosts[i].has_address(&ev.address)).collect();
+fn added_record_for(st: &State, ev: &Evidence, sees: &dyn Fn(&Host) -> bool) -> Option<usize> {
+    let waiting: Vec<usize> = (0..st.hosts.len()).filter(|&i| st.hosts[i].is_host() && sees(&st.hosts[i]) && st.hosts[i].awaits_identity() && st.hosts[i].has_address(&ev.address)).collect();
     let only = |list: Vec<usize>| if let [one] = list.as_slice() { Some(*one) } else { None };
     if let Some(n) = &ev.machine_name {
         let named: Vec<usize> = waiting.iter().copied().filter(|&i| st.hosts[i].machine_name.as_deref().is_some_and(|m| same_name(m, n))).collect();
@@ -320,7 +322,7 @@ fn added_record_for(st: &State, ev: &Evidence) -> Option<usize> {
         }
     }
     // The address alone decides: not when an identified host was reached there too.
-    if st.hosts.iter().any(|h| h.is_host() && !h.awaits_identity() && h.has_address(&ev.address)) {
+    if st.hosts.iter().any(|h| h.is_host() && !h.awaits_identity() && h.has_address(&ev.address) && sees(h)) {
         return None;
     }
     only(waiting.into_iter().filter(|&i| ev.machine_name.is_none() || st.hosts[i].machine_name.is_none()).collect())
@@ -366,7 +368,8 @@ fn one_edit_apart(short: &[char], long: &[char]) -> bool {
     }
 }
 
-fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, area: Option<&str>, by: String, added_by_agent: Option<AddedByAgent>) -> Result<System> {
+#[allow(clippy::too_many_arguments)]
+fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, area: Option<&str>, by: String, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Result<System> {
     if st.systems.iter().any(|s| s.prefix == prefix) {
         return Err(Error::DuplicatePrefix(prefix.to_string()));
     }
@@ -383,8 +386,10 @@ fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, area:
             adopted: false,
         },
     );
-    st.systems.push(s.clone());
-    Ok(s)
+    st.systems.push(s);
+    let i = st.systems.len() - 1;
+    workspace::put_system(st, i, workspace.map(str::to_string), now);
+    Ok(st.systems[i].clone())
 }
 
 /// The indices of two different records of one kind.
@@ -396,7 +401,7 @@ fn mergeable(st: &State, keep: &str, absorb: &str) -> Result<(usize, usize)> {
     Ok((k, index_of_kind(st, absorb, st.hosts[k].kind)?))
 }
 
-fn create_host_in(st: &mut State, ev: &Evidence, now: &str, added_by_agent: Option<AddedByAgent>) -> Host {
+fn create_host_in(st: &mut State, ev: &Evidence, now: &str, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Host {
     let host = Host {
         id: new_uuid(),
         fingerprints: unique_fingerprints(&ev.fingerprints),
@@ -406,7 +411,9 @@ fn create_host_in(st: &mut State, ev: &Evidence, now: &str, added_by_agent: Opti
         ..Host::default()
     };
     push_record(st, now, &host);
-    host
+    let i = st.hosts.len() - 1;
+    workspace::put_host(st, i, workspace.map(str::to_string), now);
+    st.hosts[i].clone()
 }
 
 /// The evidence of a host that is added without a connection: a checked address, a checked machine name, no fingerprint.
@@ -430,6 +437,84 @@ fn added_by(st: &State, kind: RecordKind, agent: &str) -> usize {
     st.hosts.iter().filter(|h| h.kind == kind && h.added_by_agent.as_ref().is_some_and(|a| a.agent == agent)).count()
 }
 
+/// A host an agent adds without a connection, with its arguments checked.
+pub(crate) struct NewHost {
+    evidence: Evidence,
+    agent: String,
+    why: String,
+    another: bool,
+    limit: usize,
+}
+
+impl NewHost {
+    pub(crate) fn checked(host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<NewHost> {
+        Ok(NewHost { evidence: written_down(host, port, machine_name)?, agent: validate_text("agent", agent)?, why: validate_why(why)?, another, limit })
+    }
+}
+
+/// [`Registry::add_host_by_agent`] on the state. Only the hosts the caller `sees` are compared and returned.
+pub(crate) fn add_host_in(st: &mut State, now: &str, new: NewHost, sees: &dyn Fn(&Host) -> bool, workspace: Option<&str>) -> HostAddition {
+    let NewHost { evidence, agent, why, another, limit } = new;
+    let there: Vec<&Host> = st.hosts.iter().filter(|h| h.is_host() && h.has_address(&evidence.address) && sees(h)).collect();
+    let name_is = |h: &Host| match (&h.machine_name, &evidence.machine_name) {
+        (Some(a), Some(b)) => Some(same_name(a, b)),
+        _ => None,
+    };
+    match there.as_slice() {
+        [] => {}
+        [one] if name_is(one) == Some(false) => return HostAddition::NameDiffers((*one).clone()),
+        [one] => return HostAddition::Known((*one).clone()),
+        many => return HostAddition::SameAddress(many.iter().map(|h| (*h).clone()).collect()),
+    }
+    if !another {
+        let part = address_host(&evidence.address);
+        let similar: Vec<Host> = st.hosts.iter().filter(|h| h.is_host() && (name_is(h) == Some(true) || h.addresses.iter().any(|a| address_host(&a.address) == part)) && sees(h)).cloned().collect();
+        if !similar.is_empty() {
+            return HostAddition::Similar(similar);
+        }
+    }
+    if added_by(st, RecordKind::Host, &agent) >= limit {
+        return HostAddition::LimitReached;
+    }
+    HostAddition::Created(create_host_in(st, &evidence, now, Some(AddedByAgent { agent, at: now.to_string(), why }), workspace))
+}
+
+/// A system an agent creates, with its arguments checked.
+pub(crate) struct NewSystem<'a> {
+    name: String,
+    prefix: &'a str,
+    area: Option<&'a str>,
+    agent: String,
+    why: String,
+    another: bool,
+    limit: usize,
+}
+
+impl<'a> NewSystem<'a> {
+    pub(crate) fn checked(name: &str, prefix: &'a str, area: Option<&'a str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<NewSystem<'a>> {
+        let name = validate_system_name(name)?;
+        validate_prefix(prefix)?;
+        area.map(validate_area).transpose()?;
+        Ok(NewSystem { name, prefix, area, agent: validate_text("agent", agent)?, why: validate_why(why)?, another, limit })
+    }
+}
+
+/// [`Registry::create_system_by_agent`] on the state. Only the systems the caller `sees` are compared and returned; the
+/// prefix is free in the whole registry or it is taken.
+pub(crate) fn add_system_in(st: &mut State, now: &str, new: NewSystem<'_>, sees: &dyn Fn(&System) -> bool, workspace: Option<&str>) -> Result<SystemAddition> {
+    if !new.another {
+        let similar: Vec<System> = st.systems.iter().filter(|s| similar_system_name(&s.name, &new.name) && sees(s)).cloned().collect();
+        if !similar.is_empty() {
+            return Ok(SystemAddition::Similar(similar));
+        }
+    }
+    if st.systems.iter().filter(|s| s.added_by_agent.as_ref().is_some_and(|a| a.agent == new.agent)).count() >= new.limit {
+        return Ok(SystemAddition::LimitReached);
+    }
+    let added = AddedByAgent { agent: new.agent.clone(), at: now.to_string(), why: new.why };
+    create_system_in(st, now, new.name, new.prefix, new.area, new.agent, Some(added), workspace).map(SystemAddition::Created)
+}
+
 /// Adds a new record of any kind with its `host_created` change.
 fn push_record(st: &mut State, now: &str, host: &Host) {
     push_change(
@@ -445,6 +530,113 @@ fn push_record(st: &mut State, now: &str, host: &Host) {
         },
     );
     st.hosts.push(host.clone());
+}
+
+/// What the evidence of a connect says about the known machines (crate documentation, "Matching"). Read-only, so that the
+/// question whether a machine is in an agent's workspace is answered by the same rules that record it.
+pub(crate) enum MachineMatch {
+    /// Rule 1: the hosts with one of the fingerprints that name and address leave; the first is the oldest. `ambiguous`:
+    /// name and address matched all of them, so none can be chosen.
+    Fingerprint { hosts: Vec<usize>, ambiguous: bool },
+    /// Rule 2.
+    KeyChanged(usize),
+    /// Rule 3.
+    Added(usize),
+    Nothing,
+}
+
+/// `sees` limits the rules that go by the address and the name to the hosts the caller may see: two networks may use one
+/// private address. A fingerprint is the machine itself and is compared with every host.
+pub(crate) fn match_machine(st: &State, evidence: &Evidence, sees: &dyn Fn(&Host) -> bool) -> MachineMatch {
+    let mut cands: Vec<usize> = st.hosts.iter().enumerate().filter(|(_, h)| evidence.fingerprints.iter().any(|f| h.fingerprints.iter().any(|o| o.same(f)))).map(|(i, _)| i).collect();
+    if !cands.is_empty() {
+        let (mut name_matched, mut address_matched) = (false, false);
+        if cands.len() > 1 {
+            if let Some(n) = &evidence.machine_name {
+                let by_name: Vec<usize> = cands.iter().copied().filter(|&i| st.hosts[i].machine_name.as_deref().is_some_and(|m| same_name(m, n))).collect();
+                if !by_name.is_empty() {
+                    cands = by_name;
+                    name_matched = true;
+                }
+            }
+        }
+        if cands.len() > 1 {
+            let by_address: Vec<usize> = cands.iter().copied().filter(|&i| st.hosts[i].addresses.iter().any(|a| a.address == evidence.address)).collect();
+            if !by_address.is_empty() {
+                cands = by_address;
+                address_matched = true;
+            }
+        }
+        // Several hosts still match by fingerprint, by the reported name and by the reported address: they
+        // cannot be told apart, and "the oldest wins" would write this machine's observations onto a
+        // record that may be its twin's. Nothing is recorded; the caller asks the human. (When the name or
+        // the address matched none of them, the oldest wins as before: that case reports the name mismatch
+        // and the caller asks anyway.)
+        let ambiguous = cands.len() > 1 && name_matched && address_matched;
+        return MachineMatch::Fingerprint { hosts: cands, ambiguous };
+    }
+    if let Some(n) = &evidence.machine_name {
+        let moved = (0..st.hosts.len())
+            // A record without a fingerprint has no key that could have changed (rule 3).
+            .filter(|&i| st.hosts[i].is_host() && !st.hosts[i].awaits_identity() && st.hosts[i].machine_name.as_deref().is_some_and(|m| same_name(m, n)) && sees(&st.hosts[i]))
+            .filter_map(|i| st.hosts[i].addresses.iter().find(|a| a.address == evidence.address).map(|a| (a.last_seen.as_str(), i)))
+            .max_by(|a, b| a.0.cmp(b.0));
+        if let Some((_, i)) = moved {
+            return MachineMatch::KeyChanged(i);
+        }
+    }
+    added_record_for(st, evidence, sees).map_or(MachineMatch::Nothing, MachineMatch::Added)
+}
+
+/// [`Registry::observe`] on the state; a new host starts in `workspace`.
+pub(crate) fn observe_in(st: &mut State, now: &str, evidence: &Evidence, sees: &dyn Fn(&Host) -> bool, workspace: Option<&str>) -> Observation {
+    let i = match match_machine(st, evidence, sees) {
+        MachineMatch::Fingerprint { hosts, ambiguous: true } => return Observation::Ambiguous { hosts: hosts.into_iter().map(|i| st.hosts[i].clone()).collect() },
+        MachineMatch::Fingerprint { hosts, .. } => hosts[0],
+        MachineMatch::KeyChanged(i) => return Observation::KeyChanged { host: st.hosts[i].clone() },
+        MachineMatch::Added(i) => return identify_added(st, i, evidence, now),
+        MachineMatch::Nothing => return Observation::New { host: create_host_in(st, evidence, now, None, workspace) },
+    };
+    let id = st.hosts[i].id.clone();
+    // A name that differs from the stored one is a question for the caller: until it is answered
+    // nothing about this observation is recorded (not the address, not the fingerprints), so a clone
+    // that reports another name does not leave its address on the original's record.
+    if let (Some(reported), Some(stored)) = (&evidence.machine_name, &st.hosts[i].machine_name) {
+        if !same_name(stored, reported) {
+            let name_changed = Some(NameChange { stored: stored.clone(), reported: reported.clone() });
+            return Observation::Known { host: st.hosts[i].clone(), name_changed, address_added: false, fingerprints_added: 0 };
+        }
+    }
+    let address_added = touch_address(&mut st.hosts[i], &evidence.address, now);
+    if address_added {
+        push_change(st, now, ChangeKind::HostAddressAdded { host: id.clone(), address: evidence.address.clone() });
+    }
+    let added = merge_fingerprints(&mut st.hosts[i], &evidence.fingerprints);
+    let fingerprints_added = added.len();
+    if !added.is_empty() {
+        push_change(st, now, ChangeKind::HostFingerprintsAdded { host: id.clone(), fingerprints: added });
+    }
+    if let (Some(reported), None) = (&evidence.machine_name, &st.hosts[i].machine_name) {
+        st.hosts[i].machine_name = Some(reported.clone());
+        push_change(st, now, ChangeKind::HostNameSet { host: id, machine_name: Some(reported.clone()) });
+    }
+    Observation::Known { host: st.hosts[i].clone(), name_changed: None, address_added, fingerprints_added }
+}
+
+pub(crate) fn assign_in(st: &mut State, now: &str, host: &str, system: &str) -> Result<()> {
+    let h = host_index(st, host)?;
+    system_index(st, system)?;
+    if st.hosts[h].systems.iter().any(|s| s == system) {
+        return Ok(());
+    }
+    st.hosts[h].systems.push(system.to_string());
+    push_change(st, now, ChangeKind::HostAssigned { host: host.to_string(), system: system.to_string() });
+    Ok(())
+}
+
+/// For the calls that are not limited to a workspace.
+pub(crate) fn everything(_: &Host) -> bool {
+    true
 }
 
 impl Registry {
@@ -487,78 +679,7 @@ impl Registry {
         if evidence.fingerprints.is_empty() {
             return Ok(Observation::Unidentified);
         }
-        self.mutate(|st, now| {
-            let mut cands: Vec<usize> =
-                st.hosts.iter().enumerate().filter(|(_, h)| evidence.fingerprints.iter().any(|f| h.fingerprints.iter().any(|o| o.same(f)))).map(|(i, _)| i).collect();
-            if !cands.is_empty() {
-                let (mut name_matched, mut address_matched) = (false, false);
-                if cands.len() > 1 {
-                    if let Some(n) = &evidence.machine_name {
-                        let by_name: Vec<usize> = cands.iter().copied().filter(|&i| st.hosts[i].machine_name.as_deref().is_some_and(|m| same_name(m, n))).collect();
-                        if !by_name.is_empty() {
-                            cands = by_name;
-                            name_matched = true;
-                        }
-                    }
-                }
-                if cands.len() > 1 {
-                    let by_address: Vec<usize> = cands.iter().copied().filter(|&i| st.hosts[i].addresses.iter().any(|a| a.address == evidence.address)).collect();
-                    if !by_address.is_empty() {
-                        cands = by_address;
-                        address_matched = true;
-                    }
-                }
-                // Several hosts still match by fingerprint, by the reported name and by the reported address: they
-                // cannot be told apart, and "the oldest wins" would write this machine's observations onto a
-                // record that may be its twin's. Nothing is recorded; the caller asks the human. (When the name or
-                // the address matched none of them, the oldest wins as before: that case reports the name mismatch
-                // and the caller asks anyway.)
-                if cands.len() > 1 && name_matched && address_matched {
-                    return Ok(Observation::Ambiguous { hosts: cands.iter().map(|&i| st.hosts[i].clone()).collect() });
-                }
-                let i = cands[0];
-                let id = st.hosts[i].id.clone();
-                // A name that differs from the stored one is a question for the caller: until it is answered
-                // nothing about this observation is recorded (not the address, not the fingerprints), so a clone
-                // that reports another name does not leave its address on the original's record.
-                if let (Some(reported), Some(stored)) = (&evidence.machine_name, &st.hosts[i].machine_name) {
-                    if !same_name(stored, reported) {
-                        let name_changed = Some(NameChange { stored: stored.clone(), reported: reported.clone() });
-                        return Ok(Observation::Known { host: st.hosts[i].clone(), name_changed, address_added: false, fingerprints_added: 0 });
-                    }
-                }
-                let address_added = touch_address(&mut st.hosts[i], &evidence.address, now);
-                if address_added {
-                    push_change(st, now, ChangeKind::HostAddressAdded { host: id.clone(), address: evidence.address.clone() });
-                }
-                let added = merge_fingerprints(&mut st.hosts[i], &evidence.fingerprints);
-                let fingerprints_added = added.len();
-                if !added.is_empty() {
-                    push_change(st, now, ChangeKind::HostFingerprintsAdded { host: id.clone(), fingerprints: added });
-                }
-                if let (Some(reported), None) = (&evidence.machine_name, &st.hosts[i].machine_name) {
-                    st.hosts[i].machine_name = Some(reported.clone());
-                    push_change(st, now, ChangeKind::HostNameSet { host: id, machine_name: Some(reported.clone()) });
-                }
-                return Ok(Observation::Known { host: st.hosts[i].clone(), name_changed: None, address_added, fingerprints_added });
-            }
-            if let Some(n) = &evidence.machine_name {
-                let moved = st
-                    .hosts
-                    .iter()
-                    // A record without a fingerprint has no key that could have changed (rule 3 below).
-                    .filter(|h| h.is_host() && !h.awaits_identity() && h.machine_name.as_deref().is_some_and(|m| same_name(m, n)))
-                    .filter_map(|h| h.addresses.iter().find(|a| a.address == evidence.address).map(|a| (a.last_seen.clone(), h)))
-                    .max_by(|a, b| a.0.cmp(&b.0));
-                if let Some((_, h)) = moved {
-                    return Ok(Observation::KeyChanged { host: h.clone() });
-                }
-            }
-            if let Some(i) = added_record_for(st, evidence) {
-                return Ok(identify_added(st, i, evidence, now));
-            }
-            Ok(Observation::New { host: create_host_in(st, evidence, now, None) })
-        })
+        self.mutate(|st, now| Ok(observe_in(st, now, evidence, &everything, None)))
     }
 
     /// Only rule 3 of the matching: gives an added record its fingerprints when `evidence` is its first connection and
@@ -571,7 +692,7 @@ impl Registry {
             if evidence.fingerprints.is_empty() || st.hosts.iter().any(|h| evidence.fingerprints.iter().any(|f| h.fingerprints.iter().any(|o| o.same(f)))) {
                 return Ok(None);
             }
-            Ok(added_record_for(st, evidence).map(|i| {
+            Ok(added_record_for(st, evidence, &everything).map(|i| {
                 identify_added(st, i, evidence, now);
                 st.hosts[i].clone()
             }))
@@ -598,7 +719,7 @@ impl Registry {
     pub fn create_host(&self, evidence: &Evidence) -> Result<Host> {
         let evidence = &evidence.without_secret_name();
         check_evidence(evidence)?;
-        self.mutate(|st, now| Ok(create_host_in(st, evidence, now, None)))
+        self.mutate(|st, now| Ok(create_host_in(st, evidence, now, None, None)))
     }
 
     /// An agent adds a host it found without connecting to it: a record with the address, the machine name when known,
@@ -610,33 +731,8 @@ impl Registry {
     /// record.
     #[allow(clippy::too_many_arguments)]
     pub fn add_host_by_agent(&self, host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<HostAddition> {
-        let evidence = written_down(host, port, machine_name)?;
-        let agent = validate_text("agent", agent)?;
-        let why = validate_why(why)?;
-        self.mutate(|st, now| {
-            let there: Vec<&Host> = st.hosts.iter().filter(|h| h.is_host() && h.has_address(&evidence.address)).collect();
-            let name_is = |h: &Host| match (&h.machine_name, &evidence.machine_name) {
-                (Some(a), Some(b)) => Some(same_name(a, b)),
-                _ => None,
-            };
-            match there.as_slice() {
-                [] => {}
-                [one] if name_is(one) == Some(false) => return Ok(HostAddition::NameDiffers((*one).clone())),
-                [one] => return Ok(HostAddition::Known((*one).clone())),
-                many => return Ok(HostAddition::SameAddress(many.iter().map(|h| (*h).clone()).collect())),
-            }
-            if !another {
-                let part = address_host(&evidence.address);
-                let similar: Vec<Host> = st.hosts.iter().filter(|h| h.is_host() && (name_is(h) == Some(true) || h.addresses.iter().any(|a| address_host(&a.address) == part))).cloned().collect();
-                if !similar.is_empty() {
-                    return Ok(HostAddition::Similar(similar));
-                }
-            }
-            if added_by(st, RecordKind::Host, &agent) >= limit {
-                return Ok(HostAddition::LimitReached);
-            }
-            Ok(HostAddition::Created(create_host_in(st, &evidence, now, Some(AddedByAgent { agent, at: now.to_string(), why }))))
-        })
+        let new = NewHost::checked(host, port, machine_name, agent, why, another, limit)?;
+        self.mutate(|st, now| Ok(add_host_in(st, now, new, &everything, None)))
     }
 
     /// The human said the machine was reinstalled: its new fingerprints belong to `host`. Returns how many were new.
@@ -878,7 +974,7 @@ impl Registry {
             validate_area(a)?;
         }
         let by = validate_text("user identifier", by)?;
-        self.mutate(|st, now| create_system_in(st, now, name, prefix, area, by, None))
+        self.mutate(|st, now| create_system_in(st, now, name, prefix, area, by, None, None))
     }
 
     /// An agent creates a system: the checks of [`Registry::create_system`], and the systems with the same or a similar
@@ -886,26 +982,8 @@ impl Registry {
     /// as the creator with `why`; `limit` bounds the systems of one agent, counted in the registry.
     #[allow(clippy::too_many_arguments)]
     pub fn create_system_by_agent(&self, name: &str, prefix: &str, area: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<SystemAddition> {
-        let name = validate_system_name(name)?;
-        validate_prefix(prefix)?;
-        if let Some(a) = area {
-            validate_area(a)?;
-        }
-        let agent = validate_text("agent", agent)?;
-        let why = validate_why(why)?;
-        self.mutate(|st, now| {
-            if !another {
-                let similar: Vec<System> = st.systems.iter().filter(|s| similar_system_name(&s.name, &name)).cloned().collect();
-                if !similar.is_empty() {
-                    return Ok(SystemAddition::Similar(similar));
-                }
-            }
-            if st.systems.iter().filter(|s| s.added_by_agent.as_ref().is_some_and(|a| a.agent == agent)).count() >= limit {
-                return Ok(SystemAddition::LimitReached);
-            }
-            let added = AddedByAgent { agent: agent.clone(), at: now.to_string(), why };
-            create_system_in(st, now, name, prefix, area, agent, Some(added)).map(SystemAddition::Created)
-        })
+        let new = NewSystem::checked(name, prefix, area, agent, why, another, limit)?;
+        self.mutate(|st, now| add_system_in(st, now, new, &|_| true, None))
     }
 
     /// Adds a system another station made, with the identifier, name, prefix and area the server's registry gives
@@ -1009,16 +1087,7 @@ impl Registry {
     /// Places a host in a system (adds the pair to its placements). A host may be in several systems: a placement it
     /// already has changes nothing, and nothing is refused because of another placement. Issues are not moved.
     pub fn assign(&self, host: &str, system: &str) -> Result<()> {
-        self.mutate(|st, now| {
-            let h = host_index(st, host)?;
-            system_index(st, system)?;
-            if st.hosts[h].systems.iter().any(|s| s == system) {
-                return Ok(());
-            }
-            st.hosts[h].systems.push(system.to_string());
-            push_change(st, now, ChangeKind::HostAssigned { host: host.to_string(), system: system.to_string() });
-            Ok(())
-        })
+        self.mutate(|st, now| assign_in(st, now, host, system))
     }
 
     /// Takes a host out of one system (removes that pair only). Out of its last one, it stays in that system's workspace. A pair the host does not have changes nothing; the

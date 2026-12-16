@@ -12,7 +12,7 @@ use partnerit_desktop_tools::guard::{self, ANY_SHELL};
 use partnerit_desktop_tools::shield::{CallInfo, CALL};
 use partnerit_desktop_tools::tool::{done, need, need_int, region_arg, schema, str_arg};
 use partnerit_desktop_tools::Fail;
-use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolHandler, ToolOutput, ToolSpec};
+use partnerit_mcp::{ArgSummary, CallContext, Reach, Registry, RegistryError, ToolHandler, ToolOutput, ToolSpec};
 use serde_json::{json, Map, Value};
 use std::future::Future;
 use std::sync::Arc;
@@ -57,17 +57,18 @@ pub fn summarise_args(args: &Map<String, Value>) -> String {
 /// ([`summarise_args`]).
 pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<(), RegistryError> {
     let summary: ArgSummary = Arc::new(summarise_args);
-    let reg = |name: &str, description: &str, input_schema: Value, h: ToolHandler| {
+    let reg = |name: &str, reach: Reach, description: &str, input_schema: Value, h: ToolHandler| {
         let tool = name.to_string();
         let h: ToolHandler = Arc::new(move |ctx: CallContext, args| {
             let info = CallInfo { tool: tool.clone(), call_id: ctx.call_id.clone() };
             Box::pin(CALL.scope(info, h(ctx, args)))
         });
-        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema }, h, Some(summary.clone()))
+        registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema, reach }, h, Some(summary.clone()))
     };
 
     reg(
         "tmux_display_open",
+        Reach::NoTarget,
         "Open this conversation's display session: a desktop the application owns for programs with a graphical interface (GTK, Qt, Electron, a terminal emulator), which the user sees in the application and you see and operate with the other tmux_display_* tools. One session per conversation; calling this again returns it. Programs started by the tmux_display_run tool appear in it; where a program your own shell starts opens depends on the link (it may be the user's own desktop), so start every program you want to operate with tmux_display_run. The tool exists for a program that has a window and no other way in: prefer a terminal command (tmux_ssh_*) or a web page (tmux_web_*) when they can do the work. There is no password to ask for: the display is private to the application's core. Returns the session name, the display (for example :5) and the desktop size. Refused with display_sessions_off when the core's display sessions are switched off and with display_source_missing when the display server (TigerVNC Xvnc) is not installed on the core's computer: tell the user, do not look for another route.",
         schema(json!({}), &[]),
         handler(mgr, |m, c, _a| async move { m.open(&c.conversation).await }),
@@ -75,6 +76,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<
 
     reg(
         "tmux_display_run",
+        Reach::NoTarget,
         "Start a program with a graphical interface in this conversation's display session. `command` is a command line of the core's shell, for example `xterm` or `python3 app.py`; it runs in a terminal of the application that the user sees (what the program prints is shown there, not returned here) with the display's variables, so its window appears in the display session; add `&` or use a program that detaches only when you want to keep the terminal free. The command is checked like text typed into a terminal: a secret on the command line is refused, a destructive or risky command is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`). Opens the display session when it is not open yet. The result says whether the terminal's program ended at once (a program that is not installed ends with exit code 127); take a screenshot to see the window. The program ends with the display session.",
         schema(json!({"command": {"type": "string", "description": "The command line to start"}, "approval": approval_prop()}), &["command"]),
         handler(mgr, |m, c, a| async move {
@@ -101,6 +103,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<
         });
         reg(
             "tmux_display_screenshot",
+            Reach::NoTarget,
             "Take a screenshot of the display session: a PNG image (a JPEG at the best quality that fits only when the PNG would be over the 2 MiB limit; the result says which) with a red coordinate grid every 100 px (labels give desktop coordinates; click there). The picture is never scaled. Optional `region` cuts a part at full resolution (the grid keeps desktop coordinates). Take a screenshot before and after every action. The picture is not checked for secrets (secret detection reads text only), so whatever the program shows reaches you as it is and no incident is recorded; do not open a file or a window with credentials to read it off the screen.",
             schema(
                 json!({
@@ -115,6 +118,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<
 
     reg(
         "tmux_display_click",
+        Reach::NoTarget,
         "Click at desktop coordinates (from the screenshot's grid). `button`: left (default), right, middle or double. Give `label`, the text of the element you click: a label that looks irreversible (Delete, Format, Shut down, Uninstall, ...) is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat the call with `approval`).",
         schema(
             json!({
@@ -135,6 +139,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<
 
     reg(
         "tmux_display_type",
+        Reach::NoTarget,
         "Type text into the focused window of the display session (Unicode, independent of the keyboard layout). Newline characters press Enter, so a line ending in a newline runs in a terminal; click the window first. Calls of this conversation run one at a time, in no fixed order when sent in parallel: send a click, the text and a key one after another, each after the previous result. Never type a password or another secret: it is refused; the user types credentials in the application's view of the display session. Text that looks like a destructive command is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`).",
         schema(json!({"text": {"type": "string"}, "approval": approval_prop()}), &["text"]),
         handler(mgr, |m, c, a| async move {
@@ -145,6 +150,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<
 
     reg(
         "tmux_display_key",
+        Reach::NoTarget,
         &format!(
             "Press keys in the display session, in order, for example [\"Return\"], [\"ctrl+c\"], [\"alt+Tab\"]. Each item is {}. alt+F4, ctrl+alt+Delete and super+l are held for the user's approval. Send it after the tmux_display_type it follows has returned (parallel calls have no order).",
             partnerit_vnc_tools::keys::accepted()
@@ -158,6 +164,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<
 
     reg(
         "tmux_display_close",
+        Reach::NoTarget,
         "Close this conversation's display session: its programs end with it and the user's view of it closes. Use it when the graphical work is done. Programs started afterwards need tmux_display_open again.",
         schema(json!({}), &[]),
         handler(mgr, |m, c, _a| async move { m.close(&c.conversation).await }),

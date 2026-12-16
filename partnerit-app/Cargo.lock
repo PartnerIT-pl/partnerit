@@ -3989,6 +3989,7 @@ dependencies = [
  "partnerit-ssh",
  "partnerit-systems",
  "partnerit-term-proto",
+ "partnerit-tool-common",
  "serde",
  "serde_json",
  "tempfile",

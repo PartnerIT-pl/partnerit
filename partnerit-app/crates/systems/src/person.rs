@@ -160,7 +160,7 @@ impl Registry {
                     return Ok(SystemAddition::Similar(similar));
                 }
             }
-            create_system_in(st, now, name, prefix, area, by, None).map(SystemAddition::Created)
+            create_system_in(st, now, name, prefix, area, by, None, None).map(SystemAddition::Created)
         })
     }
 
@@ -178,7 +178,7 @@ impl Registry {
             if let Some(c) = conflict(st, None, &evidence, another) {
                 return Ok(PersonHostAddition::Conflict(c));
             }
-            let id = create_host_in(st, &evidence, now, None).id;
+            let id = create_host_in(st, &evidence, now, None, None).id;
             let i = host_index(st, &id)?;
             st.hosts[i].added_by_person = Some(AddedByPerson { user, at: now.to_string() });
             if name.is_some() {
