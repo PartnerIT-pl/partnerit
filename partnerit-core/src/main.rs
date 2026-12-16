@@ -623,6 +623,19 @@ fn test_hooks(_args: &ServeArgs) -> partnerit_services::services::TestHooks {
     Default::default()
 }
 
+/// Where this core finds Kubernetes contexts. A test build runs under the account of whoever tests, so it looks only when
+/// the run gave it a `HOME` of its own that holds a kubeconfig (the window's `cluster` case); never in the tester's files.
+#[cfg(feature = "test-driver")]
+fn kube_setup(args: &ServeArgs) -> Option<partnerit_services::KubeSetup> {
+    let home = args.home.as_ref()?;
+    home.join(".kube").join("config").is_file().then(|| partnerit_services::KubeSetup::from_env(|k| std::env::var_os(k)))
+}
+
+#[cfg(not(feature = "test-driver"))]
+fn kube_setup(_args: &ServeArgs) -> Option<partnerit_services::KubeSetup> {
+    Some(partnerit_services::KubeSetup::from_env(|k| std::env::var_os(k)))
+}
+
 /// `partnerit-core serve`: the core of the account (or of the given directories) for as long as it is not stopped.
 fn serve_main() -> i32 {
     use partnerit_core::daemon;
@@ -674,6 +687,10 @@ fn serve_main() -> i32 {
     #[cfg(feature = "test-driver")]
     if let Some(home) = &args.home {
         std::env::set_var("HOME", home);
+        // Nor the files the tester's own variables name: only what is under the test's HOME is found (`kube_setup`).
+        for key in ["KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"] {
+            std::env::remove_var(key);
+        }
     }
     for (key, source) in config.overridden() {
         log(&format!("{} from the {source} is ignored: the system file locks it", key.name()));
@@ -705,8 +722,7 @@ fn serve_main() -> i32 {
         resource_dir: std::env::current_exe().ok().and_then(|exe| partnerit_core::bundle_resource_dir(&exe)),
         env,
         hooks: test_hooks(&args),
-        // Not in a test build: the end-to-end scripts run it under the account of whoever tests.
-        kube: (!cfg!(feature = "test-driver")).then(|| partnerit_services::KubeSetup::from_env(|k| std::env::var_os(k))),
+        kube: kube_setup(&args),
         login: config.server().map(|server| {
             #[allow(unused_mut)]
             let mut login = partnerit_core::login::LoginSettings::new(server, config.refresh_token().and_then(partnerit_core::login::RefreshTokenPlace::parse).unwrap_or(partnerit_core::login::RefreshTokenPlace::Window));
