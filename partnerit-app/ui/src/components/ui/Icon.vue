@@ -46,6 +46,9 @@ const PATHS = {
   folder: ['M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z'],
   filter: ['M4 5h16l-6 7.5V18l-4 2v-7.5z'],
   arrowUp: ['M12 19V5', 'M6 11l6-6 6 6'],
+  circle: ['M12 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14z'],
+  issues: ['M4.5 5.5h3v3h-3z', 'M4.5 15.5h3v3h-3z', 'M11 7h8.5', 'M11 17h8.5', 'M6 8.5v7'],
+  workspace: ['M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9', 'M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9', 'M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15', 'M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15', 'M9 9h6v6H9z'],
   dot: ['M12 10a2 2 0 1 0 0 4a2 2 0 1 0 0-4z'],
   sliders: ['M4 7.5h8.5', 'M17.5 7.5H20', 'M15 5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z', 'M4 16.5h2.5', 'M11.5 16.5H20', 'M9 14a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z'],
   // A tunnel: an arch over a road; the SSH tunnel of a VNC session.

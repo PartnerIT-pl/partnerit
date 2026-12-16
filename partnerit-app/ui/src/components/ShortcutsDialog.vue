@@ -29,7 +29,7 @@ const rows = new Map<string, { id: string; keys: string[][] }>([
 // one is never missing from the list.
 const PLACES: Record<string, string[]> = {
   start: ['newTerminal', 'startAgent', 'connect', 'nextTab', 'previousTab', 'closeTab', 'deleteTab', 'desktopControl'],
-  views: ['approvals', 'sessions', 'audit', 'incidents', 'knowledge', 'sync', 'nextRegion', 'previousRegion', 'regionOutside', 'escape', 'shortcuts'],
+  views: ['approvals', 'sessions', 'audit', 'incidents', 'issues', 'knowledge', 'sync', 'nextRegion', 'previousRegion', 'regionOutside', 'escape', 'shortcuts'],
   terminal: ['copy', 'paste'],
   remote: ['remoteCtrlAltDel', 'remoteSwitch', 'remoteStart'],
 }

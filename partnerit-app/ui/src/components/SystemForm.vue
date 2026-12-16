@@ -16,6 +16,9 @@ import { addSystem, updateSystem } from '../registry'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import { chosen, hasWorkspaces } from '../workspace-scope'
+import { placeInWorkspace } from '../workspace-text'
+import WorkspaceSelect from './WorkspaceSelect.vue'
 
 const props = defineProps<{ system: SystemRow | null }>()
 const emit = defineEmits<{ cancel: []; /** `added`: it is new; `documentLater`: its document will be written later. */ saved: [system: SystemHead, added: boolean, documentLater: boolean]; show: [id: string] }>()
@@ -27,6 +30,8 @@ const problem = ref<string | null>(null)
 const similar = ref<SystemHead[]>([])
 const busy = ref(false)
 const ownPrefix = ref(false)
+/** Where a new system goes; the switch proposes it. An existing one is moved from its page. */
+const workspace = ref(chosen.value?.id ?? '')
 const info = ref<SystemEditInfo | null>(null)
 const prefixFixed = computed(() => Boolean(props.system && info.value && !info.value.prefix_editable))
 
@@ -92,6 +97,7 @@ async function save(another = false): Promise<void> {
     }
     const done = await addSystem(name, prefix, area || null, another)
     if (done.state === 'added') {
+      await placeInWorkspace(t, te, { system: done.system.id }, done.system.name, workspace.value)
       emit('saved', done.system, true, Boolean(done.document_error))
       return
     }
@@ -132,6 +138,11 @@ async function save(another = false): Promise<void> {
       <FormField id="system-form-area" :label="t('registry.dialog.field.area')" optional :hint="t('registry.dialog.field.areaHint')" :error="errors.area" error-testid="system-form-area-error">
         <template #default="{ describedby, invalid }">
           <input id="system-form-area" v-model="f.area" class="input" type="text" name="system-area" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="system-form-area" @input="errors.area = null" />
+        </template>
+      </FormField>
+      <FormField v-if="!system && hasWorkspaces()" id="system-form-workspace" :label="t('workspaces.one')" :hint="t('workspaces.form.where')">
+        <template #default="{ describedby }">
+          <WorkspaceSelect id="system-form-workspace" v-model="workspace" :none="t('workspaces.none')" :describedby="describedby" testid="system-form-workspace" />
         </template>
       </FormField>
       <div v-if="similar.length" class="message" data-tone="warning" role="alert" tabindex="-1" data-testid="system-form-similar">

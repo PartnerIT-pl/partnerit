@@ -8,7 +8,8 @@ import { initFiles } from './files'
 import { initDisplays } from './display'
 import { resetInboxView } from './inbox'
 import { clearToasts, live } from './notify'
-import { openSide, ui } from './panels'
+import { connectAsks, connectKey, initConnectAsks, resetConnectAsks, type ConnectQuestion } from './workspace-questions'
+import { closeAgentStart, openSide, showView, ui } from './panels'
 import { app, initAppState } from './state'
 import { errorText } from './text'
 import { activate, personTabOf, resetWorkspace } from './workspace'
@@ -33,13 +34,15 @@ import Icon from './components/ui/Icon.vue'
 import BrandLockup from './components/ui/BrandLockup.vue'
 import { initDesktopTheme } from './desktop-theme'
 import { initKb, resetKb } from './kb'
+import { initIssues, resetIssues } from './issues'
+import { initWorkspaces, resetWorkspaces } from './workspace-scope'
 import { initRegistry, resetRegistry } from './registry'
 import { initTools } from './tools'
 import { initLink } from './link'
 import { resetAccess } from './access'
 import { initConnectAttempts, resetConnectAttempts } from './connect-attempt'
 import { handover, initPersonSessions, questionKey, resetPersonSessions, type HandoverQuestion } from './person-sessions'
-import { holderWords, readinessWords } from './person-text'
+import { agentTab, holderWords, readinessWords } from './person-text'
 
 const { t, te } = useI18n()
 const failure = ref<string | null>(null)
@@ -78,9 +81,19 @@ onMounted(async () => {
     await initTools()
     await initRegistry()
     await initKb()
+    await initWorkspaces()
+    await initIssues()
     // The person's own sessions: agents' requests for them and their returns (person-sessions.ts). A core without them
     // does not stop the window.
     await initConnectAttempts().catch(() => {})
+    initConnectAsks(
+      (q) => ({
+        title: t('workspaces.ask.title', { agent: holderWords(t, { ...q.agent, workspace: null }, q.core) }),
+        text: [q.hosts.map((h) => h.name).join(', '), q.address].filter(Boolean).join(' · '),
+        answer: t('person.toast.answer'),
+      }),
+      showConnectAsk,
+    )
     await initPersonSessions(
       {
         asks: (agent, session) => t('person.toast.asks', { agent, session }),
@@ -108,6 +121,16 @@ function showQuestion(q: HandoverQuestion): void {
   handover.focusKey = questionKey(q)
 }
 
+/** The same for an agent that wants to connect outside its workspace: the question is on the agent's own tab. */
+function showConnectAsk(q: ConnectQuestion): void {
+  const tab = agentTab(q.agent, q.core)
+  if (tab) {
+    showView(null)
+    activate(tab.key)
+  } else openSide('sessions')
+  connectAsks.focusKey = connectKey(q)
+}
+
 // The login ended (logout, revocation, the offline time ran out): the terminals are gone in Rust.
 watch(
   () => app.state?.screen,
@@ -115,7 +138,8 @@ watch(
     if (screen !== 'workspace') {
       services.panelOpen = false
       services.sessionsOpen = false
-      ui.agentStartOpen = false
+      closeAgentStart()
+      ui.workspacesOpen = false
       ui.shortcutsOpen = false
       // The settings were opened on the screen that has just gone.
       ui.settingsOpen = false
@@ -124,9 +148,12 @@ watch(
       resetInbox()
       resetInboxView()
       resetKb()
+      resetIssues()
+      resetWorkspaces()
       resetRegistry()
       resetAccess()
       resetPersonSessions()
+      resetConnectAsks()
       resetConnectAttempts()
       void resetWorkspace()
     }

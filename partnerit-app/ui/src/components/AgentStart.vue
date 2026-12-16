@@ -4,19 +4,27 @@
 // state on the PartnerIT core in use, and one the core would refuse says what to do on the core's computer. A directory
 // that is not there is said under its field, as the dialog opens (the remembered one may have gone) and while it is
 // typed; the start is still offered, the core decides. Mounted only while open; Escape, a click outside and Cancel close it.
-import { computed, onBeforeUnmount, watch } from 'vue'
+//
+// Once there are workspaces, the person also says in which one the agent works, with one sentence of what that means: it
+// cannot be changed while the agent runs. The window's switch proposes the answer. Opened by "Give to an agent" the dialog
+// names the issue and proposes the workspace of its system, since only there the agent can read it.
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AGENT_CLIS, agentChoice, agentClis, agentDefault, agentDirectoryState, agentProblemParts, checkAgentChoice, checkAgentDirectory, cliAdvice, cliStateParts, cliTone, readAgentDefaultDirectory, runsWithoutLogin } from '../agent-clis'
 import type { AgentCli, AgentCliState } from '../api'
 import { codeParts } from '../code-parts'
+import { kb, readRegistryLists, systemRow } from '../kb'
+import { showView, ui } from '../panels'
 import { app } from '../state'
 import { openAgentTab } from '../workspace'
+import { chosen, hasWorkspaces, pathText, reaches, rowById, tree, within } from '../workspace-scope'
 import CliMark from './ui/CliMark.vue'
 import CodeText from './ui/CodeText.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
+import WorkspaceSelect from './WorkspaceSelect.vue'
 
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
@@ -48,9 +56,39 @@ const note = computed(() => {
 
 // Where an empty field leads on the core in use, read as the dialog opens and again when the core in use changes. The
 // path is said under the field, never put into it: a typed path must exist and is not created.
+// An agent of a workspace has a folder of its own there.
+const issue = ui.agentIssue
+const workspace = ref<string>(chosen.value?.id ?? '')
+/** The workspaces that hold the whole database of the issue; null: none does, so only an agent without one reads it. */
+const issueIn = (id: string): boolean => {
+  if (!issue || !id) return true
+  const of = issue.target
+  if (of.kind === 'general') return false
+  const systems = of.kind === 'system' ? kb.systems.filter((s) => s.id === of.id) : kb.systems.filter((s) => s.area === of.id)
+  return systems.length > 0 && systems.every((s) => reaches(id, [s.workspace]))
+}
+if (issue && hasWorkspaces()) {
+  const propose = () => {
+    if (workspace.value && issueIn(workspace.value)) return
+    workspace.value = (issue.target.kind === 'system' && systemRow(issue.target.id!)?.workspace) || ''
+  }
+  // Read already where the person came from: a system's page or the list of issues.
+  if (kb.systems.length) propose()
+  else void readRegistryLists().then(propose)
+}
+const unreadable = computed(() => Boolean(issue && hasWorkspaces() && workspace.value && kb.systems.length && !issueIn(workspace.value)))
+const meaning = computed(() => {
+  const w = rowById(workspace.value)
+  return w ? t(within(w.id).size > 1 ? 'workspaces.start.inWithInside' : 'workspaces.start.in', { name: pathText(w) }) : t('workspaces.start.everywhere')
+})
+// The workspace went away while the dialog was open.
+watch(tree, () => {
+  if (workspace.value && !rowById(workspace.value)) workspace.value = ''
+})
+
 watch(
-  () => app.state?.active_core ?? null,
-  (core) => void readAgentDefaultDirectory(core),
+  () => [app.state?.active_core ?? null, workspace.value] as const,
+  ([core, w]) => void readAgentDefaultDirectory(core, w || undefined),
   { immediate: true },
 )
 const directoryHint = computed(() =>
@@ -60,7 +98,12 @@ const directoryHint = computed(() =>
 )
 
 function start(): void {
-  openAgentTab(cli.value, directory.value.trim())
+  // The issue's view covers the terminals: the agent that got it is what the person wants to see now.
+  if (issue) showView(null)
+  openAgentTab(cli.value, directory.value.trim(), undefined, {
+    ...(hasWorkspaces() && workspace.value ? { workspace: workspace.value } : {}),
+    ...(issue ? { issue: { target: { ...issue.target }, id: issue.id } } : {}),
+  })
   emit('close')
 }
 </script>
@@ -70,9 +113,13 @@ function start(): void {
     <form class="modal-body" data-testid="agent-start" @submit.prevent="start">
       <div class="modal-head">
         <Icon name="agent" />
-        <h2 id="agent-start-title">{{ t('agent.start.title') }}</h2>
+        <h2 id="agent-start-title">{{ t(issue ? 'issues.giveTitle' : 'agent.start.title') }}</h2>
       </div>
       <ScrollArea :label="t('agent.start.options')">
+      <div v-if="issue" class="agent-issue" data-testid="agent-issue" :data-id="issue.id">
+        <p><code>{{ issue.id }}</code> {{ issue.title }}</p>
+        <p class="field-hint">{{ t('issues.giveHint') }}</p>
+      </div>
       <fieldset class="choices agent-clis">
         <legend>{{ t('agent.start.cli') }}</legend>
         <label v-for="c in AGENT_CLIS" :key="c" class="choice agent-cli">
@@ -86,6 +133,13 @@ function start(): void {
         <Icon :name="note.refused ? 'alert' : 'info'" />
         <span>{{ note.text }} <CodeText :parts="note.advice" /></span>
       </p>
+      <FormField v-if="hasWorkspaces()" id="agent-workspace" :label="t('workspaces.start.label')">
+        <template #default="{ describedby }">
+          <WorkspaceSelect id="agent-workspace" v-model="workspace" :none="t('workspaces.start.none')" :describedby="[describedby, 'agent-workspace-note'].filter(Boolean).join(' ')" testid="agent-workspace" />
+          <p id="agent-workspace-note" class="field-note" data-testid="agent-workspace-note">{{ meaning }}</p>
+          <p v-if="unreadable" class="message" data-tone="warning" data-testid="agent-workspace-issue"><Icon name="alert" /><span>{{ t('workspaces.start.issueOutside') }}</span></p>
+        </template>
+      </FormField>
       <FormField id="agent-directory" :label="t('agent.start.directory')" optional>
         <template #hint>
           <span data-testid="agent-directory-hint" :data-default="agentDefault.path && agentDefault.core === (app.state?.active_core ?? null) ? (agentDefault.exists ? 'exists' : 'missing') : 'unknown'"><CodeText :parts="directoryHint" /></span>

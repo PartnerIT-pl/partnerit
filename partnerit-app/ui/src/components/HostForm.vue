@@ -18,6 +18,9 @@ import { addHost, hostName, updateHost } from '../registry'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import { chosen, hasWorkspaces, systemInScope } from '../workspace-scope'
+import { placeInWorkspace } from '../workspace-text'
+import WorkspaceSelect from './WorkspaceSelect.vue'
 
 const props = defineProps<{ host: HostRow | null; systemId: string | null }>()
 const emit = defineEmits<{ cancel: []; saved: [host: HostRow, added: boolean, documentLater: boolean]; show: [id: string] }>()
@@ -31,6 +34,8 @@ function split(at: string | null | undefined): [string, string] {
 }
 const [address, port] = split(props.host?.address)
 const f = reactive({ address, port: port || (props.host ? '' : '22'), name: props.host?.given_name ?? '', machine: props.host?.machine_name ?? '', system: props.systemId ?? '' })
+/** Where a new host without a system goes; one in a system follows it. */
+const workspace = ref(chosen.value?.id ?? '')
 type Field = 'address' | 'port' | 'name' | 'machine'
 const errors = reactive<Record<Field, string | null>>({ address: null, port: null, name: null, machine: null })
 const problem = ref<string | null>(null)
@@ -76,6 +81,7 @@ async function save(another = false): Promise<void> {
       ? await updateHost({ hostId: props.host.host_id, name: f.name.trim(), another, ...(identified.value ? {} : { ...where, machineName: f.machine.trim() }) })
       : await addHost({ ...where, name: f.name.trim() || null, machineName: f.machine.trim() || null, systemId: f.system || null, another })
     if (answer.state !== 'similar') {
+      if (answer.state === 'added' && !answer.host.system_ids.length) await placeInWorkspace(t, te, { host: answer.host.host_id }, hostName(answer.host), workspace.value)
       emit('saved', answer.host, answer.state === 'added', Boolean(answer.document_error))
       return
     }
@@ -138,6 +144,11 @@ const systemsOf = (h: HostRow) => h.system_ids.map((id) => systemRow(id)?.name ?
             </select>
             <Icon name="chevronDown" />
           </span>
+        </template>
+      </FormField>
+      <FormField v-if="!host && !f.system && hasWorkspaces()" id="host-form-workspace" :label="t('workspaces.one')" :hint="t('workspaces.form.where')">
+        <template #default="{ describedby }">
+          <WorkspaceSelect id="host-form-workspace" v-model="workspace" :none="t('workspaces.none')" :describedby="describedby" testid="host-form-workspace" />
         </template>
       </FormField>
       <div v-if="similar" class="message" data-tone="warning" role="alert" tabindex="-1" data-testid="host-form-similar" :data-reason="similar.reason" :data-can-go-on="similar.can_go_on">

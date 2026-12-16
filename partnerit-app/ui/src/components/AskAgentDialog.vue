@@ -9,10 +9,12 @@ import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { connectUi } from '../access'
 import { agentDefault, readAgentClis, readAgentDefaultDirectory } from '../agent-clis'
-import { agentName, askTargets, newAgentChoice, sendToAgent, startAndSend } from '../ask-agent'
+import { agentName, askTargets, newAgentChoice, newAgentWorkspace, sendToAgent, startAndSend, type AskTarget } from '../ask-agent'
 import { hostRow } from '../kb'
 import { hostName } from '../registry'
 import { app } from '../state'
+import { hasWorkspaces, reaches, workspacePath } from '../workspace-scope'
+import { workspaceOf } from '../workspace-text'
 import CliMark from './ui/CliMark.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -35,16 +37,20 @@ const empty = ref(false)
 // The agents as the dialog opens: one that starts or ends meanwhile does not move the choice under the person's hand.
 const agents = askTargets()
 const NEW = -1
-const to = ref<number>(agents[0]?.tab.key ?? NEW)
+/** An agent whose workspace does not have the host cannot see it: the dialog says so, and proposes one that can. */
+const places = computed(() => host.value?.workspaces ?? [])
+const sees = (a: AskTarget) => !a.workspace || reaches(a.workspace.id, places.value)
+const to = ref<number>(agents.find(sees)?.tab.key ?? NEW)
+const inWorkspace = newAgentWorkspace(places.value)
 
 // What a new agent would be: read again once the core has said which CLIs it can start.
 // An empty directory is the core's shared PartnerIT folder: the line names its path once the core has said it.
 void readAgentClis()
-void readAgentDefaultDirectory(app.state?.active_core ?? null)
+void readAgentDefaultDirectory(app.state?.active_core ?? null, inWorkspace || undefined)
 const fresh = computed(() => {
   const c = newAgentChoice()
   const directory = c.directory || agentDefault.path || t('connect.ask.sharedFolder')
-  return { cli: c.cli, text: t('connect.ask.newDetail', { cli: t(`agent.cli.${c.cli}`), directory }) }
+  return { cli: c.cli, text: t('connect.ask.newDetail', { cli: t(`agent.cli.${c.cli}`), directory }) + (hasWorkspaces() ? ` · ${inWorkspace ? t('workspaces.inline', { names: workspacePath(inWorkspace) }) : t('workspaces.none')}` : '') }
 })
 
 function send(): void {
@@ -59,7 +65,7 @@ function send(): void {
   const target = agents.find((a) => a.tab.key === to.value)
   connectUi.ask = null
   if (target) sendToAgent(t, target, text, name.value)
-  else startAndSend(t, text, name.value)
+  else startAndSend(t, text, name.value, inWorkspace)
 }
 
 const close = () => (connectUi.ask = null)
@@ -99,16 +105,17 @@ const close = () => (connectUi.ask = null)
       </FormField>
       <fieldset class="choice-list">
         <legend>{{ t('connect.ask.to') }}</legend>
-        <label v-for="(a, i) in agents" :key="a.tab.key" class="choice" data-testid="ask-agent" :data-tab="a.tab.key" :data-terminal="a.tab.session.id" :data-core="a.tab.session.core ?? ''">
-          <input v-model="to" type="radio" name="ask-agent" :value="a.tab.key" :autofocus="i === 0" />
+        <label v-for="a in agents" :key="a.tab.key" class="choice" data-testid="ask-agent" :data-tab="a.tab.key" :data-terminal="a.tab.session.id" :data-core="a.tab.session.core ?? ''">
+          <input v-model="to" type="radio" name="ask-agent" :value="a.tab.key" :autofocus="to === a.tab.key" />
           <CliMark :cli="a.cli" />
           <span class="choice-text">
             <span>{{ agentName(t, a.cli, a.tab) }}</span>
             <span class="muted choice-detail">{{ a.directory }}</span>
+            <span v-if="a.workspace" class="choice-detail" :class="{ muted: sees(a) }" data-testid="ask-agent-workspace" :data-sees="sees(a)">{{ t(sees(a) ? 'workspaces.inline' : 'workspaces.askOutside', { names: workspaceOf(a.workspace) }) }}</span>
           </span>
         </label>
         <label class="choice" data-testid="ask-agent-new">
-          <input v-model="to" type="radio" name="ask-agent" :value="NEW" :autofocus="!agents.length" />
+          <input v-model="to" type="radio" name="ask-agent" :value="NEW" :autofocus="to === NEW" />
           <CliMark :cli="fresh.cli" />
           <span class="choice-text">
             <span>{{ t('connect.ask.new') }}</span>

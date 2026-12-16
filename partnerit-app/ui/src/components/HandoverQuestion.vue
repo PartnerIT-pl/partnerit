@@ -26,6 +26,7 @@ import { holderWords } from '../person-text'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import TimeLeft from './ui/TimeLeft.vue'
+import OutsideHosts from './OutsideHosts.vue'
 
 const props = defineProps<{ q: HandoverQuestion; place: 'tab' | 'panel' }>()
 const { t, te } = useI18n()
@@ -125,6 +126,11 @@ const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choi
         <blockquote class="handover-quote" data-testid="handover-purpose"><p>{{ q.purpose }}</p></blockquote>
       </div>
       <p :id="`${id}-gets`" class="handover-gets" data-testid="handover-gets">{{ gets }}</p>
+      <!-- The host is outside the agent's workspace: the same answer allows the host as well, and the person reads that. -->
+      <template v-if="q.outside">
+        <OutsideHosts :of="q.outside" />
+        <p class="handover-gets" data-testid="handover-outside">{{ t('workspaces.ask.handover') }}</p>
+      </template>
       <FormField
         v-if="q.share_lines_max > 0"
         :id="`${id}-share`"

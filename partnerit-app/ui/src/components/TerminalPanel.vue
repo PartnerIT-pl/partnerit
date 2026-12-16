@@ -19,7 +19,10 @@ import { currentQuestion, currentTab } from '../ssh-questions'
 import { itemKey } from '../cores'
 import { cancelAttempt, isRunning, phaseOf } from '../connect-attempt'
 import { delegated, personRow, personTypes, questionFor } from '../person-sessions'
+import ConnectQuestion from './ConnectQuestion.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
+import { connectAskOf, connectKey } from '../workspace-questions'
+import { workspaceOf } from '../workspace-text'
 import PersonBar from './PersonBar.vue'
 
 const props = defineProps<{ tab: Tab; active: boolean }>()
@@ -116,6 +119,8 @@ function frameFocused(): void {
 function frameKey(e: KeyboardEvent): void {
   if (session.scrollByKey(e)) e.preventDefault()
 }
+/** The agent of this tab waits: it wants to connect outside its workspace. */
+const connectAsked = computed(() => (props.tab.agent ? connectAskOf(session.id, session.core) : undefined))
 const personAsked = computed(() => (personName.value ? questionFor('ssh', personName.value, session.core) : undefined))
 watchEffect(() => {
   if (props.tab.person && personSession.value) session.term.options.disableStdin = !personTypes(personSession.value)
@@ -225,6 +230,9 @@ watch(
       >
         <Icon name="alert" />{{ t('agent.warnings.show', { n: warnings.length }) }}<Icon :name="warningsOpen ? 'chevronDown' : 'chevronRight'" />
       </button>
+      <span v-if="agent.workspace" v-tip="t('workspaces.agent.tip')" class="muted term-bar-workspace" data-testid="agent-workspace-shown" :data-workspace="agent.workspace.id">
+        <Icon name="workspace" /><span class="visually-hidden">{{ t('workspaces.one') }} </span><span class="term-bar-workspace-name">{{ workspaceOf(agent.workspace) }}</span>
+      </span>
       <span
         class="term-bar-end muted"
         :title="directoryTip"
@@ -318,6 +326,7 @@ watch(
         @keydown.self="frameKey"
       ></div>
       <TabQuestion v-if="asked" :key="itemKey(asked.core, asked.id)" :question="asked" :tab="tab" />
+      <ConnectQuestion v-if="connectAsked" :key="connectKey(connectAsked)" :q="connectAsked" place="tab" />
       <HandoverQuestion v-if="tab.person && personAsked" :key="itemKey(personAsked.core, personAsked.id)" :q="personAsked" place="tab" />
     </div>
     <LinkState v-if="session.state.status !== 'ended'" variant="mark" :core="session.core" />

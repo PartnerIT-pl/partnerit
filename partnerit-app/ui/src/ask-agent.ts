@@ -16,6 +16,7 @@ import { announce, notify, withdraw } from './notify'
 import { showView } from './panels'
 import { agentsFor } from './services'
 import { activate, openAgentTab, workspace, type Tab } from './workspace'
+import { chosen, hasWorkspaces, reaches, rowById } from './workspace-scope'
 
 /** The interface's translation function (the global one: the dialog that passes it may be gone by the time it is used). */
 type T = (key: string, named?: Record<string, unknown>) => string
@@ -43,6 +44,8 @@ export interface AskTarget {
   cli: AgentCli
   /** The directory the CLI reported last. */
   directory: string
+  /** The workspace the agent works in; null: everywhere. */
+  workspace: { id: string; name: string } | null
 }
 
 /** The agents running in tabs of the window, on every core, in the order of the tabs. */
@@ -51,7 +54,7 @@ export function askTargets(): AskTarget[] {
   for (const tab of workspace.tabs) {
     if (!tab.agent || !tab.session.id || tab.session.state.status !== 'running') continue
     const view = agentsFor(tab.session.core).find((a) => a.terminal === tab.session.id && !a.ended)
-    if (view) out.push({ tab, cli: view.cli, directory: view.current_directory })
+    if (view) out.push({ tab, cli: view.cli, directory: view.current_directory, workspace: view.workspace ?? null })
   }
   return out
 }
@@ -70,6 +73,16 @@ export function newAgentChoice(): { cli: AgentCli; directory: string } {
   const last = agentChoice.cli.value
   const cli = refused(last) ? (AGENT_CLIS.find((c) => agentClis.list?.some((s) => s.cli === c) && !refused(c)) ?? last) : last
   return { cli, directory: agentChoice.directory.value.trim() }
+}
+
+/**
+ * The workspace of a new agent that is asked about an item in the workspaces `ids`: the one the window's switch stands
+ * at when the item is inside it, else the item's own, so that the agent can see what it is asked about. '': everywhere.
+ */
+export function newAgentWorkspace(ids: string[]): string {
+  if (!hasWorkspaces()) return ''
+  if (chosen.value && reaches(chosen.value.id, ids)) return chosen.value.id
+  return ids.find((id) => rowById(id)) ?? ''
 }
 
 /** "Claude Code, tab 3": how the notifications name the agent. */
@@ -153,10 +166,10 @@ export function sendToAgent(t: T, target: AskTarget, task: string, hostName: str
 }
 
 /** Starts a new agent as the Start agent dialog would, and sends it the task once its prompt is ready. */
-export function startAndSend(t: T, task: string, hostName: string): Tab {
+export function startAndSend(t: T, task: string, hostName: string, inWorkspace = ''): Tab {
   const { cli, directory } = newAgentChoice()
   showView(null)
-  const tab = openAgentTab(cli, directory)
+  const tab = openAgentTab(cli, directory, undefined, inWorkspace ? { workspace: inWorkspace } : {})
   const agent = agentName(t, cli, tab)
   const ask: Ask = { t, text: oneLine(task), agent, host: hostName, sent: false }
   notify({

@@ -49,6 +49,7 @@ import { sshQuestionInView } from '../ssh-questions'
 import { errorText, formatSize } from '../text'
 import { openDesktopTab } from '../workspace'
 import FormField from './ui/FormField.vue'
+import OutsideHosts from './OutsideHosts.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import { coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -431,7 +432,14 @@ async function doInPage(q: WebQuestion): Promise<void> {
           </p>
           <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('web.prompt.certificate.help') }}</span></p>
         </template>
-        <p v-else-if="current.kind === 'origin'" class="field-hint">{{ t('web.prompt.origin.help') }}</p>
+        <template v-else-if="current.kind === 'origin'">
+          <!-- The site is on a host outside the agent's workspace. Unlike a hand-over, the answer covers the site alone. -->
+          <template v-if="current.outside">
+            <OutsideHosts :of="current.outside" />
+            <p class="message" data-tone="warning" data-testid="web-prompt-outside"><Icon name="workspace" /><span>{{ t('workspaces.ask.web') }}</span></p>
+          </template>
+          <p class="field-hint">{{ t('web.prompt.origin.help') }}</p>
+        </template>
         <p v-else-if="current.kind === 'host'" class="field-hint">{{ t('web.prompt.host.help') }}</p>
         <dl class="facts">
           <template v-if="coreTag(t, current.core)">

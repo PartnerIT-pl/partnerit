@@ -51,6 +51,8 @@ import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import PopoverPanel from './ui/PopoverPanel.vue'
 import StatusBadge from './ui/StatusBadge.vue'
+import { chosen } from '../workspace-scope'
+import WorkspaceScopeLine from './WorkspaceScopeLine.vue'
 
 const { t, te } = useI18n()
 const scroller = ref<HTMLElement | null>(null)
@@ -439,6 +441,16 @@ watch(
 
 // A filter changed, here or by an Audit action of another view: the first page is read again, and the fields that keep
 // what is typed show what is in effect.
+// The switch of workspaces narrows the lists of agents, servers and sessions as well.
+watch(
+  () => chosen.value?.id,
+  () => {
+    if (!audit.open) return
+    announceResult = true
+    void loadFacets()
+    void reload()
+  },
+)
 watch(applied, () => {
   const s = audit.sel
   if (s.text.trim() !== text.value.trim()) text.value = s.text
@@ -500,6 +512,8 @@ onBeforeUnmount(() => {
     <p v-if="broken" class="message" data-tone="danger" role="alert" data-testid="audit-broken">
       <Icon name="alert" /><span>{{ integrity.text }}</span>
     </p>
+
+    <WorkspaceScopeLine :outside="t('workspaces.line.audit')" />
 
     <form class="audit-filters" role="search" :aria-label="t('audit.filter.title')" data-testid="audit-filters" novalidate @submit.prevent="applyText()">
       <div class="audit-first">

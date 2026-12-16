@@ -41,6 +41,8 @@ import { shownCore, type PersonView, type SessionRow } from '../api'
 import { kb, reloadKb } from '../kb'
 import { openDesktopTab, openPersonView, workspace } from '../workspace'
 import type { HandoverQuestion } from '../person-sessions'
+import type { ConnectQuestion } from '../workspace-questions'
+import { connectAsk, outsideView } from './workspaces-mock'
 import { emit } from './emit'
 import * as K from './kb-fixtures'
 
@@ -153,7 +155,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
   })
 
   // ---- the person's sessions
-  const asked: HandoverQuestion[] = []
+  const asked: (HandoverQuestion | ConnectQuestion)[] = []
   const claude = { kind: 'agent' as const, id: 'conv-dem', cli: 'claude' as const, terminal: 'term-agent-1' }
   const person = (custody: PersonView['custody'], delegate: PersonView['delegate'], request: PersonView['request'], hostId: string | null, differs = false): PersonView => ({
     custody,
@@ -207,6 +209,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     inherits: 'shell',
     share_lines_asked: 50,
     share_lines_max: 1000,
+    ...(q.get('outside') === '1' ? { outside: outsideView } : {}),
     asked_at_ms,
     expires_at_ms: asked_at_ms + 300_000,
   }
@@ -455,6 +458,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         if (i < 0) fail('prompt_not_found', { detail: `no open question ${String(args.id)}` })
         const qn = asked.splice(i, 1)[0]
         void emit('sessions-prompts', { questions: asked })
+        if (qn.kind === 'workspace_connect') return { value: null }
         const err = q.get('handovererr')
         setTimeout(() => {
           if (args.choice === 'grant' && err) {
@@ -521,6 +525,13 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         await new Promise((r) => setTimeout(r, 150))
         scrollToTop(el('[data-testid=session-person]')?.closest('[data-testid=session-row]'))
       }
+    }
+    const connects = q.get('wsask')
+    if (connects) {
+      asked.push(connectAsk(connects))
+      void emit('sessions-prompts', { questions: asked })
+      await until(() => el('[data-testid=toast-connect-ask]') || el('[data-testid=connect-ask]'))
+      if (q.get('wsaskshow') === '1') el<HTMLElement>('[data-testid=toast-connect-ask-answer]')?.click()
     }
     if (q.get('handover')) {
       asked.push(question)

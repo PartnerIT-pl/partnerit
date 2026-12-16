@@ -94,13 +94,13 @@ watch(() => app.state?.active_core ?? null, (core) => void useAgentChoice(core),
  */
 export const agentDefault = reactive({ path: null as string | null, exists: true, core: null as string | null })
 
-export async function readAgentDefaultDirectory(core: string | null): Promise<void> {
-  try {
-    const d = await api.agentDefaultDirectory()
-    Object.assign(agentDefault, { path: d.path, exists: d.exists, core })
-  } catch {
-    Object.assign(agentDefault, { path: null, exists: true, core })
-  }
+let defaultAsked = 0
+/** `workspace`: an agent of a workspace has a shared folder of its own there. */
+export async function readAgentDefaultDirectory(core: string | null, workspace?: string): Promise<void> {
+  const mine = ++defaultAsked
+  const d = await api.agentDefaultDirectory(undefined, workspace).catch(() => null)
+  // Another workspace was chosen meanwhile.
+  if (mine === defaultAsked) Object.assign(agentDefault, { path: d?.path ?? null, exists: d?.exists ?? true, core })
 }
 
 /**

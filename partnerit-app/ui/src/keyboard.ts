@@ -45,6 +45,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'sessions', keys: ['Ctrl', 'Shift', 'S'], match: ctrlShift('KeyS'), run: () => toggleSide('sessions') },
   { id: 'audit', keys: ['Ctrl', 'Shift', 'L'], match: ctrlShift('KeyL'), run: () => toggleView('audit') },
   { id: 'incidents', keys: ['Ctrl', 'Shift', 'X'], match: ctrlShift('KeyX'), run: () => toggleView('incidents') },
+  { id: 'issues', keys: ['Ctrl', 'Shift', 'I'], match: ctrlShift('KeyI'), run: () => toggleView('issues') },
   { id: 'knowledge', keys: ['Ctrl', 'Shift', 'K'], match: ctrlShift('KeyK'), run: () => toggleView('kb') },
   { id: 'connect', keys: ['Ctrl', 'Shift', 'O'], match: ctrlShift('KeyO'), run: connectFromHere },
   { id: 'sync', keys: ['Ctrl', 'Shift', 'Y'], match: ctrlShift('KeyY'), run: () => toggleSide('sync'), available: syncShown },

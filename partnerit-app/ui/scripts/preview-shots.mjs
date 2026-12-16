@@ -1112,6 +1112,66 @@ const VIEWS = [
   ['install-rdp-uac-timeout', 'screen=core-setup&setup=install-rdp-uac-timeout'],
   ['install-rdp-uac-unavailable', 'screen=core-setup&setup=install-rdp-uac-unavailable'],
   ['install-add-uac', 'dialog=core-add&cores=many&setup=install-rdp-uac-consent'],
+  // The Issues view (src/preview/issues-mock.ts); all named iss-…
+  ['iss-overview', 'view=issues'],
+  ['iss-tree', 'view=issues&issuelook=tree'],
+  ['iss-ready', 'view=issues&issuelook=ready'],
+  ['iss-all', 'view=issues&issuelook=all&ws=tree'],
+  ['iss-many', 'view=issues&issuelook=open&issues=many'],
+  ['iss-detail', 'view=issues&issuelook=open&issuesel=shop-12'],
+  ['iss-detail-epic', 'view=issues&issuelook=tree&issuesel=shop-3'],
+  ['iss-detail-closed', 'view=issues&issuelook=all&issuesel=shop-5'],
+  ['iss-filtered', 'view=issues&issuelook=open&issuefilter=target:shop,host:db01'],
+  ['iss-filtered-none', 'view=issues&issuelook=open&issuefilter=text:nothing-like-this'],
+  ['iss-empty', 'view=issues&issues=empty'],
+  ['iss-fail', 'view=issues&issues=fail'],
+  ['iss-failed', 'view=issues&issues=failed'],
+  ['iss-cut', 'view=issues&issues=cut&issuelook=open'],
+  ['iss-loading', 'view=issues&issues=loading'],
+  ['iss-scope', 'view=issues&ws=tree&wssel=client'],
+  ['iss-new', 'view=issues&issuedialog=new'],
+  ['iss-new-errors', 'view=issues&issuedialog=new-errors'],
+  ['iss-new-kept', 'view=issues&issuedialog=new-kept'],
+  ['iss-new-secret', 'view=issues&issuedialog=new-secret'],
+  ['iss-edit', 'view=issues&issuelook=open&issuesel=shop-12&issuedialog=edit'],
+  ['iss-inside', 'view=issues&issuelook=open&issuesel=shop-3&issuedialog=inside'],
+  ['iss-close', 'view=issues&issuelook=open&issuesel=shop-12&issuedialog=close'],
+  ['iss-close-blocked', 'view=issues&issuelook=open&issuesel=shop-3.3&issuedialog=close-blocked'],
+  ['iss-give', 'view=issues&issuelook=open&issuesel=shop-12&issuedialog=give'],
+  ['iss-give-ws', 'view=issues&issuelook=open&issuesel=shop-12&issuedialog=give&ws=tree'],
+  ['iss-kb-system', 'view=kb&kbsel=shop'],
+  ['iss-kb-host', 'view=kb&kbsel=web01'],
+  ['iss-kb-none', 'view=kb&kbsel=mail01'],
+  // Workspaces (src/preview/workspaces-mock.ts); all named ws-…
+  ['ws-bar', 'tab=1&ws=tree'],
+  ['ws-bar-on', 'tab=1&ws=tree&wssel=client'],
+  ['ws-menu', 'tab=1&ws=tree&wssel=prod&wsmenu=1'],
+  ['ws-menu-deep', 'tab=1&ws=deep&wssel=prod&wsmenu=1'],
+  ['ws-kb', 'view=kb&ws=tree&kbsel=shop'],
+  ['ws-kb-on', 'view=kb&ws=tree&wssel=client&kbsel=shop'],
+  ['ws-kb-first', 'view=kb&kbsel=shop'],
+  ['ws-manage', 'ws=tree&wsdialog=manage'],
+  ['ws-manage-deep', 'ws=deep&wsdialog=manage'],
+  ['ws-first', 'wsdialog=first'],
+  ['ws-create', 'ws=tree&wsdialog=taken'],
+  ['ws-edit', 'ws=tree&wsdialog=edit'],
+  ['ws-delete', 'ws=tree&wsdialog=delete'],
+  ['ws-delete-empty', 'ws=tree&wsdialog=delete-empty'],
+  ['ws-move-system', 'view=kb&ws=tree&kbsel=shop&wsmove=system&wsto=internal'],
+  ['ws-move-host', 'view=kb&ws=tree&kbsel=mail01&wsmove=host&wsto=none'],
+  ['ws-audit', 'view=audit&ws=tree&wssel=prod'],
+  ['ws-incidents', 'view=incidents&ws=tree&wssel=client'],
+  ['ws-agent', 'tab=2&ws=tree'],
+  ['ws-start', 'ws=tree&wssel=client&dialog=agent'],
+  ['ws-ask', 'tab=2&ws=tree&wsask=address&wsaskshow=1'],
+  ['ws-ask-toast', 'tab=1&ws=tree&wsask=address'],
+  ['ws-ask-identity', 'tab=2&ws=tree&wsask=identity&wsaskshow=1'],
+  ['ws-ask-many', 'tab=1&ws=tree&wsask=many&panel=sessions'],
+  ['ws-ask-bare', 'tab=2&ws=tree&wsask=bare&wsaskshow=1'],
+  ['ws-handover', 'tab=1&ws=tree&person=1&persontab=ssh&handover=answer&outside=1'],
+  ['ws-web-origin', 'ws=tree&dialog=web-origin-agent&outside=1'],
+  ['ws-ask-agent', 'ws=tree&view=kb&kbsel=mail01&ask=web01'],
+  ['ws-sessions', 'ws=tree&wssel=internal&panel=sessions'],
 ]
 const VARIANTS = [
   ['light', { dark: false }, ''],
@@ -1132,8 +1192,12 @@ const VARIANTS = [
   ['forced', { forced: true, dark: true }, ''],
   ['pl', {}, '&lang=pl'],
   ['pl-narrow', { width: 800, height: 600 }, '&lang=pl'],
+  ['1200', { width: 1200, height: 800 }, ''],
+  ['pl-960-dark', { width: 960, height: 600, dark: true }, '&lang=pl'],
   ['pl-text200-narrow', { width: 800, height: 600, scale: 2 }, '&lang=pl'],
 ]
+// The Issues view and workspaces are also shown at the two sizes between the default and the smallest window.
+const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
@@ -1144,7 +1208,7 @@ const BAR = /^(start|bar-|sessions-control)/
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
 // Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT), and so are the
 // notifications over an open side panel.
-const DIALOG = /(^|&)(dialog|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|accessdialog)=|(^|&)panel=.*&handover=|(^|&)targetdo=(link|place|scope|delete)/
+const DIALOG = /(^|&)(dialog|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|accessdialog|issuedialog|wsdialog|wsmove)=|(^|&)panel=.*&handover=|(^|&)targetdo=(link|place|scope|delete)/
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1154,7 +1218,8 @@ if (!args.includes('--no-shots')) {
       // The common full screen, for the views that list records and the screens of cores.
       if (variant.startsWith('hd') && !/^(audit|incidents|cores-list$|core-setup-ssh$|install-plan$|kb-multi-host$|kt-system$|kt-cluster$)/.test(view)) continue
       if (/1440|1920/.test(variant) && !BAR.test(view)) continue
-      if (variant.endsWith('text200-narrow') && !CRAMPED.has(view) && !DIALOG.test(query)) continue
+      if (/1200|960/.test(variant) && !MIDDLE.test(view)) continue
+      if (variant.endsWith('text200-narrow') && !CRAMPED.has(view) && !DIALOG.test(query) && !MIDDLE.test(view)) continue
       const name = `${view}--${variant}`
       if (only && !only.split(',').some((part) => name.includes(part))) continue
       const tall = opts.width ? undefined : TALL[view]
@@ -1326,6 +1391,7 @@ const KEYS = {
   Y: [89, 'KeyY', 'Y'],
   K: [75, 'KeyK', 'K'],
   O: [79, 'KeyO'],
+  I: [73, 'KeyI', 'I'],
 }
 const key = async (k, mods = 0) => {
   const [code, codeName, text] = KEYS[k]
@@ -1389,13 +1455,13 @@ async function keyChecks(mode, extra) {
     ok(tabStops === 1 || (await evaluate(`document.querySelector('[role=toolbar]').hasAttribute('focusgroup')`)), 'the toolbar is one tab stop', `${tabStops} tab stops`)
     // Which tools show their words, at each width; every tool is there and named at all of them.
     const words = () => evaluate(`[...document.querySelectorAll('.toolbar .tool-label')].filter((l) => l.getBoundingClientRect().width > 2).map((l) => l.closest('button').dataset.testid).join(' ')`)
-    const all = 'start-agent connect-entry approvals-entry sessions-entry audit-entry incidents-entry kb-entry'
+    const all = 'start-agent connect-entry approvals-entry sessions-entry audit-entry incidents-entry issues-entry kb-entry'
     for (const [width, wanted] of [[1920, all], [1440, all], [1439, 'start-agent connect-entry approvals-entry sessions-entry'], [1280, 'start-agent connect-entry approvals-entry sessions-entry'], [800, '']]) {
       await setup({ width, height: 800 })
       await open(`tab=1${extra}`)
       const got = await words()
       ok(got === wanted, `${width} px: ${wanted ? 'the labelled tools' : 'icons alone'}`, got)
-      ok((await evaluate(`[...document.querySelectorAll('.toolbar button')].filter((b) => b.textContent.trim() && b.getBoundingClientRect().right <= innerWidth && b.getBoundingClientRect().width > 0).length`)) === 8, 'all eight tools are there, each with its name', '')
+      ok((await evaluate(`[...document.querySelectorAll('.toolbar button')].filter((b) => b.textContent.trim() && b.getBoundingClientRect().right <= innerWidth && b.getBoundingClientRect().width > 0).length`)) === 9, 'all nine tools are there, each with its name', '')
     }
     await setup({})
     // The colour of Incidents: for what is probably real or already out, not for every open one.

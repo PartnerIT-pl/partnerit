@@ -3,7 +3,7 @@
 // or session.
 import { markRaw, reactive } from 'vue'
 import { rememberAgentChoice } from './agent-clis'
-import { api, asApiError, shownCore, type AgentCli, type OpenRequest } from './api'
+import { api, asApiError, shownCore, type AgentCli, type AgentStartRequest, type OpenRequest } from './api'
 import { DesktopSession } from './desktop-session'
 import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type ControlKind, type DesktopKind } from './services'
 import { TerminalSession } from './terminal-session'
@@ -224,12 +224,13 @@ export function openTab(request: Omit<OpenRequest, 'cols' | 'rows'> = {}): Tab {
 
 /**
  * A tab whose terminal runs an agent CLI, guarded by the application. `start` makes the launch (by default the page's
- * `agent_start`); closing the tab ends the launch in Rust.
+ * `agent_start`, with the workspace and the issue in `more`); closing the tab ends the launch in Rust.
  */
 export function openAgentTab(
   cli: AgentCli,
   directory: string,
-  start: (cols: number, rows: number) => Promise<{ terminal: string }> = (cols, rows) => api.agentStart({ cli, directory, cols, rows }),
+  start: (cols: number, rows: number) => Promise<{ terminal: string }> = (cols, rows) => api.agentStart({ cli, directory, cols, rows, ...more }),
+  more: Pick<AgentStartRequest, 'workspace' | 'issue'> = {},
 ): Tab {
   const key = nextKey++
   const core = shownCore()

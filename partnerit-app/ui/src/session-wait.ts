@@ -5,6 +5,7 @@ import type { SessionRow } from './api'
 import { handover, questionKey, type HandoverQuestion } from './person-sessions'
 import { askedInPage, remoteSessions } from './services'
 import { waitsForPerson } from './session-control'
+import { connectAsks, connectKey } from './workspace-questions'
 
 export const sessionKey = (s: Pick<SessionRow, 'kind' | 'name' | 'core'>): string => itemKey(s.core, `${s.kind}:${s.name}`)
 
@@ -17,5 +18,6 @@ export function looseQuestions(): HandoverQuestion[] {
   return handover.questions.filter((q) => !rows.has(itemKey(q.core, `${q.protocol}:${q.session}`)))
 }
 
-/** The keys of everything that waits, without duplicates. */
-export const waitingKeys = (): string[] => [...waitingSessions().map(sessionKey), ...looseQuestions().map((q) => `question:${questionKey(q)}`)]
+/** The keys of everything that waits, without duplicates: the sessions, the questions without a row, and the agents that
+ *  wait to connect outside their workspace. */
+export const waitingKeys = (): string[] => [...waitingSessions().map(sessionKey), ...looseQuestions().map((q) => `question:${questionKey(q)}`), ...connectAsks.questions.map((q) => `connect:${connectKey(q)}`)]

@@ -27,6 +27,8 @@ import { focusActiveTerminal } from '../workspace'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
+import { chosen } from '../workspace-scope'
+import WorkspaceScopeLine from './WorkspaceScopeLine.vue'
 
 const { t, te } = useI18n()
 const heading = ref<HTMLElement | null>(null)
@@ -173,7 +175,7 @@ function onKey(e: KeyboardEvent): void {
 // While the view is open it follows the window's `incidents` event, so a new incident appears without reopening.
 watch(
   // Separate sources: a getter that returned a new array would fire again on every reload (it sets the counts).
-  [() => inbox.open, () => inbox.filter, () => services.incidents.revision],
+  [() => inbox.open, () => inbox.filter, () => chosen.value?.id, () => services.incidents.revision],
   ([open]) => {
     if (open) void reloadInbox()
   },
@@ -217,6 +219,7 @@ onBeforeUnmount(() => closeInbox())
       </div>
     </header>
     <p class="muted view-intro">{{ t('incidents.intro') }}</p>
+    <WorkspaceScopeLine :outside="inbox.outside ? t('workspaces.line.incidents', { n: inbox.outside }) : undefined" />
     <!-- Two exclusive choices: buttons in a group, the chosen one pressed. Each is an explicit action; nothing is
          applied by merely moving through a list of options. -->
     <div class="filter-bar">

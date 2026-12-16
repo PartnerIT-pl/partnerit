@@ -32,7 +32,8 @@
 //                         Disconnect confirmation
 //   tab=1..4              the tab shown (1 shell, 2 Claude Code, 3 Copilot not guarded, 4 view of session ssh-2)
 //   panel=approvals|sessions|sync
-//   view=audit|incidents|kb  (kb-mock.ts lists the parameters of the Systems view and of the question about a new host)
+//   view=audit|incidents|issues|kb  (kb-mock.ts lists the parameters of the Systems view and of the question about a new
+//                         host, issues-mock.ts those of the Issues view, workspaces-mock.ts those of workspaces)
 //   incfilter=all         with view=incidents: the filter set to every incident, so the decided ones show
 //   incquiet=1            the open incidents are one too large to check and one that is probably an example: no attention
 //   tablist=1             the list of all tabs, open (with tabs=mixed or tabs=many)
@@ -240,6 +241,8 @@ import * as F from './fixtures'
 import { kbPreview } from './kb-mock'
 import { accessPreview } from './access-mock'
 import { targetsPreview } from './targets-mock'
+import { issuesPreview } from './issues-mock'
+import { outsideView, workspacesPreview } from './workspaces-mock'
 import OMARCHY_THEMES from './omarchy-themes.json'
 import type { DesktopPalette } from '../desktop-theme'
 
@@ -524,6 +527,12 @@ const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppStat
 /** The Systems view and the question about a new host: their commands and parameters are in kb-mock.ts. */
 const targetsMock = targetsPreview(q)
 const kbMock = kbPreview(q, standalone, targetsMock)
+/** Workspaces and issues; their parameters are in workspaces-mock.ts and issues-mock.ts. */
+const workspacesMock = workspacesPreview(q, standalone)
+const issuesMock = issuesPreview(q)
+agents = workspacesMock.markAgents(agents)
+sessions = workspacesMock.markSessions(sessions)
+if (q.get('outside') === '1') webPrompts = webPrompts.map((x) => ({ ...x, outside: outsideView }))
 /** The direct connections: the ways into a host and the person's own sessions; their parameters are in access-mock.ts. */
 const accessMock = accessPreview(q, {
   get: () => sessions,
@@ -708,7 +717,11 @@ mockIPC(
       calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd.startsWith('display_view_') || cmd.startsWith('core_install_view_') || cmd === 'core_register_wss' ? {} : args })
     // The registry of systems and the knowledge base (kb-mock.ts).
     const kbAnswer = kbMock.handle(cmd, args)
-    if (kbAnswer) return kbAnswer.value
+    if (kbAnswer) return workspacesMock.mark(cmd, kbAnswer.value)
+    const workspacesAnswer = workspacesMock.handle(cmd, args)
+    if (workspacesAnswer) return workspacesAnswer.value
+    const issuesAnswer = issuesMock.handle(cmd, args)
+    if (issuesAnswer) return issuesAnswer.value
     const targetsAnswer = targetsMock.handle(cmd, args)
     if (targetsAnswer) return targetsAnswer.value
     const accessAnswer = accessMock.handle(cmd, args)
@@ -1336,6 +1349,12 @@ mockIPC(
       case 'sync_send_now':
         return F.sync(syncState)
       case 'incidents_list':
+        // Narrowed to a workspace: the incidents of every second one, and the numbers of all beside them.
+        if (args.workspace) {
+          const inside = incidents.filter((_, i) => i % 2 === 0)
+          const open = inside.filter((i) => i.state.state === 'open')
+          return { open: open.length, total: inside.length, revision: incidents.length, all: counts(), incidents: args.filter === 'open' ? open : inside }
+        }
         return { ...counts(), incidents: args.filter === 'open' ? incidents.filter((i) => i.state.state === 'open') : incidents }
       case 'incidents_counts':
         return counts()
@@ -2019,6 +2038,8 @@ async function scenario(): Promise<void> {
   if (screen === 'core-setup') await setupScenario()
   await coresScenario()
   if (screen === 'workspace') await kbMock.scenario()
+  if (screen === 'workspace') await issuesMock.scenario()
+  if (screen === 'workspace') await workspacesMock.scenario()
   if (screen === 'workspace') await accessMock.scenario()
   if (screen === 'workspace') await targetsMock.scenario()
   if (q.get('linknotice') === '1') {

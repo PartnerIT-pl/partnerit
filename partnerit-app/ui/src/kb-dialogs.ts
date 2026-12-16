@@ -16,6 +16,8 @@ export type KbDialog =
   /** A cluster or an account to put in a system (`placement` null), or the part of it that belongs to one to change. */
   | { kind: 'target-place'; target: TargetRow; placement: PlacementView | null }
   | { kind: 'target-delete'; target: TargetRow }
+  /** A system, or a host, cluster or account without a system, to move to another workspace. */
+  | { kind: 'workspace-move'; system?: SystemRow; host?: HostRow }
 
 export const kbDialogs = reactive({
   /** A new number for every opening: the dialog is keyed by it. */

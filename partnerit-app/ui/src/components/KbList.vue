@@ -8,6 +8,9 @@
 // address, the short identifier, or the name or prefix of the system; Enter shows the first item that matches by
 // itself, Arrow Down goes into the list, Escape empties the field first and closes the view after that. How many items
 // are left is said politely.
+// Once there are workspaces the list is grouped by them instead: each by its whole path, in the order of the tree, with its
+// systems and then its hosts without a system; what is in no workspace comes last. A host of two systems stands in both
+// groups, as it does under both systems. The window's switch leaves out the groups of other workspaces.
 // The list is one tab stop (roving tabindex: the arrow keys, Home and End move; Enter or a click shows the item). A host
 // in several systems stands under each of them; only the row it was chosen in is marked.
 import { computed, nextTick, ref } from 'vue'
@@ -18,6 +21,7 @@ import { hostName } from '../registry'
 import { openKbDialog } from '../kb-dialogs'
 import { freeCount, targetRow, targets } from '../targets'
 import { useRoving } from '../roving'
+import { chosen, hasWorkspaces, hostInScope, pathText, rowById, systemInScope, tree } from '../workspace-scope'
 import Icon from './ui/Icon.vue'
 import KbListItem from './KbListItem.vue'
 
@@ -33,16 +37,18 @@ const systemText = (s: SystemRow) => `${s.name} ${s.prefix} ${s.area ?? ''}`
 const hostText = (h: HostRow) => [hostName(h), targetRow(h.host_id)?.label ?? '', h.machine_name ?? '', h.address ?? '', ...h.addresses, h.short_id].join(' ')
 const has = (text: string) => words.value.every((w) => text.toLowerCase().includes(w))
 
+const shownSystems = computed(() => kb.systems.filter(systemInScope))
+const shownHosts = computed(() => kb.unassigned.filter(hostInScope))
 /** The systems that match, or that have a host that does; a system that matches keeps all its hosts. */
 const systems = computed(() =>
   words.value.length
-    ? kb.systems.flatMap((s) => {
+    ? shownSystems.value.flatMap((s) => {
         const hosts = has(systemText(s)) ? s.hosts : s.hosts.filter((h) => has(`${hostText(h)} ${systemText(s)}`))
         return hosts.length || has(systemText(s)) ? [{ ...s, hosts }] : []
       })
-    : kb.systems,
+    : shownSystems.value,
 )
-const unassigned = computed(() => (words.value.length ? kb.unassigned.filter((h) => has(hostText(h))) : kb.unassigned))
+const unassigned = computed(() => (words.value.length ? shownHosts.value.filter((h) => has(hostText(h))) : shownHosts.value))
 const found = computed(() => new Set([...systems.value.flatMap((s) => s.hosts), ...unassigned.value].map((h) => h.host_id)).size)
 /** How many contexts and profiles are not linked; while something is searched for, how many of them match. */
 const free = computed(() =>
@@ -51,14 +57,39 @@ const free = computed(() =>
 const unread = computed(() => (words.value.length ? 0 : (targets.view?.problems.length ?? 0)))
 const nothing = computed(() => words.value.length > 0 && !systems.value.length && !unassigned.value.length && !free.value)
 
+interface Group {
+  key: string
+  title: string
+  systems: SystemRow[]
+  hosts: HostRow[]
+  /** The hosts stand under their own small heading, because systems may be in the group too. */
+  mixed: boolean
+  /** What is said when nothing is in it. */
+  empty: string
+  testid?: string
+}
+const groups = computed<Group[]>(() => {
+  const all: Group[] = [
+    { key: 'systems', title: t('kb.list.systems'), systems: systems.value, hosts: [], mixed: false, empty: t('kb.list.noSystems') },
+    { key: 'unassigned', title: t('kb.list.unassigned'), systems: [], hosts: unassigned.value, mixed: false, empty: t('kb.list.noUnassigned'), testid: 'kb-unassigned' },
+  ]
+  if (!hasWorkspaces()) return all.filter((g) => !words.value.length || g.systems.length || g.hosts.length)
+  const of = (id: string | null) => ({ systems: systems.value.filter((s) => (rowById(s.workspace)?.id ?? null) === id), hosts: unassigned.value.filter((h) => (rowById(h.own_workspace)?.id ?? null) === id), mixed: true, empty: '' })
+  return [...tree.value.map((w) => ({ key: w.id, title: pathText(w), ...of(w.id) })), { key: 'none', title: t('workspaces.none'), ...of(null), testid: 'kb-no-workspace' }].filter((g) => g.systems.length || g.hosts.length)
+})
+/** The chosen workspace has nothing yet. */
+const emptyScope = computed(() => Boolean(chosen.value) && !words.value.length && !groups.value.length)
+
 /** What Enter in the field shows: the first item that matches by itself, else the first that is listed. */
 const first = computed<{ target: Target; via: string | null } | null>(() => {
   const rows = [
-    ...systems.value.flatMap((s) => [
-      { target: { kind: 'system' as const, id: s.id }, via: null, own: has(systemText(s)) },
-      ...s.hosts.map((h) => ({ target: { kind: 'host' as const, id: h.host_id }, via: s.id, own: has(hostText(h)) })),
+    ...groups.value.flatMap((g) => [
+      ...g.systems.flatMap((s) => [
+        { target: { kind: 'system' as const, id: s.id }, via: null, own: has(systemText(s)) },
+        ...s.hosts.map((h) => ({ target: { kind: 'host' as const, id: h.host_id }, via: s.id, own: has(hostText(h)) })),
+      ]),
+      ...g.hosts.map((h) => ({ target: { kind: 'host' as const, id: h.host_id }, via: null, own: true })),
     ]),
-    ...unassigned.value.map((h) => ({ target: { kind: 'host' as const, id: h.host_id }, via: null, own: true })),
   ]
   return rows.find((r) => r.own) ?? rows[0] ?? null
 })
@@ -147,11 +178,12 @@ defineExpose({
         <p>{{ t('kb.find.none', { text: kb.filter.trim() }) }}</p>
         <button type="button" class="btn btn-sm" data-testid="kb-filter-clear" @click="clear()">{{ t('kb.find.clear') }}</button>
       </div>
-      <section v-if="!words.length || systems.length" class="kb-group" aria-labelledby="kb-systems-title">
-        <h3 id="kb-systems-title" class="kb-group-title">{{ t('kb.list.systems') }} <span class="muted">{{ systems.length }}</span></h3>
-        <p v-if="!systems.length" class="field-hint kb-group-empty" data-testid="kb-systems-none">{{ t('kb.list.noSystems') }}</p>
-        <ul v-else class="kb-items">
-          <li v-for="s in systems" :key="s.id">
+      <p v-if="emptyScope" class="field-hint kb-group-empty" data-testid="kb-scope-empty">{{ t('workspaces.empty') }}</p>
+      <section v-for="g in groups" :key="g.key" class="kb-group" :aria-labelledby="`kb-group-${g.key}`" :data-testid="g.testid ?? 'kb-group'" :data-workspace="g.mixed ? g.key : undefined">
+        <h3 :id="`kb-group-${g.key}`" class="kb-group-title">{{ g.title }} <span class="muted">{{ g.systems.length + g.hosts.length }}</span></h3>
+        <p v-if="!g.systems.length && !g.hosts.length" class="field-hint kb-group-empty" :data-testid="g.key === 'systems' ? 'kb-systems-none' : 'kb-unassigned-none'">{{ g.empty }}</p>
+        <ul v-if="g.systems.length" class="kb-items">
+          <li v-for="s in g.systems" :key="s.id">
             <button type="button" class="kb-item" data-kb-item data-testid="kb-system" :data-id="s.id" :aria-current="current({ kind: 'system', id: s.id }) ? 'true' : undefined" @click="emit('show', { kind: 'system', id: s.id }, null, false)">
               <Icon name="layers" />
               <span class="kb-item-text"><span class="kb-item-name" data-testid="kb-system-name">{{ s.name }}</span></span>
@@ -164,15 +196,14 @@ defineExpose({
             </ul>
           </li>
         </ul>
-      </section>
-      <section v-if="!words.length || unassigned.length" class="kb-group" aria-labelledby="kb-unassigned-title" data-testid="kb-unassigned">
-        <h3 id="kb-unassigned-title" class="kb-group-title">{{ t('kb.list.unassigned') }} <span class="muted">{{ unassigned.length }}</span></h3>
-        <p v-if="!unassigned.length" class="field-hint kb-group-empty" data-testid="kb-unassigned-none">{{ t('kb.list.noUnassigned') }}</p>
-        <ul v-else class="kb-items">
-          <li v-for="h in unassigned" :key="h.host_id">
-            <KbListItem :host="h" :system-id="null" :current="current({ kind: 'host', id: h.host_id })" @show="emit('show', { kind: 'host', id: h.host_id }, null, false)" />
-          </li>
-        </ul>
+        <template v-if="g.hosts.length">
+          <h4 v-if="g.mixed" class="kb-group-sub">{{ t('kb.list.unassigned') }}</h4>
+          <ul class="kb-items">
+            <li v-for="h in g.hosts" :key="h.host_id">
+              <KbListItem :host="h" :system-id="null" :current="current({ kind: 'host', id: h.host_id })" @show="emit('show', { kind: 'host', id: h.host_id }, null, false)" />
+            </li>
+          </ul>
+        </template>
       </section>
       <section v-if="free || unread" class="kb-group" aria-labelledby="kb-free-title" data-testid="kb-free" :data-count="free">
         <h3 id="kb-free-title" class="kb-group-title">{{ t('targets.free.title') }} <span class="muted">{{ free }}</span></h3>

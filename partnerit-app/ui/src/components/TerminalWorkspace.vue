@@ -6,7 +6,7 @@
 //   tools are icons with their count below 90em, every tool below 70em; none of them ever goes into a menu. The tools stay where they are when tabs open or close: the tab strip gives way, not the tools. Only when
 //   the strip is down to its floor (the selected tab, readable) does the bar take two rows: the strip across the whole
 //   window, the tools and the account under it (views.css); no tool is cut.
-//   Work area: the start screen while no tab is open (StartScreen.vue); the terminals, or the audit or incidents view over them, with one side panel at its end.
+//   Work area: the start screen while no tab is open (StartScreen.vue); the terminals, or a main view (audit, incidents, issues, systems) over them, with one side panel at its end.
 //   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
 //   Status bar: a failed login renewal, the synchronisation indicator, the shortcut list.
 // In the standalone work mode nothing of the synchronisation exists: no indicator, no panel, no notification.
@@ -22,7 +22,7 @@ import { inbox } from '../inbox'
 import { agentEndText } from '../text'
 import { holdFrom, shortCommand, watchHoldEnds } from '../held-ends'
 import { notify, announce, toasts, withdraw } from '../notify'
-import { openSide, showView, side, toggleSide, toggleView, ui } from '../panels'
+import { closeAgentStart, openSide, showView, side, toggleSide, toggleView, ui } from '../panels'
 import { installShortcuts, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
 import AccountBar from './AccountBar.vue'
@@ -52,6 +52,14 @@ import { kb } from '../kb'
 import { view } from '../panels'
 import { systemsCount } from '../registry'
 import KbView from './KbView.vue'
+import { issues } from '../issues'
+import IssueDialogs from './IssueDialogs.vue'
+import IssuesView from './IssuesView.vue'
+import WorkspaceSwitch from './WorkspaceSwitch.vue'
+import WorkspacesDialog from './WorkspacesDialog.vue'
+import { chosen, hasWorkspaces } from '../workspace-scope'
+import { connectAskOf } from '../workspace-questions'
+import { workspaceOf } from '../workspace-text'
 import { askingOf } from '../ssh-questions'
 import { connectUi } from '../access'
 import { waitingKeys } from '../session-wait'
@@ -136,6 +144,8 @@ const personAsks = (tab: AnyTab): HandoverQuestion | undefined => {
   const row = personOf(tab)
   return row ? questionFor(row.kind, row.name, row.core) : undefined
 }
+/** The tab's agent waits for an answer: it wants to connect outside its workspace. */
+const connectAsks = (tab: AnyTab) => (isDesktop(tab) || !tab.agent ? undefined : connectAskOf(tab.session.id, tab.session.core))
 /** The tab's session is the person's, handed to an agent: "With agent" stays in sight until it comes back. */
 const personWith = (tab: AnyTab) => delegated(personOf(tab))
 /** The link to the tab's own core is down and being linked again: the tab shows its last picture. */
@@ -151,6 +161,7 @@ function markOf(tab: AnyTab): { id: string; icon: IconName; tone: string; label:
   const asking = askingOf(tab)
   if (asking) return { id: 'asking', icon: asking === 'question' ? 'lock' : 'key', tone: 'info', label: t(asking === 'question' ? 'prompt.tab.short' : 'prompt.tab.noticeShort'), asking }
   if (personAsks(tab)) return { id: 'person-asks', icon: 'agent', tone: 'info', label: t('person.tab.asks') }
+  if (connectAsks(tab)) return { id: 'connect-asks', icon: 'workspace', tone: 'info', label: t('person.tab.asks') }
   if (guardOf(tab) === 'not_guarded') return { id: 'unguarded', icon: 'shieldOff', tone: 'danger', label: t('agent.guard.notGuardedShort') }
   // What the tab shows is the last picture (CoreLinkBand.vue says more).
   if (tabLinkDown(tab) && !endedTab(tab)) return { id: 'link-down', icon: 'refresh', tone: 'warning', label: t('coreLink.tab') }
@@ -172,6 +183,7 @@ function tip(tab: AnyTab): string {
   const marks =
     (asking ? `\n${t(asking === 'question' ? 'prompt.tab.tip' : 'prompt.tab.noticeTip')}` : '') +
     (personAsks(tab) ? `\n${t('person.tab.asksTip')}` : '') +
+    (connectAsks(tab) ? `\n${t('workspaces.ask.tabTip')}` : '') +
     (personWith(tab) ? `\n${t('person.tab.withTip')}` : '') +
     (guardOf(tab) === 'not_guarded' ? `\n${t('agent.guard.notGuarded')}` : '') +
     (tabLinkDown(tab) && !endedTab(tab) ? `\n${t('coreLink.tabTip')}` : '') +
@@ -199,7 +211,8 @@ useRoving(tablist, {
     if (tab) activate(tab.key)
   },
 })
-useRoving(toolbar, { items: 'button', focusgroup: 'toolbar wrap' })
+// Not the items of the menu that the switch of workspaces opens: they have arrow keys of their own.
+useRoving(toolbar, { items: 'button:not([data-menu-item])', focusgroup: 'toolbar wrap' })
 
 function select(tab: AnyTab): void {
   activate(tab.key)
@@ -364,9 +377,11 @@ watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.leng
 watch(() => strip.value.map((tab) => controlled(tab)).join(), settleSoon)
 // An agent's tab gets its folder's name when the launch is known.
 watch(() => strip.value.map(title).join('\n'), settleSoon)
+// A workspace chosen in the toolbar shows its name there; the switch itself comes and goes with the workspaces.
+watch(() => [hasWorkspaces(), chosen.value?.name], settleSoon)
 // And the mark of a tab whose ssh asks a question.
 watch(() => strip.value.map((tab) => askingOf(tab)).join(), settleSoon)
-watch(() => strip.value.map((tab) => `${Boolean(personAsks(tab))}${personWith(tab)}`).join(), settleSoon)
+watch(() => strip.value.map((tab) => `${Boolean(personAsks(tab))}${Boolean(connectAsks(tab))}${personWith(tab)}`).join(), settleSoon)
 
 const holds = computed(() => services.holds.length)
 // The Sessions button counts the sessions that wait for the person (session-wait.ts: the group at the top of the panel),
@@ -418,7 +433,7 @@ watchHoldEnds(t, te)
 // notification says it (ui-components/persistent-toast-notifications: a short one that goes by itself for the clean
 // end, whose record stays in the audit log; one that stays, with "Show the tab", for the other, until the tab is
 // looked at or closed). Nothing here takes the keyboard from where it is.
-const lookedAt = (tab: Tab) => tab.key === workspace.activeKey && !audit.open && !inbox.open
+const lookedAt = (tab: Tab) => tab.key === workspace.activeKey && view() === null
 const endToast = (terminal: string, core?: string | null) => `agent-ended-${itemKey(core, terminal)}`
 const settled = new Set<string>()
 
@@ -488,7 +503,7 @@ watch(
 
 // The notification of an agent that did not end cleanly goes once its tab is looked at or closed.
 watch(
-  () => [workspace.activeKey, workspace.tabs.length, audit.open, inbox.open],
+  () => [workspace.activeKey, workspace.tabs.length, view()],
   () => {
     for (const e of services.ended) {
       const tab = tabOfTerminal(e.terminal, e.core ?? null)
@@ -571,7 +586,7 @@ watch(
           :data-core="tabCore(tab) ?? undefined"
           :data-asking="askingOf(tab) ?? undefined"
           :data-person-asks="personAsks(tab) ? 'true' : undefined"
-          :data-flagged="Boolean(askingOf(tab)) || Boolean(personAsks(tab)) || personWith(tab) || guardOf(tab) === 'not_guarded' || tabLinkDown(tab) || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
+          :data-flagged="Boolean(askingOf(tab)) || Boolean(personAsks(tab)) || Boolean(connectAsks(tab)) || personWith(tab) || guardOf(tab) === 'not_guarded' || tabLinkDown(tab) || Boolean(endOf(tab)) || controlled(tab) || warningsOf(tab) > 0 || waitingOf(tab)"
           :data-testid="`tab-${tab.key}`"
           :title="tip(tab)"
           @auxclick="onTabAux($event, tab)"
@@ -713,6 +728,8 @@ watch(
             <Icon :name="waiting ? 'message' : 'sessions'" /><span class="tool-label">{{ t('sessions.entry') }}</span>
             <span v-if="waiting || remoteSessions().length" class="count" data-testid="sessions-count">{{ waiting || remoteSessions().length }}</span>
           </button>
+          <!-- The switch of workspaces, then the views it narrows; the tools before it are never narrowed. -->
+          <WorkspaceSwitch />
           <button
             v-tip="withKeys(t('audit.entry'), 'audit')"
             type="button"
@@ -739,6 +756,19 @@ watch(
           >
             <Icon name="alertOctagon" /><span class="tool-label">{{ t('incidents.entry') }}</span>
             <span v-if="services.incidents.open" class="count" data-testid="incidents-count">{{ services.incidents.open }}</span>
+          </button>
+          <!-- No count: nothing here waits for the person, and the number of open issues is never nought for long. -->
+          <button
+            v-tip="withKeys(t('issues.entry'), 'issues')"
+            type="button"
+            class="btn tool tool-view"
+            :aria-expanded="issues.open"
+            aria-controls="issues-view"
+            aria-keyshortcuts="Control+Shift+I"
+            data-testid="issues-entry"
+            @click="toggleView('issues')"
+          >
+            <Icon name="issues" /><span class="tool-label">{{ t('issues.entry') }}</span>
           </button>
           <!-- The systems and the knowledge base; the count is the new hosts that wait for a system and what agents added.
                It never has the attention colour: nothing stops and nothing is at risk while they wait, and a colour that
@@ -786,6 +816,7 @@ watch(
         <StartScreen v-if="strip.length === 0" :inert="view() !== null" />
         <AuditView />
         <IncidentsView />
+        <IssuesView />
         <KbView />
       </main>
       <ApprovalPanel />
@@ -795,7 +826,9 @@ watch(
     </div>
 
     <StatusBar />
-    <AgentStart v-if="ui.agentStartOpen" @close="ui.agentStartOpen = false" />
+    <AgentStart v-if="ui.agentStartOpen" @close="closeAgentStart()" />
+    <IssueDialogs />
+    <WorkspacesDialog v-if="ui.workspacesOpen" />
     <ShortcutsDialog v-if="ui.shortcutsOpen" @close="ui.shortcutsOpen = false" />
     <!-- The direct connections (design direct-connect.md 15): one dialog at a time, each keyed so it opens fresh. -->
     <HostPicker v-if="connectUi.picker" />

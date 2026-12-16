@@ -7,7 +7,7 @@
 //   - the list (KbList.vue), with a field that finds an item; it has the keyboard when the view opens;
 //   - the page of the item that is shown, in the order in which it is needed (job-7qhx.23): what it is and where (the
 //     address, the systems), Connect, what needs attention (no system yet, duplicate keys); then the host's ways in
-//     (AccessList.vue) or the system's hosts (KbMembers.vue); the notes, the newest first (KbNotes.vue); the long
+//     (AccessList.vue) or the system's hosts (KbMembers.vue); the open issues (OpenIssues.vue); the notes, the newest first (KbNotes.vue); the long
 //     descriptions as tabs (KbDescription.vue); and at the end, closed, "Manage" with the host's systems, the
 //     settings of the collection and the history (KbManage.vue).
 // A Kubernetes cluster or a cloud account is a host's row in the registry's lists (`kind`) and has a page of its own order
@@ -28,16 +28,17 @@ import { useI18n } from 'vue-i18n'
 import type { AddedByAgent, AddedByPerson, HostDeleted, HostRow, SystemDeleted, SystemHead, SystemRow, Target } from '../kb-api'
 import { coreTag } from '../cores'
 import { app } from '../state'
-import { closeKb, hostRow, isHost, kb, reloadKb, selectTarget, systemRow } from '../kb'
+import { closeKb, followScope, hostRow, isHost, kb, reloadKb, selectTarget, systemRow, targetInScope } from '../kb'
 import { closeKbDialog, kbDialogs, openKbDialog } from '../kb-dialogs'
 import { cloneGroups, listParts } from '../clones'
 import { kbErrorText, shortId, when } from '../kb-text'
 import { withKeys } from '../keyboard'
 import { notify, withdraw } from '../notify'
-import { showView } from '../panels'
+import { showView, ui } from '../panels'
 import { hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb } from '../registry'
 import { focusActiveTerminal } from '../workspace'
 import { openConnect } from '../access'
+import { chosen, hasWorkspaces, rowById, scope, workspacePath } from '../workspace-scope'
 import { followTargets, linkable, setProduction, targetIcon, targetRow, targets } from '../targets'
 import type { LinkAnswer, TargetDeleted, TargetRow } from '../targets-api'
 import { asApiError } from '../api'
@@ -51,6 +52,7 @@ import KbManage from './KbManage.vue'
 import KbMembers from './KbMembers.vue'
 import KbNotes from './KbNotes.vue'
 import KbTargets from './KbTargets.vue'
+import OpenIssues from './OpenIssues.vue'
 import SystemDeleteConfirm from './SystemDeleteConfirm.vue'
 import SystemForm from './SystemForm.vue'
 import TargetCollection from './TargetCollection.vue'
@@ -59,6 +61,8 @@ import TargetLink from './TargetLink.vue'
 import TargetPlace from './TargetPlace.vue'
 import TargetPlacements from './TargetPlacements.vue'
 import TargetWays from './TargetWays.vue'
+import WorkspaceMove from './WorkspaceMove.vue'
+import WorkspaceScopeLine from './WorkspaceScopeLine.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -173,6 +177,30 @@ function backToList(): void {
   void nextTick(() => list.value?.focusList())
 }
 
+// ---- workspaces (workspace-scope.ts)
+
+// The switch moved, or the scope itself changed: the list keeps its place, the page follows only when it has to.
+watch(
+  () => chosen.value?.id,
+  () => followScope(),
+)
+/** Where the shown item is: a system in one workspace or none; a host in those of its systems, or in its own. */
+const selWorkspaces = computed<string[]>(() => {
+  if (!hasWorkspaces()) return []
+  return (selSystem.value ? [selSystem.value.workspace] : (selRow.value?.workspaces ?? [])).filter((id): id is string => Boolean(rowById(id)))
+})
+/** The person came to an item that the list leaves out (from the audit, an issue, a notification). */
+const selOutside = computed(() => Boolean(chosen.value && sel.value && (selSystem.value || selRow.value) && !targetInScope(sel.value)))
+
+function workspaceMoved(to: string | null): void {
+  const name = selName.value
+  closeKbDialog()
+  void reloadKb()
+  kb.status = { tone: 'info', text: to ? t('workspaces.move.done', { name, workspace: workspacePath(to) }) : t('workspaces.move.doneNone', { name }) }
+}
+const moveAction = (what: { system?: SystemRow; host?: HostRow }): RowAction[] =>
+  hasWorkspaces() ? [{ label: t('workspaces.move.open'), icon: 'workspace', testid: 'kb-move-workspace', dialog: true, run: () => openKbDialog({ kind: 'workspace-move', ...what }) }] : []
+
 // ---- the actions on the shown item
 
 const actions = computed<RowAction[]>(() => {
@@ -180,6 +208,7 @@ const actions = computed<RowAction[]>(() => {
   if (system)
     return [
       { label: t('kb.system.edit'), icon: 'sliders', testid: 'kb-system-edit', dialog: true, run: () => openKbDialog({ kind: 'system-form', system }) },
+      ...moveAction({ system }),
       { label: t('kb.delete.open'), icon: 'trash', testid: 'kb-system-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'system-delete', system }) },
     ]
   const target = selTarget.value
@@ -187,6 +216,7 @@ const actions = computed<RowAction[]>(() => {
     const marked = target.production === 'confirmed'
     return [
       ...(target.production === 'suggested' ? [] : [{ label: t(marked ? 'targets.production.remove' : 'targets.production.mark'), icon: 'check' as const, testid: 'target-production-set', run: () => void production(target, !marked) }]),
+      ...(selOther.value && !selOther.value.system_ids.length ? moveAction({ host: selOther.value }) : []),
       { label: t('targets.delete.open'), icon: 'trash', testid: 'target-delete-open', dialog: true, apart: target.production !== 'suggested', run: () => openKbDialog({ kind: 'target-delete', target }) },
     ]
   }
@@ -195,6 +225,7 @@ const actions = computed<RowAction[]>(() => {
   return [
     { label: t('kb.host.edit'), icon: 'sliders', testid: 'kb-host-edit', dialog: true, run: () => openKbDialog({ kind: 'host-form', host, systemId: null }) },
     { label: t(host.system_ids.length ? 'kb.detail.add' : 'kb.detail.choose'), icon: 'layers', testid: 'kb-host-place', dialog: true, run: () => openHostDialog(host) },
+    ...(host.system_ids.length ? [] : moveAction({ host })),
     { label: t('kb.hostDelete.open'), icon: 'trash', testid: 'kb-host-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'host-delete', host }) },
   ]
 })
@@ -365,6 +396,7 @@ watch(() => kb.unassigned, pruneWaiting)
       <h2 id="kb-title" ref="heading" tabindex="-1"><Icon name="layers" />{{ t('kb.title') }}</h2>
       <div class="actions">
         <template v-if="kb.loaded && !kb.problem && !nothing">
+          <button v-if="scope.available" type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-workspaces" @click="ui.workspacesOpen = true"><Icon :name="hasWorkspaces() ? 'workspace' : 'plus'" />{{ t(hasWorkspaces() ? 'workspaces.title' : 'workspaces.manage.add') }}</button>
           <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-system-add" @click="openKbDialog({ kind: 'system-form', system: null })"><Icon name="plus" />{{ t('kb.add.system') }}</button>
           <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-host-add" @click="openKbDialog({ kind: 'host-form', host: null, systemId: null })"><Icon name="plus" />{{ t('kb.add.host') }}</button>
         </template>
@@ -377,6 +409,7 @@ watch(() => kb.unassigned, pruneWaiting)
     <p v-if="coreTag(t, app.state?.active_core)" class="panel-core" data-testid="kb-core" :data-core="app.state?.active_core">
       <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, app.state?.active_core) }) }}</span>
     </p>
+    <WorkspaceScopeLine v-if="kb.loaded && !nothing" />
     <div v-if="kb.problem" class="message kb-failed" data-tone="danger">
       <Icon name="alert" /><span role="alert" data-testid="kb-problem">{{ kbErrorText(t, te, kb.problem) }}</span>
       <button type="button" class="btn btn-sm" data-testid="kb-retry" :aria-disabled="kb.loading" @click="readAgain()"><Icon name="refresh" />{{ kb.loading ? t('cores.failed.retrying') : t('cores.failed.retry') }}</button>
@@ -428,6 +461,9 @@ watch(() => kb.unassigned, pruneWaiting)
                 <span class="muted">{{ ' ' }}{{ t('targets.way.region', { region: selTarget.account.region }) }}</span>
               </span>
             </template>
+            <template v-if="selWorkspaces.length">
+              <span data-testid="kb-workspace"><span class="muted">{{ t('workspaces.one') }}</span> {{ selWorkspaces.map(workspacePath).join(', ') }}<template v-if="selRow && hostSystems.length">{{ ' ' }}<span class="muted">{{ t('workspaces.fromSystems') }}</span></template></span>
+            </template>
             <template v-if="selHost">
               <span v-if="hostSystems.length" class="kb-ident-systems">
                 <span class="muted">{{ t('kb.detail.in') }}</span>
@@ -452,6 +488,7 @@ watch(() => kb.unassigned, pruneWaiting)
             <RowMenu v-if="actions.length" :key="sel.id" :of="selName" :actions="actions" testid="kb-item-menu" />
           </div>
         </header>
+        <p v-if="selOutside" class="message" data-tone="info" data-testid="kb-outside"><Icon name="info" /><span>{{ t('workspaces.outsidePage') }}</span></p>
         <p v-if="kb.status" class="message" :data-tone="kb.status.tone" role="status" data-testid="kb-status"><Icon :name="kb.status.tone === 'danger' ? 'alert' : 'check'" /><span>{{ kb.status.text }}</span></p>
         <div v-if="selHost && !hostSystems.length" class="message" data-tone="info" data-testid="kb-no-system">
           <Icon name="info" /><span>{{ t('kb.detail.noSystem') }}</span>
@@ -498,6 +535,7 @@ watch(() => kb.unassigned, pruneWaiting)
         </template>
         <KbMembers v-if="selSystem" :system="selSystem" :hosts="selSystem.hosts.filter(isHost)" @shown="shown" />
         <KbTargets v-if="selSystem" :system="selSystem" :rows="selSystem.hosts.filter((h) => !isHost(h))" @shown="shown" />
+        <OpenIssues v-if="selSystem || selHost" :key="`i${sel.id}`" :system="selSystem" :host="selHost" />
         <KbNotes />
         <TargetCollection v-if="selTarget" :key="`c${selTarget.record_id}`" :target="selTarget" />
         <KbDescription />
@@ -516,6 +554,7 @@ watch(() => kb.unassigned, pruneWaiting)
     <HostDelete v-else-if="d.kind === 'host-delete'" :host="d.host" @cancel="closeKbDialog()" @deleted="hostDeleted" />
     <TargetLink v-else-if="d.kind === 'target-link'" :system="d.system" :context="d.context" @cancel="closeKbDialog()" @linked="targetLinked" @placed="(row, system) => targetPlaced(row, system, true)" />
     <TargetPlace v-else-if="d.kind === 'target-place'" :target="d.target" :placement="d.placement" @cancel="closeKbDialog()" @saved="targetPlaced" />
+    <WorkspaceMove v-else-if="d.kind === 'workspace-move'" :system="d.system" :host="d.host" @cancel="closeKbDialog()" @moved="workspaceMoved" />
     <TargetDelete v-else-if="d.kind === 'target-delete'" :target="d.target" @cancel="closeKbDialog()" @deleted="targetDeleted" />
   </template>
 </template>

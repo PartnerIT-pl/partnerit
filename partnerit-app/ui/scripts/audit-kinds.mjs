@@ -215,12 +215,21 @@ export const ASSEMBLED = [
   { file: 'partnerit-core/src/lib.rs', function: 'audit', reason: 'the `event` of a `KeyChange`', kinds: () => keyChangeKinds() },
   // There `record` is a closure that calls `audit` above, not a writer function.
   { file: 'partnerit-core/src/key_changes.rs', function: 'sweep', callee: 'record', reason: 'a closure that calls `Keys::audit`', kinds: () => keyChangeKinds() },
+  // `crates/services/src/issues.rs`: one function writes every record of the issue panel, the kind is a field of the note.
+  { file: 'crates/services/src/issues.rs', function: 'append', reason: 'the `kind` of a `Note`', kinds: () => issueKinds() },
 ]
 
 /** The events of the journal of window keys: the `window_key_*` constants of partnerit-core/src/key_changes.rs. */
 function keyChangeKinds() {
   const found = [...readFileSync(join(coreRoot, 'src/key_changes.rs'), 'utf8').matchAll(/pub const (?!FILE\b)[A-Z]+: &str = "(window_key_[a-z_]+)"/g)].map((m) => m[1])
   if (found.length < 2) throw new Error(`key_changes.rs: ${found.length} event(s) read, at least 2 expected`)
+  return found
+}
+
+/** The records of the issue panel: the `issue_*` constants of crates/services/src/issues.rs. */
+function issueKinds() {
+  const found = [...readFileSync(join(appRoot, 'crates/services/src/issues.rs'), 'utf8').matchAll(/pub const [A-Z_]+: &str = "(issue_[a-z_]+)"/g)].map((m) => m[1])
+  if (found.length < 5) throw new Error(`issues.rs: ${found.length} record kind(s) read, at least 5 expected`)
   return found
 }
 

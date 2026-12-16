@@ -713,7 +713,7 @@
       "claudeHooksOff": "Twoje ustawienia Claude Code wyłączają wszystkie hooki (disableAllHooks), także hooki ochronne aplikacji, więc agent nie jest chroniony.",
       "copilotConfigUnread": "Pliku config.json Copilota w {path} nie udało się odczytać jako JSON, więc katalog roboczy nie jest z góry zaufany; Copilot zapyta, czy mu zaufać.",
       "copilotMcpClash": "Projekt definiuje serwer MCP o tej samej nazwie co Twój serwer {name}; w tym uruchomieniu oba są wyłączone.",
-      "copilotWorkspaceMcpUnread": "Nie udało się odczytać pliku MCP obszaru roboczego {path}, więc jego serwery nie są wyłączone; Copilot może je wczytać.",
+      "copilotWorkspaceMcpUnread": "Nie udało się odczytać pliku MCP katalogu roboczego Copilota {path}, więc jego serwery nie są wyłączone; Copilot może je wczytać.",
       "copilotHooksOff": "Plik ustawień projektu {path} wyłącza wszystkie hooki (disableAllHooks), a Copilot CLI nie ma ustawienia uruchomienia, które by to przeważyło: w folderze zaufanym przez Copilota hooki ochronne aplikacji nie działają i agent nie jest chroniony.",
       "copilotHookFileName": "Twój plik hooków Copilota {path} ma nazwę pliku hooków aplikacji, więc w tym uruchomieniu nie jest wczytywany.",
       "codexConfigUnread": "Twojego pliku config.toml Codex w {path} nie udało się odczytać jako TOML, więc to uruchomienie działa bez Twoich ustawień Codex.",
@@ -1085,7 +1085,24 @@
       "web_select": "Wybrano opcję na stronie",
       "web_tab": "Zmiana karty",
       "web_text": "Wpisano tekst na stronie",
-      "web_user_asked": "Agent zapytał użytkownika"
+      "web_user_asked": "Agent zapytał użytkownika",
+      "issue_created": "Utworzono zadanie",
+      "issue_changed": "Zmieniono zadanie",
+      "issue_commented": "Dodano komentarz do zadania",
+      "issue_closed": "Zamknięto zadanie",
+      "issue_reopened": "Otwarto ponownie zadanie",
+      "issue_dependency_added": "Dodano zależność",
+      "issue_dependency_removed": "Usunięto zależność",
+      "issue_given_to_agent": "Zadanie przekazane agentowi",
+      "workspace_created": "Dodanie obszaru roboczego",
+      "workspace_renamed": "Zmiana nazwy obszaru roboczego",
+      "workspace_moved": "Przeniesienie obszaru roboczego",
+      "workspace_deleted": "Usunięcie obszaru roboczego",
+      "system_workspace_changed": "Przeniesienie systemu do innego obszaru",
+      "host_workspace_changed": "Przeniesienie hosta do innego obszaru",
+      "agent_launch_workspace": "Uruchomienie agenta w obszarze roboczym",
+      "workspace_connect_requested": "Połączenie poza obszarem roboczym: pytanie do osoby",
+      "workspace_connect_answered": "Połączenie poza obszarem roboczym: odpowiedź"
     },
     "route": {
       "tool_result": "wynik narzędzia",
@@ -1438,7 +1455,8 @@
       "views": "Panele i widoki",
       "terminal": "W terminalu",
       "remote": "Na pulpicie zdalnym, którym sterujesz"
-    }
+    },
+    "issues": "Otwórz lub zamknij zadania"
   },
   "toast": {
     "close": "Zamknij powiadomienie",
@@ -1484,8 +1502,8 @@
     },
     "system": {
       "prefix": "Prefiks",
-      "area": "Obszar",
-      "noArea": "brak",
+      "area": "Grupa systemów",
+      "noArea": "bez grupy systemów",
       "created": "Nazwany",
       "createdBy": "{time}, {user}"
     },
@@ -1525,8 +1543,8 @@
         "nameHint": "Dla ludzi, np. „Sklep” albo „Rozliczenia”. Do 100 znaków.",
         "prefix": "Prefiks",
         "prefixHint": "Początek identyfikatorów zgłoszeń systemu: od 2 do 12 małych liter i cyfr, np. sklep.",
-        "area": "Obszar",
-        "areaHint": "Grupuje systemy, np. handel: małe litery, cyfry, - i _.",
+        "area": "Grupa systemów",
+        "areaHint": "Systemy z tą samą grupą mają wspólne zadania i opis, na przykład handel. Małe litery, cyfry, - i _.",
         "system": "System",
         "systemChoose": "Wybierz system",
         "systemOption": "{name} ({prefix})"
@@ -1546,7 +1564,7 @@
         "nameRefused": "Ta nazwa nie została przyjęta. Użyj od 1 do 100 znaków bez znaków sterujących.",
         "prefix": "Prefiks ma od 2 do 12 znaków: małe litery od a do z i cyfry, na początku litera.",
         "prefixTaken": "Inny system na tej stacji ma już prefiks {prefix}.",
-        "area": "Obszar ma do 63 znaków: małe litery, cyfry, - i _, na początku litera albo cyfra.",
+        "area": "Nazwa grupy systemów ma do 63 znaków: małe litery, cyfry, - i _, na początku litera albo cyfra.",
         "system": "Wybierz system."
       },
       "titleMore": "Dodaj {host} do systemu",
@@ -1556,13 +1574,13 @@
     "report": {
       "title": "{host} dołączony do systemu {system}",
       "label": "Co zrobiło dołączenie",
-      "created": "System został dodany na tej stacji z nazwą, prefiksem i obszarem, które zna serwer.",
+      "created": "System został dodany na tej stacji z nazwą, prefiksem i grupą systemów, które zna serwer.",
       "existing": "Ta stacja miała już ten system; host został do niego dodany.",
       "differs": "Zostaje tak jak na tej stacji, na serwerze jest inaczej: {fields}.",
       "field": {
         "name": "nazwa",
         "prefix": "prefiks",
-        "area": "obszar"
+        "area": "grupa systemów"
       },
       "imported": "Pobrane z serwera",
       "factsAdded": "Dodane fakty",
@@ -2304,7 +2322,7 @@
         "address": "Adres",
         "error": "Błąd",
         "field": "Pole",
-        "realm": "Obszar",
+        "realm": "Domena (realm)",
         "scheme": "Metoda",
         "askedBy": "Pyta strona"
       },
@@ -4043,5 +4061,333 @@
         "account": "Usuń wpis konta"
       }
     }
+  },
+  "issues": {
+    "entry": "Zadania",
+    "title": "Zadania",
+    "close": "Zamknij",
+    "new": "Nowe zadanie",
+    "cancel": "Anuluj",
+    "loading": "Odczytywanie zadań…",
+    "reading": "Ponowny odczyt…",
+    "readAgain": "Odczytaj ponownie",
+    "outside": "Otwarte zadania poza nim: {n}. Zadania grup systemów i bez systemu widać tylko po wybraniu „Wszystko”.",
+    "failed": "Części zadań brakuje, bo nie udało się odczytać ich bazy: {n}.",
+    "cut": "Lista pokazuje {n} najpilniejszych zadań z {total}. Pozostałe znajdziesz przez wyszukiwanie lub filtry.",
+    "count": "Na liście: {n}",
+    "none": {
+      "title": "Nie ma jeszcze żadnych zadań.",
+      "hint": "Zadanie to praca do wykonania przy systemie. Zapisz je tutaj albo zostaw to agentowi: agenci zapisują, co znaleźli i co zostało do zrobienia."
+    },
+    "look": {
+      "label": "Co pokazać",
+      "overview": "Przegląd",
+      "tree": "Drzewo",
+      "ready": "Gotowe",
+      "open": "Otwarte",
+      "all": "Wszystkie"
+    },
+    "filter": {
+      "text": "Szukaj",
+      "target": "System",
+      "host": "Host",
+      "state": "Stan",
+      "type": "Rodzaj",
+      "priority": "Priorytet",
+      "any": "Dowolny",
+      "noHost": "Bez hosta",
+      "clear": "Wyczyść filtry",
+      "more": "Więcej filtrów"
+    },
+    "state": {
+      "ready": "Gotowe do podjęcia",
+      "open": "Otwarte",
+      "in_progress": "W toku",
+      "blocked": "Zablokowane",
+      "deferred": "Odłożone",
+      "closed": "Zamknięte"
+    },
+    "type": {
+      "task": "Zadanie",
+      "bug": "Błąd",
+      "feature": "Funkcja",
+      "epic": "Temat",
+      "chore": "Porządki"
+    },
+    "priority": {
+      "label": "Priorytet",
+      "0": "Krytyczny",
+      "1": "Wysoki",
+      "2": "Średni",
+      "3": "Niski",
+      "4": "Kiedyś"
+    },
+    "target": {
+      "general": "Bez systemu",
+      "group": "Grupa {name}"
+    },
+    "field": {
+      "title": "Tytuł",
+      "host": "Host",
+      "description": "Opis",
+      "type": "Rodzaj",
+      "priority": "Priorytet",
+      "acceptance": "Kiedy gotowe",
+      "design": "Projekt rozwiązania",
+      "notes": "Notatki",
+      "reason": "Powód",
+      "text": "Komentarz"
+    },
+    "row": {
+      "waits": "czeka na {ids}",
+      "waitsMore": "i jeszcze {n}",
+      "byAgent": "od: {agent}"
+    },
+    "nothing": {
+      "filtered": "Żadne zadanie nie pasuje do filtrów.",
+      "waiting": "Teraz nie da się nic zacząć: każde otwarte zadanie czeka na inne.",
+      "ready": "Nic nie czeka na podjęcie.",
+      "open": "Nie ma tu otwartych zadań.",
+      "all": "Nie ma tu żadnych zadań."
+    },
+    "overview": {
+      "numbers": "Zadania według stanu",
+      "stat": {
+        "ready": "Gotowe",
+        "in_progress": "W toku",
+        "blocked": "Zablokowane",
+        "open": "Otwarte razem",
+        "closed": "Zamknięte"
+      },
+      "part": {
+        "ready": "Gotowe do podjęcia",
+        "in_progress": "W toku",
+        "blocked": "Zablokowane"
+      },
+      "none": {
+        "ready": "Nic nie czeka na podjęcie.",
+        "in_progress": "Nikt nie pracuje teraz nad żadnym zadaniem.",
+        "blocked": "Żadne zadanie nie czeka na inne."
+      },
+      "more": "Pokaż wszystkie ({n})",
+      "places": "Według systemów"
+    },
+    "detail": {
+      "back": "Wszystkie zadania",
+      "shut": "Zamknij podgląd",
+      "copyId": "Kopiuj identyfikator {id}",
+      "madeBy": "Dodane {time}, {who}.",
+      "madeByAgent": "Dodane przez agenta {time}, {who}.",
+      "made": "Dodane {time}.",
+      "changed": "Ostatnia zmiana: {time}.",
+      "assignee": "Przypisane: {who}.",
+      "closeReason": "Powód zamknięcia",
+      "noReason": "Nie podano powodu.",
+      "noText": "Nie ma jeszcze opisu.",
+      "redacted": "Sekrety znalezione w tekście są tu ukryte."
+    },
+    "relation": {
+      "parent": "Część zadania",
+      "waits": "Czeka na",
+      "children": "Zadania w środku",
+      "holds": "Czekają na nie",
+      "related": "Powiązane"
+    },
+    "comment": {
+      "title": "Komentarze",
+      "label": "Nowy komentarz",
+      "add": "Dodaj komentarz",
+      "required": "Najpierw wpisz komentarz.",
+      "added": "Komentarz został dodany."
+    },
+    "give": "Przekaż agentowi…",
+    "edit": "Edytuj…",
+    "reopen": "Otwórz ponownie",
+    "addInside": "Dodaj zadanie w środku…",
+    "set": {
+      "open": "Oznacz jako otwarte",
+      "in_progress": "Oznacz jako w toku",
+      "blocked": "Oznacz jako zablokowane",
+      "deferred": "Odłóż na później"
+    },
+    "done": {
+      "status": "Stan zadania: {state}.",
+      "reopened": "Zadanie jest znowu otwarte.",
+      "closed": "Zadanie zostało zamknięte.",
+      "made": "Utworzono zadanie {id}",
+      "show": "Pokaż zadanie"
+    },
+    "closing": {
+      "open": "Zamknij zadanie…",
+      "title": "Zamknij zadanie {id}",
+      "reason": "Powód",
+      "hint": "Co zostało zrobione albo dlaczego nie jest już potrzebne. Przeczyta to następna osoba lub agent.",
+      "required": "Podaj powód zamknięcia zadania.",
+      "ok": "Zamknij zadanie"
+    },
+    "form": {
+      "fields": "Pola zadania",
+      "editTitle": "Edytuj zadanie {id}",
+      "insideTitle": "Nowe zadanie w {id}",
+      "target": "System",
+      "choose": "Wybierz system",
+      "targetRequired": "Wybierz system, którego dotyczy zadanie.",
+      "titleRequired": "Podaj tytuł zadania.",
+      "titleLong": "Tytuł może mieć najwyżej {max} znaków.",
+      "noHost": "Bez hosta",
+      "descriptionHint": "Co nie działa lub co jest potrzebne i gdzie. Bez haseł i kluczy: tekst z sekretem zostanie odrzucony.",
+      "kept": "To tekst, którego poprzednio nie zapisano.",
+      "clear": "Zacznij od nowa",
+      "save": "Zapisz zmiany",
+      "create": "Utwórz zadanie"
+    },
+    "errors": {
+      "issues_unavailable": "Zadania nie są teraz dostępne na tym rdzeniu.",
+      "issue_invalid": "Baza nie przyjęła tych danych. Sprawdź tekst i spróbuj ponownie.",
+      "issue_secret_refused": "Pole „{field}” zawiera sekret, więc nic nie zapisano. Usuń go i spróbuj ponownie.",
+      "issue_unknown_system": "Tego systemu nie ma już na tej stacji.",
+      "issue_unknown_group": "W tej grupie nie ma już żadnego systemu.",
+      "issue_unknown_host": "Tego hosta nie ma już na tej stacji.",
+      "issue_host_not_in_system": "Ten host nie należy do wybranego systemu. Wybierz jeden z jego hostów.",
+      "issue_not_found": "Tego zadania już nie ma.",
+      "issue_closed": "Zadanie jest zamknięte. Najpierw otwórz je ponownie.",
+      "issue_busy": "Z bazy korzysta inny program. Spróbuj za chwilę.",
+      "issue_timed_out": "Baza nie odpowiedziała na czas. Spróbuj za chwilę.",
+      "issue_prefix_conflict": "Prefiks bazy nie zgadza się z systemem.",
+      "issue_failed": "Baza nie mogła tego wykonać.",
+      "issue_blocked": "Zadanie czeka na inne otwarte zadanie, więc nie można go jeszcze zamknąć.",
+      "issue_open": "Zadanie jest już otwarte.",
+      "issue_error": "Baza zadań odpowiedziała w sposób, którego aplikacja nie rozumie."
+    },
+    "part": {
+      "title": "Otwarte zadania",
+      "show": "Pokaż w Zadaniach",
+      "none": "Brak otwartych zadań.",
+      "all": "Pokaż wszystkie ({n})",
+      "noHost": "Zadania systemu {system} bez hosta"
+    },
+    "giveTitle": "Przekaż zadanie agentowi",
+    "giveHint": "Agent najpierw przeczyta zadanie, a potem zacznie nad nim pracować."
+  },
+  "workspaces": {
+    "all": "Wszystko",
+    "title": "Obszary robocze",
+    "switch": {
+      "label": "Co pokazać",
+      "on": "Obszar roboczy: {name}. Systemy, zadania, audyt i incydenty są zawężone do niego.",
+      "off": "Obszar roboczy: Wszystko. Nic nie jest zawężone."
+    },
+    "line": {
+      "only": "Tylko obszar roboczy {name}.",
+      "withInside": "Tylko obszar roboczy {name} i obszary w nim.",
+      "showAll": "Pokaż wszystko",
+      "incidents": "Otwarte incydenty poza nim: {n}.",
+      "audit": "Wpisy bez systemu, hosta i agenta widać tylko po wybraniu „Wszystko”."
+    },
+    "gone": {
+      "title": "Obszar roboczy {name} został usunięty",
+      "text": "Znowu widać wszystko."
+    },
+    "manage": {
+      "open": "Zarządzaj obszarami…",
+      "hint": "Obszar roboczy grupuje systemy i hosty. Okno może pokazać jeden z nich, a agent uruchomiony w obszarze widzi tylko to, co w nim jest.",
+      "shared": "Obszary są wspólne: zmianę zobaczą wszyscy w organizacji.",
+      "none": "Nie ma jeszcze obszarów roboczych.",
+      "first": "Obszar roboczy grupuje systemy i hosty, na przykład jednego klienta. Okno może pokazać jeden z nich, a agent uruchomiony w obszarze widzi tylko to, co w nim jest. Systemy przeniesiesz do niego potem z menu na ich stronach.",
+      "add": "Dodaj obszar roboczy",
+      "addInside": "Dodaj obszar w środku",
+      "edit": "Edytuj",
+      "delete": "Usuń…",
+      "close": "Zamknij",
+      "systems": "Systemy: {n}",
+      "hosts": "Hosty bez systemu: {n}",
+      "nothing": "Pusty",
+      "created": "Dodano obszar {name}. Przenieś do niego systemy z menu na ich stronach.",
+      "changed": "Zmieniono obszar {name}.",
+      "deleted": "Usunięto obszar {name}. Jego zawartość przeszła poziom wyżej."
+    },
+    "start": {
+      "label": "Obszar roboczy",
+      "none": "Bez obszaru: wszystkie systemy i hosty",
+      "everywhere": "Agent widzi wszystkie systemy i hosty i może z nich korzystać. W trakcie pracy nie da się tego zmienić.",
+      "in": "Agent widzi systemy i hosty z obszaru {name}. Zanim połączy się z hostem spoza niego, zapyta Cię o zgodę. W trakcie pracy nie da się tego zmienić.",
+      "inWithInside": "Agent widzi systemy i hosty z obszaru {name} i z obszarów w nim. Zanim połączy się z hostem spoza niego, zapyta Cię o zgodę. W trakcie pracy nie da się tego zmienić.",
+      "issueOutside": "Agent z tego obszaru nie może odczytać tego zadania. Wybierz obszar, w którym jest system zadania, albo „Bez obszaru”."
+    },
+    "one": "Obszar roboczy",
+    "none": "Bez obszaru roboczego",
+    "fromSystems": "(według jego systemów)",
+    "empty": "W tym obszarze nic jeszcze nie ma. Przenieś do niego system z menu na stronie tego systemu.",
+    "outsidePage": "Tego nie ma w wybranym obszarze roboczym, dlatego lista tego nie pokazuje.",
+    "notPlaced": "Dodano {name}, ale nie do obszaru {workspace}",
+    "form": {
+      "editTitle": "Edytuj obszar {name}",
+      "name": "Nazwa",
+      "nameHint": "Na przykład klient, projekt albo środowisko.",
+      "nameRequired": "Podaj nazwę obszaru.",
+      "nameLong": "Nazwa może mieć najwyżej {max} znaków.",
+      "parent": "Gdzie ma być",
+      "parentHintEdit": "Cała zawartość przeniesie się razem z obszarem.",
+      "top": "Na najwyższym poziomie",
+      "deep": "Obszary mogą mieć najwyżej {max} poziomów. Wybierz miejsce wyżej.",
+      "where": "Zobaczą to tylko agenci z tego obszaru i agenci bez obszaru.",
+      "cancel": "Anuluj",
+      "save": "Zapisz zmiany"
+    },
+    "delete": {
+      "title": "Usuń obszar {name}",
+      "what": "Co się przeniesie",
+      "movesTo": "Zawartość zostaje i przechodzi do obszaru {target}:",
+      "movesOut": "Zawartość zostaje, ale nie będzie w żadnym obszarze:",
+      "children": "Obszary ({n})",
+      "systems": "Systemy ({n})",
+      "hosts": "Hosty ({n})",
+      "empty": "Obszar jest pusty. Nic więcej się nie zmieni.",
+      "agents": "Agenci, którzy w nim działają, do końca pracy widzą te same systemy i hosty: {agents}.",
+      "shared": "Obszar zniknie u wszystkich w organizacji.",
+      "ok": "Usuń obszar"
+    },
+    "move": {
+      "open": "Przenieś do obszaru…",
+      "title": "Przenieś {name} do obszaru roboczego",
+      "now": "Teraz w obszarze {name}.",
+      "nowNone": "Teraz bez obszaru roboczego.",
+      "hosts": "Hosty systemu przejdą razem z nim.",
+      "to": "Nowy obszar",
+      "same": "To jest obecne miejsce. Wybierz inny obszar.",
+      "lose": "Ci agenci przy następnym wywołaniu stracą dostęp, także do otwartych sesji: {agents}.",
+      "gain": "Ci agenci od następnego wywołania uzyskają dostęp: {agents}.",
+      "noAgents": "Żaden działający agent nie zyska ani nie straci dostępu.",
+      "ok": "Przenieś",
+      "done": "{name} jest teraz w obszarze {workspace}.",
+      "doneNone": "{name} nie jest teraz w żadnym obszarze."
+    },
+    "errors": {
+      "workspace_name_taken": "W tym miejscu jest już obszar o tej nazwie. Podaj inną nazwę.",
+      "workspace_limit": "Osiągnięto limit obszarów. Usuń ten, który nie jest potrzebny.",
+      "workspace_unknown": "Tego obszaru już nie ma.",
+      "workspace_unavailable": "Obszary robocze nie są teraz dostępne, więc nie można uruchomić w nich agenta.",
+      "workspace_cycle": "Obszar nie może być we własnym środku. Wybierz inne miejsce.",
+      "workspace_changed": "Zawartość obszaru właśnie się zmieniła. Przejrzyj listę jeszcze raz, zanim go usuniesz.",
+      "host_follows_systems": "Ten host należy do obszarów swoich systemów ({systems}). Przenieś system.",
+      "other": "Nie wprowadzono zmiany ({code})."
+    },
+    "inline": "Obszar roboczy: {names}",
+    "agent": {
+      "tip": "Obszar, w którym agent działa do końca pracy"
+    },
+    "ask": {
+      "title": "{agent} chce się połączyć poza swoim obszarem roboczym",
+      "agentIn": "Obszar agenta",
+      "tabTip": "Agent pyta o połączenie poza swoim obszarem roboczym",
+      "identity": "Adres nie był znany. Agent jest już zalogowany, a hosta rozpoznano po jego kluczu. Odmowa zamknie sesję.",
+      "means": "Po zgodzie agent może korzystać z tego hosta w dowolny sposób i na dowolnym koncie, aż zakończy pracę. Ryzykowne polecenia nadal czekają na Twoje zatwierdzenie.",
+      "meansMany": "Po zgodzie agent może korzystać z tych wszystkich hostów w dowolny sposób i na dowolnym koncie, aż zakończy pracę. Ryzykowne polecenia nadal czekają na Twoje zatwierdzenie.",
+      "allow": "Zezwól na host",
+      "allowMany": "Zezwól na hosty",
+      "handover": "Ten host jest poza obszarem agenta. Przekazanie sesji pozwala mu też korzystać z hosta, aż zakończy pracę, nawet gdy odbierzesz sesję.",
+      "web": "Ta witryna działa na hoście spoza obszaru agenta. Odpowiedź dotyczy tylko witryny w tej sesji, nie hosta."
+    },
+    "askOutside": "Działa w obszarze {names}, więc nie widzi tego hosta"
   }
 }

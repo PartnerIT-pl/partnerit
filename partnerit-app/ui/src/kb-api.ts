@@ -89,6 +89,10 @@ export interface HostRow {
   added_by_person?: AddedByPerson | null
   /** The name a person gave the host, to show instead of `machine_name`. Absent from an older core. */
   given_name?: string | null
+  /** The workspaces the host is seen in: those of its systems, or its own. Absent from a core without workspaces. */
+  workspaces?: string[]
+  /** Its own workspace, which counts only while it has no system. */
+  own_workspace?: string | null
 }
 
 export interface ReachRow {
@@ -113,6 +117,8 @@ export interface SystemHead {
   created_at: string
   created_by: string
   added_by_agent?: AddedByAgent | null
+  /** The workspace the system is in, or null. Absent from a core without workspaces. */
+  workspace?: string | null
 }
 
 export interface SystemRow extends SystemHead {

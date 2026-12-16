@@ -7,6 +7,7 @@
 import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
 import { app } from './state'
+import { hostInScope, systemInScope } from './workspace-scope'
 import {
   KB_CHANGED_EVENT,
   kbApi,
@@ -226,10 +227,41 @@ export async function reloadKb(): Promise<void> {
   }
   // Something is shown from the start: the first system, else the first host without one.
   if (!kb.selected) {
-    const first: Target | null = kb.systems[0] ? { kind: 'system', id: kb.systems[0].id } : kb.unassigned[0] ? { kind: 'host', id: kb.unassigned[0].host_id } : null
+    const first = firstInScope()
     if (first) kb.selected = first
   }
   if (kb.selected) await loadDetail()
+}
+
+/** The first item that the window's switch of workspaces shows. */
+function firstInScope(): Target | null {
+  const system = kb.systems.find(systemInScope)
+  const host = kb.unassigned.find(hostInScope)
+  return system ? { kind: 'system', id: system.id } : host ? { kind: 'host', id: host.host_id } : null
+}
+
+/** Whether the list shows the item now: the switch of workspaces may leave it out. */
+export const targetInScope = (target: Target): boolean => {
+  if (target.kind === 'system') return systemInScope(systemRow(target.id) ?? {})
+  return hostInScope(hostRow(target.id) ?? {})
+}
+
+/** The switch moved while the view is shown: the page of an item the list no longer has gives way to the first one. */
+export function followScope(): void {
+  if (!kb.loaded || (kb.selected && targetInScope(kb.selected))) return
+  const first = firstInScope()
+  if (first) selectTarget(first)
+  kb.pane = 'list'
+}
+
+/** Reads only the lists of systems and hosts, for a view that names them (the issues); nothing is selected. */
+export async function readRegistryLists(): Promise<void> {
+  const mine = listGeneration
+  const [systems, unassigned] = await Promise.allSettled([kbApi.systemsList(), kbApi.hostsUnassigned()])
+  // The Systems view read them meanwhile.
+  if (mine !== listGeneration) return
+  if (systems.status === 'fulfilled') kb.systems = systems.value
+  if (unassigned.status === 'fulfilled') kb.unassigned = unassigned.value
 }
 
 /** Reads the document, the facts, the notes and the settings of the selected target; each may fail by itself. */

@@ -803,6 +803,8 @@ export interface AgentView {
    * file, an MCP name clash, ...): English texts with file paths, no file contents. Empty when there is nothing to say.
    */
   launch_warnings: string[]
+  /** The workspace the agent works in; null: everywhere. Absent from a core without workspaces. */
+  workspace?: { id: string; name: string } | null
 }
 
 /**
@@ -832,6 +834,8 @@ export interface SessionHolder {
   cli: AgentCli | null
   /** The terminal (tab) of the agent's launch. */
   terminal: string | null
+  /** The workspace the agent works in; null: everywhere. */
+  workspace?: { id: string; name: string } | null
 }
 
 export interface SessionJob {
@@ -925,6 +929,8 @@ export interface SessionRow {
   systems: string[]
   /** `systems` is not empty. */
   system_assigned: boolean
+  /** The workspaces the host is in. Absent from a core without workspaces. */
+  workspaces?: { id: string; name: string }[]
   /** SSH: the account the shell runs as; RDP: the account the agent named (`DOMAIN\account` for a domain account). */
   account: string
   phase: 'connecting' | 'ready' | 'closed'
@@ -1058,6 +1064,8 @@ export interface WebQuestion {
   cause?: string
   /** `origin`: the tab's own document, not a frame inside it. */
   top_level?: boolean
+  /** `origin`: the site's host is outside the agent's workspace. Allowing the site does not allow the host. */
+  outside?: import('./workspace-questions').Outside
   redirect?: boolean
   frame?: string
   /** `certificate`: the browser's error name, such as `ERR_CERT_AUTHORITY_INVALID`. */
@@ -1224,6 +1232,9 @@ export interface AuditFilter {
   /** RFC 3339, UTC, as the records write their time. */
   from: string | null
   to: string | null
+  /** Only records of this workspace and those inside it: by their system, their host, or the workspace their agent was
+   * started in. Sent only to a core that has workspaces. */
+  workspace?: string
 }
 
 /** One audit record exactly as the log holds it. `data` depends on `kind`. */
@@ -1348,9 +1359,12 @@ export interface Incident {
 }
 
 export interface IncidentCounts {
+  /** Of the workspace that was asked for, else of everything. */
   open: number
   total: number
   revision: number
+  /** With a workspace: the numbers of everything, so that the open ones outside are never out of sight. */
+  all?: { open: number; total: number }
 }
 
 export interface IncidentsList extends IncidentCounts {
@@ -1370,6 +1384,10 @@ export interface AgentStartRequest {
   directory: string
   cols: number
   rows: number
+  /** The workspace the agent works in, for its whole life; absent: everywhere. Only to a core that has workspaces. */
+  workspace?: string
+  /** The issue the agent gets as its first task (issues-api.ts). */
+  issue?: { target: { kind: 'system' | 'group' | 'general'; id: string | null }; id: string }
 }
 
 /** Why the window's tools did not start (src-tauri/src/tools_status.rs): `tools.reason.<code>`. */
@@ -1399,7 +1417,7 @@ export const api = {
   /** The agent CLIs of the core in use: installed, logged in. */
   agentClis: () => invoke<AgentCliState[]>('agent_clis'),
   /** Where an empty working directory leads on the core (`core`, or the one in use): read-only, creates nothing. */
-  agentDefaultDirectory: (core?: string | null) => invoke<AgentDefaultDirectory>('agent_default_directory', on(core)),
+  agentDefaultDirectory: (core?: string | null, workspace?: string) => invoke<AgentDefaultDirectory>('agent_default_directory', { ...(workspace ? { workspace } : {}), ...on(core) }),
   agentDirectoryCheck: (directory: string, core?: string | null) => invoke<AgentDirectoryCheck>('agent_directory_check', { directory, ...on(core) }),
   /** The agent last started on the core, kept by the window (src-tauri/src/settings.rs). */
   agentChoice: (core: string) => invoke<AgentChoice | null>('agent_choice_get', { onCore: core }),
@@ -1518,11 +1536,11 @@ export const api = {
   webUserTabNew: (name: string, url: string | null, core?: string | null) => invoke<void>('web_user_tab_new', { name, url, ...on(core) }),
   auditPage: (filter: AuditFilter, before: number | null, limit: number, after: number | null) =>
     invoke<AuditPage>('audit_page', { filter, before, limit, after }),
-  auditFacets: () => invoke<AuditFacets>('audit_facets'),
+  auditFacets: (workspace?: string) => invoke<AuditFacets>('audit_facets', workspace ? { workspace } : undefined),
   auditVerify: () => invoke<AuditVerify>('audit_verify'),
   syncStatus: () => invoke<SyncView>('sync_status'),
   syncSendNow: () => invoke<SyncView>('sync_send_now'),
-  incidentsList: (filter: 'open' | 'all') => invoke<IncidentsList>('incidents_list', { filter }),
+  incidentsList: (filter: 'open' | 'all', workspace?: string) => invoke<IncidentsList>('incidents_list', { filter, ...(workspace ? { workspace } : {}) }),
   incidentsCounts: () => invoke<IncidentCounts>('incidents_counts'),
   incidentConfirm: (id: string) => invoke<Incident>('incident_confirm', { id }),
   incidentDismiss: (id: string) => invoke<Incident>('incident_dismiss', { id }),

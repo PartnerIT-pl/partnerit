@@ -66,7 +66,10 @@ import { delegated, isPerson, personApi, personState, questionFor, questionKey, 
 import { holderWords } from '../person-text'
 import { controlOf, shellOf, type SessionControl } from '../session-control'
 import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../session-wait'
+import ConnectQuestion from './ConnectQuestion.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
+import { connectAsks, connectKey } from '../workspace-questions'
+import { workspaceOf } from '../workspace-text'
 import CodeText from './ui/CodeText.vue'
 import EmptyState from './ui/EmptyState.vue'
 import CliMark from './ui/CliMark.vue'
@@ -166,7 +169,7 @@ const groups = computed(() => {
   const first = rows.value.filter(({ s }) => placed.value.has(sessionKey(s)))
   const rest = rows.value.filter(({ s }) => !placed.value.has(sessionKey(s)))
   return [
-    { id: 'waiting' as const, rows: first, shown: first.length > 0 || loose.value.length > 0 },
+    { id: 'waiting' as const, rows: first, shown: first.length > 0 || loose.value.length > 0 || connectAsks.questions.length > 0 },
     { id: 'other' as const, rows: rest, shown: rest.length > 0 },
   ].filter((g) => g.shown)
 })
@@ -271,7 +274,7 @@ function systemText(s: SessionRow): string {
 }
 
 /** The name of an agent of this window with its tab, when the tab is open: "Claude Code, tab 3". */
-const agentName = (a: AgentView) => holderWords(t, { kind: 'agent', id: a.conversation, cli: a.cli, terminal: a.terminal }, a.core)
+const agentName = (a: AgentView) => holderWords(t, { kind: 'agent', id: a.conversation, cli: a.cli, terminal: a.terminal, workspace: a.workspace }, a.core)
 
 /** The conversation that has or waits for a session, by the name the bar over the session gives it. */
 const holderText = (s: SessionRow, h: SessionHolder | null) =>
@@ -435,6 +438,9 @@ async function handOver(): Promise<void> {
       <article v-for="q in loose" :key="`loose:${questionKey(q)}`" class="entry session" data-testid="session-question">
         <HandoverQuestion :q="q" place="panel" />
       </article>
+      <article v-for="q in connectAsks.questions" :key="`connect:${connectKey(q)}`" class="entry session" data-testid="session-connect-ask">
+        <ConnectQuestion :q="q" place="panel" />
+      </article>
     </template>
     <article
       v-for="{ s, c } in g.rows"
@@ -511,6 +517,7 @@ async function handOver(): Promise<void> {
             <!-- A web row shows its origin in the page address below. -->
             <span v-if="s.kind !== 'web'" class="mono" data-testid="session-target">{{ s.target }}</span>
             <span v-if="s.kind !== 'tunnel' && s.kind !== 'web'" data-testid="session-system" :data-assigned="s.system_assigned" :data-count="s.systems.length">{{ systemText(s) }}</span>
+            <span v-if="s.workspaces?.length" data-testid="session-workspaces">{{ t('workspaces.inline', { names: s.workspaces.map(workspaceOf).join(', ') }) }}</span>
             <span v-if="isRemoteDesktop(s)" data-testid="session-desktop-size">{{
               s.desktop ? t('rdp.row.desktop', { width: s.desktop.width, height: s.desktop.height }) : t(`sessions.kind.${s.kind}`)
             }}</span>

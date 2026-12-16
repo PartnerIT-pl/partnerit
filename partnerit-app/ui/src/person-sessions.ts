@@ -36,6 +36,7 @@ import { cores } from './cores'
 import { notify, withdraw } from './notify'
 import { everyCoreSessions, sessionOf } from './services'
 import { isPerson } from './session-control'
+import { connectAsks, setConnectAsks, type ConnectQuestion, type Outside } from './workspace-questions'
 
 export { delegated, heldByPerson, isPerson, personState, personTypes, type PersonState } from './session-control'
 
@@ -131,7 +132,7 @@ export const personApi = {
   /** The window's own command: the address goes to the person's default browser (never forwarded to a core). */
   openInSystemBrowser: (url: string) => invoke<void>('open_in_system_browser', { url }),
   takeBack: (kind: PersonKind, name: string, core: string | null) => invoke<void>('session_take_back', { kind, name, ...on(core) }),
-  promptsPending: (core: string | null) => invoke<{ questions: HandoverQuestion[] }>('sessions_prompts_pending', on(core)),
+  promptsPending: (core: string | null) => invoke<{ questions: (HandoverQuestion | ConnectQuestion)[] }>('sessions_prompts_pending', on(core)),
   answer: (id: number, choice: 'grant' | 'refuse', shareLines: number, core: string | null) =>
     invoke<void>('sessions_prompt_answer', { id, choice, ...(choice === 'grant' && shareLines ? { shareLines } : {}), ...on(core) }),
 }
@@ -161,6 +162,8 @@ export interface HandoverQuestion {
   share_lines_asked: number
   /** The most lines the person may share: 0 when the protocol has no lines (the choice is not shown then). */
   share_lines_max: number
+  /** The host is outside the agent's workspace: handing the session over then also allows the host until the agent ends. */
+  outside?: Outside
   asked_at_ms: number
   expires_at_ms: number
   /** When the core closes it unanswered, on this page's clock (performance.now()); set by the page (`setQuestions`). */
@@ -187,7 +190,7 @@ export const handover = reactive({
   focusKey: null as string | null,
 })
 
-export const questionKey = (q: HandoverQuestion) => `${q.core ?? ''}\u0000${q.id}`
+export const questionKey = (q: Pick<HandoverQuestion, 'core' | 'id'>) => `${q.core ?? ''}\u0000${q.id}`
 export const questionFor = (kind: string, name: string, core: string | null | undefined): HandoverQuestion | undefined =>
   handover.questions.find((q) => q.protocol === kind && q.session === name && (q.core ?? null) === (core ?? null))
 
@@ -198,16 +201,19 @@ let agentWords: (h: SessionHolder) => string = (h) => h.cli ?? h.id
 const seenQuestions = new Map<string, HandoverQuestion>()
 
 /** `arrived`: the list came with an event, so a question new in it was asked just now. */
-function setQuestions(core: string, list: HandoverQuestion[], arrived = false): void {
-  const known = new Map(handover.questions.filter((q) => q.core === core).map((q) => [questionKey(q), q.until]))
-  const before = new Set(known.keys())
+function setQuestions(core: string, queue: (HandoverQuestion | ConnectQuestion)[], arrived = false): void {
+  const known = new Map([...handover.questions, ...connectAsks.questions].filter((q) => q.core === core).map((q) => [questionKey(q), q.until]))
+  const before = new Set(handover.questions.filter((q) => q.core === core).map(questionKey))
   // The two times are the core's clock, which may differ from this computer's: what is left is counted from the
   // question's arrival. Only a question found waiting (the page was reloaded) has to rely on both clocks.
-  const now = list.map((q) => {
+  const timed = queue.map((q) => {
     const limit = q.expires_at_ms - q.asked_at_ms
     const left = arrived ? limit : Math.min(limit, Math.max(0, q.expires_at_ms - Date.now()))
     return { ...q, core, until: known.get(questionKey({ ...q, core })) ?? performance.now() + left }
   })
+  // The queue has two kinds of questions; one of a kind this window does not know is left to the core's time limit.
+  setConnectAsks(core, timed.filter((q) => q.kind === 'workspace_connect'))
+  const now = timed.filter((q) => q.kind === 'session_handover')
   for (const q of now) seenQuestions.set(questionKey(q), q)
   handover.questions = [...handover.questions.filter((q) => q.core !== core), ...now]
   for (const key of before) if (!now.some((q) => questionKey(q) === key)) withdraw(`handover-${key}`)
@@ -292,7 +298,7 @@ export async function initPersonSessions(words: NonNullable<typeof texts> & { ag
   texts = words
   agentWords = words.agent
   show = showQuestion
-  await listenCore<{ questions: HandoverQuestion[] }>('sessions-prompts', (view, core) => setQuestions(core, view.questions ?? [], true))
+  await listenCore<{ questions: (HandoverQuestion | ConnectQuestion)[] }>('sessions-prompts', (view, core) => setQuestions(core, view.questions ?? [], true))
   await listenCore<HandoverOutcome>('session-handover-outcome', (o, core) => announceOutcome(core, o))
   const read = async (core: string) => {
     try {

@@ -12,6 +12,7 @@ import {
 } from './api'
 import { dayBounds } from './audit-period'
 import { kbApi, type HostRow } from './kb-api'
+import { chosen } from './workspace-scope'
 
 /** Records asked for in one page. */
 export const PAGE = 100
@@ -134,12 +135,14 @@ export function buildFilter(sel: Selection, facets: AuditFacets | null): AuditFi
     outcomes: sel.outcome ? [sel.outcome] : [],
     text: sel.text.trim() || null,
     ...bounds(sel),
+    // The window's switch, not a filter of the form: "Clear filters" leaves it.
+    ...(chosen.value ? { workspace: chosen.value.id } : {}),
   }
 }
 
 export async function loadFacets(): Promise<void> {
   try {
-    audit.facets = await api.auditFacets()
+    audit.facets = await api.auditFacets(chosen.value?.id)
   } catch (e) {
     audit.problem = String((e as { code?: string }).code ?? e)
   }

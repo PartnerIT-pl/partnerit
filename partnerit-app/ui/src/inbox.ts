@@ -4,6 +4,7 @@
 import { reactive } from 'vue'
 import { api, asApiError, type Incident } from './api'
 import { services } from './services'
+import { chosen } from './workspace-scope'
 
 export type InboxFilter = 'open' | 'all'
 
@@ -15,6 +16,8 @@ export const inbox = reactive({
   loading: false,
   problem: null as { code: string; data?: Record<string, unknown> | null } | null,
   last: null as LastDecision | null,
+  /** Open incidents outside the workspace the switch stands at; the button in the top bar counts them too. */
+  outside: 0,
 })
 
 export function openInbox(): void {
@@ -41,10 +44,12 @@ export async function reloadInbox(): Promise<void> {
   inflight += 1
   inbox.loading = true
   try {
-    const list = await api.incidentsList(inbox.filter)
+    const list = await api.incidentsList(inbox.filter, chosen.value?.id)
     if (mine !== generation) return
     inbox.list = list.incidents
-    services.incidents = { open: list.open, total: list.total, revision: list.revision }
+    const all = list.all ?? { open: list.open, total: list.total }
+    services.incidents = { ...all, revision: list.revision }
+    inbox.outside = all.open - list.open
     inbox.problem = null
   } catch (e) {
     if (mine === generation) inbox.problem = asApiError(e)

@@ -1085,7 +1085,24 @@
       "web_select": "Option chosen on a web page",
       "web_tab": "Tab changed",
       "web_text": "Typed on a web page",
-      "web_user_asked": "Agent asked the user"
+      "web_user_asked": "Agent asked the user",
+      "issue_created": "Issue created",
+      "issue_changed": "Issue changed",
+      "issue_commented": "Comment added to an issue",
+      "issue_closed": "Issue closed",
+      "issue_reopened": "Issue reopened",
+      "issue_dependency_added": "Dependency added",
+      "issue_dependency_removed": "Dependency removed",
+      "issue_given_to_agent": "Issue given to an agent",
+      "workspace_created": "Workspace created",
+      "workspace_renamed": "Workspace renamed",
+      "workspace_moved": "Workspace moved",
+      "workspace_deleted": "Workspace deleted",
+      "system_workspace_changed": "System moved to another workspace",
+      "host_workspace_changed": "Host moved to another workspace",
+      "agent_launch_workspace": "Agent started in a workspace",
+      "workspace_connect_requested": "Connection outside the workspace: person asked",
+      "workspace_connect_answered": "Connection outside the workspace: answer"
     },
     "route": {
       "tool_result": "result of a tool",
@@ -1438,7 +1455,8 @@
       "views": "Panels and views",
       "terminal": "In a terminal",
       "remote": "In a remote desktop you control"
-    }
+    },
+    "issues": "Open or close the issues"
   },
   "toast": {
     "close": "Close the notification",
@@ -1484,8 +1502,8 @@
     },
     "system": {
       "prefix": "Prefix",
-      "area": "Area",
-      "noArea": "none",
+      "area": "System group",
+      "noArea": "no system group",
       "created": "Named",
       "createdBy": "{time} by {user}"
     },
@@ -1525,8 +1543,8 @@
         "nameHint": "For people, for example “Shop” or “Billing”. Up to 100 characters.",
         "prefix": "Prefix",
         "prefixHint": "Starts the identifiers of the system's issues: 2 to 12 lower-case letters and digits, for example shop.",
-        "area": "Area",
-        "areaHint": "Groups systems, for example retail: lower-case letters, digits, - and _.",
+        "area": "System group",
+        "areaHint": "Systems with the same group share issues and a description, for example retail. Lower-case letters, digits, - and _.",
         "system": "System",
         "systemChoose": "Choose a system",
         "systemOption": "{name} ({prefix})"
@@ -1546,7 +1564,7 @@
         "nameRefused": "This name was not accepted. Use 1 to 100 characters without control characters.",
         "prefix": "The prefix has 2 to 12 characters: lower-case letters a to z and digits, starting with a letter.",
         "prefixTaken": "Another system of this workstation uses the prefix {prefix}.",
-        "area": "The area has up to 63 characters: lower-case letters, digits, - and _, starting with a letter or a digit.",
+        "area": "The system group has up to 63 characters: lower-case letters, digits, - and _, starting with a letter or a digit.",
         "system": "Choose a system."
       },
       "titleMore": "Add {host} to a system",
@@ -1556,13 +1574,13 @@
     "report": {
       "title": "{host} is attached to {system}",
       "label": "What the attach did",
-      "created": "The system was added to this workstation with the name, prefix and area the server knows.",
+      "created": "The system was added to this workstation with the name, prefix and system group the server knows.",
       "existing": "This workstation already had this system; the host was added to it.",
       "differs": "Kept as on this workstation, different on the server: {fields}.",
       "field": {
         "name": "name",
         "prefix": "prefix",
-        "area": "area"
+        "area": "system group"
       },
       "imported": "Taken from the server",
       "factsAdded": "Facts added",
@@ -4043,5 +4061,333 @@
         "account": "Delete the account's entry"
       }
     }
+  },
+  "issues": {
+    "entry": "Issues",
+    "title": "Issues",
+    "close": "Close",
+    "new": "New issue",
+    "cancel": "Cancel",
+    "loading": "Reading the issues…",
+    "reading": "Reading again…",
+    "readAgain": "Read again",
+    "outside": "Open issues outside it: {n}. Issues of system groups and of no system are shown only under All.",
+    "failed": "Some issues are missing, because their database could not be read: {n}.",
+    "cut": "The {n} most urgent issues of {total} are listed. Search or filter to see the others.",
+    "count": "{n} listed",
+    "none": {
+      "title": "There are no issues yet.",
+      "hint": "An issue is a piece of work on a system: write one down here, or let an agent do it. Agents record what they find and what is left to do."
+    },
+    "look": {
+      "label": "What to show",
+      "overview": "Overview",
+      "tree": "Tree",
+      "ready": "Ready",
+      "open": "Open",
+      "all": "All"
+    },
+    "filter": {
+      "text": "Search",
+      "target": "System",
+      "host": "Host",
+      "state": "State",
+      "type": "Type",
+      "priority": "Priority",
+      "any": "Any",
+      "noHost": "No host",
+      "clear": "Clear filters",
+      "more": "More filters"
+    },
+    "state": {
+      "ready": "Ready",
+      "open": "Open",
+      "in_progress": "In progress",
+      "blocked": "Blocked",
+      "deferred": "Deferred",
+      "closed": "Closed"
+    },
+    "type": {
+      "task": "Task",
+      "bug": "Bug",
+      "feature": "Feature",
+      "epic": "Epic",
+      "chore": "Chore"
+    },
+    "priority": {
+      "label": "Priority",
+      "0": "Critical",
+      "1": "High",
+      "2": "Medium",
+      "3": "Low",
+      "4": "Someday"
+    },
+    "target": {
+      "general": "No system",
+      "group": "Group {name}"
+    },
+    "field": {
+      "title": "Title",
+      "host": "Host",
+      "description": "Description",
+      "type": "Type",
+      "priority": "Priority",
+      "acceptance": "Done when",
+      "design": "Design",
+      "notes": "Notes",
+      "reason": "Reason",
+      "text": "Comment"
+    },
+    "row": {
+      "waits": "waits for {ids}",
+      "waitsMore": "and {n} more",
+      "byAgent": "from {agent}"
+    },
+    "nothing": {
+      "filtered": "No issue matches the filters.",
+      "waiting": "Nothing can be started now: every open issue waits for another one.",
+      "ready": "Nothing is waiting to be started.",
+      "open": "There are no open issues here.",
+      "all": "There are no issues here."
+    },
+    "overview": {
+      "numbers": "Issues by state",
+      "stat": {
+        "ready": "Ready",
+        "in_progress": "In progress",
+        "blocked": "Blocked",
+        "open": "Open in total",
+        "closed": "Closed"
+      },
+      "part": {
+        "ready": "Ready to start",
+        "in_progress": "In progress",
+        "blocked": "Blocked"
+      },
+      "none": {
+        "ready": "Nothing is waiting to be started.",
+        "in_progress": "Nobody is working on an issue now.",
+        "blocked": "No issue waits for another one."
+      },
+      "more": "Show all ({n})",
+      "places": "By system"
+    },
+    "detail": {
+      "back": "All issues",
+      "shut": "Close the issue",
+      "copyId": "Copy the identifier {id}",
+      "madeBy": "Created by {who}, {time}.",
+      "madeByAgent": "Created by an agent, {who}, {time}.",
+      "made": "Created {time}.",
+      "changed": "Last changed {time}.",
+      "assignee": "Assigned to {who}.",
+      "closeReason": "Why it was closed",
+      "noReason": "No reason was given.",
+      "noText": "There is no description yet.",
+      "redacted": "Secrets found in the text are hidden here."
+    },
+    "relation": {
+      "parent": "Part of",
+      "waits": "Waits for",
+      "children": "Issues inside",
+      "holds": "Others wait for it",
+      "related": "Related"
+    },
+    "comment": {
+      "title": "Comments",
+      "label": "New comment",
+      "add": "Add comment",
+      "required": "Write the comment first.",
+      "added": "The comment was added."
+    },
+    "give": "Give to an agent…",
+    "edit": "Edit…",
+    "reopen": "Reopen",
+    "addInside": "Add an issue inside…",
+    "set": {
+      "open": "Mark as open",
+      "in_progress": "Mark as in progress",
+      "blocked": "Mark as blocked",
+      "deferred": "Put off for later"
+    },
+    "done": {
+      "status": "The issue is now: {state}.",
+      "reopened": "The issue is open again.",
+      "closed": "The issue was closed.",
+      "made": "Issue {id} created",
+      "show": "Show issue"
+    },
+    "closing": {
+      "open": "Close issue…",
+      "title": "Close issue {id}",
+      "reason": "Reason",
+      "hint": "What was done, or why it is no longer needed. The next person or agent reads it.",
+      "required": "Give the reason for closing the issue.",
+      "ok": "Close issue"
+    },
+    "form": {
+      "fields": "Fields of the issue",
+      "editTitle": "Edit issue {id}",
+      "insideTitle": "New issue inside {id}",
+      "target": "System",
+      "choose": "Choose a system",
+      "targetRequired": "Choose the system the issue belongs to.",
+      "titleRequired": "Give the issue a title.",
+      "titleLong": "The title can have at most {max} characters.",
+      "noHost": "No host",
+      "descriptionHint": "What is wrong or what is needed, and where. No passwords or keys: a text with a secret is refused.",
+      "kept": "This is the text you did not save last time.",
+      "clear": "Start empty",
+      "save": "Save changes",
+      "create": "Create issue"
+    },
+    "errors": {
+      "issues_unavailable": "The issues are not available on this core now.",
+      "issue_invalid": "The database did not accept this. Check the text and try again.",
+      "issue_secret_refused": "The field {field} contains a secret, so nothing was saved. Remove it and try again.",
+      "issue_unknown_system": "This system is no longer on this workstation.",
+      "issue_unknown_group": "No system is in this group any more.",
+      "issue_unknown_host": "This host is no longer on this workstation.",
+      "issue_host_not_in_system": "The host does not belong to this system. Choose one of its hosts.",
+      "issue_not_found": "This issue no longer exists.",
+      "issue_closed": "The issue is closed. Reopen it first.",
+      "issue_busy": "Another program is using the database. Try again in a moment.",
+      "issue_timed_out": "The database did not answer in time. Try again in a moment.",
+      "issue_prefix_conflict": "The prefix of the database does not match its system.",
+      "issue_failed": "The database could not do this.",
+      "issue_blocked": "The issue waits for another open issue, so it cannot be closed yet.",
+      "issue_open": "The issue is already open.",
+      "issue_error": "The database of issues gave an answer that the application does not understand."
+    },
+    "part": {
+      "title": "Open issues",
+      "show": "Show in Issues",
+      "none": "No open issues.",
+      "all": "Show all ({n})",
+      "noHost": "Issues of {system} without a host"
+    },
+    "giveTitle": "Give the issue to an agent",
+    "giveHint": "The agent reads the issue first and starts working on it."
+  },
+  "workspaces": {
+    "all": "All",
+    "title": "Workspaces",
+    "switch": {
+      "label": "What to show",
+      "on": "Workspace: {name}. Systems, issues, audit and incidents are narrowed to it.",
+      "off": "Workspace: All. Nothing is narrowed."
+    },
+    "line": {
+      "only": "Only workspace {name}.",
+      "withInside": "Only workspace {name} and the workspaces inside it.",
+      "showAll": "Show all",
+      "incidents": "Open incidents outside it: {n}.",
+      "audit": "Records without a system, a host or an agent are shown only under All."
+    },
+    "gone": {
+      "title": "Workspace {name} was deleted",
+      "text": "Everything is shown again."
+    },
+    "manage": {
+      "open": "Manage workspaces…",
+      "hint": "A workspace groups systems and hosts. The window can show one at a time, and an agent started in it sees only what is inside.",
+      "shared": "Workspaces are shared: everyone in the organisation sees this change.",
+      "none": "There are no workspaces yet.",
+      "first": "A workspace groups systems and hosts, for example of one client. The window can show one at a time, and an agent started in it sees only what is inside. Afterwards, move systems into it from the menu on their pages.",
+      "add": "Add workspace",
+      "addInside": "Add a workspace inside",
+      "edit": "Edit",
+      "delete": "Delete…",
+      "close": "Close",
+      "systems": "Systems: {n}",
+      "hosts": "Hosts without a system: {n}",
+      "nothing": "Empty",
+      "created": "Workspace {name} was added. Move systems into it from the menu on their pages.",
+      "changed": "Workspace {name} was changed.",
+      "deleted": "Workspace {name} was deleted. Its content moved one level up."
+    },
+    "start": {
+      "label": "Workspace",
+      "none": "No workspace: every system and host",
+      "everywhere": "The agent sees and may use every system and host. This cannot be changed while it runs.",
+      "in": "The agent sees the systems and hosts of {name}. It asks you before it connects to a host outside. This cannot be changed while it runs.",
+      "inWithInside": "The agent sees the systems and hosts of {name} and of the workspaces inside it. It asks you before it connects to a host outside. This cannot be changed while it runs.",
+      "issueOutside": "An agent in this workspace cannot read this issue. Choose the workspace of its system, or no workspace."
+    },
+    "one": "Workspace",
+    "none": "No workspace",
+    "fromSystems": "(from its systems)",
+    "empty": "Nothing is in this workspace yet. Move a system here from the menu on its page.",
+    "outsidePage": "This is outside the chosen workspace, so the list does not show it.",
+    "notPlaced": "{name} was added, but not to workspace {workspace}",
+    "form": {
+      "editTitle": "Edit workspace {name}",
+      "name": "Name",
+      "nameHint": "For example a client, a project or an environment.",
+      "nameRequired": "Give the workspace a name.",
+      "nameLong": "The name can have at most {max} characters.",
+      "parent": "Inside",
+      "parentHintEdit": "Everything in the workspace moves with it.",
+      "top": "At the top level",
+      "deep": "Workspaces can be at most {max} levels deep. Choose a place higher up.",
+      "where": "Only agents of this workspace, and agents without a workspace, see it.",
+      "cancel": "Cancel",
+      "save": "Save changes"
+    },
+    "delete": {
+      "title": "Delete workspace {name}",
+      "what": "What moves",
+      "movesTo": "Its content is kept and moves to {target}:",
+      "movesOut": "Its content is kept. It will be in no workspace:",
+      "children": "Workspaces ({n})",
+      "systems": "Systems ({n})",
+      "hosts": "Hosts ({n})",
+      "empty": "The workspace is empty. Nothing else changes.",
+      "agents": "Agents that run in it keep seeing the same systems and hosts until they end: {agents}.",
+      "shared": "The workspace disappears for everyone in the organisation.",
+      "ok": "Delete workspace"
+    },
+    "move": {
+      "open": "Move to a workspace…",
+      "title": "Move {name} to a workspace",
+      "now": "Now in {name}.",
+      "nowNone": "Now in no workspace.",
+      "hosts": "Its hosts move with it.",
+      "to": "New workspace",
+      "same": "It is already there. Choose another workspace.",
+      "lose": "These running agents lose access with their next call, also to sessions that are open: {agents}.",
+      "gain": "These running agents can use it from their next call: {agents}.",
+      "noAgents": "No running agent gains or loses access.",
+      "ok": "Move",
+      "done": "{name} is now in workspace {workspace}.",
+      "doneNone": "{name} is now in no workspace."
+    },
+    "errors": {
+      "workspace_name_taken": "A workspace with this name is already there. Choose another name.",
+      "workspace_limit": "The limit of workspaces is reached. Delete one that is not needed.",
+      "workspace_unknown": "This workspace no longer exists.",
+      "workspace_unavailable": "Workspaces are not available now, so an agent cannot be started in one.",
+      "workspace_cycle": "A workspace cannot be inside itself. Choose another place.",
+      "workspace_changed": "The content of the workspace has just changed. Look at the list again before you delete it.",
+      "host_follows_systems": "This host follows its systems ({systems}). Move a system instead.",
+      "other": "The change was not made ({code})."
+    },
+    "inline": "Workspace: {names}",
+    "agent": {
+      "tip": "The workspace this agent works in, for as long as it runs"
+    },
+    "ask": {
+      "title": "{agent} wants to connect outside its workspace",
+      "agentIn": "The agent works in",
+      "tabTip": "The agent asks to connect outside its workspace",
+      "identity": "The address was not known. The agent is logged in already, and the host was recognised by its key. If you refuse, the session is closed.",
+      "means": "If you allow it, the agent can use this host in any way and with any account until the agent ends. Risky commands still wait for your approval.",
+      "meansMany": "If you allow it, the agent can use all these hosts in any way and with any account until the agent ends. Risky commands still wait for your approval.",
+      "allow": "Allow the host",
+      "allowMany": "Allow the hosts",
+      "handover": "This host is outside the agent's workspace. Handing over the session also allows the agent to use the host until the agent ends, even after you take the session back.",
+      "web": "This site is on a host outside the agent's workspace. Your answer covers only the site in this session, not the host."
+    },
+    "askOutside": "Works in {names}, so it cannot see this host"
   }
 }

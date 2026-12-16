@@ -17,6 +17,8 @@ const CORE_EVENTS = new Set([
   'sync',
   'incidents',
   'kb_changed',
+  'issues_changed',
+  'workspaces-changed',
   'registry_host_observed',
   'registry_system_added',
   'core-question',

@@ -1,0 +1,673 @@
+/* The Issues view (IssuesView.vue) and its parts, the open issues on a system's page (OpenIssues.vue), the switch of
+ * workspaces and the line of a narrowed view. Built on tokens.css and components.css; the pages of the Systems view
+ * (kb.css) are the model of the list and the detail, and the width rule is the window's one (70em, views.css).
+ */
+
+/* ---- the head: the looks and the filters */
+
+.issues-reading {
+  font-size: var(--text-sm);
+}
+
+.issues-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.issues-view .segmented-buttons {
+  flex-wrap: wrap;
+}
+
+.issues-filters .field {
+  flex: 1 1 7rem;
+  min-inline-size: 7rem;
+}
+
+.issues-filters .field-wide {
+  flex-basis: 10rem;
+}
+
+.issues-failed-list {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+}
+
+/* ---- the list, and the issue beside it */
+
+.issues-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-block-size: 14rem;
+  margin-inline: calc(-1 * var(--space-4));
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.issues-layout[data-split='true'] {
+  grid-template-columns: minmax(18rem, 2fr) minmax(0, 3fr);
+}
+
+.issues-pane {
+  position: relative;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: var(--space-2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+}
+
+.issues-layout[data-split='true'] > .issues-pane {
+  border-inline-end: var(--border-width) solid var(--border);
+}
+
+.issues-nothing {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-items: flex-start;
+  padding: var(--space-3) var(--space-2);
+}
+
+.issues-nothing > p {
+  margin: 0;
+}
+
+.issue-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A row: its state, the title over what tells it apart, the priority at the end. The shown one has a mark at its start
+   and a raised fill, as an item of the Systems list. */
+.issue-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0 var(--space-2);
+  align-items: start;
+  inline-size: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.issue-row[role='treeitem'] {
+  grid-template-columns: var(--target-size) auto minmax(0, 1fr) auto;
+  inline-size: auto;
+  margin-inline-start: calc(var(--depth, 0) * var(--space-5));
+  padding-inline-start: 0;
+}
+
+@media (hover: hover) {
+  .issue-row:hover {
+    background: var(--surface-2);
+  }
+}
+
+.issue-row[data-current='true'] {
+  background: var(--surface-3);
+}
+
+.issue-row[data-current='true']::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-inline-start: var(--mark-width) solid var(--accent);
+}
+
+.issue-fold {
+  display: grid;
+  place-items: center;
+  inline-size: var(--target-size);
+  block-size: var(--target-size);
+  margin-block: calc(-1 * var(--space-1));
+  color: var(--text-muted);
+}
+
+.issue-mark {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.issue-mark > .icon {
+  margin-block-start: 0.15em;
+}
+
+.issue-mark[data-state='in_progress'] {
+  color: var(--accent);
+}
+
+.issue-mark[data-state='blocked'] {
+  color: var(--warning);
+}
+
+.issue-mark[data-state='closed'] {
+  color: var(--success);
+}
+
+.issue-text {
+  display: block;
+  min-inline-size: 0;
+}
+
+.issue-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.issue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.issue-meta > span {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.issue-meta > .visually-hidden {
+  display: inline;
+}
+
+.issue-meta code {
+  background: none;
+  padding: 0;
+}
+
+.issue-priority {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.issue-priority[data-urgent='true'] {
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+/* ---- the overview */
+
+.issues-overview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-2);
+}
+
+.issue-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.issue-stat {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 6.5rem;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .issue-stat:hover {
+    background: var(--surface-2);
+  }
+}
+
+.issue-stat-n {
+  font-size: var(--text-2xl);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--leading-tight);
+}
+
+.issue-stat-label {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.issue-parts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(26rem, 100%), 1fr));
+  gap: var(--space-5) var(--space-6);
+  align-items: start;
+}
+
+.issue-part {
+  min-inline-size: 0;
+}
+
+.issue-part > h3 {
+  margin: 0 0 var(--space-1);
+  padding-inline: var(--space-2);
+}
+
+.issue-part > .field-hint {
+  margin: 0;
+  padding-inline: var(--space-2);
+}
+
+.issue-places {
+  inline-size: 100%;
+  border-collapse: collapse;
+}
+
+.issue-places th,
+.issue-places td {
+  padding: var(--space-1) var(--space-2);
+  border-block-end: var(--border-width) solid var(--border);
+  font-weight: 400;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.issue-places thead th {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.issue-places .num {
+  inline-size: 6rem;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+/* ---- one issue */
+
+.issue-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding: var(--space-2) var(--space-4) var(--space-5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.issue-detail > * {
+  flex: none;
+}
+
+.issue-detail-top,
+.issue-id-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+}
+
+.issue-id-line {
+  overflow-wrap: anywhere;
+}
+
+.issue-shut {
+  margin-inline-start: auto;
+}
+
+.issue-back {
+  display: none;
+  margin-inline-start: calc(-1 * var(--space-2));
+}
+
+.issue-detail > h3 {
+  margin: 0;
+  max-inline-size: var(--measure);
+  font-size: var(--text-lg);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+}
+
+.issue-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  align-items: center;
+}
+
+.issue-facts > span:not(.badge) {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+
+.issue-made {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.issue-made > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+}
+
+.issue-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+/* A text of an issue as it was written: its line breaks, no markup. */
+.issue-text-block {
+  margin: 0;
+  max-inline-size: var(--measure);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.issue-deps,
+.issue-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.issue-comments {
+  gap: var(--space-3);
+}
+
+.issue-dep {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  inline-size: 100%;
+  min-block-size: var(--target-size);
+  padding: var(--space-1) var(--space-2);
+  margin-inline-start: calc(-1 * var(--space-2));
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .issue-dep:hover {
+    background: var(--surface-2);
+  }
+}
+
+.issue-dep-title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.issue-dep > code {
+  flex: none;
+  background: none;
+  color: var(--text-muted);
+}
+
+.issue-comment-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: center;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.issue-comment-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-items: flex-start;
+  max-inline-size: var(--measure);
+  margin-block-start: var(--space-2);
+}
+
+.issue-comment-form textarea,
+.modal-body textarea.input {
+  inline-size: 100%;
+  resize: vertical;
+}
+
+.issues-more {
+  display: none;
+  align-self: flex-end;
+}
+
+/* A compact window has no room for six filters in a row: the three that are set less often fold. At a large text size the
+   place folds as well, so the list is in sight. */
+@media (max-width: 70em) {
+  .issues-more {
+    display: inline-flex;
+  }
+
+  .issues-filters[data-more='false'] .issues-filter-more {
+    display: none;
+  }
+}
+
+@media (max-width: 34em) {
+  .issues-filters[data-more='false'] .issues-filter-place {
+    display: none;
+  }
+
+  .workspace-name {
+    max-inline-size: 6rem;
+  }
+}
+
+/* A compact window shows the list or the issue. With the issue the filters have nothing to say, so they make room. */
+@media (max-width: 70em) {
+  .issues-layout[data-split='true'] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .issues-view[data-pane='detail'] :is(.issues-pane, .issues-bar, .issues-filters) {
+    display: none;
+  }
+
+  .issue-back {
+    display: inline-flex;
+  }
+
+  .issue-shut {
+    display: none;
+  }
+}
+
+/* ---- the switch of workspaces (WorkspaceSwitch.vue) and the line of a narrowed view (WorkspaceScopeLine.vue) */
+
+.workspace-chevron {
+  inline-size: 0.9em;
+  block-size: 0.9em;
+  color: var(--text-muted);
+}
+
+/* Narrowed: the colour of what is chosen, not of a warning. The name is there at every width. */
+.tool.workspace-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.workspace-name {
+  max-inline-size: 9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-menu {
+  max-block-size: min(32rem, 80%);
+  overflow-y: auto;
+}
+
+.workspace-item {
+  align-items: flex-start;
+  padding-inline-start: calc(var(--space-3) + var(--depth, 0) * var(--space-4));
+}
+
+.workspace-item[aria-checked='true'] {
+  font-weight: var(--weight-strong);
+}
+
+.workspace-item[aria-checked='false'] .core-menu-mark {
+  visibility: hidden;
+}
+
+.workspace-item-name {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.workspace-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.workspace-line > .icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.workspace-line > span {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+
+/* ---- the open issues on the page of a system or a host (OpenIssues.vue) */
+
+.kb-issue-rows {
+  margin-inline: calc(-1 * var(--space-2));
+}
+
+.kb-issue-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  font-size: var(--text-sm);
+}
+
+/* ---- the dialog that manages the workspaces (WorkspacesDialog.vue), and a group of the Systems list */
+
+.workspace-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspace-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+  padding-block: var(--space-1);
+  padding-inline-start: calc(var(--depth, 0) * var(--space-5));
+  border-block-end: var(--border-width) solid var(--border);
+}
+
+.workspace-row-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  align-items: baseline;
+  min-inline-size: 0;
+}
+
+.workspace-row-name {
+  font-weight: var(--weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.workspace-row-meta {
+  font-size: var(--text-sm);
+}
+
+.workspace-row-rest {
+  min-block-size: calc(var(--target-size) + 2 * var(--space-1));
+}
+
+.workspace-moves {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+}
+
+.workspace-moves > dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.kb-group-sub {
+  margin: var(--space-2) 0 0;
+  padding-inline: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.agent-issue > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---- the workspace of an agent on the bar over its terminal, and of the hosts in a question (OutsideHosts.vue) */
+
+.term-bar-workspace {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: var(--space-1);
+  align-items: center;
+  min-inline-size: 0;
+}
+
+.term-bar-workspace-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outside-place {
+  display: block;
+  overflow-wrap: anywhere;
+}
