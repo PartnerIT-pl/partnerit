@@ -11,7 +11,7 @@ const { t } = useI18n()
     <template v-if="list && list.active.value.length">
       <h2>{{ noMatch ?? t('filters.noMatch') }}</h2>
       <p>{{ t('filters.noMatchHint') }}</p>
-      <p><NuxtLink class="button" :to="list.cleared.value">{{ t('filters.clear') }}</NuxtLink></p>
+      <p><NuxtLink class="button" :aria-current="undefined" :to="list.cleared.value">{{ t('filters.clear') }}</NuxtLink></p>
     </template>
     <template v-else>
       <h2>{{ empty }}</h2>

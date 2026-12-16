@@ -103,6 +103,18 @@ watch(
     if (before && !now) session.resumeFit()
   },
 )
+// A terminal that keeps its own size (a session's view, a person's session handed to an agent) scrolls when the tab is
+// smaller. Its frame is then a tab stop of its own, since a terminal the person types in keeps the arrow keys.
+const keepsSize = computed(() => Boolean(props.tab.view) || delegated(personSession.value))
+const scrolls = computed(() => keepsSize.value && session.extent.overflows)
+watch(keepsSize, () => session.resumeFit(), { flush: 'post' })
+/** The frame takes the keyboard from the keyboard only: a click on its edge or scrollbar leaves it in the terminal. */
+function frameFocused(): void {
+  if (!host.value?.matches(':focus-visible')) session.focus()
+}
+function frameKey(e: KeyboardEvent): void {
+  if (session.scrollByKey(e)) e.preventDefault()
+}
 const personAsked = computed(() => (personName.value ? questionFor('ssh', personName.value, session.core) : undefined))
 watchEffect(() => {
   if (props.tab.person && personSession.value) session.term.options.disableStdin = !personTypes(personSession.value)
@@ -238,6 +250,7 @@ watch(
       <template v-else>
         <Icon name="lock" />
         <span class="term-bar-text" data-testid="view-readonly">{{ t('sessions.view.readonly', { name: tab.view }) }}</span>
+        <span v-if="scrolls" class="muted" data-testid="view-scrolls">{{ t('sessions.view.scrolls') }}</span>
         <button type="button" class="btn btn-sm term-bar-end" data-testid="view-pause" @click="pause()">
           <Icon name="pause" />{{ t('sessions.pause') }}
         </button>
@@ -260,7 +273,18 @@ watch(
          agent's request for the person's own session sits there too (HandoverQuestion.vue), without stopping the
          terminal: the person may go on typing. -->
     <div class="term-stage">
-      <div ref="host" class="term-host" :class="{ fixed: tab.view }" :inert="asked ? true : undefined" data-testid="term-host"></div>
+      <div
+        ref="host"
+        class="term-host"
+        :class="{ fixed: keepsSize }"
+        :inert="asked ? true : undefined"
+        :tabindex="scrolls ? 0 : undefined"
+        :role="scrolls ? 'group' : undefined"
+        :aria-label="scrolls ? t('sessions.view.frame', { name: tab.view ?? personName ?? '' }) : undefined"
+        data-testid="term-host"
+        @focus.self="frameFocused"
+        @keydown.self="frameKey"
+      ></div>
       <TabQuestion v-if="asked" :key="itemKey(asked.core, asked.id)" :question="asked" :tab="tab" />
       <HandoverQuestion v-if="tab.person && personAsked" :key="itemKey(personAsked.core, personAsked.id)" :q="personAsked" place="tab" />
     </div>

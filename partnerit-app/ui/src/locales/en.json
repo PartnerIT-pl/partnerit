@@ -664,6 +664,8 @@
       "title": "{name} (view)",
       "readonly": "Read-only: agents may be using {name}, so the keys you type are not sent. Pause the agents to take the keyboard.",
       "writable": "You have the keyboard on {name}: the agents are paused. Hand it back when you are done.",
+      "scrolls": "The arrow keys scroll to the rest of the screen.",
+      "frame": "The screen of {name}, larger than the tab: the arrow keys scroll it",
       "gone": "The session {name} has ended."
     },
     "audit": "Audit",

@@ -410,11 +410,26 @@
     .data-table:not(.wide) .ref-name {
       white-space: nowrap;
     }
+
+    .data-table:not(.wide) .whole {
+      max-inline-size: 13rem;
+    }
   }
 
   @container table (inline-size >= 62rem) {
     .data-table.wide .ref-name {
       white-space: nowrap;
+    }
+
+    .data-table.wide .whole {
+      max-inline-size: 13rem;
+    }
+  }
+
+  /* Just above the width where it becomes cards, a table of many columns takes tighter gaps to stay in its frame. */
+  @container table (62rem <= inline-size < 70rem) {
+    .data-table.wide :is(th, td) {
+      padding-inline: var(--space-2);
     }
   }
 
@@ -488,6 +503,18 @@
   .dotted {
     overflow-wrap: normal;
     word-break: normal;
+  }
+
+  /*
+   * A name read as one word (an incident, a person, a part of a rule): its column is as wide as the name, which is not
+   * broken at its hyphens. A name longer than the limit (set with `.ref-name` above) wraps inside instead of pushing the
+   * table out of its frame.
+   */
+  .whole {
+    display: inline-block;
+    inline-size: max-content;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
   }
 
   /* The parts of one cell, one under the other (a name over its identifier). */

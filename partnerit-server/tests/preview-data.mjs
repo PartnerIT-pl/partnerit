@@ -185,7 +185,8 @@ const decision = (id, state, by, at) => ({ v: 1, kind: 'incident_state', inciden
 function incidentsOf(prefix, user, count, { undecided = 3 } = {}) {
   const out = []
   for (let i = 1; i <= count; i++) {
-    const id = `${prefix}-${pad(i, 3)}`
+    // As the application makes them (crates/secrets/src/sink.rs): `inc-<64 random bits>-<counter>`.
+    const id = `inc-${sha(prefix).slice(0, 16)}-${i}`
     const day = 10 + Math.floor(((i - 1) * 28) / count)
     const at = new Date(Date.UTC(2026, 10, day, 7 + (next() % 10), next() % 60, next() % 60))
     const [rule, type] = pick(RULES)

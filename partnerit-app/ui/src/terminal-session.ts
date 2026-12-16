@@ -27,6 +27,8 @@ export interface StreamStats {
 }
 
 const RESIZE_DEBOUNCE_MS = 80
+/** How long after a key the cursor's move counts as the answer to it, and is followed. */
+const FOLLOW_TYPING_MS = 1000
 const MONO = 'ui-monospace, "DejaVu Sans Mono", "Liberation Mono", Menlo, Consolas, monospace'
 
 /** The terminal's colours, by xterm's name, and the token that holds each (styles/tokens.css). */
@@ -152,6 +154,11 @@ export class TerminalSession {
   readonly fit = new FitAddon()
   readonly state: SessionState = reactive({ status: 'starting', close: null, error: null })
   readonly stats: StreamStats = { chunks: 0, bytes: 0, repaints: 0, lagged: 0 }
+  /**
+   * Whether the terminal is larger than its tab: one whose size is the session's (`fixedSize`) or is kept for now
+   * (`sizeFrozen`) does not reflow, so its host scrolls (TerminalPanel.vue).
+   */
+  readonly extent = reactive({ overflows: false })
   /** The core's address of the terminal, once it is open. */
   id: string | null = null
   /** The core the terminal is opened on (its id on the list of cores): the active core when the tab was made, unless
@@ -178,6 +185,7 @@ export class TerminalSession {
   private pendingInput = ''
   private inputBusy = false
   private resizeTimer: number | undefined
+  private typedAt = 0
   private lastSize = ''
   private observer: ResizeObserver | null = null
   private disposed = false
@@ -229,12 +237,16 @@ export class TerminalSession {
         this.term.resize(size.cols, size.rows)
       }
       this.lastSize = `${this.term.cols}x${this.term.rows}`
+      this.scheduleFit()
       if (this.disposed) {
         void api.close(id, this.core).catch(() => {})
         return
       }
       this.term.onData((d) => this.sendInput(d))
       this.term.onResize(() => this.scheduleResize())
+      this.term.onCursorMove(() => {
+        if (performance.now() - this.typedAt < FOLLOW_TYPING_MS) this.revealCursor()
+      })
       const channel = new Channel<StreamMessage>()
       channel.onmessage = (m) => this.onMessage(m)
       const { subscription } = await api.subscribe(id, channel, this.core)
@@ -268,6 +280,58 @@ export class TerminalSession {
     const h = this.host
     if (this.fixedSize || this.sizeFrozen() || !h || h.clientWidth < 20 || h.clientHeight < 20) return
     this.fit.fit()
+  }
+
+  // ---- a terminal larger than its tab
+
+  private measure(): void {
+    const h = this.host
+    if (!h || h.clientWidth < 20) return
+    this.extent.overflows = Boolean(this.fixedSize || this.sizeFrozen()) && (h.scrollWidth > h.clientWidth + 1 || h.scrollHeight > h.clientHeight + 1)
+  }
+
+  /** The size of one cell in pixels, from the drawn grid. */
+  private cell(): { w: number; h: number; screen: DOMRect } | null {
+    const screen = this.host?.querySelector('.xterm-screen')?.getBoundingClientRect()
+    return screen?.width ? { w: screen.width / this.term.cols, h: screen.height / this.term.rows, screen } : null
+  }
+
+  /**
+   * Scrolls the host by a plain arrow, Page Up or Down, Home or End (the start and the end of the lines); false when
+   * the key is none of them or the terminal fits its tab that way.
+   */
+  scrollByKey(ev: KeyboardEvent): boolean {
+    const h = this.host
+    const cell = this.cell()
+    if (!h || !cell || !this.extent.overflows || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return false
+    const page = Math.max(cell.h, h.clientHeight - 2 * cell.h)
+    const steps: Record<string, [number, number]> = {
+      ArrowLeft: [-8 * cell.w, 0],
+      ArrowRight: [8 * cell.w, 0],
+      ArrowUp: [0, -3 * cell.h],
+      ArrowDown: [0, 3 * cell.h],
+      PageUp: [0, -page],
+      PageDown: [0, page],
+      Home: [-h.scrollWidth, 0],
+      End: [h.scrollWidth, 0],
+    }
+    const step = steps[ev.key]
+    if (!step) return false
+    if (step[0] ? h.scrollWidth <= h.clientWidth + 1 : h.scrollHeight <= h.clientHeight + 1) return false
+    h.scrollBy({ left: step[0], top: step[1], behavior: 'instant' })
+    return true
+  }
+
+  /** Brings the cursor into the visible part, with a few cells around it: what the person types stays in view. */
+  private revealCursor(): void {
+    const h = this.host
+    const cell = this.cell()
+    if (!h || !cell || !this.extent.overflows) return
+    const view = h.getBoundingClientRect()
+    const x = cell.screen.left - view.left + this.term.buffer.active.cursorX * cell.w
+    const y = cell.screen.top - view.top + this.term.buffer.active.cursorY * cell.h
+    const by = (at: number, size: number, room: number, margin: number) => (at < margin ? at - margin : at + size + margin > room ? at + size + margin - room : 0)
+    h.scrollBy({ left: by(x, cell.w, h.clientWidth, 4 * cell.w), top: by(y, cell.h, h.clientHeight, cell.h / 2), behavior: 'instant' })
   }
 
   /** Fits to the tab and sends the size again: the size is no longer frozen (`sizeFrozen`). */
@@ -341,6 +405,7 @@ export class TerminalSession {
   /** Input calls go one at a time, in order; text typed meanwhile is joined into the next call. */
   private sendInput(data: string): void {
     if (!this.inputAllowed()) return
+    this.typedAt = performance.now()
     this.pendingInput += data
     if (this.inputBusy) return
     this.inputBusy = true
@@ -361,6 +426,7 @@ export class TerminalSession {
     window.clearTimeout(this.resizeTimer)
     this.resizeTimer = window.setTimeout(() => {
       this.fitNow()
+      this.measure()
       this.sendSize()
     }, RESIZE_DEBOUNCE_MS)
   }
@@ -380,6 +446,11 @@ export class TerminalSession {
   // ---- clipboard
 
   private keyEvent(ev: KeyboardEvent): boolean {
+    // Keys that are not sent anyway (a session that agents use) scroll a terminal larger than its tab.
+    if (ev.type === 'keydown' && this.term.options.disableStdin && this.scrollByKey(ev)) {
+      ev.preventDefault()
+      return false
+    }
     if (ev.type !== 'keydown' || !ev.ctrlKey || !ev.shiftKey) return true
     if (ev.code === 'KeyC') {
       const text = this.term.getSelection()

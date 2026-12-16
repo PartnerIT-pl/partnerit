@@ -848,6 +848,9 @@ mockIPC(
       case 'core_ready':
       case 'terminal_ack':
       case 'terminal_input':
+        // A session's view answers as its shell would: with an echo of the typed text.
+        workspace.tabs.find((t) => t.view && t.session.id === args.id)?.session.term.write(String(args.data ?? ''))
+        return null
       case 'terminal_resize':
       case 'terminal_close':
       case 'login_start':
@@ -888,7 +891,7 @@ mockIPC(
         return agents.find((a) => a.cli === r.cli) ?? F.agents[0]
       }
       case 'session_view':
-        return { terminal: `term-view-${String(args.name)}`, cols: 100, rows: 24 }
+        return { terminal: `term-view-${String(args.name)}`, cols: 220, rows: 50 }
       case 'terminal_subscribe':
         writeLater(String(args.id))
         return { subscription: 1 }

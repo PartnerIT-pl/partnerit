@@ -1868,8 +1868,18 @@
   isolation: isolate;
 }
 
+/* A terminal that keeps its own size: a smaller tab shows a part of it and scrolls. */
 .term-host.fixed {
   overflow: auto;
+}
+
+.term-host:focus-visible {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+/* xterm's layers lie over the ring of their frame; under it while the frame has the keyboard. */
+.term-host:focus-visible > .xterm {
+  z-index: -1;
 }
 
 /* The terminal and what lies over it: the question its ssh asks (TabQuestion.vue). */

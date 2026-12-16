@@ -63,9 +63,8 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
               <SortHeader :list="list" column="state" :label="t('incidents.state')" />
               <SortHeader :list="list" column="rule" :label="t('incidents.rule')" />
               <SortHeader :list="list" column="route" :label="t('incidents.route')" />
-              <SortHeader :list="list" column="user" :label="t('incidents.user')" />
+              <SortHeader :list="list" column="user" :label="t('incidents.user')" :note="t('common.device')" />
               <th scope="col">{{ t('incidents.system') }}</th>
-              <th scope="col">{{ t('common.device') }}</th>
               <th scope="col">{{ t('incidents.reached') }}</th>
               <th scope="col" class="num">{{ t('incidents.occurrences') }}</th>
             </tr>
@@ -73,16 +72,21 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
           <tbody>
             <tr v-for="row in data.items" :key="`${row.device?.id}/${row.incident_id}`">
               <td :data-label="t('incidents.detected')"><TimeUtc :value="row.detected_at" /></td>
-              <th scope="row" :data-label="t('incidents.incident')"><NuxtLink :to="detailOf(row)"><code>{{ row.incident_id }}</code></NuxtLink></th>
+              <th scope="row" :data-label="t('incidents.incident')"><NuxtLink :to="detailOf(row)"><code class="whole">{{ row.incident_id }}</code></NuxtLink></th>
               <td :data-label="t('incidents.state')">
                 <StateBadge group="incidentState" :value="row.state" />
                 <span v-if="row.rejected_rule" class="cell-sub">{{ t('incidents.refusedBy') }} <code>{{ row.rejected_rule }}</code></span>
               </td>
               <td :data-label="t('incidents.rule')"><IncidentRule :rule="row.rule" :secret-type="row.secret_type" /><IncidentFormat :format="row.format" /></td>
               <td :data-label="t('incidents.route')"><template v-if="row.route">{{ label('route', row.route) }}</template><NoValue v-else /></td>
-              <td class="cell-text" :data-label="t('incidents.user')"><template v-if="row.user">{{ row.user }}</template><NoValue v-else /></td>
+              <!-- The person, and under the name the device where it happened. -->
+              <td :data-label="t('incidents.userAndDevice')">
+                <span class="cell-lines">
+                  <span v-if="row.user" class="whole">{{ row.user }}</span><NoValue v-else />
+                  <span class="muted"><NamedRef :value="row.device" :what="t('common.deviceId')" /></span>
+                </span>
+              </td>
               <td :data-label="t('incidents.system')"><SystemRef :id="row.system" :name="row.system_name" :with-id="false" /></td>
-              <td :data-label="t('common.device')"><NamedRef :value="row.device" :what="t('common.deviceId')" /></td>
               <td :data-label="t('incidents.reached')"><IncidentReach :reached="row.state === 'rejected' ? null : row.reached" /></td>
               <td class="num" :data-label="t('incidents.occurrences')"><template v-if="row.occurrences !== null && row.state !== 'rejected'">{{ n(row.occurrences) }}</template><NoValue v-else /></td>
             </tr>

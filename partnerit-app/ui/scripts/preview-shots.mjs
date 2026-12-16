@@ -476,6 +476,9 @@ const VIEWS = [
   ['agent-ended-clean-elsewhere', 'tab=1&agentend=clean'],
   ['sessions-moved', 'panel=sessions&cd=1&scroll=agents'],
   ['session-view', 'tab=4'],
+  // The same view scrolled by keyboard to the end of its lines, in the terminal and in its frame.
+  ['session-view-end', 'tab=4'],
+  ['session-view-frame', 'tab=4'],
   ['approvals', 'panel=approvals'],
   ['approvals-two', 'panel=approvals&holds=2'],
   ['approvals-none', 'panel=approvals&holds=0'],
@@ -920,6 +923,16 @@ if (!args.includes('--no-shots')) {
         await sleep(200)
       }
       // A scroll pane's end: the last record unfolded (audit), then every pane that scrolls moved to its end.
+      if (view === 'session-view-end' || view === 'session-view-frame') {
+        if (view === 'session-view-end') {
+          await evaluate(`document.querySelector('[data-testid=view-hand-back]').click()`)
+          await sleep(200)
+        }
+        if (view === 'session-view-frame') await evaluate(`document.querySelector('.term-panel:not([style*="display: none"]) .term-host').focus({ focusVisible: true })`)
+        else await evaluate(`document.querySelector('.term-panel:not([style*="display: none"]) .xterm-helper-textarea').focus()`)
+        await page('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 35, key: 'End', code: 'End' })
+        await sleep(200)
+      }
       if (view === 'audit-end') {
         await evaluate(`[...document.querySelectorAll('[data-testid=audit-toggle]')].pop()?.click()`)
         await sleep(200)
@@ -1054,6 +1067,7 @@ const KEYS = {
   Delete: [46, 'Delete'],
   Home: [36, 'Home'],
   End: [35, 'End'],
+  PageDown: [34, 'PageDown'],
   F6: [117, 'F6'],
   D: [68, 'KeyD', 'D'],
   A: [65, 'KeyA', 'A'],
@@ -1115,6 +1129,53 @@ async function keyChecks(mode, extra) {
     ok((await active()) === 'new-terminal', 'ArrowRight on the last tool wraps to the first', await active())
     const tabStops = await evaluate(`[...document.querySelectorAll('[role=toolbar] button')].filter((b) => b.tabIndex === 0).length`)
     ok(tabStops === 1 || (await evaluate(`document.querySelector('[role=toolbar]').hasAttribute('focusgroup')`)), 'the toolbar is one tab stop', `${tabStops} tab stops`)
+  })
+
+  await group(mode, 'the view of a session', async (ok) => {
+    const PANEL = `[...document.querySelectorAll('.term-panel')].find((e) => e.getClientRects().length)`
+    const at = () => evaluate(`(() => { const h = ${PANEL}.querySelector('.term-host'); return { x: Math.round(h.scrollLeft), y: Math.round(h.scrollTop), endX: h.scrollWidth - h.clientWidth, endY: h.scrollHeight - h.clientHeight } })()`)
+    const near = (a, b) => Math.abs(a - b) <= 2
+    await open(`tab=4${extra}`)
+    await evaluate(`document.querySelector('[data-testid=view-hand-back]').click()`)
+    await waitFor(`document.querySelector('[data-testid=view-pause]')`)
+    await evaluate(`${PANEL}.querySelector('.xterm-helper-textarea').focus()`)
+    let s = await at()
+    ok(s.endX > 100 && s.endY > 20 && (await shown('view-scrolls')), 'a session larger than its tab says that the arrow keys scroll it', JSON.stringify(s))
+    await key('ArrowRight')
+    s = await at()
+    ok(s.x > 0, 'read-only: ArrowRight scrolls the screen', JSON.stringify(s))
+    await key('End')
+    for (let i = 0; i < 4; i++) await key('PageDown')
+    s = await at()
+    ok(near(s.x, s.endX) && near(s.y, s.endY), 'read-only: End and Page Down reach the last column and the last row', JSON.stringify(s))
+    // Paused: the keys go to the session, the view follows the cursor, and the frame is the tab stop after the button.
+    await evaluate(`document.querySelector('[data-testid=view-pause]').click()`)
+    await waitFor(`document.querySelector('[data-testid=view-hand-back]')`)
+    await evaluate(`${PANEL}.querySelector('.xterm-helper-textarea').focus()`)
+    const sent = await count('terminal_input')
+    await key('Home')
+    await sleep(200)
+    s = await at()
+    ok((await count('terminal_input')) === sent + 1 && s.x === 0 && s.y === 0 && !(await shown('view-scrolls')), 'paused: Home goes to the session and the screen follows its cursor', JSON.stringify(s))
+    await evaluate(`document.querySelector('[data-testid=view-hand-back]').focus()`)
+    await key('Tab')
+    ok((await active()) === 'term-host', 'paused: Tab from the bar reaches the frame of the screen', await active())
+    await key('Home')
+    ok((await at()).x === 0, 'paused: in the frame Home scrolls to the start of the lines', JSON.stringify(await at()))
+    await key('Tab')
+    ok(await evaluate(`document.activeElement.classList.contains('xterm-helper-textarea')`), 'Tab from the frame goes into the terminal', await active())
+    await evaluate(`(() => { const h = ${PANEL}.querySelector('.term-host'); h.scrollTo(h.scrollWidth, h.scrollHeight) })()`)
+    await page('Input.insertText', { text: 'x' })
+    await sleep(300)
+    s = await at()
+    ok(s.x === 0 && s.y < 120, 'paused: typing brings the cursor back into view', JSON.stringify(s))
+    const r = await evaluate(`(() => { const b = ${PANEL}.querySelector('.term-host').getBoundingClientRect(); return [b.right - 4, b.bottom - 4] })()`)
+    await evaluate(`document.querySelector('[data-testid=view-hand-back]').focus()`)
+    for (const type of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type, x: r[0], y: r[1], button: 'left', clickCount: 1 })
+    ok(await evaluate(`document.activeElement.classList.contains('xterm-helper-textarea')`), 'a click anywhere on the screen gives the keyboard to the terminal, not to its frame', await active())
+    await setup({ width: 2400, height: 1200 })
+    await sleep(400)
+    ok((await evaluate(`${PANEL}.querySelector('.term-host').tabIndex`)) === -1, 'a tab as large as the session: no tab stop and no hint', '')
   })
 
   await group(mode, 'the tab strip', async (ok) => {

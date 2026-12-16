@@ -44,7 +44,7 @@ const count = computed(() => props.list.active.value.length)
       </template>
       <div class="filter-actions">
         <button class="button button-primary" type="submit">{{ t('filters.apply') }}</button>
-        <NuxtLink v-if="count" class="button" :to="list.cleared.value">{{ t('filters.clear') }}</NuxtLink>
+        <NuxtLink v-if="count" class="button" :aria-current="undefined" :to="list.cleared.value">{{ t('filters.clear') }}</NuxtLink>
         <span class="status">{{ count ? t('filters.active', { count }) : t('filters.none') }}</span>
       </div>
     </form>

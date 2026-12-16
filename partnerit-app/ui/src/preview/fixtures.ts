@@ -400,6 +400,8 @@ export const viewOutput = (host: string): string => {
     '     Loaded: loaded (/etc/systemd/system/demo-app.service; enabled)',
     '     Active: \x1b[1;32mactive (running)\x1b[0m since Mon 2026-12-08 08:02:11 UTC; 1h 10min ago',
     '   Main PID: 4242 (node)',
+    '     CGroup: /system.slice/demo-app.service',
+    '             └─4242 /usr/bin/node /srv/demo-app/current/server.mjs --listen 127.0.0.1:8080 --config /etc/demo-app/production.toml --log-format json --workers 4 --end-of-line',
     `demo-admin@${short}:~$ `,
   ].join('\r\n')
 }

@@ -664,6 +664,8 @@
       "title": "{name} (podgląd)",
       "readonly": "Tylko do odczytu: agenci mogą używać {name}, więc to, co wpisujesz, nie jest wysyłane. Wstrzymaj agentów, żeby przejąć klawiaturę.",
       "writable": "Masz klawiaturę na {name}: agenci są wstrzymani. Oddaj ją, gdy skończysz.",
+      "scrolls": "Strzałki przewijają do reszty ekranu.",
+      "frame": "Ekran {name}, większy niż karta: przewijają go strzałki",
       "gone": "Sesja {name} się zakończyła."
     },
     "audit": "Audyt",

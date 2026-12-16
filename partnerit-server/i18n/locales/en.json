@@ -374,6 +374,7 @@
     "rule": "Rule",
     "route": "Route",
     "user": "User",
+    "userAndDevice": "User and device",
     "system": "System",
     "host": "Host",
     "session": "Session",

@@ -490,7 +490,9 @@ unfinished stays open with a note for the next conversation.
 on the tab of the session that caused it, over its terminal, and name who asks. One conversation holds a session at a
 time (others get a twin session or wait); commands with secrets are refused before they are sent. The terminal
 protocol is tested on bash, zsh, dash, mksh, ksh93 and BusyBox ash; fish and tcsh are refused with a request to switch
-to bash.
+to bash. The view of a session keeps the session's size (220 columns by 50 rows): in a smaller tab it scrolls, with the arrow
+keys, Page Up and Down, Home and End while it is read-only; after Pause those keys go to the session, the view follows
+the cursor, and Tab from the bar above reaches the frame, which scrolls.
 
 **Approval gate.** A held command has its impact measured read-only, on the server in the same session or in the
 agent's working directory. Only your approval lets the repeated call through, once, for exactly that command,
