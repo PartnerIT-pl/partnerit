@@ -944,8 +944,13 @@ impl WebManager {
             }
         };
         let ctx = Arc::new(crate::ctx::new_ctx(id, name, self.settings.user_id.clone(), origin));
-        if let Opener::Agent(who) = &opener {
-            ctx.set_actor(who);
+        match &opener {
+            Opener::Agent(who) => ctx.set_actor(who),
+            Opener::Person(p) => {
+                if let Some(h) = &p.host_id {
+                    ctx.set_host_id(h);
+                }
+            }
         }
         let tab = web.first_tab().unwrap_or_default();
         let s = Arc::new(Session {

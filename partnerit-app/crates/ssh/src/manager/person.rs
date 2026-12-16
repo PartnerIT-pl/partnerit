@@ -218,7 +218,10 @@ impl SshManager {
         let (cols, rows) = (o.cols.clamp(2, 1000), o.rows.clamp(1, 1000));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         // No actor: the records of the open name the person, no conversation (design 6.3).
-        let ctx = Arc::new(SessionCtx::new(id, &name, self.settings.user_id.clone(), &o.target.host));
+        let ctx = Arc::new(SessionCtx::new(id, &name, self.settings.user_id.clone(), &o.target.host, o.target.port));
+        if let Some(h) = &o.host_id {
+            partnerit_audit::server::bind_host_id(&ctx.session_key(), h);
+        }
         let launch = self.askpass.register(&name, &format!("ssh {} port {} (your own session)", o.target.destination(), o.target.port));
         let mut extra = json!({"opened_by": "user", "by": o.by});
         if let Some(h) = &o.host_id {

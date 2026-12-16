@@ -115,6 +115,11 @@ const webClick = audit(7, { seq: 7, ts: '2026-12-01T08:10:00.000Z', kind: 'web_c
 check(webClick.kind === 'web_click' && webClick.sessionRef === 'web-1' && webClick.systemRef === 'https://panel.example.test' && webClick.hostRef === 'https://panel.example.test' && webClick.outcome === null, 'a web audit record gives the session and the origin as its place', JSON.stringify(webClick))
 const webEnded = audit(8, { seq: 8, kind: 'web_ended', data: { code: 'browser_ended', reason: 'closed' } })
 check(webEnded.kind === 'web_ended' && audit(9, { seq: 9, kind: 'web_never_seen_before', data: {} }).kind === 'web_never_seen_before', 'a web kind, known or not, is stored as sent')
+// The server of a session record (crates/audit/src/server.rs): `data.context.server` next to `data.context.core`; a record
+// without it, or with something else there, has none.
+const onServer = audit(10, { seq: 10, kind: 'ssh_command_sent', host: '3f0c1b5e-0000-4000-8000-0000000000a1', session: 'ssh-0123456789ab', data: { command: 'uptime', context: { server: 'web-01.example.test:2222', core: { instance: 'core-fake-1', host: 'jump-fake', account: 'operator-fake' } } } })
+check(onServer.serverRef === 'web-01.example.test:2222' && onServer.hostRef === '3f0c1b5e-0000-4000-8000-0000000000a1' && onServer.core?.host === 'jump-fake', 'a session record gives its server, its host id and its core', JSON.stringify(onServer))
+check(audit(11, { seq: 11, kind: 'ssh_command_sent', data: { command: 'uptime' } }).serverRef === null && audit(12, { seq: 12, kind: 'x', data: { context: { server: 7 } } }).serverRef === null && audit(13, { seq: 13, kind: 'x', data: { context: 'text' } }).serverRef === null, 'a record without a server, or with one that is no text, has none')
 const webIncident = foldIncident(undefined, item('incidents', 9, 'incident', 'inc-web-1', record({
   incident_id: 'inc-web-1', id: 'inc-web-1', where: { system: 'https://panel.example.test', host: 'https://panel.example.test', session: 'web-2' },
   location: { origin: { kind: 'tool_call', tool: 'tmux_web_snapshot', call_id: 'c7' }, field: 'output', line: 1, offset: 5 },

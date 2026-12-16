@@ -616,6 +616,7 @@ function auditPage(filter: AuditFilter, before: number | null, limit: number) {
       (before === null || r.seq < before) &&
       (!filter.kinds.length || filter.kinds.includes(r.kind)) &&
       (!filter.sessions.length || filter.sessions.includes(String(r.data.session))) &&
+      (!filter.servers.length || filter.servers.includes(String((r.data.context as { server?: string } | undefined)?.server)) || (r.host !== null && filter.servers.includes(r.host))) &&
       // The window filters by the outcome it derives itself (`outcome_of`); the preview uses the page's twin of it.
       (!filter.outcomes.length || filter.outcomes.includes(outcomeOf(r) ?? '')) &&
       (!filter.text || JSON.stringify(r).includes(filter.text)),

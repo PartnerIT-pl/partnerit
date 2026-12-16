@@ -1130,7 +1130,7 @@ impl SshManager {
             n
         });
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let ctx = Arc::new(SessionCtx::new(id, &name, self.settings.user_id.clone(), &target.host));
+        let ctx = Arc::new(SessionCtx::new(id, &name, self.settings.user_id.clone(), &target.host, target.port));
         ctx.set_actor(who);
         let launch = self.askpass.register(&name, &format!("ssh {} port {}", target.destination(), target.port));
         launch.set_conversation(who.as_str());

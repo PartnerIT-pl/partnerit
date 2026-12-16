@@ -71,6 +71,12 @@ pub struct DesktopCtx {
 
 impl DesktopCtx {
     pub fn new(transport: Transport, id: u64, name: &str, user_id: Option<String>, host: &str) -> DesktopCtx {
+        let ctx = DesktopCtx::build(transport, id, name, user_id, host);
+        ctx.bind_server();
+        ctx
+    }
+
+    fn build(transport: Transport, id: u64, name: &str, user_id: Option<String>, host: &str) -> DesktopCtx {
         DesktopCtx {
             id,
             transport,
@@ -99,6 +105,22 @@ impl DesktopCtx {
     /// A web session's page moved to another origin (a desktop session's host never changes).
     pub fn set_host(&self, host: &str) {
         *self.host.lock().unwrap_or_else(|p| p.into_inner()) = host.to_string();
+        self.bind_server();
+    }
+
+    /// Binds the session's key to its server, so every record of the session, by any crate, carries it
+    /// (`partnerit_audit::server`): the host of an RDP or VNC session, the site's host (and a port that is not the
+    /// scheme's) of a web session, which moves with the page. A display session is a desktop of the core itself and
+    /// belongs to no server.
+    fn bind_server(&self) {
+        if self.transport != Transport::Display {
+            partnerit_audit::server::bind_session(&self.session_key(), &self.host());
+        }
+    }
+
+    /// Names the registry's host of the session's server, when the registry knows it.
+    pub fn set_host_id(&self, host_id: &str) {
+        partnerit_audit::server::bind_host_id(&self.session_key(), host_id);
     }
 
     pub fn name(&self) -> String {
@@ -173,4 +195,26 @@ pub fn record_with(audit: &Writer, context: &Context, session: &str, kind: &str,
 
 pub fn event(audit: &Writer, ctx: &DesktopCtx, e: Event) {
     let _ = audit.append(&ctx.audit_context(), e);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_audit::server::server_of;
+
+    #[test]
+    fn a_session_is_bound_to_its_server_when_it_is_made_and_when_a_web_page_moves() {
+        let rdp = DesktopCtx::new(Transport::Rdp, 1, "ai-win", None, "win-01.example.test");
+        assert_eq!(server_of(&rdp.session_key()).map(|s| s.label).as_deref(), Some("win-01.example.test"));
+        rdp.set_host_id("host-fake-1");
+        assert_eq!(server_of(&rdp.session_key()).and_then(|s| s.host_id).as_deref(), Some("host-fake-1"));
+
+        let web = DesktopCtx::new(Transport::Web, 2, "ai-web", None, "https://admin:fake-pass@shop.example.test/login?token=fake");
+        assert_eq!(server_of(&web.session_key()).map(|s| s.label).as_deref(), Some("shop.example.test"), "no user information, path or query");
+        web.set_host("https://panel.example.test:8443");
+        assert_eq!(server_of(&web.session_key()).map(|s| s.label).as_deref(), Some("panel.example.test:8443"));
+
+        let display = DesktopCtx::new(Transport::Display, 3, "ai-display", None, "display");
+        assert_eq!(server_of(&display.session_key()), None, "a display session of the core belongs to no server");
+    }
 }

@@ -23,6 +23,8 @@ export interface Selection {
   conversation: string
   /** A session's name (as `facets.sessions` lists it). */
   session: string
+  /** A server's address (as `facets.servers` lists it). */
+  server: string
   kinds: string[]
   outcome: '' | 'ok' | 'failed' | 'refused' | 'held'
   text: string
@@ -31,7 +33,7 @@ export interface Selection {
   to: string
 }
 
-export const emptySelection = (): Selection => ({ conversation: '', session: '', kinds: [], outcome: '', text: '', from: '', to: '' })
+export const emptySelection = (): Selection => ({ conversation: '', session: '', server: '', kinds: [], outcome: '', text: '', from: '', to: '' })
 
 export const audit = reactive({
   open: false,
@@ -67,6 +69,7 @@ export function closeAudit(): void {
 /** The filter of the window's command, built from what the controls hold. */
 export function buildFilter(sel: Selection, facets: AuditFacets | null): AuditFilter {
   const entry = sel.session ? facets?.sessions.find((s) => s.name === sel.session) : undefined
+  const server = sel.server ? facets?.servers.find((s) => s.server === sel.server) : undefined
   const iso = (local: string) => {
     const t = local ? new Date(local) : null
     return t && !Number.isNaN(t.getTime()) ? t.toISOString() : null
@@ -75,6 +78,8 @@ export function buildFilter(sel: Selection, facets: AuditFacets | null): AuditFi
     conversation: sel.conversation || null,
     sessions: entry?.named ? [entry.name] : [],
     session_keys: entry?.keys ?? [],
+    // The address, and the registry's host ids that go with it (records of the registry's own, such as notes, have only the id).
+    servers: server ? [server.server, ...server.host_ids] : sel.server ? [sel.server] : [],
     kinds: sel.kinds,
     outcomes: sel.outcome ? [sel.outcome] : [],
     text: sel.text.trim() || null,

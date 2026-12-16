@@ -119,6 +119,9 @@ impl VncManager {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         // No actor: the records of the open name the person, no conversation (design 6.3).
         let ctx = Arc::new(DesktopCtx::new(transport(), id, &name, self.settings.user_id.clone(), &base_host));
+        if let Some(h) = &o.host_id {
+            ctx.set_host_id(h);
+        }
         let mut extra = json!({"opened_by": "user", "by": o.by});
         if let Some(h) = &o.host_id {
             extra["host_id"] = json!(h);

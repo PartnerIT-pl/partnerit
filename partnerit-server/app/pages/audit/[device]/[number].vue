@@ -83,6 +83,8 @@ const prevHash = computed(() => (typeof data.value?.payload?.prev === 'string' ?
             <dd><SystemRef :id="record.system" :name="record.system_name" /></dd>
             <dt>{{ t('common.host') }}</dt>
             <dd><HostRef :id="record.host" :name="record.host_name" /></dd>
+            <dt>{{ t('audit.server') }}</dt>
+            <dd><code v-if="record.server">{{ record.server }}</code><NoValue v-else /></dd>
             <dt>{{ t('audit.session') }}</dt>
             <dd><code v-if="record.session">{{ record.session }}</code><NoValue v-else /></dd>
             <dt>{{ t('audit.conversation') }}</dt>

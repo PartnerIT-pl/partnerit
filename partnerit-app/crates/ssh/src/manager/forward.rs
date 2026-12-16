@@ -338,7 +338,7 @@ impl SshManager {
         let local = unix_local_end(&self.askpass, id)?;
         #[cfg(not(unix))]
         let local = tcp_local_end()?;
-        let ctx = Arc::new(SessionCtx::new(id, name, self.settings.user_id.clone(), &target.host));
+        let ctx = Arc::new(SessionCtx::new(id, name, self.settings.user_id.clone(), &target.host, target.port));
         if let Some(who) = who {
             ctx.set_actor(who);
         }

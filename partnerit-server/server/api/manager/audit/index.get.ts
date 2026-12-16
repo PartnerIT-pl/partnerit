@@ -2,10 +2,10 @@ import { listAudit } from '../../../lib/manager/audit'
 
 // GET /api/manager/audit: the audit records the devices uploaded. Roles: admin and manager (all), operator (own uploads).
 // Query (all optional): from, to (ISO 8601; the record's own time; a date alone as `to` includes that whole day, UTC), kind (for example tool_call_finished, login, secret_detected),
-//   user, device, conversation, system, host, session, tool, outcome (ok, error, refused, approved, cancelled, timed_out),
+//   user, device, conversation, system, host, server, session, tool, outcome (ok, error, refused, approved, cancelled, timed_out),
 //   sort (ts, received_at, kind, user, device; default ts), order (default desc), page, limit (1 to 200; default 50).
 // Answer: {"v":1, "items":[{device:{id,name}, number (in the device's audit stream), seq (the record's own number), ts,
-//   received_at, kind, user, conversation, system, system_name, host, host_name, session, tool, outcome, hash, withheld ("oversized" or "secret"
+//   received_at, kind, user, conversation, system, system_name, host, host_name, server (the address of the server the record is about, `host` or `host:port`, from `data.context.server`; null for records written before it existed), session, tool, outcome, hash, withheld ("oversized" or "secret"
 //   when the application sent a stub), rejected_rule (the intake refused the record), uploaded_by:{id,name}}], page, limit,
 //   total, sort, order}. `system_name` and `host_name` are the registry's names of the system and the host the row refers to; null
 //   when the registry has none or the caller may not read it (an operator reads the names of the systems they created or uploaded

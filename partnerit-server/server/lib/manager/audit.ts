@@ -8,7 +8,7 @@ import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
 import { flag, iso, known, listParams, oneOf, pageOf, ParamError, text, time, timeEnd, type Query } from './params'
 
 const SORTS = ['ts', 'received_at', 'kind', 'user', 'device'] as const
-const FILTERS = ['from', 'to', 'kind', 'user', 'device', 'conversation', 'system', 'host', 'session', 'outcome', 'tool'] as const
+const FILTERS = ['from', 'to', 'kind', 'user', 'device', 'conversation', 'system', 'host', 'server', 'session', 'outcome', 'tool'] as const
 const OUTCOMES = ['ok', 'error', 'refused', 'approved', 'cancelled', 'timed_out'] as const
 
 type Row = typeof auditRecord.$inferSelect
@@ -27,6 +27,8 @@ function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Await
     system_name: refs.system(row.systemRef),
     host: row.hostRef,
     host_name: refs.host(row.hostRef),
+    // The server's address as the record carries it (`host` or `host:port`), or null for a record without one.
+    server: row.serverRef,
     session: row.sessionRef,
     tool: row.tool,
     outcome: row.outcome,
@@ -46,7 +48,7 @@ export async function listAudit(scope: Scope, query: Query) {
   const to = timeEnd(query, 'to')
   if (from && to && from > to) throw new ParamError('from is after to', 'from_after_to')
   const outcome = oneOf(query, 'outcome', OUTCOMES)
-  const [kind, user, dev, conversation, system, host, session, tool] = ['kind', 'user', 'device', 'conversation', 'system', 'host', 'session', 'tool'].map((n) => text(query, n))
+  const [kind, user, dev, conversation, system, host, server, session, tool] = ['kind', 'user', 'device', 'conversation', 'system', 'host', 'server', 'session', 'tool'].map((n) => text(query, n))
   const where = and(
     own(scope, auditRecord.userId),
     from ? gte(auditRecord.ts, from) : undefined,
@@ -57,6 +59,7 @@ export async function listAudit(scope: Scope, query: Query) {
     conversation ? eq(auditRecord.conversation, conversation) : undefined,
     system ? eq(auditRecord.systemRef, system) : undefined,
     host ? eq(auditRecord.hostRef, host) : undefined,
+    server ? eq(auditRecord.serverRef, server) : undefined,
     session ? eq(auditRecord.sessionRef, session) : undefined,
     outcome ? eq(auditRecord.outcome, outcome) : undefined,
     tool ? eq(auditRecord.tool, tool) : undefined,

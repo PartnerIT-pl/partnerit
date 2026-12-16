@@ -8,7 +8,7 @@ const label = useLabel()
 const devices = useDevices()
 const { systemOptions } = useDirectory()
 const list = useListQuery({
-  filters: ['from', 'to', 'kind', 'user', 'device', 'outcome', 'tool', 'conversation', 'session', 'system', 'host'],
+  filters: ['from', 'to', 'kind', 'user', 'device', 'outcome', 'tool', 'conversation', 'session', 'system', 'host', 'server'],
   until: ['to'],
   sorts: ['ts', 'received_at', 'kind', 'user', 'device'],
   defaultSort: 'ts',
@@ -33,7 +33,7 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
   <div class="page">
     <PageHead :title="t('audit.title')" :section="section" />
 
-    <FilterForm :list="list" :label="t('audit.filters')" :more="['tool', 'conversation', 'session', 'system', 'host']">
+    <FilterForm :list="list" :label="t('audit.filters')" :more="['tool', 'conversation', 'session', 'system', 'host', 'server']">
       <template #default="{ form }">
         <FieldText v-model="form.from" name="from" type="date" :label="t('filters.from')" />
         <FieldText v-model="form.to" name="to" type="date" :label="t('filters.to')" />
@@ -48,6 +48,7 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
         <FieldText v-model="form.session" name="session" :label="t('audit.session')" mono />
         <FieldText v-model="form.system" name="system" :label="t('common.system')" :hint="t('filters.identifier')" :suggestions="systemOptions" mono :span="2" />
         <FieldText v-model="form.host" name="host" :label="t('common.host')" :hint="t('filters.identifier')" mono />
+        <FieldText v-model="form.server" name="server" :label="t('audit.server')" mono />
       </template>
     </FilterForm>
 
@@ -68,6 +69,7 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
               <th scope="col">{{ t('audit.outcome') }}</th>
               <SortHeader :list="list" column="user" :label="t('audit.user')" />
               <th scope="col">{{ t('audit.tool') }}</th>
+              <th scope="col">{{ t('audit.server') }}</th>
               <th scope="col">{{ t('common.system') }}</th>
               <SortHeader :list="list" column="device" :label="t('common.device')" />
             </tr>
@@ -84,6 +86,7 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
               <td :data-label="t('audit.outcome')"><StateBadge v-if="row.outcome" group="outcome" :value="row.outcome" plain /><NoValue v-else /></td>
               <td class="cell-text" :data-label="t('audit.user')"><template v-if="row.user">{{ row.user }}</template><NoValue v-else /></td>
               <td :data-label="t('audit.tool')"><code v-if="row.tool">{{ row.tool }}</code><NoValue v-else /></td>
+              <td :data-label="t('audit.server')"><code v-if="row.server">{{ row.server }}</code><NoValue v-else /></td>
               <td :data-label="t('common.system')"><SystemRef :id="row.system" :name="row.system_name" :with-id="false" /></td>
               <td :data-label="t('common.device')">
                 <NamedRef :value="row.device" :what="t('common.deviceId')" />

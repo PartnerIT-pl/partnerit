@@ -128,8 +128,13 @@ pub struct CommandLabel {
 }
 
 impl SessionCtx {
-    pub(crate) fn new(id: u64, name: &str, user_id: Option<String>, host: &str) -> SessionCtx {
-        SessionCtx::with_uid(id, partnerit_audit::new_session_uid(), name, user_id, host)
+    /// A new session's context. It binds the session's key to its server, so every record of the session, by any
+    /// crate, carries the host and the port (`partnerit_audit::server`). The port is stored when it is not 22.
+    pub(crate) fn new(id: u64, name: &str, user_id: Option<String>, host: &str, port: u16) -> SessionCtx {
+        let ctx = SessionCtx::with_uid(id, partnerit_audit::new_session_uid(), name, user_id, host);
+        let address = if port == 22 { host.to_string() } else { format!("{host}:{port}") };
+        partnerit_audit::server::bind_session(&ctx.session_key(), &address);
+        ctx
     }
 
     /// A context of an existing session (same key), for a record written on behalf of someone else.

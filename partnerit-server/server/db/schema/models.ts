@@ -87,6 +87,8 @@ export const auditRecord = pgTable(
     rejectedRule: text('rejected_rule'),
     /** `{instance, host, account}` of the core that wrote the record (`data.context.core`), or null. */
     core: jsonb('core'),
+    /** The server the record is about (`data.context.server`: `host` or `host:port`), or null. Added 2026-12-16. */
+    serverRef: text('server_ref'),
   },
   (t) => [
     primaryKey({ columns: [t.deviceId, t.number] }),
@@ -96,6 +98,7 @@ export const auditRecord = pgTable(
     index('audit_conversation_idx').on(t.conversation),
     index('audit_system_idx').on(t.systemRef),
     index('audit_host_idx').on(t.hostRef),
+    index('audit_server_idx').on(t.serverRef),
     index('audit_session_idx').on(t.sessionRef),
     index('audit_outcome_idx').on(t.outcome),
     index('audit_user_idx').on(t.userId),

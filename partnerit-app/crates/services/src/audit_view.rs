@@ -68,6 +68,10 @@ pub struct AuditFilter {
     /// [`is_unique_key`]), so it brings in the records that carry only the key (leases, approvals, incidents) and not
     /// the session's name. The facets give the keys that go with a session's name.
     pub session_keys: Vec<String>,
+    /// Only records about one of these servers: those whose `data.context.server` is one of these addresses (a facet's
+    /// `server`), or whose `host` field is one of these registry host ids (a facet's `host_ids`). A server the registry
+    /// knows is picked by passing the facet's address and all its host ids together.
+    pub servers: Vec<String>,
     /// Only these kinds.
     pub kinds: Vec<String>,
     /// Only these outcomes: `ok`, `failed`, `refused`, `held` (see [`outcome_of`]).
@@ -90,7 +94,7 @@ pub fn is_unique_key(key: &str) -> bool {
 
 impl AuditFilter {
     fn needs_data(&self) -> bool {
-        !self.sessions.is_empty() || !self.session_keys.is_empty() || !self.outcomes.is_empty() || self.text.as_ref().is_some_and(|t| !t.is_empty())
+        !self.sessions.is_empty() || !self.session_keys.is_empty() || !self.servers.is_empty() || !self.outcomes.is_empty() || self.text.as_ref().is_some_and(|t| !t.is_empty())
     }
 }
 
@@ -124,6 +128,13 @@ fn data_match(f: &AuditFilter, v: &Value) -> bool {
         let name = str_field(data, "session");
         let named = f.sessions.iter().any(|s| Some(s.as_str()) == key || Some(s.as_str()) == name);
         if !named && !key.is_some_and(|k| f.session_keys.iter().any(|x| x == k)) {
+            return false;
+        }
+    }
+    if !f.servers.is_empty() {
+        let label = data.get("context").and_then(|c| str_field(c, "server"));
+        let host = str_field(v, "host");
+        if !f.servers.iter().any(|x| Some(x.as_str()) == label || Some(x.as_str()) == host) {
             return false;
         }
     }
@@ -453,6 +464,18 @@ pub struct SessionFacet {
     pub keys: Vec<String>,
 }
 
+/// A server that records are about (`data.context.server`, see `partnerit_audit::server`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ServerFacet {
+    /// The address the person would recognise: `host` or `host:port`.
+    pub server: String,
+    /// The registry's host ids that records of this address carry in their `host` field (none when the registry did not
+    /// know the host).
+    pub host_ids: Vec<String>,
+    pub last: String,
+    pub records: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct KindFacet {
     pub kind: String,
@@ -464,6 +487,8 @@ pub struct Facets {
     pub head_seq: u64,
     pub conversations: Vec<ConversationFacet>,
     pub sessions: Vec<SessionFacet>,
+    /// The servers seen, the most recently used first.
+    pub servers: Vec<ServerFacet>,
     pub kinds: Vec<KindFacet>,
 }
 
@@ -475,6 +500,8 @@ struct FacetLine {
     conversation: Option<String>,
     #[serde(default)]
     session: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
     kind: String,
     #[serde(default)]
     data: FacetData,
@@ -486,6 +513,14 @@ struct FacetData {
     cli: Option<Value>,
     #[serde(default)]
     session: Option<Value>,
+    #[serde(default)]
+    context: Option<FacetContext>,
+}
+
+#[derive(Deserialize, Default)]
+struct FacetContext {
+    #[serde(default)]
+    server: Option<Value>,
 }
 
 #[derive(Default)]
@@ -498,6 +533,7 @@ struct FacetState {
     /// Every session key seen and the names it carried (a session is renamed once after login).
     keys: BTreeMap<String, BTreeSet<String>>,
     kinds: BTreeMap<String, u64>,
+    servers: BTreeMap<String, ServerFacet>,
 }
 
 impl FacetState {
@@ -516,6 +552,17 @@ impl FacetState {
             e.records += 1;
             if e.cli.is_none() {
                 e.cli = cli.map(str::to_string);
+            }
+        }
+        let server = l.data.context.as_ref().and_then(|c| c.server.as_ref()).and_then(Value::as_str).filter(|s| !s.is_empty());
+        if let Some(server) = server {
+            let e = self.servers.entry(server.to_string()).or_insert_with(|| ServerFacet { server: server.to_string(), host_ids: Vec::new(), last: l.ts.clone(), records: 0 });
+            e.records += 1;
+            if l.ts > e.last {
+                e.last = l.ts.clone();
+            }
+            if let Some(h) = l.host.as_ref().filter(|h| !h.is_empty() && !e.host_ids.contains(h)) {
+                e.host_ids.push(h.clone());
             }
         }
         let name = l.data.session.as_ref().and_then(Value::as_str).map(str::to_string);
@@ -571,10 +618,13 @@ impl FacetState {
         let sessions: Vec<SessionFacet> = by_name.into_values().collect();
         let mut conversations: Vec<ConversationFacet> = self.conversations.values().cloned().collect();
         conversations.sort_by(|a, b| b.last.cmp(&a.last));
+        let mut servers: Vec<ServerFacet> = self.servers.values().cloned().collect();
+        servers.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.server.cmp(&b.server)));
         Facets {
             head_seq: self.head_seq,
             conversations,
             sessions,
+            servers,
             kinds: self.kinds.iter().map(|(k, c)| KindFacet { kind: k.clone(), count: *c }).collect(),
         }
     }
@@ -1018,6 +1068,55 @@ mod tests {
         );
         let f = AuditFilter { sessions: vec!["ai-host-a".into()], ..Default::default() };
         assert_eq!(seqs(&page_from(&path, &f, None, None, 100, SCAN_LINES).unwrap()), vec![1]);
+    }
+
+    /// The servers the records are about are offered, and a record of a server is selected by its address or by its
+    /// registry host id; records written before the field existed are in no server.
+    #[test]
+    fn the_servers_are_offered_and_select_their_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("servers.jsonl");
+        let mut f = File::create(&path).unwrap();
+        let mut prev = chain::genesis_hash(DEVICE);
+        let mut seq = 0;
+        let mut put = |host: Option<&str>, server: Option<&str>, kind: &str| {
+            seq += 1;
+            let h = serde_json::to_string(&host).unwrap();
+            let data = match server {
+                Some(s) => serde_json::json!({"session": "ai-x", "context": {"server": s}}),
+                None => serde_json::json!({"session": "ai-x"}),
+            };
+            let body = format!(
+                "{{\"v\":1,\"seq\":{seq},\"prev\":\"{prev}\",\"ts\":\"{}\",\"device\":\"{DEVICE}\",\"user\":\"user-fake\",\"conversation\":\"conv-a\",\"system\":null,\"host\":{h},\"session\":\"ssh-aaaaaaaaaaaa\",\"kind\":\"{kind}\",\"data\":{data}",
+                ts_of(seq)
+            );
+            let (l, hash) = chain::seal(&body);
+            writeln!(f, "{l}").unwrap();
+            prev = hash;
+        };
+        put(None, Some("web-01.example.test"), "ssh_connect");
+        put(Some("host-fake-1"), Some("web-01.example.test"), "ssh_command_sent");
+        put(None, Some("db-01.example.test:2222"), "ssh_connect");
+        put(None, None, "ssh_command_sent");
+        put(Some("host-fake-1"), None, "kb_note_added");
+        let mut state = FacetState::default();
+        state.update(&path).unwrap();
+        let facets = state.view();
+        assert_eq!(
+            facets.servers,
+            vec![
+                ServerFacet { server: "db-01.example.test:2222".into(), host_ids: vec![], last: ts_of(3), records: 1 },
+                ServerFacet { server: "web-01.example.test".into(), host_ids: vec!["host-fake-1".into()], last: ts_of(2), records: 2 },
+            ]
+        );
+        let run = |servers: &[&str]| {
+            let f = AuditFilter { servers: servers.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+            seqs(&page_from(&path, &f, None, None, 100, SCAN_LINES).unwrap())
+        };
+        assert_eq!(run(&["web-01.example.test"]), vec![2, 1], "by address");
+        assert_eq!(run(&["web-01.example.test", "host-fake-1"]), vec![5, 2, 1], "by address and host id");
+        assert_eq!(run(&["db-01.example.test:2222"]), vec![3]);
+        assert_eq!(run(&["unknown.example.test"]), Vec::<u64>::new());
     }
 
     #[test]

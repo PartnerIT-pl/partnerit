@@ -1203,7 +1203,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
   // ---- the incident and synchronisation cases (work package 5.5)
 
-  const emptyFilter = { conversation: null, sessions: [], session_keys: [], kinds: [], outcomes: [], text: null, from: null, to: null }
+  const emptyFilter = { conversation: null, sessions: [], session_keys: [], servers: [], kinds: [], outcomes: [], text: null, from: null, to: null }
   /** The newest record of the audit log, as the audit view reads it. */
   const auditHead = async () => (await api.auditPage(emptyFilter, null, 1, null)).head_seq
   const incidentRows = () => [...document.querySelectorAll<HTMLElement>('[data-testid=incident-row]')]

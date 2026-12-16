@@ -247,13 +247,30 @@ impl Writer {
             serde_json::to_string(v).map_err(AuditError::Encode)
         }
         let (kind, mut data) = event.wire().map_err(AuditError::Encode)?;
-        if let (Some(core), serde_json::Value::Object(fields)) = (&self.core, &mut data) {
-            let context = fields.entry("context").or_insert_with(|| serde_json::Value::Object(Default::default()));
-            if let serde_json::Value::Object(context) = context {
-                context.insert("core".into(), core.clone());
+        // The session's server (see `crate::server`): the host id fills `host` only when the caller named none.
+        let bound = ctx.session_key.as_deref().and_then(crate::server::server_of);
+        let mut host_id = ctx.host_id.clone();
+        let mut changed = false;
+        if let serde_json::Value::Object(fields) = &mut data {
+            if self.core.is_some() || bound.is_some() {
+                let context = fields.entry("context").or_insert_with(|| serde_json::Value::Object(Default::default()));
+                if let serde_json::Value::Object(context) = context {
+                    if let Some(core) = &self.core {
+                        context.insert("core".into(), core.clone());
+                    }
+                    if let Some(server) = &bound {
+                        context.insert("server".into(), serde_json::Value::String(server.label.clone()));
+                    }
+                    changed = true;
+                }
             }
+        }
+        if changed {
             // The keys stay sorted at every depth (see `Event::wire`).
             data.sort_all_objects();
+        }
+        if host_id.is_none() {
+            host_id = bound.and_then(|s| s.host_id);
         }
         let mut s = String::with_capacity(256);
         // `write!` into a String cannot fail.
@@ -266,7 +283,7 @@ impl Writer {
             js(&ctx.user_id)?,
             js(&ctx.conversation)?,
             js(&ctx.system_id)?,
-            js(&ctx.host_id)?,
+            js(&host_id)?,
             js(&ctx.session_key)?,
             js(&kind)?,
             js(&data)?,

@@ -530,6 +530,7 @@
     "user": "User",
     "tool": "Tool",
     "outcome": "Outcome",
+    "server": "Server",
     "session": "Session",
     "conversation": "Conversation",
     "record": "Record",

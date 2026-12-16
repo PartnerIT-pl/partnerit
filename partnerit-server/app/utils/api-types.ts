@@ -114,6 +114,8 @@ export interface AuditRow {
   system_name?: string | null
   host: string | null
   host_name?: string | null
+  /** The server the record is about: `host` or `host:port`; null for a record written before the field existed. */
+  server?: string | null
   session: string | null
   tool: string | null
   outcome: string | null

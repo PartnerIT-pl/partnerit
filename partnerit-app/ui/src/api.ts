@@ -1159,6 +1159,12 @@ export interface AuditFilter {
   sessions: string[]
   /** Unique session keys (`ssh-<uid>`): the records with one of them also match, whatever their `data.session`. */
   session_keys: string[]
+  /**
+   * The servers the records are about: a record matches when its `data.context.server` is one of these addresses
+   * (a facet's `server`) or its `host` is one of these registry host ids (a facet's `host_ids`). Pass a facet's address
+   * together with its host ids.
+   */
+  servers: string[]
   kinds: string[]
   outcomes: string[]
   text: string | null
@@ -1200,6 +1206,13 @@ export interface AuditFacets {
   conversations: { id: string; cli: string | null; first: string; last: string; records: number }[]
   /** `keys`: the unique keys of the sessions that carried the name; empty for a name seen only in records of older versions. */
   sessions: { name: string; named: boolean; keys: string[] }[]
+  /**
+   * The servers that records are about (`data.context.server`), the most recently used first. `server` is the address
+   * the person would recognise (`host`, or `host:port` for a port that is not the protocol's own); `host_ids` are the
+   * registry's host ids that records of that address carry in `host` (empty when the registry did not know the host).
+   * Records written before 2026-12-16 name no server.
+   */
+  servers: { server: string; host_ids: string[]; last: string; records: number }[]
   kinds: { kind: string; count: number }[]
 }
 

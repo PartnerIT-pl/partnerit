@@ -21,7 +21,9 @@
 //! `v` (format version, 1), `seq` (starts at 1, no gaps), `prev` (hash of the previous record, lowercase hex),
 //! `ts` (UTC, RFC 3339, `YYYY-MM-DDTHH:MM:SS.mmmZ`), `device`, `user`, `conversation`, `system`, `host`, `session`
 //! (`null` when unknown), `kind`, `data` (object, keys sorted), `hash`. A log a core writes
-//! ([`Writer::open_for_core`]) has `data.context.core` = `{instance, host, account}` in every record. A kind this crate has no variant for is read as [`Event::Unknown`];
+//! ([`Writer::open_for_core`]) has `data.context.core` = `{instance, host, account}` in every record. A record of a session
+//! (its `session` is the session's key) also has `data.context.server`, the server's host and port, and a `host` that is
+//! the registry's host id when it is known ([`server`]); records written before 2026-12-16 have neither. A kind this crate has no variant for is read as [`Event::Unknown`];
 //! parts of the application that write kinds of their own (`ssh_*`, `rdp_*`, `vnc_*`, `web_*`, ...) write
 //! [`Event::Unknown`] too, and the writer redacts every string in it.
 //!
@@ -94,6 +96,7 @@ mod lines;
 mod model;
 mod reader;
 mod redact;
+pub mod server;
 mod verify;
 mod writer;
 

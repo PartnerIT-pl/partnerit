@@ -294,6 +294,12 @@ export const notices: PromptsView = {
 
 // ---- audit
 
+/** The servers of the preview's two SSH sessions: the address a record carries and the registry's host id. */
+const SERVERS = [
+  { address: 'web-01.example.test', hostId: '3f0c1b5e-0000-4000-8000-0000000000a1' },
+  { address: 'db-01.example.test:2222', hostId: '3f0c1b5e-0000-4000-8000-0000000000a2' },
+]
+
 const KINDS = ['session_opened', 'tool_call_started', 'ssh_command_sent', 'ssh_command_result', 'approval_requested', 'ssh_command_blocked', 'secret_detected', 'ssh_connect_failed', 'ssh_su', 'tool_call_finished']
 
 /** Records of an agent launch among the newest: it moved, ended by itself, another one was ended with its tab, and one
@@ -310,6 +316,11 @@ function record(seq: number): AuditRecord {
   const special = AGENT_RECORDS[seq]
   const kind = special?.kind ?? KINDS[seq % KINDS.length]
   const data: Record<string, unknown> = special ? { ...special.data } : { session: seq % 3 ? 'ssh-1' : 'ssh-2' }
+  // What the application writes for a record of a session (crates/audit/src/server.rs): the server's address in
+  // `data.context.server`, and the registry's host id in `host` once the registry knows the host (the first records of a
+  // session, written before the connection was recorded, have none).
+  const server = special ? null : data.session === 'ssh-1' ? SERVERS[0] : SERVERS[1]
+  if (server) data.context = { server: server.address }
   if (kind === 'tool_call_started') Object.assign(data, { tool: 'tmux_ssh_run', arguments_summary: `systemctl status demo-app --no-pager # ${seq}` })
   if (kind === 'ssh_command_sent') Object.assign(data, { command: 'journalctl -u demo-app -n 50' })
   if (kind === 'ssh_command_result') Object.assign(data, { exit_code: seq % 4 ? 0 : 3 })
@@ -321,7 +332,7 @@ function record(seq: number): AuditRecord {
   if (kind === 'tool_call_finished') Object.assign(data, { tool: 'tmux_ssh_run', call_id: `call-${seq}`, outcome: seq % 3 ? { status: 'ok' } : { status: 'error', code: 'session_ended' }, duration_ms: 412, output_bytes: 1830 })
   return {
     v: 1, seq, prev: `fakehash${String(seq - 1).padStart(4, '0')}`, ts: iso((200 - seq) * 47_000), device: 'device-fake-01', user: ACCOUNT,
-    conversation: seq % 2 ? 'conv-demo-0001' : null, system: special ? null : 'Demo shop', host: special ? null : 'web-01.example.test', session: special ? null : String(data.session), kind, data,
+    conversation: seq % 2 ? 'conv-demo-0001' : null, system: null, host: server && seq % 4 ? server.hostId : null, session: special ? null : String(data.session), kind, data,
     hash: `fakehash${String(seq).padStart(4, '0')}`,
   }
 }
@@ -335,6 +346,7 @@ export const auditFacets: AuditFacets = {
     { name: 'ssh-1', named: true, keys: ['ssh-0000000000a1'] },
     { name: 'ssh-2', named: true, keys: ['ssh-0000000000a2'] },
   ],
+  servers: SERVERS.map((s, i) => ({ server: s.address, host_ids: [s.hostId], last: iso(60_000 + i * 120_000), records: i ? 53 : 107 })),
   kinds: KINDS.map((kind) => ({ kind, count: 16 })),
 }
 

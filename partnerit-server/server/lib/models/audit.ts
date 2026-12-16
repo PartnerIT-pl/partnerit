@@ -15,6 +15,11 @@ export type AuditRow = typeof auditRecord.$inferInsert
 
 const APPROVAL_OUTCOMES: Record<string, string> = { approval_approved: 'approved', approval_cancelled: 'cancelled', approval_timed_out: 'timed_out' }
 
+/** The server a record is about: `data.context.server` (crates/audit/src/server.rs), or null for a record without one. */
+function serverOf(data: Record<string, unknown>): string | null {
+  return isRecord(data.context) && typeof data.context.server === 'string' ? clip(data.context.server, 260) : null
+}
+
 export function foldAudit(item: ModelItem): AuditRow {
   const p = payloadOf(item)
   const data = isRecord(p.data) ? p.data : {}
@@ -40,6 +45,7 @@ export function foldAudit(item: ModelItem): AuditRow {
     withheld,
     rejectedRule: item.rejectedRule,
     core: coreOf(p),
+    serverRef: serverOf(data),
   }
 }
 

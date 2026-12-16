@@ -853,6 +853,44 @@ fn a_core_log_has_the_core_in_the_context_of_every_record() {
     }
 }
 
+/// A record of a bound session carries `data.context.server` and, when the caller named no host, the registry's host id;
+/// a record of another session, or of none, is what it was. The chain verifies, in Rust and in the Node verifier.
+#[test]
+fn a_record_of_a_bound_session_carries_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.log");
+    let w = open(&path).unwrap();
+    let key = "ssh-0123456789ab";
+    server::bind_session(key, "web-01.example.test:2222");
+    server::bind_host_id(key, "host-fake-1");
+    let unnamed = |session: &str| Context { host_id: None, ..ctx("conv-a", session) };
+    w.append(&unnamed(key), started(1)).unwrap();
+    let named = Context { host_id: Some("host-fake-2".into()), ..ctx("conv-a", key) };
+    w.append(&named, Event::Unknown { kind: "x_custom".into(), data: serde_json::json!({"zeta": 1, "context": {"window": "w-fake"}}) }).unwrap();
+    w.append(&unnamed("ssh-ba9876543210"), started(2)).unwrap();
+    w.append(&Context::default(), started(3)).unwrap();
+    drop(w);
+
+    let records: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(records[0]["data"]["context"]["server"], "web-01.example.test:2222");
+    assert_eq!(records[0]["host"], "host-fake-1");
+    assert_eq!(records[1]["data"]["context"]["server"], "web-01.example.test:2222");
+    assert_eq!(records[1]["data"]["context"]["window"], "w-fake", "a context of the event's own keeps its keys");
+    assert_eq!(records[1]["host"], "host-fake-2", "a host the caller named is kept");
+    for r in &records[2..] {
+        assert!(r["data"].get("context").is_none(), "{r}");
+        assert!(r["host"].is_null(), "{r}");
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""context":{"server":"web-01.example.test:2222","window":"w-fake"}"#), "keys sorted");
+    verify(&path).unwrap();
+    if node_available() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/verify_chain.mjs");
+        let out = Command::new("node").arg(&script).arg(&path).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
 /// A record without `format` is byte for byte what versions before the field wrote: both kinds share one chain.
 #[test]
 fn records_with_and_without_the_format_of_a_secret_verify_together() {

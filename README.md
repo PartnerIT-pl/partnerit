@@ -526,8 +526,11 @@ detected. A tool output over 4 MiB is withheld from the model. The visible termi
 </picture>
 
 **Audit view.** This workstation's audit records, newest first, with filters, live updates, the raw JSON of each
-record and the verification of the hash chain. A detected secret is shown by its rule and route, never with text. The
-records of every device are on the server's `/audit` pages, and the manager's incident report is `/incidents/report`.
+record and the verification of the hash chain. A detected secret is shown by its rule and route, never with text. A
+record of an SSH, RDP, VNC or web session names the server it is about (its host, for SSH and web also a port that is not the usual one;
+never a user name, path or query), so the log can be filtered by server; records written before 2026-12-16 name none. The
+records of every device are on the server's `/audit` pages, which show and filter by the same server, and the manager's
+incident report is `/incidents/report`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-server-report-dark.png">

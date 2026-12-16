@@ -1458,7 +1458,10 @@ fn observe_connects(services: &Weak<Services>, host: &Host, ssh: &Arc<SshManager
             let (Some(ssh), Some(systems)) = (ssh.upgrade(), systems.upgrade()) else { return };
             for session in ssh.list() {
                 let Some(evidence) = ssh.host_evidence(&session.name) else { continue };
-                observe_one(&services, &systems, &evidence, &core);
+                // The records of the session written from now on name the registry's host (`partnerit_audit::server`).
+                if let (Some(id), Some(key)) = (observe_one(&services, &systems, &evidence, &core), ssh.session_key(&session.name)) {
+                    partnerit_audit::server::bind_host_id(&key, &id);
+                }
             }
         }
     })
@@ -1467,24 +1470,31 @@ fn observe_connects(services: &Weak<Services>, host: &Host, ssh: &Arc<SshManager
 /// The registry observes one session's host evidence: a new host is recorded with the core's reach and announced, a
 /// known one gets the core's reach, a changed key or machine name is only logged. Also the hand-over of a person
 /// session without the knowledge layer (`ssh_person.rs`).
-pub(crate) fn observe_one(services: &Weak<Services>, systems: &Registry, evidence: &partnerit_systems::Evidence, core: &partnerit_systems::CoreRef) {
+pub(crate) fn observe_one(services: &Weak<Services>, systems: &Registry, evidence: &partnerit_systems::Evidence, core: &partnerit_systems::CoreRef) -> Option<String> {
     match systems.observe(evidence) {
         Ok(partnerit_systems::Observation::New { host }) => {
             record_reach(systems, &host, core);
-            announce_recorded(services, host)
+            let id = host.id.clone();
+            announce_recorded(services, host);
+            Some(id)
         }
-        Ok(partnerit_systems::Observation::KeyChanged { host }) => eprintln!(
-            "[PartnerIT] the host key of {} changed (known host {}); nothing recorded",
-            evidence.address,
-            host.short_id()
-        ),
-        Ok(partnerit_systems::Observation::Known { name_changed: Some(_), host, .. }) => eprintln!(
-            "[PartnerIT] host {} reports another machine name; nothing recorded",
-            host.short_id()
-        ),
-        Ok(partnerit_systems::Observation::Known { host, .. }) => record_reach(systems, &host, core),
-        Ok(_) => {}
-        Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
+        Ok(partnerit_systems::Observation::KeyChanged { host }) => {
+            eprintln!("[PartnerIT] the host key of {} changed (known host {}); nothing recorded", evidence.address, host.short_id());
+            None
+        }
+        Ok(partnerit_systems::Observation::Known { name_changed: Some(_), host, .. }) => {
+            eprintln!("[PartnerIT] host {} reports another machine name; nothing recorded", host.short_id());
+            Some(host.id)
+        }
+        Ok(partnerit_systems::Observation::Known { host, .. }) => {
+            record_reach(systems, &host, core);
+            Some(host.id)
+        }
+        Ok(_) => None,
+        Err(e) => {
+            eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address);
+            None
+        }
     }
 }
 

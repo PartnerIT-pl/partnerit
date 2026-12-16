@@ -116,6 +116,9 @@ impl RdpManager {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         // No actor: the records of the open name the person, no conversation (design 6.3).
         let ctx = Arc::new(RdpCtx::new(Transport::Rdp, id, &name, self.settings.user_id.clone(), &target.host));
+        if let Some(h) = &o.host_id {
+            ctx.set_host_id(h);
+        }
         let mut opened = json!({"target": target.label(), "account": o.account, "domain": o.domain, "opened_by": "user", "by": o.by});
         if let Some(h) = &o.host_id {
             opened["host_id"] = json!(h);
