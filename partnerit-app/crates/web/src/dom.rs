@@ -143,6 +143,37 @@ pub const SELECT_CHECK_JS: &str = "function(i){const el=this;const s=[...el.sele
 pub const SELECT_ALL_JS: &str = "function(){if(typeof this.select==='function'){this.select()}else{const r=document.createRange();\
     r.selectNodeContents(this);const s=getSelection();s.removeAllRanges();s.addRange(r)}}";
 
+/// The state of the field `e`: what it is and where ([`crate::FieldState`]).
+macro_rules! field_state {
+    () => {
+        "const d=e.ownerDocument,w=d.defaultView,s={tag:e.tagName.toLowerCase(),input_type:String(e.type||''),\
+         autocomplete:e.getAttribute('autocomplete')||'',origin:w?String(w.origin):''};"
+    };
+}
+
+/// Run on a field: its [`crate::FieldState`].
+pub const FIELD_STATE_JS: &str = concat!("function(){const e=this;", field_state!(), "return s}");
+
+/// Run on a field with (text, the expected [`crate::FieldState`]): replaces its content by the text. Returns `null`, or why
+/// nothing was inserted: `changed` (the field is another one now), `focus` (it does not take the focus: it left the page,
+/// or a handler of the page moved the focus on), `refused` (the browser did not insert).
+///
+/// One script task, so no timer of the page, no other protocol call and no input of the user comes between the check and
+/// the insertion. `Input.insertText` writes into whatever has the focus when it arrives: with the check before it, a
+/// page that moved the focus a moment later got the password in a visible field (job-nwb8). The page sees the same
+/// trusted `input` event. Closed shadow roots are followed from the element outwards.
+pub const FILL_JS: &str = concat!(
+    "function(text,x){const e=this;",
+    field_state!(),
+    "const changed=()=>e.tagName.toLowerCase()!==x.tag||String(e.type||'')!==x.input_type||(e.getAttribute('autocomplete')||'')!==x.autocomplete;\
+     if(changed()||s.origin!==x.origin)return 'changed';\
+     e.focus();e.select();if(changed())return 'changed';\
+     if(!e.isConnected)return 'focus';\
+     for(let n=e;n;){const r=n.getRootNode();if(r.activeElement!==n)return 'focus';n=r.host}\
+     if(text===''){d.execCommand('delete');return null}\
+     return d.execCommand('insertText',false,text)?null:'refused'}"
+);
+
 /// Evaluated in a document: the focused `<select>`, following open shadow roots and same-process frames (a closed
 /// shadow root cannot be followed from the page's script); `'frame'` when the focus is in a cross-process frame (asked
 /// separately); `null` otherwise. (A headless page has no window focus, so `document.hasFocus()` is not used.)

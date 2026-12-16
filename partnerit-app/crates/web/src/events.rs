@@ -150,6 +150,18 @@ pub struct ElementInfo {
     pub edited_by_user: bool,
 }
 
+/// What a field is and where, read when the user is asked for its value: [`crate::WebSession::fill_secret`] puts the
+/// answer only into a field that is still the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct FieldState {
+    pub tag: String,
+    /// The `type` in effect (`password`, `text`).
+    pub input_type: String,
+    pub autocomplete: String,
+    /// The origin of the field's own document: a frame's, not the tab's. `null` for a sandboxed frame.
+    pub origin: String,
+}
+
 /// What an input call did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ActionOutcome {

@@ -113,6 +113,9 @@ pub(crate) struct State {
     /// Fields seen as secret in a document generation stay secret in it (a page may switch a field to `type=text`
     /// to show the password).
     pub secret_sticky: HashSet<NodeKey>,
+    /// SHA-256 (hex) of the values the user entered into secret fields of this session: a page may show the password
+    /// by putting another, plain field with the same value in the place of the password field.
+    pub secret_values: HashSet<String>,
     pub edited: HashSet<NodeKey>,
 }
 

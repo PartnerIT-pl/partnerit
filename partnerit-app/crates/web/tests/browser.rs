@@ -224,6 +224,12 @@ impl H {
         self.ws.navigate(&self.tab, &self.c.url(path), WAIT).await.unwrap_or_else(|e| panic!("navigate {path}: {e}"))
     }
 
+    /// As the tool layer does it: the field's state is read when the user is asked.
+    async fn fill(&self, reference: &str, value: &str) -> partnerit_web::Result<ElementInfo> {
+        let state = self.ws.field_state(reference).await?;
+        self.ws.fill_secret(reference, value, &state).await
+    }
+
     async fn snap(&self) -> String {
         self.ws.snapshot(&self.tab).await.expect("snapshot").text
     }
@@ -577,7 +583,7 @@ async fn password_fields_found_never_shown_never_typed() {
     }
     // The window's entry point fills one (here the cross-origin frame's), and its value stays out of snapshots.
     let cross = fields.iter().find(|f| f.frame == FrameKind::CrossProcessFrame && f.kind == SecretKind::Password).unwrap();
-    let e = h.ws.fill_secret(&cross.reference, "FAKE-filled-by-window").await.unwrap();
+    let e = h.fill(&cross.reference, "FAKE-filled-by-window").await.unwrap();
     assert!(e.edited_by_user && e.secret == Some(SecretKind::Password));
     assert!(!h.snap().await.contains("FAKE-"));
 
@@ -587,8 +593,8 @@ async fn password_fields_found_never_shown_never_typed() {
     h.ws.type_text(&one_ref(&s, "textbox", "User"), "admin", false).await.unwrap();
     let pw = one_ref(&s, "textbox", "Password");
     assert!(matches!(h.ws.type_text(&pw, "FAKE-password-123", false).await, Err(WebError::RefusedField(SecretKind::Password))));
-    h.ws.fill_secret(&pw, "FAKE-password-123").await.unwrap();
-    h.ws.fill_secret(&one_ref(&s, "textbox", "One-time code"), "123456").await.unwrap();
+    h.fill(&pw, "FAKE-password-123").await.unwrap();
+    h.fill(&one_ref(&s, "textbox", "One-time code"), "123456").await.unwrap();
     let s = h.snap().await;
     // (The page's own hint text names the fake password; the fields must not show their values.)
     assert!(!line_of(&s, "textbox", "Password").contains("FAKE") && !s.contains("123456"), "{s}");

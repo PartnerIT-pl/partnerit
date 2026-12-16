@@ -9,7 +9,8 @@ use crate::session::{NodeKey, WebSession};
 use crate::snapshot::{render, FieldMark, RefTarget, Tree};
 use base64::Engine;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// How long an input call may wait for the page.
@@ -22,6 +23,11 @@ struct Found {
     kind: SecretKind,
     frame: FrameKind,
     shadow: Option<dom::ShadowKind>,
+}
+
+/// The hash of a field's value as [`dom::hash_function`] computes it in the page.
+fn value_hash(value: &str) -> String {
+    Sha256::digest(value.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl WebSession {
@@ -251,7 +257,23 @@ impl WebSession {
         let sticky = &st.secret_sticky;
         let edited = &st.edited;
         let mut edited_count = 0;
+        // A field that shows the value of a secret field: the page replaced the password field by a plain one.
+        let mut copies: HashSet<(&str, i64)> = HashSet::new();
+        if !st.secret_values.is_empty() {
+            for t in &trees {
+                for n in &t.nodes {
+                    if let (Some(b), Some(v)) = (n["backendDOMNodeId"].as_i64(), n["value"]["value"].as_str()) {
+                        if st.secret_values.contains(&value_hash(v)) {
+                            copies.insert((t.session.as_str(), b));
+                        }
+                    }
+                }
+            }
+        }
         let mark = |s: &str, b: i64| -> Option<FieldMark> {
+            if copies.contains(&(s, b)) {
+                return Some(FieldMark::Secret(secret_map.get(&(s.to_owned(), b)).copied().unwrap_or(SecretKind::Password)));
+            }
             if let Some(k) = secret_map.get(&(s.to_owned(), b)) {
                 return Some(FieldMark::Secret(*k));
             }
@@ -427,18 +449,50 @@ impl WebSession {
         Ok(())
     }
 
+    /// What the field is now, read before the user is asked for its value (see [`WebSession::fill_secret`]).
+    pub async fn field_state(&self, reference: &str) -> Result<FieldState> {
+        let rt = self.resolve(reference)?;
+        self.refuse_if_dialog(&rt.tab)?;
+        let v = self.call_on(reference, &rt, dom::FIELD_STATE_JS, vec![]).await?;
+        serde_json::from_value(v).map_err(|e| WebError::Protocol("field state".into(), e.to_string()))
+    }
+
     /// The window's entry point for the user's answer to a password question: puts the text into the field (its
-    /// content replaced). The field is then treated as edited by the user, so its value stays out of snapshots. Never
-    /// to be offered to an agent.
-    pub async fn fill_secret(&self, reference: &str, secret: &str) -> Result<ElementInfo> {
+    /// content replaced), unless the field is no longer what `expected` says (its type, its document's origin) or does
+    /// not take the focus: [`WebError::WrongElement`], and nothing is typed ([`dom::FILL_JS`]). The field is then
+    /// treated as edited by the user, so its value stays out of snapshots, also when the page shows it in another field.
+    /// Never to be offered to an agent.
+    pub async fn fill_secret(&self, reference: &str, secret: &str, expected: &FieldState) -> Result<ElementInfo> {
         let rt = self.resolve(reference)?;
         self.refuse_if_dialog(&rt.tab)?;
         let element = self.describe(reference).await?;
         if !matches!(element.tag.as_str(), "input" | "textarea") {
             return Err(WebError::WrongElement(format!("a {} is not a text field", element.tag)));
         }
-        self.put_text(reference, &rt, secret, true).await?;
-        self.inner.st().edited.insert(Self::key_of(&rt));
+        {
+            // Before the text is sent: a snapshot may be read meanwhile, and a call that fails late may have typed it.
+            let mut st = self.inner.st();
+            st.edited.insert(Self::key_of(&rt));
+            if !secret.is_empty() {
+                st.secret_values.insert(value_hash(secret));
+            }
+        }
+        let object = self.object_of(reference, &rt).await?;
+        let call = json!({"objectId": object, "functionDeclaration": dom::FILL_JS, "arguments": [{"value": secret}, {"value": expected}], "returnByValue": true});
+        let r = self.call_or_dialog(&rt.tab, "Runtime.callFunctionOn", call, &rt.session, INPUT_TIMEOUT).await;
+        self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&rt.session));
+        // (`None`: a handler of the page opened a dialog. The script goes on when it is closed, with its own checks.)
+        if let (Some(r), _) = r? {
+            let why = match r["result"]["value"].as_str() {
+                None if r.get("exceptionDetails").is_none() => None,
+                Some("changed") => Some("the field changed after the user was asked"),
+                Some("focus") => Some("the field does not keep the focus"),
+                _ => Some("the field does not take text"),
+            };
+            if let Some(why) = why {
+                return Err(WebError::WrongElement(why.into()));
+            }
+        }
         Ok(ElementInfo { edited_by_user: true, ..element })
     }
 
@@ -730,20 +784,23 @@ impl WebSession {
             })
             .map(|(k, _)| k.clone())
             .collect();
-        let refs: Vec<String> = {
+        let refs: Vec<(String, &NodeKey)> = {
             let mut st = self.inner.st();
             let st = &mut *st;
             changed
                 .iter()
                 .map(|k| {
                     st.edited.insert(k.clone());
-                    st.refs.reference(tab, &k.0, k.1, k.2)
+                    (st.refs.reference(tab, &k.0, k.1, k.2), k)
                 })
                 .collect()
         };
         let mut out = Vec::new();
-        for r in refs {
+        for (r, k) in refs {
             if let Ok(e) = self.describe(&r).await {
+                if let Some((h, false)) = after.get(k).filter(|_| e.secret.is_some()) {
+                    self.inner.st().secret_values.insert(h.clone());
+                }
                 out.push(e);
             }
         }

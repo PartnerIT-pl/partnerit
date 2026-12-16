@@ -1326,20 +1326,37 @@ impl WebManager {
 
     /// A password or one-time-code field: the user is asked, and the answer goes into the field and nowhere else.
     /// Returns `provided`, `cancelled`, `timed_out` or `failed`.
+    ///
+    /// The question does not hold the session (the agent's other calls go on), so the page may be another one when the
+    /// answer comes. The answer goes in under the action lock, as every input: an approved
+    /// action must not find the page changed between its check and itself. The library compares the field with the state
+    /// read here, refuses a changed one, and inserts in the same step, so the value cannot land in another field. An answer given while the user has
+    /// control is still put in: it is the user's own input.
+    ///
+    /// The caller must not hold the action lock.
     async fn ask_secret(&self, s: &Arc<Session>, el: &ElementInfo) -> &'static str {
         let kind = el.secret.unwrap_or(partnerit_web::SecretKind::Password);
-        let origin = s.origin_of_tab(&el.tab);
+        let field = s.web.field_state(&el.reference).await;
+        // The origin that gets the value: a frame's own, which may not be the tab's. (A sandboxed frame has none.)
+        let origin = field.as_ref().ok().and_then(|f| origin_of(&f.origin)).unwrap_or_else(|| s.origin_of_tab(&el.tab));
         let q = SecretQuestion { session: s.name(), purpose: s.purpose.clone(), origin: origin.clone(), kind, role: el.role.clone(), name: el.name.clone(), reference: el.reference.clone() };
-        let outcome = match self.ask(self.responder.secret(q)).await {
-            Some(SecretAnswer::Provide(secret)) => {
-                s.ctx.note_send();
-                let r = s.web.fill_secret(&el.reference, secret.expose()).await;
-                drop(secret);
-                if r.is_ok() { "provided" } else { "failed" }
-            }
-            Some(SecretAnswer::Cancel) if self.no_operator() => NO_OPERATOR_WINDOW,
-            Some(SecretAnswer::Cancel) => "cancelled",
-            None => "timed_out",
+        let outcome = match field {
+            // The field is gone already: nothing to ask for.
+            Err(_) => "failed",
+            Ok(field) => match self.ask(self.responder.secret(q)).await {
+                Some(SecretAnswer::Provide(secret)) => match self.action(s).await {
+                    Ok(_g) => {
+                        s.ctx.note_send();
+                        let r = s.web.fill_secret(&el.reference, secret.expose(), &field).await;
+                        drop(secret);
+                        if r.is_ok() { "provided" } else { "failed" }
+                    }
+                    Err(_) => "failed",
+                },
+                Some(SecretAnswer::Cancel) if self.no_operator() => NO_OPERATOR_WINDOW,
+                Some(SecretAnswer::Cancel) => "cancelled",
+                None => "timed_out",
+            },
         };
         let rec = if outcome == "provided" { "web_secret_provided" } else { "web_secret_cancelled" };
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), rec, json!({"kind": kind.as_str(), "origin": origin, "role": el.role, "name": el.name, "outcome": outcome}));
@@ -1362,7 +1379,7 @@ impl WebManager {
                     .with(operator::FIELD, json!("none"));
             }
             "timed_out" => format!("Not typed: {field}, and only the user enters its value. The user was asked but did not answer within {} s. Ask the user (tmux_web_ask_user) when they are there.", self.settings.question_timeout.as_secs()),
-            _ => format!("Not typed: {field}, and only the user enters its value. The user's answer could not be put into the field (the page changed); take a new snapshot."),
+            _ => format!("Not typed: {field}, and only the user enters its value. The value could not be put into the field (the page or the field changed); take a new snapshot."),
         };
         Fail::new(code::BLOCKED, "refused_field", msg)
             .with("session", json!(s.name()))
@@ -1805,7 +1822,11 @@ impl WebManager {
             self.not_paused(&s)?;
             s.ctx.note_send();
             let out = match s.web.type_text(reference, text, clear).await {
-                Err(WebError::RefusedField(_)) => return Err(self.secret_field(&s, who, &el, "type").await),
+                Err(WebError::RefusedField(_)) => {
+                    // It became a password field while this call waited. The question must not hold the session.
+                    drop(_g);
+                    return Err(self.secret_field(&s, who, &el, "type").await);
+                }
                 r => r.map_err(|e| self.fail(&s, e))?,
             };
             record(&self.audit, &s.ctx, "web_text", json!({"origin": origin, "role": el.role, "name": el.name, "length": n, "clear": clear}));
@@ -2610,6 +2631,9 @@ pub use person::{PersonInfo, PersonOpen, PersonOpened};
 
 #[cfg(test)]
 mod gate_tests;
+
+#[cfg(test)]
+mod secret_tests;
 
 #[cfg(test)]
 mod tests {
