@@ -128,8 +128,9 @@ export async function directCase(k: DirectKit): Promise<void> {
   async function showHost(): Promise<HTMLElement> {
     await openSystems()
     const row = await waitFor('the host in the list', () => document.querySelector<HTMLElement>(`[data-id="${hostId}"][data-testid^=kb-]`) && (document.querySelector<HTMLElement>(`[data-testid=kb-unassigned-host][data-id="${hostId}"]`) ?? document.querySelector<HTMLElement>(`[data-testid=kb-host][data-id="${hostId}"]`)), 10000)
-    if (byId('kb-detail')?.dataset.id !== hostId) row.click()
-    await waitFor('the host shown with its ways in', () => byId('kb-detail')?.dataset.id === hostId && byId('access'), 10000)
+    // A narrow window shows the list or the host: a host chosen already is still behind the list until its row is pressed.
+    if (byId('kb-detail')?.dataset.id !== hostId || !shown(byId('access'))) row.click()
+    await waitFor('the host shown with its ways in', () => byId('kb-detail')?.dataset.id === hostId && shown(byId('access')), 10000)
     return byId('access')!
   }
   const entryRows = () => [...document.querySelectorAll<HTMLElement>('[data-testid=access-entry]')]
