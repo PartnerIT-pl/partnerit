@@ -1,5 +1,6 @@
 //! The value checks of [`crate::rules::Check`].
 
+use crate::placeholder::is_word;
 use crate::rules::Check;
 
 /// Whether `value` passes the rule's check. `key` is the rule's group `k`: the assignment key, or for
@@ -107,7 +108,8 @@ fn option(v: &[u8]) -> bool {
 /// - the next option in usage text (`--key-pass= --ca`), only when the key is an option too;
 /// - the closing half of an optional argument (`[--password=STRING]`);
 /// - the name of an environment variable (`secret_key = S3_SECRET_KEY`): upper-case words joined by `_`, the last one a
-///   credential word.
+///   credential word;
+/// - a word of documentation or code (`placeholder::is_word`).
 fn no_value(key: &[u8], v: &[u8]) -> bool {
     const LAST: &[&[u8]] = &[b"KEY", b"TOKEN", b"SECRET", b"PASSWORD", b"PASSWD", b"PASS", b"PASSPHRASE"];
     let usage = v.strip_suffix(b"]").is_some_and(|w| w.len() >= 2 && w.iter().all(|c| c.is_ascii_uppercase() || *c == b'_'));
@@ -116,7 +118,7 @@ fn no_value(key: &[u8], v: &[u8]) -> bool {
         && v.contains(&b'_')
         && v[0].is_ascii_uppercase()
         && words.all(|w| !w.is_empty() && w.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()));
-    key.starts_with(b"-") && option(v) || usage || variable
+    key.starts_with(b"-") && option(v) || usage || variable || is_word(v)
 }
 
 /// `nsswitch.conf` sources: `passwd: files` is a database lookup order, not a password.

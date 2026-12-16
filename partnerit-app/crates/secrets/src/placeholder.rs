@@ -22,6 +22,8 @@
 //!    the value (`$password = ConvertTo-SecureString …`, `$password = Read-Host`; the literal after it has its own rule).
 //! 6. An example value that a provider publishes in its own documentation ([`documented_example`]).
 //!
+//! The assignment rules (`config.*`) also drop a value that is, as a whole, a word of documentation or code ([`is_word`]).
+//!
 //! Not on the list, so reported: default and weak passwords such as `changeme`, `password`, `admin`, `secret`; they
 //! are real credentials on a real system.
 
@@ -171,6 +173,52 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
     documented_example(v)
 }
 
+/// Words and identifiers that the assignment rules (`config.*`) meet where a value would stand, collected on 2026-12-16 from
+/// what those rules reported in /etc, documentation, manual pages, unit files and installed source code. Compared as whole
+/// values ([`is_word`]): inside a longer value they say nothing. Passwords that people do choose are left out even when they are
+/// words of a manual too (`password`, `secret`, `test`, `admin`, `user`, `default`, `internet`); a test holds a list of those.
+const NAMES: &[&str] = &[
+    // Prose behind the name of a setting ("see LoadCredential= and …").
+    "accepts", "allows", "also", "and", "any", "are", "because", "been", "but", "can", "cannot", "contains",
+    "defaults", "described", "does", "each", "either", "fails", "for", "from", "has", "have", "instead", "into",
+    "its", "may", "means", "must", "not", "now", "only", "see", "set", "sets", "shall", "should", "since",
+    "specified", "specifies", "specify", "such", "take", "takes", "than", "that", "the", "then", "therefore",
+    "these", "this", "unless", "used", "uses", "using", "via", "was", "were", "when", "where", "whether", "which",
+    "while", "will", "with", "within", "without", "would", "you", "your",
+    // What a manual page or a usage text puts in the place of a value.
+    "argument", "arguments", "command", "commands", "directive", "field", "file", "filename", "flag", "keyword",
+    "option", "options", "param", "parameter", "parameters", "path", "pathname", "placeholder", "property",
+    "section", "setting", "settings", "switch", "value", "values", "variable", "yourapikey", "yourpassword",
+    "yoursecret", "yoursecretaccesskey", "yoursecretkey", "yourtoken",
+    // States and modes of a setting.
+    "always", "auto", "automatic", "disabled", "empty", "enabled", "eui64", "ignore", "ignored", "inherit",
+    "invalid", "never", "prefixstable", "unknown", "unset", "unspecified",
+    // Types and words of programming languages (`token: usize`, `password = self.password`, `token = new Token()`).
+    "async", "await", "bool", "boolean", "bstr", "char", "class", "clone", "const", "cstring", "double", "dword",
+    "enum", "eof", "float", "function", "handle", "hwnd", "include", "integer", "isize", "lambda", "literal",
+    "lpbyte", "lpcstr", "lpcwstr", "lpstr", "lpvoid", "lpwstr", "lsa_unicode_string", "match", "new", "nullptr",
+    "object", "osstring", "parse", "pcwstr", "pvoid", "pwstr", "return", "self", "size_t", "some", "static",
+    "struct", "typeof", "uchar", "uint", "ulong", "undef", "unicode_string", "unsafe", "usize", "void", "yychar",
+    "yylex", "yytranslate",
+    // Names of variables and fields that hold a credential. Not the single words `password`, `secret`, `token` and
+    // `key`: they are weak passwords.
+    "access_key", "access_token", "accesstoken", "api_key", "api_token", "apikey", "auth_key", "auth_token",
+    "authtoken", "base_dn", "cancellationtoken", "client_secret", "completiontoken", "current_token", "db_password",
+    "entry_token", "handletoken", "id_token", "idtoken", "key_password", "new_password", "new_token",
+    "old_password", "old_token", "passwd_query", "password_hash", "private_key", "privatekey", "progresstoken",
+    "refresh_token", "refreshtoken", "registrationtoken", "secret_access_key", "secret_key", "secretkey",
+    "session_token", "shared_secret", "signing_key", "signingkey", "tokenstr", "user_password",
+];
+
+/// Whether `v`, without one closing punctuation mark, is as a whole one of [`NAMES`]; case and `-` for `_` do not matter.
+/// Only for rules that know nothing about the value but the name in front of it: `http.bearer` and `keyword.high-entropy`
+/// demand digits and a length that no word here has.
+pub(crate) fn is_word(v: &[u8]) -> bool {
+    let word = v.strip_suffix(b".").or_else(|| v.strip_suffix(b",")).or_else(|| v.strip_suffix(b":")).unwrap_or(v);
+    let same = |n: &str| n.len() == word.len() && n.bytes().zip(word).all(|(a, b)| a == b.to_ascii_lowercase() || a == b'_' && *b == b'-');
+    NAMES.iter().any(|n| same(n))
+}
+
 /// PowerShell cmdlets that stand where a value would: `$password = Read-Host -AsSecureString`.
 const CMDLETS: &[&[u8]] = &[
     b"ConvertTo-SecureString", b"ConvertFrom-SecureString", b"Read-Host", b"Get-Content", b"Get-Credential", b"Get-Secret", b"New-Object",
@@ -209,7 +257,7 @@ fn is_dotted_identifier(v: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{DOCUMENTED, documented_example, is_placeholder};
+    use super::{DOCUMENTED, NAMES, documented_example, is_placeholder, is_word};
 
     #[test]
     fn placeholders_and_values() {
@@ -224,6 +272,27 @@ mod tests {
         for s in ["changeme", "password", "Fk9Q-EXAMPLE-7zW3", "{SSHA}Zm9vYmFy", "$6$salt$hash", "$y$j9T$salt$hash", "x9", "a.b9", "$a::9b", "$ab->", "on|Zx8", "&quote", "a|b"] {
             assert!(!is_placeholder(s.as_bytes()), "{s} should not be a placeholder");
         }
+    }
+
+    #[test]
+    fn words_match_as_whole_values_and_spare_weak_passwords() {
+        for w in ["and", "VALUE", "option.", "Access-Token", "usize", "yoursecretaccesskey", "EUI64"] {
+            assert!(is_word(w.as_bytes()), "{w}");
+        }
+        for v in ["and1", "value-Fk9Q", "xoption", "option..", "", "Fk9Q.token", "the key"] {
+            assert!(!is_word(v.as_bytes()), "{v}");
+        }
+        for weak in [
+            "password", "passwd", "pass", "secret", "token", "key", "admin", "administrator", "root", "user", "guest", "test", "testtest",
+            "changeme", "change_me", "default", "welcome", "letmein", "qwerty", "abc123", "123456", "master", "manager", "oracle", "cisco",
+            "public", "private", "internet", "web", "wap", "system", "server", "service", "backup", "monitor", "login", "access", "example",
+            "demo", "hello", "foobar", "foobared", "topsecret", "mysecret", "supersecret", "postgres", "mysql", "redis", "ubuntu", "vagrant",
+            "raspberry", "alpine", "toor", "calvin", "security", "computer", "network", "owner", "operator", "support", "temp", "temporary",
+            "dragon", "monkey", "sunshine", "princess", "shadow", "football", "iloveyou", "hunter2", "trustno1", "company", "office",
+        ] {
+            assert!(!is_word(weak.as_bytes()) && !is_placeholder(weak.as_bytes()), "{weak}");
+        }
+        assert!(NAMES.iter().all(|n| n.len() >= 3 && n.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')));
     }
 
     /// The values are assembled here, so that the source holds no literal that a repository scanner takes for a leak.
