@@ -835,7 +835,7 @@
     "close": "Close",
     "verifyAgain": "Check again",
     "integrity": {
-      "running": "Verifying the log...",
+      "running": "Verifying the log…",
       "ok": "Verified: {count} records, head {head}",
       "grown": "Records written after this check are not covered by it.",
       "problem": "Problem at record {record}: {kind}",
@@ -843,7 +843,7 @@
       "hint": "Every record holds a hash of the one before it, so a changed or missing record shows here.",
       "word": {
         "ok": "Verified {at}",
-        "running": "Verifying...",
+        "running": "Verifying…",
         "failed": "Verification failed"
       }
     },
@@ -1147,7 +1147,10 @@
       "connection_timed_out": "the connection timed out",
       "host_unreachable": "the host cannot be reached",
       "connection_closed": "the server closed the connection",
-      "ssh_ended": "ssh ended"
+      "ssh_ended": "ssh ended",
+      "session_changed": "the session changed after the approval",
+      "forward_failed": "the tunnel could not be set up",
+      "forward_timed_out": "the tunnel was not ready in time"
     },
     "suOutcome": {
       "started": "started",

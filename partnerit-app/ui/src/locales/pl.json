@@ -835,7 +835,7 @@
     "close": "Zamknij",
     "verifyAgain": "Sprawdź ponownie",
     "integrity": {
-      "running": "Sprawdzanie dziennika...",
+      "running": "Sprawdzanie dziennika…",
       "ok": "Sprawdzono: {count} zapisów, ostatni skrót {head}",
       "grown": "Nie obejmuje to zapisów dodanych po tym sprawdzeniu.",
       "problem": "Problem w zapisie {record}: {kind}",
@@ -843,7 +843,7 @@
       "hint": "Każdy zapis zawiera skrót poprzedniego, więc zmieniony lub brakujący zapis wyjdzie tu na jaw.",
       "word": {
         "ok": "Sprawdzono {at}",
-        "running": "Sprawdzanie...",
+        "running": "Sprawdzanie…",
         "failed": "Sprawdzenie nieudane"
       }
     },
@@ -1147,7 +1147,10 @@
       "connection_timed_out": "upłynął czas na połączenie",
       "host_unreachable": "host jest nieosiągalny",
       "connection_closed": "serwer zamknął połączenie",
-      "ssh_ended": "ssh się zakończył"
+      "ssh_ended": "ssh się zakończył",
+      "session_changed": "sesja zmieniła się po zatwierdzeniu",
+      "forward_failed": "nie udało się zestawić tunelu",
+      "forward_timed_out": "tunel nie był gotowy na czas"
     },
     "suOutcome": {
       "started": "rozpoczęte",

@@ -158,6 +158,11 @@ function sentence(r: AuditRecord): string | null {
     const reason = t('audit.summary.connectFailed', { target, reason: word('reason', d.reason) })
     return typeof d.questions === 'number' ? `${reason} · ${t('audit.summary.questions', { n: d.questions })}` : reason
   }
+  // Other records whose reason is a code the window has words for; an unknown code stays as it is recorded.
+  if ((r.kind === 'approval_redeem_refused' || r.kind === 'ssh_forward_failed') && typeof d.reason === 'string' && te(`audit.reason.${d.reason}`)) {
+    const reason = word('reason', d.reason)
+    return reason.charAt(0).toLocaleUpperCase() + reason.slice(1)
+  }
   if (r.kind === 'work_mode_changed') {
     const mode = (v: unknown) => (typeof v === 'string' && te(`mode.name.${v}`) ? t(`mode.name.${v}`) : String(v ?? ''))
     return t('audit.summary.workMode', { from: mode(d.from), to: mode(d.to) })
