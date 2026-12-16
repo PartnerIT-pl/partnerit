@@ -1,0 +1,509 @@
+{
+  "about": "Items the feeder writes for clusters and cloud accounts (partnerit-app/crates/feed/tests/recorded.rs); the server's tests fold them. Fake values.",
+  "kb": [
+    {
+      "at": "2026-12-16T10:00:01.000Z",
+      "fact": {
+        "author": "claude:conv-example",
+        "basis": "looked",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000002",
+        "key": "k8s.version",
+        "protocol": "local",
+        "recorded_at": "2026-12-16T10:00:01.000Z",
+        "subject": "service",
+        "value": "1.37"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000002",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "agent_fact_added",
+      "seq": 1,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:02.000Z",
+      "fact": {
+        "author": "claude:conv-example",
+        "basis": "looked",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000003",
+        "key": "ns[shop].purpose",
+        "protocol": "local",
+        "recorded_at": "2026-12-16T10:00:02.000Z",
+        "subject": "service",
+        "value": "web"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000003",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "agent_fact_added",
+      "seq": 2,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:03.000Z",
+      "fact": {
+        "author": "claude:conv-example",
+        "basis": "looked",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000004",
+        "key": "ns[billing].purpose",
+        "protocol": "local",
+        "recorded_at": "2026-12-16T10:00:03.000Z",
+        "subject": "service",
+        "value": "invoices"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000004",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "agent_fact_added",
+      "seq": 3,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:04.000Z",
+      "fact": {
+        "author": "claude:conv-example",
+        "basis": "looked",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000005",
+        "key": "ns[mail].purpose",
+        "protocol": "local",
+        "recorded_at": "2026-12-16T10:00:04.000Z",
+        "subject": "service",
+        "value": "mail"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000005",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "agent_fact_added",
+      "seq": 4,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:05.000Z",
+      "fact": {
+        "author": "claude:conv-example",
+        "basis": "looked",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000006",
+        "key": "owner",
+        "protocol": "local",
+        "recorded_at": "2026-12-16T10:00:05.000Z",
+        "subject": "service",
+        "value": "owned by the shop team"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000006",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "agent_fact_added",
+      "seq": 5,
+      "system_id": "f01d0000-0000-4000-8000-000000000007"
+    },
+    {
+      "at": "2026-12-16T10:00:06.000Z",
+      "fact": {
+        "author": "claude:conv-example",
+        "basis": "looked",
+        "host_id": "f01d0000-0000-4000-8000-000000000008",
+        "id": "f01d0000-0000-4000-8000-000000000009",
+        "key": "cloud.account",
+        "protocol": "local",
+        "recorded_at": "2026-12-16T10:00:06.000Z",
+        "subject": "service",
+        "value": "123456789012"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000009",
+      "host_id": "f01d0000-0000-4000-8000-000000000008",
+      "kind": "agent_fact_added",
+      "seq": 6,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:07.000Z",
+      "fact": {
+        "collected_at": "2026-12-16T10:00:07.000Z",
+        "collector": "connection.k8s",
+        "command": "kubectl config view",
+        "confidence": "read",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000010",
+        "key": "access.k8s[prod-eu-admin-aaaa0000-c6d9c2ca].core",
+        "value": "ops@ws (core-aaaa0000)"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000010",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "fact_added",
+      "seq": 7,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:08.000Z",
+      "fact": {
+        "collected_at": "2026-12-16T10:00:08.000Z",
+        "collector": "connection.k8s",
+        "command": "kubectl config view",
+        "confidence": "read",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000011",
+        "key": "access.k8s[prod-eu-admin-aaaa0000-c6d9c2ca].config",
+        "value": "~/.kube/config"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000011",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "fact_added",
+      "seq": 8,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:09.000Z",
+      "fact": {
+        "collected_at": "2026-12-16T10:00:09.000Z",
+        "collector": "connection.k8s",
+        "command": "kubectl config view",
+        "confidence": "read",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000012",
+        "key": "access.k8s[prod-eu-admin-aaaa0000-c6d9c2ca].context",
+        "value": "prod-eu-admin"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000012",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "fact_added",
+      "seq": 9,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:10.000Z",
+      "fact": {
+        "collected_at": "2026-12-16T10:00:10.000Z",
+        "collector": "connection.k8s",
+        "command": "kubectl config view",
+        "confidence": "read",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000013",
+        "key": "access.k8s[prod-eu-admin-aaaa0000-c6d9c2ca].server",
+        "value": "https://api.prod-eu.example.test:6443"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000013",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "fact_added",
+      "seq": 10,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:11.000Z",
+      "fact": {
+        "collected_at": "2026-12-16T10:00:11.000Z",
+        "collector": "connection.k8s",
+        "command": "kubectl config view",
+        "confidence": "read",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000014",
+        "key": "access.k8s[prod-eu-admin-aaaa0000-c6d9c2ca].identity",
+        "value": "alice"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000014",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "fact_added",
+      "seq": 11,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:12.000Z",
+      "fact": {
+        "collected_at": "2026-12-16T10:00:12.000Z",
+        "collector": "connection.k8s",
+        "command": "kubectl config view",
+        "confidence": "read",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000015",
+        "key": "access.k8s[prod-eu-admin-aaaa0000-c6d9c2ca].rights",
+        "value": "shop: edit; billing: view; mail: view; cluster: none"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000015",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "fact_added",
+      "seq": 12,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:13.000Z",
+      "fact": {
+        "collected_at": "2026-12-16T10:00:13.000Z",
+        "collector": "connection.k8s",
+        "command": "kubectl config view",
+        "confidence": "read",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000016",
+        "key": "access.k8s[prod-eu-admin-aaaa0000-c6d9c2ca].state",
+        "value": "ok"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000016",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "fact_added",
+      "seq": 13,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:14.000Z",
+      "fact": {
+        "collected_at": "2026-12-16T10:00:14.000Z",
+        "collector": "connection.k8s",
+        "command": "kubectl config view",
+        "confidence": "read",
+        "host_id": "f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000017",
+        "key": "access.k8s[prod-eu-admin-aaaa0000-c6d9c2ca].verified_at",
+        "value": "2026-12-16T10:00:14.000Z"
+      },
+      "fact_id": "f01d0000-0000-4000-8000-000000000017",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "fact_added",
+      "seq": 14,
+      "system_id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "at": "2026-12-16T10:00:15.000Z",
+      "document_id": "host:f01d0000-0000-4000-8000-000000000001",
+      "kind": "note_added",
+      "note": {
+        "author": "user:1",
+        "basis": "looked",
+        "created_at": "2026-12-16T10:00:15.000Z",
+        "document_id": "host:f01d0000-0000-4000-8000-000000000001",
+        "id": "f01d0000-0000-4000-8000-000000000018",
+        "kind": "observation",
+        "text": "Deployed by Argo CD."
+      },
+      "note_id": "f01d0000-0000-4000-8000-000000000018",
+      "seq": 15,
+      "system_id": "f01d0000-0000-4000-8000-000000000007"
+    }
+  ],
+  "registry": [
+    {
+      "address": "web01.example.test:22",
+      "at": "2026-12-16T10:00:01.000Z",
+      "fingerprints": [
+        {
+          "algorithm": "ED25519",
+          "kind": "ssh-host-key",
+          "value": "SHA256:Zm9vYmFyYmF6cXV4ZmFrZWZpbmdlcnByaW50MDAwMDE"
+        }
+      ],
+      "host_id": "f01d0000-0000-4000-8000-000000000019",
+      "kind": "host_created",
+      "machine_name": "web01",
+      "seq": 1
+    },
+    {
+      "area": null,
+      "at": "2026-12-16T10:00:08.000Z",
+      "created_by": "user-a",
+      "kind": "system_created",
+      "name": "Example shop",
+      "prefix": "shop",
+      "seq": 8,
+      "system_id": "f01d0000-0000-4000-8000-000000000007"
+    },
+    {
+      "area": null,
+      "at": "2026-12-16T10:00:09.000Z",
+      "created_by": "user-a",
+      "kind": "system_created",
+      "name": "Example billing",
+      "prefix": "bil",
+      "seq": 9,
+      "system_id": "f01d0000-0000-4000-8000-000000000020"
+    },
+    {
+      "at": "2026-12-16T10:00:10.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000019",
+      "kind": "host_assigned",
+      "seq": 10,
+      "system_id": "f01d0000-0000-4000-8000-000000000007"
+    },
+    {
+      "address": "api.prod-eu.example.test:6443",
+      "at": "2026-12-16T10:00:02.000Z",
+      "fingerprints": [
+        {
+          "algorithm": "UID",
+          "kind": "k8s-cluster",
+          "value": "SHA256:d4b4dfc022aecb15fb444de3c4867415cd90d8593dee53ddb6bf95bd1150d76e"
+        }
+      ],
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "host_created",
+      "machine_name": "prod-eu",
+      "provider": "aws",
+      "record_kind": "cluster",
+      "seq": 2
+    },
+    {
+      "at": "2026-12-16T10:00:03.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "production_mark_set",
+      "mark": "suggested",
+      "seq": 3,
+      "system_id": null
+    },
+    {
+      "at": "2026-12-16T10:00:04.000Z",
+      "authority": "SHA256:fake-authority-one",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "cluster_authority_added",
+      "seq": 4
+    },
+    {
+      "address": "api.dev.example.test:6443",
+      "at": "2026-12-16T10:00:05.000Z",
+      "fingerprints": [],
+      "host_id": "f01d0000-0000-4000-8000-000000000021",
+      "kind": "host_created",
+      "machine_name": "dev-cluster",
+      "provider": null,
+      "record_kind": "cluster",
+      "seq": 5
+    },
+    {
+      "at": "2026-12-16T10:00:06.000Z",
+      "authority": "SHA256:fake-authority-three",
+      "host_id": "f01d0000-0000-4000-8000-000000000021",
+      "kind": "cluster_authority_added",
+      "seq": 6
+    },
+    {
+      "address": null,
+      "at": "2026-12-16T10:00:07.000Z",
+      "fingerprints": [
+        {
+          "algorithm": "ID",
+          "kind": "cloud-account",
+          "value": "SHA256:bc881caf4cbdeac94cb3d920861fad64a1d131af4317be2c79d529ce47198575"
+        }
+      ],
+      "host_id": "f01d0000-0000-4000-8000-000000000008",
+      "kind": "host_created",
+      "machine_name": "shop-aws",
+      "provider": "aws",
+      "record_kind": "cloud_account",
+      "seq": 7
+    },
+    {
+      "at": "2026-12-16T10:00:11.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "host_assigned",
+      "seq": 11,
+      "system_id": "f01d0000-0000-4000-8000-000000000007"
+    },
+    {
+      "at": "2026-12-16T10:00:12.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "placement_scope_set",
+      "scope": {
+        "namespaces": [
+          "shop",
+          "shop-jobs"
+        ]
+      },
+      "seq": 12,
+      "system_id": "f01d0000-0000-4000-8000-000000000007"
+    },
+    {
+      "at": "2026-12-16T10:00:13.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "host_assigned",
+      "seq": 13,
+      "system_id": "f01d0000-0000-4000-8000-000000000020"
+    },
+    {
+      "at": "2026-12-16T10:00:14.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "placement_scope_set",
+      "scope": {
+        "namespaces": [
+          "billing"
+        ]
+      },
+      "seq": 14,
+      "system_id": "f01d0000-0000-4000-8000-000000000020"
+    },
+    {
+      "at": "2026-12-16T10:00:15.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000021",
+      "kind": "host_assigned",
+      "seq": 15,
+      "system_id": "f01d0000-0000-4000-8000-000000000007"
+    },
+    {
+      "at": "2026-12-16T10:00:16.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000008",
+      "kind": "host_assigned",
+      "seq": 16,
+      "system_id": "f01d0000-0000-4000-8000-000000000007"
+    },
+    {
+      "at": "2026-12-16T10:00:17.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000008",
+      "kind": "placement_scope_set",
+      "scope": {
+        "regions": [
+          "eu-central-1"
+        ],
+        "tags": {
+          "Project": "shop-example"
+        }
+      },
+      "seq": 17,
+      "system_id": "f01d0000-0000-4000-8000-000000000007"
+    },
+    {
+      "at": "2026-12-16T10:00:18.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000001",
+      "kind": "production_mark_set",
+      "mark": "confirmed",
+      "seq": 18,
+      "system_id": null
+    },
+    {
+      "at": "2026-12-16T10:00:19.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000008",
+      "kind": "production_mark_set",
+      "mark": "confirmed",
+      "seq": 19,
+      "system_id": "f01d0000-0000-4000-8000-000000000007"
+    },
+    {
+      "at": "2026-12-16T10:00:20.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000008",
+      "kind": "host_assigned",
+      "seq": 20,
+      "system_id": "f01d0000-0000-4000-8000-000000000020"
+    },
+    {
+      "at": "2026-12-16T10:00:21.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000008",
+      "kind": "placement_scope_set",
+      "scope": {
+        "regions": [
+          "eu-west-1"
+        ]
+      },
+      "seq": 21,
+      "system_id": "f01d0000-0000-4000-8000-000000000020"
+    },
+    {
+      "at": "2026-12-16T10:00:22.000Z",
+      "host_id": "f01d0000-0000-4000-8000-000000000008",
+      "kind": "host_unassigned",
+      "seq": 22,
+      "system_id": "f01d0000-0000-4000-8000-000000000020"
+    }
+  ],
+  "roles": {
+    "account": "f01d0000-0000-4000-8000-000000000008",
+    "billing": "f01d0000-0000-4000-8000-000000000020",
+    "cluster": "f01d0000-0000-4000-8000-000000000001",
+    "machine": "f01d0000-0000-4000-8000-000000000019",
+    "shop": "f01d0000-0000-4000-8000-000000000007",
+    "unconfirmed_cluster": "f01d0000-0000-4000-8000-000000000021"
+  }
+}

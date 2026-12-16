@@ -23,13 +23,14 @@
 // a prefix used twice as a collision, and one machine placed in several systems as information (server/lib/registry.ts).
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
 import {
-  beadsDatabase, beadsIssue, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryHostDeleted,
-  registryPlacement, registryReach,
+  beadsDatabase, beadsIssue, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
+  registryPlacement, registryProduction, registryReach, registryScope,
   registrySystem, registrySystemDeleted, syncItem,
 } from '../../db/schema'
 import type { Conn } from './apply'
 import { clip, isRecord, payloadOf, when, type ModelItem } from './util'
 import { checkLabel, LabelError } from '../device-labels'
+import { findSecret } from '../secret-check'
 
 export const EPOCH = new Date(0)
 /** Creation ranks: the earlier the better. */
@@ -54,7 +55,71 @@ export function fingerprintsOf(value: unknown): Array<{ kind: string; value: str
   return out
 }
 
-export const FINGERPRINT_KINDS = ['ssh-host-key', 'rdp-certificate']
+export const FINGERPRINT_KINDS = ['ssh-host-key', 'rdp-certificate', 'k8s-cluster', 'cloud-account']
+
+/** What a record is: a machine, a Kubernetes cluster or an account of a cloud provider. */
+export const RECORD_KINDS = ['host', 'cluster', 'cloud_account'] as const
+export type RecordKind = (typeof RECORD_KINDS)[number]
+export const PROVIDERS = ['aws', 'azure', 'gcp'] as const
+
+/**
+ * The kind of record that has a fingerprint of each kind. A fingerprint of another kind on a record says nothing about it:
+ * a cluster is never matched with a machine or an account, whatever an item claims (the readers use only fingerprints that fit).
+ */
+export const FINGERPRINT_RECORD_KIND: Record<string, RecordKind> = {
+  'ssh-host-key': 'host', 'rdp-certificate': 'host', 'k8s-cluster': 'cluster', 'cloud-account': 'cloud_account',
+}
+
+/** The id the registry uses for "the whole record" in the production marks, and for "no system" elsewhere. */
+export const RECORD_LEVEL = '00000000-0000-0000-0000-000000000000'
+
+/** The scope of a placement as stored: sorted, without repeats, at most 32 namespaces, 8 regions and 8 tags (as the application checks it). */
+export interface ScopeValue {
+  namespaces: string[]
+  regions: string[]
+  tags: Record<string, string>
+}
+
+export const MAX_SCOPE = { namespaces: 32, regions: 8, tags: 8 } as const
+const WORD = (max: number) => new RegExp(`^[a-z0-9]([a-z0-9-]{0,${max - 2}}[a-z0-9])?$`)
+const NAMESPACE = WORD(63)
+const REGION = WORD(40)
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+
+/**
+ * The named fields of a scope, each value checked and cut: a value that is not of the shape (or looks like a secret) is left out, the
+ * lists are cut to their limits. Never throws, and takes nothing but `namespaces`, `regions` and `tags`.
+ */
+export function scopeOf(value: unknown): ScopeValue {
+  const out: ScopeValue = { namespaces: [], regions: [], tags: {} }
+  if (!isRecord(value)) return out
+  const words = (list: unknown, shape: RegExp, max: number) => {
+    if (!Array.isArray(list)) return []
+    const kept = new Set<string>()
+    for (const w of list.slice(0, 200)) if (typeof w === 'string' && shape.test(w) && findSecret(w) === null) kept.add(w)
+    return [...kept].sort().slice(0, max)
+  }
+  out.namespaces = words(value.namespaces, NAMESPACE, MAX_SCOPE.namespaces)
+  out.regions = words(value.regions, REGION, MAX_SCOPE.regions)
+  if (isRecord(value.tags)) {
+    for (const [k, v] of Object.entries(value.tags).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      if (Object.keys(out.tags).length >= MAX_SCOPE.tags) break
+      const key = k.trim()
+      if (typeof v !== 'string' || key.length === 0 || key.length > 128 || v.length > 256 || CONTROL.test(key) || CONTROL.test(v)) continue
+      if (findSecret(key) !== null || findSecret(v) !== null || findSecret(`${key}=${v}`) !== null) continue
+      out.tags[key] = v.trim()
+    }
+  }
+  return out
+}
+
+/** The scope is the whole record when it names nothing. */
+export const isWholeRecord = (s: ScopeValue): boolean => s.namespaces.length === 0 && s.regions.length === 0 && Object.keys(s.tags).length === 0
+
+/** A certificate authority fingerprint as the application writes it (`SHA256:<printed digest>`), or null. */
+export function authorityOf(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 7 && value.length <= 200 && value.startsWith('SHA256:') && /^[\x21-\x7e]+$/.test(value) ? value : null
+}
 
 const t = registrySystem
 const h = registryHost
@@ -109,6 +174,7 @@ async function upsertHost(conn: Conn, row: typeof registryHost.$inferInsert): Pr
   const nameWins = greater(['name_at', 'name_item'], [h.nameAt, h.nameItem])
   const seenWins = greater(['last_seen_at', 'last_seen_item'], [h.lastSeenAt, h.lastSeenItem])
   const givenWins = laterSet('given_name', h.givenNameAt, h.givenNameItem)
+  const kindWins = sql`excluded."kind_item" is not null and (${h.kindItem} is null or (excluded."kind_at", excluded."kind_item") < (${h.kindAt}, ${h.kindItem}))`
   await conn
     .insert(registryHost)
     .values(row)
@@ -126,6 +192,12 @@ async function upsertHost(conn: Conn, row: typeof registryHost.$inferInsert): Pr
         lastSeenDeviceId: pick(seenWins, 'last_seen_device_id', h.lastSeenDeviceId),
         lastSeenItem: pick(seenWins, 'last_seen_item', h.lastSeenItem),
         lastSeenAt: pick(seenWins, 'last_seen_at', h.lastSeenAt),
+        // The kind and the provider come from the earliest `host_created` (the one that has an item); a record seen only
+        // through other items is a host until it arrives, and the arrival replaces that whichever came first.
+        kind: pick(kindWins, 'kind', h.kind),
+        provider: pick(kindWins, 'provider', h.provider),
+        kindAt: pick(kindWins, 'kind_at', h.kindAt),
+        kindItem: pick(kindWins, 'kind_item', h.kindItem),
       },
     })
 }
@@ -139,20 +211,29 @@ export interface PlacementWrite {
   item: number
 }
 
+/** The row of a write: an unassignment also records when the placement ended (the latest one counts). */
+type Reduced = PlacementWrite & { endedAt: Date | null; endedItem: number | null }
+
 /**
  * Writes placements; per (host, system) the later (`at`, `item`) wins, so the rows do not depend on the order of
  * arrival. Several writes of one pair in `rows` are reduced to the latest first (an upsert may not touch a row twice).
  * Shared by this fold and the knowledge-base fold (old stations place hosts through their facts).
  */
 export async function upsertPlacements(conn: Conn, rows: PlacementWrite[]): Promise<void> {
-  const latest = new Map<string, PlacementWrite>()
+  const latest = new Map<string, Reduced>()
+  const after = (a: { at: Date; item: number }, b: { at: Date; item: number }) => a.at > b.at || (a.at.getTime() === b.at.getTime() && a.item > b.item)
   for (const row of rows) {
     const key = `${row.hostId}\u0000${row.systemId}`
     const known = latest.get(key)
-    if (!known || row.at > known.at || (row.at.getTime() === known.at.getTime() && row.item > known.item)) latest.set(key, row)
+    // An earlier unassignment in the batch is still the end of the placement, even when a later write assigns it again.
+    const ended = !row.assigned ? { endedAt: row.at, endedItem: row.item } : { endedAt: null, endedItem: null }
+    const end = !known ? ended : ended.endedAt && (!known.endedAt || after({ at: ended.endedAt, item: ended.endedItem! }, { at: known.endedAt, item: known.endedItem! })) ? ended : { endedAt: known.endedAt, endedItem: known.endedItem }
+    if (!known || after(row, known)) latest.set(key, { ...row, ...end })
+    else latest.set(key, { ...known, ...end })
   }
   const p = registryPlacement
   const wins = greater(['at', 'item'], [p.at, p.item])
+  const endedWins = sql`excluded."ended_item" is not null and (${p.endedItem} is null or (excluded."ended_at", excluded."ended_item") > (${p.endedAt}, ${p.endedItem}))`
   const all = [...latest.values()]
   for (let i = 0; i < all.length; i += 400) {
     await conn
@@ -160,7 +241,10 @@ export async function upsertPlacements(conn: Conn, rows: PlacementWrite[]): Prom
       .values(all.slice(i, i + 400))
       .onConflictDoUpdate({
         target: [p.hostId, p.systemId],
-        set: { assigned: pick(wins, 'assigned', p.assigned), at: pick(wins, 'at', p.at), item: pick(wins, 'item', p.item) },
+        set: {
+          assigned: pick(wins, 'assigned', p.assigned), at: pick(wins, 'at', p.at), item: pick(wins, 'item', p.item),
+          endedAt: pick(endedWins, 'ended_at', p.endedAt), endedItem: pick(endedWins, 'ended_item', p.endedItem),
+        },
       })
   }
 }
@@ -233,9 +317,45 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
       case 'host_created': {
         if (!hostId) break
         const name = clip(p.machine_name, 255)
-        await upsertHost(conn, hostRow(name ? { machineName: name, nameAt: at, nameItem: item.id } : {}))
+        // `record_kind` and `provider` are absent for a machine. Only the two named kinds and providers are taken.
+        const kind: RecordKind = RECORD_KINDS.find((k) => k === p.record_kind) ?? 'host'
+        const provider = kind === 'host' ? null : (PROVIDERS.find((v) => v === p.provider) ?? null)
+        await upsertHost(conn, hostRow({ ...(name ? { machineName: name, nameAt: at, nameItem: item.id } : {}), kind, provider, kindAt: at, kindItem: item.id }))
         await addFingerprints(conn, hostId, p.fingerprints)
         await addAddress(conn, hostId, p.address, at)
+        break
+      }
+      case 'cluster_authority_added': {
+        const authority = authorityOf(p.authority)
+        if (!hostId) break
+        await upsertHost(conn, hostRow({}))
+        if (authority) await conn.insert(registryAuthority).values({ hostId, authority }).onConflictDoNothing()
+        break
+      }
+      case 'placement_scope_set': {
+        if (!hostId || !systemId) break
+        await upsertHost(conn, hostRow({}))
+        const scope = scopeOf(p.scope)
+        const row = { hostId, systemId, namespaces: scope.namespaces, regions: scope.regions, tags: scope.tags, at, item: item.id }
+        const r = registryScope
+        const wins = greater(['at', 'item'], [r.at, r.item])
+        await conn.insert(registryScope).values(row).onConflictDoUpdate({
+          target: [r.hostId, r.systemId],
+          set: { namespaces: pick(wins, 'namespaces', r.namespaces), regions: pick(wins, 'regions', r.regions), tags: pick(wins, 'tags', r.tags), at: pick(wins, 'at', r.at), item: pick(wins, 'item', r.item) },
+        })
+        break
+      }
+      case 'production_mark_set': {
+        // `system_id` absent or null: the mark of the whole record. `mark` null: the person removed it; another value is not a mark.
+        const mark = p.mark === null ? null : p.mark === 'suggested' || p.mark === 'confirmed' ? p.mark : undefined
+        if (!hostId || mark === undefined) break
+        await upsertHost(conn, hostRow({}))
+        const r = registryProduction
+        const wins = greater(['at', 'item'], [r.at, r.item])
+        await conn.insert(registryProduction).values({ hostId, systemId: systemId ?? RECORD_LEVEL, mark, at, item: item.id }).onConflictDoUpdate({
+          target: [r.hostId, r.systemId],
+          set: { mark: pick(wins, 'mark', r.mark), at: pick(wins, 'at', r.at), item: pick(wins, 'item', r.item) },
+        })
         break
       }
       case 'host_deleted': {
@@ -385,6 +505,8 @@ export async function purgeSystems(conn: Conn, systemIds: string[]): Promise<voi
   await conn.delete(kbSystemUser).where(inArray(kbSystemUser.systemId, systemIds))
   await conn.delete(kbSystem).where(inArray(kbSystem.systemId, systemIds))
   await conn.delete(registryPlacement).where(inArray(registryPlacement.systemId, systemIds))
+  await conn.delete(registryScope).where(inArray(registryScope.systemId, systemIds))
+  await conn.delete(registryProduction).where(inArray(registryProduction.systemId, systemIds))
   await conn.delete(registrySystem).where(inArray(registrySystem.systemId, systemIds))
   await conn.delete(beadsIssue).where(inArray(beadsIssue.systemId, systemIds))
   await conn.delete(beadsDatabase).where(inArray(beadsDatabase.systemId, systemIds))
@@ -445,7 +567,7 @@ export async function purgeHosts(conn: Conn, hostIds: string[], items: number[] 
   await conn.delete(kbNote).where(inArray(kbNote.documentId, documents))
   await conn.delete(kbDocumentVersion).where(inArray(kbDocumentVersion.documentId, documents))
   await conn.delete(kbHost).where(inArray(kbHost.hostId, hostIds))
-  for (const table of [registryPlacement, registryReach, registryAddress, registryFingerprint, registryHost]) await conn.delete(table).where(inArray(table.hostId, hostIds))
+  for (const table of [registryPlacement, registryScope, registryProduction, registryAuthority, registryReach, registryAddress, registryFingerprint, registryHost]) await conn.delete(table).where(inArray(table.hostId, hostIds))
   await conn.update(syncItem).set({ payload: sql`jsonb_strip_nulls(jsonb_build_object('purged', true, 'at', ${p}->'at', 'system_id', ${p}->'system_id'))` }).where(about)
 }
 

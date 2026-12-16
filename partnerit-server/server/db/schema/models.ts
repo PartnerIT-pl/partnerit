@@ -366,6 +366,15 @@ export const registryHost = pgTable(
     lastSeenItem: bigint('last_seen_item', { mode: 'number' }).notNull(),
     lastSeenUserId: text('last_seen_user_id').notNull(),
     lastSeenDeviceId: text('last_seen_device_id').notNull(),
+    /**
+     * What the record is: `host` (a machine), `cluster` or `cloud_account`. It comes from the `host_created` item of the
+     * earliest (`kind_at`, `kind_item`); a record whose creation has not arrived is a `host` with no `kind_item`.
+     */
+    kind: text('kind').notNull().default('host'),
+    /** Who runs a cluster or an account: `aws`, `azure` or `gcp`; null for a machine and for a cluster of one's own. */
+    provider: text('provider'),
+    kindAt: timestamp('kind_at'),
+    kindItem: bigint('kind_item', { mode: 'number' }),
   },
 )
 
@@ -383,8 +392,58 @@ export const registryPlacement = pgTable(
     assigned: boolean('assigned').notNull(),
     at: timestamp('at').notNull(),
     item: bigint('item', { mode: 'number' }).notNull(),
+    /**
+     * The latest (`ended_at`, `ended_item`) of an unassignment of the pair. The scope and the mark of a placement end with
+     * its `host_unassigned` (as in the application), so a scope or a mark counts only when it is later than this.
+     */
+    endedAt: timestamp('ended_at'),
+    endedItem: bigint('ended_item', { mode: 'number' }),
   },
   (t) => [primaryKey({ columns: [t.hostId, t.systemId] }), index('registry_placement_system_idx').on(t.systemId)],
+)
+
+/** A certificate authority (`SHA256:...`) a cluster's API server was seen with: a set, and only a hint of the identity. */
+export const registryAuthority = pgTable(
+  'registry_authority',
+  { hostId: text('host_id').notNull(), authority: text('authority').notNull() },
+  (t) => [primaryKey({ columns: [t.hostId, t.authority] })],
+)
+
+/**
+ * The scope of a placement of a cluster or an account (`placement_scope_set`): the whole scope, the latest (`at`, `item`)
+ * of the pair wins. Empty lists are the whole record. It counts only while it is later than the placement's
+ * `ended_at` / `ended_item` (see `registryPlacement`).
+ */
+export const registryScope = pgTable(
+  'registry_scope',
+  {
+    hostId: text('host_id').notNull(),
+    systemId: text('system_id').notNull(),
+    namespaces: jsonb('namespaces').notNull().default([]),
+    regions: jsonb('regions').notNull().default([]),
+    /** `{key: value}`. */
+    tags: jsonb('tags').notNull().default({}),
+    at: timestamp('at').notNull(),
+    item: bigint('item', { mode: 'number' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.hostId, t.systemId] }), index('registry_scope_system_idx').on(t.systemId)],
+)
+
+/**
+ * The mark "production" of a record (`system_id` is the nil UUID) or of a placement (`production_mark_set`): `suggested`,
+ * `confirmed` or null when it was removed; the latest (`at`, `item`) of the pair wins. A placement's mark counts only while
+ * it is later than the placement's `ended_at` / `ended_item`.
+ */
+export const registryProduction = pgTable(
+  'registry_production',
+  {
+    hostId: text('host_id').notNull(),
+    systemId: text('system_id').notNull(),
+    mark: text('mark'),
+    at: timestamp('at').notNull(),
+    item: bigint('item', { mode: 'number' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.hostId, t.systemId] }), index('registry_production_system_idx').on(t.systemId)],
 )
 
 /** A public fingerprint of a host (an SSH host key's SHA256, an RDP certificate's). */

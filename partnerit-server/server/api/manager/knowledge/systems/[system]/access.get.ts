@@ -7,6 +7,7 @@ import { listAccess } from '../../../../../lib/manager/knowledge'
 //   reached_from:[text], last_used, retired, winner (person, configuration, connection or agent: where the entry's identifying field comes from),
 //   conflict, differs:[{field, value, kind, date, basis}] (values that lost to the winning one), outdated:{reason:"gone", since}|null (a collector
 //   no longer finds it in the host's configuration), needs_confirmation (the identifying field rests on an agent or an unconfirmed collector),
-//   updated, sources:[{field, kind, value, date, basis, confidence, fact_id, author, gone_at}] (every fact that gives a field, the winner first)}]}]
+//   binding (null for a machine's entry; for a context of a cluster or a profile of a cloud account: {core, config, context|profile, server, region, identity, login, rights
+//   (reduced to the system's scope), client_version, state, verified_at, label}), updated, sources:[{field, kind, value, date, basis, confidence, fact_id, author, gone_at}] (every fact that gives a field, the winner first)}]}]
 //   (only hosts that have an entry). 404 when there is no such system.
 export default defineEventHandler((event) => manage(event, (scope) => listAccess(scope, pathParam(event, 'system'), getQuery(event))))

@@ -5,10 +5,13 @@ import { BadRequest, describe, NotFound } from '../../../../lib/registry'
 // recorded (who, device, system, when) for the managers (GET /api/manager/knowledge/downloads), except a first page asked with `refresh=1` by a device that
 // has a record of this system already (the periodic refresh of an attached system; any other value of `refresh` is a 400).
 // Answer: {"v":1, system:{system_id, name, prefix, area, collision, first_seen_at, last_seen_at},
-//   hosts:[{host_id, machine_name, addresses, fingerprints:[{kind, algorithm, value}], last_seen_at,
+//   hosts:[{host_id, kind (host|cluster|cloud_account), provider (aws|azure|gcp|null), identity (null for a host; confirmed|not_confirmed for a cluster or an account), authorities:[SHA256:…]
+//   (certificate authorities of a cluster), scope (null for a host; for a cluster or an account this system's part of it: {namespaces, regions, tags}, all empty = the whole record),
+//   production (null for a host; {record, placement, confirmed}: the marks suggested|confirmed|null of the record and of its placement in this system),
+//   machine_name, addresses, fingerprints:[{kind, algorithm, value}] (only of the kinds that fit the record), last_seen_at,
 //   reachable_from:[{instance, host, account, last_connected_at}] (the cores that connected to the host record, newest first)}] (the host records placed
 //   in this system now, at most 1000),
-//   facts:{items:[{fact_id, host_id, key, value, collector, command, collected_at, confidence, supersedes,
+//   facts:{items:[ (of a cluster or an account only what the scope of its placement covers: namespaces, regions, tags; the rights of a context are reduced to those namespaces){fact_id, host_id, key, value, collector, command, collected_at, confidence, supersedes,
 //   device:{id,name}}], page, limit (1 to 500, default 500), total} (the current facts that are not gone, by host and key),
 //   notes:[{note_id, document_id, kind, text, basis, author, created_at, refs, revision, edited_at, deleted_at}] (the current version of each; a note the person deleted has
 //   its deleted_at and no text, so that the device deletes its copy; of `system:<id>` and the notes its hosts have in this system, never

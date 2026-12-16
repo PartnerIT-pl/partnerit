@@ -46,15 +46,17 @@ pub struct Config {
     pub kb_batch: usize,
     pub registry_batch: usize,
     /// Keep back what is about clusters and cloud accounts (their records, placements, scopes and marks in the registry;
-    /// their facts, notes and documents in the knowledge base). The server does not know these kinds yet and would
-    /// store them as hosts. What is kept back is remembered in the cursor file and is sent by the first feeder that
-    /// is opened with `false`: package 3b (job-iwj4) changes the default, and nobody has to do anything else.
+    /// their facts, notes and documents in the knowledge base). Off by default since the server folds these kinds (package
+    /// 3b, job-iwj4.8): it is for a core that must not send them (a test, or a core pointed at a server that predates them: such a
+    /// server keeps the items and folds them after its upgrade, so holding is not needed for that either). What is
+    /// kept back is remembered in the cursor file and is sent by the first feeder that is opened with `false`, so a core that
+    /// held them before this default changed sends them with its next start and nobody has to do anything else.
     pub hold_other_kinds: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { audit_batch: 200, beads_batch: 200, kb_batch: 200, registry_batch: 200, hold_other_kinds: true }
+        Config { audit_batch: 200, beads_batch: 200, kb_batch: 200, registry_batch: 200, hold_other_kinds: false }
     }
 }
 

@@ -605,7 +605,7 @@ await inRollback(async (tx) => {
     regItem('dev-hd-a', 'host_assigned', '2026-12-16T13:00:01Z', { host_id: HN, system_id: SH }),
   ]
   const tables = async (tx: any) => {
-    const of = async (table: any, column: any, list: string[]) => (await tx.select().from(table).where(inArray(column, list))).map((r: any) => JSON.stringify({ ...r, itemId: undefined, item: undefined, lastSeenItem: undefined, nameItem: undefined, createdItem: undefined, deletedItem: undefined, number: undefined, firstSeenAt: r.firstSeenAt, lastSeenAt: r.lastSeenAt })).sort()
+    const of = async (table: any, column: any, list: string[]) => (await tx.select().from(table).where(inArray(column, list))).map((r: any) => JSON.stringify({ ...r, itemId: undefined, item: undefined, lastSeenItem: undefined, nameItem: undefined, createdItem: undefined, deletedItem: undefined, kindItem: undefined, endedItem: undefined, number: undefined, firstSeenAt: r.firstSeenAt, lastSeenAt: r.lastSeenAt })).sort()
     const all = [HD, HO, HN]
     return {
       hosts: await of(registryHost, registryHost.hostId, all), addresses: await of(registryAddress, registryAddress.hostId, all), fingerprints: await of(registryFingerprint, registryFingerprint.hostId, all),

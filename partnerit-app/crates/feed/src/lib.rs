@@ -35,8 +35,8 @@
 //!    items (acknowledged items are kept for the retention time).
 //! 4. A source never loses an item. What cannot be sent as it is (too large, a secret) is sent as a *stub* that keeps
 //!    the identity, so the queue holds exactly one item per source item and the fold of point 3 is exact.
-//! 5. One exception waits: what is about clusters and cloud accounts stays here until the server can store them
-//!    ([`Config::hold_other_kinds`]). The cursor moves past such a change and remembers its number as *held*, so the hosts
+//! 5. One exception can wait: what is about clusters and cloud accounts stays here when the feeder is opened with
+//!    [`Config::hold_other_kinds`] (off by default since the server folds them). The cursor moves past such a change and remembers its number as *held*, so the hosts
 //!    behind it are not delayed. The numbers of the two change lists have no gaps, so the fold still is exact: a number
 //!    missing between two items of the queue is a held one.
 //!

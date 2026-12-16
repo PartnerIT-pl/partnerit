@@ -32,8 +32,8 @@
 use std::time::Duration;
 
 use partnerit_kb::{Catalog, Confidence, DocumentWrite, HostInfo, ImportReport, ImportSet, ImportedAgentFact, ImportedFact, ImportedNote, Kb, NoteDocument, NoteKind, SystemInfo, Target, Value};
-use partnerit_sync::{DescriptionPages, LookupRequest, RegistryClient, RemoteSystem, SystemDescription, TokenSource, TransportError, WireFingerprint, AGENT_FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE};
-use partnerit_systems::{Adoption, FingerprintKind, Host, Reach, Registry, System};
+use partnerit_sync::{DescriptionPages, LookupCluster, LookupRequest, RegistryClient, RemoteSystem, SystemDescription, TokenSource, TransportError, WireFingerprint, AGENT_FACTS_MAX_PAGE, LOOKUP_MAX_FINGERPRINTS, NOTES_MAX_PAGE};
+use partnerit_systems::{Adoption, FingerprintKind, Host, Reach, RecordKind, Registry, System};
 use serde::Serialize;
 
 /// Timeout of one request of the download side.
@@ -169,17 +169,20 @@ pub fn catalog_of(registry: &Registry) -> Catalog {
 
 /// Asks the server which systems hold a host with one of the fingerprints of `host`. See [`Lookup`].
 pub fn lookup_host(client: &RegistryClient, tokens: &dyn TokenSource, registry: &Registry, host: &Host) -> Lookup {
-    if !host.is_host() {
-        // The server refuses a fingerprint kind it does not know, and it holds no such record yet (package 3b).
-        return Lookup::NotKnownNow { reason: format!("a {} is not synchronised with the server yet", host.kind.label()) };
-    }
-    if host.fingerprints.is_empty() {
+    // A record is found by its fingerprints, which find only a record of their own kind (a cluster is never taken for a machine). A cluster
+    // whose UID could not be read has none: it is asked about by its address and certificate authority together, and what the server
+    // answers is a candidate. The name of a cluster or an account is a label and is not sent as evidence.
+    let cluster = (host.fingerprints.is_empty() && host.kind == RecordKind::Cluster)
+        .then(|| Some(LookupCluster { address: host.addresses.first()?.address.clone(), authority: host.authorities.first()?.clone() }))
+        .flatten();
+    if host.fingerprints.is_empty() && cluster.is_none() {
         return Lookup::Unknown;
     }
     let request = LookupRequest {
         v: 1,
         fingerprints: host.fingerprints.iter().take(LOOKUP_MAX_FINGERPRINTS).map(|f| WireFingerprint { kind: kind_name(f.kind).into(), value: f.value.clone(), algorithm: None }).collect(),
-        machine_name: host.machine_name.clone(),
+        machine_name: host.is_host().then(|| host.machine_name.clone()).flatten(),
+        cluster,
     };
     let answer = match with_token(tokens, |t| client.lookup(t, &request)) {
         Ok(a) => a,

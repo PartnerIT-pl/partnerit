@@ -15,6 +15,17 @@ export const ACCESS_PROTOCOLS = ['ssh', 'rdp', 'vnc', 'web'] as const
 export const ACCESS_FIELDS = ['address', 'port', 'display', 'url', 'product', 'label', 'account', 'domain', 'via', 'reached_from', 'last_used', 'retired'] as const
 const MAX_ID = 32
 
+/** The protocols whose entries are bindings: the context (or profile) with which one core reaches a cluster (or a cloud account). */
+export const BINDING_PROTOCOLS = ['k8s', 'cloud'] as const
+export const isBindingProtocol = (protocol: string): boolean => (BINDING_PROTOCOLS as readonly string[]).includes(protocol)
+const K8S_FIELDS = ['core', 'config', 'context', 'server', 'identity', 'rights', 'client_version', 'state', 'verified_at', 'label', 'last_used', 'retired'] as const
+const CLOUD_FIELDS = ['core', 'config', 'profile', 'region', 'identity', 'login', 'state', 'verified_at', 'label', 'last_used', 'retired'] as const
+/** The fields an entry of `protocol` can have, in the order the view lists them. */
+export const accessFields = (protocol: string): readonly string[] => (protocol === 'k8s' ? K8S_FIELDS : protocol === 'cloud' ? CLOUD_FIELDS : ACCESS_FIELDS)
+const BINDING_STATES = ['ok', 'login_expired', 'unreachable', 'moved', 'ambiguous']
+const LOGINS = ['sso', 'role', 'instance', 'static', 'process', 'unknown']
+const MAX_RIGHTS_BYTES = 300
+
 /** Who wrote a fact of the family; it decides which fields are allowed. */
 export type AccessWriter = 'agent' | 'person' | 'connection' | 'configuration'
 
@@ -52,7 +63,7 @@ export function parseAccessKey(key: string): AccessKey | null {
   if (close < 0) return null
   const id = tail.slice(0, close)
   const field = tail.slice(close + 2)
-  if (!CHANNEL.test(protocol) || !validId(id) || !(ACCESS_FIELDS as readonly string[]).includes(field)) return null
+  if (!CHANNEL.test(protocol) || !validId(id) || !accessFields(protocol).includes(field)) return null
   return { protocol, id, field }
 }
 
@@ -121,6 +132,7 @@ export function checkAccessFact(key: string, value: unknown, writer: AccessWrite
   const v: FactValue | null = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : Array.isArray(value) && value.every((i) => typeof i === 'string') ? (value as string[]) : null
   if (v === null || findSecret(v)) return null
   const { protocol, field } = parsed
+  if (isBindingProtocol(protocol)) return checkBindingFact(field, v, writer)
   if (field === 'retired' && writer !== 'person') return null
   if ((field === 'reached_from' || field === 'last_used') && writer !== 'connection') return null
   if (field === 'port' && protocol === 'web') return null
@@ -160,6 +172,76 @@ export function checkAccessFact(key: string, value: unknown, writer: AccessWrite
       return typeof v === 'boolean' ? v : text === 'true' ? true : text === 'false' ? false : null
     case 'last_used':
       return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null
+    default:
+      return null
+  }
+}
+
+const bindingName = (s: string): boolean => /^[a-z0-9-]{1,63}$/.test(s)
+
+/**
+ * A fact of a binding (protocol `k8s` or `cloud`), as the application checks it (`check_fact` in crates/kb/src/access.rs). Only
+ * the core's own check writes the fields that only it can know; a collected fact of these protocols is that check's (the application
+ * writes it under the collector `connection.<protocol>`). Only names, paths, reduced addresses and short words are taken: the value of
+ * a field is cut to its shape, never to a part of a longer text, so half of a secret cannot get through.
+ */
+function checkBindingFact(field: string, v: FactValue, writer: AccessWriter): FactValue | null {
+  const check = writer === 'connection' || writer === 'configuration'
+  const asPerson = writer === 'person'
+  if (field === 'retired' && !asPerson) return null
+  if (field === 'label' && check) return null
+  if (['server', 'identity', 'rights', 'client_version', 'state', 'verified_at', 'last_used'].includes(field) && !check) return null
+  const t = scalarText(v)
+  if (t === null) return null
+  switch (field) {
+    case 'core':
+      return oneLine(t, 300)
+    case 'config': {
+      // Where the file is, never what is in it.
+      const drive = t[1] === ':' && (t[2] === '\\' || t[2] === '/')
+      return t.startsWith('/') || t.startsWith('~/') || t.startsWith('\\\\') || drive ? oneLine(t, 500) : null
+    }
+    case 'context':
+    case 'profile':
+    case 'label':
+      return oneLine(t, field === 'label' ? 100 : 200)
+    case 'server': {
+      const reduced = reduceUrl(t)
+      return reduced !== null && !findSecret(reduced) ? reduced : null
+    }
+    case 'region':
+      return bindingName(t) ? t : null
+    case 'identity': {
+      let id = oneLine(t, 300)
+      if (id === null) return null
+      // `arn:aws:sts::<account>:assumed-role/<role>/<session>`: the session name changes with every login and may be a person's.
+      if (id.startsWith('arn:')) id = id.split(':').slice(5).join(':')
+      if (id.startsWith('assumed-role/')) id = `assumed-role/${id.slice('assumed-role/'.length).split('/')[0] ?? ''}`
+      return id.length > 0 ? id : null
+    }
+    case 'rights': {
+      const parts = t.split(';').map((p) => p.trim()).filter((p) => p.length > 0)
+      const part = (p: string) => {
+        const i = p.indexOf(':')
+        const name = i < 0 ? '' : p.slice(0, i)
+        const rest = i < 0 ? '' : p.slice(i + 1)
+        return bindingName(name) && rest.trim().length > 0 && /^[A-Za-z0-9 ,\-_*/.]+$/.test(rest)
+      }
+      // Refused, not cut: half a list of rights would read as the whole of it.
+      return (t === 'cluster-admin' || (parts.length > 0 && parts.every(part))) && Buffer.byteLength(t) <= MAX_RIGHTS_BYTES ? parts.join('; ') : null
+    }
+    case 'client_version':
+      return t.length > 0 && t.length <= 64 && /^[A-Za-z0-9 .+\-_]+$/.test(t) ? t : null
+    case 'state':
+      return BINDING_STATES.includes(t) ? t : null
+    case 'login':
+      return LOGINS.includes(t) ? t : null
+    case 'verified_at':
+      return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/.test(t) ? t : null
+    case 'last_used':
+      return /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : null
+    case 'retired':
+      return typeof v === 'boolean' ? v : t === 'true' ? true : t === 'false' ? false : null
     default:
       return null
   }
@@ -220,6 +302,24 @@ export interface AccessEntry {
   outdated: { reason: 'gone'; since: string } | null
   needs_confirmation: boolean
   updated: string
+  /** For the protocols `k8s` and `cloud` only: how one core reaches the record. */
+  binding: AccessBinding | null
+}
+
+/** What only an entry of the protocols `k8s` and `cloud` has. For a reader of one system reduce `rights` with `rightsInScope`. */
+export interface AccessBinding {
+  core: string | null
+  config: string | null
+  context: string | null
+  server: string | null
+  profile: string | null
+  region: string | null
+  identity: string | null
+  login: string | null
+  rights: string | null
+  client_version: string | null
+  state: string | null
+  verified_at: string | null
 }
 
 interface Candidate extends AccessFactInput {
@@ -270,13 +370,14 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
     }
     const goneSince = cands.reduce<Date | null>((m, c) => (c.goneAt && (!m || c.goneAt > m) ? c.goneAt : m), null)
     const liveConfiguration = cands.some((c) => c.kind === 'configuration' && !c.goneAt)
-    const identifying = protocol === 'web' ? ['url', 'address', 'port', 'display'] : ['port', 'display', 'address', 'url']
+    const identifying = protocol === 'web' ? ['url', 'address', 'port', 'display']
+      : protocol === 'k8s' ? ['context', 'config', 'server', 'core'] : protocol === 'cloud' ? ['profile', 'config', 'region', 'core'] : ['port', 'display', 'address', 'url']
     const winnerField = identifying.find((f) => winners.has(f))
     const reached = winners.get('reached_from')?.value
     const sources: AccessSource[] = cands.map((c) => ({
       field: c.field, kind: c.kind, value: c.value, date: iso(c.at), basis: c.basis, confidence: c.confidence, fact_id: c.factId, author: c.author, gone_at: c.goneAt ? iso(c.goneAt) : null,
     }))
-    const order = (f: string) => (ACCESS_FIELDS as readonly string[]).indexOf(f)
+    const order = (f: string) => accessFields(protocol).indexOf(f)
     // The winner of each field first, in the order of the fields.
     sources.sort((a, b) => order(a.field) - order(b.field) || Number(winners.get(a.field)!.factId !== a.fact_id) - Number(winners.get(b.field)!.factId !== b.fact_id))
     out.push({
@@ -285,8 +386,11 @@ export function groupAccess(facts: AccessFactInput[], includeRetired = false): A
       domain: text('domain'), via: text('via'), reached_from: Array.isArray(reached) ? (reached as string[]) : [], last_used: text('last_used'), retired,
       sources, winner: winnerField ? winners.get(winnerField)!.kind : null, conflict: differs.length > 0, differs,
       outdated: goneSince && !liveConfiguration ? { reason: 'gone', since: iso(goneSince) } : null,
-      needs_confirmation: ['address', 'port', 'display', 'url'].some((f) => winners.has(f) && [2, 3].includes(winners.get(f)!.rank)),
+      needs_confirmation: identifying.some((f) => winners.has(f) && [2, 3].includes(winners.get(f)!.rank)),
       updated: iso(new Date(Math.max(...cands.map((c) => c.at.getTime())))),
+      binding: isBindingProtocol(protocol)
+        ? { core: text('core'), config: text('config'), context: text('context'), server: text('server'), profile: text('profile'), region: text('region'), identity: text('identity'), login: text('login'), rights: text('rights'), client_version: text('client_version'), state: text('state'), verified_at: text('verified_at') }
+        : null,
     })
   }
   const known = (p: string) => {

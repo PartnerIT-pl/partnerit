@@ -90,8 +90,9 @@ fn cursor_file(dir: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(dir.join("feed/feed-cursor.json")).unwrap()).unwrap()
 }
 
+/// The holding feeder; the default sends everything since the server folds clusters and accounts (package 3b).
 fn small() -> Config {
-    Config { kb_batch: 2, registry_batch: 2, ..Config::default() }
+    Config { kb_batch: 2, registry_batch: 2, hold_other_kinds: true, ..Config::default() }
 }
 
 #[test]
@@ -146,8 +147,9 @@ fn a_crash_before_the_cursor_write_neither_loses_nor_repeats_what_is_held() {
         assert!(r.errors().iter().all(|(_, e)| **e == Error::Injected) && !r.errors().is_empty(), "{r:?}");
     };
     // Crashes while holding: the numbers missing in the queue are the held ones.
-    crash(Config::default());
-    let feeder = core.feeder(dir.path(), Config::default());
+    let holding = Config { hold_other_kinds: true, ..Config::default() };
+    crash(holding);
+    let feeder = core.feeder(dir.path(), holding);
     pump(&feeder);
     assert_eq!((core.mentions(&core.cluster), core.mentions(&core.account)), (0, 0));
     drop(feeder);
@@ -167,6 +169,6 @@ fn a_record_joined_into_another_is_still_known_as_a_cluster() {
     let other = core.registry.create_cluster(&ev, "shop-new", None).unwrap();
     core.fact(&other.id, "of the joined one");
     core.registry.merge_hosts(&core.cluster, &other.id).unwrap();
-    pump(&core.feeder(dir.path(), Config::default()));
+    pump(&core.feeder(dir.path(), Config { hold_other_kinds: true, ..Config::default() }));
     assert_eq!(core.mentions(&other.id), 0);
 }

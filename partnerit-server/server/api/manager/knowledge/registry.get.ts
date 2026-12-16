@@ -7,7 +7,7 @@ import { listRegistry } from '../../../lib/registry'
 // Answer: {"v":1, "items":[{system_id, name, prefix, area, adopted (the first upload was an attach, not a creation),
 //   knowledge (true when the caller can open the knowledge page of the system: knowledge exists for it and the caller may read it),
 //   created:{by (the application's user label), user, device, at}, first_seen_at, last_seen_at,
-//   hosts:[{host_id, machine_name, addresses, fingerprints:[{kind, algorithm, value}], last_seen_at, system_ids}] (the host
+//   hosts:[{host_id, kind (host|cluster|cloud_account), provider, identity, authorities, scope, production (as in the device download), machine_name, addresses, fingerprints:[{kind, algorithm, value}], last_seen_at, system_ids}] (the host
 //   records placed in this system now; `system_ids` are all the systems a record is placed in, in the order they were added;
 //   `duplicate_of`: the clones of the record, other records that share an SSH host key or RDP certificate with it under a
 //   different machine name, `[]` for none: `{host_id, machine_name, kinds:["ssh-host-key"|"rdp-certificate"]}` for a record

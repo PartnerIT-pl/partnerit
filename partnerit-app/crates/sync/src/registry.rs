@@ -5,9 +5,15 @@
 //! ```text
 //! POST /api/sync/registry/lookup
 //! {"v":1,"fingerprints":[{"kind":"ssh-host-key","value":"SHA256:..."}],"machine_name":"web01"}
+//!   the kinds are `ssh-host-key`, `rdp-certificate` (a machine), `k8s-cluster` (a cluster) and `cloud-account` (a cloud account); a
+//!   fingerprint finds only a record of its own kind. A cluster whose UID could not be read has none: it is asked about with
+//!   {"v":1,"cluster":{"address":"api.example.test:6443","authority":"SHA256:..."}} (both together; an address alone decides nothing)
 //! 200 {"v":1,"systems":[{"system_id","name","prefix","area","collision",
-//!       "hosts":[{"host_id","machine_name","same_machine_name","matched":[{"kind","value"}],"last_seen_at",
-//!                 "last_seen_by":{"user":{"id","name"},"device":{"id","name"}}}]}]}
+//!       "hosts":[{"host_id","record_kind","provider","machine_name","same_machine_name","matched":[{"kind","value"}],"matched_by",
+//!                 "last_seen_at","last_seen_by":{"user":{"id","name"},"device":{"id","name"}}}]}]}
+//!   `record_kind` is `host`, `cluster` or `cloud_account`; `matched_by` is `fingerprint` or `address_and_authority` (a candidate: the
+//!   cluster's identity is not confirmed); for a cluster or an account `same_machine_name` is always null: its name is a label
+//! (an older server sends neither field: a record is then a machine matched by fingerprint).
 //!
 //! GET /api/sync/registry/systems/<system id>?page=1&limit=500&notes_page=1&notes_limit=500&agent_facts_page=1&agent_facts_limit=500
 //! 200 {"v":1,"system":{"system_id","name","prefix","area","collision","first_seen_at","last_seen_at"},
@@ -58,6 +64,15 @@ pub struct LookupRequest {
     pub fingerprints: Vec<WireFingerprint>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine_name: Option<String>,
+    /// A cluster whose UID could not be read, by the API server's address and the fingerprint of its certificate authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<LookupCluster>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LookupCluster {
+    pub address: String,
+    pub authority: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
@@ -78,6 +93,14 @@ pub struct SeenBy {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MatchedHost {
     pub host_id: String,
+    /// `host`, `cluster` or `cloud_account`; absent from an older server's answer, whose records are all machines.
+    #[serde(default)]
+    pub record_kind: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// `fingerprint`, or `address_and_authority` for a cluster whose identity is not confirmed (a candidate, not the same cluster).
+    #[serde(default)]
+    pub matched_by: Option<String>,
     #[serde(default)]
     pub machine_name: Option<String>,
     /// Whether the server's machine name equals the one asked about; `None` when either is unknown.
@@ -134,6 +157,23 @@ pub struct SystemHeader {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RemoteHost {
     pub host_id: String,
+    /// `host`, `cluster` or `cloud_account`; absent from an older server's answer. A core that does not read the field takes the
+    /// record for a machine, and such a record never shares a fingerprint with one (a cluster's fingerprints are of other kinds).
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// For a cluster or an account: `confirmed` or `not_confirmed`.
+    #[serde(default)]
+    pub identity: Option<String>,
+    /// For a cluster or an account: this system's part of it, `{namespaces, regions, tags}`; an empty one is the whole record.
+    #[serde(default)]
+    pub scope: Option<Value>,
+    /// For a cluster or an account: `{record, placement, confirmed}`, the marks "production".
+    #[serde(default)]
+    pub production: Option<Value>,
+    #[serde(default)]
+    pub authorities: Vec<String>,
     #[serde(default)]
     pub machine_name: Option<String>,
     #[serde(default)]

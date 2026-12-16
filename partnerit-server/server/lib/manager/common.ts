@@ -53,7 +53,7 @@ export const registryVisible = (scope: Scope): SQL | undefined =>
     )
 
 /** The host records the caller may read the name of: all for a manager; for an operator those they uploaded facts about or last saw, and those placed in a system they may read. */
-const hostRecordsVisible = (scope: Scope): SQL | undefined =>
+export const hostRecordsVisible = (scope: Scope): SQL | undefined =>
   scope.all
     ? undefined
     : or(

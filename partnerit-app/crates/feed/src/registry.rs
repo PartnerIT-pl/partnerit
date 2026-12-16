@@ -36,9 +36,10 @@
 //! ```
 //!
 //! A server that does not know a kind stores the item and does not fold it, and folds it after its upgrade (the rebuild). So
-//! with an older server an edited value keeps its old form there, and a deleted host only leaves its systems.
+//! with an older server an edited value keeps its old form there, a deleted host only leaves its systems, and a cluster or an account
+//! is a record without fingerprints until the upgrade.
 //!
-//! Clusters and cloud accounts (held back until the server knows them, see the crate documentation) add: `record_kind`
+//! Clusters and cloud accounts (the server folds them since package 3b; `Config::hold_other_kinds` can keep them back) add: `record_kind`
 //! (`cluster`, `cloud_account`) and `provider` in `host_created`, where `address` is `null` for an account; fingerprints
 //! of the kinds `k8s-cluster` and `cloud-account`; and
 //!

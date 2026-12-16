@@ -18,11 +18,12 @@
 //
 // Device answers (lookup, download) are versioned (`v: 1`) and bounded. Stored payloads passed the intake's secret
 // check; nothing here adds text a client did not upload.
-import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNotNull, isNull, ne, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Db } from './db'
-import { kbAgentFact, kbFact, kbNote, kbSystem, kbSystemUser, registryAddress, registryDownload, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../db/schema'
-import { FINGERPRINT_KINDS } from './models/registry'
+import { kbAgentFact, kbFact, kbNote, kbSystem, kbSystemUser, registryAddress, registryAuthority, registryDownload, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../db/schema'
+import { FINGERPRINT_KINDS, FINGERPRINT_RECORD_KIND, authorityOf, type RecordKind } from './models/registry'
+import { identityOf, isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope, type Placed } from './clusters'
 import { isRecord } from './models/util'
 import { namesOf, NotFound, refNamesOf, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, pageOf, ParamError, text, type Query } from './manager/params'
@@ -83,12 +84,14 @@ export async function collisionsOf(db: Db, systemIds: string[], options: { share
       .innerJoin(ha, eq(ha.hostId, fa.hostId))
       .innerJoin(pa, and(eq(pa.hostId, ha.hostId), eq(pa.assigned, true)))
       .innerJoin(fb, and(eq(fb.kind, fa.kind), eq(fb.value, fa.value), ne(fb.hostId, fa.hostId)))
-      .innerJoin(hb, eq(hb.hostId, fb.hostId))
+      .innerJoin(hb, and(eq(hb.hostId, fb.hostId), eq(hb.kind, ha.kind)))
       .innerJoin(pb, and(eq(pb.hostId, hb.hostId), eq(pb.assigned, true)))
       .where(
         and(
           inArray(pa.systemId, systemIds), ne(pb.systemId, pa.systemId),
-          or(isNull(ha.machineName), isNull(hb.machineName), sql`lower(${ha.machineName}) = lower(${hb.machineName})`),
+          // The name of a machine is evidence about it. The name of a cluster or an account is a label a person chose and never
+          // proves or disproves anything: the same UID or account id is the same record whatever it is called.
+          or(ne(ha.kind, 'host'), isNull(ha.machineName), isNull(hb.machineName), sql`lower(${ha.machineName}) = lower(${hb.machineName})`),
         ),
       )
       .orderBy(pa.systemId, ha.hostId, pb.systemId, hb.hostId)
@@ -176,9 +179,9 @@ export async function duplicateOf(scope: Scope, hostIds: string[]): Promise<(hos
   const rows = await scope.db
     .selectDistinct({ hostId: ha.hostId, name: ha.machineName, otherId: hb.hostId, otherName: hb.machineName, kind: fa.kind })
     .from(fa)
-    .innerJoin(ha, eq(ha.hostId, fa.hostId))
+    .innerJoin(ha, and(eq(ha.hostId, fa.hostId), eq(ha.kind, 'host')))
     .innerJoin(fb, and(eq(fb.kind, fa.kind), eq(fb.value, fa.value), ne(fb.hostId, fa.hostId)))
-    .innerJoin(hb, eq(hb.hostId, fb.hostId))
+    .innerJoin(hb, and(eq(hb.hostId, fb.hostId), eq(hb.kind, 'host')))
     .where(and(inArray(fa.hostId, hostIds), isNotNull(ha.machineName), isNotNull(hb.machineName), sql`lower(${ha.machineName}) <> lower(${hb.machineName})`))
     .orderBy(ha.hostId, hb.hostId, fa.kind)
     .limit(5000)
@@ -214,13 +217,25 @@ export async function hostsOf(db: Db, hostIds: string[]) {
       db.select().from(registryReach).where(inArray(registryReach.hostId, hostIds)).orderBy(desc(registryReach.lastConnectedAt), asc(registryReach.instance)),
     ])
     : [[], [], [], []]
+  const authorities = hostIds.length ? await db.select().from(registryAuthority).where(inArray(registryAuthority.hostId, hostIds)).orderBy(asc(registryAuthority.authority)) : []
   const byId = new Map(rows.map((r) => [r.hostId, r]))
+  const kindOf = (id: string): RecordKind => (byId.get(id)?.kind as RecordKind | undefined) ?? 'host'
+  // Only fingerprints that fit the kind of the record: a cluster is never matched with a machine or an account, whatever an item says.
+  const fingerprintsOfRecord = (id: string) => fingerprints.filter((f) => f.hostId === id && FINGERPRINT_RECORD_KIND[f.kind] === kindOf(id))
   return (id: string) => ({
     machine_name: byId.get(id)?.machineName ?? null,
     /** The name a person of the station gave the machine, to show instead of `machine_name`. */
     given_name: byId.get(id)?.givenName ?? null,
+    /** `host`, `cluster` or `cloud_account`. For a cluster or an account `machine_name` is a label a person chose. */
+    kind: kindOf(id),
+    /** Who runs a cluster or an account (`aws`, `azure`, `gcp`); null for a machine and a cluster of one's own. */
+    provider: byId.get(id)?.provider ?? null,
+    /** For a cluster or an account: `confirmed`, or `not_confirmed` when no identity (the UID of a cluster, the id of an account) was read. Null for a machine. */
+    identity: kindOf(id) === 'host' ? null : identityOf(kindOf(id), fingerprintsOfRecord(id)),
+    /** The certificate authorities a cluster's API server was seen with (a hint of its identity, never the identity). */
+    authorities: authorities.filter((a) => a.hostId === id).slice(0, 20).map((a) => a.authority),
     addresses: addresses.filter((a) => a.hostId === id).slice(0, 20).map((a) => a.address),
-    fingerprints: fingerprints.filter((f) => f.hostId === id).slice(0, 20).map((f) => ({ kind: f.kind, algorithm: f.algorithm, value: f.value })),
+    fingerprints: fingerprintsOfRecord(id).slice(0, 20).map((f) => ({ kind: f.kind, algorithm: f.algorithm, value: f.value })),
     /** The cores of the organisation that connected to this host record's machine, the newest connection first. */
     reachable_from: reach.filter((r) => r.hostId === id).slice(0, REACH_MAX).map((r) => ({ instance: r.instance, host: r.coreHost, account: r.account, last_connected_at: iso(r.lastConnectedAt) })),
     registry: byId.get(id) ?? null,
@@ -256,10 +271,18 @@ async function lastSeen(db: Db, hostIds: string[]) {
 export class BadRequest extends Error {}
 
 /** The body of a lookup, checked. */
-export function parseLookup(body: unknown): { fingerprints: Array<{ kind: string; value: string }>; machineName: string | null } {
+export function parseLookup(body: unknown): { fingerprints: Array<{ kind: string; value: string }>; machineName: string | null; cluster: { address: string; authority: string } | null } {
   if (!isRecord(body) || body.v !== 1) throw new BadRequest('the body must be an object with "v": 1')
-  const list = body.fingerprints
-  if (!Array.isArray(list) || list.length === 0 || list.length > LOOKUP_MAX_FINGERPRINTS) throw new BadRequest(`"fingerprints" must list 1 to ${LOOKUP_MAX_FINGERPRINTS} fingerprints`)
+  // A cluster whose UID could not be read has no fingerprint: it is looked up by its address and its certificate authority together.
+  let cluster: { address: string; authority: string } | null = null
+  if (body.cluster !== undefined && body.cluster !== null) {
+    const c = body.cluster
+    const authority = isRecord(c) ? authorityOf(c.authority) : null
+    if (!isRecord(c) || typeof c.address !== 'string' || c.address.length === 0 || c.address.length > 300 || authority === null) throw new BadRequest('"cluster" must be {"address": "host:port", "authority": "SHA256:…"}')
+    cluster = { address: c.address, authority }
+  }
+  const list = cluster && body.fingerprints === undefined ? [] : body.fingerprints
+  if (!Array.isArray(list) || (list.length === 0 && !cluster) || list.length > LOOKUP_MAX_FINGERPRINTS) throw new BadRequest(`"fingerprints" must list 1 to ${LOOKUP_MAX_FINGERPRINTS} fingerprints`)
   const fingerprints = list.map((f, i) => {
     if (!isRecord(f) || typeof f.kind !== 'string' || !FINGERPRINT_KINDS.includes(f.kind)) throw new BadRequest(`fingerprint ${i}: "kind" must be one of ${FINGERPRINT_KINDS.join(', ')}`)
     if (typeof f.value !== 'string' || f.value.length === 0 || f.value.length > 200) throw new BadRequest(`fingerprint ${i}: "value" must be a string of 1 to 200 characters`)
@@ -267,7 +290,7 @@ export function parseLookup(body: unknown): { fingerprints: Array<{ kind: string
   })
   const name = body.machine_name
   if (name !== undefined && name !== null && (typeof name !== 'string' || name.length > 255)) throw new BadRequest('"machine_name" must be a string of at most 255 characters')
-  return { fingerprints, machineName: typeof name === 'string' && name.length > 0 ? name : null }
+  return { fingerprints, machineName: typeof name === 'string' && name.length > 0 ? name : null, cluster }
 }
 
 /**
@@ -278,16 +301,45 @@ export function byLastSeen<T extends { hostId: string }>(hosts: T[], seenAt: (ho
   return [...hosts].sort((a, b) => seenAt(b.hostId) - seenAt(a.hostId) || (a.hostId < b.hostId ? -1 : a.hostId > b.hostId ? 1 : 0))
 }
 
-/** The systems that hold a host with one of the fingerprints (POST /api/sync/registry/lookup). */
+/** The cluster records at this address that were seen with this certificate authority (address and authority together; neither alone is evidence). A loopback address is none. */
+async function clustersByAddressAndAuthority(db: Db, cluster: { address: string; authority: string }): Promise<string[]> {
+  const host = cluster.address.startsWith('[') ? cluster.address.slice(1, cluster.address.indexOf(']')) : cluster.address.replace(/:\d+(\/.*)?$/, '').replace(/\/.*$/, '')
+  if (host === 'localhost' || host === '::1' || /^127\./.test(host)) return []
+  const rows = await db
+    .select({ id: registryAddress.hostId })
+    .from(registryAddress)
+    .innerJoin(registryAuthority, and(eq(registryAuthority.hostId, registryAddress.hostId), eq(registryAuthority.authority, cluster.authority)))
+    .innerJoin(registryHost, and(eq(registryHost.hostId, registryAddress.hostId), eq(registryHost.kind, 'cluster')))
+    .where(eq(registryAddress.address, cluster.address))
+    .orderBy(asc(registryAddress.hostId))
+    .limit(100)
+  return rows.map((r) => r.id)
+}
+
+/**
+ * The systems that hold a record (a machine, a cluster or a cloud account) with one of the fingerprints (POST /api/sync/registry/lookup).
+ * A fingerprint counts only for a record of the kind it belongs to (`k8s-cluster` for a cluster, `cloud-account` for an account, the
+ * SSH and RDP kinds for a machine): a cluster is never matched with a machine or an account. A cluster whose UID is unknown is found by
+ * `cluster` (address and certificate authority together). A name proves nothing for a cluster or an account (`same_machine_name` is null).
+ */
 export async function lookup(db: Db, request: ReturnType<typeof parseLookup>) {
-  const matches = await db
-    .select()
-    .from(registryFingerprint)
-    .where(or(...request.fingerprints.map((f) => and(eq(registryFingerprint.kind, f.kind), eq(registryFingerprint.value, f.value)))))
-    // The key order: the `matched` list of a host and the rows kept by the limit must not depend on the physical row order.
-    .orderBy(asc(registryFingerprint.hostId), asc(registryFingerprint.kind), asc(registryFingerprint.value))
-    .limit(1000)
-  const hostIds = [...new Set(matches.map((m) => m.hostId))]
+  const found = request.fingerprints.length
+    ? await db
+      .select()
+      .from(registryFingerprint)
+      .where(or(...request.fingerprints.map((f) => and(eq(registryFingerprint.kind, f.kind), eq(registryFingerprint.value, f.value)))))
+      // The key order: the `matched` list of a host and the rows kept by the limit must not depend on the physical row order.
+      .orderBy(asc(registryFingerprint.hostId), asc(registryFingerprint.kind), asc(registryFingerprint.value))
+      .limit(1000)
+    : []
+  const unconfirmed = request.cluster ? await clustersByAddressAndAuthority(db, request.cluster) : []
+  const kinds = new Map(
+    (found.length || unconfirmed.length
+      ? await db.select({ id: registryHost.hostId, kind: registryHost.kind }).from(registryHost).where(inArray(registryHost.hostId, [...new Set([...found.map((m) => m.hostId), ...unconfirmed])]))
+      : []).map((r) => [r.id, r.kind as RecordKind]),
+  )
+  const matches = found.filter((m) => FINGERPRINT_RECORD_KIND[m.kind] === (kinds.get(m.hostId) ?? 'host'))
+  const hostIds = [...new Set([...matches.map((m) => m.hostId), ...unconfirmed])].sort()
   // A host record is listed under each system it is currently placed in.
   const placements = hostIds.length
     ? await db.select().from(registryPlacement).where(and(inArray(registryPlacement.hostId, hostIds), eq(registryPlacement.assigned, true)))
@@ -319,11 +371,17 @@ export async function lookup(db: Db, request: ReturnType<typeof parseLookup>) {
         collision: collided(collisions.get(id)),
         hosts: mine.slice(0, 50).map((h) => {
           const last = seen.get(h.hostId)
+          const isHost = h.kind === 'host'
           return {
             host_id: h.hostId,
+            /** `host`, `cluster` or `cloud_account`. */
+            record_kind: h.kind,
+            provider: h.provider,
             machine_name: h.machineName,
-            same_machine_name: request.machineName && h.machineName ? request.machineName.toLowerCase() === h.machineName.toLowerCase() : null,
+            same_machine_name: isHost && request.machineName && h.machineName ? request.machineName.toLowerCase() === h.machineName.toLowerCase() : null,
             matched: matches.filter((m) => m.hostId === h.hostId).map((m) => ({ kind: m.kind, value: m.value })),
+            /** `fingerprint`, or `address_and_authority` for a cluster whose UID is not known: a candidate, not the same cluster. */
+            matched_by: matches.some((m) => m.hostId === h.hostId) ? 'fingerprint' : 'address_and_authority',
             last_seen_at: iso(last?.at),
             last_seen_by: { user: who.user(last?.userId ?? null), device: who.device(last?.deviceId ?? null) },
           }
@@ -365,10 +423,14 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   const ids = await hostIdsOf(db, systemId)
   const [collisions, hostInfo] = await Promise.all([collisionsOf(db, [systemId]), hostsOf(db, ids)])
   const seen = await lastSeen(db, ids)
+  // A cluster or an account is placed in several systems, each with its own part: this system sees only the facts of its scope.
+  const scopes = await scopesIn(db, systemId)
+  const [placed, marks, outside] = await Promise.all([placementsOf(db, ids, [systemId]), recordMarks(db, ids), outsideScope(db, scopes, kbFact.hostId, kbFact.key)])
+  const outsideAgent = await outsideScope(db, scopes, kbAgentFact.hostId, kbAgentFact.key)
   const current = db
     .selectDistinctOn([kbFact.hostId, kbFact.key], getTableColumns(kbFact))
     .from(kbFact)
-    .where(ids.length ? inArray(kbFact.hostId, ids) : sql`false`)
+    .where(and(ids.length ? inArray(kbFact.hostId, ids) : sql`false`, outside ? not(outside) : undefined))
     .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId))
     .as('current_fact')
   const [facts, [factTotal]] = await Promise.all([
@@ -380,7 +442,8 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   const currentAgent = db
     .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], getTableColumns(kbAgentFact))
     .from(kbAgentFact)
-    .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED])))
+    // A fact an agent recorded for this placement is not filtered; one of the record in every system is.
+    .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED]), outsideAgent ? not(and(eq(kbAgentFact.systemId, UNASSIGNED), outsideAgent)!) : undefined))
     .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
     .as('current_agent_fact')
   const [agentFacts, [agentTotal]] = await Promise.all([
@@ -416,11 +479,18 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     },
     hosts: ids.map((id) => {
       const h = hostInfo(id)
-      return { host_id: id, machine_name: h.machine_name, given_name: h.given_name, addresses: h.addresses, fingerprints: h.fingerprints, last_seen_at: iso(seen.get(id)?.at), reachable_from: h.reachable_from }
+      const mine = placed.get(id)?.[0]
+      return {
+        host_id: id, machine_name: h.machine_name, given_name: h.given_name, addresses: h.addresses, fingerprints: h.fingerprints, last_seen_at: iso(seen.get(id)?.at), reachable_from: h.reachable_from,
+        // A machine has none of these (a null scope, no mark); a cluster or an account has what this placement says.
+        kind: h.kind, provider: h.provider, identity: h.identity, authorities: h.authorities,
+        scope: h.kind === 'host' ? null : (mine?.scope ?? { namespaces: [], regions: [], tags: {} }),
+        production: h.kind === 'host' ? null : { record: marks.get(id) ?? null, placement: mine?.mark ?? null, confirmed: isProduction(marks.get(id) ?? null, mine?.mark) },
+      }
     }),
     facts: {
       items: facts.map((f) => ({
-        fact_id: f.factId, host_id: f.hostId, key: f.key, value: isRecord(f.value) ? (f.value.v ?? null) : null, collector: f.collector, command: f.command,
+        fact_id: f.factId, host_id: f.hostId, key: f.key, value: valueInScope(f.key, isRecord(f.value) ? (f.value.v ?? null) : null, scopes.get(f.hostId)), collector: f.collector, command: f.command,
         collected_at: iso(f.collectedAt), confidence: f.confidence, supersedes: f.supersedes, device: names.device(f.deviceId),
       })),
       page,
@@ -428,7 +498,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
       total: factTotal?.n ?? 0,
     },
     agent_facts: agentFacts.map((f) => ({
-      fact_id: f.factId, host_id: f.hostId, system_id: f.systemId === UNASSIGNED ? null : f.systemId, key: f.key, value: isRecord(f.value) ? (f.value.v ?? null) : null,
+      fact_id: f.factId, host_id: f.hostId, system_id: f.systemId === UNASSIGNED ? null : f.systemId, key: f.key, value: valueInScope(f.key, isRecord(f.value) ? (f.value.v ?? null) : null, scopes.get(f.hostId)),
       subject: f.subject, basis: f.basis, channel: f.channel, session: f.session, author: f.author, recorded_at: iso(f.recordedAt), device: names.device(f.deviceId),
     })),
     agent_facts_page: agentPage,
@@ -491,7 +561,7 @@ export async function listRegistry(scope: Scope, query: Query) {
       : Promise.resolve([]),
   ])
   const hostIds = [...new Set(placed.map((r) => r.host.hostId))]
-  const [info, clones] = await Promise.all([hostsOf(scope.db, hostIds), duplicateOf(scope, hostIds)])
+  const [info, clones, placements, marks] = await Promise.all([hostsOf(scope.db, hostIds), duplicateOf(scope, hostIds), placementsOf(scope.db, hostIds), recordMarks(scope.db, hostIds)])
   // Every system of each host, in the order the placements were made.
   const placementRows = hostIds.length
     ? await scope.db.select().from(registryPlacement).where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.hostId, hostIds))).orderBy(asc(registryPlacement.at), asc(registryPlacement.item), asc(registryPlacement.systemId))
@@ -519,7 +589,14 @@ export async function listRegistry(scope: Scope, query: Query) {
         last_seen_at: iso(r.lastSeenAt),
         hosts: placed.filter((x) => x.systemId === r.systemId).map(({ host: h }) => {
           const x = info(h.hostId)
-          return { host_id: h.hostId, machine_name: x.machine_name, given_name: x.given_name, addresses: x.addresses, fingerprints: x.fingerprints, reachable_from: x.reachable_from, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId), duplicate_of: clones(h.hostId) }
+          const here = placements.get(h.hostId)?.find((q) => q.systemId === r.systemId)
+          return {
+            host_id: h.hostId, machine_name: x.machine_name, given_name: x.given_name, addresses: x.addresses, fingerprints: x.fingerprints, reachable_from: x.reachable_from, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId), duplicate_of: clones(h.hostId),
+            // A cluster or an account (`host` for a machine): its part of this system and the mark "production".
+            kind: x.kind, provider: x.provider, identity: x.identity, authorities: x.authorities,
+            scope: x.kind === 'host' ? null : (here?.scope ?? { namespaces: [], regions: [], tags: {} }),
+            production: x.kind === 'host' ? null : { record: marks.get(h.hostId) ?? null, placement: here?.mark ?? null, confirmed: isProduction(marks.get(h.hostId) ?? null, here?.mark) },
+          }
         }),
         // `hosts` stays in the answer, always empty, for the pages that read it until package 1tm.5.
         collision: collided(c) ? { hosts: [], prefix: c.prefix } : null,
