@@ -17,6 +17,7 @@
 //!   between jobs, the PowerShell log of the session;
 //! - the drive's truncation fix (spike pitfall 20): `Set-Content` and `>` over a longer existing file leave no old
 //!   bytes;
+//! - read: a password in a file that `Out-File` wrote (UTF-16 LE) is redacted;
 //! - stop and the end of the session.
 #![cfg(target_os = "linux")]
 
@@ -45,6 +46,9 @@ const SET_STATE: &str = "$partneritTestValue = 41";
 const READ_STATE: &str = "$partneritTestValue + 1";
 const SET_CONTENT: &str = r"Set-Content -Path \\tsclient\ai\overwrite-set-content.txt -Value 'short' -Encoding ASCII";
 const REDIRECT: &str = r"'tiny' > \\tsclient\ai\overwrite-redirect.txt";
+/// Writes a line with a made-up password as `Out-File` does by default (UTF-16 LE). The command holds it in two pieces: a
+/// command with a whole credential is refused.
+const OUT_FILE: &str = r"$a = 'Vt4Lq9'; $b = 'Zr2Wm7Xc'; ('region=north', ('pass' + 'word=' + $a + $b), 'port=8443') | Out-File \\tsclient\ai\settings-utf16.txt";
 const LONG_OLD: &str = "old content that is much longer than what the session writes over it, so a missing truncation shows as a tail\r\n";
 
 fn env(name: &str) -> Option<String> {
@@ -53,7 +57,7 @@ fn env(name: &str) -> Option<String> {
 
 #[test]
 fn commands_pass_the_guard() {
-    for c in [PS_VERSION, MISSING_ITEM, NATIVE_EXIT, NON_ASCII, SET_STATE, READ_STATE, SET_CONTENT, REDIRECT] {
+    for c in [PS_VERSION, MISSING_ITEM, NATIVE_EXIT, NON_ASCII, SET_STATE, READ_STATE, SET_CONTENT, REDIRECT, OUT_FILE] {
         assert!(partnerit_rdp_tools::guard::decide_powershell(c).is_none(), "the guard stops {c:?}");
     }
 }
@@ -198,6 +202,18 @@ async fn run(mgr: &RdpManager, who: &ConversationId, host: &str, port: u16, user
     let want: Vec<u8> = [0xFF, 0xFE].into_iter().chain("tiny\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
     assert_eq!(got, want, "> over a longer file");
     println!("ok   Set-Content: {} bytes, >: {} bytes; nothing of the {}-byte old content left", 7, want.len(), LONG_OLD.len());
+
+    step("read: a secret in a UTF-16 file of Out-File is redacted");
+    let (rc, _) = exec(mgr, who, OUT_FILE).await;
+    assert_eq!(rc, 0);
+    let raw = std::fs::read(dir.join("settings-utf16.txt")).unwrap();
+    assert!(raw.starts_with(&[0xFF, 0xFE]), "Out-File did not write UTF-16 LE: {:02x?}", &raw[..raw.len().min(8)]);
+    let v = mgr.read(who, Some(SESSION), "settings-utf16.txt").await.unwrap_or_else(|f| panic!("read: {f:?}"));
+    let content = v["content"].as_str().unwrap_or_default().replace('\0', "");
+    assert!(content.contains("[REDACTED:password:"), "no marker: {content:?}");
+    assert!(!content.contains("Vt4") && !content.contains("7Xc"), "a piece of the password is left");
+    assert!(content.contains("region=north") && content.contains("port=8443"), "the other lines are kept: {content:?}");
+    println!("ok   {content:?}");
 
     step("the PowerShell log");
     let v = mgr.log(who, Some(SESSION), 200).await.unwrap_or_else(|f| panic!("log: {f:?}"));
