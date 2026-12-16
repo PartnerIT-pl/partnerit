@@ -95,6 +95,11 @@ export const AUDIT_KINDS = [
   'work_mode_changed',
   'kb_settings_changed',
   'system_deleted',
+  'system_added',
+  'system_changed',
+  'host_added',
+  'host_changed',
+  'host_deleted',
   'tools_start_failed',
   // The kinds below were named in job-7qhx.20; `check:i18n` reads the kinds the application writes from its sources.
   // access

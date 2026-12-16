@@ -305,6 +305,11 @@ export const registrySystem = pgTable(
     createdRank: integer('created_rank').notNull(),
     createdAt: timestamp('created_at').notNull(),
     createdItem: bigint('created_item', { mode: 'number' }).notNull(),
+    /** The latest `system_prefix_set` / `system_area_set` (time, item): its value stands over the creation's. Null: none. */
+    prefixAt: timestamp('prefix_at'),
+    prefixItem: bigint('prefix_item', { mode: 'number' }),
+    areaAt: timestamp('area_at'),
+    areaItem: bigint('area_item', { mode: 'number' }),
     firstSeenAt: timestamp('first_seen_at').notNull(),
     lastSeenAt: timestamp('last_seen_at').notNull(),
   },
@@ -326,6 +331,19 @@ export const registrySystemDeleted = pgTable('registry_system_deleted', {
   deletedDeviceId: text('deleted_device_id'),
 })
 
+/**
+ * The tombstone of a deleted host record (`host_deleted` item), as `registrySystemDeleted`: while a row exists nothing
+ * any model holds of the record stays (server/lib/models/registry.ts, `purgeHosts`). It is about one station's record:
+ * another station's record of the same machine has another identifier and stays.
+ */
+export const registryHostDeleted = pgTable('registry_host_deleted', {
+  hostId: text('host_id').primaryKey(),
+  deletedAt: timestamp('deleted_at').notNull(),
+  deletedItem: bigint('deleted_item', { mode: 'number' }).notNull(),
+  deletedUserId: text('deleted_user_id'),
+  deletedDeviceId: text('deleted_device_id'),
+})
+
 /** A host record of one station (each station has its own host identifiers; fingerprints tie them together). */
 export const registryHost = pgTable(
   'registry_host',
@@ -334,6 +352,10 @@ export const registryHost = pgTable(
     machineName: text('machine_name'),
     nameAt: timestamp('name_at').notNull(),
     nameItem: bigint('name_item', { mode: 'number' }).notNull(),
+    /** The name a person gave the machine, shown instead of `machine_name`; the latest (time, item) wins. */
+    givenName: text('given_name'),
+    givenNameAt: timestamp('given_name_at'),
+    givenNameItem: bigint('given_name_item', { mode: 'number' }),
     firstSeenAt: timestamp('first_seen_at').notNull(),
     lastSeenAt: timestamp('last_seen_at').notNull(),
     lastSeenItem: bigint('last_seen_item', { mode: 'number' }).notNull(),

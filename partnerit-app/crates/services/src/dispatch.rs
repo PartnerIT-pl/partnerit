@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, display, handover, inbox, kb_view, rdp, rdp_view, registry, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use crate::{access, access_probe, agents, audit_view, display, handover, inbox, kb_view, rdp, rdp_view, registry, registry_person, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -139,6 +139,13 @@ pub const COMMANDS: &[&str] = &[
     "registry_host_unassign",
     "registry_system_rename",
     "registry_system_delete",
+    "registry_system_add",
+    "registry_system_edit_info",
+    "registry_system_update",
+    "registry_host_add",
+    "registry_host_update",
+    "registry_host_delete_info",
+    "registry_host_delete",
     "kb_overview",
     "kb_document",
     "kb_notes",
@@ -658,6 +665,60 @@ impl Commands {
                 let a: A = args(raw)?;
                 done(registry::registry_system_delete(s, a.system, a.confirm_name).await)
             }
+            "registry_system_add" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    prefix: String,
+                    #[serde(default)]
+                    area: Option<String>,
+                    #[serde(default)]
+                    another: bool,
+                }
+                let a: A = args(raw)?;
+                done(registry_person::registry_system_add(s, a.name, a.prefix, a.area, a.another).await)
+            }
+            "registry_system_edit_info" => {
+                #[derive(Deserialize)]
+                struct A {
+                    system: String,
+                }
+                done(registry_person::registry_system_edit_info(s, args::<A>(raw)?.system).await)
+            }
+            "registry_system_update" => {
+                #[derive(Deserialize)]
+                struct A {
+                    system: String,
+                    #[serde(default)]
+                    name: Option<String>,
+                    #[serde(default)]
+                    prefix: Option<String>,
+                    #[serde(default)]
+                    area: Option<String>,
+                }
+                let a: A = args(raw)?;
+                done(registry_person::registry_system_update(s, a.system, a.name, a.prefix, a.area).await)
+            }
+            "registry_host_add" => done(registry_person::registry_host_add(s, args(raw)?).await),
+            "registry_host_update" => done(registry_person::registry_host_update(s, args(raw)?).await),
+            "registry_host_delete_info" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                }
+                done(registry_person::registry_host_delete_info(s, args::<A>(raw)?.host_id).await)
+            }
+            "registry_host_delete" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    confirm_name: String,
+                }
+                let a: A = args(raw)?;
+                done(registry_person::registry_host_delete(s, a.host_id, a.confirm_name).await)
+            }
             "kb_overview" => done(kb_view::kb_overview(s).await),
             "kb_document" => {
                 let a: Target = args(raw)?;
@@ -859,9 +920,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 126);
+        assert_eq!(COMMANDS.len(), 133);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 126);
+        assert_eq!(unique.len(), 133);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

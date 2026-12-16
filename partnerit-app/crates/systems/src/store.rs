@@ -14,7 +14,11 @@
 //!   take a cluster for a machine and offer to connect to it, and would drop its scope and its marks at the next
 //!   write, so it has to refuse the file ([`Error::NewerVersion`], the file stays untouched).
 //!   A registry that never held one is still written as version 3, byte for byte as before: an older build loses
-//!   nothing in it, so going back to the previous release keeps working until the first cluster is added.
+//!   nothing in it, so going back to the previous release keeps working until the first cluster is added;
+//! - 5: the change list holds what only a person's edits write: a changed area or prefix, a given name, a corrected address
+//!   or machine name of a host that awaits its identity, a deleted host. An older build cannot read these kinds, so it has
+//!   to refuse the file. Adding a system or a host by hand writes the old kinds (unless the host gets a name of the
+//!   person's) and keeps the old version.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -28,9 +32,11 @@ use crate::model::{Change, ChangeKind, DeletedSystem, Host, System};
 
 /// The newest format version; this build reads it and every older one, and writes the oldest that holds the content
 /// ([`State::version_needed`]).
-pub const FORMAT_VERSION: u64 = 4;
+pub const FORMAT_VERSION: u64 = 5;
 /// What a registry of machines alone is written as.
 const HOSTS_ONLY_VERSION: u64 = 3;
+/// What a registry with clusters or accounts and without a person's edits is written as.
+const OTHER_KINDS_VERSION: u64 = 4;
 pub const FILE_NAME: &str = "systems.json";
 const LOCK_NAME: &str = "systems.lock";
 const TEMP_NAME: &str = "systems.json.tmp";
@@ -52,13 +58,27 @@ pub(crate) struct State {
 
 impl State {
     /// The oldest format version that holds this content. The change list is append-only, so a registry that once had a
-    /// cluster keeps version 4.
+    /// cluster keeps version 4, and one a person once edited version 5.
     pub fn version_needed(&self) -> u64 {
+        let edited = self.changes.iter().any(|c| {
+            matches!(
+                c.kind,
+                ChangeKind::SystemAreaSet { .. }
+                    | ChangeKind::SystemPrefixSet { .. }
+                    | ChangeKind::HostGivenNameSet { .. }
+                    | ChangeKind::HostAddressRemoved { .. }
+                    | ChangeKind::HostNameSet { machine_name: None, .. }
+                    | ChangeKind::HostDeleted { .. }
+            )
+        });
+        if edited {
+            return FORMAT_VERSION;
+        }
         let host_only = self.changes.iter().all(|c| !matches!(&c.kind, ChangeKind::HostCreated { kind, .. } if !kind.is_host())) && self.hosts.iter().all(Host::is_host);
         if host_only {
             HOSTS_ONLY_VERSION
         } else {
-            FORMAT_VERSION
+            OTHER_KINDS_VERSION
         }
     }
 

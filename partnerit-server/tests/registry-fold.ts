@@ -15,7 +15,7 @@ import { systemDetail } from '../server/lib/manager/knowledge'
 import { NotFound } from '../server/lib/manager/common'
 import type { ModelItem } from '../server/lib/models/util'
 import {
-  beadsDatabase, beadsIssue, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem,
+  beadsDatabase, beadsIssue, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryHostDeleted, registryPlacement, registryReach, registrySystem,
   registrySystemDeleted, syncItem,
 } from '../server/db/schema'
 
@@ -527,6 +527,123 @@ await inRollback(async (tx) => {
     const found = (await lookup(conn, ask)).systems as any[]
     check(JSON.stringify(found).includes(HA) && JSON.stringify(found).includes(SA), 'and the lookup finds its system from then on', JSON.stringify(found))
   })
+}
+
+// ---- What a person edits by hand (job-7qhx.27): prefix, area and the given name; an address and a name taken back ----
+{
+  const SE = 'f01d0000-0000-4000-8000-000000000101'
+  const HE = 'f01d0000-0000-4000-8000-000000000102'
+  const own = [
+    item('dev-edit', 1, 'system_created', { at: '2026-12-16T10:00:00Z', system_id: SE, name: 'Edited', prefix: 'old', area: 'one', created_by: 'ann' }),
+    item('dev-edit', 2, 'host_created', { at: '2026-12-16T10:01:00Z', host_id: HE, machine_name: 'wrong', address: 'wrong.example.test:22', fingerprints: [] }),
+    item('dev-edit', 3, 'host_assigned', { at: '2026-12-16T10:02:00Z', host_id: HE, system_id: SE }),
+    item('dev-edit', 4, 'system_prefix_set', { at: '2026-12-16T10:03:00Z', system_id: SE, prefix: 'new' }),
+    item('dev-edit', 5, 'system_area_set', { at: '2026-12-16T10:04:00Z', system_id: SE, area: 'two' }),
+    item('dev-edit', 6, 'system_area_set', { at: '2026-12-16T10:05:00Z', system_id: SE, area: null }),
+    item('dev-edit', 7, 'host_address_removed', { at: '2026-12-16T10:06:00Z', host_id: HE, address: 'wrong.example.test:22' }),
+    item('dev-edit', 8, 'host_address_added', { at: '2026-12-16T10:06:00Z', host_id: HE, address: 'right.example.test:22' }),
+    item('dev-edit', 9, 'host_name_set', { at: '2026-12-16T10:07:00Z', host_id: HE, machine_name: null }),
+    item('dev-edit', 10, 'host_given_name_set', { at: '2026-12-16T10:08:00Z', host_id: HE, given_name: 'Shop front' }),
+  ]
+  // Another station adopted the system before the edit and uploads later, or earlier.
+  const other = [item('dev-edit-b', 1, 'system_adopted', { at: '2026-12-16T09:00:00Z', system_id: SE, name: 'Edited', prefix: 'old', area: 'one', created_by: 'bob' })]
+  const look = (order: ModelItem[][]) => inRollback(async (tx) => {
+    for (const batch of order) await applyRegistry(tx, batch)
+    const [s] = await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SE))
+    const [h] = (await describe(tx as unknown as Db, { userId: 'user-of-manager', deviceId: 'dev-edit-x' }, SE, {})).hosts as any[]
+    return { s, h }
+  })
+  const first = await look([own, other])
+  check(first.s.prefix === 'new' && first.s.area === null, 'a prefix and an area a person set stand over the creation, also when the area was removed', JSON.stringify(first.s))
+  check(JSON.stringify(first.h.addresses) === '["right.example.test:22"]' && first.h.machine_name === null && first.h.given_name === 'Shop front', 'a corrected address replaces the wrong one, a name taken back is gone, the given name is shown apart', JSON.stringify(first.h))
+  const set = own.filter((x) => x.kind?.startsWith('system_'))
+  for (const [name, order] of [['the other station first', [other, own]], ['the edits before the creation', [[...set].reverse(), other, own.filter((x) => !set.includes(x))]]] as Array<[string, ModelItem[][]]>) {
+    check(JSON.stringify(await look(order)) === JSON.stringify(first), `the edited values do not depend on the order of arrival (${name})`, JSON.stringify(await look(order)))
+  }
+}
+
+// ---- A deleted host record: the tombstone, the purge, changes made offline before and after it, the rebuild ----
+{
+  const SH = 'f01d0000-0000-4000-8000-000000000111'
+  const HD = 'f01d0000-0000-4000-8000-000000000112' // deleted by its station
+  const HO = 'f01d0000-0000-4000-8000-000000000113' // another station's record of the same machine
+  const HN = 'f01d0000-0000-4000-8000-000000000114' // the record a later connection of the deleting station makes
+  const devices = ['dev-hd-a', 'dev-hd-b', 'dev-hd-c']
+  const put = async (tx: any, d: Draft): Promise<ModelItem> => {
+    const [row] = await store(tx, [d])
+    return row!
+  }
+  const gone = (device: string, host: string, factId: string, at: string) => kb(device, 'fact_gone', NIL, at, { fact_id: factId, host_id: host, gone_at: at })
+  const before: Draft[] = [
+    regItem('dev-hd-a', 'system_created', '2026-12-16T10:00:00Z', { system_id: SH, name: 'Host deletion', prefix: 'hdel', area: null, created_by: 'ann' }),
+    regItem('dev-hd-a', 'host_created', '2026-12-16T10:01:00Z', { host_id: HD, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: [fp] }),
+    regItem('dev-hd-a', 'host_assigned', '2026-12-16T10:02:00Z', { host_id: HD, system_id: SH }),
+    regItem('dev-hd-a', 'host_reached', '2026-12-16T10:02:30Z', { host_id: HD, instance: 'core-hd', core_host: 'jump1', account: 'ann' }),
+    factAdded('dev-hd-a', NIL, HD, 'hd-f1', '2026-12-16T10:03:00Z'),
+    factAdded('dev-hd-a', NIL, HD, 'hd-f2', '2026-12-16T10:03:01Z'),
+    gone('dev-hd-a', HD, 'hd-f2', '2026-12-16T10:03:02Z'),
+    noteAdded('dev-hd-a', SH, `host:${HD}`, 'hd-n1', '2026-12-16T10:04:00Z'),
+    noteAdded('dev-hd-a', SH, `system:${SH}`, 'hd-n2', '2026-12-16T10:04:01Z'),
+    kb('dev-hd-a', 'document_regenerated', NIL, '2026-12-16T10:05:00Z', { document_id: `host:${HD}`, sha256: 'd'.repeat(64), bytes: 10 }),
+  ]
+  const deletion: Draft[] = [
+    regItem('dev-hd-a', 'host_unassigned', '2026-12-16T11:00:00Z', { host_id: HD, system_id: SH }),
+    regItem('dev-hd-a', 'host_deleted', '2026-12-16T11:00:01Z', { host_id: HD, deleted_by: 'ann' }),
+  ]
+  // Station B was offline: it changed its own record of the machine, and (an attack or a fault, no station does it) the deleted one.
+  const offline: Draft[] = [
+    regItem('dev-hd-b', 'host_created', '2026-12-16T10:30:00Z', { host_id: HO, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: [fp] }),
+    regItem('dev-hd-b', 'host_assigned', '2026-12-16T12:00:00Z', { host_id: HO, system_id: SH }),
+    factAdded('dev-hd-b', NIL, HO, 'hd-f3', '2026-12-16T12:01:00Z'),
+    regItem('dev-hd-b', 'host_assigned', '2026-12-16T12:02:00Z', { host_id: HD, system_id: SH }),
+    regItem('dev-hd-b', 'host_given_name_set', '2026-12-16T12:03:00Z', { host_id: HD, given_name: 'Back again' }),
+    factAdded('dev-hd-b', NIL, HD, 'hd-f4', '2026-12-16T12:04:00Z'),
+    gone('dev-hd-b', HD, 'hd-f5', '2026-12-16T12:05:00Z'),
+  ]
+  const again: Draft[] = [
+    regItem('dev-hd-a', 'host_created', '2026-12-16T13:00:00Z', { host_id: HN, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: [fp] }),
+    regItem('dev-hd-a', 'host_assigned', '2026-12-16T13:00:01Z', { host_id: HN, system_id: SH }),
+  ]
+  const tables = async (tx: any) => {
+    const of = async (table: any, column: any, list: string[]) => (await tx.select().from(table).where(inArray(column, list))).map((r: any) => JSON.stringify({ ...r, itemId: undefined, item: undefined, lastSeenItem: undefined, nameItem: undefined, createdItem: undefined, deletedItem: undefined, number: undefined, firstSeenAt: r.firstSeenAt, lastSeenAt: r.lastSeenAt })).sort()
+    const all = [HD, HO, HN]
+    return {
+      hosts: await of(registryHost, registryHost.hostId, all), addresses: await of(registryAddress, registryAddress.hostId, all), fingerprints: await of(registryFingerprint, registryFingerprint.hostId, all),
+      placements: await of(registryPlacement, registryPlacement.hostId, all), reach: await of(registryReach, registryReach.hostId, all), facts: await of(kbFact, kbFact.hostId, all),
+      marks: await of(kbFactGone, kbFactGone.factId, ['hd-f2', 'hd-f5']), kbHosts: await of(kbHost, kbHost.hostId, all), notes: await of(kbNote, kbNote.noteId, ['hd-n1', 'hd-n2']),
+      systems: await of(registrySystem, registrySystem.systemId, [SH]), kbSystems: await of(kbSystem, kbSystem.systemId, [SH]), users: await of(kbSystemUser, kbSystemUser.systemId, [SH]),
+      tombstones: await of(registryHostDeleted, registryHostDeleted.hostId, all),
+      items: (await tx.select({ d: syncItem.deviceId, stream: syncItem.stream, kind: syncItem.kind, payload: syncItem.payload }).from(syncItem).where(inArray(syncItem.deviceId, devices)))
+        .map((x: any) => JSON.stringify([x.d, x.stream, x.kind, x.payload])).sort(),
+    }
+  }
+  const play = (order: Draft[][], batches: 'whole' | 'single', rebuild = false) => inRollback(async (tx) => {
+    for (const part of order) {
+      if (batches === 'whole') await applyItems(tx, await store(tx, part))
+      else for (const d of part) await applyItems(tx, [await put(tx, d)])
+    }
+    if (rebuild) await rebuildModels(tx as unknown as Db)
+    return tables(tx)
+  })
+  const w = await play([before, deletion, offline, again], 'whole')
+  const has = (rows: string[], id: string) => rows.some((r) => r.includes(id))
+  const rowsOf = { ...w, tombstones: [], items: [] } as Record<string, string[]>
+  check(Object.values(rowsOf).every((rows) => !has(rows, HD)) && w.marks.length === 0, 'a deleted host record is gone from every model, and what an offline station changed of it later does not bring it back', JSON.stringify(rowsOf))
+  check(has(w.hosts, HO) && has(w.placements, HO) && has(w.facts, HO), "another station's own record of the same machine stays, with what was changed while it was offline", JSON.stringify(w.hosts))
+  check(has(w.hosts, HN) && has(w.placements, HN), 'a later connection makes a new record that is not affected')
+  check(w.notes.length === 1 && has(w.notes, 'hd-n2') && w.systems.length === 1, 'the system and its own note stay')
+  check(w.tombstones.length === 1 && has(w.tombstones, HD), 'the deletion leaves one tombstone', JSON.stringify(w.tombstones))
+  const aboutDeleted = w.items.filter((x) => x.includes(HD))
+  check(aboutDeleted.length === 1 && aboutDeleted[0]!.includes('host_deleted') && w.items.filter((x) => x.includes('"purged":true')).length === 13, 'the stored items about the record are emptied, except the deletion', JSON.stringify(w.items))
+  for (const [name, other] of [
+    ['item by item', await play([before, deletion, offline, again], 'single')],
+    ['the offline station first', await play([offline, before, deletion, again], 'whole')],
+    ['the deletion first', await play([deletion, offline, again, before], 'single')],
+    ['rebuilt', await play([before, deletion, offline, again], 'whole', true)],
+    ['rebuilt from the other order', await play([offline, before, deletion, again], 'single', true)],
+  ] as const) {
+    check(JSON.stringify(other) === JSON.stringify(w), `the rows and the emptied items do not depend on the order, the batches, nor a rebuild (${name})`, `${JSON.stringify(w)}\n${JSON.stringify(other)}`)
+  }
 }
 
 await pool.end()

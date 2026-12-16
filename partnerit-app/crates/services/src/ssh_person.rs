@@ -118,7 +118,7 @@ fn resolve(a: &UserSshOpen, host: Option<&Host>, entry: Option<&EntryTarget>) ->
     } else {
         a.expect_fingerprints.clone()
     };
-    let label = a.label.clone().filter(|l| !l.trim().is_empty()).or_else(|| host.and_then(|h| h.machine_name.clone()));
+    let label = a.label.clone().filter(|l| !l.trim().is_empty()).or_else(|| host.and_then(|h| h.shown_name().map(str::to_string)));
     Ok((target, expect, label))
 }
 

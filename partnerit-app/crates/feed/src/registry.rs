@@ -24,9 +24,19 @@
 //!                                                   the system was deleted; its `host_unassigned` items come first. The item
 //!                                                   carries no name: the server removes what it holds of the system and
 //!                                                   refuses later items about it
+//! {"seq":14,"at":"…","kind":"system_area_set","system_id":"<uuid>","area":"finance"|null}       set by a person
+//! {"seq":15,"at":"…","kind":"system_prefix_set","system_id":"<uuid>","prefix":"bill"}            likewise
+//! {"seq":16,"at":"…","kind":"host_given_name_set","host_id":"<uuid>","given_name":"…"|null}      the name a person shows the machine by
+//! {"seq":17,"at":"…","kind":"host_address_removed","host_id":"<uuid>","address":"…"}              a person corrected the address of a
+//!                                                   host nobody had connected to; a `host_name_set` with `null` likewise
+//! {"seq":18,"at":"…","kind":"host_deleted","host_id":"<uuid>","deleted_by":"user-a"}
+//!                                                   as `system_deleted`, for one host record of this core
 //! {"seq":9,"at":"…","kind":"host_reached","host_id":"<uuid>","instance":"core-…","core_host":"ws1","account":"alice"}
 //!                                                   a core connected to the host at `at`
 //! ```
+//!
+//! A server that does not know a kind stores the item and does not fold it, and folds it after its upgrade (the rebuild). So
+//! with an older server an edited value keeps its old form there, and a deleted host only leaves its systems.
 //!
 //! Clusters and cloud accounts (held back until the server knows them, see the crate documentation) add: `record_kind`
 //! (`cluster`, `cloud_account`) and `provider` in `host_created`, where `address` is `null` for an account; fingerprints
@@ -85,6 +95,11 @@ pub fn registry_item(change: &Change) -> Value {
         ChangeKind::HostAddressAdded { host, address } => json!({"kind": "host_address_added", "host_id": host, "address": address}),
         ChangeKind::HostFingerprintsAdded { host, fingerprints: f } => json!({"kind": "host_fingerprints_added", "host_id": host, "fingerprints": fingerprints(f)}),
         ChangeKind::HostNameSet { host, machine_name } => json!({"kind": "host_name_set", "host_id": host, "machine_name": machine_name}),
+        ChangeKind::HostAddressRemoved { host, address } => json!({"kind": "host_address_removed", "host_id": host, "address": address}),
+        ChangeKind::HostGivenNameSet { host, given_name } => json!({"kind": "host_given_name_set", "host_id": host, "given_name": given_name}),
+        ChangeKind::HostDeleted { host, deleted_by } => json!({"kind": "host_deleted", "host_id": host, "deleted_by": deleted_by}),
+        ChangeKind::SystemAreaSet { system, area } => json!({"kind": "system_area_set", "system_id": system, "area": area}),
+        ChangeKind::SystemPrefixSet { system, prefix } => json!({"kind": "system_prefix_set", "system_id": system, "prefix": prefix}),
         ChangeKind::HostAssigned { host, system } => json!({"kind": "host_assigned", "host_id": host, "system_id": system}),
         ChangeKind::HostUnassigned { host, system } => json!({"kind": "host_unassigned", "host_id": host, "system_id": system}),
         ChangeKind::SystemDeleted { system, deleted_by } => json!({"kind": "system_deleted", "system_id": system, "deleted_by": deleted_by}),

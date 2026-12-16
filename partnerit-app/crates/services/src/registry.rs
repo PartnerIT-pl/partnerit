@@ -19,7 +19,7 @@
 //! collision; job-1tm.2 adds `placed` to the candidate, true when this host already has that system); `local` means this workstation has the system already. Offline the lookup is `not_known_now` and nothing waits.
 //!
 //! The payload also has `connected` (false while nobody has connected to the host), `added_by_agent` (an `AddedRow`, see
-//! below, or `null`) and `system_ids`. An agent adds a host without a connection with `kb_add_host` (job-68v7): the event
+//! below, or `null`), `added_by_person`, `given_name` and `system_ids`. An agent adds a host without a connection with `kb_add_host` (job-68v7): the event
 //! is sent when the host is added (`connected` false), and again at its first connection, when the server can be asked
 //! about its fingerprints.
 //!
@@ -66,6 +66,8 @@
 //!   `[{instance, host, account, last_connected}]`, the cores the host is reached from, newest connection first
 //!   (`host` and `account` are those of the core's computer and account; the core of the payload is this core).
 //!   `connected` of a `HostRow` is false while nobody has connected to the host: an agent wrote its address down.
+//!   `awaits_identity` is true while no key is known for it: only then its address and machine name can be edited.
+//!   `given_name` is the name a person gave the host, to show instead of `machine_name`; `added_by_person` is `{user, at}|null`.
 //!   `added_by_agent` of a `HostRow` and a `SystemRow` is `{agent, at, why}|null`: the agent (`<cli>:<conversation id>`)
 //!   that added the record, when, and the reason it gave (the agent's text, shown as data).
 //! - `registry_systems_observed` → `[SystemHead]`, the latest systems agents created in this login (32 at most, oldest
@@ -118,6 +120,8 @@
 //!   content). Other cores that still hold the system keep their copy: it is not deleted from a distance. Errors:
 //!   `system_not_found`, `system_name_mismatch`, `system_busy`, `registry_unavailable`, `registry_error` (`data.detail`).
 //!
+//! What a person adds, edits and deletes by hand is in [`crate::registry_person`].
+//!
 //! What the library records stays as it is: the registry keeps its own change list (`system_created`,
 //! `host_assigned`, `host_unassigned`) and the knowledge base records `host_placed` and `document_regenerated`; the
 //! audit log gets nothing from these commands.
@@ -168,6 +172,8 @@ pub struct LookupView {
     pub address: Option<String>,
     pub connected: bool,
     pub added_by_agent: Option<AddedRow>,
+    pub added_by_person: Option<PersonRow>,
+    pub given_name: Option<String>,
     pub system_ids: Vec<String>,
     pub lookup: Lookup,
 }
@@ -194,6 +200,8 @@ fn view_of(host: &Host, lookup: Lookup) -> LookupView {
         address: host.addresses.last().map(|a| a.address.clone()),
         connected: !host.not_connected_yet(),
         added_by_agent: host.added_by_agent.as_ref().map(added_row),
+        added_by_person: person_row(host),
+        given_name: host.given_name.as_deref().map(shown),
         system_ids: host.systems.clone(),
         lookup,
     }
@@ -320,9 +328,25 @@ pub struct HostRow {
     /// The cores the host is reached from, the newest connection first (this core's own entry and the ones the server's
     /// shared registry gave); empty while no core has connected to it.
     pub reachable_from: Vec<ReachRow>,
-    /// False while nobody has connected to the host (an agent added it by its address).
+    /// False while nobody has connected to the host (an agent or a person added it by its address).
     pub connected: bool,
+    /// No key of the host is known, so its address and machine name can still be edited.
+    pub awaits_identity: bool,
     pub added_by_agent: Option<AddedRow>,
+    pub added_by_person: Option<PersonRow>,
+    /// The name a person gave the host, shown instead of `machine_name`.
+    pub given_name: Option<String>,
+}
+
+/// The person who added a host by its address, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PersonRow {
+    pub user: String,
+    pub at: String,
+}
+
+fn person_row(h: &Host) -> Option<PersonRow> {
+    h.added_by_person.as_ref().map(|p| PersonRow { user: shown(&p.user), at: p.at.clone() })
 }
 
 /// Which agent added a record, when, and the reason it gave (its own text: data).
@@ -427,7 +451,10 @@ pub fn host_row(h: &Host, clones: &Clones) -> HostRow {
             list
         },
         connected: !h.not_connected_yet(),
+        awaits_identity: h.is_host() && h.awaits_identity(),
         added_by_agent: h.added_by_agent.as_ref().map(added_row),
+        added_by_person: person_row(h),
+        given_name: h.given_name.as_deref().map(shown),
     }
 }
 
@@ -743,7 +770,7 @@ mod tests {
 
     #[test]
     fn observed_hosts_are_kept_once_each_and_the_latest_are_kept() {
-        let view = |id: &str| LookupView { host_id: id.into(), machine_name: None, address: None, connected: true, added_by_agent: None, system_ids: vec![], lookup: Lookup::Unknown };
+        let view = |id: &str| LookupView { host_id: id.into(), machine_name: None, address: None, connected: true, added_by_agent: None, added_by_person: None, given_name: None, system_ids: vec![], lookup: Lookup::Unknown };
         let mut kept = Vec::new();
         for n in 0..OBSERVED_KEPT + 5 {
             keep_observed(&mut kept, view(&format!("h{n}")));

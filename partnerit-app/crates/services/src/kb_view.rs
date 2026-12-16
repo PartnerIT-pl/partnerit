@@ -25,7 +25,7 @@
 //!   in which it has a current fact (the facts belong to the host, so it has them in every one) or a note, and
 //!   `unassigned_hosts` holds the hosts that have no system.
 //!   `SystemEntry = {id, name, prefix, area|null, notes, document:DocInfo|null, switches:Switches, hosts:[HostEntry]}`
-//!   (`hosts`: the described ones). `HostEntry = {host_id, short_id, machine_name|null, address|null,
+//!   (`hosts`: the described ones). `HostEntry = {host_id, short_id, machine_name|null, given_name|null, address|null,
 //!   system_ids:[uuid], facts, notes, last_collected|null, document:DocInfo|null, switches:Switches}`: `system_ids`
 //!   are all the systems of the host in placement order, the same in every entry of it; `facts` are the host's;
 //!   `notes` are its notes in the system the entry is under (in `unassigned_hosts`: its unplaced notes);
@@ -39,7 +39,7 @@
 //!   (the one a `document_regenerated` change carries), `generated_at` the time the file was last written (UTC,
 //!   `YYYY-MM-DDTHH:MM:SS.mmmZ`; the file is rewritten only when its content changes), `bytes` its size.
 //! - `kb_facts {kind, id}` → `{kind, id, name, hosts:[HostFacts]}`: the facts as data, for a host (one entry) or for a
-//!   system (each of its hosts, by name). `HostFacts = {host_id, short_id, machine_name|null, collected:[Collected],
+//!   system (each of its hosts, by name). `HostFacts = {host_id, short_id, machine_name|null, given_name|null, collected:[Collected],
 //!   agent:[AgentFact]}`. `Collected = {id, key, value, collector, command, collected_at, confidence:"read"|
 //!   "to_confirm", origin|null, redacted}`: the source is the collector, the basis the exact command, the date the first
 //!   read of this value. `AgentFact = {id, key, subject, value, basis, protocol, session|null, author, recorded_at,
@@ -172,7 +172,7 @@ impl Subject {
     fn name(&self) -> String {
         match self {
             Subject::System(s) => shown(&s.name),
-            Subject::Host(h) => h.machine_name.as_deref().map_or_else(|| h.short_id(), shown),
+            Subject::Host(h) => h.shown_name().map_or_else(|| h.short_id(), shown),
         }
     }
 }
@@ -218,6 +218,8 @@ pub struct HostEntry {
     #[serde(skip_serializing_if = "RecordKind::is_host")]
     pub kind: RecordKind,
     pub machine_name: Option<String>,
+    /// The name a person gave the host, shown instead of `machine_name`.
+    pub given_name: Option<String>,
     pub address: Option<String>,
     /// Every system of the host, in placement order.
     pub system_ids: Vec<String>,
@@ -277,6 +279,7 @@ fn host_entry(kb: &Kb, settings: &Settings, catalog: &Catalog, h: &Host, system:
         short_id: row.short_id,
         kind: row.kind,
         machine_name: row.machine_name,
+        given_name: row.given_name,
         address: row.address,
         system_ids: row.system_ids,
         facts,
@@ -302,7 +305,7 @@ pub fn overview(registry: &Registry, kb: &Kb, settings: &Settings) -> Result<Ove
         if notes == 0 && mine.is_empty() {
             continue;
         }
-        mine.sort_by_key(|h| (h.machine_name.as_deref().unwrap_or("").to_lowercase(), h.host_id.clone()));
+        mine.sort_by_key(|h| (h.given_name.as_deref().or(h.machine_name.as_deref()).unwrap_or("").to_lowercase(), h.host_id.clone()));
         systems.push(SystemEntry {
             name: shown(&s.name),
             prefix: s.prefix.clone(),
@@ -319,7 +322,7 @@ pub fn overview(registry: &Registry, kb: &Kb, settings: &Settings) -> Result<Ove
     for h in hosts.iter().filter(|h| h.systems.is_empty()) {
         unassigned_hosts.extend(host_entry(kb, settings, &catalog, h, None)?);
     }
-    unassigned_hosts.sort_by_key(|h| (h.machine_name.as_deref().unwrap_or("").to_lowercase(), h.host_id.clone()));
+    unassigned_hosts.sort_by_key(|h| (h.given_name.as_deref().or(h.machine_name.as_deref()).unwrap_or("").to_lowercase(), h.host_id.clone()));
     Ok(Overview { systems, unassigned_hosts })
 }
 
@@ -523,6 +526,8 @@ pub struct HostFacts {
     pub host_id: String,
     pub short_id: String,
     pub machine_name: Option<String>,
+    /// The name a person gave the host, shown instead of `machine_name`.
+    pub given_name: Option<String>,
     pub collected: Vec<CollectedFactView>,
     pub agent: Vec<AgentFactView>,
 }
@@ -612,7 +617,7 @@ fn host_facts(h: &Host, collected: &[Fact], agent: &[AgentFact]) -> HostFacts {
         })
         .collect();
     let row = crate::registry::host_row(h, &Default::default());
-    HostFacts { host_id: row.host_id, short_id: row.short_id, machine_name: row.machine_name, collected, agent }
+    HostFacts { host_id: row.host_id, short_id: row.short_id, machine_name: row.machine_name, given_name: row.given_name, collected, agent }
 }
 
 /// The facts of a host, or of every host of a system, as data: those the collectors read and those agents recorded,
@@ -624,7 +629,7 @@ pub fn facts(registry: &Registry, kb: &Kb, kind: &str, id: &str) -> Result<Facts
         Subject::Host(h) => FactsView { kind: Kind::Host, id: h.id.clone(), name, hosts: vec![host_facts(h, &kb.facts(&h.id), &kb.agent_facts(&h.id, &h.systems))] },
         Subject::System(s) => {
             let mut hosts: Vec<Host> = registry.hosts().into_iter().filter(|h| h.systems.contains(&s.id)).collect();
-            hosts.sort_by_key(|h| (h.machine_name.as_deref().unwrap_or("").to_lowercase(), h.id.clone()));
+            hosts.sort_by_key(|h| (h.shown_name().unwrap_or("").to_lowercase(), h.id.clone()));
             // Like the system's document: the agents' facts of this system's placement and the hosts' own, and of a
             // cluster or an account only what belongs to this system's scope.
             let catalog = partnerit_feed::catalog_of(registry);
@@ -791,7 +796,7 @@ pub fn summarise(changes: &[Change]) -> Changed {
         match &c.event {
             ChangeEvent::DocumentRegenerated { document_id, .. } => out.documents.push(document_id.clone()),
             ChangeEvent::NoteAdded { document_id, .. } => out.notes.push(document_id.clone()),
-            ChangeEvent::FactAdded { .. } | ChangeEvent::FactSuperseded { .. } | ChangeEvent::FactGone { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::HostPlaced { .. } | ChangeEvent::SystemPurged { .. } => {
+            ChangeEvent::FactAdded { .. } | ChangeEvent::FactSuperseded { .. } | ChangeEvent::FactGone { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::HostPlaced { .. } | ChangeEvent::SystemPurged { .. } | ChangeEvent::HostPurged { .. } => {
                 out.facts = true
             }
         }

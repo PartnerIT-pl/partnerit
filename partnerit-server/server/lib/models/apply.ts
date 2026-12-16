@@ -19,7 +19,7 @@ import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, t
 import { foldIncident, type IncidentRow } from './incidents'
 import { checkAccessFact, isAccessKey, isConnectionCollector } from './access'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
-import { applyRegistry, deletedAmong, EPOCH, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
+import { applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
 import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
 
 /** The database or a transaction of it. */
@@ -45,6 +45,17 @@ export async function applyItems(conn: Conn, items: ModelItem[]): Promise<void> 
   // A system with a tombstone keeps no rows: also not when the items about it arrive after the deletion (a core that
   // still has the system) or are replayed by the rebuild in any page order.
   await purgeSystems(conn, await deletedAmong(conn, systemsMentioned(items)))
+  // A deleted host record likewise. What was stored before the deletion is looked for when the deletion itself arrives;
+  // after that only the items of the batch can be new.
+  const about = items.filter((item) => !item.rejectedRule && (item.stream === 'kb' || item.stream === 'registry'))
+  const hosts = new Map(about.map((item) => [item.id, hostOf(payloadOf(item))]))
+  const gone = new Set(await deletedHostsAmong(conn, [...new Set([...hosts.values()].filter((id) => id !== null))]))
+  if (gone.size > 0) {
+    const now = new Set(about.filter((item) => item.kind === 'host_deleted').map((item) => hosts.get(item.id)).filter((id) => id && gone.has(id)) as string[])
+    await purgeHosts(conn, [...now], null)
+    const late = about.filter((item) => item.kind !== 'host_deleted' && gone.has(hosts.get(item.id) ?? '') && !now.has(hosts.get(item.id)!))
+    await purgeHosts(conn, [...new Set(late.map((item) => hosts.get(item.id)!))], late.map((item) => item.id))
+  }
 }
 
 /** The system identifiers the items name (kb: `system_id` and the system a host was placed from; Beads: the database; registry: `system_id`). */

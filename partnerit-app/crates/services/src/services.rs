@@ -187,6 +187,11 @@ impl Running {
         lock(&self.observed).clone()
     }
 
+    /// The host was deleted: a window that was away must not be told about it.
+    pub(crate) fn forget_observed(&self, host: &str) {
+        lock(&self.observed).retain(|v| v.host_id != host);
+    }
+
     pub(crate) fn note_system(&self, head: crate::registry::SystemHead) {
         crate::registry::keep_system(&mut lock(&self.added_systems), head);
     }
@@ -1431,10 +1436,10 @@ impl Services {
     }
 }
 
-/// A host the registry recorded for the first time, or the first connection of one an agent had added: logged and announced to the page. Called by the knowledge layer
+/// A host the registry recorded for the first time, or the first connection of one that had been added by its address: logged and announced to the page. Called by the knowledge layer
 /// (which records it while the connect runs) or, without the layer, by [`observe_connects`].
 pub(crate) fn announce_recorded(services: &Weak<Services>, host: partnerit_systems::Host) {
-    eprintln!("[PartnerIT] new host recorded: {}{}", host.short_id(), if host.not_connected_yet() { " (added by an agent, not connected yet)" } else { "" });
+    eprintln!("[PartnerIT] new host recorded: {}{}", host.short_id(), if host.not_connected_yet() { " (added by its address, not connected yet)" } else { "" });
     crate::registry::announce_new_host(services, host);
 }
 

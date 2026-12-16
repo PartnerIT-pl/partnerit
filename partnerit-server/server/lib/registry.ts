@@ -217,6 +217,8 @@ export async function hostsOf(db: Db, hostIds: string[]) {
   const byId = new Map(rows.map((r) => [r.hostId, r]))
   return (id: string) => ({
     machine_name: byId.get(id)?.machineName ?? null,
+    /** The name a person of the station gave the machine, to show instead of `machine_name`. */
+    given_name: byId.get(id)?.givenName ?? null,
     addresses: addresses.filter((a) => a.hostId === id).slice(0, 20).map((a) => a.address),
     fingerprints: fingerprints.filter((f) => f.hostId === id).slice(0, 20).map((f) => ({ kind: f.kind, algorithm: f.algorithm, value: f.value })),
     /** The cores of the organisation that connected to this host record's machine, the newest connection first. */
@@ -414,7 +416,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     },
     hosts: ids.map((id) => {
       const h = hostInfo(id)
-      return { host_id: id, machine_name: h.machine_name, addresses: h.addresses, fingerprints: h.fingerprints, last_seen_at: iso(seen.get(id)?.at), reachable_from: h.reachable_from }
+      return { host_id: id, machine_name: h.machine_name, given_name: h.given_name, addresses: h.addresses, fingerprints: h.fingerprints, last_seen_at: iso(seen.get(id)?.at), reachable_from: h.reachable_from }
     }),
     facts: {
       items: facts.map((f) => ({
@@ -517,7 +519,7 @@ export async function listRegistry(scope: Scope, query: Query) {
         last_seen_at: iso(r.lastSeenAt),
         hosts: placed.filter((x) => x.systemId === r.systemId).map(({ host: h }) => {
           const x = info(h.hostId)
-          return { host_id: h.hostId, machine_name: x.machine_name, addresses: x.addresses, fingerprints: x.fingerprints, reachable_from: x.reachable_from, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId), duplicate_of: clones(h.hostId) }
+          return { host_id: h.hostId, machine_name: x.machine_name, given_name: x.given_name, addresses: x.addresses, fingerprints: x.fingerprints, reachable_from: x.reachable_from, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId), duplicate_of: clones(h.hostId) }
         }),
         // `hosts` stays in the answer, always empty, for the pages that read it until package 1tm.5.
         collision: collided(c) ? { hosts: [], prefix: c.prefix } : null,

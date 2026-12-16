@@ -163,7 +163,7 @@ pub fn catalog_of(registry: &Registry) -> Catalog {
             .into_iter()
             .map(|s| SystemInfo { id: s.id, name: clean_name(Some(&s.name)).unwrap_or_default(), role: None, area: s.area })
             .collect(),
-        hosts: registry.hosts().into_iter().map(|h| HostInfo { id: h.id, kind: h.kind, name: clean_name(h.machine_name.as_deref()), systems: h.systems, scopes: h.scopes }).collect(),
+        hosts: registry.hosts().into_iter().map(|h| HostInfo { name: clean_name(h.shown_name()), id: h.id, kind: h.kind, systems: h.systems, scopes: h.scopes }).collect(),
     }
 }
 

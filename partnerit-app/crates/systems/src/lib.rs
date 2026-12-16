@@ -12,7 +12,7 @@
 //! 2. no known fingerprint, but an address and a machine name that match a host: [`Observation::KeyChanged`]. Never
 //!    merged automatically; the caller asks the human;
 //! 3. no known fingerprint, but a record without any fingerprint was added for exactly this address
-//!    ([`Registry::add_host_by_agent`]): this is its first connection, and the record takes the fingerprints (and the
+//!    ([`Registry::add_host_by_agent`], [`Registry::add_host_by_person`]): this is its first connection, and the record takes the fingerprints (and the
 //!    machine name when it has none). The record's name must be the reported one. When one of the two names is missing,
 //!    the address decides alone, and only while no identified host was reached at it. Another name is another machine
 //!    (an address in use by something else than the agent thought): rule 4, and the added record keeps waiting;
@@ -58,6 +58,8 @@
 //! `host_unassigned` for each host and one `system_deleted` change, which the synchronisation carries. What the system
 //! held outside the registry (its knowledge base and issue database) is removed by the caller.
 //!
+//! What a person adds, edits and deletes by hand, and how a deleted host stays deleted, is in [`person`](mod@crate::person).
+//!
 //! A record can also be a Kubernetes *cluster* or a *cloud account* ([`RecordKind`]): the same record with placements,
 //! notes and issues, but with its own identity, matching and scopes, described in [`cluster`](mod@crate::cluster).
 //! Everything above about matching is about machines: the functions for machines neither see nor change the other
@@ -74,6 +76,7 @@
 mod cluster;
 mod error;
 mod model;
+mod person;
 mod store;
 
 use std::path::Path;
@@ -87,13 +90,14 @@ pub use cluster::{
 };
 pub use error::{Error, Result};
 pub use model::{
-    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByAgent, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
+    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByAgent, AddedByPerson, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
     Host, HostAddition, Identification, IssueHome, NameChange, Observation, Reach, RecordKind, System, SystemAddition,
 };
+pub use person::{HostConflict, HostDeletion, HostEdit, HostEdited, PersonHostAddition, SystemEdit};
 pub use store::{FILE_NAME, FORMAT_VERSION};
 
 use error::invalid;
-use model::{address_host, short_id, validate_why};
+use model::{address_host, looks_like_secret, short_id, validate_why};
 use store::{State, Store};
 
 type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
@@ -323,7 +327,7 @@ fn identify_added(st: &mut State, i: usize, ev: &Evidence, now: &str) -> Observa
     push_change(st, now, ChangeKind::HostFingerprintsAdded { host: id.clone(), fingerprints: added });
     if let (Some(reported), None) = (&ev.machine_name, &st.hosts[i].machine_name) {
         st.hosts[i].machine_name = Some(reported.clone());
-        push_change(st, now, ChangeKind::HostNameSet { host: id, machine_name: reported.clone() });
+        push_change(st, now, ChangeKind::HostNameSet { host: id, machine_name: Some(reported.clone()) });
     }
     // Until now the times said when the address was written down; from now on they say when it was reached.
     if let Some(a) = st.hosts[i].addresses.iter_mut().find(|a| a.address == ev.address) {
@@ -396,6 +400,22 @@ fn create_host_in(st: &mut State, ev: &Evidence, now: &str, added_by_agent: Opti
     };
     push_record(st, now, &host);
     host
+}
+
+/// The evidence of a host that is added without a connection: a checked address, a checked machine name, no fingerprint.
+fn written_down(host: &str, port: u16, machine_name: Option<&str>) -> Result<Evidence> {
+    let machine_name = machine_name.map(validate_machine_name).transpose()?;
+    if looks_like_secret(host) {
+        return Err(invalid("address", "", "must not contain what looks like a secret"));
+    }
+    let evidence = Evidence::new(host, port, machine_name.as_deref(), Vec::new());
+    let h = address_host(&evidence.address);
+    let bare = h.trim_start_matches('[').trim_end_matches(']');
+    let well_formed = !bare.is_empty() && bare.len() <= 253 && bare.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b) || (h.starts_with('[') && b":%".contains(&b)));
+    if port == 0 || !well_formed {
+        return Err(invalid("address", host, "must be a host name or an IP address, with a port from 1 to 65535 given apart"));
+    }
+    Ok(evidence)
 }
 
 /// How many records of `kind` an agent has added.
@@ -511,7 +531,7 @@ impl Registry {
                 }
                 if let (Some(reported), None) = (&evidence.machine_name, &st.hosts[i].machine_name) {
                     st.hosts[i].machine_name = Some(reported.clone());
-                    push_change(st, now, ChangeKind::HostNameSet { host: id, machine_name: reported.clone() });
+                    push_change(st, now, ChangeKind::HostNameSet { host: id, machine_name: Some(reported.clone()) });
                 }
                 return Ok(Observation::Known { host: st.hosts[i].clone(), name_changed: None, address_added, fingerprints_added });
             }
@@ -583,16 +603,7 @@ impl Registry {
     /// record.
     #[allow(clippy::too_many_arguments)]
     pub fn add_host_by_agent(&self, host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<HostAddition> {
-        let machine_name = machine_name.map(validate_machine_name).transpose()?;
-        let evidence = Evidence::new(host, port, machine_name.as_deref(), Vec::new());
-        let well_formed = {
-            let h = address_host(&evidence.address);
-            let bare = h.trim_start_matches('[').trim_end_matches(']');
-            !bare.is_empty() && bare.len() <= 253 && bare.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b) || (h.starts_with('[') && b":%".contains(&b)))
-        };
-        if port == 0 || !well_formed {
-            return Err(invalid("address", host, "must be a host name or an IP address, with a port from 1 to 65535 given apart"));
-        }
+        let evidence = written_down(host, port, machine_name)?;
         let agent = validate_text("agent", agent)?;
         let why = validate_why(why)?;
         self.mutate(|st, now| {
@@ -644,7 +655,7 @@ impl Registry {
             let i = host_index(st, host)?;
             if st.hosts[i].machine_name.as_deref() != Some(name.as_str()) {
                 st.hosts[i].machine_name = Some(name.clone());
-                push_change(st, now, ChangeKind::HostNameSet { host: host.to_string(), machine_name: name.clone() });
+                push_change(st, now, ChangeKind::HostNameSet { host: host.to_string(), machine_name: Some(name.clone()) });
                 cluster::suggest_for_record(st, i, &name, now);
             }
             Ok(())
@@ -684,6 +695,7 @@ impl Registry {
     /// both knew.
     /// - fingerprints and addresses: the union (an address both had keeps the earlier first and the later last time);
     /// - the machine name: `keep`'s, or `absorb`'s when `keep` has none;
+    /// - the name a person gave: likewise;
     /// - placements: `keep`'s, then the ones only `absorb` had, in its order;
     /// - `reachable_from`: per core instance the newest connection, as [`Registry::merge_reach`].
     ///
@@ -721,7 +733,11 @@ impl Registry {
             }
             if let (None, Some(name)) = (&st.hosts[k].machine_name, &gone.machine_name) {
                 st.hosts[k].machine_name = Some(name.clone());
-                push_change(st, now, ChangeKind::HostNameSet { host: keep.to_string(), machine_name: name.clone() });
+                push_change(st, now, ChangeKind::HostNameSet { host: keep.to_string(), machine_name: Some(name.clone()) });
+            }
+            if let (None, Some(name)) = (&st.hosts[k].given_name, &gone.given_name) {
+                st.hosts[k].given_name = Some(name.clone());
+                push_change(st, now, ChangeKind::HostGivenNameSet { host: keep.to_string(), given_name: Some(name.clone()) });
             }
             for s in &gone.systems {
                 if !st.hosts[k].systems.contains(s) {

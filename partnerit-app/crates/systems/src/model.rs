@@ -144,6 +144,16 @@ pub struct Host {
     /// next write).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by_agent: Option<AddedByAgent>,
+    /// Set when a person added the record without a connection ([`crate::Registry::add_host_by_person`]); it stays after
+    /// the first connection. Absent when none, with the same consequence for an older build as `added_by_agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by_person: Option<AddedByPerson>,
+    /// The name a person gave the machine, shown instead of `machine_name` ([`Host::shown_name`]). Kept apart because
+    /// `machine_name` is evidence: if the person's text replaced it, the next connection would report another name and
+    /// nothing would be recorded until somebody answered. Never compared with anything. Only a machine has it; the
+    /// `machine_name` of a cluster or an account is a label already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_name: Option<String>,
     /// The fingerprints (`SHA256:...`) of the certificate authorities a cluster's API server was seen with. A hint of the
     /// identity, never the identity, so they are kept apart from `fingerprints`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -167,6 +177,14 @@ pub struct AddedByAgent {
     pub agent: String,
     pub at: String,
     pub why: String,
+}
+
+/// Which person added a host without a connection, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedByPerson {
+    /// The user identifier, as a system's `created_by`.
+    pub user: String,
+    pub at: String,
 }
 
 /// A core as a host's record names it: the same three values the core's audit records carry in `data.context.core`.
@@ -214,6 +232,26 @@ impl Host {
 
     pub fn is_host(&self) -> bool {
         self.kind.is_host()
+    }
+
+    /// The name to show: the one a person gave, else the machine's own (a cluster's or an account's label).
+    pub fn shown_name(&self) -> Option<&str> {
+        self.given_name.as_deref().or(self.machine_name.as_deref())
+    }
+
+    /// Whether a connection with this evidence may be a connection to this machine: a shared fingerprint, or, when the
+    /// two have no fingerprints of one kind to compare, the same address; and the names do not differ. It changes
+    /// nothing and is wider than [`crate::Registry::observe`]: it answers "is this host in use now".
+    pub fn may_be(&self, ev: &Evidence) -> bool {
+        if !self.is_host() || matches!((&self.machine_name, &ev.machine_name), (Some(a), Some(b)) if !crate::same_name(a, b)) {
+            return false;
+        }
+        if self.fingerprints.iter().any(|f| ev.fingerprints.iter().any(|e| e.same(f))) {
+            return true;
+        }
+        // Another key of the same kind at a known address is another machine now.
+        let comparable = self.fingerprints.iter().any(|f| ev.fingerprints.iter().any(|e| e.kind == f.kind));
+        !comparable && self.has_address(&ev.address)
     }
 
     /// The scope of the placement in `system`; empty (the whole record) when none was set.
@@ -407,7 +445,12 @@ pub enum ChangeKind {
     },
     HostAddressAdded { host: String, address: String },
     HostFingerprintsAdded { host: String, fingerprints: Vec<Fingerprint> },
-    HostNameSet { host: String, machine_name: String },
+    /// `machine_name` is `null` when a person took back the name written down for a host that awaits its identity.
+    HostNameSet { host: String, machine_name: Option<String> },
+    /// A person corrected the address of a host that awaits its identity; the new one is a `host_address_added`.
+    HostAddressRemoved { host: String, address: String },
+    /// The name a person gave the machine ([`Host::given_name`]); `null` when it was taken back.
+    HostGivenNameSet { host: String, given_name: Option<String> },
     /// `adopted`: the system was not made here but taken from the server's registry with its identifier, name, prefix
     /// and area ([`crate::Registry::adopt_system`]); `created_by` is then the local user who attached it. Absent in
     /// the file (and false) for a system made here, so older builds read the file unchanged.
@@ -421,11 +464,16 @@ pub enum ChangeKind {
         adopted: bool,
     },
     SystemRenamed { system: String, name: String },
+    SystemAreaSet { system: String, area: Option<String> },
+    SystemPrefixSet { system: String, prefix: String },
     HostAssigned { host: String, system: String },
     HostUnassigned { host: String, system: String },
     /// The system was deleted ([`crate::Registry::delete_system`]). Its hosts' `host_unassigned` changes come first.
     /// The change carries no name and no content: the synchronisation propagates the deletion by the identifier.
     SystemDeleted { system: String, deleted_by: String },
+    /// The host was deleted ([`crate::Registry::delete_host`]). Its `host_unassigned` changes come first. As with a system,
+    /// the change carries the identifier only.
+    HostDeleted { host: String, deleted_by: String },
     /// A terminal or tool of the core connected to the host; the change's time is the connection. `core_host` is the
     /// name of the core's computer (`host` is the host record).
     HostReached { host: String, instance: String, core_host: String, account: String },
@@ -451,13 +499,16 @@ impl ChangeKind {
             | ChangeKind::HostAddressAdded { host, .. }
             | ChangeKind::HostFingerprintsAdded { host, .. }
             | ChangeKind::HostNameSet { host, .. }
+            | ChangeKind::HostAddressRemoved { host, .. }
+            | ChangeKind::HostGivenNameSet { host, .. }
+            | ChangeKind::HostDeleted { host, .. }
             | ChangeKind::HostAssigned { host, .. }
             | ChangeKind::HostUnassigned { host, .. }
             | ChangeKind::HostReached { host, .. }
             | ChangeKind::ClusterAuthorityAdded { host, .. }
             | ChangeKind::PlacementScopeSet { host, .. }
             | ChangeKind::ProductionMarkSet { host, .. } => Some(host),
-            ChangeKind::SystemCreated { .. } | ChangeKind::SystemRenamed { .. } | ChangeKind::SystemDeleted { .. } => None,
+            ChangeKind::SystemCreated { .. } | ChangeKind::SystemRenamed { .. } | ChangeKind::SystemAreaSet { .. } | ChangeKind::SystemPrefixSet { .. } | ChangeKind::SystemDeleted { .. } => None,
         }
     }
 }

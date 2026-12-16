@@ -181,6 +181,14 @@ impl AgentFactOutcome {
     }
 }
 
+/// How much the knowledge base holds about a host ([`Kb::host_holdings`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostHoldings {
+    /// Current facts: the collectors', the connections', the agents' and the person's.
+    pub facts: usize,
+    pub notes: usize,
+}
+
 /// The result of [`Kb::write_document`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentWrite {
@@ -1052,6 +1060,53 @@ impl Kb {
         inner.notes.retain(|(d, s), _| s.as_deref() != Some(system.as_str()) && d != &document);
         inner.agent_facts.retain(|(_, s), _| s.as_deref() != Some(system.as_str()));
         Ok(existed || rewrite || before != (inner.notes.len(), inner.agent_facts.len()))
+    }
+
+    /// What the knowledge base holds about a host now, in every place: also the notes and agents' facts of systems it has
+    /// left, which no document shows.
+    pub fn host_holdings(&self, host: &str) -> HostHoldings {
+        let inner = self.lock();
+        let document = format!("host:{host}");
+        HostHoldings {
+            facts: inner.hosts.get(host).map_or(0, |h| h.current.len()) + inner.agent_facts.iter().filter(|((h, _), _)| h == host).map(|(_, m)| m.len()).sum::<usize>(),
+            notes: inner.notes.iter().filter(|((d, _), _)| *d == document).map(|(_, n)| n.len()).sum(),
+        }
+    }
+
+    /// Removes what is known about a deleted host: its facts and their history, its ways in, its document, its notes and
+    /// the agents' facts about it, also those of its placements, and their content in the change list (each change keeps
+    /// its number, see [`ChangeEvent::HostPurged`]). The systems' own notes stay, also when they name the host. Returns
+    /// what was held. Irreversible; the documents of its systems are the caller's to write again.
+    ///
+    /// The files go before the change list is rewritten: the next open writes the changes of facts that have none, so a
+    /// crash in between must not leave the facts without their changes.
+    pub fn delete_host(&self, host: &str) -> Result<HostHoldings> {
+        let host = check_uuid("host identifier", host)?;
+        let held = self.host_holdings(&host);
+        let mut inner = self.lock();
+        let mut dirs = vec![host_dir(&self.root, &host)];
+        dirs.extend(store::subdirs(&self.root.join("systems"), is_uuid)?.into_iter().map(|(s, _)| placement_dir(&self.root, &host, &s)));
+        for dir in dirs.iter().filter(|d| d.exists()) {
+            std::fs::remove_dir_all(dir).map_err(store::io(dir))?;
+        }
+        let document = format!("host:{host}");
+        inner.hosts.remove(&host);
+        inner.agent_facts.retain(|(h, _), _| *h != host);
+        inner.notes.retain(|(d, _), _| *d != document);
+
+        let path = self.root.join(CHANGES);
+        let mut changes = store::read_lines::<Change>(&path)?;
+        let mut rewrite = false;
+        for c in changes.iter_mut().filter(|c| c.event.host() == Some(host.as_str()) && !matches!(c.event, ChangeEvent::HostPurged { .. })) {
+            c.event = ChangeEvent::HostPurged { document_id: document.clone() };
+            rewrite = true;
+        }
+        if rewrite {
+            let mut text = changes.iter().map(line).collect::<Vec<_>>().join("\n");
+            text.push('\n');
+            store::write_atomic(&path, text.as_bytes(), Stage::Complete)?;
+        }
+        Ok(held)
     }
 
     /// Changes with a sequence number above `seq` (0 gives all), oldest first.

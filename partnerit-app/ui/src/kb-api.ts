@@ -40,6 +40,8 @@ export interface LookupView {
   /** False: an agent added the host and nobody has connected to it yet. Absent from an older core: connected. */
   connected?: boolean
   added_by_agent?: AddedByAgent | null
+  added_by_person?: AddedByPerson | null
+  given_name?: string | null
   system_ids?: string[]
   lookup: Lookup
 }
@@ -49,6 +51,12 @@ export interface AddedByAgent {
   agent: string
   at: string
   why: string
+}
+
+/** The person who added a host by its address, without a connection, and when. */
+export interface AddedByPerson {
+  user: string
+  at: string
 }
 
 export interface HostRow {
@@ -69,9 +77,14 @@ export interface HostRow {
    * instance, the computer and account it runs under, and its last connection to the host. Empty while none connected.
    */
   reachable_from?: ReachRow[]
-  /** False while nobody has connected to the host (an agent added it by its address). Absent from an older core: connected. */
+  /** False while nobody has connected to the host (it was added by its address). Absent from an older core: connected. */
   connected?: boolean
+  /** No key of the host is known: only then its address and machine name can be edited. Absent from an older core. */
+  awaits_identity?: boolean
   added_by_agent?: AddedByAgent | null
+  added_by_person?: AddedByPerson | null
+  /** The name a person gave the host, to show instead of `machine_name`. Absent from an older core. */
+  given_name?: string | null
 }
 
 export interface ReachRow {
@@ -180,6 +193,7 @@ export interface HostEntry {
   host_id: string
   short_id: string
   machine_name: string | null
+  given_name?: string | null
   address: string | null
   /** Every system of the host in placement order, the same in every entry of the host. */
   system_ids: string[]
@@ -347,6 +361,7 @@ export interface HostFacts {
   host_id: string
   short_id: string
   machine_name: string | null
+  given_name?: string | null
   collected: CollectedFact[]
   agent: AgentFact[]
 }
@@ -377,6 +392,88 @@ export interface SystemDeleted {
   removed: { knowledge: boolean; issues: boolean }
 }
 
+// ---- what a person adds, edits and deletes by hand (crates/services/src/registry_person.rs, job-7qhx.27)
+
+/** `registry_system_add`. `similar`: nothing was created; the same call with `another` goes on. */
+export type SystemAdded = { state: 'added'; system: SystemHead; document_error: string | null } | { state: 'similar'; systems: SystemHead[] }
+
+/** Hosts that may be the one the person writes down; nothing was saved. `reason` is `address` (exactly this address) or
+ *  `similar` (the same host at another port, or the same machine name). With `can_go_on` the same call with `another` saves
+ *  it; without it a machine name that differs from theirs is needed first. */
+export interface HostSimilar {
+  state: 'similar'
+  reason: 'address' | 'similar'
+  hosts: HostRow[]
+  can_go_on: boolean
+}
+export type HostAdded = { state: 'added'; host: HostRow; document_error: string | null } | HostSimilar
+export type HostUpdated = { state: 'changed'; host: HostRow; document_error: string | null } | HostSimilar
+
+export interface NewHost {
+  address: string
+  port: number
+  /** The name the machine is expected to report; its first connection compares it. */
+  machineName?: string | null
+  /** The name to show. */
+  name?: string | null
+  systemId?: string | null
+  another?: boolean
+}
+
+/** An absent field stays as it is; `''` takes the value away. `systemIds` is the whole list. `address` goes with `port`. */
+export interface HostChange {
+  hostId: string
+  name?: string
+  machineName?: string
+  address?: string
+  port?: number
+  systemIds?: string[]
+  another?: boolean
+}
+
+export interface SystemChange {
+  system: string
+  name?: string
+  prefix?: string
+  /** `''`: no area. */
+  area?: string
+}
+
+/** Whether the prefix can change: `issues` (the system has an issue database, whose issues carry `issues_prefix`) or
+ *  `unknown` (the issue databases are not available in the core now) say why not. */
+export interface SystemEditInfo {
+  system: SystemHead
+  prefix_editable: boolean
+  prefix_reason: 'issues' | 'unknown' | null
+  issues_prefix: string | null
+}
+
+/** What the deletion of a host would remove, and what stops it (`sessions`). */
+export interface HostDeleteInfo {
+  host: HostRow
+  /** The name to type. */
+  confirm_name: string
+  systems: SystemHead[]
+  notes: number
+  facts: number
+  ways_in: number
+  /** The issues tied to the host: they stay and lose the tie. Null: an issue database could not be read. */
+  issues: number | null
+  /** The open sessions of this core to the host; while there are any the deletion is refused. */
+  sessions: { kind: 'ssh' | 'rdp' | 'vnc' | 'web' | 'tunnel'; name: string }[]
+}
+
+export interface HostDeleted {
+  host: string
+  short_id: string
+  systems: string[]
+  removed: { facts: number; notes: number }
+  issues_untied: number
+  issues_failed: number
+  /** English: what could not be removed after the record was. The deletion stands. */
+  problems: string[]
+}
+
 export const OBSERVED_EVENT = 'registry_host_observed'
 /** An agent created a system; the payload is its `SystemHead`. */
 export const SYSTEM_ADDED_EVENT = 'registry_system_added'
@@ -400,6 +497,19 @@ export const kbApi = {
    *  (`system_name_mismatch`), a system it does not know (`system_not_found`), and the delete while an issue command of
    *  the core runs on the system's issue database (`system_busy`; nothing was deleted). */
   systemDelete: (system: string, confirmName: string) => invoke<SystemDeleted>('registry_system_delete', { system, confirmName }),
+  /** Errors: `registry_invalid` (`data.field`), `registry_prefix_taken`. */
+  systemAdd: (name: string, prefix: string, area: string | null, another = false) => invoke<SystemAdded>('registry_system_add', { name, prefix, area, another }),
+  systemEditInfo: (system: string) => invoke<SystemEditInfo>('registry_system_edit_info', { system }),
+  /** Errors: `system_not_found`, `registry_invalid`, `registry_prefix_taken`, `system_prefix_fixed` (`data.reason`, `data.issues_prefix`). */
+  systemUpdate: (change: SystemChange) => invoke<{ system: SystemHead; document_error: string | null }>('registry_system_update', { ...change }),
+  /** Errors: `registry_invalid` (`data.field`), `registry_unknown_system`. */
+  hostAdd: (host: NewHost) => invoke<HostAdded>('registry_host_add', { ...host }),
+  /** Errors: `registry_unknown_host`, `registry_unknown_system`, `registry_invalid`, `registry_host_identified` (`data.field`), `registry_not_a_host`. */
+  hostUpdate: (change: HostChange) => invoke<HostUpdated>('registry_host_update', { ...change }),
+  hostDeleteInfo: (hostId: string) => invoke<HostDeleteInfo>('registry_host_delete_info', { hostId }),
+  /** Deletes a host for good. Errors, with nothing deleted: `host_name_mismatch`, `host_session_open` (`data.sessions`),
+   *  `registry_unknown_host`, `registry_not_a_host`, `registry_error`. */
+  hostDelete: (hostId: string, confirmName: string) => invoke<HostDeleted>('registry_host_delete', { hostId, confirmName }),
   overview: () => invoke<Overview>('kb_overview'),
   document: (target: Target) => invoke<DocumentView>('kb_document', { kind: target.kind, id: target.id }),
   /** The facts as data: those collectors read and those agents recorded, with the conflict mark (`kb_facts`). */

@@ -13,12 +13,18 @@
 // has no gaps) and ignored, and the rebuild gives the same rows as the intake. The identifier is a UUID: a new system
 // with the deleted one's prefix is another system.
 //
+// A deleted host record (`host_deleted`, after its `host_unassigned` items) is a tombstone row too (registry_host_deleted)
+// and `purgeHosts` removes what the models hold of the record. The rule for stations that were offline (the same as in
+// crates/systems/src/person.rs): the deletion of an identifier wins over every other item about it, earlier or later by
+// the clock and in any order of arrival; another station's record of the same machine has another identifier and stays.
+//
 // Nothing is merged: two systems with one prefix stay two rows, and a host may have a placement in several systems
 // (registry_placement: one row per host and system, the latest (time, item id) of the pair wins). The read side reports
 // a prefix used twice as a collision, and one machine placed in several systems as information (server/lib/registry.ts).
-import { and, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
 import {
-  beadsDatabase, beadsIssue, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryPlacement, registryReach,
+  beadsDatabase, beadsIssue, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryHostDeleted,
+  registryPlacement, registryReach,
   registrySystem, registrySystemDeleted, syncItem,
 } from '../../db/schema'
 import type { Conn } from './apply'
@@ -58,9 +64,17 @@ export const greater = (cols: string[], stored: unknown[]) => sql`(${sql.raw(col
 const smaller = (cols: string[], stored: unknown[]) => sql`(${sql.raw(cols.map((c) => `excluded."${c}"`).join(', '))}) < (${sql.join(stored.map((s) => sql`${s}`), sql`, `)})`
 export const pick = (cond: ReturnType<typeof sql>, column: string, stored: unknown) => sql`case when ${cond} then excluded."${sql.raw(column)}" else ${stored} end`
 
+/** `excluded` carries a later set value than the stored one (or the first). */
+const laterSet = (column: 'prefix' | 'area' | 'given_name', at: unknown, item: unknown) => {
+  const [a, i] = [sql.raw(`excluded."${column}_at"`), sql.raw(`excluded."${column}_item"`)]
+  return sql`${i} is not null and (${item} is null or (${a}, ${i}) > (${at}, ${item}))`
+}
+
 async function upsertSystem(conn: Conn, row: typeof registrySystem.$inferInsert): Promise<void> {
   const nameWins = greater(['name_rank', 'name_at', 'name_item'], [t.nameRank, t.nameAt, t.nameItem])
   const createdWins = smaller(['created_rank', 'created_at', 'created_item'], [t.createdRank, t.createdAt, t.createdItem])
+  const prefixSet = laterSet('prefix', t.prefixAt, t.prefixItem)
+  const areaSet = laterSet('area', t.areaAt, t.areaItem)
   await conn
     .insert(registrySystem)
     .values(row)
@@ -71,8 +85,13 @@ async function upsertSystem(conn: Conn, row: typeof registrySystem.$inferInsert)
         nameRank: pick(nameWins, 'name_rank', t.nameRank),
         nameAt: pick(nameWins, 'name_at', t.nameAt),
         nameItem: pick(nameWins, 'name_item', t.nameItem),
-        prefix: pick(createdWins, 'prefix', t.prefix),
-        area: pick(createdWins, 'area', t.area),
+        // A value a person set later stands over the creation's, whichever arrives first.
+        prefix: sql`case when ${prefixSet} or (${t.prefixItem} is null and ${createdWins}) then excluded."prefix" else ${t.prefix} end`,
+        prefixAt: pick(prefixSet, 'prefix_at', t.prefixAt),
+        prefixItem: pick(prefixSet, 'prefix_item', t.prefixItem),
+        area: sql`case when ${areaSet} or (${t.areaItem} is null and ${createdWins}) then excluded."area" else ${t.area} end`,
+        areaAt: pick(areaSet, 'area_at', t.areaAt),
+        areaItem: pick(areaSet, 'area_item', t.areaItem),
         createdBy: pick(createdWins, 'created_by', t.createdBy),
         createdUserId: pick(createdWins, 'created_user_id', t.createdUserId),
         createdDeviceId: pick(createdWins, 'created_device_id', t.createdDeviceId),
@@ -89,6 +108,7 @@ async function upsertSystem(conn: Conn, row: typeof registrySystem.$inferInsert)
 async function upsertHost(conn: Conn, row: typeof registryHost.$inferInsert): Promise<void> {
   const nameWins = greater(['name_at', 'name_item'], [h.nameAt, h.nameItem])
   const seenWins = greater(['last_seen_at', 'last_seen_item'], [h.lastSeenAt, h.lastSeenItem])
+  const givenWins = laterSet('given_name', h.givenNameAt, h.givenNameItem)
   await conn
     .insert(registryHost)
     .values(row)
@@ -98,6 +118,9 @@ async function upsertHost(conn: Conn, row: typeof registryHost.$inferInsert): Pr
         machineName: pick(nameWins, 'machine_name', h.machineName),
         nameAt: pick(nameWins, 'name_at', h.nameAt),
         nameItem: pick(nameWins, 'name_item', h.nameItem),
+        givenName: pick(givenWins, 'given_name', h.givenName),
+        givenNameAt: pick(givenWins, 'given_name_at', h.givenNameAt),
+        givenNameItem: pick(givenWins, 'given_name_item', h.givenNameItem),
         firstSeenAt: sql`least(${h.firstSeenAt}, excluded.first_seen_at)`,
         lastSeenUserId: pick(seenWins, 'last_seen_user_id', h.lastSeenUserId),
         lastSeenDeviceId: pick(seenWins, 'last_seen_device_id', h.lastSeenDeviceId),
@@ -179,6 +202,16 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         await upsertSystem(conn, { ...systemSeen(systemId, at), ...(name ? { name, nameRank: NAME_OWN, nameAt: at, nameItem: item.id } : {}) })
         break
       }
+      case 'system_prefix_set': {
+        const prefix = clip(p.prefix, 16)
+        if (!systemId) break
+        await upsertSystem(conn, { ...systemSeen(systemId, at), ...(prefix ? { prefix, prefixAt: at, prefixItem: item.id } : {}) })
+        break
+      }
+      case 'system_area_set':
+        if (!systemId) break
+        await upsertSystem(conn, { ...systemSeen(systemId, at), area: clip(p.area, 64), areaAt: at, areaItem: item.id })
+        break
       case 'system_deleted': {
         if (!systemId) break
         const d = registrySystemDeleted
@@ -205,6 +238,37 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         await addAddress(conn, hostId, p.address, at)
         break
       }
+      case 'host_deleted': {
+        if (!hostId) break
+        const d = registryHostDeleted
+        const earlier = smaller(['deleted_at', 'deleted_item'], [d.deletedAt, d.deletedItem])
+        await conn
+          .insert(registryHostDeleted)
+          .values({ hostId, deletedAt: at, deletedItem: item.id, deletedUserId: item.userId, deletedDeviceId: item.deviceId })
+          .onConflictDoUpdate({
+            target: d.hostId,
+            set: {
+              deletedAt: pick(earlier, 'deleted_at', d.deletedAt),
+              deletedItem: pick(earlier, 'deleted_item', d.deletedItem),
+              deletedUserId: pick(earlier, 'deleted_user_id', d.deletedUserId),
+              deletedDeviceId: pick(earlier, 'deleted_device_id', d.deletedDeviceId),
+            },
+          })
+        break
+      }
+      case 'host_given_name_set':
+        if (!hostId) break
+        await upsertHost(conn, hostRow({ givenName: clip(p.given_name, 200), givenNameAt: at, givenNameItem: item.id }))
+        break
+      case 'host_address_removed': {
+        // A person corrected the address of a host nobody had connected to. Only the station that made the record writes its
+        // addresses, and its items arrive in their order, so a plain delete does not depend on other devices.
+        const address = clip(p.address, 300)
+        if (!hostId) break
+        await upsertHost(conn, hostRow({}))
+        if (address) await conn.delete(registryAddress).where(and(eq(registryAddress.hostId, hostId), eq(registryAddress.address, address)))
+        break
+      }
       case 'host_address_added':
         if (!hostId) break
         await upsertHost(conn, hostRow({}))
@@ -218,7 +282,8 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
       case 'host_name_set': {
         const name = clip(p.machine_name, 255)
         if (!hostId) break
-        await upsertHost(conn, hostRow(name ? { machineName: name, nameAt: at, nameItem: item.id } : {}))
+        // `null`: a person took back the name written down for a host nobody had connected to.
+        await upsertHost(conn, hostRow(name || p.machine_name === null ? { machineName: name, nameAt: at, nameItem: item.id } : {}))
         break
       }
       case 'host_reached': {
@@ -231,10 +296,13 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
       }
       case 'host_assigned':
       case 'host_unassigned':
-        if (!hostId || !systemId) break
-        // Only this pair changes: a placement in another system, and a stale item about this one, are not touched.
-        await upsertHost(conn, hostRow({}))
-        await upsertPlacements(conn, [{ hostId, systemId, assigned: item.kind === 'host_assigned', at, item: item.id }])
+        if (!systemId || (!hostId && p.purged !== true)) break
+        // Only this pair changes: a placement in another system, and a stale item about this one, are not touched. An item
+        // emptied by `purgeHosts` has no host any more; what it says about the system is the same as at intake.
+        if (hostId) {
+          await upsertHost(conn, hostRow({}))
+          await upsertPlacements(conn, [{ hostId, systemId, assigned: item.kind === 'host_assigned', at, item: item.id }])
+        }
         await upsertSystem(conn, systemSeen(systemId, at))
         // The system's visibility for the uploader no longer comes from facts (they carry no system): an assignment is the sign.
         if (item.kind === 'host_assigned') await conn.insert(kbSystemUser).values({ systemId, userId: item.userId }).onConflictDoNothing()
@@ -336,5 +404,54 @@ export async function purgeSystems(conn: Conn, systemIds: string[]): Promise<voi
 export async function deletedAmong(conn: Conn, systemIds: string[]): Promise<string[]> {
   if (systemIds.length === 0) return []
   const rows = await conn.select({ id: registrySystemDeleted.systemId }).from(registrySystemDeleted).where(inArray(registrySystemDeleted.systemId, systemIds))
+  return rows.map((r) => r.id)
+}
+
+/** The host record an item of the `kb` or `registry` stream is about, or null. */
+export function hostOf(p: Record<string, unknown>): string | null {
+  const ofDocument = (value: unknown) => (typeof value === 'string' && value.startsWith('host:') ? clip(value.slice(5)) : null)
+  return clip(p.host_id) ?? (isRecord(p.fact) ? clip(p.fact.host_id) : null) ?? ofDocument(p.document_id) ?? (isRecord(p.note) ? ofDocument(p.note.document_id) : null)
+}
+
+/**
+ * Removes everything the models hold of the deleted host records `hostIds`: the record with its fingerprints, addresses,
+ * placements and cores, its facts (and gone marks), agents' facts, notes and document versions, and empties the stored
+ * `kb` and `registry` items about them (except the deletion). An emptied item keeps its time and its system, because the
+ * systems' times and users were folded from it and a rebuild has to give them again. Issues stay: the station takes its
+ * label off them, and that arrives in the `beads` stream. Audit records and incidents stay, as for a system.
+ *
+ * `items`: the stored items that may be about the hosts; null reads the whole of both streams (once, for the deletion).
+ */
+export async function purgeHosts(conn: Conn, hostIds: string[], items: number[] | null): Promise<void> {
+  if (hostIds.length === 0) return
+  const documents = hostIds.map((id) => `host:${id}`)
+  const ids = (list: string[]) => sql.join(list.map((id) => sql`${id}`), sql`, `)
+  const p = syncItem.payload
+  const about = and(
+    items ? inArray(syncItem.id, items) : undefined,
+    inArray(syncItem.stream, ['kb', 'registry']),
+    sql`${syncItem.kind} <> 'host_deleted'`,
+    sql`(${p}->>'host_id' in (${ids(hostIds)}) or ${p}->'fact'->>'host_id' in (${ids(hostIds)}) or ${p}->>'document_id' in (${ids(documents)}) or ${p}->'note'->>'document_id' in (${ids(documents)}))`,
+  ) as SQL
+  // A `fact_gone` may have arrived without its fact, so the marks are found through the items too.
+  await conn.delete(kbFactGone).where(
+    or(
+      inArray(kbFactGone.factId, conn.select({ id: kbFact.factId }).from(kbFact).where(inArray(kbFact.hostId, hostIds))),
+      inArray(kbFactGone.factId, conn.select({ id: sql<string>`${p}->>'fact_id'` }).from(syncItem).where(and(about, eq(syncItem.kind, 'fact_gone')))),
+    ),
+  )
+  await conn.delete(kbFact).where(inArray(kbFact.hostId, hostIds))
+  await conn.delete(kbAgentFact).where(inArray(kbAgentFact.hostId, hostIds))
+  await conn.delete(kbNote).where(inArray(kbNote.documentId, documents))
+  await conn.delete(kbDocumentVersion).where(inArray(kbDocumentVersion.documentId, documents))
+  await conn.delete(kbHost).where(inArray(kbHost.hostId, hostIds))
+  for (const table of [registryPlacement, registryReach, registryAddress, registryFingerprint, registryHost]) await conn.delete(table).where(inArray(table.hostId, hostIds))
+  await conn.update(syncItem).set({ payload: sql`jsonb_strip_nulls(jsonb_build_object('purged', true, 'at', ${p}->'at', 'system_id', ${p}->'system_id'))` }).where(about)
+}
+
+/** Those of `hostIds` that have a tombstone. */
+export async function deletedHostsAmong(conn: Conn, hostIds: string[]): Promise<string[]> {
+  if (hostIds.length === 0) return []
+  const rows = await conn.select({ id: registryHostDeleted.hostId }).from(registryHostDeleted).where(inArray(registryHostDeleted.hostId, hostIds))
   return rows.map((r) => r.id)
 }

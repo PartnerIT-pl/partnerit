@@ -23,6 +23,7 @@
 //   kbdelete=open|typed|wrong|done|missing|busy   with a system shown (kbsel=shop): "Delete system…" pressed; the
 //                         name typed; a wrong name typed and Delete pressed; the system deleted; deleted elsewhere
 //                         meanwhile; an issue command of the core runs on the system's issue database
+//   hostsession=1         an open session to every host: its deletion is refused
 //   report=plain|secrets  with host=known: the first candidate attached and its report shown (with secrets: the
 //                         imported description held secrets, and some fields differ)
 import { emit } from './emit'
@@ -78,8 +79,12 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
       const sw = switches.get(`system:${sid}`) ?? { disabled: [], off: false }
       return { id: sid, name: systems.find((s) => s.id === sid)?.name ?? sid.slice(0, 8), disabled: sw.disabled, collection_disabled: sw.off }
     })
-    return { name: h.machine_name ?? h.short_id, bySystem, host: h }
+    return { name: h.given_name ?? h.machine_name ?? h.short_id, bySystem, host: h }
   }
+
+  const changed = () => void emit('kb_changed', { revision: Date.now(), kb_seq: 4, documents: [], notes: [], facts: true, settings: true })
+  const confirmName = (h: HostRow) => h.given_name ?? h.machine_name ?? h.address ?? h.short_id
+  const openSessions = () => (q.get('hostsession') === '1' ? [{ kind: 'ssh', name: 'ai-demo' }] : [])
 
   /** Answers a command of these two areas; `undefined` for any other command. */
   function handle(cmd: string, args: Record<string, unknown>): { value: unknown } | undefined {
@@ -125,6 +130,72 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
         systems = systems.filter((x) => x.id !== s!.id)
         void emit('kb_changed', { revision: Date.now(), kb_seq: 3, documents: [], notes: [], facts: true, settings: true })
         return { value: new Promise((res) => setTimeout(() => res({ system: s!.id, unassignedHosts: left, removed: { knowledge: true, issues: true } }), 400)) }
+      }
+      // What a person adds, edits and deletes by hand (job-7qhx.27).
+      case 'registry_system_add': {
+        const name = String(args.name).trim()
+        const close = systems.filter((s) => s.name.toLowerCase() === name.toLowerCase())
+        if (!name) fail('registry_invalid', { field: 'system name', detail: 'system name is not valid: must not be empty' })
+        if (close.length && !args.another) return { value: { state: 'similar', systems: close } }
+        if (systems.some((s) => s.prefix === args.prefix)) fail('registry_prefix_taken', { prefix: args.prefix })
+        const system = { id: `7b8c9d0e-0000-4000-8000-0000000000${String(++created).padStart(2, '0')}`, name, prefix: String(args.prefix), area: (args.area as string | null) || null, created_at: new Date().toISOString(), created_by: 'alice' }
+        systems = [...systems, system]
+        changed()
+        return { value: { state: 'added', system, document_error: null } }
+      }
+      case 'registry_system_edit_info': {
+        const system = systems.find((s) => s.id === args.system) ?? fail('system_not_found')!
+        // The fixtures' systems have issues; one made in the preview has none.
+        const issues = system.id === K.SHOP || system.id === K.BILLING
+        return { value: { system, prefix_editable: !issues, prefix_reason: issues ? 'issues' : null, issues_prefix: issues ? system.prefix : null } }
+      }
+      case 'registry_system_update': {
+        const s = systems.find((x) => x.id === args.system) ?? fail('system_not_found')!
+        const prefix = (args.prefix as string | undefined) ?? s.prefix
+        if (prefix !== s.prefix && (s.id === K.SHOP || s.id === K.BILLING)) fail('system_prefix_fixed', { reason: 'issues', issues_prefix: s.prefix })
+        if (systems.some((x) => x.id !== s.id && x.prefix === prefix)) fail('registry_prefix_taken', { prefix })
+        const system = { ...s, name: (args.name as string | undefined) ?? s.name, prefix, area: args.area === undefined ? s.area : (args.area as string) || null }
+        systems = systems.map((x) => (x.id === s.id ? system : x))
+        changed()
+        return { value: { system, document_error: null } }
+      }
+      case 'registry_host_add': {
+        const at = `${args.address}:${args.port}`
+        const there = hosts.filter((h) => h.addresses.includes(at))
+        const near = there.length ? there : hosts.filter((h) => h.addresses.some((a) => a.startsWith(`${args.address}:`)) || (!!args.machineName && h.machine_name === args.machineName))
+        const apart = !there.length || (!!args.machineName && there.every((h) => h.machine_name && h.machine_name !== args.machineName))
+        if (near.length && !(args.another && apart)) return { value: { state: 'similar', reason: there.length ? 'address' : 'similar', hosts: near, can_go_on: apart } }
+        const now = new Date().toISOString()
+        const short = `c${String(++created).padStart(7, '0')}`
+        const host: HostRow = {
+          host_id: `${short}-0000-4000-8000-000000000001`, short_id: short, machine_name: (args.machineName as string | null) || null, given_name: (args.name as string | null) || null, address: at, addresses: [at],
+          first_seen: now, last_seen: now, system_ids: args.systemId ? [String(args.systemId)] : [], duplicate_of: [], reachable_from: [], connected: false, awaits_identity: true, added_by_agent: null, added_by_person: { user: 'alice', at: now },
+        }
+        hosts = [host, ...hosts]
+        changed()
+        return { value: { state: 'added', host, document_error: null } }
+      }
+      case 'registry_host_update': {
+        const h = findHost(String(args.hostId)) ?? fail('registry_unknown_host')!
+        const at = args.address === undefined ? h.address : `${args.address}:${args.port}`
+        const machine = args.machineName === undefined ? h.machine_name : (args.machineName as string) || null
+        if (!h.awaits_identity && (at !== h.address || machine !== h.machine_name)) fail('registry_host_identified', { field: at !== h.address ? 'address' : 'machine name' })
+        const host: HostRow = { ...h, address: at, addresses: at === h.address ? h.addresses : [at!], machine_name: machine, given_name: args.name === undefined ? h.given_name : (args.name as string) || null, system_ids: (args.systemIds as string[] | undefined) ?? h.system_ids }
+        hosts = hosts.map((x) => (x.host_id === h.host_id ? host : x))
+        changed()
+        return { value: { state: 'changed', host, document_error: null } }
+      }
+      case 'registry_host_delete_info': {
+        const h = findHost(String(args.hostId)) ?? fail('registry_unknown_host')!
+        return { value: { host: h, confirm_name: confirmName(h), systems: systems.filter((s) => h.system_ids.includes(s.id)), notes: 2, facts: 41, ways_in: 3, issues: 1, sessions: openSessions() } }
+      }
+      case 'registry_host_delete': {
+        const h = findHost(String(args.hostId)) ?? fail('registry_unknown_host')!
+        if (String(args.confirmName).trim() !== confirmName(h)) fail('host_name_mismatch')
+        if (openSessions().length) fail('host_session_open', { sessions: openSessions() })
+        hosts = hosts.filter((x) => x.host_id !== h.host_id)
+        changed()
+        return { value: { host: h.host_id, short_id: h.short_id, systems: h.system_ids, removed: { facts: 41, notes: 2 }, issues_untied: 1, issues_failed: 0, problems: [] } }
       }
       case 'kb_overview':
         if (mode === 'error') fail('kb_unavailable', { detail: 'the knowledge base is not open' })

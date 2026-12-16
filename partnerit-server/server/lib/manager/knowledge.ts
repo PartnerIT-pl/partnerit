@@ -402,6 +402,7 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
     hosts: hostRows.map((h) => ({
       host_id: h.hostId,
       machine_name: hostInfo(h.hostId).machine_name,
+      given_name: hostInfo(h.hostId).given_name,
       addresses: hostInfo(h.hostId).addresses,
       fingerprints: hostInfo(h.hostId).fingerprints,
       first_seen_at: iso(h.firstSeenAt),
@@ -486,7 +487,7 @@ export async function listAccess(scope: Scope, systemId: string, query: Query) {
   if (!system) throw new NotFound('system not found')
   const hostRows = await scope.db.select({ id: kbHost.hostId }).from(kbHost).where(hostsWhere(scope, systemId)).orderBy(asc(kbHost.hostId)).limit(1000)
   const ids = hostRows.map((h) => h.id)
-  if (!ids.length) return { v: 1, hosts: [] as Array<{ host_id: string; machine_name: string | null; entries: AccessEntry[] }> }
+  if (!ids.length) return { v: 1, hosts: [] as Array<{ host_id: string; machine_name: string | null; given_name: string | null; entries: AccessEntry[] }> }
   const accessKey = (column: PgColumn) => like(column, `${ACCESS_PREFIX}%`)
   // Collected facts: one current fact per host and key (a configuration fact and a connection fact of one key take the place of each other).
   const cur = currentFacts(scope, and(inArray(kbFact.hostId, ids), accessKey(kbFact.key)))
@@ -512,7 +513,7 @@ export async function listAccess(scope: Scope, systemId: string, query: Query) {
     v: 1,
     hosts: ids
       .filter((id) => perHost.has(id))
-      .map((id) => ({ host_id: id, machine_name: info(id).machine_name, entries: groupAccess(perHost.get(id)!, includeRetired) }))
+      .map((id) => ({ host_id: id, machine_name: info(id).machine_name, given_name: info(id).given_name, entries: groupAccess(perHost.get(id)!, includeRetired) }))
       .filter((h) => h.entries.length > 0),
   }
 }

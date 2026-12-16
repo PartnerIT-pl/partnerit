@@ -295,6 +295,8 @@ export interface AccessEntry {
 export interface HostAccess {
   host_id: string
   machine_name: string | null
+  /** The name a person gave the machine, to show instead of `machine_name`; absent from an older server. */
+  given_name?: string | null
   entries: AccessEntry[]
 }
 
@@ -382,6 +384,8 @@ export interface VersionDetail {
 export interface RegistryHost {
   host_id: string
   machine_name: string | null
+  /** The name a person gave the machine, to show instead of `machine_name`; absent from an older server. */
+  given_name?: string | null
   addresses: string[]
   fingerprints: Fingerprint[]
   last_seen_at: string | null

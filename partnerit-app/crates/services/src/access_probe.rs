@@ -582,6 +582,24 @@ impl ProbeState {
         (target.is_none() || target == Some(check.target.as_str())).then_some(check)
     }
 
+    /// Forgets the checks and the probe of a host that was deleted, or whose address a person corrected.
+    pub fn forget(&self, host: &str) -> io::Result<()> {
+        let prefix = format!("{host}/");
+        let state = self.load();
+        if !state.probed.contains_key(host) && !state.checks.keys().any(|k| k.starts_with(&prefix)) {
+            return Ok(());
+        }
+        self.update(|s| {
+            s.checks.retain(|k, _| !k.starts_with(&prefix));
+            s.probed.remove(host);
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remember_probe(&self, host: &str) {
+        self.set_probed(host, "2026-12-16T10:00:00Z").unwrap();
+    }
+
     /// When the default ports of the host were probed from this core.
     pub fn probed_at(&self, host: &str) -> Option<String> {
         self.load().probed.get(host).cloned()

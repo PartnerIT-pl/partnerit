@@ -15,13 +15,14 @@
 import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
 import { kb, reloadKb, selectTarget } from './kb'
-import { kbApi, OBSERVED_EVENT, SYSTEM_ADDED_EVENT, type AttachReport, type DuplicateRow, type HostRow, type Lookup, type LookupView, type Placement, type SystemDeleted, type SystemHead, type SystemRow, type Target } from './kb-api'
+import { kbApi, OBSERVED_EVENT, SYSTEM_ADDED_EVENT, type AttachReport, type DuplicateRow, type HostAdded, type HostChange, type HostDeleted, type HostRow, type HostUpdated, type Lookup, type LookupView, type NewHost, type Placement, type SystemAdded, type SystemChange, type SystemDeleted, type SystemHead, type SystemRow, type Target } from './kb-api'
 import { showView } from './panels'
 import { app, isStandalone } from './state'
 
-/** What identifies a host to the user: its machine name, the address it was reached at, and its identifier. */
+/** What identifies a host to the user: the name a person gave it, its machine name, the address it was reached at, and its identifier. */
 export interface HostIdent {
   host_id: string
+  given_name?: string | null
   machine_name: string | null
   address: string | null
 }
@@ -61,8 +62,8 @@ let nextKey = 0
 /** The server exists in this work mode, so asking it makes sense. */
 export const serverMode = () => !isStandalone()
 
-/** The name a host is shown with: its machine name, else its address, else the start of its identifier. */
-export const hostName = (h: HostIdent) => h.machine_name ?? h.address ?? h.host_id.slice(0, 8)
+/** The name a host is shown with: the one a person gave it, else its machine name, else its address, else the start of its identifier. */
+export const hostName = (h: HostIdent) => h.given_name ?? h.machine_name ?? h.address ?? h.host_id.slice(0, 8)
 
 /** The count on the Systems tool: hosts that wait for a decision, and what agents added since the view was last open. */
 export const systemsCount = () => registry.waiting.length + registry.added.filter((a) => !registry.waiting.some((w) => w.host_id === a.target.id)).length
@@ -88,7 +89,7 @@ export function openHostDialog(host: HostIdent, lookup?: Lookup | null): void {
   const known = lookup ?? registry.waiting.find((w) => w.host_id === host.host_id)?.lookup ?? null
   const dialog: HostDialog = {
     key: ++nextKey,
-    host: { host_id: host.host_id, machine_name: host.machine_name, address: host.address },
+    host: { host_id: host.host_id, given_name: host.given_name, machine_name: host.machine_name, address: host.address },
     lookup: serverMode() ? known : null,
     looking: false,
     systems: null,
@@ -187,6 +188,51 @@ export async function unassignHost(hostId: string, systemId: string): Promise<{ 
 export async function deleteSystem(systemId: string, confirmName: string): Promise<SystemDeleted> {
   const done = await kbApi.systemDelete(systemId, confirmName)
   delete kb.drafts[`system:${systemId}`]
+  await reloadKb()
+  return done
+}
+
+// What a person adds, edits and deletes by hand (job-7qhx.27). Each throws the application's error; after a change the
+// lists are read again. An answer `similar` changed nothing.
+
+/** Adds a system without a host. */
+export async function addSystem(name: string, prefix: string, area: string | null, another = false): Promise<SystemAdded> {
+  const answer = await kbApi.systemAdd(name, prefix, area, another)
+  if (answer.state === 'added') await reloadKb()
+  return answer
+}
+
+export async function updateSystem(change: SystemChange): Promise<{ system: SystemHead; document_error: string | null }> {
+  const answer = await kbApi.systemUpdate(change)
+  await reloadKb()
+  return answer
+}
+
+/** Adds a host by its address; nobody connects. */
+export async function addHost(host: NewHost): Promise<HostAdded> {
+  const answer = await kbApi.hostAdd(host)
+  if (answer.state === 'added') await reloadKb()
+  return answer
+}
+
+export async function updateHost(change: HostChange): Promise<HostUpdated> {
+  const answer = await kbApi.hostUpdate(change)
+  if (answer.state === 'changed') {
+    // A host the person put in a system no longer waits for that decision.
+    if (answer.host.system_ids.length) drop(change.hostId)
+    await reloadKb()
+  }
+  return answer
+}
+
+/** Deletes a host for good. Nothing of the page keeps asking about it. */
+export async function deleteHost(hostId: string, confirmName: string): Promise<HostDeleted> {
+  const done = await kbApi.hostDelete(hostId, confirmName)
+  delete kb.drafts[`host:${hostId}`]
+  drop(hostId)
+  registry.added = registry.added.filter((a) => a.target.id !== hostId)
+  registry.recent = registry.recent.filter((id) => id !== hostId)
+  if (registry.dialog?.host.host_id === hostId) registry.dialog = null
   await reloadKb()
   return done
 }

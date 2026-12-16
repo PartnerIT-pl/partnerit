@@ -15,6 +15,9 @@ pub enum Error {
     /// An operation for one kind of record was asked of another kind.
     #[error("the record {host} is a {}, not a {}", found.label(), needed.label())]
     WrongKind { host: String, found: crate::RecordKind, needed: crate::RecordKind },
+    /// The address or the machine name of a host that is known by its key: they come from its connections.
+    #[error("the host {host} is known by its key or certificate, so its {what} comes from its connections and is not edited")]
+    Identified { host: String, what: &'static str },
     #[error("unknown system {0}")]
     UnknownSystem(String),
     #[error("the system {0} was deleted and is not taken back")]

@@ -449,3 +449,29 @@ fn refresh_brings_new_reach_and_agent_facts_marks_the_download_and_changes_nothi
     assert!(matches!(refresh_system(&c500, &Token, &r, &kb, SYS, "user-b"), Err(AttachError::NotKnownNow(_))));
     assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq));
 }
+
+#[test]
+fn a_host_deleted_here_does_not_come_back_from_the_server_and_a_new_connection_is_a_new_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let kb = Kb::open(&dir.path().join("kb")).unwrap();
+    let host = local_host(&r);
+    // The server still lists the machine: another core has its own record of it (and this core's deletion may not have arrived).
+    let (base, _) = stand_in(Box::new(|_, _| (200, description("Billing"))));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap();
+    assert!(!kb.facts(&host.id).is_empty());
+
+    r.delete_host(&host.id, "user-b").unwrap();
+    assert!(kb.delete_host(&host.id).unwrap().facts > 0);
+    let (registry_seq, kb_seq) = (r.last_change(), kb.last_change());
+    let rep = refresh_system(&client, &Token, &r, &kb, SYS, "user-b").unwrap();
+    assert_eq!((rep.hosts, rep.added), (0, 0), "{rep:?}");
+    assert!(matches!(attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b"), Err(AttachError::UnknownHost(_))));
+    assert!(r.hosts().is_empty() && kb.facts(&host.id).is_empty());
+    assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq), "nothing was written");
+
+    let again = local_host(&r);
+    assert_ne!(again.id, host.id);
+    assert!(again.systems.is_empty());
+}

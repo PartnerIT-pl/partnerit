@@ -18,7 +18,7 @@ use partnerit_mcp::{CliKind, Host, HostConfig};
 use partnerit_secrets::{Incident, IncidentSink};
 use partnerit_ssh::askpass::PromptKind;
 use partnerit_ssh::Target;
-use partnerit_systems::{ClusterEvidence, Evidence, Fingerprint, FingerprintKind, Observation, PlacementScope, Registry};
+use partnerit_systems::{ClusterEvidence, Evidence, Fingerprint, FingerprintKind, Observation, PersonHostAddition, PlacementScope, Registry};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -294,6 +294,22 @@ async fn refusals_name_the_candidates_and_leave_nothing_behind() {
 
 /// A cluster beside the hosts (job-iwj4.3): it is named as one, only its own kind of facts can be written about it, no
 /// host tool places it, and the system of one scope does not show the namespaces of another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_a_person_added_is_known_to_the_agent_by_its_address_and_by_the_name_given_to_it() {
+    let w = world(Script::new()).await;
+    let PersonHostAddition::Created(h) = w.systems.add_host_by_person("web01.example.test", 22, Some("web01"), Some("Shop front"), None, "alice.example", false).unwrap() else { panic!() };
+    w.ok("kb_add_system", json!({"name": "Web shop", "prefix": "shop", "why": HOW})).await;
+    let v = w.ok("kb_add_host", json!({"address": "web01.example.test", "port": 22, "system": "shop", "how": HOW})).await;
+    assert_eq!((&v["added"], &v["placed"], &v["host"], &v["connected"]), (&json!(false), &json!(true), &json!(h.id), &json!(false)), "{v}");
+    assert_eq!(v["host_label"], json!(format!("Shop front (web01, {})", h.short_id())));
+    let v = w.ok("kb_system", json!({"host": h.short_id()})).await;
+    assert_eq!((&v["added_by"]["person"], v["added_by"].get("agent")), (&json!(true), None), "{v}");
+    assert!(!v.to_string().contains("alice.example"), "the agent is told that a person added it, not who: {v}");
+    let World { fx, layer, .. } = w;
+    drop(layer);
+    fx.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cluster_is_never_taken_for_a_host() {
     let w = world(Script::new()).await;

@@ -219,7 +219,7 @@ impl KnowledgeLayer {
         Ok(output(&v))
     }
 
-    /// `connected`, and for a host an agent added who did it, when and why (the agent's words, as data).
+    /// `connected`, and for a host that was added by its address who did it and when (of an agent also why: its words, as data).
     pub(crate) fn add_connection_state(&self, v: &mut Value, host: &Host) {
         v["connected"] = json!(!host.not_connected_yet());
         if host.not_connected_yet() {
@@ -231,6 +231,8 @@ impl KnowledgeLayer {
         }
         if let Some(a) = &host.added_by_agent {
             v["added_by"] = json!({"agent": clean(&a.agent), "at": a.at, "how_found": clean(&a.why)});
+        } else if let Some(p) = &host.added_by_person {
+            v["added_by"] = json!({"person": true, "at": p.at});
         }
     }
 
@@ -251,7 +253,7 @@ impl KnowledgeLayer {
         }
     }
 
-    /// A known host was reached at an address for which an agent had added a record: the record was about this machine, so
+    /// A known host was reached at an address for which an agent or a person had added a record: the record was about this machine, so
     /// its notes, facts and placements go to the known host and it disappears. Returns the host as it is then.
     pub(crate) fn join_added(&self, host: Host, evidence: &Evidence) -> Host {
         let mut kept = host;
@@ -274,13 +276,13 @@ impl KnowledgeLayer {
     }
 
     /// For the connect of `host`: the records that were added for one of its addresses and did not become it, because the
-    /// machine has another name than the agent wrote down.
+    /// machine has another name than the one written down.
     pub(crate) fn not_joined(&self, host: &Host) -> Option<String> {
         let waiting: Vec<Host> =
             self.systems.hosts().into_iter().filter(|h| h.is_host() && h.id != host.id && h.awaits_identity() && h.addresses.iter().any(|a| host.addresses.iter().any(|b| b.address == a.address))).collect();
         (!waiting.is_empty()).then(|| {
             format!(
-                "An agent had added a host for this address under another machine name, and this machine is not it: {}. That record was left as it is. Tell the user, who decides whether its notes are about this machine.",
+                "A host had been added for this address, before anyone connected, under another machine name, and this machine is not it: {}. That record was left as it is. Tell the user, who decides whether its notes are about this machine.",
                 candidates(self, &waiting)
             )
         })

@@ -1,5 +1,5 @@
 // What the manager endpoints share: whose data the caller may see, and the names behind identifiers.
-import { and, eq, inArray, or, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
 import { device, kbFact, kbSystemUser, registryHost, registryPlacement, registrySystem, user } from '../../db/schema'
@@ -82,7 +82,7 @@ export async function refNamesOf(scope: Scope, systemRefs: Iterable<string | nul
   const hostIds = [...new Set(hosts.flatMap((r) => [r, bare(r, 'host:')]))]
   const [systemRows, hostRows] = await Promise.all([
     systemIds.length ? scope.db.select({ id: registrySystem.systemId, name: registrySystem.name }).from(registrySystem).where(and(inArray(registrySystem.systemId, systemIds), registryVisible(scope))) : [],
-    hostIds.length ? scope.db.select({ id: registryHost.hostId, name: registryHost.machineName }).from(registryHost).where(and(inArray(registryHost.hostId, hostIds), hostRecordsVisible(scope))) : [],
+    hostIds.length ? scope.db.select({ id: registryHost.hostId, name: sql<string | null>`coalesce(${registryHost.givenName}, ${registryHost.machineName})` }).from(registryHost).where(and(inArray(registryHost.hostId, hostIds), hostRecordsVisible(scope))) : [],
   ])
   const systemName = new Map(systemRows.map((r) => [r.id, r.name]))
   const hostName = new Map(hostRows.map((r) => [r.id, r.name]))

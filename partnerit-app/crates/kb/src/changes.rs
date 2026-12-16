@@ -53,6 +53,26 @@ pub enum ChangeEvent {
     /// document's hash, a host's placement), with the same `seq`, `at` and `system_id` ([`crate::Kb::delete_system`]):
     /// the numbering has no gaps and nothing the system held stays in the list. `document_id` is `system:<uuid>`.
     SystemPurged { document_id: String },
+    /// Replaces a change about a deleted host in the same way ([`crate::Kb::delete_host`]); `document_id` is
+    /// `host:<uuid>`. An older build cannot read the kind, but it refuses the registry's file anyway once a host was
+    /// deleted (format version 5 of `partnerit-systems`).
+    HostPurged { document_id: String },
+}
+
+impl ChangeEvent {
+    /// The host the change is about: a fact's, or the one whose document or notes it changes.
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            ChangeEvent::FactAdded { host_id, .. }
+            | ChangeEvent::FactSuperseded { host_id, .. }
+            | ChangeEvent::FactGone { host_id, .. }
+            | ChangeEvent::AgentFactAdded { host_id, .. }
+            | ChangeEvent::HostPlaced { host_id, .. } => Some(host_id),
+            ChangeEvent::NoteAdded { document_id, .. } | ChangeEvent::DocumentRegenerated { document_id, .. } | ChangeEvent::SystemPurged { document_id } | ChangeEvent::HostPurged { document_id } => {
+                document_id.strip_prefix("host:")
+            }
+        }
+    }
 }
 
 impl Change {
@@ -66,6 +86,7 @@ impl Change {
             ChangeEvent::DocumentRegenerated { .. } => "document_regenerated",
             ChangeEvent::HostPlaced { .. } => "host_placed",
             ChangeEvent::SystemPurged { .. } => "system_purged",
+            ChangeEvent::HostPurged { .. } => "host_purged",
         }
     }
 }

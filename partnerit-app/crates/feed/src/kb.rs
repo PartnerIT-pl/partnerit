@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use partnerit_kb::{ChangeEvent, Kb};
+use partnerit_kb::Kb;
 use partnerit_sync::{Queue, Stream};
 use partnerit_systems::Registry;
 use serde_json::{json, Map, Value};
@@ -41,7 +41,7 @@ pub(crate) fn pump(queue: &Queue, kb: &Arc<Kb>, registry: Option<&Arc<Registry>>
     let others = registry.filter(|_| hold).map(|r| r.other_kinds()).unwrap_or_default();
     rep.more = changes.len() > limit;
     for change in changes.into_iter().take(limit) {
-        if record_of(&change.event).is_some_and(|h| others.contains_key(h)) {
+        if change.event.host().is_some_and(|h| others.contains_key(h)) {
             cur.hold(change.seq);
             continue;
         }
@@ -85,18 +85,6 @@ pub(crate) fn pump(queue: &Queue, kb: &Arc<Kb>, registry: Option<&Arc<Registry>>
                 return;
             }
         }
-    }
-}
-
-/// The record of the registry a change is about: a fact's, or the one whose document or notes it changes.
-fn record_of(event: &ChangeEvent) -> Option<&str> {
-    match event {
-        ChangeEvent::FactAdded { host_id, .. }
-        | ChangeEvent::FactSuperseded { host_id, .. }
-        | ChangeEvent::FactGone { host_id, .. }
-        | ChangeEvent::AgentFactAdded { host_id, .. }
-        | ChangeEvent::HostPlaced { host_id, .. } => Some(host_id),
-        ChangeEvent::NoteAdded { document_id, .. } | ChangeEvent::DocumentRegenerated { document_id, .. } | ChangeEvent::SystemPurged { document_id } => document_id.strip_prefix("host:"),
     }
 }
 

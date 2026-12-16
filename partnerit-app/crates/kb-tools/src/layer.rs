@@ -135,9 +135,11 @@ fn list_or_none(v: Vec<String>) -> String {
 }
 
 pub(crate) fn host_label(h: &Host) -> String {
-    match &h.machine_name {
-        Some(n) => format!("{} ({})", clean(n), h.short_id()),
-        None => h.short_id(),
+    // The machine's own name stays visible beside the one a person gave: it is what the host reports.
+    match (&h.given_name, &h.machine_name) {
+        (Some(g), Some(n)) => format!("{} ({}, {})", clean(g), clean(n), h.short_id()),
+        (Some(n), None) | (None, Some(n)) => format!("{} ({})", clean(n), h.short_id()),
+        (None, None) => h.short_id(),
     }
 }
 
@@ -246,6 +248,11 @@ impl KnowledgeLayer {
 
     pub(crate) fn sources(&self) -> Vec<Arc<dyn SessionSource>> {
         self.sources.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The far end of a session of an attached source (`rdp`, `vnc`, `web`), for the window; `None` when there is none.
+    pub fn far_end(&self, protocol: &str, session: &str) -> Option<FarEnd> {
+        self.sources().iter().find(|s| s.protocol() == protocol)?.far_end(session)
     }
 
     /// Every open session as `name (protocol)`, for a message.
@@ -493,7 +500,7 @@ impl KnowledgeLayer {
     pub(crate) fn catalog(&self) -> Catalog {
         Catalog {
             systems: self.systems.systems().into_iter().map(|s| SystemInfo { id: s.id, name: clean(&s.name), role: None, area: s.area }).collect(),
-            hosts: self.systems.hosts().into_iter().map(|h| HostInfo { id: h.id, name: h.machine_name.as_deref().map(clean), systems: h.systems, kind: h.kind, scopes: h.scopes }).collect(),
+            hosts: self.systems.hosts().into_iter().map(|h| HostInfo { name: h.shown_name().map(clean), id: h.id, systems: h.systems, kind: h.kind, scopes: h.scopes }).collect(),
         }
     }
 
@@ -621,7 +628,7 @@ impl KnowledgeLayer {
                     }
                     v
                 }
-                None => json!({"host": clean(short), "note": "no host of this registry has this id: its record was merged into another, or the issue comes from another core"}),
+                None => json!({"host": clean(short), "note": "no host of this registry has this id: its record was deleted or merged into another, or the issue comes from another core"}),
             })
             .collect()
     }

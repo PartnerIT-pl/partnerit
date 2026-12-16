@@ -97,6 +97,32 @@ fn the_deletion_of_a_system_is_sent_as_unassignments_and_one_system_deleted_with
 }
 
 #[test]
+fn what_a_person_edits_and_a_deleted_host_are_sent_and_the_server_takes_the_items() {
+    use partnerit_systems::{HostEdit, PersonHostAddition, SystemEdit};
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry_with_history(dir.path());
+    let (feeder, queue) = feeder_for(dir.path(), &r, 1000);
+    feeder.pump_registry().unwrap();
+    let known = items(&queue, Stream::Registry).len();
+    let system = r.systems().remove(0);
+    r.edit_system(&system.id, &SystemEdit { prefix: Some("bill".into()), area: Some(None), ..Default::default() }).unwrap();
+    let PersonHostAddition::Created(h) = r.add_host_by_person("db01.example.test", 22, Some("db"), None, Some(&system.id), "user-b", false).unwrap() else { panic!() };
+    let edit = HostEdit { name: Some(Some("Orders".into())), machine_name: Some(None), address: Some(("db02.example.test".into(), 22)), systems: None };
+    r.edit_host(&h.id, &edit, false).unwrap();
+    r.delete_host(&h.id, "user-b").unwrap();
+    assert!(feeder.pump_registry().unwrap().warnings.is_empty());
+    let sent = items(&queue, Stream::Registry).split_off(known);
+    let kinds: Vec<&str> = sent.iter().map(|p| p["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        ["system_prefix_set", "system_area_set", "host_created", "host_assigned", "host_address_removed", "host_address_added", "host_name_set", "host_given_name_set", "host_unassigned", "host_deleted"]
+    );
+    assert_eq!((sent[0]["prefix"].as_str(), sent[1]["area"].is_null(), sent[6]["machine_name"].is_null(), sent[7]["given_name"].as_str()), (Some("bill"), true, true, Some("Orders")));
+    assert_eq!((sent[9]["host_id"].as_str(), sent[9]["deleted_by"].as_str()), (Some(h.id.as_str()), Some("user-b")));
+    assert_server_accepts(&queue, DEVICE);
+}
+
+#[test]
 fn a_connection_of_a_core_is_sent_as_host_reached() {
     let dir = tempfile::tempdir().unwrap();
     let r = registry_with_history(dir.path());

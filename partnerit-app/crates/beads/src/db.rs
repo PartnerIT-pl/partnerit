@@ -110,6 +110,15 @@ impl Beads {
         Ok(read_meta(&dir).filter(|_| dir.join(".beads").is_dir()).map(|m| self.handle(target, m.prefix, dir)))
     }
 
+    /// The databases that exist now: the general one, the systems', the areas'. They are found by their directories, so the
+    /// database of an area no system is in any more is among them.
+    pub fn databases(&self) -> Vec<Database> {
+        let names = |dir: &str| -> Vec<String> { fs::read_dir(self.inner.root.join(dir)).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect() };
+        let systems = names("systems").into_iter().filter_map(|n| Target::system(&n).ok());
+        let areas = names("areas").into_iter().filter_map(|n| Target::area(&n).ok());
+        std::iter::once(Target::General).chain(systems).chain(areas).filter_map(|t| self.existing(t).ok().flatten()).collect()
+    }
+
     /// Deletes the database of a system with everything next to it (`.beads`, the prefix record and the upload position
     /// of the journal): the directory `<root>/systems/<uuid>`. Returns whether there was one. The prefix is free again
     /// afterwards. Irreversible.

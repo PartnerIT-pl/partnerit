@@ -341,6 +341,11 @@ const itemsOfSd = (await http('GET', `/api/sync/items?stream=kb&device=${devB.de
 check(!itemsOfSd.includes('short lived note') && !itemsOfSd.includes('stale note') && itemsOfSd.includes('note of the new system'), 'the stored items of the deleted system are emptied, those of the new one are not', itemsOfSd.slice(0, 300))
 execFileSync('npx', ['tsx', 'scripts/rebuild-models.ts'], { env: process.env, stdio: ['ignore', 'ignore', 'inherit'] })
 check(JSON.stringify(await gonePages()) === JSON.stringify(afterDelete), 'after a rebuild of the models the deleted system is still gone')
+// The host that left it is deleted too, and station E still says something about the record.
+check(stored(await send(devB, 'registry', [reg('host_deleted', { host_id: HD, deleted_by: 'user-b' }, '2026-12-15T13:00:00.000Z')])) &&
+  stored(await send(devE, 'registry', [reg('host_assigned', { host_id: HD, system_id: SN }, '2026-12-15T14:00:00.000Z')])), 'station B deletes the host record; a later item about it is stored')
+const afterHost = await download(devA, SN)
+check(afterHost.status === 200 && !afterHost.text.includes(HD) && (await lookup(devA, [fp(FPD)])).data?.systems?.length === 0, 'the deleted host record is in no system and no lookup finds its key', JSON.stringify(afterHost.data?.hosts))
 
 // ---- nothing secret-shaped in any answer ----
 const all = answers.join('\n')

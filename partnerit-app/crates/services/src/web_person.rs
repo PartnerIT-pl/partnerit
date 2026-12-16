@@ -128,7 +128,7 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
         url,
         host_id: host.as_ref().map(|h| h.id.clone()).or_else(|| host_id.map(str::to_string)),
         entry: entry.map(str::to_string),
-        label: host.and_then(|h| h.machine_name),
+        label: host.and_then(|h| h.shown_name().map(str::to_string)),
     })
 }
 

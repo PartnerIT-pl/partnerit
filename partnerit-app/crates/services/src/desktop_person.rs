@@ -184,7 +184,7 @@ fn rdp_open(a: &UserRdpOpen, host: Option<&Host>, entry: Option<&EntryTarget>, b
     } else {
         a.expect_fingerprints.clone()
     };
-    let label = given(&a.label).or_else(|| host.and_then(|h| h.machine_name.clone()));
+    let label = given(&a.label).or_else(|| host.and_then(|h| h.shown_name().map(str::to_string)));
     Ok(RdpPersonOpen { host: address, port, account, domain, by, host_id: host.map(|h| h.id.clone()), label, expect })
 }
 
@@ -226,7 +226,7 @@ fn vnc_open(a: &UserVncOpen, host: Option<&Host>, entry: Option<&EntryTarget>, b
             None => (None, None),
         },
     };
-    let label = given(&a.label).or_else(|| host.and_then(|h| h.machine_name.clone()));
+    let label = given(&a.label).or_else(|| host.and_then(|h| h.shown_name().map(str::to_string)));
     Ok(VncPersonOpen { host: address, port, display, via, account: given(&a.account), by, host_id: host.map(|h| h.id.clone()), label })
 }
 

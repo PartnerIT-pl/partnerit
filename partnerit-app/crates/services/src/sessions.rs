@@ -355,7 +355,7 @@ fn place(ssh: &SshManager, systems: Option<&Registry>, i: &SessionInfo) -> (Stri
     let record = record.or_else(|| systems.zip(i.person.as_ref().and_then(|p| p.host_id.as_deref())).and_then(|(reg, id)| reg.host(id)));
     let host = record
         .as_ref()
-        .and_then(|h| h.machine_name.clone())
+        .and_then(|h| h.shown_name().map(str::to_string))
         .or(from_shell)
         .unwrap_or_else(|| target_host.to_string());
     let names = record.as_ref().zip(systems).map(|(h, reg)| system_names(reg, &h.id)).unwrap_or_default();

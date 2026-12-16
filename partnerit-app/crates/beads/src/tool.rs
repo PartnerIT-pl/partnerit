@@ -474,7 +474,7 @@ impl Tool {
 
 /// `<short id> (<machine name>)`, the name a machine reported checked for secrets; a cluster or a cloud account says so.
 fn named(h: &partnerit_systems::Host) -> String {
-    let name = h.machine_name.as_ref().map(|n| partnerit_secrets::redact(n).text);
+    let name = h.shown_name().map(|n| partnerit_secrets::redact(n).text);
     match (name, h.is_host()) {
         (Some(n), true) => format!("{} ({n})", h.short_id()),
         (None, true) => h.short_id(),
