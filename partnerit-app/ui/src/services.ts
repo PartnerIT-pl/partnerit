@@ -18,6 +18,7 @@ import { reactive, watch } from 'vue'
 import { cores, itemKey } from './cores'
 import { readTools } from './tools'
 import { app, isStandalone } from './state'
+import { isDesktopKind } from './session-control'
 import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
 export interface Held {
@@ -159,9 +160,7 @@ export const remoteSessions = (): SessionRow[] => services.sessions.filter((s) =
  * interface) is not a session row: it is on its own list (`displays`), and the person's input always reaches it.
  */
 export type DesktopKind = 'rdp' | 'vnc' | 'web' | 'display'
-/** The kinds whose control the user takes and gives back (each has its pause and resume commands). */
-export type ControlKind = Exclude<DesktopKind, 'display'>
-export const isDesktopKind = (kind: SessionRow['kind']): kind is ControlKind => kind === 'rdp' || kind === 'vnc' || kind === 'web'
+export { isDesktopKind, userHasControl, type ControlKind } from './session-control'
 
 /** The display session `name` of `core` (none: the active core), while it exists. */
 export function displayOf(name: string, core?: string | null): DisplayView | undefined {
@@ -185,14 +184,6 @@ export function displayPlaceOf(name: string, core: string | null): DisplayShown 
 export function sessionOf(name: string, kind: SessionRow['kind'] | 'display' = 'ssh', core?: string | null): SessionRow | undefined {
   return sessionRowsOf(core).find((s) => s.name === name && s.kind === kind)
 }
-
-/**
- * The user has control of the RDP, VNC or web session: the agents are paused and the desktop view takes the user's input.
- * A person's own session (a row with `person`, design direct-connect.md 6.4) is under the person's control while it is in the
- * person's custody, without any pause; once handed over, like an agent's session, only while the person paused it.
- */
-export const userHasControl = (row: SessionRow | undefined): boolean =>
-  Boolean(row && isDesktopKind(row.kind) && (row.paused || (Boolean(row.person) && row.person!.custody !== 'with_agent')))
 
 /** The launch shown in the tab of `terminal` on `core` (none: the active core), if it is an agent's. */
 export function agentOf(terminal: string | null, core?: string | null): AgentView | undefined {

@@ -622,19 +622,28 @@
     "systemNone": "Bez przypisanego systemu",
     "account": "Konto {account}",
     "state": {
-      "READY": "Gotowa",
-      "BUSY": "Zajęta: powłoka nie czeka na polecenie",
-      "BLOCKED": "Zablokowana po błędzie",
-      "CONNECTING": "Łączenie",
-      "CLOSED": "Zamknięta"
+      "READY": "Powłoka gotowa",
+      "BUSY": "Powłoka zajęta, nie czeka na polecenie",
+      "BLOCKED": "Powłoka zablokowana po błędzie",
+      "CONNECTING": "Łączenie"
     },
-    "paused": "Wstrzymana: masz klawiaturę, agenci nic nie wyślą",
+    "control": {
+      "you": "Sterujesz Ty",
+      "agent": "Steruje: {agent}",
+      "free": "Wolna: może jej użyć każdy agent",
+      "ended": "Zakończona",
+      "own": "Twoja sesja: żaden agent nie może jej użyć",
+      "requested": "Twoja sesja. Prosi o nią: {agent}",
+      "pausedByAgent": "Agent wstrzymał ją i zostawił Tobie",
+      "handedOver": "Przekazana przez Ciebie",
+      "handedTo": "Przekazana przez Ciebie: {agent}",
+      "waiting": "Czeka: {agent}",
+      "since": "od {time}"
+    },
+    "paused": "Agenci wstrzymani",
     "holder": {
-      "free": "Wolna: żaden agent jej nie trzyma",
-      "agent": "Trzyma ją {cli}, karta {tab}",
-      "agentClosed": "Trzyma ją {cli} (jego karta jest zamknięta)",
-      "selftest": "Trzyma ją autotest okna ({id})",
-      "other": "Trzyma ją inna rozmowa ({id})"
+      "selftest": "autotest okna ({id})",
+      "other": "inna rozmowa ({id})"
     },
     "lease": "zwolniona po {time} bezczynności",
     "jobs": "Zadania w tle",
@@ -1560,15 +1569,8 @@
       "installPasswordText": "PartnerIT loguje się do {target}, żeby sprawdzić lub zainstalować tam partnerit-core. Wpisz hasło konta Windows.",
       "installPurpose": "Sprawdzenie lub instalacja partnerit-core"
     },
-    "state": {
-      "READY": "Sterują agenci",
-      "PAUSED": "Sterujesz Ty",
-      "pausedByAgent": "Wstrzymana przez agenta: sterujesz Ty",
-      "ENDED": "Zakończona"
-    },
     "row": {
       "desktop": "Pulpit {width} × {height}",
-      "paused": "Sterujesz od {time}: agenci nie mogą używać pulpitu.",
       "view": "Pokaż pulpit"
     },
     "control": {
@@ -1826,8 +1828,7 @@
       "tabs": "Karty: {n}",
       "dialog": "Strona czeka na odpowiedź w oknie dialogowym: „{message}”",
       "dialogEmpty": "Strona czeka na odpowiedź w oknie dialogowym.",
-      "asked": "Agent poprosił Cię: „{message}” Oddaj sterowanie, gdy skończysz.",
-      "paused": "Sterujesz od {time}: agenci nie mogą używać strony."
+      "asked": "Agent poprosił Cię: „{message}” Oddaj sterowanie, gdy skończysz."
     },
     "confirm": {
       "text": "To zamyka przeglądarkę tej sesji i usuwa jej profil: ciasteczka i zalogowanie znikają. Agent, który używa tej sesji, ją traci."
@@ -3069,9 +3070,6 @@
       "opening": "Otwieranie Twojej sesji z {host}…"
     },
     "row": {
-      "yours": "Twoja",
-      "requested": "Prosi o nią: {agent}",
-      "delegated": "Przekazana przez Ciebie: {agent}",
       "show": "Pokaż"
     },
     "tab": {

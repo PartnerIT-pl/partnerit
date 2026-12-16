@@ -484,6 +484,9 @@ const VIEWS = [
   ['approvals-none', 'panel=approvals&holds=0'],
   ['sessions', 'panel=sessions'],
   ['sessions-mixed-tabs', 'tab=1&tabs=mixed&panel=sessions'],
+  // Every case of who has control, in a window tall enough for all its rows (TALL).
+  ['sessions-control-agents', 'panel=sessions&control=agents'],
+  ['sessions-control-own', 'panel=sessions&control=own'],
   ['sessions-none', 'panel=sessions&empty=1'],
   // The panel scrolled to its end: the last session's buttons clear of the status bar (job-0t3).
   ['sessions-end', 'panel=sessions'],
@@ -906,7 +909,10 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
+const CRAMPED = new Set(['sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
+
+/** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
+const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -916,6 +922,8 @@ if (!args.includes('--no-shots')) {
       if (variant === 'text200-narrow' && !CRAMPED.has(view)) continue
       const name = `${view}--${variant}`
       if (only && !name.includes(only)) continue
+      const tall = opts.width ? undefined : TALL[view]
+      await setup(tall ? { ...opts, height: tall * (opts.scale ?? 1) } : opts)
       if (!(await openOrReport(name, query + extra))) continue
       // Only the view named 'audit' unfolds a record; 'audit-failed' shows the filtered list whole.
       if (view === 'audit') {
@@ -1359,6 +1367,47 @@ async function keyChecks(mode, extra) {
     await sleep(200)
     ok(!(await shown('sessions-panel')), 'Escape closes the sessions panel', 'still open')
     ok((await active()) === 'sessions-entry', 'focus returns to the Sessions button', await active())
+  })
+
+  // One statement about control per row (session-control.ts; the cases themselves are in check-session-control.mjs).
+  await group(mode, 'who has control, in the sessions panel', async (ok) => {
+    const told = (name) =>
+      evaluate(`(() => {
+        const r = document.querySelector('[data-testid=session-row][data-name="${name}"]')
+        const has = (id) => Boolean(r.querySelector('[data-testid=' + id + ']'))
+        return [r.querySelectorAll('.badge').length, r.querySelector('.session-control').dataset.control, r.querySelector('[data-testid=session-state]').textContent.trim(), has('session-paused') ? 'pause' : '-', r.classList.contains('paused') ? 'edge' : '-', has('session-person') ? 'person' : has('session-holder') ? 'holder' : '-'].join(' | ')
+      })()`)
+    for (const [lang, you, claude, copilot, other, free, ended] of [
+      ['en', 'You have control', 'In control: Claude Code, tab 2', 'In control: Copilot CLI, tab 3', 'In control: another conversation (conv-b7e)', 'Free: any agent may use it', 'Ended'],
+      ['pl', 'Sterujesz Ty', 'Steruje: Claude Code, karta 2', 'Steruje: Copilot CLI, karta 3', 'Steruje: inna rozmowa (conv-b7e)', 'Wolna: może jej użyć każdy agent', 'Zakończona'],
+    ]) {
+      const CASES = {
+        agents: [
+          ['held-busy', 'agent', claude, '-', '-', 'holder'],
+          ['held-paused', 'you', you, 'pause', 'edge', 'holder'],
+          ['free', 'free', free, '-', '-', 'holder'],
+          ['other-blocked', 'agent', other, '-', '-', 'holder'],
+          ['held', 'agent', copilot, '-', '-', 'holder'],
+          ['paused', 'you', you, 'pause', 'edge', 'holder'],
+          ['left-by-agent', 'you', you, 'pause', 'edge', 'holder'],
+          ['ended', 'none', ended, '-', '-', 'holder'],
+        ],
+        own: [
+          ...['own-ssh', 'own-rdp', 'own-vnc', 'own-web', 'asked'].map((n) => [n, 'you', you, '-', '-', 'person']),
+          ['handed', 'agent', claude, '-', '-', 'person'],
+          ['handed-paused', 'you', you, 'pause', 'edge', 'person'],
+          ['handed-web', 'agent', claude, '-', '-', 'person'],
+        ],
+      }
+      for (const [set, cases] of Object.entries(CASES)) {
+        await open(`panel=sessions&control=${set}&lang=${lang}${extra}`)
+        await waitFor(`document.querySelector('[data-testid=session-row]')`)
+        for (const [name, ...wanted] of cases) {
+          const got = await told(name)
+          ok(got === ['1', ...wanted].join(' | '), `${lang}: ${name}: "${wanted[1]}"`, got)
+        }
+      }
+    }
   })
 
   await group(mode, 'the audit view', async (ok) => {

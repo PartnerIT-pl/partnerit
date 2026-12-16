@@ -23,6 +23,8 @@
 //   choice=standalone|server|none  on screen=mode-choice: a tile chosen, or the form sent with nothing chosen
 //   submit=1              on screen=mode-choice: the choice sent, so the "restarting" state is shown
 //   scroll=end            on screen=mode-choice: scrolled to the end (what is under the tiles in a short window)
+//   control=agents|own    with panel=sessions: the cases of who has control of a session in place of the other sessions,
+//                         agents' sessions (held, paused, free, left by an agent, ended) or the person's own
 //   scroll=agents         with panel=sessions: the panel scrolled to its list of agents
 //   scroll=rdp            with panel=sessions: the panel scrolled to its first RDP row
 //   scroll=display        with panel=sessions: the panel scrolled to its first display session
@@ -296,7 +298,7 @@ const shownDesktop = desktopParam?.startsWith('vnc-')
 /** The page states in which the user has control of the web session. */
 const WEB_USER = ['user', 'tabs', 'select', 'dialog', 'asked']
 const userControl = shownDesktop.state === 'user' || (shownDesktop.kind === 'web' && WEB_USER.includes(shownDesktop.state ?? ''))
-let sessions: SessionRow[] = empty ? [] : [...structuredClone(F.sessions), structuredClone(F.webRow)]
+let sessions: SessionRow[] = empty ? [] : q.get('control') ? structuredClone(F.controlRows[q.get('control')!]) : [...structuredClone(F.sessions), structuredClone(F.webRow)]
 if (q.get('webplace') === 'local') for (const s of sessions) if (s.kind === 'web' && s.web) s.web.placement = 'local'
 if (shownDesktop.kind === 'web') {
   const web = sessions.find((s) => s.kind === 'web')!.web!

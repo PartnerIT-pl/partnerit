@@ -32,6 +32,9 @@ import { asApiError, listenCore, shownCore, type ApiError, type SessionHolder, t
 import { cores } from './cores'
 import { notify, withdraw } from './notify'
 import { everyCoreSessions, sessionOf } from './services'
+import { isPerson } from './session-control'
+
+export { delegated, heldByPerson, isPerson, personState, personTypes, type PersonState } from './session-control'
 
 export type PersonKind = 'ssh' | 'rdp' | 'vnc' | 'web'
 
@@ -119,21 +122,6 @@ export const personApi = {
   promptsPending: (core: string | null) => invoke<{ questions: HandoverQuestion[] }>('sessions_prompts_pending', on(core)),
   answer: (id: number, choice: 'grant' | 'refuse', shareLines: number, core: string | null) =>
     invoke<void>('sessions_prompt_answer', { id, choice, ...(choice === 'grant' && shareLines ? { shareLines } : {}), ...on(core) }),
-}
-
-// ---- what a session row says about the person
-
-export const isPerson = (s: SessionRow | undefined): boolean => Boolean(s?.person)
-/** The person holds the session and nobody else may act in it. */
-export const heldByPerson = (s: SessionRow | undefined): boolean => Boolean(s?.person) && s!.person!.custody !== 'with_agent'
-/** The person handed the session to a conversation. */
-export const delegated = (s: SessionRow | undefined): boolean => s?.person?.custody === 'with_agent'
-/** The person's keys reach the session: it is theirs, or they paused the conversation they handed it to. */
-export const personTypes = (s: SessionRow | undefined): boolean => heldByPerson(s) || (delegated(s) && Boolean(s!.paused))
-export type PersonState = 'yours' | 'requested' | 'delegated'
-export function personState(s: SessionRow): PersonState {
-  const c = s.person?.custody
-  return c === 'with_agent' ? 'delegated' : c === 'requested' ? 'requested' : 'yours'
 }
 
 // ---- the hand-over questions

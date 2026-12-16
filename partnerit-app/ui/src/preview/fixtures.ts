@@ -2,6 +2,7 @@
 // are visibly fake, and nothing here is a credential. scripts/check-no-preview.mjs fails the build if the marker
 // `PREVIEW-ONLY` or these values reach dist/.
 import type { DisplayView,
+  PersonView,
   InstallKind,
   InstallPlan,
   InstallProbe,
@@ -434,6 +435,48 @@ export const webRow: SessionRow = {
     dialog: null,
     placement: 'core',
   },
+}
+
+/**
+ * Every case of who has control of a session (`control=agents|own`), with the words the core sends: an own desktop is
+ * READY, an own page is PAUSED by the person from the start, a paused SSH session keeps its shell's state.
+ */
+const claudeHolds: SessionRow['holder'] = { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' }
+const copilotHolds: SessionRow['holder'] = { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' }
+const pausedBy = (by: string): SessionRow['paused'] => ({ by, since_ms: now - 120_000 })
+const custody = (c: PersonView['custody'], delegate: SessionRow['holder'] = null, request: SessionRow['holder'] = null): PersonView => ({
+  custody: c, by: 'operator', delegate, request, requests: request ? 1 : 0, host_id: null, host_differs: false, logged_in: true,
+})
+const controlRow = (kind: 'ssh' | 'rdp' | 'vnc' | 'web', name: string, change: Partial<SessionRow>): SessionRow => ({
+  kind, name, host: `${name}.example.test`, systems: [], system_assigned: false, account: kind === 'ssh' || kind === 'rdp' ? 'demo-admin' : '',
+  target: kind === 'ssh' ? `demo-admin@${name}.example.test:22` : kind === 'web' ? `https://${name}.example.test` : `${name}.example.test:${kind === 'rdp' ? 3389 : 5901}`,
+  phase: 'ready', state: 'READY', holder: null, lease_left_secs: change.holder ? 540 : null, paused: null, jobs: [], last_command: null,
+  ...(kind === 'ssh' ? {} : { desktop: { width: 1280, height: 800 } }),
+  ...(kind === 'vnc' ? { vnc: { tunnelled: true, via: 'demo-admin@build-01.example.test:22', security: 'VNC authentication' } } : {}),
+  ...(kind === 'web' ? { web: { ...webRow.web!, origin: `https://${name}.example.test`, url: `https://${name}.example.test/`, purpose: '' } } : {}),
+  ...change,
+})
+export const controlRows: Record<string, SessionRow[]> = {
+  agents: [
+    controlRow('ssh', 'held-busy', { holder: claudeHolds, state: 'BUSY' }),
+    controlRow('ssh', 'held-paused', { holder: claudeHolds, paused: pausedBy(ACCOUNT) }),
+    controlRow('ssh', 'free', {}),
+    controlRow('ssh', 'other-blocked', { holder: { kind: 'other', id: 'conv-b7e', cli: null, terminal: null }, state: 'BLOCKED' }),
+    controlRow('rdp', 'held', { holder: copilotHolds }),
+    controlRow('rdp', 'paused', { holder: copilotHolds, state: 'PAUSED', paused: pausedBy(ACCOUNT) }),
+    controlRow('rdp', 'left-by-agent', { holder: { ...claudeHolds!, terminal: 'term-closed' }, state: 'PAUSED', paused: pausedBy('agent') }),
+    controlRow('rdp', 'ended', { state: 'ENDED', phase: 'closed' }),
+  ],
+  own: [
+    controlRow('ssh', 'own-ssh', { person: custody('yours') }),
+    controlRow('rdp', 'own-rdp', { person: custody('yours') }),
+    controlRow('vnc', 'own-vnc', { person: custody('yours') }),
+    controlRow('web', 'own-web', { person: custody('yours'), state: 'PAUSED', paused: pausedBy('operator') }),
+    controlRow('rdp', 'asked', { person: custody('requested', null, copilotHolds) }),
+    controlRow('ssh', 'handed', { person: custody('with_agent', claudeHolds), holder: claudeHolds }),
+    controlRow('rdp', 'handed-paused', { person: custody('with_agent', claudeHolds), holder: claudeHolds, state: 'PAUSED', paused: pausedBy('operator') }),
+    controlRow('web', 'handed-web', { person: custody('with_agent', claudeHolds), holder: claudeHolds }),
+  ],
 }
 
 /** More tabs of the same session (`desktop=web-tabs`): the page opened a report and the help in tabs of their own. */

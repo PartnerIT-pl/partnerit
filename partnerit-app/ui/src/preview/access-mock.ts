@@ -227,7 +227,10 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
   }
   const outcome = (qn: HandoverQuestion, result: string, reason?: string) =>
     void emit('session-handover-outcome', { id: qn.id, protocol: qn.protocol, session: qn.session, conversation: qn.asker.id, outcome: result, ...(reason ? { reason } : {}) })
-  const setRow = (kind: string, name: string, change: Partial<SessionRow>) => rows.set(rows.get().map((s) => (s.kind === kind && s.name === name ? { ...s, ...change } : s)))
+  /** As the core sends it: the person's own web session is in the person's pause from the start; a hand-over ends that. */
+  const inCustody = (s: SessionRow): SessionRow =>
+    s.kind !== 'web' ? s : s.person?.custody === 'with_agent' ? { ...s, state: 'READY', paused: null } : { ...s, state: 'PAUSED', paused: { by: 'operator', since_ms: Date.now() - 60_000 } }
+  const setRow = (kind: string, name: string, change: Partial<SessionRow>) => rows.set(rows.get().map((s) => (s.kind === kind && s.name === name ? inCustody({ ...s, ...change }) : s)))
   let opened = 0
 
   function handle(cmd: string, args: Record<string, unknown>): { value: unknown } | undefined {
@@ -316,7 +319,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         if (q.get('connecterr') === '1') fail('person_session_open')
         const kind = cmd.slice(5, 8) as 'rdp' | 'vnc' | 'web'
         const name = `user-web01-${kind}${opened++ ? `-${opened}` : ''}`
-        rows.set([...rows.get(), { ...personRows()[kind === 'web' ? 2 : 1], kind, name, person: person('yours', null, null, (args.hostId as string) ?? null), holder: null }])
+        rows.set([...rows.get(), inCustody({ ...personRows()[kind === 'web' ? 2 : 1], kind, name, person: person('yours', null, null, (args.hostId as string) ?? null), holder: null })])
         if (kind === 'web') return { value: { session: name, url: 'https://web01.example.test:8006/', placement: 'core', external: true } }
         if (kind === 'rdp') return { value: { session: name, target: 'web01.example.test:3389', serverName: 'WEB01', width: 1280, height: 800, certificateFingerprint: null, hostDiffers: false, notes: [] } }
         const tunnelled = Boolean(args.via)
@@ -383,7 +386,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
 
   async function scenario(): Promise<void> {
     if (q.get('person') === '1') {
-      rows.set([...rows.get(), ...personRows()])
+      rows.set([...rows.get(), ...personRows().map(inCustody)])
       const tab = q.get('persontab')
       if (tab === 'ssh') openPersonView('user-web01', 'web01.example.test', shownCore())
       if (tab === 'rdp') openDesktopTab('user-win-app01', 'rdp', shownCore())

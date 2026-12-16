@@ -3434,16 +3434,36 @@
   user-select: text;
 }
 
-.holder {
+/* Who has control: the badge (its agent's name may wrap), beside it the shell's state, under it why, in small text. */
+.session-control {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 var(--space-2);
+  flex-direction: column;
+  gap: var(--space-1);
 }
 
-.holder .lease {
-  flex-basis: 100%;
+.session-control .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.session-shell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+.session-shell[data-state='BLOCKED'] > .icon {
+  color: var(--danger);
+}
+
+.session-why {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 /* A command with what is known about it underneath. */
@@ -3456,11 +3476,6 @@
 .job .muted,
 .last .muted {
   font-size: var(--text-sm);
-}
-
-.holder > .icon {
-  align-self: center;
-  color: var(--text-muted);
 }
 
 .job-bar {
@@ -3874,11 +3889,6 @@
 .handover-card > .actions {
   flex-wrap: wrap;
   justify-content: flex-end;
-}
-
-.person-holder > .icon {
-  align-self: center;
-  color: var(--text-muted);
 }
 
 @media (forced-colors: active) {

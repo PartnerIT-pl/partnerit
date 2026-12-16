@@ -163,7 +163,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-sessions-dark.png">
-    <img alt="The window with a shell tab and the Sessions panel: web-01.example.test is busy and held by Claude Code, with the background job tail -f /var/log/demo-app/access.log and its last command systemctl status demo-app; db-01.example.test is paused because you have the keyboard, with the button Hand back to the agent" src="branding/screenshot-sessions-light.png" width="720">
+    <img alt="The window with a shell tab and the Sessions panel: Claude Code is in control of web-01.example.test, whose shell is busy, with the background job tail -f /var/log/demo-app/access.log and its last command systemctl status demo-app; you have control of db-01.example.test and the agents are paused, with the button Hand back to the agent" src="branding/screenshot-sessions-light.png" width="720">
   </picture>
 
 - **Risky commands wait for you, with their measured impact.** A destructive command such as `rm -r`,
@@ -283,7 +283,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools, which are in progress |
 | Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
 | Audit view | what the agents and PartnerIT did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
-| Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
+| Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, pausing the agents to take the keyboard | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC, directly or through an SSH tunnel | in progress: tested against TigerVNC only |
 | `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet |

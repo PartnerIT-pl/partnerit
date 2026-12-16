@@ -622,19 +622,28 @@
     "systemNone": "No system assigned",
     "account": "Account {account}",
     "state": {
-      "READY": "Ready",
-      "BUSY": "Busy: not at a free prompt",
-      "BLOCKED": "Blocked after an error",
-      "CONNECTING": "Connecting",
-      "CLOSED": "Closed"
+      "READY": "Shell ready",
+      "BUSY": "Shell busy, not at a free prompt",
+      "BLOCKED": "Shell blocked after an error",
+      "CONNECTING": "Connecting"
     },
-    "paused": "Paused: you have the keyboard, the agents cannot send anything",
+    "control": {
+      "you": "You have control",
+      "agent": "In control: {agent}",
+      "free": "Free: any agent may use it",
+      "ended": "Ended",
+      "own": "Your own session: no agent can use it",
+      "requested": "Your own session. Requested by {agent}",
+      "pausedByAgent": "An agent paused it and left it to you",
+      "handedOver": "Handed over by you",
+      "handedTo": "Handed over by you to {agent}",
+      "waiting": "Waiting: {agent}",
+      "since": "since {time}"
+    },
+    "paused": "Agents paused",
     "holder": {
-      "free": "Free: no agent holds it",
-      "agent": "Held by {cli}, tab {tab}",
-      "agentClosed": "Held by {cli} (its tab is closed)",
-      "selftest": "Held by the window self-test ({id})",
-      "other": "Held by another conversation ({id})"
+      "selftest": "window self-test ({id})",
+      "other": "another conversation ({id})"
     },
     "lease": "released after {time} of idle time",
     "jobs": "Background jobs",
@@ -1560,15 +1569,8 @@
       "installPasswordText": "PartnerIT is signing in to {target} to check or install partnerit-core there. Enter the Windows account’s password.",
       "installPurpose": "Checking or installing partnerit-core"
     },
-    "state": {
-      "READY": "Agents have control",
-      "PAUSED": "You have control",
-      "pausedByAgent": "Paused by the agent: you have control",
-      "ENDED": "Ended"
-    },
     "row": {
       "desktop": "Desktop {width} × {height}",
-      "paused": "You have control since {time}: the agents cannot use the desktop.",
       "view": "View desktop"
     },
     "control": {
@@ -1826,8 +1828,7 @@
       "tabs": "Tabs: {n}",
       "dialog": "The page waits for an answer to a dialog: “{message}”",
       "dialogEmpty": "The page waits for an answer to a dialog.",
-      "asked": "The agent asked you: “{message}” Give control back when you are done.",
-      "paused": "You have control since {time}: the agents cannot use the page."
+      "asked": "The agent asked you: “{message}” Give control back when you are done."
     },
     "confirm": {
       "text": "This closes the browser of the session and removes its profile: cookies and the login are gone. An agent that is using the session loses it."
@@ -3069,9 +3070,6 @@
       "opening": "Opening your session to {host}…"
     },
     "row": {
-      "yours": "Yours",
-      "requested": "Requested by {agent}",
-      "delegated": "With {agent} (handed over by you)",
       "show": "Show"
     },
     "tab": {

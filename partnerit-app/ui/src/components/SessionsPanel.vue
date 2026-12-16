@@ -30,15 +30,19 @@
 // display and size, how many programs the agents started in it, its state (a disconnected or locked Windows session is said in words), and where it is shown
 // now (a tab, a separate window, or nowhere). "Show" opens it where the person chose for its programs before, a tab
 // the first time; moving it is done in the view itself.
-// A person's own session (design direct-connect.md 6.4; owner's decisions 3 and 10): the row says whose it is instead of
-// a holder: "Yours", "Requested by <agent>" while an agent's question is open (the question is in the row, under that
-// line, HandoverQuestion.vue), "With <agent> (handed over by you)". Its actions: Show (its tab), Audit, Take back while
+// Who has control is said once in a row, by its badge (session-control.ts `controlOf`): the person, the agent by its name,
+// or nobody yet. Under it, quieter, why: the agents are paused and since when, the agent that waits and how long it keeps
+// the session, or whose session it is. What an SSH shell is doing (busy, blocked) stands beside the badge as a fact of
+// its own. The warning edge marks a row only while agents are paused, so never on the person's own session.
+// A person's own session (design direct-connect.md 6.4; owner's decisions 3 and 10): the person has control from the
+// start; "Requested by <agent>" while an agent's question is open (the question is in the row, under that line,
+// HandoverQuestion.vue), "Handed over by you" once an agent has it. Its actions: Show (its tab), Audit, Take back while
 // it is handed over (and the existing pause for a short intervention), Disconnect. There is no "Hand to an agent" for
 // it: a hand-over starts only with an agent's request.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { timeOfDay } from '../datetime'
-import { api, asApiError, type AgentView, type SessionRow, type TunnelEnds } from '../api'
+import { api, asApiError, type AgentView, type SessionHolder, type SessionRow, type TunnelEnds } from '../api'
 import { withKeys } from '../keyboard'
 import { announce } from '../notify'
 import { closeSide, showView } from '../panels'
@@ -53,6 +57,7 @@ import { app } from '../state'
 import { warningParts } from '../launch-texts.ts'
 import { delegated, isPerson, personApi, personState, questionFor, type PersonKind } from '../person-sessions'
 import { holderWords } from '../person-text'
+import { controlOf, shellOf, type SessionControl } from '../session-control'
 import HandoverQuestion from './HandoverQuestion.vue'
 import CodeText from './ui/CodeText.vue'
 import EmptyState from './ui/EmptyState.vue'
@@ -86,17 +91,15 @@ const pathParts = (path: string) => path.split('/').map((p, i, all) => (i < all.
 const rowId = (s: SessionRow) => `session-${s.kind}-${s.name}`
 
 type Tone = 'success' | 'warning' | 'danger' | 'info' | 'neutral'
-const STATE: Record<SessionRow['state'], { tone: Tone; icon: IconName }> = {
-  READY: { tone: 'success', icon: 'check' },
-  BUSY: { tone: 'warning', icon: 'clock' },
-  BLOCKED: { tone: 'danger', icon: 'ban' },
-  CONNECTING: { tone: 'info', icon: 'refresh' },
-  CLOSED: { tone: 'neutral', icon: 'power' },
-  PAUSED: { tone: 'warning', icon: 'keyboard' },
-  ENDED: { tone: 'neutral', icon: 'power' },
-  // A tunnel row of its own: its VNC session is still being set up.
-  OPEN: { tone: 'info', icon: 'clock' },
+/** The badge of a row: who has control, by a word and an icon first. A tunnel of its own: its VNC session is being set up. */
+function badge(c: SessionControl): { tone: Tone; icon: IconName } {
+  if (c.why === 'tunnel') return { tone: 'info', icon: 'clock' }
+  if (c.who === 'none') return { tone: 'neutral', icon: 'power' }
+  if (c.who === 'agent') return { tone: 'info', icon: 'agent' }
+  if (c.who === 'free') return { tone: 'neutral', icon: 'dot' }
+  return c.pausedSince === null ? { tone: 'neutral', icon: 'user' } : { tone: 'warning', icon: 'keyboard' }
 }
+const SHELL_ICON = { READY: 'check', BUSY: 'clock', BLOCKED: 'ban', CONNECTING: 'refresh' } satisfies Record<string, IconName>
 
 /** The commands of the desktop sessions, per kind. */
 const DESKTOP = {
@@ -137,7 +140,9 @@ const endsText = (e: TunnelEnds) =>
  * it). A tunnel whose VNC session is not there yet keeps a row of its own.
  */
 const rows = computed(() =>
-  services.sessions.filter((s) => s.kind !== 'tunnel' || !services.sessions.some((x) => x.kind === 'vnc' && x.name === s.name)),
+  services.sessions
+    .filter((s) => s.kind !== 'tunnel' || !services.sessions.some((x) => x.kind === 'vnc' && x.name === s.name))
+    .map((s) => ({ s, c: controlOf(s) })),
 )
 
 /** A web session whose browser runs on this computer. */
@@ -153,12 +158,21 @@ function securityText(s: SessionRow): string {
   return key ? t(`vnc.security.${key}`) : t('vnc.security.other', { security: v })
 }
 
-/** The state's word: an RDP or VNC session says who has control. */
-function stateText(s: SessionRow): string {
-  if (s.kind === 'tunnel') return t('vnc.tunnel.waiting')
-  if (!isDesktopKind(s.kind)) return t(`sessions.state.${s.state}`)
-  if (s.state === 'PAUSED') return s.paused?.by === 'agent' ? t('rdp.state.pausedByAgent') : t('rdp.state.PAUSED')
-  return t(`rdp.state.${s.state === 'ENDED' ? 'ENDED' : 'READY'}`)
+/** The badge's words: the row's one statement about control. */
+function controlText(s: SessionRow, c: SessionControl): string {
+  if (c.why === 'tunnel') return t('vnc.tunnel.waiting')
+  if (c.why === 'ended') return t('sessions.control.ended')
+  if (c.who === 'agent') return t('sessions.control.agent', { agent: holderText(s, c.agent) })
+  return t(`sessions.control.${c.who}`)
+}
+
+/** Whose session it is, under the badge, for the person's own sessions; a paused agent is named here, too. */
+function personText(s: SessionRow, c: SessionControl): string {
+  if (c.why === 'ended') return ''
+  if (c.why === 'own') return t('sessions.control.own')
+  const agent = holderText(s, c.agent)
+  if (c.why === 'requested') return t('sessions.control.requested', { agent })
+  return c.who === 'agent' ? t('sessions.control.handedOver') : t('sessions.control.handedTo', { agent })
 }
 
 /** The systems of the session's host: one, several (a host may be in several systems), or none. */
@@ -168,19 +182,11 @@ function systemText(s: SessionRow): string {
 }
 
 /** The name of an agent of this window with its tab, when the tab is open: "Claude Code, tab 3". */
-function agentName(cli: string, terminal: string | null): string {
-  const tab = terminal ? workspace.tabs.find((x) => x.session.id === terminal) : undefined
-  const name = t(`agent.cli.${cli}`)
-  return tab ? t('sessions.holder.agent', { cli: name, tab: tab.number }) : t('sessions.holder.agentClosed', { cli: name })
-}
+const agentName = (a: AgentView) => holderWords(t, { kind: 'agent', id: a.conversation, cli: a.cli, terminal: a.terminal }, a.core)
 
-/** The agent's tab, when its launch has one open: "Claude Code, tab 3". */
-function holderText(s: SessionRow): string {
-  const h = s.holder
-  if (!h) return t('sessions.holder.free')
-  if (h.kind === 'agent' && h.cli) return agentName(h.cli, h.terminal)
-  return h.kind === 'selftest' ? t('sessions.holder.selftest', { id: h.id }) : t('sessions.holder.other', { id: h.id })
-}
+/** The conversation that has or waits for a session, by the name the bar over the session gives it. */
+const holderText = (s: SessionRow, h: SessionHolder | null) =>
+  h && !isPerson(s) && h.kind !== 'agent' ? t(`sessions.holder.${h.kind}`, { id: h.id }) : holderWords(t, h, s.core)
 
 function leaseLeft(s: SessionRow): string {
   const ms = Math.max(0, (s.lease_left_secs ?? 0) * 1000 - (now.value - services.sessionsReceived))
@@ -216,13 +222,6 @@ function watchSession(s: SessionRow): void {
   else openSessionTab(s.name)
 }
 
-/** The person's own session in words: theirs, asked for by an agent, or handed to an agent. */
-function personText(s: SessionRow): string {
-  const st = personState(s)
-  if (st === 'delegated') return t('person.row.delegated', { agent: holderWords(t, s.person?.delegate, s.core) })
-  if (st === 'requested') return t('person.row.requested', { agent: holderWords(t, s.person?.request, s.core) })
-  return t('person.row.yours')
-}
 const takeBack = (s: SessionRow) => act(() => personApi.takeBack(s.kind as PersonKind, s.name, s.core ?? null))
 
 /** The audit view is wide; the panel would narrow it, so it makes room. */
@@ -290,7 +289,7 @@ async function handOver(): Promise<void> {
   if (!s || !agent || !isDesktopKind(s.kind)) return
   const kind = s.kind
   const ok = await act(() => DESKTOP[kind].takeover(s.name, agent.conversation, s.core))
-  if (ok) announce(t('rdp.takeover.done', { name: s.name, agent: agentName(agent.cli, agent.terminal) }))
+  if (ok) announce(t('rdp.takeover.done', { name: s.name, agent: agentName(agent) }))
 }
 </script>
 
@@ -321,10 +320,10 @@ async function handOver(): Promise<void> {
     <p v-if="listCore" class="panel-core" data-testid="sessions-core" :data-core="app.state?.active_core"><Icon name="server" /><span>{{ t('cores.tag.line', { core: listCore }) }}</span></p>
     <EmptyState v-if="!rows.length && !services.displays.length" icon="sessions" testid="sessions-none">{{ t('sessions.none') }}</EmptyState>
     <article
-      v-for="s in rows"
+      v-for="{ s, c } in rows"
       :key="itemKey(s.core, `${s.kind}:${s.name}`)"
       class="entry session"
-      :class="{ paused: s.paused }"
+      :class="{ paused: c.pausedSince !== null }"
       data-testid="session-row"
       :data-core="s.core"
       :data-name="s.name"
@@ -411,31 +410,29 @@ async function handOver(): Promise<void> {
           </div>
         </div>
       </section>
-      <div class="entry-line">
-        <StatusBadge :tone="STATE[s.state].tone" :icon="STATE[s.state].icon" data-testid="session-state" :data-state="s.state">{{ stateText(s) }}</StatusBadge>
+      <!-- Who has control: one statement, the badge; beside it the shell's state, under it why. -->
+      <div
+        class="session-control"
+        :data-testid="s.kind === 'tunnel' ? undefined : isPerson(s) ? 'session-person' : 'session-holder'"
+        :data-state="isPerson(s) ? personState(s) : undefined"
+        :data-kind="isPerson(s) || s.kind === 'tunnel' ? undefined : (s.holder?.kind ?? 'free')"
+        :data-id="isPerson(s) || s.kind === 'tunnel' ? undefined : (s.holder?.id ?? '')"
+        :data-control="c.who"
+      >
+        <p class="entry-line">
+          <StatusBadge :tone="badge(c).tone" :icon="badge(c).icon" data-testid="session-state" :data-state="s.state">{{ controlText(s, c) }}</StatusBadge>
+          <span v-if="shellOf(s)" class="session-shell" data-testid="session-shell" :data-state="shellOf(s)"><Icon :name="SHELL_ICON[shellOf(s)!]" />{{ t(`sessions.state.${shellOf(s)}`) }}</span>
+        </p>
+        <p v-if="c.pausedSince !== null" class="session-why">
+          <span data-testid="session-paused">{{ c.why === 'pausedByAgent' ? t('sessions.control.pausedByAgent') : t('sessions.paused') }}</span>
+          <span class="muted">{{ t('sessions.control.since', { time: clock(c.pausedSince) }) }}</span>
+        </p>
+        <p v-if="isPerson(s) && personText(s, c)" class="session-why">{{ personText(s, c) }}</p>
+        <p v-else-if="c.who === 'you' && c.agent" class="session-why">{{ t('sessions.control.waiting', { agent: holderText(s, c.agent) }) }}</p>
+        <p v-if="c.agent && c.why !== 'requested' && s.lease_left_secs !== null" class="session-why muted" data-testid="session-lease">{{ t('sessions.lease', { time: leaseLeft(s) }) }}</p>
       </div>
-      <p v-if="s.paused" class="session-note">
-        <Icon :name="isDesktopKind(s.kind) ? 'keyboard' : 'pause'" />
-        <span data-testid="session-paused">{{
-          s.kind === 'web'
-            ? t('web.row.paused', { time: clock(s.paused.since_ms) })
-            : isDesktopKind(s.kind)
-              ? t('rdp.row.paused', { time: clock(s.paused.since_ms) })
-              : t('sessions.paused')
-        }}</span>
-      </p>
-      <p v-if="isPerson(s)" class="holder person-holder" data-testid="session-person" :data-state="personState(s)">
-        <Icon :name="personState(s) === 'delegated' ? 'agent' : personState(s) === 'requested' ? 'message' : 'user'" />
-        <span>{{ personText(s) }}</span>
-        <span v-if="delegated(s) && s.lease_left_secs !== null" class="muted lease" data-testid="session-lease">{{ t('sessions.lease', { time: leaseLeft(s) }) }}</span>
-      </p>
       <p v-if="s.person?.host_differs" class="session-note" data-testid="session-host-differs"><Icon name="alert" /><span>{{ t('person.hostDiffers') }}</span></p>
       <HandoverQuestion v-if="questionFor(s.kind, s.name, s.core)" :key="`q:${s.core}:${s.kind}:${s.name}`" :q="questionFor(s.kind, s.name, s.core)!" place="panel" />
-      <p v-else-if="s.kind !== 'tunnel' && !isPerson(s)" class="holder" data-testid="session-holder" :data-kind="s.holder?.kind ?? 'free'" :data-id="s.holder?.id ?? ''">
-        <Icon :name="s.holder ? 'agent' : 'dot'" />
-        <span>{{ holderText(s) }}</span>
-        <span v-if="s.holder" class="muted lease" data-testid="session-lease">{{ t('sessions.lease', { time: leaseLeft(s) }) }}</span>
-      </p>
       <section v-if="s.jobs.length" class="job-bar" data-testid="session-jobs">
         <p class="panel-section-title">{{ t('sessions.jobs') }}</p>
         <p v-for="j in s.jobs" :key="j.id" class="job" data-testid="session-job" :data-id="j.id">
@@ -582,7 +579,7 @@ async function handOver(): Promise<void> {
             <input v-model="handTo" type="radio" name="takeover-agent" :value="a.conversation" :autofocus="i === 0" />
             <CliMark :cli="a.cli" />
             <span class="choice-text">
-              <span>{{ agentName(a.cli, a.terminal) }}</span>
+              <span>{{ agentName(a) }}</span>
               <span class="muted choice-detail">{{ a.current_directory }}</span>
             </span>
           </label>

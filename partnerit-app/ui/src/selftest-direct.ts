@@ -372,6 +372,9 @@ export async function directCase(k: DirectKit): Promise<void> {
       // and a desktop are ready.
       const expected = kind === 'web' ? 'PAUSED' : 'READY'
       if (state !== expected) throw new Error(`the ${kind} row is ${state}, expected ${expected}`)
+      // Whatever the state, the row says that the person has control, and marks no pause (nobody was paused).
+      if (inRow(kind, 'session-person')?.dataset.control !== 'you') throw new Error(`the ${kind} row says "${inRow(kind, 'session-state')?.textContent?.trim()}"`)
+      if (inRow(kind, 'session-paused') || row.classList.contains('paused')) throw new Error(`the ${kind} row shows a pause`)
       out.push(`${kind}: ${row.dataset.name} ${inRow(kind, 'session-person')?.textContent?.trim()}`)
     }
     return out.join('; ')
