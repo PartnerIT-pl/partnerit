@@ -120,6 +120,13 @@
       "when": 1797424844633,
       "tag": "0016_host_deleted",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797427476886,
+      "tag": "0017_note_versions",
+      "breakpoints": true
     }
   ]
 }

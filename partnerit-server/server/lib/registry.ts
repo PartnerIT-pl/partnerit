@@ -436,7 +436,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     agent_facts_total: agentTotal?.n ?? 0,
     notes: notes.map((n) => ({
       note_id: n.noteId, document_id: n.documentId, kind: n.kind, text: n.text, basis: n.basis, author: n.author, created_at: iso(n.createdAt),
-      refs: Array.isArray(n.refs) ? n.refs : [],
+      refs: Array.isArray(n.refs) ? n.refs : [], revision: n.revision, edited_at: iso(n.editedAt), deleted_at: iso(n.deletedAt),
     })),
     notes_page: notesPage,
     notes_limit: notesLimit,

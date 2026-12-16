@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, display, handover, inbox, kb_view, rdp, rdp_view, registry, registry_person, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use crate::{access, access_probe, agents, audit_view, display, handover, inbox, kb_view, notes, rdp, rdp_view, registry, registry_person, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -150,6 +150,9 @@ pub const COMMANDS: &[&str] = &[
     "kb_overview",
     "kb_document",
     "kb_notes",
+    "kb_note_add",
+    "kb_note_edit",
+    "kb_note_delete",
     "kb_facts",
     "kb_settings_get",
     "kb_settings_set",
@@ -748,6 +751,41 @@ impl Commands {
                 let a: A = args(raw)?;
                 done(kb_view::kb_notes(s, a.kind, a.id, a.system).await)
             }
+            "kb_note_add" => {
+                #[derive(Deserialize)]
+                struct A {
+                    kind: String,
+                    id: String,
+                    #[serde(default)]
+                    system: Option<String>,
+                    #[serde(flatten)]
+                    fields: notes::Fields,
+                }
+                let a: A = args(raw)?;
+                done(notes::kb_note_add(s, a.kind, a.id, a.system, a.fields).await)
+            }
+            "kb_note_edit" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    note_id: String,
+                    revision: u32,
+                    #[serde(flatten)]
+                    fields: notes::Fields,
+                }
+                let a: A = args(raw)?;
+                done(notes::kb_note_edit(s, a.note_id, a.revision, a.fields).await)
+            }
+            "kb_note_delete" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    note_id: String,
+                    revision: u32,
+                }
+                let a: A = args(raw)?;
+                done(notes::kb_note_delete(s, a.note_id, a.revision).await)
+            }
             "kb_settings_get" => {
                 let a: Target = args(raw)?;
                 done(kb_view::kb_settings_get(s, a.kind, a.id))
@@ -935,13 +973,13 @@ mod tests {
     }
 
     /// Every command of the list is known (its arguments may be wrong, its services may not run, but it is never
-    /// `unknown_command`), the list has the 125 commands of the window, and a name outside it is unknown.
+    /// `unknown_command`), the list has the commands of the window, and a name outside it is unknown.
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 135);
+        assert_eq!(COMMANDS.len(), 138);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 135);
+        assert_eq!(unique.len(), 138);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

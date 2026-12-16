@@ -16,6 +16,14 @@ pub enum Error {
     /// A note whose text matched a secret rule. Only the rule is named.
     #[error("the note was refused: it looks like it contains a secret (rule {rule}). Nothing was stored; write the note without the value")]
     SecretInNote { rule: String },
+    #[error("there is no note {0}; it may have been deleted")]
+    UnknownNote(String),
+    /// Only the person who wrote a note changes or deletes it.
+    #[error("the note {0} was not written by this person")]
+    NotYourNote(String),
+    /// The caller saw an older version of the note than the one stored now.
+    #[error("the note {note} was changed in the meantime (revision {revision}); nothing was stored")]
+    NoteChanged { note: String, revision: u32 },
     /// An agent's fact whose subject, key, value, basis or session matched a secret rule. Only the rule is named.
     #[error("the fact was refused: it looks like it contains a secret (rule {rule}). Nothing was stored; record where the secret is kept, never its value")]
     SecretInFact { rule: String },

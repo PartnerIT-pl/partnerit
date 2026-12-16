@@ -234,6 +234,9 @@ pub(crate) struct Inner {
     /// By document id and the system the notes belong to (see [`Note::system_id`]): `(system:<s>, Some(s))`,
     /// `(host:<h>, Some(s))` for the placement (h, s), `(host:<h>, None)` for unplaced notes, `(area:<a>, None)`.
     pub notes: BTreeMap<(String, Option<String>), Vec<Note>>,
+    /// Notes the person deleted, by id: kept out of `notes`, so that no reader shows them, and remembered, so that an
+    /// import does not bring an old version back.
+    pub deleted_notes: BTreeMap<String, Note>,
     /// Agents' current facts by (host, system of the placement or `None` for the host's own) and key.
     pub agent_facts: BTreeMap<(String, Option<String>), BTreeMap<String, AgentFact>>,
     pub last_seq: u64,
@@ -280,7 +283,7 @@ fn current_agent_facts(lines: Vec<AgentFact>, system: Option<&str>) -> BTreeMap<
 
 /// A short single-line text an agent gave (a name, a session): trimmed, without control characters, at most `max`
 /// characters.
-fn short_text(what: &'static str, s: &str, max: usize) -> Result<String> {
+pub(crate) fn short_text(what: &'static str, s: &str, max: usize) -> Result<String> {
     let t = s.trim();
     if t.is_empty() || t.chars().count() > max || t.chars().any(char::is_control) {
         return Err(Error::Invalid { what, value: t.chars().take(80).collect(), reason: "must be a short single line" });
@@ -363,13 +366,16 @@ pub(crate) fn notes_dir(root: &Path, target: &Target, system: Option<&str>) -> P
     }
 }
 
-/// Notes read from a file, with the system they belong to filled in.
-fn read_notes(path: &Path, system: Option<&str>) -> Result<Vec<Note>> {
-    let mut notes = store::read_lines::<Note>(path)?;
+/// The notes of a file with the system they belong to filled in: the current version of each, the deleted ones put
+/// into `deleted`.
+fn read_notes(path: &Path, system: Option<&str>, deleted: &mut BTreeMap<String, Note>) -> Result<Vec<Note>> {
+    let mut notes = crate::notes::current(store::read_lines::<Note>(path)?);
     for n in &mut notes {
         n.system_id = system.map(str::to_string);
     }
-    Ok(notes)
+    let (live, gone): (Vec<Note>, Vec<Note>) = notes.into_iter().partition(|n| n.deleted_at.is_none());
+    deleted.extend(gone.into_iter().map(|n| (n.id.clone(), n)));
+    Ok(live)
 }
 
 /// Control characters become `_`; the key is cut to [`MAX_KEY_BYTES`] at a character boundary.
@@ -432,16 +438,19 @@ impl Kb {
             if !hs.current.is_empty() || !hs.runs.is_empty() || !hs.gone.is_empty() {
                 inner.hosts.insert(h.clone(), hs);
             }
-            put(&mut inner, format!("host:{h}"), None, read_notes(&dir.join(NOTES), None)?);
+            let notes = read_notes(&dir.join(NOTES), None, &mut inner.deleted_notes)?;
+            put(&mut inner, format!("host:{h}"), None, notes);
             let agent = current_agent_facts(store::read_lines::<AgentFact>(&dir.join(AGENT_FACTS))?, None);
             if !agent.is_empty() {
                 inner.agent_facts.insert((h.clone(), None), agent);
             }
         }
         for (s, sdir) in store::subdirs(&root.join("systems"), is_uuid)? {
-            put(&mut inner, format!("system:{s}"), Some(&s), read_notes(&sdir.join(NOTES), Some(&s))?);
+            let notes = read_notes(&sdir.join(NOTES), Some(&s), &mut inner.deleted_notes)?;
+            put(&mut inner, format!("system:{s}"), Some(&s), notes);
             for (h, hdir) in store::subdirs(&sdir.join("hosts"), is_uuid)? {
-                put(&mut inner, format!("host:{h}"), Some(&s), read_notes(&hdir.join(NOTES), Some(&s))?);
+                let notes = read_notes(&hdir.join(NOTES), Some(&s), &mut inner.deleted_notes)?;
+            put(&mut inner, format!("host:{h}"), Some(&s), notes);
                 let agent = current_agent_facts(store::read_lines::<AgentFact>(&hdir.join(AGENT_FACTS))?, Some(&s));
                 if !agent.is_empty() {
                     inner.agent_facts.insert((h.clone(), Some(s.clone())), agent);
@@ -449,7 +458,8 @@ impl Kb {
             }
         }
         for (a, adir) in store::subdirs(&root.join("areas"), |n| check_area(n).is_ok())? {
-            put(&mut inner, format!("area:{a}"), None, read_notes(&adir.join(NOTES), None)?);
+            let notes = read_notes(&adir.join(NOTES), None, &mut inner.deleted_notes)?;
+            put(&mut inner, format!("area:{a}"), None, notes);
         }
         // A move of unplaced notes into a system that stopped after the notes were appended to the placement and
         // before the unplaced file was removed leaves both copies: the placed one counts. The next
@@ -460,6 +470,11 @@ impl Kb {
             if d.starts_with("host:") && s.is_none() {
                 v.retain(|n| !placed.contains(&n.id));
             }
+        }
+        // The same for a note that was deleted in its placement.
+        let gone: BTreeSet<String> = inner.deleted_notes.keys().cloned().collect();
+        for v in inner.notes.values_mut() {
+            v.retain(|n| !gone.contains(&n.id));
         }
         inner.notes.retain(|_, v| !v.is_empty());
         let changes = store::read_lines::<Change>(&root.join(CHANGES))?;
@@ -694,27 +709,7 @@ impl Kb {
             (Target::Area(_), None) => None,
             (Target::Area(_), Some(_)) => return Err(invalid("note system", "", "an area's note belongs to no system")),
         };
-        let text = input.text.trim();
-        let basis = input.basis.trim();
-        let author = input.author.trim();
-        if text.is_empty() || text.len() > MAX_NOTE_BYTES {
-            return Err(invalid("note text", text, "must be 1 to 4000 bytes"));
-        }
-        if basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
-            return Err(invalid("note basis", basis, "must say how it was seen or what it rests on, in 1 to 4000 bytes"));
-        }
-        if author.is_empty() || author.chars().count() > 100 || author.chars().any(char::is_control) {
-            return Err(invalid("note author", author, "must be 1 to 100 characters without control characters"));
-        }
-        if input.refs.len() > MAX_NOTE_REFS {
-            return Err(invalid("note references", "", "at most 20 fact keys"));
-        }
-        let refs: Vec<String> = input.refs.iter().map(|r| clean_key(r)).filter(|r| !r.is_empty()).collect();
-        for part in [text, basis, author].into_iter().chain(refs.iter().map(String::as_str)) {
-            if let Some(hit) = partnerit_secrets::scan(part).first() {
-                return Err(Error::SecretInNote { rule: hit.rule().id().to_string() });
-            }
-        }
+        let crate::notes::Checked { text, basis, author, refs } = crate::notes::check(input)?;
         let mut inner = self.lock();
         let now = self.now();
         let document_id = target.document_id();
@@ -724,12 +719,15 @@ impl Kb {
             id: new_uuid(),
             document_id: document_id.clone(),
             kind: input.kind,
-            text: text.to_string(),
-            basis: basis.to_string(),
-            author: author.to_string(),
+            text,
+            basis,
+            author,
             created_at: now.clone(),
             refs,
             origin: None,
+            revision: 0,
+            edited_at: None,
+            deleted_at: None,
             system_id: system.clone(),
         };
         store::append_lines(&dir.join(NOTES), &[line(&note)])?;
@@ -1040,7 +1038,7 @@ impl Kb {
         let mut changes = store::read_lines::<Change>(&path)?;
         let mut rewrite = false;
         for c in changes.iter_mut().filter(|c| c.system_id == system) {
-            if matches!(c.event, ChangeEvent::NoteAdded { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::DocumentRegenerated { .. } | ChangeEvent::HostPlaced { .. }) {
+            if matches!(c.event, ChangeEvent::NoteAdded { .. } | ChangeEvent::NoteEdited { .. } | ChangeEvent::NoteDeleted { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::DocumentRegenerated { .. } | ChangeEvent::HostPlaced { .. }) {
                 c.event = ChangeEvent::SystemPurged { document_id: format!("system:{system}") };
                 rewrite = true;
             }
@@ -1058,6 +1056,7 @@ impl Kb {
         let before = (inner.notes.len(), inner.agent_facts.len());
         let document = format!("system:{system}");
         inner.notes.retain(|(d, s), _| s.as_deref() != Some(system.as_str()) && d != &document);
+        inner.deleted_notes.retain(|_, n| n.system_id.as_deref() != Some(system.as_str()) && n.document_id != document);
         inner.agent_facts.retain(|(_, s), _| s.as_deref() != Some(system.as_str()));
         Ok(existed || rewrite || before != (inner.notes.len(), inner.agent_facts.len()))
     }
@@ -1093,6 +1092,7 @@ impl Kb {
         inner.hosts.remove(&host);
         inner.agent_facts.retain(|(h, _), _| *h != host);
         inner.notes.retain(|(d, _), _| *d != document);
+        inner.deleted_notes.retain(|_, n| n.document_id != document);
 
         let path = self.root.join(CHANGES);
         let mut changes = store::read_lines::<Change>(&path)?;

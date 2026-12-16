@@ -194,7 +194,12 @@ pub enum NoteKind {
     Conclusion,
 }
 
-/// A note of a person or an agent, kept apart from the facts.
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// A note of a person or an agent, kept apart from the facts. A person's note can be changed and deleted by the person
+/// who wrote it; every version is a line of its own with the same `id`, and [`crate::notes`] says which one counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     /// UUID.
@@ -214,6 +219,15 @@ pub struct Note {
     /// Set for a note imported from another station ([`crate::Kb::import`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// How many times the person changed the note ([`crate::Kb::edit_person_note`]); 0 for a note as it was written.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub revision: u32,
+    /// When the person changed it last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<String>,
+    /// Set when the person deleted the note: the line then has no text, basis or references, and nothing shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<String>,
     /// The system the note belongs to: the system of a system's note, the system of the placement for a host's note,
     /// `None` for an unplaced host note (written while the host had no system) and for an area's note. Not stored in
     /// the note's line: it is filled from the directory the line is read from (and the change list carries it as the

@@ -325,7 +325,7 @@ fn only_hosts(host: &Host) -> Result<(), AttachError> {
 pub struct RefreshReport {
     /// Local hosts placed in the system that were brought up to date.
     pub hosts: usize,
-    /// Facts, notes and agents' facts that were new to this core, all hosts together.
+    /// Facts, notes and agents' facts that were new to this core, or a newer version of a note, all hosts together.
     pub added: usize,
 }
 
@@ -352,7 +352,7 @@ pub fn refresh_system(client: &RegistryClient, tokens: &dyn TokenSource, registr
     for host in &hosts {
         let attached = attach_described(registry, kb, host, &system_id, by, &description)?;
         report.hosts += 1;
-        report.added += attached.import.facts_added + attached.import.notes_added + attached.import.agent_facts_added;
+        report.added += attached.import.facts_added + attached.import.notes_added + attached.import.notes_updated + attached.import.agent_facts_added;
     }
     Ok(report)
 }
@@ -476,6 +476,9 @@ pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &s
                 author: n.author.clone().unwrap_or_default(),
                 created_at: n.created_at.clone().unwrap_or_default(),
                 refs: n.refs.clone(),
+                revision: n.revision,
+                edited_at: n.edited_at.clone(),
+                deleted_at: n.deleted_at.clone(),
                 device: None,
             })
         })

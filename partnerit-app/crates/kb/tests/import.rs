@@ -36,6 +36,9 @@ fn note(id: &str, document: NoteDocument, text: &str) -> ImportedNote {
         author: "user-a".into(),
         created_at: "2026-12-01T12:07:00Z".into(),
         refs: vec!["os.release.version_id".into()],
+        revision: 0,
+        edited_at: None,
+        deleted_at: None,
         device: Some("device-a".into()),
     }
 }

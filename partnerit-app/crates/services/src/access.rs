@@ -160,7 +160,7 @@ fn write_person(kb: &Kb, host: &Host, label: &str, key: String, value: Value, ba
 
 /// The documents that show the host's facts are rewritten, as after an agent's `kb_fact`; a failure is not the
 /// command's.
-fn refresh_documents(registry: &Registry, kb: &Kb, host: &Host) {
+pub(crate) fn refresh_documents(registry: &Registry, kb: &Kb, host: &Host) {
     let catalog = partnerit_feed::catalog_of(registry);
     if let Ok(t) = Target::host(&host.id) {
         let _ = kb.write_document(&t, &catalog);
@@ -294,7 +294,7 @@ pub(crate) fn audit_without_host(services: &Services, kind: &'static str, data: 
     }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, ApiError> + Send + 'static) -> Result<T, ApiError> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, ApiError> + Send + 'static) -> Result<T, ApiError> {
     rt::spawn_blocking(f).await.map_err(|_| ApiError::new("unknown"))?
 }
 

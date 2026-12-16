@@ -95,6 +95,13 @@ pub struct ImportedNote {
     pub created_at: String,
     #[serde(default)]
     pub refs: Vec<String>,
+    /// The version of the note ([`Note::revision`], [`Note::edited_at`], [`Note::deleted_at`]).
+    #[serde(default)]
+    pub revision: u32,
+    #[serde(default)]
+    pub edited_at: Option<String>,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
     pub device: Option<String>,
 }
 
@@ -124,6 +131,8 @@ pub struct ImportReport {
     pub facts_rejected: Vec<Rejected>,
     pub notes_added: usize,
     pub notes_known: usize,
+    /// Notes held here already whose author changed or deleted them on another core since.
+    pub notes_updated: usize,
     pub notes_rejected: Vec<Rejected>,
     pub agent_facts_added: usize,
     /// The host has the agent's fact with that id as the current one of its key and place.
@@ -140,7 +149,7 @@ pub struct ImportReport {
 impl ImportReport {
     /// True when the import wrote nothing.
     pub fn is_empty(&self) -> bool {
-        self.facts_added == 0 && self.notes_added == 0 && self.agent_facts_added == 0
+        self.facts_added == 0 && self.notes_added == 0 && self.notes_updated == 0 && self.agent_facts_added == 0
     }
 }
 
@@ -437,6 +446,7 @@ impl Kb {
 
         // ---- notes
         let mut by_doc: BTreeMap<String, Vec<Note>> = BTreeMap::new();
+        let mut updates: Vec<Note> = Vec::new();
         for n in &set.notes {
             let Ok(id) = check_uuid("note identifier", &n.id) else {
                 reject(&mut report.notes_rejected, &n.id, "the note identifier is not a UUID");
@@ -448,13 +458,28 @@ impl Kb {
             };
             let document_id = target.document_id();
             // Known in any system of the document (an id is a UUID, unique across them).
-            let have = inner.notes.iter().any(|((d, _), v)| *d == document_id && v.iter().any(|x| x.id == id))
-                || by_doc.get(&document_id).is_some_and(|v| v.iter().any(|x| x.id == id));
-            if have {
+            let held = inner.notes.iter().filter(|((d, _), _)| *d == document_id).find_map(|(_, v)| v.iter().find(|x| x.id == id)).cloned();
+            if inner.deleted_notes.contains_key(&id) || by_doc.get(&document_id).is_some_and(|v| v.iter().any(|x| x.id == id)) {
+                // Deleted here: a deletion is final, whatever version the server has.
                 report.notes_known += 1;
                 continue;
             }
-            let (text, basis, author) = (n.text.trim(), n.basis.trim(), n.author.trim());
+            let author = n.author.trim();
+            let (edited_at, deleted_at) = (n.edited_at.as_deref().and_then(normalize_time), n.deleted_at.as_deref().and_then(normalize_time));
+            if let Some(at) = deleted_at {
+                match held {
+                    Some(h) if h.author == author => updates.push(crate::notes::deleted(&h, at)),
+                    _ => report.notes_known += 1,
+                }
+                continue;
+            }
+            // A held note is replaced only by a newer version of the same author; its place stays.
+            let newer = held.as_ref().is_some_and(|h| h.author == author && crate::notes::version(n.revision, edited_at.as_deref(), n.text.trim(), n.basis.trim()) > crate::notes::version_of(h));
+            if held.is_some() && !newer {
+                report.notes_known += 1;
+                continue;
+            }
+            let (text, basis) = (n.text.trim(), n.basis.trim());
             if text.is_empty() || text.len() > MAX_NOTE_BYTES || basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
                 reject(&mut report.notes_rejected, &id, "the text or the basis is empty or longer than 4000 bytes");
                 continue;
@@ -477,6 +502,10 @@ impl Kb {
                 reject(&mut report.notes_rejected, &id, &format!("it holds what looks like a secret (rule {rule})"));
                 continue;
             }
+            if let Some(h) = held {
+                updates.push(Note { kind: n.kind, text: text.to_string(), basis: basis.to_string(), refs, revision: n.revision, edited_at, ..h });
+                continue;
+            }
             by_doc.entry(document_id.clone()).or_default().push(Note {
                 id,
                 document_id,
@@ -487,8 +516,15 @@ impl Kb {
                 created_at,
                 refs,
                 origin: Some(origin(&n.device, None)),
+                revision: n.revision,
+                edited_at,
+                deleted_at: None,
                 system_id: Some(system.clone()),
             });
+        }
+        for n in updates {
+            self.store_version(&mut inner, n)?;
+            report.notes_updated += 1;
         }
         for (document_id, notes) in by_doc {
             let ndir = if document_id.starts_with("system:") { self.root().join("systems").join(&system) } else { placement_dir(self.root(), &host, &system) };

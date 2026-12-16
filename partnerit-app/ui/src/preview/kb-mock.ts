@@ -5,6 +5,7 @@
 //   view=kb               the Systems view
 //   kb=empty|fail|error   a new installation (nothing); the registry cannot be read; the knowledge base cannot be read
 //   kbsel=shop|web01|db01|mail01|bare|web02|web04   the item shown (default: the first system); web02 and web04 are clones
+//   noteerr=secret|changed                    a note is refused: its text holds a secret, or another device changed it (once)
 //   kbtab=document|facts|notes|collection     the tab of the detail
 //   kbjump=1              with kbtab=facts: "Show the collected fact" of the first conflict pressed
 //   kbfacts=error         the facts cannot be read
@@ -28,7 +29,7 @@
 //                         imported description held secrets, and some fields differ)
 import { emit } from './emit'
 import { nextTick } from 'vue'
-import type { HostRow, SystemRow, SystemSwitches } from '../kb-api'
+import type { HostRow, Note, SystemRow, SystemSwitches } from '../kb-api'
 import { kb, selectTarget, type KbTab } from '../kb'
 import { showView } from '../panels'
 import * as K from './kb-fixtures'
@@ -53,8 +54,16 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
   const listed = (): SystemRow[] => systems.map((s) => ({ ...s, hosts: hosts.filter((h) => h.system_ids.includes(s.id)) }))
   const unassigned = () => hosts.filter((h) => !h.system_ids.length)
   const findHost = (id: string) => hosts.find((h) => h.host_id === id)
-  const fail = (code: string, data?: Record<string, unknown>) => {
+  const fail = (code: string, data?: Record<string, unknown>): never => {
     throw { code, data }
+  }
+  /** Notes written in the preview on anything but web01 (whose notes are in the fixtures). */
+  const ownNotes: { doc: string; note: Note }[] = []
+  let noteNumber = 0
+  let noteChangedShown = false
+  const noteRefusal = (text: string) => {
+    if (q.get('noteerr') === 'secret') fail('kb_note_secret', { rule: 'text.secret.github.token' })
+    if (!text.trim()) fail('kb_invalid', { detail: 'note text: must be 1 to 4000 bytes' })
   }
   const documents = { system: null, host: null, error: null }
 
@@ -213,10 +222,42 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
       case 'kb_notes': {
         // A host's notes of its current systems and its unplaced ones; those of a system it left stay hidden.
         const s = subject(String(args.kind), String(args.id))
-        if (args.id !== K.WEB01 || !s.host) return { value: { document_id: `${args.kind}:${args.id}`, notes: [] } }
+        const doc = `${args.kind}:${args.id}`
+        if (args.id !== K.WEB01 || !s.host) return { value: { document_id: doc, notes: ownNotes.filter((n) => n.doc === doc).map((n) => n.note) } }
         const ids = s.host.system_ids
         const notes = K.NOTES.notes.filter((n) => (n.system_id === null || ids.includes(n.system_id)) && (!args.system || n.system_id === args.system))
         return { value: { ...K.NOTES, notes } }
+      }
+      case 'kb_note_add': {
+        noteRefusal(String(args.text ?? ''))
+        const s = subject(String(args.kind), String(args.id))
+        const systems = s.host?.system_ids ?? []
+        if (args.kind === 'host' && !args.system && systems.length > 1) fail('kb_note_system_required', { systems })
+        const note = { id: `note-own-${++noteNumber}`, kind: (args.noteKind as Note['kind']) ?? 'observation', text: String(args.text).trim(), basis: String(args.basis || 'written by the person'), author: 'user:preview', created_at: new Date().toISOString(), refs: (args.refs as string[]) ?? [], origin: null, system_id: args.kind === 'system' ? String(args.id) : ((args.system as string) ?? systems[0] ?? null), own: true, revision: 0, edited_at: null, redacted: 0 }
+        if (args.id === K.WEB01) K.NOTES.notes.push(note)
+        else ownNotes.push({ doc: `${args.kind}:${args.id}`, note })
+        return { value: note }
+      }
+      case 'kb_note_edit':
+      case 'kb_note_delete': {
+        const note = [...K.NOTES.notes, ...ownNotes.map((n) => n.note)].find((n) => n.id === args.noteId)
+        if (!note) return fail('kb_note_unknown')
+        if (!note.own) fail('kb_note_not_yours')
+        if (q.get('noteerr') === 'changed' && !noteChangedShown) {
+          // As if another device's version had arrived since the list was read.
+          noteChangedShown = true
+          Object.assign(note, { revision: note.revision + 1, text: `${note.text} (changed on the laptop)`, edited_at: new Date().toISOString() })
+        }
+        if (note.revision !== args.revision) fail('kb_note_changed', { revision: note.revision })
+        if (cmd === 'kb_note_delete') {
+          K.NOTES.notes = K.NOTES.notes.filter((n) => n !== note)
+          const i = ownNotes.findIndex((n) => n.note === note)
+          if (i >= 0) ownNotes.splice(i, 1)
+          return { value: { note_id: note.id, document_id: `host:${K.WEB01}` } }
+        }
+        if (args.text !== undefined) noteRefusal(String(args.text))
+        Object.assign(note, { text: args.text ?? note.text, basis: args.basis ?? note.basis, kind: args.noteKind ?? note.kind, refs: args.refs ?? note.refs, revision: note.revision + 1, edited_at: new Date().toISOString() })
+        return { value: { ...note } }
       }
       case 'kb_settings_get':
       case 'kb_settings_set': {

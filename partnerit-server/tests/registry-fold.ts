@@ -646,5 +646,50 @@ await inRollback(async (tx) => {
   }
 }
 
+// ---- versions of a person's note: the same result in every order, batch and rebuild (crates/kb/src/notes.rs has the same rule)
+{
+  const DOC = `system:${S1}`
+  const note = (id: string, body: Record<string, unknown>) => ({ id, document_id: DOC, kind: 'observation', text: 'Base.', basis: 'fake', author: 'user:ann', created_at: '2026-12-16T10:00:00.000Z', ...body })
+  const draft = (device: string, kind: string, id: string, at: string, body: Record<string, unknown> = {}) => ({ device, kind, payload: { kind, at, system_id: S1, document_id: DOC, note_id: id, note: note(id, body) } })
+  const edited = (device: string, id: string, revision: number, at: string, text: string) => draft(device, 'note_edited', id, at, { revision, edited_at: at, text })
+  const base = ['nv-1', 'nv-2', 'nv-3'].map((n) => draft('nv-a', 'note_added', n, '2026-12-16T10:00:00.000Z'))
+  const later = [
+    // nv-1: both devices changed revision 0; the second changed it once more with a clock that is behind.
+    edited('nv-a', 'nv-1', 1, '2026-12-16T12:00:00.000Z', 'From one.'),
+    edited('nv-b', 'nv-1', 1, '2026-12-16T09:00:00.000Z', 'From two.'),
+    edited('nv-b', 'nv-1', 2, '2026-12-16T09:01:00.000Z', 'From two, again.'),
+    // nv-2: deleted on one, changed later on the other.
+    draft('nv-a', 'note_deleted', 'nv-2', '2026-12-16T11:00:00.000Z', { text: '', basis: '', deleted_at: '2026-12-16T11:00:00.000Z' }),
+    edited('nv-b', 'nv-2', 3, '2026-12-16T13:00:00.000Z', 'Late.'),
+    // nv-3: equal revisions and times: the greater text by bytes ("a" after "Z"); and another user's version of it.
+    edited('nv-a', 'nv-3', 1, '2026-12-16T12:00:00.000Z', 'Zebra.'),
+    edited('nv-b', 'nv-3', 1, '2026-12-16T12:00:00.000Z', 'apple.'),
+    edited('nv-other', 'nv-3', 9, '2026-12-16T14:00:00.000Z', 'Not theirs.'),
+  ]
+  const play = (drafts: typeof later, how: 'whole' | 'single' | 'rebuilt') =>
+    inRollback(async (tx) => {
+      const counters = new Map<string, number>()
+      const items: ModelItem[] = []
+      for (const d of drafts) {
+        const number = (counters.get(d.device) ?? 0) + 1
+        counters.set(d.device, number)
+        const [row] = await tx.insert(syncItem).values({ deviceId: d.device, userId: d.device === 'nv-other' ? 'user-of-bob' : 'user-of-ann', stream: 'kb', number, sha256: 'd'.repeat(64), kind: d.kind, subject: S1, object: DOC, payload: d.payload }).returning()
+        items.push(row as ModelItem)
+      }
+      if (how === 'single') for (const i of items) await applyItems(tx, [i])
+      else await applyItems(tx, items)
+      if (how === 'rebuilt') await rebuildModels(tx as unknown as Db)
+      const rows = await tx.select().from(kbNote).where(inArray(kbNote.noteId, ['nv-1', 'nv-2', 'nv-3'])).orderBy(kbNote.noteId)
+      return rows.map((r: typeof kbNote.$inferSelect) => [r.noteId, r.text, r.deletedAt !== null, r.systemId, r.deviceId])
+    })
+  const expected = JSON.stringify([['nv-1', 'From two, again.', false, S1, 'nv-a'], ['nv-2', null, true, S1, 'nv-a'], ['nv-3', 'apple.', false, S1, 'nv-a']])
+  for (const [name, order] of [['as written', later], ['reversed', [...later].reverse()], ['devices swapped', [...later.filter((d) => d.device !== 'nv-a'), ...later.filter((d) => d.device === 'nv-a')]]] as const) {
+    for (const how of ['whole', 'single', 'rebuilt'] as const) {
+      const got = JSON.stringify(await play([...base, ...order], how))
+      check(got === expected, `the versions of a note give one result (${name}, ${how})`, got)
+    }
+  }
+}
+
 await pool.end()
 process.exit(fails > 0 ? 1 : 0)

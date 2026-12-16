@@ -50,8 +50,9 @@
 //!   every text passes the secret filter (`redacted` counts the replacements). A host's own agent facts come with
 //!   those of each of its systems; for a system, with those of that system's placement. Errors as `kb_document`.
 //! - `kb_notes {kind, id, system?}` → `{document_id, notes:[Note]}`, oldest first. `Note = {id, kind:"observation"|
-//!   "conclusion", text, basis, author, created_at, refs:[string], origin|null, system_id|null, redacted}`; `author` is
-//!   a user or `<cli>:<conversation>`; `origin` (`{from, device|null, remote_host|null, imported_at}`) is set for a
+//!   "conclusion", text, basis, author, created_at, refs:[string], origin|null, system_id|null, own, revision, edited_at|null, redacted}`; `author` is
+//!   `user:<account>` or `<cli>:<conversation>`; `own` marks the notes of the person who is signed in, which
+//!   `kb_note_edit` and `kb_note_delete` take with their `revision` ([`crate::notes`]); `origin` (`{from, device|null, remote_host|null, imported_at}`) is set for a
 //!   note imported from the server; `system_id` is the system the note belongs to (`null` for a note written while
 //!   the host had no system). For a host without `system`: every note of its current systems and its unplaced notes.
 //!   With `system` (a uuid): only its notes in that system; an empty list when the host is not in that system now
@@ -99,7 +100,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use partnerit_audit::{Context, Event};
-use partnerit_feed::partnerit_kb::{collectors, AgentFact, Catalog, Change, ChangeEvent, Fact, Kb, Note, NoteKind, Target};
+use partnerit_feed::partnerit_kb::{collectors, person_author, AgentFact, Catalog, Change, ChangeEvent, Fact, Kb, Note, NoteKind, Target};
 use partnerit_feed::partnerit_systems::{Host, RecordKind, Registry, System};
 use partnerit_kb_tools::{Settings, SettingsTarget, Switches};
 use serde::{Deserialize, Serialize};
@@ -406,6 +407,12 @@ pub struct NoteView {
     pub origin: Option<OriginView>,
     /// The system the note belongs to; `None` for a note written while the host had no system.
     pub system_id: Option<String>,
+    /// Written by the person who is signed in: only these can be changed and deleted (`kb_note_edit`,
+    /// `kb_note_delete`, see [`crate::notes`]).
+    pub own: bool,
+    /// The version the page saw; `kb_note_edit` and `kb_note_delete` take it back.
+    pub revision: u32,
+    pub edited_at: Option<String>,
     pub redacted: usize,
 }
 
@@ -415,7 +422,7 @@ pub struct NotesView {
     pub notes: Vec<NoteView>,
 }
 
-fn note_view(n: &Note) -> NoteView {
+pub(crate) fn note_view(n: &Note, label: &str) -> NoteView {
     let (text, a) = passed(&n.text);
     let (basis, b) = passed(&n.basis);
     let (author, c) = passed(&n.author);
@@ -447,12 +454,15 @@ fn note_view(n: &Note) -> NoteView {
             imported_at: o.imported_at.clone(),
         }),
         system_id: n.system_id.clone(),
+        own: person_author(label).is_ok_and(|me| me == n.author),
+        revision: n.revision,
+        edited_at: n.edited_at.clone(),
         redacted,
     }
 }
 
 /// The notes of a system, or of a host: all that its document shows, or (`system`) those in one system.
-pub fn notes(registry: &Registry, kb: &Kb, kind: &str, id: &str, system: Option<&str>) -> Result<NotesView, ApiError> {
+pub fn notes(registry: &Registry, kb: &Kb, label: &str, kind: &str, id: &str, system: Option<&str>) -> Result<NotesView, ApiError> {
     let subject = subject(registry, kind, id)?;
     let target = subject.target()?;
     let system = system.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
@@ -472,7 +482,7 @@ pub fn notes(registry: &Registry, kb: &Kb, kind: &str, id: &str, system: Option<
         (Subject::System(sys), Some(s)) if sys.id == s => kb.notes(&target),
         (Subject::System(_), Some(_)) => return Err(detail("kb_invalid", "system names a system of a host, not another system")),
     };
-    Ok(NotesView { document_id: target.document_id(), notes: notes.iter().map(note_view).collect() })
+    Ok(NotesView { document_id: target.document_id(), notes: notes.iter().map(|n| note_view(n, label)).collect() })
 }
 
 
@@ -795,7 +805,7 @@ pub fn summarise(changes: &[Change]) -> Changed {
     for c in changes {
         match &c.event {
             ChangeEvent::DocumentRegenerated { document_id, .. } => out.documents.push(document_id.clone()),
-            ChangeEvent::NoteAdded { document_id, .. } => out.notes.push(document_id.clone()),
+            ChangeEvent::NoteAdded { document_id, .. } | ChangeEvent::NoteEdited { document_id, .. } | ChangeEvent::NoteDeleted { document_id, .. } => out.notes.push(document_id.clone()),
             ChangeEvent::FactAdded { .. } | ChangeEvent::FactSuperseded { .. } | ChangeEvent::FactGone { .. } | ChangeEvent::AgentFactAdded { .. } | ChangeEvent::HostPlaced { .. } | ChangeEvent::SystemPurged { .. } | ChangeEvent::HostPurged { .. } => {
                 out.facts = true
             }
@@ -890,7 +900,7 @@ pub async fn kb_notes(services: &Arc<Services>, kind: String, id: String, system
     let services = services.clone();
     rt::spawn_blocking(move || {
         let (registry, kb, _) = context(&services)?;
-        notes(&registry, &kb, &kind, &id, system.as_deref())
+        notes(&registry, &kb, &services.user_label(), &kind, &id, system.as_deref())
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?
@@ -1122,8 +1132,11 @@ mod tests {
             created_at: "2026-12-10T10:00:00.000Z".into(),
             refs: vec![],
             origin: None,
+            revision: 0,
+            edited_at: None,
+            deleted_at: None,
             system_id: None,
-        });
+        }, BY);
         assert!(!n.text.contains(&token) && n.text.contains("[REDACTED:") && n.redacted == 1 && n.kind == "conclusion");
     }
 
@@ -1135,16 +1148,16 @@ mod tests {
         f.kb.add_note(&Target::host(&a.id).unwrap(), None, &note("First.")).unwrap();
         f.kb.add_note(&Target::host(&a.id).unwrap(), None, &note("Second.")).unwrap();
         f.kb.add_note(&Target::system(&shop.id).unwrap(), None, &note("About the system.")).unwrap();
-        let n = notes(&f.registry, &f.kb, "host", &a.id, None).unwrap();
+        let n = notes(&f.registry, &f.kb, BY, "host", &a.id, None).unwrap();
         assert_eq!(n.document_id, format!("host:{}", a.id));
         assert_eq!(n.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["First.", "Second."]);
         assert_eq!(n.notes[0].author, "claude:conv-example");
         assert!(n.notes.iter().all(|n| n.system_id.is_none()), "written while the host had no system");
-        let s = notes(&f.registry, &f.kb, "system", &shop.id, None).unwrap();
+        let s = notes(&f.registry, &f.kb, BY, "system", &shop.id, None).unwrap();
         assert_eq!(s.notes.len(), 1);
         assert_eq!(s.notes[0].system_id.as_deref(), Some(shop.id.as_str()));
-        assert_eq!(notes(&f.registry, &f.kb, "system", &shop.id, Some(&shop.id.to_ascii_uppercase())).unwrap().notes.len(), 1);
-        assert_eq!(notes(&f.registry, &f.kb, "system", &shop.id, Some(&a.id)).unwrap_err().code, "kb_invalid");
+        assert_eq!(notes(&f.registry, &f.kb, BY, "system", &shop.id, Some(&shop.id.to_ascii_uppercase())).unwrap().notes.len(), 1);
+        assert_eq!(notes(&f.registry, &f.kb, BY, "system", &shop.id, Some(&a.id)).unwrap_err().code, "kb_invalid");
     }
 
     #[test]
@@ -1172,26 +1185,26 @@ mod tests {
         };
         let sys_of = |v: &NotesView| v.notes.iter().map(|n| n.system_id.clone()).collect::<Vec<_>>();
         // Without a system: every note of its current systems.
-        let all = notes(&f.registry, &f.kb, "host", &a.id, None).unwrap();
+        let all = notes(&f.registry, &f.kb, BY, "host", &a.id, None).unwrap();
         assert_eq!(texts(&all), ["In billing.", "In the shop.", "In the system it leaves.", "Unplaced."]);
         // The unplaced note moved into the first system with the first placement.
         let moved = all.notes.iter().find(|n| n.text == "Unplaced.").unwrap();
         assert_eq!(moved.system_id.as_deref(), Some(shop.id.as_str()));
         // With a system: only that system's.
-        let one = notes(&f.registry, &f.kb, "host", &a.id, Some(&billing.id)).unwrap();
+        let one = notes(&f.registry, &f.kb, BY, "host", &a.id, Some(&billing.id)).unwrap();
         assert_eq!((texts(&one), sys_of(&one)), (vec!["In billing.".to_string()], vec![Some(billing.id.clone())]));
-        assert_eq!(texts(&notes(&f.registry, &f.kb, "host", &a.id, Some(&shop.id)).unwrap()), ["In the shop.", "Unplaced."]);
+        assert_eq!(texts(&notes(&f.registry, &f.kb, BY, "host", &a.id, Some(&shop.id)).unwrap()), ["In the shop.", "Unplaced."]);
 
         // It leaves a system: that system's notes are hidden, in both forms, and stay stored.
         f.registry.unassign(&a.id, &left.id).unwrap();
-        assert_eq!(texts(&notes(&f.registry, &f.kb, "host", &a.id, None).unwrap()), ["In billing.", "In the shop.", "Unplaced."]);
-        assert!(notes(&f.registry, &f.kb, "host", &a.id, Some(&left.id)).unwrap().notes.is_empty());
+        assert_eq!(texts(&notes(&f.registry, &f.kb, BY, "host", &a.id, None).unwrap()), ["In billing.", "In the shop.", "Unplaced."]);
+        assert!(notes(&f.registry, &f.kb, BY, "host", &a.id, Some(&left.id)).unwrap().notes.is_empty());
         assert_eq!(f.kb.notes_in(&t, Some(&left.id)).len(), 1);
         // It returns: they show again.
         f.registry.assign(&a.id, &left.id).unwrap();
-        assert_eq!(texts(&notes(&f.registry, &f.kb, "host", &a.id, Some(&left.id)).unwrap()), ["In the system it leaves."]);
+        assert_eq!(texts(&notes(&f.registry, &f.kb, BY, "host", &a.id, Some(&left.id)).unwrap()), ["In the system it leaves."]);
         // A system the registry does not know is told apart from one the host is not in.
-        let e = notes(&f.registry, &f.kb, "host", &a.id, Some("0b0e4c1a-5f2d-4c3b-9a1e-7d6c5b4a3f21")).unwrap_err();
+        let e = notes(&f.registry, &f.kb, BY, "host", &a.id, Some("0b0e4c1a-5f2d-4c3b-9a1e-7d6c5b4a3f21")).unwrap_err();
         assert_eq!(e.code, "kb_unknown_system");
     }
 
@@ -1260,7 +1273,7 @@ mod tests {
         let e = document(&f.registry, &f.kb, "area", "x").unwrap_err();
         assert_eq!(e.code, "kb_invalid");
         assert_eq!(document(&f.registry, &f.kb, "system", "0b0e4c1a-5f2d-4c3b-9a1e-7d6c5b4a3f21").unwrap_err().code, "kb_unknown_system");
-        assert_eq!(notes(&f.registry, &f.kb, "host", "nope", None).unwrap_err().code, "kb_unknown_host");
+        assert_eq!(notes(&f.registry, &f.kb, BY, "host", "nope", None).unwrap_err().code, "kb_unknown_host");
         assert_eq!(settings_get(&f.registry, &f.settings, "host", "nope").unwrap_err().code, "kb_unknown_host");
     }
 

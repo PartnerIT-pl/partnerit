@@ -15,7 +15,7 @@
 //!                "reachable_from":[{"instance","host","account","last_connected_at"}]}],
 //!      "facts":{"items":[{"fact_id","host_id","key","value","collector","command","collected_at","confidence",
 //!                         "supersedes","device":{"id","name"}}],"page","limit","total"},
-//!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs"}],
+//!      "notes":[{"note_id","document_id","kind","text","basis","author","created_at","refs","revision","edited_at","deleted_at"}],
 //!      "notes_page","notes_limit","notes_total",
 //!      "agent_facts":[{"fact_id","host_id","system_id" (null: the host in every system),"key","value","subject","basis",
 //!                      "channel","session","author","recorded_at","device":{"id","name"}}],
@@ -232,6 +232,13 @@ pub struct RemoteNote {
     pub created_at: Option<String>,
     #[serde(default)]
     pub refs: Vec<String>,
+    /// The version of a person's note that was changed or deleted; a server that predates them sends none.
+    #[serde(default)]
+    pub revision: u32,
+    #[serde(default)]
+    pub edited_at: Option<String>,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
 }
 
 /// One page of a system's description (the hosts come with every page; the facts, the notes and the agents' facts are

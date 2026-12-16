@@ -147,11 +147,11 @@ async function systemCounts(scope: Scope, ids: string[]) {
     for (const r of hostDocs) of(r.id).documents += r.n
     // Notes: those of the system's document and those its hosts have in it; `kb_note.system_id` is the system either way.
     const systemNotes = await db.select({ id: kbNote.systemId, n: count() }).from(kbNote)
-      .where(and(inArray(kbNote.systemId, real), sql`${kbNote.documentId} = 'system:' || ${kbNote.systemId}`, own(scope, kbNote.userId))).groupBy(kbNote.systemId)
+      .where(and(inArray(kbNote.systemId, real), sql`${kbNote.documentId} = 'system:' || ${kbNote.systemId}`, own(scope, kbNote.userId), isNull(kbNote.deletedAt))).groupBy(kbNote.systemId)
     for (const r of systemNotes) of(r.id).notes += r.n
     const hostNotes = await db.select({ id: kbNote.systemId, n: count() }).from(kbNote)
       .innerJoin(registryPlacement, and(sql`${kbNote.documentId} = 'host:' || ${registryPlacement.hostId}`, eq(registryPlacement.systemId, kbNote.systemId)))
-      .where(and(placed, own(scope, kbNote.userId))).groupBy(kbNote.systemId)
+      .where(and(placed, own(scope, kbNote.userId), isNull(kbNote.deletedAt))).groupBy(kbNote.systemId)
     for (const r of hostNotes) of(r.id).notes += r.n
   }
   if (nil) {
@@ -161,7 +161,7 @@ async function systemCounts(scope: Scope, ids: string[]) {
     of(nilId).current_facts = (await db.select({ n: count() }).from(cur).where(isNull(cur.goneAt)))[0]?.n ?? 0
     of(nilId).documents = (await db.select({ n: sql<number>`count(distinct ${kbDocumentVersion.documentId})::int` }).from(kbDocumentVersion)
       .where(and(eq(kbDocumentVersion.systemId, nilId), documentsOf(db, kbDocumentVersion.documentId, nilId), own(scope, kbDocumentVersion.userId))))[0]?.n ?? 0
-    of(nilId).notes = (await db.select({ n: count() }).from(kbNote).where(and(eq(kbNote.systemId, nilId), documentsOf(db, kbNote.documentId, nilId), own(scope, kbNote.userId))))[0]?.n ?? 0
+    of(nilId).notes = (await db.select({ n: count() }).from(kbNote).where(and(eq(kbNote.systemId, nilId), documentsOf(db, kbNote.documentId, nilId), own(scope, kbNote.userId), isNull(kbNote.deletedAt))))[0]?.n ?? 0
   }
   return out
 }
@@ -375,7 +375,7 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
   const notes = await scope.db
     .select({ id: kbNote.documentId, n: count() })
     .from(kbNote)
-    .where(and(eq(kbNote.systemId, systemId), documentsOf(scope.db, kbNote.documentId, systemId), own(scope, kbNote.userId)))
+    .where(and(eq(kbNote.systemId, systemId), documentsOf(scope.db, kbNote.documentId, systemId), own(scope, kbNote.userId), isNull(kbNote.deletedAt)))
     .groupBy(kbNote.documentId)
   const noteCount = new Map(notes.map((r) => [r.id, r.n]))
   const registry = (await registryOf(scope.db, [systemId]))(systemId)
@@ -421,7 +421,7 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
 type NoteRow = typeof kbNote.$inferSelect
 
 function presentNote(row: NoteRow) {
-  return { note_id: row.noteId, document_id: row.documentId, kind: row.kind, text: row.text, basis: row.basis, author: row.author, created_at: iso(row.createdAt), refs: row.refs }
+  return { note_id: row.noteId, document_id: row.documentId, kind: row.kind, text: row.text, basis: row.basis, author: row.author, created_at: iso(row.createdAt), edited_at: iso(row.editedAt), refs: row.refs }
 }
 
 /** All versions of one document with its notes. */
@@ -430,7 +430,7 @@ export async function documentDetail(scope: Scope, documentId: string, query: Qu
   const versions = numbered(
     (await scope.db.select().from(kbDocumentVersion).where(and(eq(kbDocumentVersion.documentId, documentId), own(scope, kbDocumentVersion.userId))).orderBy(...VERSION_ORDER).limit(2000)) as DocumentVersionRow[],
   )
-  const notes = await scope.db.select().from(kbNote).where(and(eq(kbNote.documentId, documentId), own(scope, kbNote.userId))).orderBy(asc(kbNote.createdAt), asc(kbNote.itemId)).limit(500)
+  const notes = await scope.db.select().from(kbNote).where(and(eq(kbNote.documentId, documentId), own(scope, kbNote.userId), isNull(kbNote.deletedAt))).orderBy(asc(kbNote.createdAt), asc(kbNote.itemId)).limit(500)
   if (versions.length === 0 && notes.length === 0) throw new NotFound('document not found')
   const who = await namesOf(scope.db, versions.map((v) => v.userId), versions.map((v) => v.deviceId))
   return {
@@ -457,7 +457,7 @@ export async function documentVersion(scope: Scope, documentId: string, version:
   const notes = await scope.db
     .select()
     .from(kbNote)
-    .where(and(eq(kbNote.documentId, documentId), own(scope, kbNote.userId), sql`${kbNote.createdAt} <= ${found.at.toISOString()}::timestamp`))
+    .where(and(eq(kbNote.documentId, documentId), own(scope, kbNote.userId), isNull(kbNote.deletedAt), sql`${kbNote.createdAt} <= ${found.at.toISOString()}::timestamp`))
     .orderBy(asc(kbNote.createdAt), asc(kbNote.itemId))
     .limit(500)
   const who = await namesOf(scope.db, [found.userId], [found.deviceId])

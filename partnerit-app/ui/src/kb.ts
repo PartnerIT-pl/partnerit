@@ -14,6 +14,7 @@ import {
   type FactsView,
   type HostEntry,
   type HostRow,
+  type Note,
   type NotesView,
   type Overview,
   type SettingsView,
@@ -29,6 +30,24 @@ export const KB_TABS: readonly KbTab[] = ['document', 'facts', 'notes', 'collect
 export interface Draft {
   disabled: string[]
   collectionDisabled: boolean
+}
+
+/** A note of the person that is being written: a new one (`noteId` null) or a change of their own. */
+export interface NoteDraft {
+  target: Target
+  noteId: string | null
+  /** The version the change is of. */
+  revision: number
+  text: string
+  kind: Note['kind']
+  basis: string
+  refs: string[]
+  /** The system a host's note belongs to; null while the person has not chosen one of `systems`, or the host has none. */
+  system: string | null
+  /** The systems to choose from; empty when there is nothing to choose. */
+  systems: string[]
+  saving: boolean
+  problem: ApiError | null
 }
 
 export const kb = reactive({
@@ -56,6 +75,10 @@ export const kb = reactive({
   factsProblem: null as ApiError | null,
   notes: null as NotesView | null,
   notesProblem: null as ApiError | null,
+  /** The person's note that is being written (see `startNote`); null when none is. */
+  noteDraft: null as NoteDraft | null,
+  /** Why the last deletion of a note was refused; null after the next one or another target. */
+  noteProblem: null as ApiError | null,
   settings: null as SettingsView | null,
   settingsProblem: null as ApiError | null,
   /** By document id (`system:<uuid>`, `host:<uuid>`). */
@@ -136,6 +159,8 @@ export function resetKb(): void {
     factsProblem: null,
     notes: null,
     notesProblem: null,
+    noteDraft: null,
+    noteProblem: null,
     settings: null,
     settingsProblem: null,
     drafts: {},
@@ -158,6 +183,7 @@ function clearDetail(): void {
   kb.docProblem = null
   kb.factsProblem = null
   kb.notesProblem = null
+  kb.noteProblem = null
   kb.settingsProblem = null
 }
 
@@ -227,6 +253,81 @@ export function selectTarget(target: Target, tab?: KbTab, via: string | null = n
   kb.saved = null
   clearDetail()
   void loadDetail()
+}
+
+// ---- the person's own notes
+
+/** Opens the form of a new note of the selected target, or of `note` (only one of the person's own, `note.own`). */
+export function startNote(note: Note | null = null): void {
+  if (!kb.selected || (note && !note.own)) return
+  // The system is chosen only when the host is in several; the list it was opened from is the likely one.
+  const systems = kb.selected.kind === 'host' ? (hostRow(kb.selected.id)?.system_ids ?? []) : []
+  kb.noteDraft = {
+    target: { ...kb.selected },
+    noteId: note?.id ?? null,
+    revision: note?.revision ?? 0,
+    text: note?.text ?? '',
+    kind: note?.kind ?? 'observation',
+    basis: note?.basis ?? '',
+    refs: [...(note?.refs ?? [])],
+    system: note ? note.system_id : systems.length > 1 ? (systems.includes(kb.via ?? '') ? kb.via : null) : (systems[0] ?? null),
+    systems: note ? [] : systems.length > 1 ? systems : [],
+    saving: false,
+    problem: null,
+  }
+}
+
+export function discardNote(): void {
+  kb.noteDraft = null
+}
+
+/** Stores the note being written. False when it was refused: the draft stays with its `problem`. */
+export async function saveNote(): Promise<boolean> {
+  const draft = kb.noteDraft
+  if (!draft || draft.saving) return false
+  draft.saving = true
+  draft.problem = null
+  const fields = { text: draft.text, noteKind: draft.kind, basis: draft.basis, refs: draft.refs }
+  try {
+    if (draft.noteId) await kbApi.noteEdit(draft.noteId, draft.revision, fields)
+    else await kbApi.noteAdd(draft.target, fields, draft.system)
+    if (kb.noteDraft === draft) kb.noteDraft = null
+  } catch (e) {
+    draft.problem = asApiError(e)
+    return false
+  } finally {
+    draft.saving = false
+  }
+  if (sameTarget(kb.selected, draft.target)) await loadDetail()
+  return true
+}
+
+/** After `kb_note_changed`: the person keeps their text and saves it over the version stored now. The current version is in `kb.notes`
+ *  after the reload, for the form to show beside it. */
+export async function rebaseNote(): Promise<void> {
+  const draft = kb.noteDraft
+  if (!draft?.noteId) return
+  await loadDetail()
+  const stored = kb.notes?.notes.find((n) => n.id === draft.noteId)
+  if (stored) {
+    draft.revision = stored.revision
+    draft.problem = null
+  }
+}
+
+/** Deletes a note of the person, on every device; the view asks first. False when it was refused (`kb.noteProblem`). */
+export async function deleteNote(note: Note): Promise<boolean> {
+  kb.noteProblem = null
+  try {
+    await kbApi.noteDelete(note.id, note.revision)
+  } catch (e) {
+    await loadDetail()
+    kb.noteProblem = asApiError(e)
+    return false
+  }
+  if (kb.noteDraft?.noteId === note.id) kb.noteDraft = null
+  await loadDetail()
+  return true
 }
 
 // ---- the settings of the collection

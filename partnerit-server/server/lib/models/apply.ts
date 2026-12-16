@@ -9,7 +9,7 @@
 //  - agents' facts (kb_agent_fact) likewise: per (host, system, key, person) the latest (time, item id) wins (the person's
 //    own facts have their own slot);
 //  - the registry tables likewise (server/lib/models/registry.ts).
-import { and, asc, eq, getTableColumns, inArray, lt, sql } from 'drizzle-orm'
+import { and, asc, eq, getTableColumns, inArray, isNull, lt, sql } from 'drizzle-orm'
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres'
 import type { PgDatabase, PgTable } from 'drizzle-orm/pg-core'
 import type * as schema from '../../db/schema'
@@ -192,6 +192,25 @@ export function earliestGone(reports: Array<{ factId: string; at: Date }>): Map<
   return out
 }
 
+type NoteRow = typeof kbNote.$inferInsert
+
+/** One later version of a note, taken when it counts more than the stored one (the rule is at `applyKb`). */
+async function applyNoteVersion(conn: Conn, row: NoteRow): Promise<void> {
+  const mine = and(eq(kbNote.noteId, row.noteId), eq(kbNote.userId, row.userId))
+  if (row.deletedAt) {
+    const at = sql`${row.deletedAt.toISOString()}::timestamp`
+    await conn.update(kbNote).set({ text: null, basis: null, refs: [], deletedAt: sql`least(coalesce(${kbNote.deletedAt}, ${at}), ${at})` }).where(mine)
+    return
+  }
+  // `collate "C"` compares bytes, as the application does. `-infinity` stands for a version without a time.
+  const time = row.editedAt ? sql`${row.editedAt.toISOString()}::timestamp` : sql`'-infinity'::timestamp`
+  await conn
+    .update(kbNote)
+    .set({ kind: row.kind, text: row.text, basis: row.basis, refs: row.refs, revision: row.revision, editedAt: row.editedAt })
+    .where(and(mine, isNull(kbNote.deletedAt), sql`(${kbNote.revision}, coalesce(${kbNote.editedAt}, '-infinity'::timestamp), coalesce(${kbNote.text}, '') collate "C", coalesce(${kbNote.basis}, '') collate "C")
+      < (${row.revision}::integer, ${time}, ${row.text ?? ''}::text collate "C", ${row.basis ?? ''}::text collate "C")`))
+}
+
 /**
  * Facts, notes and documents of the application's change list (crates/kb/src/changes.rs): seq, at, system_id, kind, ...
  *
@@ -200,8 +219,14 @@ export function earliestGone(reports: Array<{ factId: string; at: Date }>): Map<
  *  - a fact item (added, superseded, gone) with a system writes "assigned" for (host, system) at the epoch;
  *  - `host_placed` writes "assigned" for (host, its system_id) at its time, and "unassigned" for (host, from_system_id) when
  *    that is a real system. A nil system is "no system": it is never a placement.
+ * Versions of a person's note (`note_edited`, `note_deleted`: the whole new version under the same id) follow the rule of the application
+ * (crates/kb/src/notes.rs), which depends only on the versions and not on their order: a deletion wins for good, then the
+ * higher revision, then the later `edited_at`, then the greater text and basis by bytes. A version counts only from the user who wrote
+ * the note: an item of anyone else under the same id changes nothing. The note keeps the document and system of its first
+ * item, because another device names the same host by its own id.
+ *
  * A `host_placed` out of nil also gives the host's unplaced notes (nil, same device, lower item id) its system: the one
- * update of a note after its insert. New stations send facts with the nil system and place notes themselves.
+ * update of a note after its insert besides the versions below. New stations send facts with the nil system and place notes themselves.
  */
 async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
   const systems = new Map<string, { first: Date; last: Date }>()
@@ -213,6 +238,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
   const gone: Array<{ factId: string; at: Date }> = []
   const agentFacts: Array<typeof kbAgentFact.$inferInsert> = []
   const notes: Array<typeof kbNote.$inferInsert> = []
+  const noteVersions: NoteRow[] = []
   const versions: Array<typeof kbDocumentVersion.$inferInsert> = []
   for (const item of items) {
     if (item.rejectedRule) continue
@@ -266,16 +292,22 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
         touchHost(clip(p.host_id), true)
         break
       }
-      case 'note_added': {
+      case 'note_added':
+      case 'note_edited':
+      case 'note_deleted': {
         const note = isRecord(p.note) ? p.note : null
         const noteId = clip(note?.id) ?? clip(p.note_id)
         const documentId = clip(note?.document_id) ?? clip(p.document_id)
         if (!note || !noteId || !documentId) break
-        notes.push({
+        const row: NoteRow = {
           noteId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, documentId, kind: clip(note.kind, 32), text: clip(note.text, 8000),
           basis: clip(note.basis, 8000), author: clip(note.author), createdAt: when(note.created_at) ?? seen,
           refs: Array.isArray(note.refs) ? note.refs.map((r) => clip(r, 500)).filter((r) => r !== null).slice(0, 50) : [],
-        })
+          revision: Math.max(0, int(note.revision) ?? 0), editedAt: when(note.edited_at), deletedAt: when(note.deleted_at) ?? (item.kind === 'note_deleted' ? seen : null),
+        }
+        if (row.deletedAt) Object.assign(row, { text: null, basis: null, refs: [] })
+        notes.push(row)
+        if (item.kind !== 'note_added') noteVersions.push(row)
         break
       }
       case 'document_regenerated': {
@@ -326,6 +358,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
   }
   await upsertAgentFacts(conn, agentFacts)
   for (const part of chunks(notes)) await conn.insert(kbNote).values(part).onConflictDoNothing()
+  for (const row of noteVersions) await applyNoteVersion(conn, row)
   for (const move of moves) {
     await conn
       .update(kbNote)

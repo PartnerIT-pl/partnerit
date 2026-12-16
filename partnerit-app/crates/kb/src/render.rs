@@ -21,7 +21,8 @@ use crate::scope::{agent_facts_in, divided, state_in};
 use crate::model::{short_id, AgentFact, Catalog, Confidence, Fact, Note, NoteKind, Target, Value};
 
 /// The line between the generated facts and the notes.
-/// The notes below it are rendered from `notes.jsonl`, which only grows: regeneration never loses a note, but text
+/// The notes below it are rendered from `notes.jsonl`, which only grows (a change or a deletion of a person's note is a
+/// further line): regeneration never loses a note, but text
 /// typed into the file by hand is not kept (notes are added with `kb_note` / [`crate::Kb::add_note`]).
 pub const NOTES_MARKER: &str = "<!-- partnerit-kb:notes - the facts above are regenerated from the fact store; the notes below are rendered from the notes record (notes.jsonl), which keeps every note; add notes with kb_note, text typed here by hand is not kept -->";
 
@@ -379,7 +380,12 @@ fn note_line(n: &Note, out: &mut String) {
     if !b.ends_with(['.', '!', '?']) {
         b.push('.');
     }
-    let _ = write!(out, "- {} · {kind} · {} — {}  \n  {basis}: {b}", date(&n.created_at), code(&n.author), n.text.replace('\n', " "));
+    // A person's note that was changed says so: its text may be newer than its date.
+    let when = match &n.edited_at {
+        Some(at) => format!("{}, changed {}", date(&n.created_at), date(at)),
+        None => date(&n.created_at).to_string(),
+    };
+    let _ = write!(out, "- {when} · {kind} · {} — {}  \n  {basis}: {b}", code(&n.author), n.text.replace('\n', " "));
     if !n.refs.is_empty() {
         let _ = write!(out, " Facts: {}.", n.refs.iter().map(|r| code(r)).collect::<Vec<_>>().join(", "));
     }

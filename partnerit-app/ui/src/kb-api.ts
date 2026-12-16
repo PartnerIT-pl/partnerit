@@ -255,15 +255,32 @@ export interface Note {
   text: string
   /** For an observation how it was seen, for a conclusion what it rests on. */
   basis: string
-  /** A user or `<cli>:<conversation>`. */
+  /** `user:<account>` or `<cli>:<conversation>`. */
   author: string
   created_at: string
+  /** Written by the person who is signed in: only these are changed and deleted (`noteEdit`, `noteDelete`). */
+  own: boolean
+  /** The version shown; `noteEdit` and `noteDelete` send it back, and are refused when a newer one is stored. */
+  revision: number
+  /** When the person changed it last; null for a note as it was written. */
+  edited_at: string | null
   refs: string[]
   /** Set for a note imported from the server. */
   origin: NoteOrigin | null
   /** The system the note belongs to; null for a note written while the host had no system. */
   system_id: string | null
   redacted: number
+}
+
+/** What the person writes in a note. In an edit an absent field stays as it is. */
+export interface NoteFields {
+  text?: string
+  /** Absent in a new note: an observation. */
+  noteKind?: Note['kind']
+  /** How it was seen, or what it rests on; may be absent. */
+  basis?: string
+  /** Fact keys the note refers to, at most 20. */
+  refs?: string[]
 }
 
 export interface NotesView {
@@ -516,6 +533,15 @@ export const kbApi = {
   facts: (target: Target) => invoke<FactsView>('kb_facts', { kind: target.kind, id: target.id }),
   /** For a host: the notes of its current systems and its unplaced ones, or with `system` only those in that system. */
   notes: (target: Target, system?: string) => invoke<NotesView>('kb_notes', { kind: target.kind, id: target.id, ...(system ? { system } : {}) }),
+  /** Adds a note of the person. A note of a host that is in several systems names one of them (`system`). Errors:
+   *  `kb_note_secret` (`data.rule`), `kb_note_system_required` (`data.systems`), `kb_note_not_in_system`, `kb_unknown_system`,
+   *  `kb_unknown_host`, `kb_invalid` (`data.detail`: empty, or longer than 4000 bytes). */
+  noteAdd: (target: Target, fields: NoteFields, system?: string | null) => invoke<Note>('kb_note_add', { kind: target.kind, id: target.id, ...(system ? { system } : {}), ...fields }),
+  /** Changes a note of the person. Errors: `kb_note_changed` (`data.revision`: a newer version is stored), `kb_note_unknown`
+   *  (deleted meanwhile), `kb_note_not_yours`, `kb_note_secret`, `kb_invalid`. */
+  noteEdit: (noteId: string, revision: number, fields: NoteFields) => invoke<Note>('kb_note_edit', { noteId, revision, ...fields }),
+  /** Deletes a note of the person, on every device. Errors: `kb_note_changed`, `kb_note_unknown`, `kb_note_not_yours`. */
+  noteDelete: (noteId: string, revision: number) => invoke<{ note_id: string; document_id: string }>('kb_note_delete', { noteId, revision }),
   settingsGet: (target: Target) => invoke<SettingsView>('kb_settings_get', { kind: target.kind, id: target.id }),
   settingsSet: (target: Target, disabled: string[], collectionDisabled: boolean) =>
     invoke<SettingsView>('kb_settings_set', { kind: target.kind, id: target.id, disabled, collectionDisabled }),

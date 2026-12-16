@@ -40,6 +40,10 @@ pub enum ChangeEvent {
     /// A complete run of the key's collector no longer reported it; `fact_id` is the fact that is gone.
     FactGone { fact_id: String, host_id: String, key: String, collector: String, gone_at: String },
     NoteAdded { document_id: String, note_id: String, note: Note },
+    /// The person changed the text of a note of theirs; `note` is the whole new version, with its `revision`.
+    NoteEdited { document_id: String, note_id: String, note: Note },
+    /// The person deleted a note of theirs; `note` has its `deleted_at` and no text.
+    NoteDeleted { document_id: String, note_id: String, note: Note },
     /// An agent recorded a fact ([`crate::Kb::add_agent_fact`]). The change carries the placement's system for a fact of
     /// a placement, the nil UUID for a fact of the host.
     AgentFactAdded { fact_id: String, host_id: String, fact: AgentFact },
@@ -68,7 +72,10 @@ impl ChangeEvent {
             | ChangeEvent::FactGone { host_id, .. }
             | ChangeEvent::AgentFactAdded { host_id, .. }
             | ChangeEvent::HostPlaced { host_id, .. } => Some(host_id),
-            ChangeEvent::NoteAdded { document_id, .. } | ChangeEvent::DocumentRegenerated { document_id, .. } | ChangeEvent::SystemPurged { document_id } | ChangeEvent::HostPurged { document_id } => {
+            ChangeEvent::NoteAdded { document_id, .. }
+            | ChangeEvent::NoteEdited { document_id, .. }
+            | ChangeEvent::NoteDeleted { document_id, .. }
+            | ChangeEvent::DocumentRegenerated { document_id, .. } | ChangeEvent::SystemPurged { document_id } | ChangeEvent::HostPurged { document_id } => {
                 document_id.strip_prefix("host:")
             }
         }
@@ -82,6 +89,8 @@ impl Change {
             ChangeEvent::FactSuperseded { .. } => "fact_superseded",
             ChangeEvent::FactGone { .. } => "fact_gone",
             ChangeEvent::NoteAdded { .. } => "note_added",
+            ChangeEvent::NoteEdited { .. } => "note_edited",
+            ChangeEvent::NoteDeleted { .. } => "note_deleted",
             ChangeEvent::AgentFactAdded { .. } => "agent_fact_added",
             ChangeEvent::DocumentRegenerated { .. } => "document_regenerated",
             ChangeEvent::HostPlaced { .. } => "host_placed",

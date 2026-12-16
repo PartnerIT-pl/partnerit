@@ -258,6 +258,11 @@ export const kbNote = pgTable(
     author: text('author'),
     createdAt: timestamp('created_at').notNull(),
     refs: jsonb('refs').notNull().default([]),
+    /** How many times the person changed the note; 0 for a note as it was written. */
+    revision: integer('revision').notNull().default(0),
+    editedAt: timestamp('edited_at'),
+    /** The person deleted the note: the row stays without its text, so that the other devices hear of it; no page shows it. */
+    deletedAt: timestamp('deleted_at'),
   },
   (t) => [index('kb_note_document_idx').on(t.documentId), index('kb_note_system_idx').on(t.systemId)],
 )

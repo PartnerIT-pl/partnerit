@@ -23,6 +23,7 @@ pub mod gate;
 pub mod handover;
 pub mod holds;
 pub mod inbox;
+pub mod notes;
 pub mod kb_sources;
 pub mod kb_view;
 pub mod mode;
