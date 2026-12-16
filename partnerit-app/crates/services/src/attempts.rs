@@ -230,6 +230,7 @@ mod tests {
         let page = Arc::new(Page::default());
         let manager = Arc::new(Manager::new(Vec::new(), std::path::PathBuf::from("/")));
         let services = Services::new(crate::services::ServicesConfig {
+            kube: None,
             ui: page.clone(),
             gate: Gate::new(true),
             manager: manager.clone(),

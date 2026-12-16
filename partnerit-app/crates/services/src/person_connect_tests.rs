@@ -52,6 +52,7 @@ async fn a_typed_address_is_recorded_after_the_login_and_a_cancelled_attempt_lea
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
     let layer = register_tools_with(tools.registry(), kb.clone(), &m, systems.clone(), None, fx.audit.clone(), Arc::new(Nobody), settings, Options::default()).unwrap();
     let services = Services::new(ServicesConfig {
+        kube: None,
         ui: Arc::new(crate::ui::NoUi),
         gate: crate::gate::Gate::new(true),
         manager: Arc::new(crate::pty_host::Manager::new(Vec::new(), "/".into())),
