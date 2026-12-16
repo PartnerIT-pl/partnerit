@@ -126,7 +126,7 @@ fn rules_have_stable_identifiers_and_kinds() {
         assert!(r.description().contains("Kingfisher"));
     }
     // README.md names both numbers.
-    assert_eq!((own.len(), seen.len()), (54, 505));
+    assert_eq!((own.len(), seen.len()), (56, 505));
     assert!(Rule::by_id("text.secret.catalog.betterleaks.generic-api-key").is_none(), "an excluded rule");
     for source in ["betterleaks", "kingfisher", "veles"] {
         assert!(seen.iter().any(|id| id.starts_with(&format!("text.secret.catalog.{source}."))), "{source}");

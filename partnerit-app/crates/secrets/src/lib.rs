@@ -82,14 +82,16 @@
 //! | `cisco.account-password` | password | plain `enable secret\|password x`, `username x password\|secret y`, also after a prompt or `file:` | a line of prose that starts with `username x password` and ends with one more word |
 //! | `cisco.server-key` | password | the key of `tacacs-server`, `radius-server`, `server-private`, `server-key`; `key 6\|7 …` alone on a line (an untyped `key x` in a server block is not reported: ambiguous) | a line `key 7 <digits>` of another format |
 //! | `cisco.snmp-community` | snmp-community | `snmp-server community x`, `snmp-server host … version 2c x` | prose "snmp-server community" with an unlisted next word |
+//! | `snmp.community` | snmp-community | `rocommunity x`, `rwcommunity x 10.0.0.0/8` (also `…6`) of net-snmp's `snmpd.conf` | a line of two or three words that starts with the directive |
 //! | `juniper.encoded-secret`, `juniper.encrypted-password` | password, password-hash | `$9$…`, `encrypted-password "…"` (also XML) | `awk` fields such as `$9$1234567` |
 //! | `sql.identified-by` | password | `IDENTIFIED BY '…'`, `WITH … BY\|AS`, Oracle's unquoted form, after an account name or at the start of a line | "create user accounts identified by email" |
 //! | `sql.role-password`, `sql.set-password` | password | `CREATE\|ALTER USER\|ROLE\|LOGIN … PASSWORD '…'`; `SET PASSWORD FOR … = '…'` (plain `SET PASSWORD = '…'` is an assignment, see the rules above and below) | prose with "create user" and then "password '…'" |
-//! | `redis.password` | password | `requirepass`/`masterauth` as a line of `redis.conf`, in `CONFIG SET`, as `--requirepass` (not behind `#`) | none known |
+//! | `redis.password` | password | `requirepass`/`masterauth` as a line of `redis.conf`, in `CONFIG SET`, as `--requirepass` (not behind `#`), `auth-pass` of Sentinel | none known |
+//! | `redis.config-get` | password | the line after `requirepass`/`masterauth` in the answer of `CONFIG GET` (numbered or bare) | a list with one word per line in which `requirepass` is followed by another word |
 //! | `windows.secure-string` | password | the literal of `ConvertTo-SecureString … -AsPlainText`, before it, after it or piped in | a double-quoted string that only interpolates variables |
 //! | `windows.cmdkey` | password | `cmdkey … /pass:x` | none known |
 //! | `windows.unattend` | password | `<Password><Value>…` / `<AdministratorPassword>` of unattend.xml | none known |
-//! | `windows.net-use`, `windows.net-user` | password | `net use … /user:x pass`, `net user name pass` | none known (`*` and `/options` are not values) |
+//! | `windows.net-use`, `windows.net-user` | password | `net use … /user:x pass`, `net user name pass` (options in any place) | none known (`*` and `/options` are not values) |
 //! | `cmdline.sshpass`, `cmdline.mysql`, `cmdline.curl-user` | password | `sshpass -p`, `mysql -p…`, `curl -u user:pass` seen in `ps`, history, scripts | `mysql … -p<db-name>`-like misuse |
 //! | `cmdline.password-option`, `cmdline.token-option` | password, token | `--password x`, `-Password x`, `-pw x`, `-passin pass:x`, `--token x`, `--api-key=x` | an option named like a credential that takes a non-secret value |
 //! | `config.password` | password | `password=…`, `DB_PASS: …`, `"password": "…"`, `$db_password = '…'` | a variable assigned a literal that is not a password (`passwd: files`, sudoers' `NOPASSWD:`, names of variables and about 200 words of documentation and code as whole values are excluded, also for the next two rules) |

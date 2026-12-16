@@ -59,6 +59,8 @@ pub(crate) enum Check {
     /// expression, not code that builds the statement, and not the words `username and password` read as a command
     /// (see `validate::admin_literal`).
     AdminLiteral,
+    /// [`Check::AdminLiteral`], and not a prompt or the name of the setting (see `validate::redis_prompt_or_name`).
+    RedisAnswer,
 }
 
 /// One rule: a stable identifier, the type shown in markers, a short description for the incident view.
@@ -140,6 +142,11 @@ const fn block(
 
 const fn with_min(mut r: Rule, min_len: usize) -> Rule {
     r.min_len = min_len;
+    r
+}
+
+const fn with_check(mut r: Rule, check: Check) -> Rule {
+    r.check = check;
     r
 }
 
@@ -523,6 +530,20 @@ pub(crate) static RULES: &[Rule] = &[
         Check::AdminLiteral,
     ),
     line(
+        "text.secret.snmp.community",
+        "snmp-community",
+        "An SNMP community string of net-snmp's snmpd.conf (rocommunity, rwcommunity and their IPv6 forms).",
+        &["rocommunity", "rwcommunity"],
+        // The directive starts the line and only its own arguments may follow: the source, then an OID or `-V <view>`
+        // (and a context). Otherwise it is a sentence about it. The last form is a line written by `echo '…'` or `sed`.
+        concat!(
+            r#"(?i)(?:^(?:[^\s:]+:)?(?:[0-9]+[:-])?\s*(?:ro|rw)community6?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))"#,
+            r#"(?:\s+[^\s#]\S*(?:\s+(?:-V\s+\S+|\.?[0-9][0-9.]*|\.?iso\S*|\S+::\S+)(?:\s+[^\s#]\S*)?)?)?\s*(?:#.*)?$"#,
+            r#"|["'/](?:ro|rw)community6?\s+([^\s"'/][^\s"']*?)(?:\s[^"'\n]*?)?/?["'])"#
+        ),
+        Check::AdminLiteral,
+    ),
+    line(
         "text.secret.juniper.encoded-secret",
         "password",
         "A Juniper $9$ secret (reversible encoding of the plain password).",
@@ -590,17 +611,36 @@ pub(crate) static RULES: &[Rule] = &[
     line(
         "text.secret.redis.password",
         "password",
-        "The password of Redis: requirepass or masterauth in redis.conf, in CONFIG SET or as a server option.",
-        &["requirepass", "masterauth"],
+        "The password of Redis: requirepass or masterauth in redis.conf, in CONFIG SET or as a server option, and auth-pass of Sentinel.",
+        &["requirepass", "masterauth", "auth-pass"],
         // In a file the directive starts the line and takes one argument that ends it, so `grep requirepass redis.conf`
         // and "requirepass is not set" do not match. The last form is a line written by `echo '…'` or `sed 's/…/…/'`.
         concat!(
             r#"(?i)(?:^(?:[^\s:]+:)?(?:[0-9]+:)?\s*(?:requirepass|masterauth)\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s*$"#,
             r#"|\bconfig\s+set\s+(?:requirepass|masterauth)\s+(?:\\?"([^"\\]+)\\?"|'([^']+)'|([^\s"';|&)]+)(?:\s*$|\s*["';|&)>]))"#,
             r#"|\s--(?:requirepass|masterauth)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"'-][^\s"']*))"#,
-            r#"|["'/](?:requirepass|masterauth)\s+([^\s"'/][^\s"']*?)/?["'])"#
+            r#"|["'/](?:requirepass|masterauth)\s+([^\s"'/][^\s"']*?)/?["']"#,
+            // The answer of CONFIG GET as a map (RESP3): `1# "requirepass" => "…"`.
+            r#"|"(?:requirepass|masterauth)"\s*=>\s*"((?:[^"\\]|\\.)+)""#,
+            // Sentinel: `sentinel auth-pass <master> <password>` in its file, `SENTINEL SET <master> … auth-pass <password>`.
+            r#"|(?:^(?:[^\s:]+:)?(?:[0-9]+:)?\s*|["'/])sentinel\s+auth-pass\s+[^\s"']+\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+?))(?:\s*$|/?["'])"#,
+            r#"|\bsentinel\s+set\s+\S+\s+(?:[^\n]*?\s)?auth-pass\s+(?:\\?"([^"\\]+)\\?"|'([^']+)'|([^\s"';|&)]+)))"#
         ),
         Check::AdminLiteral,
+    ),
+    with_check(
+        block(
+            "text.secret.redis.config-get",
+            "password",
+            "The password in the answer of Redis to CONFIG GET requirepass or masterauth, on the line after the name.",
+            &["requirepass", "masterauth"],
+            true,
+            // In a terminal `1) "requirepass"` and `2) "…"`, in a pipe the bare name and the bare value. The value of the
+            // bare form is the only word of its line; the check drops a shell or Redis prompt and the name itself (the
+            // first line of the answer, behind the command that ends with the same word).
+            r#"(?im)\A(?:requirepass|masterauth)(?:"[ \t\r]*\n[ \t]*[0-9]+\)[ \t]*"((?:[^"\\\n]|\\[^\n])+)"|[ \t\r]*\n([^\s"]+)[ \t\r]*$)"#,
+        ),
+        Check::RedisAnswer,
     ),
     // --- Windows ------------------------------------------------------------------------------------------------
     block(
@@ -623,8 +663,10 @@ pub(crate) static RULES: &[Rule] = &[
         "text.secret.windows.net-user",
         "password",
         "The password argument of net user <name> <password>.",
-        &["net user", "net.exe user"],
-        r#"(?i)\bnet(?:\.exe)? user\s+(?:"[^"]+"|[^\s/"]+)\s+(?:"([^"]+)"|([^\s/*"][^\s]*))"#,
+        &["net user", "net  user", "net.exe user", "net1 user"],
+        // net.exe takes options (`/add`, `/domain`, `/comment:"…"`) in any place, also before the name and the password.
+        // `|`, `&`, `>` and `<` end the command.
+        r#"(?i)\bnet1?(?:\.exe)? {1,2}user(?:\s+/[a-z]+(?::(?:"[^"]*"|[^\s"]*))?)*\s+(?:"[^"]+"|[^\s/"|&<>][^\s"|&<>]*)(?:\s+/[a-z]+(?::(?:"[^"]*"|[^\s"]*))?)*\s+(?:"([^"]+)"|([^\s/*"|&<>][^\s]*))"#,
         Check::AdminLiteral,
     ),
     line(

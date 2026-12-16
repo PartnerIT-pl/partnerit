@@ -20,10 +20,22 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
         Check::ConfigReference => {
             !path_like(value) && !key_reference(value) && !key.is_some_and(|k| names_other_object(k, value) || no_value(k, value))
         }
+        Check::RedisAnswer => admin_literal(value) && !redis_prompt_or_name(value),
         Check::AdminLiteral => {
             admin_literal(value) && !key.is_some_and(is_username_prose) && (key != Some(&b"6"[..]) || cisco_type6(value))
         }
     }
+}
+
+/// What stands on the line after `requirepass` when it is not Redis's answer: the first line of the answer behind the
+/// command, a shell prompt (`root@web01:~#`) or the prompt of `redis-cli` (`127.0.0.1:6379>`).
+fn redis_prompt_or_name(v: &[u8]) -> bool {
+    let name = v.eq_ignore_ascii_case(b"requirepass") || v.eq_ignore_ascii_case(b"masterauth");
+    let shell = matches!(v.last(), Some(b'#' | b'$')) && v.iter().position(|c| *c == b'@').is_some_and(|i| v[i..].contains(&b':'));
+    let redis = v.strip_suffix(b">").is_some_and(|r| {
+        r.iter().rposition(|c| *c == b':').is_some_and(|i| r.get(i + 1).is_some_and(u8::is_ascii_digit))
+    });
+    name || shell || redis
 }
 
 fn mixed_case(v: &[u8]) -> bool {

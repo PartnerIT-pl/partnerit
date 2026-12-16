@@ -497,10 +497,10 @@ agent's working directory. Only your approval lets the repeated call through, on
 conversation and session; a session that changed since the measurement withdraws the approval. A held command shows
 as a notification and a count on Approvals; the panel never opens by itself, and the keyboard starts on Cancel.
 
-**Secrets.** `partnerit-secrets` has 54 rules for keys, tokens, passwords in configuration, URLs and command lines,
-Kubernetes `Secret` objects, Cisco and Juniper configurations, SQL account statements, Redis and PowerShell. Next to them
-run 505 rules of the [Kingfisher](https://github.com/mongodb/kingfisher) catalog, which know the token and key formats of
-single providers (cloud, CI, payment, chat and AI services); where both find the same value, our own rule names it.
+**Secrets.** `partnerit-secrets` has 56 rules for keys, tokens, passwords in configuration, URLs and command lines,
+Kubernetes `Secret` objects, Cisco and Juniper configurations, SNMP communities, SQL account statements, Redis and
+PowerShell. Next to them run 505 rules of the [Kingfisher](https://github.com/mongodb/kingfisher) catalog, which know the
+token and key formats of single providers (cloud, CI, payment, chat and AI services); where both find the same value, our own rule names it.
 Nothing is sent anywhere to check a finding. `catalog-exclusions.tsv` in that crate lists the catalog's rules that do not
 run, with the reasons (noise, duplicates, identifiers that are not secret, rules about file names). The detection writes
 incidents that never hold the secret. Example credentials from the providers' own documentation (AWS `…EXAMPLE`, the
