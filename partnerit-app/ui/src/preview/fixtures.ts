@@ -452,18 +452,18 @@ export const incidents: Incident[] = [
   {
     id: 'inc-demo-0003', who: { user: ACCOUNT, conversation: 'conv-demo-0002' }, where: { system: null, host: null, session: null },
     detected_at: iso(30_000), route: 'copilot_tool', rule: 'hook.unchecked.too-large', secret_type: 'unchecked', marker: null,
-    location: { origin: { kind: 'hook', event: 'PostToolUse', cli: 'copilot' }, field: null, line: null, offset: null },
+    location: { origin: { kind: 'hook', event: 'post_tool', cli: 'copilot' }, field: null, line: null, offset: null },
     reached: { model: 'unknown', host: 'no', disk: 'no' }, state: { state: 'open' }, occurrences: 1, format: 'unknown', cli: 'copilot',
   },
   {
     id: 'inc-demo-0002', who: { user: ACCOUNT, conversation: 'conv-demo-0001' }, where: { system: 'Demo shop', host: 'web-01.example.test', session: 'ssh-1' },
-    detected_at: iso(120_000), route: 'tool_result', rule: 'aws_access_key', secret_type: 'aws', marker: '[REDACTED:aws_access_key]',
+    detected_at: iso(120_000), route: 'tool_result', rule: 'cloud.aws.secret-key', secret_type: 'aws-secret-key', marker: '[REDACTED:aws-secret-key:1]',
     location: { origin: { kind: 'tool_call', tool: 'tmux_ssh_run', call_id: 'call-fake-2' }, field: 'output', line: 12, offset: 4 },
     reached: { model: 'no', host: 'yes', disk: 'no' }, state: { state: 'open' }, occurrences: 2, format: 'unknown', cli: 'claude',
   },
   {
     id: 'inc-demo-0001', who: { user: ACCOUNT, conversation: 'conv-demo-0001' }, where: { system: 'Demo shop', host: 'web-01.example.test', session: 'ssh-1' },
-    detected_at: iso(3_600_000), route: 'command', rule: 'github_token', secret_type: 'github', marker: null,
+    detected_at: iso(3_600_000), route: 'command', rule: 'token.github', secret_type: 'github-token', marker: null,
     location: { origin: { kind: 'tool_call', tool: 'tmux_ssh_run', call_id: 'call-fake-1' }, field: 'command', line: null, offset: null },
     reached: { model: 'yes', host: 'no', disk: 'no' }, state: { state: 'confirmed', by: ACCOUNT, at: iso(3_000_000) }, occurrences: 1, format: 'unknown', cli: 'claude',
   },
@@ -473,8 +473,8 @@ export const incidents: Incident[] = [
 /** Three more open incidents, one for each thing the format of a secret can say (`incformat=all`); those above say nothing. */
 export const incidentsWithFormat: Incident[] = (
   [
-    ['inc-demo-0006', 'github_token', 'github', 'valid', 40_000],
-    ['inc-demo-0005', 'npm_token', 'npm', 'invalid', 60_000],
+    ['inc-demo-0006', 'token.github', 'github-token', 'valid', 40_000],
+    ['inc-demo-0005', 'token.npm', 'npm-token', 'invalid', 60_000],
     ['inc-demo-0004', 'text.secret.jwt.token', 'jwt', 'expired', 90_000],
   ] as const
 ).map(([id, rule, secret_type, format, ago]) => ({ ...incidents[1], id, rule, secret_type, format, detected_at: iso(ago), marker: `[REDACTED:${secret_type}:1]`, occurrences: 1 }))

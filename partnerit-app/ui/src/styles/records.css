@@ -129,3 +129,144 @@
     }
   }
 }
+
+/* ---- incidents: one entry each, the sentence at the start and the decision at the end */
+
+.incident-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.incident-row,
+.incident-notice {
+  border-block-end: var(--border-width) solid var(--border);
+  padding: var(--space-3) var(--space-4);
+}
+
+/* Positioned: the words for screen readers in it are placed against the entry, not the window, which would then scroll. */
+.incident-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3) var(--space-5);
+  align-items: start;
+}
+
+/* Beside each other while the sentence keeps a readable width, else under it. On a wide screen the decision stays near its
+   sentence instead of moving to the far edge. */
+@supports (container-type: inline-size) {
+  @container table (width >= 60em) {
+    :root:not(.no-enhance) .incident-row {
+      grid-template-columns: minmax(0, 46rem) minmax(20rem, 28rem);
+    }
+  }
+}
+
+.incident-main,
+.incident-main > *,
+.incident-decide p,
+.incident-notice p {
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.incident-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
+.incident-main h3 {
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+  text-wrap: pretty;
+}
+
+/* Only the mark is red: a likely secret, or one that has reached something. */
+.incident-main h3 .icon {
+  margin-inline-end: var(--space-1);
+  color: var(--danger);
+  vertical-align: -0.15em;
+}
+
+.incident-when {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.incident-main .format-hint {
+  max-inline-size: var(--measure);
+}
+
+/* The quiet buttons start at the text's own edge. */
+.incident-main .incident-more {
+  margin-inline-start: calc(-1 * var(--space-2));
+}
+
+.incident-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.incident-details dt {
+  color: var(--text-muted);
+}
+
+.incident-details dd {
+  margin: 0;
+}
+
+.incident-decide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+
+/* A decision and what follows from it. Both buttons are as wide, so the two sentences start on one line. */
+.incident-choice {
+  display: grid;
+  grid-template-columns: minmax(9rem, max-content) minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  inline-size: 100%;
+}
+
+.incident-choice p {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  text-wrap: pretty;
+}
+
+.incident-state {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  /* The decider's name is whole; a long one (an e-mail address) breaks rather than widening the column. */
+  overflow-wrap: anywhere;
+}
+
+/* What stays in the place of an incident that was just decided. */
+.incident-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2);
+  background: var(--surface-2);
+}
+
+.incident-notice > div {
+  flex: 1 1 20rem;
+  min-inline-size: 0;
+  max-inline-size: var(--measure);
+  overflow-wrap: anywhere;
+}
+
+/* What to do now is the strong line; what was decided is already known. */
+.incident-notice [data-testid='incident-next'] {
+  font-weight: var(--weight-strong);
+}

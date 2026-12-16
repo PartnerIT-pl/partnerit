@@ -241,7 +241,8 @@
     "open_failed": "Your browser could not be started. Open the address yourself.",
     "not_paused": "The session is handed to an agent, so your keys reach it only while you have control. Take control, or take the session back.",
     "ssh_client_missing": "The OpenSSH client (ssh) was not found on the computer of the PartnerIT core, so the SSH connection could not be opened. Install the OpenSSH client, version 8.4 or later: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package.",
-    "ssh_client_unsupported": "The ssh on the computer of the PartnerIT core is not an OpenSSH client 8.4 or later, which PartnerIT needs to pass ssh's password questions to you. Update the OpenSSH client: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package."
+    "ssh_client_unsupported": "The ssh on the computer of the PartnerIT core is not an OpenSSH client 8.4 or later, which PartnerIT needs to pass ssh's password questions to you. Update the OpenSSH client: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package.",
+    "incident_decision_changed": "This decision was already undone or changed. The list now shows what stands."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -1165,7 +1166,7 @@
     "entry": "Incidents",
     "title": "Incidents",
     "close": "Close",
-    "intro": "Secrets found on a route of an agent or of you, and outputs that were too large to check. The text of a secret is never kept; only the rule, the place and what it reached are.",
+    "intro": "Secrets that turned up where an agent or a log could see them, and outputs that were too large to check. The secret itself is never stored. Every decision can be undone.",
     "filter": {
       "label": "Show",
       "open": "Open",
@@ -1177,13 +1178,13 @@
     },
     "count": "{n} shown",
     "col": {
-      "time": "Time",
       "who": "Who",
       "where": "Where",
       "rule": "Rule",
       "reached": "Reached",
       "times": "Times",
-      "state": "State"
+      "conversation": "Conversation",
+      "id": "Incident"
     },
     "who": {
       "user": "You ({id})",
@@ -1204,14 +1205,9 @@
     "position": "line {line}",
     "reached": "model: {model}; host: {host}; disk: {disk}",
     "state": {
-      "open": "Open",
-      "confirmed": "Confirmed by {by}, {at}",
-      "dismissed": "Dismissed by {by}, {at}"
+      "confirmed": "Real secret, decided by {by}, {at}",
+      "dismissed": "Not a leak, decided by {by}, {at}"
     },
-    "confirm": "Confirm",
-    "dismiss": "Dismiss",
-    "confirmHint": "Confirm: a real secret leaked, rotate it.",
-    "dismissHint": "Dismiss: this is not a secret or not a leak.",
     "problem": "The incident could not be updated.",
     "tableLabel": "Incidents",
     "format": {
@@ -1224,10 +1220,66 @@
       "invalid": "Its format is wrong, but it may still be a real leak.",
       "expired": "The expiry date is written in the token itself."
     },
-    "ruleName": {
-      "unchecked_too_large": "Not checked: the output was too large",
-      "unchecked": "Not checked"
-    }
+    "attention": "Needs your attention:",
+    "thisComputer": "this computer",
+    "what": {
+      "onHost": "{what} {place} on {host}",
+      "found": "{what} {place}",
+      "secret": "Secret",
+      "unchecked": "An output was too large to check for secrets",
+      "uncheckedOf": "An output of a {cli} tool was too large to check for secrets"
+    },
+    "in": {
+      "command": "in a command",
+      "output": "in a command's output",
+      "result": "in a tool's result",
+      "terminal": "in the terminal output",
+      "prompt": "in your prompt",
+      "localCall": "in a call of the agent's own tool",
+      "localOutput": "in the output of the agent's own tool"
+    },
+    "saw": {
+      "yes": "{agent} saw it.",
+      "no": "It was hidden from {agent}.",
+      "unknown": "It is not known whether {agent} saw it.",
+      "anAgent": "an agent"
+    },
+    "went": {
+      "host": "It reached the host.",
+      "disk": "It was written to disk.",
+      "maybeDisk": "It may have been written to disk.",
+      "maybeFiles": "It may remain in the files of the agent's session."
+    },
+    "times": "{n} times",
+    "details": "Details",
+    "showInAudit": "Show in the audit",
+    "decide": "Your decision",
+    "choice": {
+      "confirm": {
+        "name": "Real secret",
+        "then": "It leaves this list, and you change the secret."
+      },
+      "dismiss": {
+        "name": "Not a leak",
+        "then": "It leaves this list, and nothing more is needed."
+      }
+    },
+    "uncheckedChoice": {
+      "confirm": {
+        "name": "It held a secret",
+        "then": "It leaves this list, and you change the secret."
+      },
+      "dismiss": {
+        "name": "No secret in it",
+        "then": "It leaves this list, and nothing more is needed."
+      }
+    },
+    "decided": {
+      "confirm": "Real secret: {what}",
+      "dismiss": "Closed, no leak: {what}"
+    },
+    "next": "Change this secret now: create a new one where it was issued, use it wherever the old one was, then revoke the old one.",
+    "undo": "Undo"
   },
   "common": {
     "loading": "Loading…",

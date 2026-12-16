@@ -45,6 +45,8 @@
 //   dialog=settings|mode-confirm|mode-restarting  the settings, the question before a change of the work mode, and
 //                         what is shown after the confirmation (also with screen=login)
 //   menu=account
+//   incact=details|confirm|dismiss  with view=incidents: the first incident that is a secret unfolded, or decided so
+//   increfuse=1           every decision on an incident is refused
 //   toast=hold|incident|sync|notice
 //   toast=ended|ended-late|ended-many  a held command ended without the person's decision: nobody answered in time, the
 //                         person's Approve came after that, or five at once ended with their agent
@@ -1325,6 +1327,7 @@ mockIPC(
       case 'incident_confirm':
       case 'incident_dismiss': {
         const state = cmd === 'incident_confirm' ? 'confirmed' : 'dismissed'
+        if (q.get('increfuse') === '1') throw { code: 'incident_decided', data: null }
         incidents = incidents.map((i) => (i.id === args.id ? { ...i, state: { state, by: F.ACCOUNT, at: new Date().toISOString() } } : i))
         void emit('incidents', counts())
         return incidents.find((i) => i.id === args.id)
@@ -1481,6 +1484,13 @@ async function workspaceScenario(): Promise<void> {
   if (panel === 'approvals' || panel === 'sessions' || panel === 'sync') openSide(panel)
   const view = q.get('view')
   if (view === 'audit' || view === 'incidents') showView(view)
+  const act = q.get('incact')
+  if (view === 'incidents' && act) {
+    const find = () => document.querySelector<HTMLElement>(`[data-testid=incident-row][data-attention=true] [data-testid=incident-${act === 'details' ? 'details-toggle' : act}]`)
+    await until(find)
+    find()!.click()
+    await new Promise((r) => setTimeout(r, 200))
+  }
   if (view === 'incidents' && q.get('incfilter') === 'all') {
     await until(() => document.querySelector('[data-testid=incidents-filter-all]'))
     click('incidents-filter-all')

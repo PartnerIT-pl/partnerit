@@ -1302,8 +1302,14 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const row = await waitFor('the incident row', () => (incidentRows().length === 1 ? incidentRows()[0] : null))
       const rule = row.dataset.rule ?? ''
       if (!rule || incidentCell(row, 'incident-rule') !== rule) throw new Error(`the rule cell reads "${incidentCell(row, 'incident-rule')}", the row says "${rule}"`)
-      if (row.dataset.state !== 'open' || incidentCell(row, 'incident-state') !== tr('incidents.state.open') + tr('incidents.confirm') + tr('incidents.dismiss')) {
-        throw new Error(`the state cell reads "${incidentCell(row, 'incident-state')}"`)
+      // An open incident offers its two decisions, each with what follows from it, and no state yet.
+      const decisions = (['confirm', 'dismiss'] as const).map((d) => {
+        const button = row.querySelector<HTMLElement>(`[data-testid=incident-${d}]`)
+        return `${button?.textContent?.trim()}: ${button?.nextElementSibling?.textContent?.trim()}`
+      })
+      const said = (['confirm', 'dismiss'] as const).map((d) => `${tr(`incidents.choice.${d}.name`)}: ${tr(`incidents.choice.${d}.then`)}`)
+      if (row.dataset.state !== 'open' || decisions.join() !== said.join() || row.querySelector('[data-testid=incident-state]')) {
+        throw new Error(`the row is ${row.dataset.state} and offers "${decisions.join()}"`)
       }
       const who = incidentCell(row, 'incident-who')
       if (who !== tr('incidents.who.agentUnknown', { id: 'conv-cor' })) throw new Error(`who reads "${who}"`)
@@ -1311,7 +1317,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (!where.includes(tr('audit.route.command')) || !/ssh-[0-9a-f]{12}\b/.test(where)) throw new Error(`where reads "${where}"`)
       const reached = incidentCell(row, 'incident-reached')
       if (!/:/.test(reached) || incidentCell(row, 'incident-times') !== '1') throw new Error(`reached "${reached}", times "${incidentCell(row, 'incident-times')}"`)
-      // The value has a correct checksum: the sentence about its format is under the rule.
+      // The value has a correct checksum: the sentence about its format is under the incident's own.
       const hint = row.querySelector<HTMLElement>('[data-testid=incident-format]')
       if (!hint || hint.dataset.format !== 'valid') throw new Error(`the format sentence is ${hint ? `of format "${hint.dataset.format}"` : 'missing'}`)
       const sentence = (hint.textContent ?? '').replace(/\s+/g, ' ').trim()
@@ -1350,6 +1356,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         return !incidentRows().some((r) => r.dataset.id === first.id)
       })
       await waitFor('one open incident on the entry', () => entryCount() === '1')
+      const notice = await waitFor('the notice in its place', () => byId('incident-decided'))
+      if (!notice.textContent?.includes(tr('incidents.next')) || !notice.querySelector('[data-testid=incident-undo]')) throw new Error(`the notice reads "${notice.textContent?.trim()}"`)
       await setFilter('all')
       const after = await waitFor('the confirmed incident under "all"', () => incidentRows().find((r) => r.dataset.id === first.id && r.dataset.state === 'confirmed'))
       // The signed-in decider is named by the account's name, or its short id without one (job-22h).

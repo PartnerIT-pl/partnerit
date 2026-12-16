@@ -241,7 +241,8 @@
     "open_failed": "Nie udało się uruchomić przeglądarki. Otwórz adres samodzielnie.",
     "not_paused": "Sesja jest przekazana agentowi, więc Twoje klawisze docierają do niej tylko wtedy, gdy Ty nią sterujesz. Przejmij kontrolę albo odbierz sesję.",
     "ssh_client_missing": "Na komputerze rdzenia PartnerIT nie ma klienta OpenSSH (ssh), więc nie udało się otworzyć połączenia SSH. Zainstaluj klienta OpenSSH w wersji 8.4 lub nowszej: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji.",
-    "ssh_client_unsupported": "ssh na komputerze rdzenia PartnerIT nie jest klientem OpenSSH w wersji 8.4 lub nowszej, a tylko taki pozwala PartnerIT przekazywać Ci pytania ssh o hasło. Zaktualizuj klienta OpenSSH: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji."
+    "ssh_client_unsupported": "ssh na komputerze rdzenia PartnerIT nie jest klientem OpenSSH w wersji 8.4 lub nowszej, a tylko taki pozwala PartnerIT przekazywać Ci pytania ssh o hasło. Zaktualizuj klienta OpenSSH: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji.",
+    "incident_decision_changed": "Tę decyzję już cofnięto albo zmieniono. Lista pokazuje aktualny stan."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -1165,7 +1166,7 @@
     "entry": "Incydenty",
     "title": "Incydenty",
     "close": "Zamknij",
-    "intro": "Sekrety wykryte na drodze agenta lub Twojej oraz wyniki zbyt duże, żeby je sprawdzić. Treść sekretu nigdy nie jest zapisywana: tylko reguła, miejsce i to, dokąd dotarł.",
+    "intro": "Sekrety wykryte tam, gdzie mógł je zobaczyć agent lub gdzie mogły trafić do dziennika, oraz wyniki zbyt duże, żeby je sprawdzić. Treść sekretu nigdy nie jest zapisywana. Każdą decyzję można cofnąć.",
     "filter": {
       "label": "Pokaż",
       "open": "Otwarte",
@@ -1177,13 +1178,13 @@
     },
     "count": "Pokazano: {n}",
     "col": {
-      "time": "Czas",
       "who": "Kto",
       "where": "Gdzie",
       "rule": "Reguła",
       "reached": "Dotarł do",
       "times": "Razy",
-      "state": "Stan"
+      "conversation": "Rozmowa",
+      "id": "Incydent"
     },
     "who": {
       "user": "Ty ({id})",
@@ -1204,14 +1205,9 @@
     "position": "wiersz {line}",
     "reached": "model: {model}; host: {host}; dysk: {disk}",
     "state": {
-      "open": "Otwarty",
-      "confirmed": "Potwierdzony przez {by}, {at}",
-      "dismissed": "Odrzucony przez {by}, {at}"
+      "confirmed": "Prawdziwy sekret. Decyzja: {by}, {at}",
+      "dismissed": "To nie wyciek. Decyzja: {by}, {at}"
     },
-    "confirm": "Potwierdź",
-    "dismiss": "Odrzuć",
-    "confirmHint": "Potwierdź: sekret naprawdę wyciekł, zmień go.",
-    "dismissHint": "Odrzuć: to nie jest sekret albo nie jest wyciek.",
     "problem": "Nie udało się zmienić incydentu.",
     "tableLabel": "Incydenty",
     "format": {
@@ -1224,10 +1220,66 @@
       "invalid": "Ma błędny format, ale to nadal może być prawdziwy wyciek.",
       "expired": "Datę ważności zapisano w samym tokenie."
     },
-    "ruleName": {
-      "unchecked_too_large": "Niesprawdzone: wynik był za duży",
-      "unchecked": "Niesprawdzone"
-    }
+    "attention": "Wymaga uwagi:",
+    "thisComputer": "tym komputerze",
+    "what": {
+      "onHost": "{what} {place} na {host}",
+      "found": "{what} {place}",
+      "secret": "Sekret",
+      "unchecked": "Wynik był zbyt duży, żeby sprawdzić, czy zawiera sekrety",
+      "uncheckedOf": "Wynik narzędzia {cli} był zbyt duży, żeby sprawdzić, czy zawiera sekrety"
+    },
+    "in": {
+      "command": "w poleceniu",
+      "output": "w wyniku polecenia",
+      "result": "w wyniku narzędzia",
+      "terminal": "w treści terminala",
+      "prompt": "w Twoim prompcie",
+      "localCall": "w wywołaniu własnego narzędzia agenta",
+      "localOutput": "w wyniku własnego narzędzia agenta"
+    },
+    "saw": {
+      "yes": "{agent} zna tę treść.",
+      "no": "{agent} nie widzi tej treści.",
+      "unknown": "Nie wiadomo, czy {agent} zna tę treść.",
+      "anAgent": "agent"
+    },
+    "went": {
+      "host": "Treść trafiła na host.",
+      "disk": "Treść zapisano na dysku.",
+      "maybeDisk": "Treść mogła zostać zapisana na dysku.",
+      "maybeFiles": "Treść mogła zostać w plikach sesji agenta."
+    },
+    "times": "razy: {n}",
+    "details": "Szczegóły",
+    "showInAudit": "Pokaż w audycie",
+    "decide": "Twoja decyzja",
+    "choice": {
+      "confirm": {
+        "name": "Prawdziwy sekret",
+        "then": "Znika z tej listy, a Ty zmieniasz sekret."
+      },
+      "dismiss": {
+        "name": "To nie wyciek",
+        "then": "Znika z tej listy i nic więcej nie trzeba robić."
+      }
+    },
+    "uncheckedChoice": {
+      "confirm": {
+        "name": "Był w nim sekret",
+        "then": "Znika z tej listy, a Ty zmieniasz sekret."
+      },
+      "dismiss": {
+        "name": "Nie było sekretu",
+        "then": "Znika z tej listy i nic więcej nie trzeba robić."
+      }
+    },
+    "decided": {
+      "confirm": "Prawdziwy sekret: {what}",
+      "dismiss": "Zamknięte, bez wycieku: {what}"
+    },
+    "next": "Zmień teraz ten sekret: utwórz nowy tam, gdzie go wydano, podmień go wszędzie, gdzie był używany, i unieważnij stary.",
+    "undo": "Cofnij"
   },
   "common": {
     "loading": "Wczytywanie…",

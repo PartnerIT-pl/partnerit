@@ -1,14 +1,23 @@
 <script setup lang="ts">
 // The incidents inbox: the secrets that were detected on this workstation (src-tauri/src/inbox.rs), newest first, with
-// the person's decision on each open one. The data never holds the secret, so the page shows what the record holds:
-// when, who, where, the rule, what the secret reached, how often, and the state with who decided and when. Like the
-// audit view it covers the terminals at full width; Escape or Close goes back.
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+// the person's decision on each open one. The data never holds the secret, so the page shows what the record holds. Like
+// the audit view it covers the terminals at full width; Escape or Close goes back.
+//
+// An incident is read as a sentence (incident-text.ts): what was found and where, then who saw it. Beside it stand the
+// two decisions, each with what follows from it; neither is stressed, because the window does not know the answer. The
+// rule, the tool and the rest of the record are behind Details (job-7qhx.22).
+//
+// A decision asks nothing first, because it can be taken back. The incident leaves the open list, and in its place stays
+// a notice with the next step and Undo, until the next decision or until the view closes. Under "All" the row stays and
+// carries both itself.
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { stamp } from '../datetime'
 import { asApiError, type Incident } from '../api'
 import { app } from '../state'
-import { closeInbox, decide, inbox, reloadInbox, type InboxFilter } from '../inbox'
+import { loadPlaces } from '../audit'
+import { closeInbox, decide, inbox, reloadInbox, undoDecision, type InboxFilter } from '../inbox'
+import { agentOf, isUnchecked, needsAttention, reachWords, whatWords } from '../incident-text'
 import { withKeys } from '../keyboard'
 import { showView } from '../panels'
 import { services } from '../services'
@@ -40,11 +49,7 @@ const when = (ts: string) => stamp(ts)
 
 function who(i: Incident): string {
   if (i.route === 'user_prompt') return t('incidents.who.user', { id: person(i.who.user) })
-  if (i.who.conversation) {
-    const id = short(i.who.conversation)
-    return i.cli ? t('incidents.who.agent', { cli: te(`agent.cli.${i.cli}`) ? t(`agent.cli.${i.cli}`) : i.cli, id }) : t('incidents.who.agentUnknown', { id })
-  }
-  return i.who.user ? t('incidents.who.user', { id: person(i.who.user) }) : t('incidents.who.application')
+  return agentOf(t, te, i) ?? (i.who.user ? t('incidents.who.user', { id: person(i.who.user) }) : t('incidents.who.application'))
 }
 
 /** Where it happened: the tool, hook or stream, the route, and the session, host and system when known. */
@@ -57,26 +62,16 @@ function where(i: Incident): string {
   parts.push(t('incidents.where.route', { route: word('route', i.route) }))
   if (i.where.session) parts.push(t('incidents.where.session', { session: i.where.session }))
   if (i.where.host) parts.push(t('incidents.where.host', { host: i.where.host }))
-  if (i.where.system) parts.push(t('incidents.where.system', { system: i.where.system }))
+  // While a host belongs to no system, the record repeats the host there.
+  if (i.where.system && i.where.system !== i.where.host) parts.push(t('incidents.where.system', { system: i.where.system }))
   if (i.location.line) parts.push(t('incidents.position', { line: i.location.line }))
   return parts.join(' · ')
 }
 
 const FILTERS: InboxFilter[] = ['open', 'all']
 
-/** An incident that is not a detection has a readable name: an output that was too large to check (the rule's id stays
- *  next to it as the technical name). */
-function ruleName(i: Incident): string | null {
-  if (i.rule === 'hook.unchecked.too-large') return t('incidents.ruleName.unchecked_too_large')
-  return i.secret_type === 'unchecked' ? t('incidents.ruleName.unchecked') : null
-}
-
-/** A rule's name in the pieces a narrow cell may break it between: after a dot or an underscore, not inside a word.
- *  Each piece is set unbreakable, so a hyphen inside it (`too-large`) is no break either (job-on9). */
-const ruleParts = (rule: string) => rule.match(/[^._]+[._]*|[._]+/g) ?? [rule]
-
 /** What the format of the secret alone says, when it says anything. It describes what was found, not what was decided, so
- *  it stands with the rule and not with the state. Most incidents have nothing to say here and show nothing. */
+ *  it stands with the sentence and not with the state. Most incidents have nothing to say here and show nothing. */
 const formatHint = (i: Incident) => (i.format === 'valid' || i.format === 'invalid' || i.format === 'expired' ? i.format : null)
 
 const reached = (i: Incident) => t('incidents.reached', { model: word('reach', i.reached.model), host: word('reach', i.reached.host), disk: word('reach', i.reached.disk) })
@@ -86,6 +81,78 @@ function state(i: Incident): string {
   if (s.state === 'open') return t('incidents.state.open')
   return t(`incidents.state.${s.state}`, { by: person(s.by), at: when(s.at) })
 }
+
+const what = (i: Incident) => whatWords(t, te, i)
+
+// ---- the details
+
+const unfolded = ref<Record<string, boolean>>({})
+
+/** The audit around the moment the secret was found, of the same session or conversation. */
+const AROUND_MS = 5 * 60_000
+function showInAudit(i: Incident): void {
+  const at = new Date(i.detected_at).getTime()
+  const field = (ms: number) => {
+    const d = new Date(ms)
+    return new Date(ms - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  }
+  const of = i.where.session ? { session: i.where.session } : i.who.conversation ? { conversation: i.who.conversation } : {}
+  showView('audit', { ...of, from: field(at - AROUND_MS), to: field(at + AROUND_MS) })
+}
+
+// ---- the decisions
+
+type Decision = 'confirm' | 'dismiss'
+/** The words of a decision: an output that was not checked is not "a real secret", so its two answers read differently. */
+const choice = (i: Incident, d: Decision, part: 'name' | 'then') => t(`incidents.${isUnchecked(i) ? 'uncheckedChoice' : 'choice'}.${d}.${part}`)
+
+/** The incident decided last in this view and the one that followed it in the list: there its notice stands. */
+const decided = ref<{ incident: Incident; before: string | null } | null>(null)
+const busy = new Set<string>()
+
+type Item = { key: string; incident: Incident; notice: boolean }
+const items = computed<Item[]>(() => {
+  const out: Item[] = inbox.list.map((incident) => ({ key: incident.id, incident, notice: false }))
+  const d = decided.value
+  if (d && inbox.filter === 'open' && inbox.last?.id === d.incident.id && !inbox.list.some((i) => i.id === d.incident.id)) {
+    const at = d.before ? out.findIndex((x) => x.incident.id === d.before) : -1
+    out.splice(at < 0 ? out.length : at, 0, { key: `decided:${d.incident.id}`, incident: d.incident, notice: true })
+  }
+  return out
+})
+
+/** The pressed button goes away with the press: the keyboard goes on from what came in its place. */
+async function focusItem(id: string, selector: string): Promise<void> {
+  await nextTick()
+  listEl.value?.querySelector<HTMLElement>(`[data-item="${CSS.escape(id)}"] ${selector}`)?.focus()
+}
+
+async function onDecide(i: Incident, d: Decision): Promise<void> {
+  if (busy.has(i.id)) return
+  busy.add(i.id)
+  try {
+    const at = inbox.list.findIndex((x) => x.id === i.id)
+    const before = inbox.list[at + 1]?.id ?? null
+    await decide(i.id, d)
+    // Refused: the list says why, above it.
+    if (inbox.last?.id !== i.id) return
+    decided.value = { incident: i, before }
+    await focusItem(i.id, '[data-focus]')
+  } finally {
+    busy.delete(i.id)
+  }
+}
+
+async function onUndo(i: Incident, at: string | undefined): Promise<void> {
+  if (!at || busy.has(i.id)) return
+  busy.add(i.id)
+  try {
+    if (await undoDecision(i.id, at)) await focusItem(i.id, '[data-focus]')
+  } finally {
+    busy.delete(i.id)
+  }
+}
+const decidedAt = (i: Incident) => (i.state.state === 'open' ? undefined : i.state.at)
 
 function close(): void {
   const back = opener
@@ -115,7 +182,11 @@ watch(
 watch(
   () => inbox.open,
   (open) => {
-    if (!open) return
+    if (!open) {
+      decided.value = null
+      return
+    }
+    void loadPlaces()
     opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
     void nextTick(() => requestAnimationFrame(() => heading.value?.focus()))
   },
@@ -168,57 +239,60 @@ onBeforeUnmount(() => closeInbox())
     <p v-if="inbox.problem" class="message" data-tone="danger" role="alert" data-testid="incidents-problem">
       <Icon name="alert" /><span>{{ errorText(t, te, asApiError(inbox.problem)) }}</span>
     </p>
-    <div ref="listEl" class="table-region table-region-roomy" tabindex="0" role="region" :aria-label="t('incidents.tableLabel')" data-testid="incidents-scroll">
-      <table class="data-table" data-testid="incidents-table">
-        <caption class="visually-hidden">{{ t('incidents.title') }}</caption>
-        <thead>
-          <tr>
-            <th scope="col">{{ t('incidents.col.time') }}</th>
-            <th scope="col">{{ t('incidents.col.who') }}</th>
-            <th scope="col">{{ t('incidents.col.where') }}</th>
-            <th scope="col">{{ t('incidents.col.rule') }}</th>
-            <th scope="col">{{ t('incidents.col.reached') }}</th>
-            <th scope="col">{{ t('incidents.col.times') }}</th>
-            <th scope="col">{{ t('incidents.col.state') }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="i in inbox.list"
-            :key="i.id"
-            class="incident-row"
-            :data-flag="i.state.state === 'open' ? 'danger' : undefined"
-            data-testid="incident-row"
-            :data-id="i.id"
-            :data-state="i.state.state"
-            :data-rule="i.rule"
-          >
-            <td :data-label="t('incidents.col.time')" class="cell-fixed" data-testid="incident-time" :title="i.detected_at">{{ when(i.detected_at) }}</td>
-            <td :data-label="t('incidents.col.who')" data-testid="incident-who">{{ who(i) }}</td>
-            <td :data-label="t('incidents.col.where')" data-testid="incident-where">{{ where(i) }}</td>
-            <td :data-label="t('incidents.col.rule')">
-              <span class="rule-cell">
-                <span v-if="ruleName(i)" data-testid="incident-rule-name">{{ ruleName(i) }}</span>
-                <code data-testid="incident-rule"><template v-for="(part, n) in ruleParts(i.rule)" :key="n"><wbr v-if="n" /><span class="rule-part">{{ part }}</span></template></code>
-                <span v-if="formatHint(i)" class="format-hint" data-testid="incident-format" :data-format="i.format">
-                  <Icon name="info" />
-                  <span>{{ t(`incidents.format.${formatHint(i)}`) }} <span class="format-note">{{ t(`incidents.formatNote.${formatHint(i)}`) }}</span></span>
-                </span>
-              </span>
-            </td>
-            <td :data-label="t('incidents.col.reached')" data-testid="incident-reached">{{ reached(i) }}</td>
-            <td :data-label="t('incidents.col.times')" class="cell-number" data-testid="incident-times">{{ i.occurrences }}</td>
-            <!-- The cell's text is the state followed by the button labels, with nothing between (the self-test reads it). -->
-            <td :data-label="t('incidents.col.state')" data-testid="incident-state">
-              <span class="incident-state" :data-tone="i.state.state === 'open' ? 'danger' : 'neutral'"><Icon :name="i.state.state === 'open' ? 'alert' : 'check'" />{{ state(i) }}</span>
-              <span v-if="i.state.state === 'open'" class="actions incident-actions">
-                <button v-tip="t('incidents.confirmHint')" type="button" class="btn btn-sm" data-testid="incident-confirm" @click="decide(i.id, 'confirm')">{{ t('incidents.confirm') }}</button>
-                <button v-tip="t('incidents.dismissHint')" type="button" class="btn btn-sm" data-testid="incident-dismiss" @click="decide(i.id, 'dismiss')">{{ t('incidents.dismiss') }}</button>
-              </span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <div ref="listEl" class="table-region incident-region" tabindex="0" role="region" :aria-label="t('incidents.tableLabel')" data-testid="incidents-scroll">
+      <ul v-if="items.length" class="incident-list" role="list" data-testid="incidents-table">
+        <template v-for="{ key, incident: i, notice } in items" :key="key">
+          <li v-if="notice" class="incident-notice" :data-item="i.id" data-testid="incident-decided" :data-decision="inbox.last?.decision">
+            <Icon name="check" />
+            <div data-focus tabindex="-1">
+              <p>{{ t(`incidents.decided.${inbox.last?.decision}`, { what: what(i) }) }}</p>
+              <p v-if="inbox.last?.decision === 'confirm'" data-testid="incident-next">{{ t('incidents.next') }}</p>
+            </div>
+            <button type="button" class="btn btn-sm" data-testid="incident-undo" @click="onUndo(i, inbox.last?.at)">{{ t('incidents.undo') }}</button>
+          </li>
+          <li v-else class="incident-row" :data-item="i.id" data-testid="incident-row" :data-id="i.id" :data-state="i.state.state" :data-rule="i.rule" :data-attention="needsAttention(i)">
+            <div class="incident-main">
+              <h3 :id="`incident-${i.id}`" data-focus tabindex="-1" data-testid="incident-what">
+                <template v-if="needsAttention(i)"><Icon name="alert" /><span class="visually-hidden">{{ `${t('incidents.attention')} ` }}</span></template>{{ what(i) }}
+              </h3>
+              <p data-testid="incident-saw">{{ reachWords(t, te, i) }}</p>
+              <p class="incident-when">
+                <time :datetime="i.detected_at" data-testid="incident-time">{{ when(i.detected_at) }}</time><template v-if="i.occurrences > 1">{{ ` · ${t('incidents.times', { n: i.occurrences })}` }}</template>
+              </p>
+              <p v-if="formatHint(i)" class="format-hint" data-testid="incident-format" :data-format="i.format">
+                <Icon name="info" />
+                <span>{{ t(`incidents.format.${formatHint(i)}`) }} <span class="format-note">{{ t(`incidents.formatNote.${formatHint(i)}`) }}</span></span>
+              </p>
+              <div class="actions incident-more">
+                <button type="button" class="btn btn-sm btn-quiet" :aria-expanded="Boolean(unfolded[i.id])" :aria-controls="`incident-${i.id}-details`" :aria-describedby="`incident-${i.id}`" data-testid="incident-details-toggle" @click="unfolded[i.id] = !unfolded[i.id]">
+                  <Icon :name="unfolded[i.id] ? 'chevronDown' : 'chevronRight'" />{{ t('incidents.details') }}
+                </button>
+                <button type="button" class="btn btn-sm btn-quiet" :aria-describedby="`incident-${i.id}`" data-testid="incident-audit" @click="showInAudit(i)"><Icon name="list" />{{ t('incidents.showInAudit') }}</button>
+              </div>
+              <dl v-show="unfolded[i.id]" :id="`incident-${i.id}-details`" class="incident-details" data-testid="incident-details">
+                <dt>{{ t('incidents.col.rule') }}</dt><dd><code data-testid="incident-rule">{{ i.rule }}</code></dd>
+                <dt>{{ t('incidents.col.where') }}</dt><dd data-testid="incident-where">{{ where(i) }}</dd>
+                <dt>{{ t('incidents.col.who') }}</dt><dd data-testid="incident-who">{{ who(i) }}</dd>
+                <dt>{{ t('incidents.col.reached') }}</dt><dd data-testid="incident-reached">{{ reached(i) }}</dd>
+                <dt>{{ t('incidents.col.times') }}</dt><dd data-testid="incident-times">{{ i.occurrences }}</dd>
+                <template v-if="i.who.conversation"><dt>{{ t('incidents.col.conversation') }}</dt><dd><code>{{ i.who.conversation }}</code></dd></template>
+                <dt>{{ t('incidents.col.id') }}</dt><dd><code>{{ i.id }}</code></dd>
+              </dl>
+            </div>
+            <div v-if="i.state.state === 'open'" class="incident-decide" role="group" :aria-label="t('incidents.decide')">
+              <div v-for="d in ['confirm', 'dismiss'] as const" :key="d" class="incident-choice">
+                <button type="button" class="btn" :aria-describedby="`incident-${i.id} incident-${i.id}-${d}`" :data-testid="`incident-${d}`" @click="onDecide(i, d)">{{ choice(i, d, 'name') }}</button>
+                <p :id="`incident-${i.id}-${d}`">{{ choice(i, d, 'then') }}</p>
+              </div>
+            </div>
+            <div v-else class="incident-decide">
+              <p class="incident-state" data-testid="incident-state"><Icon name="check" /><span>{{ state(i) }}</span></p>
+              <p v-if="inbox.last?.id === i.id && i.state.state === 'confirmed'" data-testid="incident-next">{{ t('incidents.next') }}</p>
+              <button type="button" class="btn btn-sm" :aria-describedby="`incident-${i.id}`" data-testid="incident-undo" @click="onUndo(i, decidedAt(i))">{{ t('incidents.undo') }}</button>
+            </div>
+          </li>
+        </template>
+      </ul>
       <LoadingState v-if="inbox.loading && !inbox.list.length" :label="t('common.loading')" :text="t('common.loading')" />
       <EmptyState v-else-if="!inbox.list.length && !inbox.loading" icon="shieldCheck" testid="incidents-none">{{ t(`incidents.none.${inbox.filter}`) }}</EmptyState>
     </div>

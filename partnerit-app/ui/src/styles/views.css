@@ -2985,37 +2985,7 @@
   padding: var(--space-3) var(--space-4) var(--space-4);
 }
 
-/* The state cell of an incident: the state on one line, its two decisions on the next. */
-.incident-state {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  /* The decider's name is whole; a long one (an e-mail address) breaks rather than widening the column. */
-  overflow-wrap: anywhere;
-}
-
-.incident-state[data-tone='danger'] {
-  color: var(--danger);
-  font-weight: var(--weight-strong);
-}
-
-.incident-actions {
-  margin-block-start: var(--space-1);
-}
-
-.rule-cell {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-inline-size: 8rem;
-}
-
-.rule-cell code {
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-}
-
-/* What the format of the secret says: a sentence under the rule, in the text's own colour, because it is a hint and not a
+/* What the format of the secret says: a sentence under the incident's own, in the text's own colour, because it is a hint and not a
    state. The icon stays with the first line. */
 .format-hint {
   display: flex;
@@ -3035,11 +3005,6 @@
 .format-note {
   display: block;
   color: var(--text-muted);
-}
-
-/* A piece of a rule's id between its dots stays one word: no break at a hyphen, nor anywhere for lack of room. */
-.rule-part {
-  white-space: nowrap;
 }
 
 /* Two or three exclusive choices as buttons in a group; the chosen one is pressed. */

@@ -172,7 +172,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
   PartnerIT measures what it would touch without changing anything, for example "Files to delete: 1284, about
   312.0 MB". Only your Approve lets it run, and only once; no answer within 10 minutes refuses it.
 - **Secrets are redacted, and every step is recorded.** A secret in a tool's output is replaced with a marker before
-  it reaches the model, and each case becomes an incident that you confirm or dismiss. Tool calls, held commands and
+  it reaches the model, and each case becomes an incident for you to decide: a real secret, or not a leak. Tool calls, held commands and
   agent launches go into a local audit log whose records are linked by hashes, so a changed record shows as a break.
 
   <picture>
@@ -306,7 +306,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core in progress: Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, logged in, each pass a run on the Windows 11 test VM in print mode (MCP tool call and the guard's denial of `ssh -V` in the audit log); the guard reads commands there as PowerShell, `cmd` and Git Bash lines with Windows program names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`), checked with each CLI's hook on the VM without a model run |
 | `tmux_ssh_*` | SSH in a visible session that one conversation holds at a time, prompt detection, background jobs, `su` with a password question | works on Linux (Unix targets); a takeover of the lease by the user is not built |
 | Approval gate | holds a risky command, measures its impact read-only, Refuse or Approve | works on Linux for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools, which are in progress |
-| Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
+| Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to decide (and to undo), a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
 | Audit view | what the agents and PartnerIT did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
 | Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; the button in the top bar counts the sessions that wait for you, or all of them when none does | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
@@ -630,7 +630,7 @@ The detection writes incidents that never hold the secret. An incident also reco
 offline (`valid`, `invalid`, `expired` or `unknown`): the checksum of classic GitHub and npm tokens and of newer Azure
 keys, the structure of JSON Web Tokens with their expiry and of PyPI tokens, the alphabet of AWS key ids. It is a hint
 that hides and dismisses nothing, and `valid` does not mean that the credential works. The window's Incidents view and the
-server's incident pages say it in words under the rule, for example "Very probably a real secret"; for `unknown` they show
+server's incident pages say it in words, for example "Very probably a real secret"; for `unknown` they show
 nothing. Example credentials from the
 providers' own documentation (AWS `…EXAMPLE`, the Azure emulators' keys) are not reported. Everything the SSH tools
 return is redacted; the agents' reads of credential files (private keys, `.env`, cloud credentials, `.netrc`, `.pgpass`, kube
@@ -638,9 +638,15 @@ configs) are denied; their own tools' output is redacted (verified for Claude Co
 other Copilot CLI tools are only detected). A Claude Code prompt with a secret is blocked, a Copilot CLI one only
 detected. A tool output over 4 MiB is withheld from the model. The visible terminal shows output unredacted.
 
+The Incidents view says what was found, where and who saw it, for example "GitHub token in a command on
+web-01.example.test. Claude Code 3f2a91bc saw it." You decide "Real secret" or "Not a leak"; each button says what follows.
+The incident then leaves the open list, and in its place the view says what to do next (change the secret) and offers Undo.
+Under "All" every decided incident has Undo. A decision and its undoing are both in the audit log. Details shows the rule,
+the tool and the rest of the record, and "Show in the audit" opens the audit on the minutes around it.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-incidents-dark.png">
-  <img alt="The Incidents view with All selected, three shown: an output of Copilot CLI too large to check, open; the rule aws_access_key in a tmux_ssh_run result on web-01.example.test, which reached the host, seen twice, open with Confirm and Dismiss; and the rule github_token, confirmed" src="branding/screenshot-incidents-light.png" width="720">
+  <img alt="The Incidents view with All selected. Each incident is a sentence with who saw it: an output of a Copilot CLI tool too large to check; an AWS secret access key in a command's output on web-01.example.test, seen twice, marked for attention, with the decisions Real secret and Not a leak and what follows from each; and a GitHub token already decided to be a real secret, with Undo" src="branding/screenshot-incidents-light.png" width="720">
 </picture>
 
 **Audit view.** This workstation's audit records, newest first, with live updates. Each row says when, who (an agent, you

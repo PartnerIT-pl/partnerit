@@ -609,6 +609,11 @@ const VIEWS = [
   ['incidents', 'view=incidents'],
   ['incidents-all', 'view=incidents&incfilter=all'],
   ['incidents-format', 'view=incidents&incfilter=all&incformat=all'],
+  ['incidents-details', 'view=incidents&incact=details'],
+  ['incidents-confirmed', 'view=incidents&incact=confirm'],
+  ['incidents-confirmed-all', 'view=incidents&incfilter=all&incact=confirm'],
+  ['incidents-dismissed', 'view=incidents&incact=dismiss'],
+  ['incidents-refused', 'view=incidents&incact=confirm&increfuse=1'],
   ['incidents-none', 'view=incidents&empty=1'],
   ['prompt-password', 'dialog=password'],
   ['prompt-again', 'dialog=again'],
@@ -1685,6 +1690,46 @@ async function keyChecks(mode, extra) {
         }
       }
     }
+  })
+
+  await group(mode, 'the incidents view', async (ok) => {
+    // Every decision says what follows from it, the next step and Undo stand where the incident was, and the keyboard
+    // stays at that place (V03, V08).
+    await open(`view=incidents&incformat=all${extra}`)
+    await waitFor(`document.querySelectorAll('[data-testid=incident-row]').length > 0`)
+    const ids = () => evaluate(`[...document.querySelectorAll('[data-testid=incident-row]')].map((r) => r.dataset.id)`)
+    const marked = await evaluate(`[...document.querySelectorAll('[data-testid=incident-row]')].map((r) => r.dataset.rule + '=' + r.dataset.attention)`)
+    ok(marked.includes('hook.unchecked.too-large=false') && marked.includes('token.npm=false') && marked.includes('token.github=true'), 'only a likely secret is marked for attention, not an example or an output too large', JSON.stringify(marked))
+    ok(await evaluate(`[...document.querySelectorAll('[data-testid=incident-confirm], [data-testid=incident-dismiss]')].every((b) => { const c = document.getElementById(b.getAttribute('aria-describedby').split(' ')[1]); return c && c.textContent.trim() && c.getClientRects().length })`), 'each decision has its consequence beside it, in sight', 'missing')
+    const before = await ids()
+    const id = before[1]
+    const press = async (sel) => { await evaluate(`document.querySelector(${JSON.stringify(sel)}).focus()`); await key('Enter'); await sleep(300) }
+    await press(`[data-id="${id}"] [data-testid=incident-confirm]`)
+    ok(!(await ids()).includes(id) && (await ids()).length === before.length - 1, 'a decided incident leaves the open list', JSON.stringify(await ids()))
+    ok(await evaluate(`document.querySelector('[data-testid=incident-decided]').contains(document.activeElement)`), 'the keyboard goes on from the notice in its place', await active())
+    ok((await shown('incident-next')) && (await evaluate(`document.querySelector('[data-testid=incident-decided]').nextElementSibling.dataset.id`)) === before[2], 'the notice stands where the incident was and says the next step', 'not there')
+    await key('Tab')
+    ok((await active()) === 'incident-undo', 'Undo is the next stop', await active())
+    await key('Enter')
+    await sleep(300)
+    ok(JSON.stringify(await ids()) === JSON.stringify(before) && !(await shown('incident-decided')), 'Undo puts the incident back in its place and takes the notice away', JSON.stringify(await ids()))
+    ok(await evaluate(`document.querySelector('[data-id="${id}"]').contains(document.activeElement)`), 'and leaves the keyboard on it', await active())
+    await press(`[data-id="${id}"] [data-testid=incident-dismiss]`)
+    ok((await shown('incident-decided')) && !(await shown('incident-next')), 'after "Not a leak" the notice names no further step', 'it does')
+    await press('[data-testid=incidents-filter-all]')
+    ok(!(await shown('incident-decided')) && (await evaluate(`document.querySelector('[data-id="${id}"]').dataset.state`)) === 'dismissed', 'under All the incident itself says how it was decided', 'not shown')
+    await press(`[data-id="${id}"] [data-testid=incident-undo]`)
+    ok((await evaluate(`document.querySelector('[data-id="${id}"]').dataset.state`)) === 'open', 'and offers Undo', 'still decided')
+    await press(`[data-id="${id}"] [data-testid=incident-details-toggle]`)
+    ok(await evaluate(`document.querySelector('[data-id="${id}"] [data-testid=incident-rule]').getClientRects().length > 0`), 'Details shows the rule and the rest of the record', 'not shown')
+    await press(`[data-id="${id}"] [data-testid=incident-audit]`)
+    await waitFor(`document.querySelector('[data-testid=audit-view]').getClientRects().length`)
+    ok((await evaluate(`document.querySelector('[data-testid=audit-filter-state]').dataset.applied`)) === '2', 'Show in the audit opens the audit on the session and the minutes around it', await evaluate(`document.querySelector('[data-testid=audit-filter-state]').dataset.applied`))
+    await open(`view=incidents&increfuse=1${extra}`)
+    await waitFor(`document.querySelectorAll('[data-testid=incident-row]').length > 0`)
+    const all = (await ids()).length
+    await press('[data-testid=incident-confirm]')
+    ok((await shown('incidents-problem')) && (await ids()).length === all && !(await shown('incident-decided')), 'a refused decision is said and changes nothing', 'changed')
   })
 
   await group(mode, 'the audit view', async (ok) => {
