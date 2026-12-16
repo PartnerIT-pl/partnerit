@@ -3958,6 +3958,14 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     await sleep(200)
     ok((await count('kb_note_delete')) === 0 && !(await shown('kb-note-ask')) && (await shown('kb-view')), 'Escape keeps the note and the view', 'deleted or closed')
+    await open(`view=kb&kbsel=web01&kbnote=changed&noteerr=changed${extra}`)
+    await waitFor(`document.querySelector('[data-testid=kb-note-conflict]')`)
+    await sleep(200)
+    ok((await active()) === 'kb-note-cancel' && (await shown('kb-note-stored')), 'a note another device changed is shown with its stored text, and the keyboard is on the safe answer', await active())
+    await evaluate(`document.querySelector('[data-testid=kb-note-overwrite]').focus()`)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=kb-note-form]')`)
+    ok((await count('kb_note_edit')) === 2, 'replacing it is a press of its own', 'not saved')
   })
 
   // What the probe of the default ports came to (job-w646.19): a host that answered only with what is listed is not
