@@ -45,8 +45,11 @@
 //                         what is shown after the confirmation (also with screen=login)
 //   menu=account
 //   toast=hold|incident|sync|notice
+//   toast=ended|ended-late|ended-many  a held command ended without the person's decision: nobody answered in time, the
+//                         person's Approve came after that, or five at once ended with their agent
 //   sync=up_to_date|sending|offline|halted|problem
-//   holds=0|1|2           how many commands are held (default 1 with panel=approvals or toast=hold)
+//   holds=0|1|2           how many commands are held (default 1 with panel=approvals or toast=hold); rdp, vnc, web: one of
+//                         that kind; shell: one whose line tells neither its directory nor its paths, agent unknown
 //   ended=1               five commands that no longer wait for approval, one of each way to end (`approvals_ended`)
 //   tabs=many             eight more terminals, to see the tab strip overflow
 //   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
@@ -241,6 +244,19 @@ function endHold(id: unknown, state: EndedHoldView['state'], reason: EndedHoldVi
   void emit('approvals-ended', endedHolds, askCore ?? undefined)
   void emit('approvals', holds, askCore ?? undefined)
 }
+/** The oldest hold has ended, and the page does not know yet: the next decision on it comes too late. */
+function endHoldUnseen(): void {
+  const h = holds[0]
+  endedHolds = [{ id: h.id, command: h.command, origin: h.origin, conversation: h.conversation, asker: h.asker, state: 'timed_out', reason: 'no_answer', ended_ms: Date.now() }, ...endedHolds]
+  holds = holds.slice(1)
+}
+let holdNumber = 0
+async function endsMany(): Promise<void> {
+  holds = [1, 2, 3, 4, 5].map((n) => ({ ...F.hold, id: `hold-many-${n}`, command: `rm -rf /srv/demo-app/releases/2026-11-0${n}` }))
+  void emit('approvals', holds, askCore ?? undefined)
+  await new Promise((r) => setTimeout(r, 100))
+  for (const h of [...holds]) endHold(h.id, 'cancelled', 'agent_ended')
+}
 let holds: HoldView[] =
   q.get('holds') === 'rdp'
     ? [F.holdRdp]
@@ -248,6 +264,8 @@ let holds: HoldView[] =
       ? [F.holdVnc]
       : q.get('holds') === 'web'
         ? [F.holdWeb]
+      : q.get('holds') === 'shell'
+        ? [F.holdShell]
       : q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
 const desktopParam = q.get('desktop')
 /** display=…: a display session in a tab (tab, disconnected, ended) or in a separate window (window-…). */
@@ -1204,6 +1222,10 @@ mockIPC(
       case 'approval_decide':
         {
           const late = endedHolds.find((h) => h.id === args.id)
+          if (late) {
+            void emit('approvals-ended', endedHolds, askCore ?? undefined)
+            void emit('approvals', holds, askCore ?? undefined)
+          }
           if (late) throw { code: 'approval_ended', data: { state: late.state, reason: late.reason, ended_ms: late.ended_ms } }
         }
         endHold(args.id, args.decision === 'approve' ? 'approved' : 'cancelled', 'panel')
@@ -1585,6 +1607,21 @@ async function workspaceScenario(): Promise<void> {
       if (toolsRetry !== 'busy') await new Promise((r) => setTimeout(r, 500))
     }
   }
+  if (toast === 'ended' || toast === 'ended-late') {
+    if (!holds.length) {
+      holds = [F.hold]
+      void emit('approvals', holds, askCore ?? undefined)
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    if (toast === 'ended') endHold(holds[0].id, 'timed_out', 'no_answer')
+    else {
+      endHoldUnseen()
+      await until(() => document.querySelector('[data-testid=hold-approve]'))
+      click('hold-approve')
+      await new Promise((r) => setTimeout(r, 700))
+    }
+  }
+  if (toast === 'ended-many') await endsMany()
   if (toast === 'sync') void emit('sync', F.sync('offline'))
   if (toast === 'notice') {
     prompts = placed(F.notices)
@@ -1859,9 +1896,14 @@ async function scenario(): Promise<void> {
     calls,
     ready: true,
     hold: (n = 1) => {
-      holds = [{ ...F.hold, id: `hold-demo-${calls.length}` }, ...(n > 1 ? [{ ...F.hold2, id: `hold-demo-${calls.length}-b` }] : [])]
+      // An id is never used twice, as in the core.
+      const id = `hold-demo-${++holdNumber}-${calls.length}`
+      holds = [{ ...F.hold, id }, ...(n > 1 ? [{ ...F.hold2, id: `${id}-b` }] : [])]
       void emit('approvals', holds, askCore ?? undefined)
     },
+    /** Five commands of one agent are held, and it ends. */
+    endsMany,
+    endHoldUnseen,
     /** The oldest hold ends without a decision here: nobody answered, its agent ended, another window decided, ... */
     endHold: (state: EndedHoldView['state'] = 'timed_out', reason: EndedHoldView['reason'] = 'no_answer') => endHold(holds[0]?.id, state, reason),
     ask: (kind: string, again = 0, asker: string | null = null) => {

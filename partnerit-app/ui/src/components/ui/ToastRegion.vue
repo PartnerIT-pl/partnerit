@@ -113,6 +113,14 @@ function onFocusOut(e: FocusEvent): void {
         <Icon name="x" />
       </button>
       <p v-if="toast.text" class="toast-text"><code v-if="toast.code">{{ toast.text }}</code><template v-else>{{ toast.text }}</template></p>
+      <p v-if="toast.from" class="toast-from" data-testid="toast-from">{{ toast.from }}</p>
+      <ul v-if="toast.items?.length" class="toast-items" role="list">
+        <li v-for="(item, i) in toast.items" :key="i">
+          <span v-if="item.text">{{ item.text }}</span>
+          <code>{{ item.code }}</code>
+        </li>
+        <li v-if="toast.more">{{ toast.more }}</li>
+      </ul>
       <div v-if="toast.action" class="actions">
         <button type="button" class="btn btn-sm" :data-testid="toast.action.testid" @click="run(toast.id, toast.action.run)">
           {{ toast.action.label }}

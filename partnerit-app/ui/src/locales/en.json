@@ -88,6 +88,7 @@
     "services_stopped": "The application's tools are not running. Log in first.",
     "prompt_not_found": "This question is no longer open.",
     "prompt_answer_kind": "This question needs a different kind of answer.",
+    "approval_ended": "Your decision came too late. {how}.",
     "approval_not_found": "This command no longer waits for a decision.",
     "agent_cli_missing": "{name} is not installed on the PartnerIT core's computer: the command {command} was not found.",
     "agent_cli_unknown": "Unknown agent ({detail}).",
@@ -498,7 +499,11 @@
         "volume": "The data on the volume may be deleted with it."
       },
       "cloud_unmeasured": "Not measured: PartnerIT runs no command against a cluster or an account itself.",
-      "cloud_preview": "Not measured: PartnerIT runs no command against a cluster or an account itself. To look first, cancel and have the agent run: {preview}"
+      "cloud_preview": "Not measured: PartnerIT runs no command against a cluster or an account itself. To look first, cancel and have the agent run: {preview}",
+      "cd_dash": "Not measured: the command does not say in which directory it runs.",
+      "dynamic_path": "Only the shell that runs the command will know these paths: {paths}",
+      "no_paths": "The command names no paths.",
+      "too_many_fragments": "Only the first parts of the command are measured: read this one yourself."
     },
     "held": "Held",
     "what": "Command",
@@ -521,6 +526,26 @@
       "altPlain": "The element on the page",
       "caption": "As the page shows it now; password fields and fields you edited are covered.",
       "none": "No picture of the element."
+    },
+    "agentUnknown": "Unknown agent",
+    "ended": {
+      "notRun": "A held command did not run",
+      "ran": "A held command was approved elsewhere",
+      "late": "Your decision came too late",
+      "lateHow": "Too late: {how}",
+      "several": "Held commands that ended without your decision: {n}",
+      "audit": "Show in the audit",
+      "how": {
+        "no_answer": "Nobody answered in time",
+        "agent_ended": "Its agent has ended",
+        "end_all": "Everything on the core was ended",
+        "end_of_login": "The login ended",
+        "no_operator_window": "No window was linked to the core",
+        "session_changed": "The session changed after the approval",
+        "refusedElsewhere": "Refused in another window",
+        "approvedElsewhere": "Approved in another window",
+        "other": "It no longer waits for a decision"
+      }
     }
   },
   "agent": {

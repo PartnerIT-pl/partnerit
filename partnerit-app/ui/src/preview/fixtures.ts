@@ -292,6 +292,20 @@ export const hold2: HoldView = {
   ],
 }
 
+/** A command whose line tells neither its directory nor its paths (`sh -c`, `xargs`), of an agent that is not known. */
+export const holdShell: HoldView = {
+  ...hold2,
+  id: 'hold-demo-shell',
+  command: "sh -c 'cd - && git clean -fd' && ls old-* | xargs rm -rf",
+  conversation: null,
+  asker: null,
+  remaining_ms: 5 * 60_000,
+  sections: [
+    { title: 'git clean', server: null, outcome: { kind: 'cd_dash', label: 'git clean -fd' }, summary: 'git clean -fd', items: [], more: 0, notes: [{ kind: 'cd_dash', text: '' }] },
+    { title: 'rm -rf', server: null, outcome: { kind: 'remove_dynamic_path', label: 'rm -rf' }, summary: '', items: [], more: 0, notes: [{ kind: 'dynamic_path', text: '', paths: ['{}'] }] },
+  ],
+}
+
 /**
  * The long error of an agent start that the application may return (English, not translated): the hook bridge of the
  * core's own program answers another protocol (`check_hook_bridge`, crates/agents/src/lib.rs).

@@ -1086,8 +1086,49 @@
   overflow-wrap: anywhere;
 }
 
+.toast-from,
+.toast-items {
+  grid-column: 2;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.toast-items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.toast-items > li {
+  display: flex;
+  flex-direction: column;
+}
+
+.toast-items code {
+  color: var(--text);
+}
+
 .toast .actions {
   grid-column: 2;
+}
+
+/* A low window (800 x 600 at 200 % text): the first thing of the list and one line of each text, so the title and the
+   button that leads to the rest fit. */
+@media (max-height: 25em) {
+  .toast:has(> .toast-items + .actions) > .toast-from,
+  .toast-items:has(+ .actions) > li > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .toast-items:has(+ .actions) > li:not(:first-child) {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

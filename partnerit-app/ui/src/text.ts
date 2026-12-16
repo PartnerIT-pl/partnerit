@@ -1,5 +1,5 @@
 // Translated texts for things that come from Rust as codes plus data.
-import type { AgentEnded, ApiError, HoldOrigin, HoldSection } from './api'
+import type { AgentEnded, ApiError, ApprovalEndedData, HoldOrigin, HoldSection } from './api'
 import type { CloseInfo } from './terminal-session'
 import { decimal } from './datetime'
 
@@ -15,8 +15,7 @@ export function relayReasonText(t: T, te: Te, reason: unknown): string {
 
 /** `errors.<code>` with the error's data as named values; an unknown code falls back to a generic text. */
 export function errorText(t: T, te: Te, e: ApiError): string {
-  // A decision that came too late: how the hold ended is in `services.endedHolds` (and in `data`, ApprovalEndedData).
-  if (e.code === 'approval_ended' && !te('errors.approval_ended')) return t('errors.approval_not_found')
+  if (e.code === 'approval_ended') return t('errors.approval_ended', { how: holdEndText(t, te, (e.data ?? {}) as Partial<ApprovalEndedData>) })
   const key = `errors.${e.code}`
   const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
   // The tools did not start: the reason's own code (`tools.short.<code>`), in words; the English detail stays in the
@@ -121,6 +120,19 @@ export function originParts(t: T, o: HoldOrigin): { label: string; detail: strin
   }
 }
 
+/** How a held command stopped waiting without this person's decision, as a short phrase ("Nobody answered in time"). */
+export function holdEndText(t: T, te: Te, h: Partial<Pick<ApprovalEndedData, 'state' | 'reason'>>): string {
+  const how = h.reason === 'panel' ? (h.state === 'approved' ? 'approvedElsewhere' : 'refusedElsewhere') : h.reason
+  const key = `approvals.ended.how.${how}`
+  return t(te(key) ? key : 'approvals.ended.how.other')
+}
+
+/** Where a held command runs, in one line: the address where there is one, else the place in words. */
+export function originLine(t: T, o: HoldOrigin): string {
+  const { label, detail } = originParts(t, o)
+  return detail && o.kind !== 'local' ? detail : [label, detail].filter(Boolean).join(' ')
+}
+
 const str = (v: unknown) => (v == null ? '' : String(v))
 const list = (v: unknown) => (Array.isArray(v) ? v.map(String).join(' ') : '')
 
@@ -183,9 +195,14 @@ export function noteText(t: T, n: { kind: string; text: string } & Record<string
     case 'typed_without_guard':
     case 'no_rule':
     case 'no_rule_forced':
+    case 'cd_dash':
+    case 'no_paths':
+    case 'too_many_fragments':
       return t(`approvals.note.${n.kind}`)
     case 'directory_not_found':
       return t('approvals.note.directory_not_found', { dir: str(n.dir) })
+    case 'dynamic_path':
+      return t('approvals.note.dynamic_path', { paths: list(n.paths) })
     case 'paths':
       return t('approvals.note.paths', { targets: list(n.targets) })
     // A cluster or cloud command (job-iwj4.2): the context, namespace or profile it names, or that it names none.

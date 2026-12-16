@@ -3253,6 +3253,21 @@
   color: var(--text-muted);
 }
 
+/* The agent that asks, and the way to its tab. */
+.hold-agent {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.hold-agent-line {
+  align-items: center;
+}
+
+.hold-agent-line > .icon {
+  margin-block-start: 0;
+}
+
 /* What it is, and under it the address or the directory, which breaks only where it must. */
 .hold-origin {
   display: flex;
@@ -3790,7 +3805,8 @@
     border-block-start-color: var(--border);
   }
 
-  .shell[data-side] .toasts > .toast:not(:last-child) > :is(.toast-text, .actions) {
+  .shell[data-side] .toasts > .toast:not(:last-child) > :is(.toast-text, .toast-from, .toast-items, .actions),
+  .shell[data-side] .toast:has(> .actions) > :is(.toast-from, .toast-items) {
     display: none;
   }
 

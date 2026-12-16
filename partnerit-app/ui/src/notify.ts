@@ -20,6 +20,12 @@ export interface Toast {
   text?: string
   /** The text is a command or another literal: shown in the monospace font. */
   code?: boolean
+  /** Who and where it concerns, as one muted line. */
+  from?: string
+  /** The things the notification is about: a literal (a command) each, with a line of words where they differ. */
+  items?: { code: string; text?: string }[]
+  /** "and n more", when not every thing is listed. */
+  more?: string
   action?: { label: string; run: () => void; testid?: string }
   /** Milliseconds until it goes by itself; none: it stays until closed or withdrawn. */
   timeout?: number
@@ -43,7 +49,7 @@ export function notify(t: Omit<Toast, 'id'>, politeness: Politeness = 'polite'):
   const toast: Toast = { ...t, id: ++nextId }
   toasts.push(toast)
   arm(toast)
-  announce(t.text ? `${t.title}. ${t.text}` : t.title, politeness)
+  announce([t.title, t.text, t.from, ...(t.items ?? []).flatMap((i) => [i.text, i.code]), t.more].filter(Boolean).join('. '), politeness)
   return toast.id
 }
 

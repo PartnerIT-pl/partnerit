@@ -519,7 +519,9 @@ the cursor, and Tab from the bar above reaches the frame, which scrolls.
 agent's working directory. Only your approval lets the repeated call through, once, for exactly that command,
 conversation and session; a session that changed since the measurement withdraws the approval. When the agent ends,
 its held commands are cancelled. A held command shows as a notification and a count on Approvals; the panel never opens
-by itself, and the keyboard starts on Cancel.
+by itself, and the keyboard starts on Cancel. Both name the agent and the server. A hold that ends without your decision
+(nobody answered in time, the agent ended, the session changed, another window decided) or before your decision arrived
+leaves a notification with the command and the reason, which stays until you close it.
 
 **Clusters and clouds.** The gate also knows the dangerous commands of `kubectl` (and `oc`, `k3s kubectl`, `microk8s
 kubectl`, `minikube kubectl`), `helm`, `aws` and `eksctl`. Reading, dry runs and ordinary changes (`get`, `apply`,

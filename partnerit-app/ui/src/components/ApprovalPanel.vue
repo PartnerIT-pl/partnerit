@@ -7,12 +7,15 @@
 // (HoldPicture.vue); its impact is said to be unmeasurable on a web page instead of a count.
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, asApiError, type HoldView } from '../api'
-import { closeSide } from '../panels'
+import { asApiError, type HoldView } from '../api'
+import { closeSide, showView } from '../panels'
 import { withKeys } from '../keyboard'
-import { services, timeLeft } from '../services'
+import { decideHold, services, timeLeft } from '../services'
 import { coreTag, itemKey } from '../cores'
 import { errorText, formatTime, noteText, originParts, outcomeText } from '../text'
+import { agentTab, holderWords } from '../person-text'
+import { lookedAt } from '../ssh-questions'
+import { activate, type Tab } from '../workspace'
 import HoldPicture from './HoldPicture.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
@@ -26,6 +29,8 @@ let timer: number | undefined
 
 /** Under a minute left: the time is shown as a warning (with its words and clock icon, not by colour alone). */
 const URGENT_MS = 60_000
+/** How long a decision that came too late waits for the core's word on how the hold ended. */
+const ENDED_WAIT_MS = 500
 
 onMounted(() => {
   timer = window.setInterval(() => (now.value = performance.now()), 1000)
@@ -81,10 +86,30 @@ const ORIGIN_ICON = { rdp: 'monitor', vnc: 'monitor', web: 'globe', ssh: 'sessio
 async function decide(id: string, decision: 'approve' | 'cancel', core?: string): Promise<void> {
   problem.value = null
   try {
-    await api.approvalDecide(id, decision, core)
+    await decideHold(id, decision, core)
   } catch (e) {
-    problem.value = errorText(t, te, asApiError(e))
+    const error = asApiError(e)
+    // Too late: the notification of the hold's end says it, with the command (held-ends.ts); said here only if the core
+    // does not tell how the hold ended.
+    if (error.code === 'approval_ended') {
+      await new Promise((r) => window.setTimeout(r, ENDED_WAIT_MS))
+      if (services.endedHolds.some((h) => h.id === id && h.core === core)) return
+    }
+    problem.value = errorText(t, te, error)
   }
+}
+
+/** The tab of the agent that asks, when it is open and not the one on screen: the way to it. */
+function tabToShow(h: HoldView): Tab | undefined {
+  const tab = agentTab(h.asker, h.core)
+  return tab && !lookedAt(tab) ? tab : undefined
+}
+
+/** Shows the agent's tab beside the panel, which stays: the decision still waits in it. */
+function showTab(tab: Tab): void {
+  showView(null)
+  activate(tab.key)
+  requestAnimationFrame(() => tab.session.focus())
 }
 </script>
 
@@ -122,6 +147,11 @@ async function decide(id: string, decision: 'approve' | 'cancel', core?: string)
       <p class="hold-label" :id="`${domId(h.view)}-what`">{{ t('approvals.what') }}</p>
       <pre class="command" data-testid="hold-command" tabindex="0">{{ h.view.command }}</pre>
       <p class="hold-label">{{ t('approvals.where') }}</p>
+      <div class="hold-where hold-agent-line">
+        <Icon name="agent" />
+        <span class="hold-agent" data-testid="hold-agent">{{ h.view.asker ? holderWords(t, h.view.asker, h.view.core) : t('approvals.agentUnknown') }}</span>
+        <button v-if="tabToShow(h.view)" type="button" class="btn btn-sm" data-testid="hold-agent-show" @click="showTab(tabToShow(h.view)!)">{{ t('prompt.toast.showTab') }}</button>
+      </div>
       <p class="hold-where">
         <Icon :name="ORIGIN_ICON[h.view.origin.kind]" />
         <span class="hold-origin" data-testid="hold-origin">

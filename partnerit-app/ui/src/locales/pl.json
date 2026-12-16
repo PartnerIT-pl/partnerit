@@ -88,6 +88,7 @@
     "services_stopped": "Narzędzia aplikacji nie działają. Najpierw się zaloguj.",
     "prompt_not_found": "To pytanie nie jest już otwarte.",
     "prompt_answer_kind": "To pytanie wymaga innego rodzaju odpowiedzi.",
+    "approval_ended": "Twoja decyzja przyszła za późno. {how}.",
     "approval_not_found": "To polecenie nie czeka już na decyzję.",
     "agent_cli_missing": "{name} nie jest zainstalowany na komputerze rdzenia PartnerIT: nie znaleziono polecenia {command}.",
     "agent_cli_unknown": "Nieznany agent ({detail}).",
@@ -498,7 +499,11 @@
         "volume": "Razem z wolumenem mogą zniknąć jego dane."
       },
       "cloud_unmeasured": "Bez pomiaru: PartnerIT sam nie uruchamia poleceń na klastrze ani na koncie.",
-      "cloud_preview": "Bez pomiaru: PartnerIT sam nie uruchamia poleceń na klastrze ani na koncie. Aby najpierw sprawdzić skutek, anuluj i poproś agenta o: {preview}"
+      "cloud_preview": "Bez pomiaru: PartnerIT sam nie uruchamia poleceń na klastrze ani na koncie. Aby najpierw sprawdzić skutek, anuluj i poproś agenta o: {preview}",
+      "cd_dash": "Bez pomiaru: z polecenia nie wynika, w którym katalogu się wykona.",
+      "dynamic_path": "Te ścieżki pozna dopiero powłoka, która wykona polecenie: {paths}",
+      "no_paths": "Polecenie nie podaje ścieżek.",
+      "too_many_fragments": "Zmierzono tylko pierwsze części polecenia: tę przeczytaj samodzielnie."
     },
     "held": "Wstrzymane",
     "what": "Polecenie",
@@ -521,6 +526,26 @@
       "altPlain": "Element na stronie",
       "caption": "Tak, jak strona pokazuje go teraz; pola haseł i pola edytowane przez Ciebie są zakryte.",
       "none": "Brak obrazu elementu."
+    },
+    "agentUnknown": "Nieznany agent",
+    "ended": {
+      "notRun": "Wstrzymane polecenie nie zostało wykonane",
+      "ran": "Wstrzymane polecenie zatwierdzono gdzie indziej",
+      "late": "Twoja decyzja przyszła za późno",
+      "lateHow": "Za późno: {how}",
+      "several": "Wstrzymane polecenia zakończone bez Twojej decyzji: {n}",
+      "audit": "Pokaż w audycie",
+      "how": {
+        "no_answer": "Nikt nie odpowiedział na czas",
+        "agent_ended": "Agent zakończył pracę",
+        "end_all": "Zakończono wszystko na rdzeniu",
+        "end_of_login": "Logowanie się skończyło",
+        "no_operator_window": "Żadne okno nie było połączone z rdzeniem",
+        "session_changed": "Sesja zmieniła się po zatwierdzeniu",
+        "refusedElsewhere": "Odmowa w innym oknie",
+        "approvedElsewhere": "Zatwierdzono w innym oknie",
+        "other": "Nie czeka już na decyzję"
+      }
     }
   },
   "agent": {

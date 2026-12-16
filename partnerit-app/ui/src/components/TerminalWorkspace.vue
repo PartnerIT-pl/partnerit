@@ -19,6 +19,7 @@ import { audit } from '../audit'
 import { agentOf, displaySeen, endedCleanly, endedOf, forgetEnded, remoteSessions, services, sessionOf, syncShown, userHasControl } from '../services'
 import { inbox } from '../inbox'
 import { agentEndText } from '../text'
+import { holdFrom, shortCommand, watchHoldEnds } from '../held-ends'
 import { notify, announce, toasts, withdraw } from '../notify'
 import { openSide, showView, side, toggleSide, toggleView, ui } from '../panels'
 import { installShortcuts, withKeys } from '../keyboard'
@@ -57,7 +58,7 @@ import AskAgentDialog from './AskAgentDialog.vue'
 import ConnectDialog from './ConnectDialog.vue'
 import HostPicker from './HostPicker.vue'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const tablist = ref<HTMLElement | null>(null)
 const toolbar = ref<HTMLElement | null>(null)
 let uninstall: (() => void) | null = null
@@ -336,19 +337,21 @@ watch(
     for (const h of services.holds) {
       if (old.has(holdKey(h.view))) continue
       const title = t('toast.hold.title')
-      const text = h.view.command.length > 160 ? `${h.view.command.slice(0, 160)}…` : h.view.command
       // A new hold is announced assertively. The toast offers "Review", never "Approve": the decision is made in the
       // panel, where Cancel has the keyboard.
       if (side() === 'approvals') announce(title, 'assertive')
       else
         notify(
-          { key: holdKey(h.view), tone: 'danger', icon: 'shield', title, text, code: true, testid: 'toast-hold', action: { label: t('toast.hold.review'), run: () => openSide('approvals'), testid: 'toast-hold-review' } },
+          { key: holdKey(h.view), tone: 'danger', icon: 'shield', title, text: shortCommand(h.view.command), code: true, from: holdFrom(t, h.view), testid: 'toast-hold', action: { label: t('toast.hold.review'), run: () => openSide('approvals'), testid: 'toast-hold-review' } },
           'assertive',
         )
     }
   },
   { immediate: true },
 )
+
+// A hold that ended without this person's decision (nobody answered, its agent ended, another window decided, ...).
+watchHoldEnds(t, te)
 
 // ---- an agent's program ended by itself (job-4ga)
 // A clean end (the user typed `/exit`: exit code 0) closes the tab, as the user would have. Any other end keeps the
