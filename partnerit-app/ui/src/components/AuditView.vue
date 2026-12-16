@@ -40,7 +40,8 @@ import { withKeys } from '../keyboard'
 import { partsText } from '../code-parts.ts'
 import { warningParts } from '../launch-texts.ts'
 import { announce } from '../notify'
-import { agentWords, personWords, tabOfConversation } from '../who-text'
+import { agentName, agentWords, personWords, tabName } from '../who-text'
+import { kindOfRule } from '../secret-rules'
 import { showView } from '../panels'
 import { useViewFlow } from '../view-flow'
 import { focusActiveTerminal } from '../workspace'
@@ -83,7 +84,7 @@ function who(r: AuditRecord): string {
   const w = whoOf(r, audit.facets)
   if (w.kind === 'user') return personWords(t, r.user)
   if (w.kind === 'application') return t('audit.who.application')
-  return agentWords(t, te, w.cli, w.id)
+  return agentName(t, te, w.cli, r.conversation ?? w.id)
 }
 
 /** The same text in parts, with an agent's conversation id apart: the cell sets the id as one unbreakable word, so a
@@ -91,6 +92,12 @@ function who(r: AuditRecord): string {
 function whoParts(r: AuditRecord): { before: string; id: string; after: string } {
   const w = whoOf(r, audit.facets)
   if (w.kind !== 'agent') return { before: who(r), id: '', after: '' }
+  const named = tabName(t, te, r.conversation ?? '')
+  if (named) {
+    // "tab 2" is one word here, or its number would stand alone on the second line.
+    const last = named.lastIndexOf(', ') + 2
+    return last < 2 ? { before: named, id: '', after: '' } : { before: named.slice(0, last), id: named.slice(last), after: '' }
+  }
   const mark = '\u0000'
   const text = agentWords(t, te, w.cli, mark)
   const at = text.indexOf(mark)
@@ -258,13 +265,12 @@ const applied = computed(() => JSON.stringify(audit.sel))
 
 const conversationLabel = (id: string): string => {
   const w = whoOf({ conversation: id, data: {} } as unknown as AuditRecord, audit.facets)
-  return w.kind === 'agent' ? agentWords(t, te, w.cli, w.id) : id
+  return w.kind === 'agent' ? agentName(t, te, w.cli, id) : id
 }
 /** The conversations of agents, the latest first: an agent at work by its tab, an earlier one by when it was last heard. */
 const conversations = computed(() => {
   const list = (audit.facets?.conversations ?? []).map((c) => {
-    const tab = tabOfConversation(c.id)
-    return { id: c.id, label: tab ? t('audit.filter.agentTab', { agent: conversationLabel(c.id), tab }) : t('audit.filter.agentLast', { agent: conversationLabel(c.id), at: logTime(c.last) }) }
+    return { id: c.id, label: tabName(t, te, c.id) ?? t('audit.filter.agentLast', { agent: conversationLabel(c.id), at: logTime(c.last) }) }
   })
   const chosen = audit.sel.conversation
   if (chosen && !list.some((c) => c.id === chosen)) list.unshift({ id: chosen, label: conversationLabel(chosen) })

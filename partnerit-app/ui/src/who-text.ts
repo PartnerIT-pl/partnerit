@@ -1,5 +1,5 @@
-// Who did something, in words that the audit and the incidents share: an agent by its CLI and the start of its
-// conversation's id, the person as "You", another user by name.
+// Who did something, in words that the audit, the incidents and the notes share: an agent by its CLI and its tab, or the
+// start of its conversation's id once the tab is closed, the person as "You", another user by name.
 import { agentsFor } from './services'
 import { app } from './state'
 import { tabOfTerminal } from './workspace'
@@ -13,10 +13,17 @@ export const cliWords = (t: T, te: Te, cli: string): string => (te(`agent.cli.${
 export const agentWords = (t: T, te: Te, cli: string | null, id: string): string =>
   cli ? t('audit.who.agent', { cli: cliWords(t, te, cli), id }) : t('audit.who.agentUnknown', { id })
 
-/** The number of the open tab in which the agent of this conversation runs, on the core in use. */
-export function tabOfConversation(conversation: string): number | null {
+/** The agent of a conversation, named as the sessions and the approvals name it (person-text.ts): by its tab while the tab
+ *  is open on the core in use ("Claude Code, tab 2"), else by the start of the conversation's id. */
+export function agentName(t: T, te: Te, cli: string | null, conversation: string): string {
+  return tabName(t, te, conversation) ?? agentWords(t, te, cli, conversation.slice(0, 8))
+}
+
+/** "Claude Code, tab 2", or `null` when no tab of the conversation is open. */
+export function tabName(t: T, te: Te, conversation: string): string | null {
   const agent = agentsFor().find((a) => a.conversation === conversation)
-  return (agent?.terminal && tabOfTerminal(agent.terminal, agent.core ?? app.state?.active_core ?? null)?.number) || null
+  const tab = agent?.terminal ? tabOfTerminal(agent.terminal, agent.core ?? app.state?.active_core ?? null)?.number : undefined
+  return agent && tab ? t('person.agentTab', { cli: cliWords(t, te, agent.cli), tab }) : null
 }
 
 /** Whether the records' user is the one who is signed in. Without accounts (the standalone work mode) there is one user. */

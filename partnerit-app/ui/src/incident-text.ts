@@ -3,7 +3,7 @@
 // nothing here can show one.
 import type { Incident } from './api'
 import { audit } from './audit'
-import { cliWords } from './who-text'
+import { agentName, cliWords } from './who-text'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
@@ -41,14 +41,13 @@ export function whatWords(t: T, te: Te, i: Incident): string {
 /** The agent of an incident; `null` when no conversation is recorded. */
 export function agentOf(t: T, te: Te, i: Incident): string | null {
   if (!i.who.conversation) return null
-  const id = i.who.conversation.slice(0, 8)
-  return i.cli ? t('incidents.who.agent', { cli: cliWords(t, te, i.cli), id }) : t('incidents.who.agentUnknown', { id })
+  return agentName(t, te, i.cli ?? null, i.who.conversation)
 }
 
 /** What came out of a host was there before: only what was sent to a host has reached it. */
 const sentToHost = (i: Incident) => i.reached.host === 'yes' && i.route !== 'tool_result'
 
-/** "Claude Code 3f2a91bc saw it. It reached the host." */
+/** "Claude Code, tab 2 saw it. It reached the host." */
 export function reachWords(t: T, te: Te, i: Incident): string {
   const agent = agentOf(t, te, i) ?? t('incidents.saw.anAgent')
   const out = [t(`incidents.saw.${i.reached.model}`, { agent })]

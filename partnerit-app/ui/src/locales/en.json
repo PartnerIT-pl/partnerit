@@ -881,7 +881,6 @@
       "anyServer": "Any server",
       "otherPlaces": "Clusters and accounts",
       "placeNamed": "{name} ({kind})",
-      "agentTab": "{agent}, tab {tab}",
       "agentLast": "{agent}, last {at}",
       "more": "More filters",
       "named": "{filter}: {value}",
@@ -1269,7 +1268,6 @@
     },
     "who": {
       "user": "You ({id})",
-      "agent": "{cli} {id}",
       "agentUnknown": "Agent {id}",
       "application": "Application"
     },
@@ -1686,7 +1684,6 @@
       "noneHint": "It is written when facts are collected or a note is added, to"
     },
     "notes": {
-      "agent": "{cli}, conversation {id}",
       "imported": "Imported from the server {time}",
       "importedFrom": "Imported from the server (device {device}) {time}",
       "none": "No notes yet. You and the agents can write down what you notice.",
@@ -3626,7 +3623,6 @@
   },
   "person": {
     "agentTab": "{cli}, tab {tab}",
-    "agentConversation": "{cli} (conversation {id})",
     "agentUnknown": "An agent",
     "takeBack": "Take back",
     "bar": {

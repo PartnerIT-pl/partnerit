@@ -7,12 +7,15 @@ type T = (key: string, named?: Record<string, unknown>) => string
 /** The open tab of a conversation's agent on `core`. */
 export const agentTab = (h: SessionHolder | null | undefined, core: string | null | undefined): Tab | undefined => (h?.terminal ? tabOfTerminal(h.terminal, core ?? null) : undefined)
 
-/** A conversation: its CLI with its tab when the tab is open ("Claude Code, tab 3"), else with its short id. */
+/** A conversation: its CLI with its tab when the tab is open ("Claude Code, tab 3"), else with its short id ("Claude Code
+ *  3f2a91bc"), as the audit and the incidents name it (who-text.ts). */
 export function holderWords(t: T, h: SessionHolder | null | undefined, core: string | null | undefined): string {
   if (!h) return t('person.agentUnknown')
   const cli = h.cli ? t(`agent.cli.${h.cli}`) : t('person.agentUnknown')
   const tab = agentTab(h, core)
-  return tab ? t('person.agentTab', { cli, tab: tab.number }) : t('person.agentConversation', { cli, id: h.id })
+  if (tab) return t('person.agentTab', { cli, tab: tab.number })
+  const id = h.id.slice(0, 8)
+  return h.cli ? t('audit.who.agent', { cli, id }) : t('audit.who.agentUnknown', { id })
 }
 
 /**

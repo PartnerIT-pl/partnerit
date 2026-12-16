@@ -881,7 +881,6 @@
       "anyServer": "Dowolny serwer",
       "otherPlaces": "Klastry i konta",
       "placeNamed": "{name} ({kind})",
-      "agentTab": "{agent}, karta {tab}",
       "agentLast": "{agent}, ostatnio {at}",
       "more": "Więcej filtrów",
       "named": "{filter}: {value}",
@@ -1269,7 +1268,6 @@
     },
     "who": {
       "user": "Ty ({id})",
-      "agent": "{cli} {id}",
       "agentUnknown": "Agent {id}",
       "application": "Aplikacja"
     },
@@ -1686,7 +1684,6 @@
       "noneHint": "Zostanie zapisany po zebraniu faktów albo dodaniu notatki, w pliku"
     },
     "notes": {
-      "agent": "{cli}, rozmowa {id}",
       "imported": "Pobrana z serwera {time}",
       "importedFrom": "Pobrana z serwera (urządzenie {device}) {time}",
       "none": "Nie ma jeszcze notatek. Ty i agenci możecie zapisywać tu to, co zauważycie.",
@@ -3626,7 +3623,6 @@
   },
   "person": {
     "agentTab": "{cli}, karta {tab}",
-    "agentConversation": "{cli} (rozmowa {id})",
     "agentUnknown": "Agent",
     "takeBack": "Odbierz",
     "bar": {

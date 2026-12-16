@@ -5,6 +5,7 @@ import type { ApiError } from './api'
 import type { CollectorInfo } from './kb-api'
 import { dateTime } from './datetime'
 import { errorText } from './text'
+import { agentName } from './who-text'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
@@ -56,5 +57,5 @@ export function platformName(t: T, te: Te, platform: string): string {
 export function authorText(t: T, te: Te, author: string): string {
   const m = /^([a-z][a-z0-9_-]*):(.+)$/i.exec(author)
   if (!m || !te(`agent.cli.${m[1]}`)) return author
-  return t('kb.notes.agent', { cli: t(`agent.cli.${m[1]}`), id: shortId(m[2]) })
+  return agentName(t, te, m[1], m[2])
 }
