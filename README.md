@@ -240,6 +240,10 @@ like the core and its terminals. A launch without working guards is visible in t
   know an alias (except `k`), a function or a variable set elsewhere, a script file, text piped into a shell, what
   a manifest, patch or policy file contains, or another client of the same service (Terraform, k9s, a program with the
   provider's library, `docker run` of an image with the tool). `aws s3 rm` of one object is not held.
+- **The correction of a `kubectl` command without a context is a help, not a guard.** In doubt the command runs: when
+  `KUBECONFIG` is set in the line, when an option comes from a variable or a substitution, for a plugin or an unknown
+  subcommand, and for `kubectl` in a script, over SSH or inside a container. The name of a cluster in a hold comes from the
+  last check of its context; it never decides whether a command is held.
 - **A destructive command is recognised by its text, too.** The rules see through `sh -c`, `eval` of literal text,
   `xargs`, `find -exec`, `timeout`, `sudo`, `env` and `$(…)`. They do not know `find -delete`, an alias, a script file,
   text piped into a shell, or a command that another program starts (`make`, `docker exec`). When the line does not
@@ -316,7 +320,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted), shared through the server | works |
 | Knowledge base | systems and hosts agents add as they find them, collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
-| Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them | in progress: the core's side is tested against k3s in a container; the agents' tools and the window's screens for it do not exist yet, so nothing links or reads a cluster |
+| Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); the window has no screens for it yet |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
@@ -537,8 +541,10 @@ kubectl`, `minikube kubectl`), `helm`, `aws` and `eksctl`. Reading, dry runs and
 
 These commands are not measured: PartnerIT runs nothing against your cluster or account for a hold. The hold shows the
 objects the command names and its context, namespace, profile or region, or says that it names none and so uses the
-current one. The agent is told which command shows the effect without an approval, for example the same one with
-`--dry-run=server`.
+current one. When the command's context is linked to a cluster of the knowledge base, the hold also names the cluster and the
+systems that use it, for example "deletes namespace shop on prod-eu (system Web shop)", and says when a person marked it as
+production. For any other context it says that PartnerIT does not know which cluster this is. The agent is told which
+command shows the effect without an approval, for example the same one with `--dry-run=server`.
 
 **The contexts of `kubectl`.** When the core starts and when you launch an agent, the core reads which contexts exist in
 the files of `KUBECONFIG` and in `~/.kube/config`: the names of contexts, clusters and namespaces and the addresses of the API
@@ -546,8 +552,33 @@ servers. It runs `kubectl config view` for it and prints no other field, so no t
 it contacts no cluster. A file that did not change is not read again, and without `kubectl` on the core nothing is read.
 Each command is a record in the audit log ("Command run by the core to read a cluster"). Agents get `KUBECONFIG`,
 `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` as your login shell sets them, so their `kubectl` and `aws` use the same
-files as yours; on Windows these are the account's own variables. Linking a context to a cluster and reading the cluster is in
-progress.
+files as yours; on Windows these are the account's own variables.
+
+**Clusters in the knowledge base.** An agent that needs a cluster links its context with `kb_add_cluster`. The core then asks
+the cluster who it is (version, the identifier of the namespace `kube-system`, the public certificate, the account's name),
+so two contexts of one cluster become one record. The agent also says which namespaces belong to which system
+(`kb_set_scope`). You are not asked: a new cluster shows as a notification, and every step is in the audit log. An agent only
+adds. When the core cannot tell whether a cluster is the recorded one (rebuilt, restored, a reused address), the agent is
+refused and told to ask you. The window has no screens for clusters yet, so these decisions, taking a namespace away from a
+system and the production mark wait for them.
+
+What an agent gets from it:
+
+| Where | What |
+|---|---|
+| Its start instructions | one line per linked cluster (at most ten): the context to write, the systems and their namespaces, and short rules for small output. Nothing when the core has no context |
+| `kb_system` | for each cluster of the system: the command to start with, the account's rights in the system's namespaces, the version, the workloads and what manages them (Argo CD, Flux, Helm: "change the source, not the cluster") |
+| `kb_collect` with `cluster` | reads those facts now, without a terminal |
+| `kb_targets` | every context of the core, linked or not, the state of its login, and with `verify` a check of one linked context |
+
+A linked cluster is contacted when an agent asks for its system and the last check is older than a day, and when an agent
+asks for a check or a collection; a context that is not linked is never contacted. PartnerIT never logs in: when a login has
+expired, the agent is told to ask you.
+
+**A command without a context.** When the core has several contexts and at least one linked cluster, a `kubectl` or `helm`
+command that names no context does not run in the agent's shell. The agent gets the list of clusters and the corrected command
+instead. The same happens to a command that switches the current context, and to a context that now points at another server
+than the checked one.
 
 **Secrets.** `partnerit-secrets` has 57 rules for keys, tokens, passwords in configuration, URLs and command lines,
 Kubernetes `Secret` objects, Cisco and Juniper configurations, SNMP communities, SQL account statements, Redis and

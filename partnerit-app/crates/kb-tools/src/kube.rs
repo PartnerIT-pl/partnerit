@@ -48,7 +48,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::collect::Caller;
-use crate::layer::{clean, host_label, KnowledgeLayer};
+use crate::layer::{clean, KnowledgeLayer};
 use crate::local::{shown_command, Limits, LocalOutput, LocalProgram, StartError, LOCAL_COMMAND_KIND};
 
 /// The `kubectl` of the core and its configuration files.
@@ -80,7 +80,7 @@ impl KubeSetup {
     }
 
     /// The path as it is stored. `~/` only on Unix: no Windows shell gives a program the expanded path.
-    fn shown(&self, file: &Path) -> String {
+    pub(crate) fn shown(&self, file: &Path) -> String {
         match self.home.as_ref().and_then(|h| file.strip_prefix(h).ok()) {
             Some(rest) if cfg!(unix) && !rest.as_os_str().is_empty() => format!("~/{}", rest.display()),
             _ => file.display().to_string(),
@@ -257,6 +257,11 @@ pub struct KubeState {
     running: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// When a check of a context last ended without a confirmed cluster, by file, context and server.
     failed: Mutex<HashMap<String, Instant>>,
+}
+
+/// The time of the last change and the size of a file; `None` when it does not exist.
+fn stamp_of(path: &Path) -> Option<(SystemTime, u64)> {
+    std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()))
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -442,6 +447,14 @@ impl KnowledgeLayer {
         self.systems.hosts().into_iter().filter(|h| h.kind == RecordKind::Cluster).collect()
     }
 
+    /// Whether a configuration file changed since it was read, or was not read yet. Looks only at the time and the size.
+    pub(crate) fn kube_files_changed(&self) -> bool {
+        let Some(setup) = self.kube_setup() else { return false };
+        let files = held(&self.kube.files);
+        let new = setup.files.iter().any(|f| !files.contains_key(&setup.shown(f)));
+        new || files.iter().any(|(shown, state)| setup.path_of(shown).is_some_and(|p| stamp_of(&p) != state.stamp))
+    }
+
     /// Reads the configuration files that changed since the last time, and brings the bindings in step with them (see the
     /// module). Contacts no cluster.
     pub async fn discover_contexts(&self, by: Asker<'_>) -> Contexts {
@@ -459,7 +472,7 @@ impl KnowledgeLayer {
         // A file that was named once for a context that was not linked in the end is not searched for ever.
         held(&self.kube.files).retain(|k, _| wanted.contains_key(k));
         for (shown, path) in wanted {
-            let stamp = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+            let stamp = stamp_of(&path);
             let known = held(&self.kube.files).get(&shown).cloned();
             // Without `kubectl` the file was not read; it may be installed by now.
             if known.as_ref().is_some_and(|k| k.stamp == stamp && k.problem.as_ref().is_none_or(|p| p.state != "tool_missing")) {
@@ -579,7 +592,7 @@ impl KnowledgeLayer {
                 let (config, context) = (b.config?, b.context?);
                 Some(LinkedContext {
                     record: cluster.id.clone(),
-                    label: cluster.machine_name.as_deref().map(clean).unwrap_or_else(|| host_label(cluster)),
+                    label: crate::targets::label_of(cluster),
                     binding: e.id,
                     command: self.kubectl_for(&config, &context),
                     config,

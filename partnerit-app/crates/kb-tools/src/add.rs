@@ -57,7 +57,7 @@ fn candidates(layer: &KnowledgeLayer, hosts: &[Host]) -> String {
 }
 
 impl KnowledgeLayer {
-    fn audit_addition(&self, ctx: &CallContext, kind: &str, system: Option<&str>, host: Option<&str>, data: Value) {
+    pub(crate) fn audit_addition(&self, ctx: &CallContext, kind: &str, system: Option<&str>, host: Option<&str>, data: Value) {
         let audit_ctx = Context {
             user_id: self.ssh().and_then(|m| m.settings().user_id.clone()),
             conversation: Some(ctx.conversation.clone()),
@@ -69,7 +69,7 @@ impl KnowledgeLayer {
     }
 
     /// The text arguments of a call, refused when one holds a secret. Before anything else looks at or echoes them.
-    fn refuse_secrets(&self, ctx: &CallContext, tool: &str, a: &Map<String, Value>) -> Result<(), ToolError> {
+    pub(crate) fn refuse_secrets(&self, ctx: &CallContext, tool: &str, a: &Map<String, Value>) -> Result<(), ToolError> {
         for (k, v) in a {
             if let Some(e) = v.as_str().and_then(|s| self.refuse_secret(ctx, tool, k, s)) {
                 return Err(e);
@@ -143,10 +143,11 @@ impl KnowledgeLayer {
                     return Err(fail("usage", "`host` names a host of the registry, so the call must say where it goes: give `system`. A new host is added with `address` and `port`."));
                 }
                 let record = self.find_host(h).ok_or_else(|| self.unknown_host(&ctx.conversation, h))?;
-                // A cluster or an account belongs to a system with a scope, which this tool cannot say yet (job-iwj4.5):
-                // without one the system would see every namespace or region of it.
+                // A cluster or an account belongs to a system with a scope, which this tool cannot say: without one the
+                // system would see every namespace or region of it.
                 if !record.is_host() {
-                    return Err(fail("not_a_host", format!("{} is a {}, not a host: this tool cannot place it in a system. Nothing was changed. Ask the user to place it.", host_label(&record), record.kind.label())));
+                    let how = if record.kind == partnerit_systems::RecordKind::Cluster { "Use kb_set_scope, which takes the namespaces that belong to the system." } else { "Ask the user to place it." };
+                    return Err(fail("not_a_host", format!("{} is a {}, not a host: this tool cannot place it in a system. Nothing was changed. {how}", host_label(&record), record.kind.label())));
                 }
                 (record, false)
             }

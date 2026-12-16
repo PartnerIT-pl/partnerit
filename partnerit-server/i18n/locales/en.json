@@ -704,6 +704,8 @@
     "kb_collected": "Facts collected from a host or a cluster",
     "kb_local_command": "Command run by the core to read a cluster",
     "kb_cluster_linked": "Cluster linked to a kubectl context",
+    "kb_cluster_placed": "Cluster added to a system",
+    "kb_scope_extended": "Namespaces of a cluster added to a system",
     "kb_fact_added": "Agent added a fact",
     "kb_person_note_added": "Person wrote a note",
     "kb_person_note_edited": "Person changed a note",

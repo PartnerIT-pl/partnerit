@@ -85,6 +85,7 @@ fn opencode_with_the_user_configuration_copies_and_links_the_users_directory() {
         claude_user_settings: None,
         user_config: true,
         extra_args: vec![],
+        core_instructions: None,
     };
     let secrets = table.register(&req.conversation, CliKind::OpenCode).unwrap();
     let l = prepare(&req, &secrets).unwrap();

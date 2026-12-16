@@ -19,8 +19,11 @@
 
 use crate::registry::{CallContext, Registry, RegistryError, ToolError, ToolOutput, ToolSpec};
 use partnerit_approvals::{Approvals, HoldError, HoldSpec, State, Status};
+use partnerit_classify::cloud::CloudRisk;
+use partnerit_classify::posix::PosixRisk;
 use partnerit_classify::Dialect;
 use partnerit_gate::agent_text;
+use partnerit_gate::measure::{name_clusters, ClusterName};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -120,6 +123,19 @@ fn local_exact(command: &str, cwd: Option<&str>) -> String {
 /// The local gate for a shell command of the agent (`cwd` from the hook payload, `dialect` from
 /// [`crate::hooks::line_dialect`]).
 pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str, dialect: Dialect, cwd: Option<&str>) -> LocalGate {
+    local_gate_on(approvals, conversation, command, dialect, cwd, Vec::new)
+}
+
+/// [`local_gate`], with what is known of the clusters that held commands act on. `clusters` is asked only for a command that
+/// is held anyway, and decides nothing.
+pub fn local_gate_on(
+    approvals: &Arc<Approvals>,
+    conversation: &str,
+    command: &str,
+    dialect: Dialect,
+    cwd: Option<&str>,
+    clusters: impl FnOnce() -> Vec<(CloudRisk, ClusterName)>,
+) -> LocalGate {
     let risks = partnerit_classify::guard::assess_local_in(command, dialect);
     if risks.is_empty() {
         return LocalGate::Pass;
@@ -133,7 +149,11 @@ pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str,
     }
     let kinds: Vec<String> = risks.iter().map(|r| r.kind().to_string()).collect();
     // The hold's own report is still being measured; what is known of a cluster or cloud command is known now.
-    let advice = agent_text::cloud_advice(&partnerit_gate::measure::cloud_report(command, &risks));
+    let clouds: Vec<PosixRisk> = risks.iter().filter(|r| matches!(r, PosixRisk::Cloud(_))).cloned().collect();
+    let clusters = if clouds.is_empty() { Vec::new() } else { clusters() };
+    let mut known = partnerit_gate::measure::cloud_report(command, &clouds);
+    name_clusters(&mut known, &clouds, &clusters);
+    let advice = agent_text::cloud_advice(&known);
     let held = |st: &Status| LocalGate::Held {
         approval: st.id.as_str().to_string(),
         risks: kinds.clone(),
@@ -155,7 +175,7 @@ pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str,
         rule: None,
         risks: kinds.clone(),
     };
-    match approvals.hold_local(&spec, command, risks, cwd.map(PathBuf::from)) {
+    match approvals.hold_local_on(&spec, command, risks, cwd.map(PathBuf::from), clusters) {
         Ok(st) => held(&st),
         Err(e @ HoldError::NoOperatorWindow { .. }) => LocalGate::NoOperatorWindow { risks: kinds, message: format!("Denied by the PartnerIT application ({}: none). {}", partnerit_approvals::operator::FIELD, e.agent_text()) },
         Err(e) => LocalGate::Failed { message: format!("Denied by the PartnerIT application: the command needs the user's approval, but {e}. Nothing ran.") },

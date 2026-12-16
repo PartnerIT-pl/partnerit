@@ -28,6 +28,7 @@
 //! into a shell, a manifest or a policy in a file, an `aws` alias from its configuration, a container image that carries
 //! the tool (`docker run bitnami/kubectl delete …`), and other clients of the same interfaces (Terraform, k9s, an SDK).
 
+mod contexts;
 mod reveal;
 
 use std::cell::RefCell;
@@ -38,6 +39,7 @@ use crate::detect::{detect_in, Dialect};
 use crate::posix::classify_segments;
 use crate::shell::{Segment, Word};
 
+pub use contexts::{kube_commands, Choice, KubeCommand};
 pub(crate) use reveal::{field_matches, reveals, Found, Form, Reveal};
 
 /// The tool a command belongs to.
@@ -262,13 +264,7 @@ fn risks_at(line: &str, dialect: Dialect, depth: usize) -> Vec<CloudRisk> {
     // The same object in another context or account is another command.
     let places = |r: &CloudRisk| r.scopes.iter().filter(|(_, v)| v.is_some()).cloned().collect::<Vec<_>>();
     let mut out: Vec<CloudRisk> = Vec::new();
-    for mut r in found.into_inner() {
-        r.objects.truncate(MAX_OBJECTS);
-        for o in &mut r.objects {
-            if o.chars().count() > MAX_OBJECT_CHARS {
-                *o = o.chars().take(MAX_OBJECT_CHARS).chain(['…']).collect();
-            }
-        }
+    for r in found.into_inner().into_iter().map(trim_objects) {
         let twin = out.iter_mut().find(|o| {
             let same = o.objects == r.objects && o.scopes == r.scopes;
             let read_twice = || dialect == Dialect::Windows && named(o) == named(&r) && !named(&r).is_empty() && places(o) == places(&r);
@@ -280,6 +276,17 @@ fn risks_at(line: &str, dialect: Dialect, depth: usize) -> Vec<CloudRisk> {
         }
     }
     out
+}
+
+/// The risk with at most [`MAX_OBJECTS`] objects of a bounded length.
+fn trim_objects(mut r: CloudRisk) -> CloudRisk {
+    r.objects.truncate(MAX_OBJECTS);
+    for o in &mut r.objects {
+        if o.chars().count() > MAX_OBJECT_CHARS {
+            *o = o.chars().take(MAX_OBJECT_CHARS).chain(['…']).collect();
+        }
+    }
+    r
 }
 
 fn basename(w: &str) -> &str {

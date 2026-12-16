@@ -134,6 +134,8 @@ export const AUDIT_KINDS = [
   'kb_collected',
   'kb_local_command',
   'kb_cluster_linked',
+  'kb_cluster_placed',
+  'kb_scope_extended',
   'kb_fact_added',
   'kb_person_note_added',
   'kb_person_note_edited',

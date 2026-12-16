@@ -12,6 +12,9 @@
 //!   at once what it learned about a host's architecture during any work, kept beside the collected facts with its
 //!   source and audited as `kb_fact_added`; `kb_add_system` and `kb_add_host` ([`add`]), with which an agent adds a system
 //!   and hosts it found to the registry, without a connection.
+//! - **Clusters for the agents** ([`targets`], [`clusters`]): the index in the start instructions, the digest of a cluster in
+//!   `kb_system`, the correction of a `kubectl` command without a context, the cluster's name for a held command, and the
+//!   tools `kb_targets`, `kb_add_cluster` and `kb_set_scope`.
 //! - **Digest after a connect** ([`hook`]): the `knowledge` field of `tmux_ssh_connect`'s result (the SSH manager's
 //!   connect hook): the digest, the open issues, how old the facts are, and the instruction to call `kb_collect` when
 //!   nothing or only old facts are known. The connect types nothing more than before.
@@ -36,6 +39,7 @@
 //! Not here: the window's wiring of the sources (`partnerit-services`) and the view of the documents.
 
 pub mod add;
+pub mod clusters;
 pub mod collect;
 mod connection;
 mod hook;
@@ -45,6 +49,7 @@ mod layer;
 pub mod local;
 pub mod settings;
 pub mod sources;
+pub mod targets;
 pub mod tools;
 
 use std::sync::Arc;
@@ -62,6 +67,7 @@ pub use kube_check::{ClusterReport, ClusterRequest, ContextCheck, Decision, Link
 pub use layer::{KnowledgeLayer, NewHostCallback, NewSystemCallback, Options};
 pub use settings::{Effective, Settings, SettingsTarget, Switches, SETTINGS_FILE};
 pub use sources::{Connection, FarEnd, PsOutput, SessionSource, SourceFail};
+pub use targets::{ClusterGuide, CommandCluster, KnownCluster};
 pub use tools::TOOL_NAMES;
 
 /// Builds the knowledge layer, attaches it to the SSH manager as its connect hook and registers the tools, with

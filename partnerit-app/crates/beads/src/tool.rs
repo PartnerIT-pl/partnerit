@@ -171,7 +171,7 @@ pub fn register_tools_with(
     )
 }
 
-const DESCRIPTION: &str = "Read and write the open issues (Beads) of a system. This is the only way to do it: the `bd` program is blocked in your shell. `system` is the system's prefix or id (an unknown one returns the list of known systems), `general` for an issue that belongs to no system, or `area:<id>` for an issue shared by an area's systems; `args` is the bd subcommand and its arguments as a list of strings (list, show, search, ready, create, update, note, close, comment, dep, label ...; anything else returns the allowed list). The first create for a system makes its database; writes of several conversations are queued, and a `busy` error means: try again. `host` (a short host id) ties an issue to one host: with create or update the issue gets the label host:<id> (in a system's database the host must be in that system; `general` takes any host), and with list, ready, search, count, blocked or stale only that host's issues are returned. Use it whenever an issue is about one host, not a label written by hand. Never put a secret in an issue. Example: {\"system\": \"web1\", \"args\": [\"create\", \"--title=Renew the TLS certificate\", \"--type=task\", \"--priority=2\", \"--description=State: ...\\nTo do: ...\"]}. Example: {\"system\": \"web1\", \"args\": [\"list\", \"--status=open\"]}.";
+const DESCRIPTION: &str = "Read and write the open issues (Beads) of a system. This is the only way to do it: the `bd` program is blocked in your shell. `system` is the system's prefix or id (an unknown one returns the list of known systems), `general` for an issue that belongs to no system, or `area:<id>` for an issue shared by an area's systems; `args` is the bd subcommand and its arguments as a list of strings (list, show, search, ready, create, update, note, close, comment, dep, label ...; anything else returns the allowed list). The first create for a system makes its database; writes of several conversations are queued, and a `busy` error means: try again. `host` (the short id of a host or a cluster) ties an issue to one host: with create or update the issue gets the label host:<id> (in a system's database the host must be in that system; `general` takes any host), and with list, ready, search, count, blocked or stale only that host's issues are returned. Use it whenever an issue is about one host, not a label written by hand. Never put a secret in an issue. Example: {\"system\": \"web1\", \"args\": [\"create\", \"--title=Renew the TLS certificate\", \"--type=task\", \"--priority=2\", \"--description=State: ...\\nTo do: ...\"]}. Example: {\"system\": \"web1\", \"args\": [\"list\", \"--status=open\"]}.";
 
 fn schema() -> Value {
     json!({
@@ -179,7 +179,7 @@ fn schema() -> Value {
         "properties": {
             "system": {"type": "string", "description": "The system's prefix (for example web1) or id; `general`; or `area:<id>`"},
             "args": {"type": "array", "items": {"type": "string"}, "description": "The bd subcommand and its arguments, each a separate string, for example [\"list\", \"--status=open\"]. A value that starts with '-' is written --flag=value"},
-            "host": {"type": "string", "description": "The short id of the host the issue is about. With create and update: the issue gets the label host:<id>. With list, ready, search, count, blocked and stale: only issues with that label"},
+            "host": {"type": "string", "description": "The short id of the host or cluster the issue is about. With create and update: the issue gets the label host:<id>. With list, ready, search, count, blocked and stale: only issues with that label"},
         },
         "required": ["system", "args"],
         "additionalProperties": false,
@@ -440,9 +440,10 @@ impl Tool {
         let prefix = if let [only] = systems.as_slice() { only.prefix.as_str() } else { "<prefix>" };
         if !host.is_host() {
             // An issue of a cluster or an account works like a host's, but `kb_add_host` does not place one.
+            let how = if host.kind == partnerit_systems::RecordKind::Cluster { "When you know which of its namespaces belong to the system, add them first with kb_set_scope (when your tool list has it); otherwise ask the user, or leave `host` out." } else { "Ask the user to place it in the system, or leave `host` out." };
             return Err(fail(
                 "host_not_in_system",
-                format!("The {} {} is not in {shown}, so no issue there can be tied to it; nothing was changed. Ask the user to place it in the system, or leave `host` out.", host.kind.label(), named(host)),
+                format!("The {} {} is not in {shown}, so no issue there can be tied to it; nothing was changed. {how}", host.kind.label(), named(host)),
             ));
         }
         Err(fail(

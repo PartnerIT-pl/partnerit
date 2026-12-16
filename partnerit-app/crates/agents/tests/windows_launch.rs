@@ -193,6 +193,7 @@ async fn the_windows_launch_is_private_links_without_symbolic_links_and_its_hook
             claude_user_settings: Some(home.join(".claude").join("settings.json")),
             user_config: true,
             extra_args: Vec::new(),
+            core_instructions: None,
         };
         let launch = prepare(&req, &secrets).unwrap_or_else(|e| panic!("{cli:?}: prepare: {e}"));
         let dir = launch.dir().to_path_buf();

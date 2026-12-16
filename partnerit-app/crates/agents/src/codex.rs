@@ -15,6 +15,10 @@
 //!   [`launch_flags`]), and in print mode `approval_policy = "never"` and `sandbox_mode = "workspace-write"`. Without
 //!   the user's configuration every skill under `~/.agents/skills` (which Codex reads whatever its home is, E15) is
 //!   turned off by a `skills.config` rule;
+//! - `AGENTS.md` (0600), only when the core has something to add to the instructions (the clusters it reaches,
+//!   [`LaunchRequest::core_instructions`]). Codex reads it as the instructions of its home, before a project's, and a
+//!   project cannot turn it off (checked with `codex debug prompt-input` of 0.178.0). Not in `developer_instructions`:
+//!   those are on the command line as well, where they already take most of the 32,767 characters that Windows allows;
 //! - `rules/partnerit.rules` (0600): Codex's own command rules forbid the programs the agent's shell must not run, a
 //!   second layer behind the pre-tool hook (E11); with the user's configuration the user's rule files are linked next
 //!   to it;
@@ -22,7 +26,7 @@
 //!   and `plugins/` (each entry, not the directories: Codex writes its bundled skills into `skills/.system` of its
 //!   home, which a directory link would put into the user's directory).
 //!
-//! Left out on purpose: the user's personal instructions (`AGENTS.md`, `AGENTS.override.md`, as the user's
+//! Left out on purpose: the user's personal instructions (their `AGENTS.md`, `AGENTS.override.md`, as the user's
 //! `CLAUDE.md` for Claude Code), profiles in their own files, the session state, logs and history.
 //!
 //! What a project must not override goes on the command line as well ([`launch_flags`]): a trusted project's
@@ -527,6 +531,10 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
     let instructions = built.config.get("developer_instructions").and_then(Toml::as_str).unwrap_or_default().to_string();
     let text = toml::to_string(&built.config).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the launch's Codex config.toml: {e}")))?;
     write_private(&home.join("config.toml"), text.as_bytes())?;
+
+    if let Some(text) = req.core_text() {
+        write_private(&home.join("AGENTS.md"), format!("{text}\n").as_bytes())?;
+    }
 
     private_dir(&home.join("rules"))?;
     write_private(&home.join("rules/partnerit.rules"), rules_file().as_bytes())?;

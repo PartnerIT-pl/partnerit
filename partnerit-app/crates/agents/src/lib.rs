@@ -253,6 +253,24 @@ pub struct LaunchRequest {
     pub user_config: bool,
     /// Arguments appended after the generated ones (output format and the like).
     pub extra_args: Vec<String>,
+    /// What only this core can say, after [`INSTRUCTIONS`] in each CLI's own form: the clusters it reaches
+    /// (`partnerit_kb_tools::KnowledgeLayer::start_text`). `None` adds nothing.
+    pub core_instructions: Option<String>,
+}
+
+impl LaunchRequest {
+    /// [`LaunchRequest::core_instructions`] without an empty text.
+    pub(crate) fn core_text(&self) -> Option<&str> {
+        self.core_instructions.as_deref().map(str::trim).filter(|t| !t.is_empty())
+    }
+
+    /// The instructions of this launch as one text, for the CLIs that read them from a file (Codex: [`codex`]).
+    pub(crate) fn instructions(&self) -> String {
+        match self.core_text() {
+            Some(t) => format!("{}\n\n{t}\n", INSTRUCTIONS.trim_end()),
+            None => INSTRUCTIONS.clone(),
+        }
+    }
 }
 
 /// `$CLAUDE_CONFIG_DIR/settings.json` when the variable is set, else `<home>/.claude/settings.json`.
@@ -1076,7 +1094,7 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             codex::check_codex_hooks(&req.program, &c.check_flags, &launch.env, &launch.env_remove, &req.workdir, &c.expected, codex::HOOK_CHECK_WAIT)?;
         }
         CliKind::Claude => {
-            write_private(&dir.join("instructions.md"), INSTRUCTIONS.as_bytes())?;
+            write_private(&dir.join("instructions.md"), req.instructions().as_bytes())?;
             // A plugin the project enables would bring its own hooks, agents and skills (job-2k5); the launch turns
             // those plugins off by name, unless the user enables the same plugin in their own settings (job-k55).
             let user = if req.user_config {
@@ -1188,7 +1206,7 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             private_dir(&home)?;
             private_dir(&home.join("hooks"))?;
             write_private(&home.join("hooks/partnerit.json"), &serde_json::to_vec_pretty(&copilot_hooks(&req.bridges, &key_file))?)?;
-            write_private(&home.join("copilot-instructions.md"), INSTRUCTIONS.as_bytes())?;
+            write_private(&home.join("copilot-instructions.md"), req.instructions().as_bytes())?;
             let src = req.copilot_config.clone().unwrap_or_else(|| default_copilot_config(&req.home));
             let mut user_config_json: Option<Vec<u8>> = None;
             match std::fs::read(&src) {

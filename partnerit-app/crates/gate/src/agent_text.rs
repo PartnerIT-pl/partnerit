@@ -101,7 +101,7 @@ pub fn cloud_advice(report: &Report) -> String {
         out.push_str(&format!(" Held: {label}."));
         for n in &s.notes {
             match n {
-                Note::CloudScope { .. } => out.push_str(&format!(" {}", n.en())),
+                Note::CloudScope { .. } | Note::CloudCluster { .. } => out.push_str(&format!(" {}", n.en())),
                 Note::CloudUnmeasured { preview: Some(p) } => out.push_str(&format!(" To see the effect without an approval, run: {p} .")),
                 _ => {}
             }

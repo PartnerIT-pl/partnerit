@@ -23,7 +23,7 @@
 //! Both modes use `--standalone`: by default every OpenCode command talks to one shared background service that does
 //! not see the launch's environment.
 
-use crate::{private_dir, symlink, write_private, LaunchRequest, DENIED_BROWSER_PROGRAMS, DENIED_PROGRAMS, HOOK_DEADLINE_MS, INSTRUCTIONS, MCP_SERVER_NAME};
+use crate::{private_dir, symlink, write_private, LaunchRequest, DENIED_BROWSER_PROGRAMS, DENIED_PROGRAMS, HOOK_DEADLINE_MS, MCP_SERVER_NAME};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -455,7 +455,7 @@ pub(crate) fn prepare(
     for d in [&root, &config_dir, &plugin_dir, &tmp] {
         private_dir(d)?;
     }
-    write_private(&config_dir.join("AGENTS.md"), INSTRUCTIONS.as_bytes())?;
+    write_private(&config_dir.join("AGENTS.md"), req.instructions().as_bytes())?;
     write_private(&plugin_dir.join("index.js"), PLUGIN_SOURCE.as_bytes())?;
 
     let mut user = UserConfiguration::default();

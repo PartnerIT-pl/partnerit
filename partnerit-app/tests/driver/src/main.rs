@@ -402,6 +402,7 @@ fn request(o: &Opts, cli: CliKind, conversation: &ConversationId, socket: &Path,
         user_config: false,
         home,
         extra_args: extra,
+        core_instructions: None,
     }
 }
 

@@ -1,6 +1,7 @@
 //! The application side of agent launches: the tool registry, the launch register, the hook policy and the audit
 //! records. [`crate::server`] puts it on a Unix socket.
 
+use crate::clusters::ClusterKnowledge;
 use crate::hooks::{
     tool_output, tool_use, Basis, Decision, HookEventKind, OutputFilter, PassOutputs, PassPrompts, PreToolPolicy,
     PromptFilter, ShellProgramPolicy,
@@ -139,6 +140,8 @@ pub struct Host {
     approvals: std::sync::OnceLock<Arc<partnerit_approvals::Approvals>>,
     /// Asked before every tool call, once set (added for the window's login gate, work package 1.6c).
     call_check: std::sync::OnceLock<CallCheck>,
+    /// What is known about the clusters behind shell commands, once set (job-iwj4.5).
+    clusters: std::sync::OnceLock<Arc<dyn ClusterKnowledge>>,
     /// The secret checks of the hook events (work package 6.2).
     secrets: SecretHooks,
     /// Where the incidents of the hook routes go (default: the audit log).
@@ -183,6 +186,7 @@ impl Host {
             calls: AtomicU64::new(0),
             approvals: std::sync::OnceLock::new(),
             call_check: std::sync::OnceLock::new(),
+            clusters: std::sync::OnceLock::new(),
             secrets: SecretHooks::default(),
             incidents: RwLock::new(sink),
         });
@@ -234,6 +238,24 @@ impl Host {
     /// Returns `false` when a check was already set (it is not replaced).
     pub fn set_call_check(&self, check: CallCheck) -> bool {
         self.call_check.set(check).is_ok()
+    }
+
+    /// Gives the pre-tool hook what the knowledge base knows about clusters: the correction of a `kubectl` or `helm`
+    /// command without a context, and the cluster's name for a held command. Set once.
+    pub fn set_cluster_knowledge(&self, clusters: Arc<dyn ClusterKnowledge>) -> bool {
+        self.clusters.set(clusters).is_ok()
+    }
+
+    /// Before a pre-tool event is decided: a kubeconfig that changed is read again, so that a context which was pointed at
+    /// another cluster a moment ago is not taken for the old one. A read that takes too long is not waited for.
+    pub(crate) async fn refresh_clusters(&self, event_name: &str) {
+        if HookEventKind::from_name(event_name) != HookEventKind::PreTool {
+            return;
+        }
+        if let Some(reading) = self.clusters.get().and_then(|c| c.clone().refresh()) {
+            // In a task of its own: the read goes on for the next command when this one no longer waits.
+            let _ = tokio::time::timeout(crate::clusters::REFRESH_LIMIT, tokio::spawn(reading)).await;
+        }
     }
 
     /// Replaces where the incidents of the hook routes go (default: their `secret_detected` record in the audit log,
@@ -587,16 +609,26 @@ impl Host {
                 audit_fields(&secret, &mut data);
                 let denied = secret.decision.clone();
                 self.record_incidents(secret.incidents);
+                // The command runs where the CLI is: the event's own `cwd`. A payload without one (none of the captured
+                // payloads lacks it) falls back to the launch's last known directory instead of leaving the hold
+                // unmeasured.
+                let cwd = tool.cwd.clone().or_else(|| self.launches.directory(&conversation));
+                // Before the approval gate: the person is not asked about a command that does not say its cluster.
+                let correction = match (&denied, &pd.decision, &tool.command, self.clusters.get()) {
+                    (None, Decision::Allow, Some(cmd), Some(c)) => c.correct(cmd, crate::hooks::line_dialect(&tool), cwd.as_deref()),
+                    _ => None,
+                };
                 match (denied, &pd.decision, &tool.command, self.approvals.get()) {
                     (Some(d), _, _, _) => {
                         data.insert("secret_check".into(), json!("credential_file"));
                         d
                     }
+                    _ if correction.is_some() => {
+                        let c = correction.expect("just checked");
+                        data.insert("cluster_check".into(), json!(c.reason));
+                        Decision::Deny { reason: c.message }
+                    }
                     (None, Decision::Allow, Some(cmd), Some(approvals)) => {
-                        // The command runs where the CLI is: the event's own `cwd`. A payload without one (none of
-                        // the captured payloads lacks it) falls back to the launch's last known directory instead of
-                        // leaving the hold unmeasured.
-                        let cwd = tool.cwd.clone().or_else(|| self.launches.directory(&conversation));
                         self.local_gate(approvals, &conversation, cli, (cmd, crate::hooks::line_dialect(&tool)), cwd.as_deref(), &mut data).unwrap_or(pd.decision)
                     }
                     _ => pd.decision,
@@ -725,8 +757,9 @@ impl Host {
         cwd: Option<&str>,
         data: &mut Map<String, Value>,
     ) -> Option<Decision> {
-        use crate::approvals::{local_gate, secret_message, LocalGate};
-        match local_gate(approvals, conversation.as_str(), command, dialect, cwd) {
+        use crate::approvals::{local_gate_on, secret_message, LocalGate};
+        let clusters = || self.clusters.get().map(|c| c.clusters(command, dialect, cwd)).unwrap_or_default();
+        match local_gate_on(approvals, conversation.as_str(), command, dialect, cwd, clusters) {
             LocalGate::Pass => None,
             LocalGate::Approved { approval } => {
                 data.insert("gate".into(), json!("approved"));
@@ -840,6 +873,58 @@ mod tests {
             }
         }
         assert_eq!(finished, vec![(Some(STATUS_TOOL.to_string()), true), (None, false)]);
+    }
+
+    struct FakeClusters;
+    impl ClusterKnowledge for FakeClusters {
+        fn refresh(self: Arc<Self>) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+            None
+        }
+        fn correct(&self, line: &str, _: partnerit_classify::Dialect, cwd: Option<&str>) -> Option<crate::Correction> {
+            assert_eq!(cwd, Some("/srv/fake"));
+            (!line.contains("--context")).then(|| crate::Correction { reason: "no_context", message: "Nothing ran. Add --context.".into() })
+        }
+        fn clusters(&self, line: &str, d: partnerit_classify::Dialect, _: Option<&str>) -> Vec<(partnerit_classify::CloudRisk, partnerit_gate::measure::ClusterName)> {
+            let name = partnerit_gate::measure::ClusterName { cluster: Some("prod-eu".into()), systems: vec!["Web shop".into()], ..Default::default() };
+            partnerit_classify::cloud::cloud_risks(line, d).into_iter().map(|r| (r, name.clone())).collect()
+        }
+    }
+
+    /// Every CLI's own payload of a shell command.
+    #[tokio::test]
+    async fn a_command_without_a_context_is_corrected_before_anything_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let (approvals, panel) = partnerit_approvals::Approvals::new(host.audit.clone(), partnerit_approvals::Config::new(Arc::new(crate::PassThroughRedactor), None));
+        host.enable_approvals(approvals).unwrap();
+        assert!(host.set_cluster_knowledge(Arc::new(FakeClusters)) && !host.set_cluster_knowledge(Arc::new(FakeClusters)));
+        for (cli, event, payload) in [
+            (CliKind::Claude, "PreToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
+            (CliKind::Copilot, "preToolUse", json!({"toolName": "bash", "toolArgs": "{\"command\":\"X\"}", "cwd": "/srv/fake"})),
+            (CliKind::Codex, "PreToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
+            (CliKind::OpenCode, "PreToolUse", json!({"tool_name": "shell", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
+            (CliKind::Pi, "PreToolUse", json!({"tool_name": "bash", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
+        ] {
+            let conv = ConversationId::native(&format!("conv-clusters-{}", cli.as_str())).unwrap();
+            let secrets = host.register_launch(&conv, cli).unwrap();
+            let ask = |line: &str| host.handle_hook(secrets.hook_key(), cli, event, payload.to_string().replace('X', line).as_bytes());
+            assert_eq!(ask("kubectl delete ns shop"), Decision::Deny { reason: "Nothing ran. Add --context.".into() }, "{cli:?}");
+            assert!(panel.pending().is_empty(), "the person is not asked");
+            assert_eq!(ask("kubectl --context prod get pods"), Decision::Allow);
+            let Decision::Deny { reason } = ask("kubectl --context prod delete ns shop") else { panic!("not held") };
+            assert!(reason.contains("Cluster: prod-eu (system Web shop).") && reason.contains("approval_wait"), "{reason}");
+            let held = panel.pending().remove(0);
+            for _ in 0..100 {
+                if !panel.pending()[0].measuring {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(panel.pending()[0].summary, "kubectl delete: deletes ns shop on prod-eu (system Web shop)");
+            panel.decide(&held.id, partnerit_approvals::PanelDecision::Cancel).unwrap();
+        }
+        let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+        assert_eq!(log.matches("\"cluster_check\":\"no_context\"").count(), 5);
     }
 
     #[tokio::test]

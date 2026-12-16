@@ -93,7 +93,7 @@ fn cloud_body(risk: &CloudRisk) -> Body {
     let mut notes: Vec<Note> = risk.warning.iter().map(|w| Note::CloudWarning { about: w.name().into() }).collect();
     notes.extend(risk.scopes.iter().map(|(scope, value)| Note::CloudScope { scope: scope.name().into(), value: value.clone() }));
     notes.push(Note::CloudUnmeasured { preview: risk.preview.clone() });
-    Body { outcome: Outcome::Cloud { label: risk.label(), effect: risk.effect.name().into() }, items: risk.objects.clone(), more: 0, notes }
+    Body { outcome: Outcome::Cloud { label: risk.label(), effect: risk.effect.name().into(), place: None }, items: risk.objects.clone(), more: 0, notes }
 }
 
 /// The sections of the cluster and cloud commands among `risks`: they need no measurement, so the local hook can tell the
@@ -104,6 +104,39 @@ pub fn cloud_report(command: &str, risks: &[PosixRisk]) -> Report {
         _ => None,
     });
     Report { sections: clouds.collect() }
+}
+
+/// What the knowledge base says about the cluster of one held command ([`name_clusters`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClusterName {
+    /// `None`: the command acts on a cluster that is not known.
+    pub cluster: Option<String>,
+    /// The systems whose part of the cluster the command touches, by name.
+    pub systems: Vec<String>,
+    /// The person's confirmed mark.
+    pub production: bool,
+    /// Why the name may be wrong, for example that the context points at another server now.
+    pub doubt: Option<String>,
+}
+
+/// Adds to the report of `risks` (one section per risk, in their order) which cluster each command acts on. It only names:
+/// what is held was decided before, and a command that is not in `names` (it runs on another machine or brings its own
+/// cluster) stays as it is.
+pub fn name_clusters(report: &mut Report, risks: &[PosixRisk], names: &[(CloudRisk, ClusterName)]) {
+    for (section, risk) in report.sections.iter_mut().zip(risks) {
+        let PosixRisk::Cloud(risk) = risk else { continue };
+        let Some((_, name)) = names.iter().find(|(r, _)| r == risk) else { continue };
+        if let (Some(cluster), Outcome::Cloud { place, .. }) = (&name.cluster, &mut section.outcome) {
+            let what = match risk.objects.as_slice() {
+                [] => "what it names".to_string(),
+                list @ ([_] | [_, _] | [_, _, _]) => list.join(", "),
+                [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+            };
+            let of = if name.systems.is_empty() { String::new() } else { format!(" (system {})", name.systems.join(", ")) };
+            *place = Some(format!("{what} on {cluster}{of}"));
+        }
+        section.notes.insert(0, Note::CloudCluster { cluster: name.cluster.clone(), systems: name.systems.clone(), production: name.production, doubt: name.doubt.clone() });
+    }
 }
 
 fn too_many(title: &str) -> Body {

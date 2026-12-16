@@ -117,6 +117,7 @@ async fn an_installed_cli_calls_the_applications_tool_and_its_ssh_is_denied() {
         user_config: false,
         home,
         extra_args: Vec::new(),
+        core_instructions: None,
     };
     let launch = prepare(&req, &secrets).unwrap_or_else(|e| panic!("prepare: {e}"));
     drop(secrets);

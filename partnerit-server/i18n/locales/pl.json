@@ -704,6 +704,8 @@
     "kb_collected": "Zebrano fakty o hoście lub klastrze",
     "kb_local_command": "Polecenie rdzenia odczytujące klaster",
     "kb_cluster_linked": "Powiązano klaster z kontekstem kubectl",
+    "kb_cluster_placed": "Dodano klaster do systemu",
+    "kb_scope_extended": "Dodano przestrzenie nazw klastra do systemu",
     "kb_fact_added": "Agent dodał fakt",
     "kb_person_note_added": "Osoba dodała notatkę",
     "kb_person_note_edited": "Osoba zmieniła notatkę",

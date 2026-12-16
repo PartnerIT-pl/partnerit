@@ -151,6 +151,7 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
             claude_user_settings: None,
             user_config: false,
             extra_args: Vec::new(),
+            core_instructions: None,
         };
         let launch = prepare(&req, &secrets).unwrap();
         let args = launch.args();

@@ -376,8 +376,8 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
         }
         let get = |k: &str| hs.current.get(k).map(|f| show(k, &f.value));
         if !catalog.kind(h).is_host() {
-            // The full digest of a cluster or an account comes with the tools that collect it; until then what says
-            // which one it is.
+            // Only which one it is. How this core reaches it, the rights and the workloads are in the digest that the
+            // agents' tool adds (`partnerit-kb-tools`), because they differ from core to core.
             let known: Vec<String> = ["k8s.distribution", "k8s.version", "k8s.ns.count", "cloud.account", "cloud.partition", "cloud.alias"].iter().filter_map(|k| get(k).map(|v| format!("{k} = {v}"))).collect();
             if !known.is_empty() {
                 lines.push(format!("- {}: {}.", host_name(inner, catalog, h), known.join(", ")));

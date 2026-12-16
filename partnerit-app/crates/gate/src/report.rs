@@ -121,7 +121,14 @@ pub enum Outcome {
     // ---- clusters and clouds (job-iwj4.2, the port's own) ----
     /// A dangerous command of `kubectl`, `helm`, `aws`, … (`effect`: [`partnerit_classify::cloud::CloudEffect::name`]). Not
     /// measured; the items are the objects the command line names.
-    Cloud { label: String, effect: String },
+    Cloud {
+        label: String,
+        effect: String,
+        /// The known cluster it acts on, with what it names there: `namespace shop on prod-eu (system Web shop)`
+        /// ([`crate::measure::name_clusters`]).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        place: Option<String>,
+    },
     // ---- general ----
     /// The directory of the command does not exist.
     DirectoryNotFound { label: String, dir: String },
@@ -213,7 +220,9 @@ impl Outcome {
                 let s = if *sessions > 0 { format!(", logged-on sessions: {sessions}") } else { ", no logged-on sessions".into() };
                 format!("{label}: {name}{s}")
             }
-            Outcome::Cloud { label, effect } => format!("{label}: {}", cloud_effect_en(effect)),
+            Outcome::Cloud { label, effect, place: Some(place) } if effect == "delete" => format!("{label}: deletes {place}"),
+            Outcome::Cloud { label, effect, place: Some(place) } => format!("{label}: {}: {place}", cloud_effect_en(effect)),
+            Outcome::Cloud { label, effect, place: None } => format!("{label}: {}", cloud_effect_en(effect)),
             Outcome::DirectoryNotFound { label, dir } => format!("{label} in {dir}"),
             Outcome::CdDash { label } => label.clone(),
             Outcome::Forced => "run a command the guard lets through only with force".into(),
@@ -363,6 +372,9 @@ pub enum Note {
     /// Where a cluster or cloud command acts ([`partnerit_classify::cloud::Scope::name`]); without a value the command names
     /// none, so the current one applies.
     CloudScope { scope: String, value: Option<String> },
+    /// The cluster that a command of the agent's own shell acts on, from the knowledge base (job-iwj4.5); without `cluster` it is not known,
+    /// which is never shown as harmless. `doubt`: why the name may be wrong, an English sentence.
+    CloudCluster { cluster: Option<String>, systems: Vec<String>, production: bool, doubt: Option<String> },
     /// What goes along with a deleted object of this kind ([`partnerit_classify::cloud::Warning::name`]).
     CloudWarning { about: String },
     /// Why a cluster or cloud command is not measured, and the command that shows the effect without changing anything.
@@ -425,6 +437,13 @@ impl Note {
                     (_, Some(v)) => format!("Named {name}: {v}."),
                     (_, None) => format!("The command names no {name}, so the current one applies."),
                 }
+            }
+            Note::CloudCluster { cluster: None, .. } => "PartnerIT does not know which cluster this is: check the context before you decide.".into(),
+            Note::CloudCluster { cluster: Some(c), systems, production, doubt } => {
+                let of = if systems.is_empty() { "in no known system".to_string() } else { format!("system {}", systems.join(", ")) };
+                let mark = if *production { " Marked as production." } else { "" };
+                let doubt = doubt.as_ref().map(|d| format!(" {d}")).unwrap_or_default();
+                format!("Cluster: {c} ({of}).{mark}{doubt}")
             }
             Note::CloudWarning { about } => match about.as_str() {
                 "namespace" => "Everything in the namespace is deleted with it.".into(),

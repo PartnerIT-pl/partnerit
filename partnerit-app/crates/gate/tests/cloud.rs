@@ -46,7 +46,7 @@ async fn the_report_names_the_target_and_runs_nothing() {
     assert_eq!(report, measure::cloud_report(line, &risks));
     let s = &report.sections[0];
     assert_eq!(s.title, "kubectl delete");
-    assert_eq!(s.outcome, Outcome::Cloud { label: "kubectl delete".into(), effect: "delete".into() });
+    assert_eq!(s.outcome, Outcome::Cloud { label: "kubectl delete".into(), effect: "delete".into(), place: None });
     assert_eq!(s.summary_en(), "kubectl delete: deletes what it names in the cluster or the cloud account");
     assert_eq!(s.items, ["namespace shop"]);
     assert_eq!(
@@ -63,6 +63,31 @@ async fn the_report_names_the_target_and_runs_nothing() {
     let advice = agent_text::cloud_advice(&report);
     assert!(advice.contains("Held: kubectl delete. Named context: prod. To see the effect without an approval, run: kubectl delete … --dry-run=server"), "{advice}");
     assert_eq!(agent_text::cloud_advice(&measure::cloud_report("rm -rf x", &assess_local("rm -rf x"))), "", "other commands get no advice");
+}
+
+#[test]
+fn a_known_cluster_is_named_and_an_unknown_one_is_never_shown_as_safe() {
+    use measure::{name_clusters, ClusterName};
+    use partnerit_classify::posix::PosixRisk;
+    let line = "kubectl --context prod delete namespace shop; kubectl --context lab drain node-1; kubectl delete pod a b c d; rm -rf x";
+    let risks: Vec<PosixRisk> = assess_local(line).into_iter().filter(|r| matches!(r, PosixRisk::Cloud(_))).collect();
+    let risk = |i: usize| if let PosixRisk::Cloud(c) = &risks[i] { c.clone() } else { unreachable!() };
+    let known = |c: &str, s: &[&str]| ClusterName { cluster: Some(c.into()), systems: s.iter().map(|s| s.to_string()).collect(), ..ClusterName::default() };
+    let mut r = measure::cloud_report(line, &risks);
+    let marked = ClusterName { production: true, doubt: Some("It may be another one now.".into()), ..known("prod-eu", &["Web shop"]) };
+    name_clusters(&mut r, &risks, &[(risk(0), marked), (risk(1), known("lab", &[])), (risk(2), ClusterName::default())]);
+    assert_eq!(r.sections[0].summary_en(), "kubectl delete: deletes namespace shop on prod-eu (system Web shop)");
+    assert!(r.sections[0].notes_en().starts_with("Cluster: prod-eu (system Web shop). Marked as production. It may be another one now."), "{}", r.sections[0].notes_en());
+    assert_eq!(r.sections[1].summary_en(), "kubectl drain: ends the pods that run on the node: node-1 on lab");
+    assert!(r.sections[1].notes_en().starts_with("Cluster: lab (in no known system)."));
+    assert_eq!(r.sections[2].summary_en(), "kubectl delete: deletes what it names in the cluster or the cloud account");
+    assert!(r.sections[2].notes_en().starts_with("PartnerIT does not know which cluster this is"));
+    assert!(agent_text::cloud_advice(&r).contains("Cluster: prod-eu (system Web shop)."));
+
+    let before = measure::cloud_report(line, &risks);
+    let mut same = before.clone();
+    name_clusters(&mut same, &risks, &[]);
+    assert_eq!(same, before, "nothing is said about a command of another machine");
 }
 
 #[tokio::test]

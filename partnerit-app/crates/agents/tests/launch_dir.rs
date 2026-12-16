@@ -117,6 +117,7 @@ impl Fx {
             claude_user_settings: None,
             user_config: false,
             extra_args: vec!["--output-format".into(), "stream-json".into()],
+            core_instructions: None,
         }
     }
 }
@@ -1184,5 +1185,32 @@ fn the_installed_codex_trusts_the_launch_hooks_and_takes_the_flags() {
             .unwrap();
         let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
         assert_eq!(v["decision"] == "forbidden", forbidden, "{command:?}: {v}");
+    }
+}
+
+/// What the core adds to a launch (the clusters it reaches), with characters that each form has to quote.
+const CORE_TEXT: &str = "## Clusters this core reaches\n\n- prod-eu: `kubectl --context prod-admin` | \"shop\" (ns shop) \\ ąę";
+
+/// Claude Code, Copilot CLI and Codex CLI; OpenCode and Pi have the same test beside their launches.
+#[test]
+fn the_text_of_the_core_follows_the_instructions_in_each_form() {
+    let fx = Fx::new();
+    for cli in [CliKind::Claude, CliKind::Copilot, CliKind::Codex] {
+        let mut req = fx.request(cli, Mode::Interactive, &format!("conv-fake-core-{}", cli.as_str()));
+        req.extra_args = Vec::new();
+        req.core_instructions = Some(CORE_TEXT.into());
+        let secrets = fx.table.register(&req.conversation, cli).unwrap();
+        let l = prepare(&req, &secrets).unwrap();
+        let want = format!("{}\n\n{CORE_TEXT}\n", INSTRUCTIONS.trim_end());
+        match cli {
+            CliKind::Claude => assert_eq!(std::fs::read_to_string(l.dir().join("instructions.md")).unwrap(), want),
+            CliKind::Copilot => assert_eq!(std::fs::read_to_string(l.dir().join("copilot-home/copilot-instructions.md")).unwrap(), want),
+            _ => {
+                // In a file of its own: the command line of Windows has no room for it.
+                let agents = l.dir().join("codex-home/AGENTS.md");
+                assert_eq!((std::fs::read_to_string(&agents).unwrap(), mode(&agents)), (format!("{CORE_TEXT}\n"), 0o600));
+                assert!(!l.args().iter().any(|a| a.contains("prod-admin")), "no name of the core on the command line");
+            }
+        }
     }
 }

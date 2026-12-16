@@ -79,7 +79,8 @@ pub struct LinkRequest<'a> {
 #[derive(Debug, Clone)]
 pub struct Linked {
     pub record: Host,
-    /// The registry had no such cluster.
+    /// The registry had no such cluster. The caller announces it ([`KnowledgeLayer::announce_host`]) when an agent did it,
+    /// after it has placed the cluster: the window asks the person to place one that has no system.
     pub created: bool,
     /// Whether the check read the UID; without it the identity of the cluster is not confirmed.
     pub identified: bool,
@@ -384,6 +385,20 @@ impl KnowledgeLayer {
         out
     }
 
+    /// Checks one linked context now, whatever its age: an agent or the person asked for exactly this one. `None` when the
+    /// person switched the collection of the cluster off, or the context left its file.
+    pub(crate) async fn check_now(&self, by: Asker<'_>, cluster: &Host, config: &str, context: &str) -> Option<ContextCheck> {
+        if self.kube_setup().is_none() || self.settings.effective(&cluster.id, &cluster.systems).switches.collection_disabled {
+            return None;
+        }
+        self.discover_contexts(by).await;
+        let lock = self.cluster_lock(&cluster.id);
+        let _one = lock.lock().await;
+        let (named, server, linked) = self.candidates(cluster).into_iter().find(|(n, ..)| n.config == config && n.context.name == context)?;
+        let mut run = Run::new(by, Some(cluster), CHECK_BUDGET);
+        self.verify_candidate(&mut run, cluster, &named, server.as_deref(), linked.is_some()).await
+    }
+
     /// [`KnowledgeLayer::verify`] for a linked context; a renamed one becomes a link only when the cluster is the same.
     async fn verify_candidate(&self, run: &mut Run<'_>, cluster: &Host, named: &Named, server: Option<&str>, linked: bool) -> Option<ContextCheck> {
         if linked {
@@ -457,9 +472,6 @@ impl KnowledgeLayer {
         }
         let record = self.confirmed(by, &record, &named, &p);
         self.audit_link(by, &record, &named, if created { "created" } else { "linked" }, None);
-        if created {
-            self.announce_host(&record);
-        }
         let context = self.linked_contexts_of(&record).into_iter().find(|l| l.config == named.config && l.context == named.context.name);
         Ok(Linked { record, created, identified: p.uid.is_some(), context })
     }

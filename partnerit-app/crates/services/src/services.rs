@@ -38,7 +38,7 @@
 //!
 //! The knowledge base (`partnerit-kb`, through `partnerit-feed`) is opened at `<data directory>/kb/` after the registry, like it
 //! released between logins; its change list and the registry's are sources of the feeder (`kb`, `registry`). The
-//! knowledge tools for agents (`partnerit-kb-tools`: `kb_collect`, `kb_system`, `kb_search`, `kb_note`, `kb_fact`, `kb_add_system`, `kb_add_host`, and the digest after a
+//! knowledge tools for agents (`partnerit-kb-tools`: `kb_collect`, `kb_system`, `kb_search`, `kb_note`, `kb_fact`, `kb_add_system`, `kb_add_host`, `kb_targets`, `kb_add_cluster`, `kb_set_scope`, and the digest after a
 //! connect) are registered after the incident sink is set, with the window's knowledge base, registry, Beads handle,
 //! audit writer and sink; without the registry or the knowledge base they are absent (one log line). The layer is kept
 //! in [`Running::knowledge`] for the view's settings (`kb_view.rs`), which also sends `kb_changed` while the services
@@ -1075,6 +1075,8 @@ impl Services {
                         if let Some(setup) = &self.kube {
                             layer.set_kube(setup.clone());
                         }
+                        // The pre-tool hook corrects a kubectl command without a context and names the cluster of a held one.
+                        host.set_cluster_knowledge(Arc::new(partnerit_kb_tools::ClusterGuide(layer.clone())));
                         let me = self.me.clone();
                         layer.on_new_host(Arc::new(move |host| announce_recorded(&me, host)));
                         let me = self.me.clone();
@@ -1132,6 +1134,9 @@ impl Services {
             self.hooks.test_conversation.clone(),
         );
         agents.set_displays(display.clone());
+        if let Some(layer) = knowledge.clone() {
+            agents.set_core_instructions(Box::new(move || layer.start_text()));
+        }
         // The end of a launch returns the person's sessions handed to its conversation (job-w646.3) and closes its open
         // requests, which ends their questions (`handover.rs`).
         agents.set_person_sessions(vec![

@@ -92,6 +92,7 @@ impl Fx {
             claude_user_settings: None,
             user_config: false,
             extra_args: extra.iter().map(|s| s.to_string()).collect(),
+            core_instructions: None,
         }
     }
 }
@@ -341,4 +342,17 @@ fn the_installed_opencode_accepts_the_inline_configuration() {
     assert!(out.status.success(), "debug config failed: {}", String::from_utf8_lossy(&out.stderr));
     assert!(text.contains("\"partnerit\"") && text.contains("mcp-bridge"), "the application's MCP server is in the resolved configuration: {text}");
     assert!(text.contains(&fx.base.path().join("run").to_string_lossy().to_string()), "the guard plugin's path is in it");
+}
+
+/// What the core adds to a launch (the clusters it reaches), with characters that each form has to quote.
+const CORE_TEXT: &str = "## Clusters this core reaches\n\n- prod-eu: `kubectl --context prod-admin` | \"shop\" (ns shop) \\ ąę";
+
+#[test]
+fn the_text_of_the_core_follows_the_instructions() {
+    let fx = Fx::new();
+    let mut req = fx.request(Mode::Interactive, None, &[]);
+    req.core_instructions = Some(CORE_TEXT.into());
+    let secrets = fx.table.register(&req.conversation, CliKind::OpenCode).unwrap();
+    let l = prepare(&req, &secrets).unwrap();
+    assert_eq!(std::fs::read_to_string(l.dir().join("opencode/config/AGENTS.md")).unwrap(), format!("{}\n\n{CORE_TEXT}\n", INSTRUCTIONS.trim_end()));
 }

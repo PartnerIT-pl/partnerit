@@ -396,6 +396,7 @@ async fn hook<R: AsyncRead + Unpin>(
     if pre.oversized {
         return host.handle_oversized(&key, cli, &event, &payload);
     }
+    host.refresh_clusters(&event).await;
     host.handle_hook(&key, cli, &event, &payload)
 }
 

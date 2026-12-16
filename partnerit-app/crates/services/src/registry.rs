@@ -198,7 +198,9 @@ fn view_of(host: &Host, lookup: Lookup) -> LookupView {
         host_id: host.id.clone(),
         machine_name: host.machine_name.clone(),
         address: host.addresses.last().map(|a| a.address.clone()),
-        connected: !host.not_connected_yet(),
+        // Nobody connects to a cluster: the check that links it is not a connection. `false` makes the page show that an
+        // agent added it.
+        connected: host.is_host() && !host.not_connected_yet(),
         added_by_agent: host.added_by_agent.as_ref().map(added_row),
         added_by_person: person_row(host),
         given_name: host.given_name.as_deref().map(shown),
@@ -1094,6 +1096,10 @@ mod tests {
         f.registry.observe(&Evidence::new("web01.example.test", 22, Some("web01"), vec![fp])).unwrap();
         let row = host_row(&f.registry.host(&h.id).unwrap(), &f.registry.clones());
         assert!(row.connected && row.added_by_agent.is_some());
+        // A cluster that an agent linked is announced too, although the check that linked it recorded this core's reach.
+        let mut cluster = f.registry.host(&h.id).unwrap();
+        cluster.kind = partnerit_feed::partnerit_systems::RecordKind::Cluster;
+        assert!(!cluster.not_connected_yet() && !view_of(&cluster, Lookup::Unknown).connected);
         // A person's system has no such mark.
         f.registry.create_system("Other", "other", None, BY).unwrap();
         assert!(systems_list(&f.registry).iter().find(|r| r.system.prefix == "other").unwrap().system.added_by_agent.is_none());

@@ -10,6 +10,8 @@ description = "The knowledge base at work: read-only collectors run through the 
 [dependencies]
 partnerit-audit = { path = "../audit" }
 partnerit-beads = { path = "../beads" }
+partnerit-classify = { path = "../classify" }
+partnerit-gate = { path = "../gate" }
 partnerit-identity = { path = "../identity" }
 partnerit-kb = { path = "../kb" }
 partnerit-mcp = { path = "../mcp" }

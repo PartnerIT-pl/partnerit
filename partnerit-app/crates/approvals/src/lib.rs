@@ -65,8 +65,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use partnerit_audit::{Context, Event, Redactor, Writer};
+use partnerit_classify::cloud::CloudRisk;
 use partnerit_classify::posix::PosixRisk;
 use partnerit_gate::hold::{DecideError, RedeemError};
+use partnerit_gate::measure::{name_clusters, ClusterName};
 use partnerit_gate::report::Report;
 use partnerit_gate::{agent_text, Decision, Executors, Gate, GateEvent, GateEventKind, HoldItem, HoldRequest, Limits, LocalExecutor, Observer, PosixExecutor, PowerShellExecutor, SystemClock};
 use serde_json::{json, Value};
@@ -480,6 +482,12 @@ impl Approvals {
     /// a few seconds and cannot wait for a measurement, so the refusal's summary names the risks the classifier found
     /// and says the command was not measured.
     pub fn hold_local(self: &Arc<Self>, spec: &HoldSpec, command: &str, risks: Vec<PosixRisk>, cwd: Option<PathBuf>) -> Result<Status, HoldError> {
+        self.hold_local_on(spec, command, risks, cwd, Vec::new())
+    }
+
+    /// [`Approvals::hold_local`], with the clusters that the knowledge base knows for the cluster commands among `risks`
+    /// ([`partnerit_gate::measure::name_clusters`]). They are named in the report and decide nothing.
+    pub fn hold_local_on(self: &Arc<Self>, spec: &HoldSpec, command: &str, risks: Vec<PosixRisk>, cwd: Option<PathBuf>, clusters: Vec<(CloudRisk, ClusterName)>) -> Result<Status, HoldError> {
         if !self.cfg.operator.attached() {
             let summary = format!("risks: {} (not measured: refused before any measurement, because nobody can decide)", spec.risks.join(", "));
             return Err(self.refuse_without_window(spec, summary));
@@ -495,7 +503,10 @@ impl Approvals {
                 let id2 = id.clone();
                 rt.spawn(async move {
                     let exec = LocalOnly(LocalExecutor::new(dir));
-                    let report = partnerit_gate::measure_all(std::slice::from_ref(&item), &exec, &svc.cfg.limits).await;
+                    let mut report = partnerit_gate::measure_all(std::slice::from_ref(&item), &exec, &svc.cfg.limits).await;
+                    if let HoldItem::Local { risks, .. } = &item {
+                        name_clusters(&mut report, risks, &clusters);
+                    }
                     svc.gate.set_report(&id2, shown(report, &display));
                     let _ = svc.flush();
                 });

@@ -115,6 +115,7 @@ impl Fx {
             claude_user_settings: None,
             user_config,
             extra_args,
+            core_instructions: None,
         }
     }
 
@@ -290,4 +291,16 @@ fn a_credential_link_replaced_by_a_file_is_found_without_reading_it() {
     std::fs::remove_file(&auth).unwrap();
     std::fs::write(&auth, "{}").unwrap();
     assert_eq!(replaced_credential_links(l.dir()), [auth]);
+}
+
+/// What the core adds to a launch (the clusters it reaches), with characters that each form has to quote.
+const CORE_TEXT: &str = "## Clusters this core reaches\n\n- prod-eu: `kubectl --context prod-admin` | \"shop\" (ns shop) \\ ąę";
+
+#[test]
+fn the_text_of_the_core_follows_the_instructions() {
+    let Some(fx) = Fx::new() else { return };
+    let mut req = fx.request(Mode::Interactive, false, Vec::new());
+    req.core_instructions = Some(CORE_TEXT.into());
+    let (l, _, _) = fx.launch(&req);
+    assert_eq!(std::fs::read_to_string(l.dir().join("instructions.md")).unwrap(), format!("{}\n\n{CORE_TEXT}\n", INSTRUCTIONS.trim_end()));
 }

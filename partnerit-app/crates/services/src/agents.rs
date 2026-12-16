@@ -556,9 +556,14 @@ pub struct Agents {
     /// the person handed to its conversation (design job-w646.1, 7.6). Set once by the services; weak, so the agents
     /// never keep a layer alive.
     persons: std::sync::OnceLock<Vec<std::sync::Weak<dyn partnerit_tool_common::person::PersonSessions>>>,
+    /// What this core adds to the instructions of a launch: the clusters it reaches. From memory. Set once by the services.
+    core_instructions: std::sync::OnceLock<CoreInstructions>,
     /// Told about the end of every launch, with who it was (`holds.rs`: its pending holds are cancelled). Set once.
     conversation_end: std::sync::OnceLock<ConversationEnd>,
 }
+
+/// See [`Agents::set_core_instructions`].
+pub type CoreInstructions = Box<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// See [`Agents::on_conversation_end`].
 pub type ConversationEnd = Box<dyn Fn(&ConversationId, crate::sessions::HolderView) + Send + Sync>;
@@ -595,6 +600,7 @@ impl Agents {
             ended: Mutex::new(Vec::new()),
             displays: std::sync::OnceLock::new(),
             persons: std::sync::OnceLock::new(),
+            core_instructions: std::sync::OnceLock::new(),
             conversation_end: std::sync::OnceLock::new(),
         });
         // Launch directories an earlier run of the application left when it ended without removing them (a crash, a
@@ -623,6 +629,11 @@ impl Agents {
     /// The display sessions the launches take their desktop from (set once; later calls are ignored).
     pub fn set_displays(&self, displays: Arc<crate::display::DisplayLayer>) {
         let _ = self.displays.set(displays);
+    }
+
+    /// The text every launch gets after the common instructions, asked for at each launch (set once).
+    pub fn set_core_instructions(&self, text: CoreInstructions) {
+        let _ = self.core_instructions.set(text);
     }
 
     /// The desktop of a program started for `conversation` (`display.rs`).
@@ -791,6 +802,7 @@ impl Agents {
                 user_config: true,
                 home: home.clone().unwrap_or_default(),
                 extra_args,
+                core_instructions: self.core_instructions.get().and_then(|f| f()),
             };
             let prepared = prepare(&request, &secrets).map_err(|e| failed(e.to_string()))?;
             // The conversation's desktop: on a link that is not local, its display session, started before the CLI.

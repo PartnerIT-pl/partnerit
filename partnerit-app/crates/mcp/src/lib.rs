@@ -22,6 +22,7 @@
 
 pub mod approvals;
 pub mod bridge;
+pub mod clusters;
 pub mod hooks;
 pub mod host;
 pub mod images;
@@ -32,6 +33,7 @@ pub mod secret_hooks;
 pub mod server;
 
 pub use approvals::{local_gate, LocalGate, APPROVAL_WAIT_TOOL};
+pub use clusters::{ClusterKnowledge, Correction};
 pub use hooks::{Decision, HookEventKind, OutputFilter, PreToolPolicy, PromptFilter, ShellProgramPolicy, DISPLAY_PROGRAMS, GUARDED_PROGRAMS};
 pub use host::{
     CallCheck, EndedBy, Host, HostConfig, HostEvent, LaunchEnd, CALL_REFUSED, AUDIT_KIND_DIRECTORY, AUDIT_KIND_HOOK, AUDIT_KIND_NOT_GUARDED,
