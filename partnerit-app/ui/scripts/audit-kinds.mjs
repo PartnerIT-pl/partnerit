@@ -22,9 +22,12 @@
 // Not covered: a record written by something that is not Rust (there is none: the page does not write records), and a
 // kind assembled in a way the table does not name, which the unresolved-call report catches.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const appRoot = new URL('../../', import.meta.url).pathname
+// fileURLToPath, not URL.pathname: on Windows the pathname is /C:/..., which node reads as C:\C:\... (job-hfs.10). With
+// forward slashes, which Windows takes too: the tables below name their files that way.
+const appRoot = fileURLToPath(new URL('../../', import.meta.url)).split(sep).join('/')
 
 // The Rust files whose code can write a record: the `src` directory of every crate and of `src-tauri`, tests left out.
 function sourceFiles() {
@@ -33,7 +36,7 @@ function sourceFiles() {
     for (const name of readdirSync(dir)) {
       const path = join(dir, name)
       if (statSync(path).isDirectory()) walk(path)
-      else if (name.endsWith('.rs')) out.push(path)
+      else if (name.endsWith('.rs')) out.push(path.split(sep).join('/'))
     }
   }
   for (const crate of readdirSync(join(appRoot, 'crates'))) {
