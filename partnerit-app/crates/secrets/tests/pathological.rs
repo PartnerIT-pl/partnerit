@@ -89,6 +89,15 @@ fn inputs(n: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("secure string flags", repeat_to("convertto-securestring -force -asplaintext ", n)),
         ("cmdkey", repeat_to("cmdkey /pass:", n)),
         ("cmdkey open", [b"cmdkey ".to_vec(), repeat_to("/p", n)].concat()),
+        ("escape starts", repeat_to("\\u", n)),
+        ("escapes", repeat_to("\\u0026", n)),
+        ("escaped surrogates", repeat_to("\\ud83d", n)),
+        ("escaped backslashes", [b"\"".to_vec(), vec![b'\\'; n]].concat()),
+        ("escaped quotes", [b"\"".to_vec(), repeat_to("\\\"", n)].concat()),
+        ("escaped hits", repeat_to("\"password: x9Q7\\n\" ", n)),
+        ("ampersands", [b"&lt;".to_vec(), vec![b'&'; n]].concat()),
+        ("entity starts", [b"&lt;".to_vec(), repeat_to("&#x", n)].concat()),
+        ("entities", repeat_to("&amp;", n)),
     ]
 }
 

@@ -590,7 +590,7 @@ fn priority(d: &Definition) -> (std::cmp::Reverse<(i32, Confidence, bool, bool)>
 }
 
 /// `range` widened so that it does not cut a character. The catalog's expressions work on bytes and can stop inside one.
-fn whole_characters(text: &[u8], range: Range<usize>) -> Range<usize> {
+pub(crate) fn whole_characters(text: &[u8], range: Range<usize>) -> Range<usize> {
     // The character that has `p` inside it, if there is one.
     let around = |p: usize| {
         let lead = (1..=3).filter_map(|n| p.checked_sub(n)).find(|i| text[*i] & 0xc0 != 0x80)?;

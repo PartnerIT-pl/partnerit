@@ -42,6 +42,13 @@
 //! whether a match may still begin or grow. The catalog's rules span lines, look at neighbours up to the whole text away
 //! and depend on keywords that may follow the value, so no amount of held output would keep that promise.
 //!
+//! # Escaped text
+//!
+//! The same functions also look at a decoded copy of a text with escapes (`\uXXXX`, `\/`, HTML entities, and the other
+//! JSON escapes between double quotes; `decode.rs`), so a password in a JSON document inside a JSON string is found. The hit
+//! covers the escaped form; its number follows from those bytes, so a value that also stands unescaped in the context
+//! gets a second number. A stream is not decoded, for the reason above: an escape can be cut at every byte.
+//!
 //! # Our own rules
 //!
 //! Chosen from what an administrator's sessions show: files read with `cat`/`less` (configuration, keys, `.env`,
@@ -117,6 +124,7 @@
 mod catalog;
 mod command;
 mod context;
+mod decode;
 mod detect;
 mod files;
 mod incident;

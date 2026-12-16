@@ -74,3 +74,20 @@ fn redaction_speed_on_log_text() {
         assert!(streamed >= 20.0, "stream redaction {streamed:.1} MB/s is below 20 MB/s");
     }
 }
+
+/// What the decoded copies cost (release build only, printed): ordinary output has nothing to decode, JSON in JSON strings
+/// is scanned twice.
+#[test]
+fn decoding_speed() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let log = log_text(8 << 20);
+    let json = format!("{{\"log\":{}}}\n", serde_json::to_string(&log).unwrap());
+    for (name, text) in [("plain", log.into_bytes()), ("in a JSON string", json.into_bytes())] {
+        partnerit_secrets::scan_bytes(&text[..1 << 20]);
+        let t = Instant::now();
+        let hits = partnerit_secrets::scan_bytes(&text).len();
+        println!("decoding speed, {name}: {:.1} MB/s, {hits} hits", text.len() as f64 / 1e6 / t.elapsed().as_secs_f64());
+    }
+}

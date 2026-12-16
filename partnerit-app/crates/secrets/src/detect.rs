@@ -1,6 +1,7 @@
 //! The detector: one case-insensitive Aho-Corasick pass over the rule triggers, then each triggered rule's expression
 //! on the triggered line (line rules) or anchored at the trigger (block rules), then the Kubernetes rule, then the
-//! value checks and the merge of overlapping hits. [`whole`] adds the Kingfisher catalog (`catalog/mod.rs`) to it.
+//! value checks and the merge of overlapping hits. [`plain`] adds the Kingfisher catalog (`catalog/mod.rs`) to it, and
+//! [`whole`] does both again on a decoded copy of the text (`decode.rs`).
 //!
 //! All expressions use the `regex` crate (finite automata, no backtracking, no look-around), so the time of one
 //! search is linear in the text it looks at. Line rules look only at one line; block rules stop at their own bounds
@@ -12,6 +13,8 @@ use std::sync::OnceLock;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use regex::bytes::Regex;
 
+use crate::catalog::whole_characters;
+use crate::decode::{self, Decoded};
 use crate::placeholder::is_placeholder;
 use crate::rules::{Shape, RULES};
 use crate::validate;
@@ -323,17 +326,54 @@ pub(crate) fn merge(mut hits: Vec<Hit>) -> Vec<Hit> {
     out
 }
 
-/// Our own rules and the Kingfisher catalog on a whole text.
+/// Every secret of a whole text: in the text as it stands ([`plain`]) and in its decoded copy (`decode.rs`).
+pub(crate) fn whole(text: &[u8]) -> Vec<Hit> {
+    let markers = markers(text);
+    let mut decoded = Vec::new();
+    if let Some(copy) = decode::escapes(text) {
+        decoded.extend(through(text, &copy, plain(&copy.text, &self::markers(&copy.text))));
+    }
+    drop_overlaps(&mut decoded, &markers);
+    join(plain(text, &markers), decoded)
+}
+
+/// The hits of a decoded copy as hits of the original `text`.
+fn through<'a>(text: &'a [u8], copy: &'a Decoded, hits: Vec<Hit>) -> impl Iterator<Item = Hit> + 'a {
+    hits.into_iter().map(|h| Hit { rule: h.rule, range: whole_characters(text, copy.original(&h.range)) })
+}
+
+/// Adds the hits of decoded copies to those of the text itself. Hits that overlap become one over all their bytes,
+/// because a value can end too early in the text (`Fk9Q&amp` before the `;` of an entity). A rule that found something in
+/// the text itself names the hit.
+fn join(own: Vec<Hit>, decoded: Vec<Hit>) -> Vec<Hit> {
+    if decoded.is_empty() {
+        return own;
+    }
+    let mut all: Vec<(bool, Hit)> = own.into_iter().map(|h| (false, h)).chain(decoded.into_iter().map(|h| (true, h))).collect();
+    all.sort_by_key(|(decoded, h)| (h.range.start, *decoded, h.rule));
+    let mut out: Vec<(bool, Hit)> = Vec::with_capacity(all.len());
+    for (decoded, h) in all {
+        match out.last_mut() {
+            Some((d, last)) if h.range.start < last.range.end => {
+                last.range.end = last.range.end.max(h.range.end);
+                (*d, last.rule) = (*d, last.rule).min((decoded, h.rule));
+            }
+            _ => out.push((decoded, h)),
+        }
+    }
+    out.into_iter().map(|(_, h)| h).collect()
+}
+
+/// Our own rules and the Kingfisher catalog on a text as it stands. `markers`: our own markers in it.
 ///
 /// Where a catalog finding overlaps one of ours, ours stays as it is and the catalog's is dropped: our rules know
 /// placeholders and the text around a value, and the identifiers and markers people know do not change. Overlapping
 /// catalog findings become one hit, named by the rule the catalog ranks first.
-pub(crate) fn whole(text: &[u8]) -> Vec<Hit> {
+fn plain(text: &[u8], markers: &[Range<usize>]) -> Vec<Hit> {
     let mut own = engine().scan(text, true);
-    let markers = markers(text);
-    let mut found = crate::catalog::catalog().hits(text, &markers);
+    let mut found = crate::catalog::catalog().hits(text, markers);
     if !found.is_empty() {
-        drop_overlaps(&mut found, &markers);
+        drop_overlaps(&mut found, markers);
         drop_overlaps(&mut found, &own.iter().map(Hit::range).collect::<Vec<_>>());
         own.extend(merge(found));
         own.sort_by_key(|h| h.range.start);
@@ -341,8 +381,8 @@ pub(crate) fn whole(text: &[u8]) -> Vec<Hit> {
     own
 }
 
-/// Scans `text` for secrets, with our own rules and the Kingfisher catalog. The hits are sorted, do not overlap, and
-/// carry no text.
+/// Scans `text` for secrets, with our own rules and the Kingfisher catalog, also in escaped form. The hits are
+/// sorted, do not overlap, and carry no text.
 pub fn scan(text: &str) -> Vec<Hit> {
     whole(text.as_bytes())
 }
