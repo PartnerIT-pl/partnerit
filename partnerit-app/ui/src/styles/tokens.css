@@ -12,6 +12,14 @@
  * theme lacks. Forced colours take the roles back.
  * Do not set a font size on the root: the operating system's text scale must reach the page (respect-os-text-scale).
  */
+
+/* The bundled monospace face (assets/fonts/NOTICE): for a Windows that has no Cascadia Mono, see `--font-mono`. */
+@font-face {
+  font-family: 'PartnerIT Cascadia Mono';
+  src: url('../assets/fonts/CascadiaMono.woff2') format('woff2');
+  font-weight: 200 700;
+}
+
 :root {
   color-scheme: light dark;
 
@@ -106,7 +114,11 @@
 
   /* ---- type: system interface fonts; a monospace stack only for code and terminal output */
   --font-ui: system-ui, -apple-system, 'Segoe UI', Cantarell, 'Noto Sans', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --font-mono: ui-monospace, 'Cascadia Mono', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace;
+  /* The terminal reads this stack too (terminal-session.ts): it is written only here. Windows 11 has Cascadia Mono,
+     Linux has DejaVu or Liberation, macOS its own monospace; the bundled Cascadia Mono serves a Windows without it
+     (10, Server). Consolas comes after it: without font smoothing, as in many remote desktop sessions, its one-pixel
+     strokes are thin and uneven, while Cascadia Mono stays solid (compared on Windows 11, 2026-12-16). */
+  --font-mono: ui-monospace, 'Cascadia Mono', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, 'PartnerIT Cascadia Mono', Consolas, monospace;
   --text-xs: 0.75rem;
   --text-sm: 0.8125rem;
   --text-md: 0.875rem;

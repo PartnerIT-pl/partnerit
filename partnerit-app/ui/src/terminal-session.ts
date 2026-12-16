@@ -29,7 +29,6 @@ export interface StreamStats {
 const RESIZE_DEBOUNCE_MS = 80
 /** How long after a key the cursor's move counts as the answer to it, and is followed. */
 const FOLLOW_TYPING_MS = 1000
-const MONO = 'ui-monospace, "DejaVu Sans Mono", "Liberation Mono", Menlo, Consolas, monospace'
 
 /** The terminal's colours, by xterm's name, and the token that holds each (styles/tokens.css). */
 const THEME_TOKENS: [keyof ITheme, string][] = [
@@ -115,6 +114,21 @@ function currentTheme(): ITheme {
   }
   probe.remove()
   return theme as ITheme
+}
+
+/** The terminal's font: the window's one monospace stack (styles/tokens.css). */
+const monoStack = (): string => getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'monospace'
+
+/** The bundled face of the stack is ready, or cannot be had: until then the browser draws, and measures, with the next one. */
+let monoReady = false
+let monoLoad: Promise<void> | null = null
+function loadMono(): Promise<void> {
+  monoLoad ??= Promise.all(['', 'bold '].map((weight) => document.fonts.load(`${weight}14px ${monoStack()}`)))
+    .catch(() => [])
+    .then(() => {
+      monoReady = true
+    })
+  return monoLoad
 }
 
 /** The terminal's font size: the window's root size (it follows the system's text scale) times `--term-font-scale`. */
@@ -207,7 +221,7 @@ export class TerminalSession {
     this.term = new Terminal({
       scrollback: 10000,
       fontSize: fontSize(),
-      fontFamily: MONO,
+      fontFamily: monoStack(),
       cursorBlink: !reducedMotion.matches,
       theme: currentTheme(),
       minimumContrastRatio: minimumContrast(),
@@ -222,6 +236,7 @@ export class TerminalSession {
     this.host = host
     this.term.open(host)
     this.fitNow()
+    if (!monoReady) void loadMono().then(() => this.remeasure())
     for (const q of WATCHED) q.addEventListener('change', this.onScheme)
     // The desktop theme (desktop-theme.ts) changed the colour roles: a new theme, the switch, or the theme taken back.
     window.addEventListener(TOKENS_CHANGED_EVENT, this.onScheme)
@@ -273,6 +288,14 @@ export class TerminalSession {
     const question = this.keyboardTo?.()
     if (question) question.focus()
     else this.term.focus()
+  }
+
+  /** xterm keeps the cell size it measured first, and measures again only when the font's name changes. */
+  private remeasure(): void {
+    if (this.disposed) return
+    this.term.options.fontFamily = 'monospace'
+    this.term.options.fontFamily = monoStack()
+    this.scheduleFit()
   }
 
   /** Fits to the host when it is visible (a hidden tab has no size). */

@@ -1,0 +1,8 @@
+The monospace font of terminals, commands and paths (styles/tokens.css, `--font-mono`)
+
+CascadiaMono.woff2
+  Cascadia Mono 2407.24, https://github.com/microsoft/cascadia-code (woff2/CascadiaMono.woff2 of the release file
+  CascadiaCode-2407.24.zip), copied unchanged: a variable font, weights 200 to 700, 210,484 bytes,
+  SHA-256 7d4986a68fbbd674c90cdd8cd5d4a28c698640d3472572b006d2978006049799
+  SIL Open Font License 1.1, Copyright (c) 2019 - Present, Microsoft Corporation; the licence text is
+  LICENSE-cascadia-code. "Cascadia Code" is a reserved font name: a changed file must not carry it.

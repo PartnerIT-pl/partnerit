@@ -722,6 +722,11 @@ layout from 800 × 600 and at twice the default text size. A question of `ssh` o
 server; a host-key question has the keyboard on Refuse. Checked on Linux (WebKitGTK). On Windows (WebView2) it was used
 and checked by hand across most of its screens; not yet in WKWebView (macOS) or with a screen reader.
 
+Terminals, commands and paths use one monospace font: Cascadia Mono on Windows, DejaVu Sans Mono or Liberation Mono on
+Linux, the system's own on macOS. The window contains Cascadia Mono for a Windows that lacks it. Letters with jagged edges
+on a Windows you reach through a remote desktop mean that this connection has font smoothing switched off: switch it on in
+the remote desktop client (in Remote Desktop Connection: Experience, Font smoothing) and connect again.
+
 A terminal keeps its own keys: Tab, Escape, the function keys and every Ctrl or Alt combination go to the program in
 it. The window takes only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down and Ctrl+F6.
 
@@ -905,3 +910,6 @@ Extensions), Codex's from [Lobe Icons](https://github.com/lobehub/lobe-icons) (M
 are removed and a margin is added, the shape is unchanged), and Pi's from [pi.dev](https://pi.dev/logo-auto.svg). The
 sources and the licence texts are in that folder (`NOTICE`, `LICENSE-…`); the licence texts are also in
 [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
+
+The monospace font is [Cascadia Mono](https://github.com/microsoft/cascadia-code) (SIL Open Font License 1.1, © Microsoft
+Corporation), unchanged, in `partnerit-app/ui/src/assets/fonts/` with its licence.
