@@ -700,6 +700,21 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     }
     const view = () => workspace.tabs.find((t) => t.view === name)
     const bufferText = () => bufferLines(view()!.session.term).join('\n')
+    /** A key pressed in the view's terminal. xterm reads the old `keyCode`, so it is sent along. */
+    const pressInView = (key: string, keyCode: number) => {
+      const input = view()!.session.host!.querySelector<HTMLElement>('.xterm-helper-textarea')!
+      input.focus()
+      for (const t of ['keydown', 'keyup']) input.dispatchEvent(new KeyboardEvent(t, { key, code: key, keyCode, bubbles: true, cancelable: true }))
+    }
+    /** The view's frame made smaller than the session's 220 × 50 screen, whatever the size of the window. */
+    const shrinkView = async () => {
+      const host = view()!.session.host!
+      host.style.flex = 'none'
+      host.style.width = '480px'
+      host.style.height = '260px'
+      await waitFor('the view to be larger than its tab', () => view()!.session.extent.overflows && host.scrollHeight > host.clientHeight + 100)
+      return host
+    }
     const exists = async (path: string) => {
       const { v } = await callJson('tmux_ssh_run', { command: `test -e ${path} && echo YES || echo NO` })
       return { v, yes: String(v.output).includes('YES') }
@@ -810,6 +825,25 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return 'read-only; the typed text and the direct input did not arrive'
     })
 
+    await step('read-only and larger than its tab, the view scrolls by Page Down and the arrows, and nothing reaches the session', async () => {
+      const host = await shrinkView()
+      await waitFor('the hint about the arrow keys', () => byId('view-scrolls'))
+      const prompt = lastNonEmpty(view()!.session.term)
+      host.scrollTo(0, 0)
+      pressInView('PageDown', 34)
+      const down = host.scrollTop
+      if (down <= 0) throw new Error('Page Down did not scroll the view')
+      pressInView('ArrowUp', 38)
+      const up = host.scrollTop
+      if (up >= down) throw new Error(`Arrow Up did not scroll the view back (${down} -> ${up})`)
+      // At a prompt Arrow Up would bring the last command back: the line must stay as it was.
+      await sleep(1500)
+      const after = lastNonEmpty(view()!.session.term)
+      if (after !== prompt) throw new Error(`the key reached the session: "${prompt}" became "${after}"`)
+      host.style.cssText = ''
+      return `0 -> ${down} -> ${up}; the prompt line is still "${after}"`
+    })
+
     await step('Pause marks the session and refuses A, while tmux_ssh_status still works', async () => {
       rowButton('session-pause').click()
       await waitFor('the paused mark', () => inRow('session-paused'))
@@ -833,6 +867,29 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await api.input(tab.session.id!, 'echo DIRECT_$((6*7))\r')
       await waitFor('its output', () => bufferLines(tab.session.term).some((l) => l.trim() === 'DIRECT_42'))
       return 'typed text and a direct input ran'
+    })
+
+    await step('while paused the same arrow goes to the session and does not scroll the view', async () => {
+      const { session } = view()!
+      const host = await shrinkView()
+      if (byId('view-scrolls')) throw new Error('the bar still says that the arrow keys scroll')
+      // The screen full, so that the prompt is on its last row and there is room to scroll up; `true` is the last command.
+      type(session, 'seq 1 60\r')
+      await waitFor('the filled screen', () => hasLine(session.term, '60') && atPrompt(session.term))
+      type(session, 'true\r')
+      await waitFor('a free prompt', () => bufferLines(session.term).some((l) => /[$#] true$/.test(l.trim())) && atPrompt(session.term))
+      // Typing brings the cursor into view; what follows it is over before the key is pressed.
+      await waitFor('the view to show the prompt', () => host.scrollTop > 0)
+      await sleep(1500)
+      const at = { x: host.scrollLeft, y: host.scrollTop }
+      pressInView('ArrowUp', 38)
+      const line = await waitFor('the last command back at the prompt', () => (/[$#] true$/.test(lastNonEmpty(session.term)) ? lastNonEmpty(session.term) : null), 10000)
+      if (host.scrollLeft !== at.x || host.scrollTop !== at.y) throw new Error(`the view scrolled from ${at.x},${at.y} to ${host.scrollLeft},${host.scrollTop}`)
+      // The line is emptied again: A gets a free prompt back.
+      type(session, '\x15')
+      await waitFor('the empty prompt', () => atPrompt(session.term))
+      host.style.cssText = ''
+      return `"${line}"; the view stayed at ${at.x},${at.y}`
     })
 
     await step('Hand back lets A run again, and the result says the prompt was checked', async () => {
