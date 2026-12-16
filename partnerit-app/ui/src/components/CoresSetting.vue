@@ -1,33 +1,29 @@
 <script setup lang="ts">
 // The PartnerIT cores in the settings: the list the window links from (`cores_list`, the event `cores-changed`), one
-// row per core. A row says the core's name, how it is reached and where, marks the core in use, and for that core the
-// state of its link in words and an icon (colour only repeats them). Its actions are plain buttons whose description
-// is the row's name: "Use" for another core, "Remove…" for a registered one (the local core is found again at every
-// start and cannot be removed), "Pair again…" for a WSS core whose certificate or key is no longer accepted,
-// "Forwarding…" for an SSH core (CoreForwardingDialog.vue), "End all and stop…" for a core the window is linked to
-// (CoreStopConfirm.vue: everything running on the core ends, then the core stops), "Try again" for a core that stopped
-// (`core_link_retry`). "Add a core…" opens the registration. Removing and stopping ask first.
+// row per core. A row says first what is true of the core now: its name, whether it is the core in use, the state of the
+// window's link to it in words and an icon (colour only repeats them), how it is reached and where. Beside that stand
+// one action, "Use" for another core (its tooltip says what it does), and the menu of the row (ui/RowMenu.vue) with what
+// is done rarely: "Forwarding…" for an SSH core (CoreForwardingDialog.vue), then, set apart, "Remove…" for a registered
+// core (the local core is found again at every start and cannot be removed) and "End all and stop…" for a core the
+// window is linked to (CoreStopConfirm.vue). Removing and stopping ask first. "Add a core…" opens the registration.
 //
-// Whether the window links a registered core at every start is a switch on its row (forms/switch: a native checkbox
-// with the `switch` attribute, `role="switch"` where the WebView does not know it), applied at once and kept
-// (`core_set_connect_at_start`); it takes effect at the window's next start, which the hint under the list says. The
-// local core is linked at every start by the window itself: its row says so, without a switch.
+// What repairs a core stands under the state it repairs, not in the menu: "Try again" for a core that stopped
+// (`core_link_retry`), "Pair again…" for a WSS core whose certificate or key is no longer accepted, "Link again now"
+// after a changed forwarding. Pairing again is not offered for a core that is linked: it ends the link first.
 //
-// A registered core's row also has the switch of the opt-in local-browser mode (`core_set_web_local`, same pattern):
-// the core's web pages open in a browser on this computer, every connection going through the core. Under it, in plain
-// words, what it means and its price: smoother for the person, but agents can use such a page only while this window is
-// linked to the core. The local core has no such switch: its browser runs on this computer anyway.
+// Always in view as well: the core's login when the window knows it, a single sign-on while it runs or when it failed, a
+// forwarding that gives the jumphost something of this computer (the SSH agent, trusted X11), and X11 that brought no
+// display. What is looked up is closed under the row and named after its content: whether the window links the core at
+// every start, where its web pages open, a forwarding without risk, and the agent CLIs of the core in use: installed or
+// not, logged in or not, and what to do on the core's computer when a launch would be refused.
 //
-// An SSH core's row says what its link forwards to the jumphost (X11, untrusted or trusted, and the SSH agent; a
-// warning for what gives the jumphost something of this computer) and, while the link is up and forwards X11, whether
-// a display came. A changed forwarding applies at the core's next link: when the window holds a link to it now, the row
-// says so and offers "Link again now" until the core is linked again.
-//
-// Every row says the state of the window's link to its core (the window holds links to several cores at once) and the
-// core's login when the window knows it (signed in
-// as whom, through which core after a single sign-on, not signed in, in need of a new login), and its own single sign-on
-// while it runs or when it failed (server mode, once one was tried). The row of the core in use also lists its agent
-// CLIs: installed or not, logged in or not, and what to do on the core's computer when a launch would be refused.
+// Whether the window links a registered core at every start is a switch (forms/switch: a native checkbox with the
+// `switch` attribute, `role="switch"` where the WebView does not know it), applied at once and kept
+// (`core_set_connect_at_start`); it takes effect at the window's next start, which the hint under it says. The local core
+// is linked at every start by the window itself: its row says so, without a switch. The switch of the opt-in
+// local-browser mode (`core_set_web_local`, same pattern) says what it means and its price: smoother for the person, but
+// agents can use such a page only while this window is linked to the core. The local core has no such switch: its
+// browser runs on this computer anyway.
 //
 // While a question of this setting is open the settings stay open under it but are not painted (`under`), as for the
 // change of the work mode.
@@ -45,6 +41,7 @@ import CoreRemoveConfirm from './CoreRemoveConfirm.vue'
 import CoreStopConfirm from './CoreStopConfirm.vue'
 import CodeText from './ui/CodeText.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
+import RowMenu, { type RowAction } from './ui/RowMenu.vue'
 
 const emit = defineEmits<{ under: [open: boolean] }>()
 const { t, te } = useI18n()
@@ -135,6 +132,21 @@ const failedOf = (row: CoreRow) => {
 }
 /** The window is linked to the row's core now, so it may end everything there and stop it. */
 const stoppable = (row: CoreRow) => rowLink(row).state === 'linked'
+/** The row's menu: the rare actions its core has now, what can do harm last and apart. */
+function actionsOf(row: CoreRow): RowAction[] {
+  const actions: RowAction[] = []
+  if (row.transport === 'ssh') actions.push({ label: t('cores.forwarding.entry'), icon: 'sliders', testid: 'core-forwarding-entry', dialog: true, run: () => openForwarding(row) })
+  const harmful: RowAction[] = []
+  if (row.transport !== 'local') harmful.push({ label: t('cores.list.remove'), icon: 'x', testid: 'core-remove-entry', dialog: true, run: () => openRemove(row) })
+  if (stoppable(row)) harmful.push({ label: t('cores.stop.entry'), icon: 'power', testid: 'core-stop-entry', dialog: true, run: () => openStop(row) })
+  if (actions.length && harmful[0]) harmful[0].apart = true
+  return [...actions, ...harmful]
+}
+/** What the closed part of the row holds, as its label names it. */
+const detailsLabel = (row: CoreRow) => t(`cores.list.details.${row.transport === 'local' ? 'local' : 'remote'}${row.active && clisShown.value ? 'Clis' : ''}`)
+const useTip = (row: CoreRow) => t(rowLink(row).state === 'linked' ? 'cores.list.useTip' : 'cores.list.useTipLink')
+/** The button of the row's menu, where the keyboard goes back after a question the menu opened. */
+const menuButton = (id: string) => document.querySelector<HTMLElement>(`#${id} [data-testid=core-row-menu]`)
 /** The row's core stopped: the window does not link it again by itself. */
 const stopped = (row: CoreRow) => failedOf(row)?.code === 'core_link_stopped'
 const repairable = (row: CoreRow) => row.transport === 'wss' && REPAIR.includes(failedOf(row)?.code ?? '')
@@ -179,16 +191,15 @@ async function forwardingSaved(result: SetForwardingResult): Promise<void> {
   const now = result.view.cores.find((c) => c.id === row.id) ?? row
   if (result.linked) relink.value[row.id] = linkMark(now)
   done.value = t(result.linked ? 'cores.forwarding.savedLinked' : 'cores.forwarding.saved', { name: coreLabel(t, row) })
-  const target = result.linked ? 'core-relink' : 'core-forwarding-entry'
   // "Link again now" is drawn by this change: it is looked up once it is there.
   await nextTick()
-  await closed(document.querySelector<HTMLElement>(`#${rowId(row)} [data-testid=${target}]`))
+  await closed(result.linked ? document.querySelector<HTMLElement>(`#${rowId(row)} [data-testid=core-relink]`) : menuButton(rowId(row)))
 }
 
 async function cancelForwarding(): Promise<void> {
   const id = forwarding.value ? rowId(forwarding.value) : ''
   forwarding.value = null
-  await closed(document.querySelector<HTMLElement>(`#${id} [data-testid=core-forwarding-entry]`))
+  await closed(menuButton(id))
 }
 
 /** Links the core again now, so the changed forwarding applies. */
@@ -294,7 +305,7 @@ async function stoppedCore(result: EndAllAndStopResult): Promise<void> {
 async function cancelStop(): Promise<void> {
   const id = stopping.value ? rowId(stopping.value) : ''
   stopping.value = null
-  await closed(document.querySelector<HTMLElement>(`#${id} [data-testid=core-stop-entry]`))
+  await closed(menuButton(id))
 }
 
 function openRemove(row: CoreRow): void {
@@ -319,7 +330,7 @@ async function removedCore(revoked: boolean): Promise<void> {
 async function cancelRemove(): Promise<void> {
   const id = removing.value ? rowId(removing.value) : ''
   removing.value = null
-  await closed(document.querySelector<HTMLElement>(`#${id} [data-testid=core-remove-entry]`))
+  await closed(menuButton(id))
 }
 
 async function addDone(): Promise<void> {
@@ -356,46 +367,6 @@ async function cancelAdd(): Promise<void> {
             <span :id="`${rowId(row)}-name`" data-testid="core-row-name">{{ coreLabel(t, row) }}</span>
             <span v-if="row.active" class="badge" data-testid="core-in-use">{{ t('cores.list.inUse') }}</span>
           </p>
-          <p class="core-row-meta">
-            <span>{{ transportText(t, row) }}</span>
-            <template v-if="coreAddress(row)"><span aria-hidden="true"> · </span><span class="core-literal" data-testid="core-row-address">{{ coreAddress(row) }}</span></template>
-          </p>
-          <!-- The local core is linked at every start by the window itself; a registered core has a switch. -->
-          <p v-if="row.transport === 'local'" class="core-row-meta" data-testid="core-row-start" :data-connect-at-start="row.connect_at_start">
-            {{ t('cores.list.atStart') }}
-          </p>
-          <label v-else class="choice core-row-start" data-testid="core-row-start" :data-connect-at-start="row.connect_at_start">
-            <input
-              type="checkbox"
-              switch
-              role="switch"
-              :checked="row.connect_at_start"
-              :aria-describedby="`${rowId(row)}-name cores-at-start-hint`"
-              :aria-disabled="savingStart === row.id || undefined"
-              data-testid="core-at-start"
-              @change="setAtStart(row, $event)"
-            />
-            <span>{{ t('cores.list.atStartSwitch') }}</span>
-          </label>
-          <!-- The opt-in local-browser mode: what it means and its price, under the switch that turns it on. -->
-          <div v-if="row.transport !== 'local'" class="core-row-option" data-testid="core-row-web-local" :data-web-local="row.web_local">
-            <label class="choice core-row-start">
-              <input
-                type="checkbox"
-                switch
-                role="switch"
-                :checked="row.web_local"
-                :aria-describedby="`${rowId(row)}-name ${rowId(row)}-web-local-what`"
-                :aria-disabled="savingWebLocal === row.id || undefined"
-                data-testid="core-web-local"
-                @change="setWebLocal(row, $event)"
-              />
-              <span>{{ t('cores.list.webLocal.switch') }}</span>
-            </label>
-            <p :id="`${rowId(row)}-web-local-what`" class="core-row-option-hint">
-              {{ t('cores.list.webLocal.what') }} {{ t('cores.list.webLocal.tradeoff') }}
-            </p>
-          </div>
           <p class="core-row-link" :data-tone="rowLink(row).state === 'none' ? 'neutral' : linkTone(rowLink(row))" data-testid="core-row-link" :data-state="rowLink(row).state">
             <Icon :name="rowLink(row).state === 'none' ? 'dot' : LINK_ICON[linkTone(rowLink(row))]" />
             <span>
@@ -403,23 +374,29 @@ async function cancelAdd(): Promise<void> {
               <template v-if="failedOf(row) && !failedOf(row)!.reconnect">: {{ linkReasonOf(t, te, failedOf(row)!) }}</template>
             </span>
           </p>
-          <!-- What a core over SSH forwards to the jumphost: a warning for what gives it something of this computer. -->
-          <p
-            v-if="row.transport === 'ssh'"
-            class="core-row-link"
-            :data-tone="forwardsRisk(row) ? 'warning' : 'neutral'"
-            data-testid="core-row-forwarding"
-            :data-forwards="forwards(row)"
-            :data-x11-trusted="row.forward_x11 ? Boolean(row.x11_trusted) : undefined"
-          >
-            <Icon :name="forwardsRisk(row) ? 'alert' : 'dot'" />
+          <!-- What repairs the state above it. -->
+          <div v-if="repairable(row) || stopped(row)" class="core-row-cure">
+            <button v-if="repairable(row)" type="button" class="btn btn-sm" aria-haspopup="dialog" :aria-describedby="`${rowId(row)}-name`" data-testid="core-repair" @click="openAdd(row)">
+              <Icon name="key" />{{ t('cores.list.repair') }}
+            </button>
+            <button v-if="stopped(row)" type="button" class="btn btn-sm" :aria-describedby="`${rowId(row)}-name`" :aria-disabled="retrying !== null" data-testid="core-row-retry" @click="retryStopped(row)">
+              <Icon name="refresh" />{{ retrying === row.id ? t('cores.failed.retrying') : t('cores.failed.retry') }}
+            </button>
+          </div>
+          <p class="core-row-meta">
+            <span>{{ transportText(t, row) }}</span>
+            <template v-if="coreAddress(row)"><span aria-hidden="true"> · </span><span class="core-literal" data-testid="core-row-address">{{ coreAddress(row) }}</span></template>
+          </p>
+          <!-- What gives the jumphost something of this computer stays in view; another forwarding is in the closed part. -->
+          <p v-if="row.transport === 'ssh' && forwardsRisk(row)" class="core-row-link" data-tone="warning" data-testid="core-row-forwarding" :data-forwards="forwards(row)" :data-x11-trusted="row.forward_x11 ? Boolean(row.x11_trusted) : undefined">
+            <Icon name="alert" />
             <span>{{ t(forwardsKey(row)) }}</span>
           </p>
-          <p v-if="x11Of(row)" class="core-row-link" :data-tone="x11Of(row) === 'forwarded' ? 'success' : 'warning'" data-testid="core-row-x11" :data-x11="x11Of(row)">
-            <Icon :name="x11Of(row) === 'forwarded' ? 'check' : 'alert'" />
-            <span>{{ x11Of(row) === 'forwarded' ? t('cores.x11.forwarded') : t(row.x11_trusted ? 'cores.x11.noDisplayTrusted' : 'cores.x11.noDisplayUntrusted') }}</span>
+          <p v-if="x11Of(row) === 'no_display'" class="core-row-link" data-tone="warning" data-testid="core-row-x11" data-x11="no_display">
+            <Icon name="alert" />
+            <span>{{ t(row.x11_trusted ? 'cores.x11.noDisplayTrusted' : 'cores.x11.noDisplayUntrusted') }}</span>
           </p>
-          <div v-if="relink[row.id]" class="core-row-relink" data-testid="core-row-relink">
+          <div v-if="relink[row.id]" class="core-row-cure" data-testid="core-row-relink">
             <p class="core-row-link" data-tone="info"><Icon name="info" /><span>{{ t('cores.forwarding.nextLink') }}</span></p>
             <button type="button" class="btn btn-sm" :aria-describedby="`${rowId(row)}-name`" :aria-disabled="relinking !== null" data-testid="core-relink" @click="linkAgain(row)">
               <Icon name="refresh" />{{ relinking === row.id ? t('cores.forwarding.relinking') : t('cores.forwarding.relink') }}
@@ -433,95 +410,92 @@ async function cancelAdd(): Promise<void> {
             <Icon :name="SSO_ICON[ssoOf(row)!.state]" />
             <span>{{ delegationText(t, te, ssoOf(row)!) }}</span>
           </p>
-          <div v-if="row.active && clisShown" class="core-clis" data-testid="core-clis">
-            <h4 :id="`${rowId(row)}-clis`" class="core-clis-title">{{ t('agent.cliList.title') }}</h4>
-            <p v-if="agentClis.failed" class="core-row-meta" data-testid="core-clis-unread">{{ t('agent.cliList.unread') }}</p>
-            <p v-else-if="!agentClis.list" class="core-row-meta">{{ t('agent.cliList.reading') }}</p>
-            <ul v-else class="core-clis-list" :aria-labelledby="`${rowId(row)}-clis`">
-              <li v-for="c in agentClis.list" :key="c.cli" class="core-cli" data-testid="core-cli" :data-cli="c.cli" :data-tone="cliTone(c)">
-                <Icon :name="CLI_ICON[cliTone(c)]" />
-                <span class="core-cli-text">
-                  <span><span class="core-cli-name">{{ t(`agent.cli.${c.cli}`) }}</span>: <CodeText :parts="cliStateParts(t, c)" /></span>
-                  <span v-if="cliAdvice(t, c)" class="core-cli-advice"><CodeText :parts="cliAdvice(t, c)!" /></span>
-                </span>
-              </li>
-            </ul>
-          </div>
+          <details class="core-row-details" data-testid="core-row-details">
+            <summary :aria-describedby="`${rowId(row)}-name`">{{ detailsLabel(row) }}</summary>
+            <div class="core-row-details-body">
+              <!-- The local core is linked at every start by the window itself; a registered core has a switch. -->
+              <p v-if="row.transport === 'local'" class="core-row-meta" data-testid="core-row-start" :data-connect-at-start="row.connect_at_start">
+                {{ t('cores.list.atStart') }}
+              </p>
+              <div v-else class="core-row-option" data-testid="core-row-start" :data-connect-at-start="row.connect_at_start">
+                <label class="choice core-row-start">
+                  <input
+                    type="checkbox"
+                    switch
+                    role="switch"
+                    :checked="row.connect_at_start"
+                    :aria-describedby="`${rowId(row)}-name ${rowId(row)}-at-start-hint`"
+                    :aria-disabled="savingStart === row.id || undefined"
+                    data-testid="core-at-start"
+                    @change="setAtStart(row, $event)"
+                  />
+                  <span>{{ t('cores.list.atStartSwitch') }}</span>
+                </label>
+                <p :id="`${rowId(row)}-at-start-hint`" class="core-row-option-hint">{{ t('cores.list.atStartHint') }}</p>
+              </div>
+              <!-- The opt-in local-browser mode: what it means and its price, under the switch that turns it on. -->
+              <div v-if="row.transport !== 'local'" class="core-row-option" data-testid="core-row-web-local" :data-web-local="row.web_local">
+                <label class="choice core-row-start">
+                  <input
+                    type="checkbox"
+                    switch
+                    role="switch"
+                    :checked="row.web_local"
+                    :aria-describedby="`${rowId(row)}-name ${rowId(row)}-web-local-what`"
+                    :aria-disabled="savingWebLocal === row.id || undefined"
+                    data-testid="core-web-local"
+                    @change="setWebLocal(row, $event)"
+                  />
+                  <span>{{ t('cores.list.webLocal.switch') }}</span>
+                </label>
+                <p :id="`${rowId(row)}-web-local-what`" class="core-row-option-hint">
+                  {{ t('cores.list.webLocal.what') }} {{ t('cores.list.webLocal.tradeoff') }}
+                </p>
+              </div>
+              <p v-if="row.transport === 'ssh' && !forwardsRisk(row)" class="core-row-link" data-tone="neutral" data-testid="core-row-forwarding" :data-forwards="forwards(row)" :data-x11-trusted="row.forward_x11 ? false : undefined">
+                <Icon name="dot" />
+                <span>{{ t(forwardsKey(row)) }}</span>
+              </p>
+              <p v-if="x11Of(row) === 'forwarded'" class="core-row-link" data-tone="success" data-testid="core-row-x11" data-x11="forwarded">
+                <Icon name="check" />
+                <span>{{ t('cores.x11.forwarded') }}</span>
+              </p>
+              <div v-if="row.active && clisShown" class="core-clis" data-testid="core-clis">
+                <h4 :id="`${rowId(row)}-clis`" class="core-clis-title">{{ t('agent.cliList.title') }}</h4>
+                <p v-if="agentClis.failed" class="core-row-meta" data-testid="core-clis-unread">{{ t('agent.cliList.unread') }}</p>
+                <p v-else-if="!agentClis.list" class="core-row-meta">{{ t('agent.cliList.reading') }}</p>
+                <ul v-else class="core-clis-list" :aria-labelledby="`${rowId(row)}-clis`">
+                  <li v-for="c in agentClis.list" :key="c.cli" class="core-cli" data-testid="core-cli" :data-cli="c.cli" :data-tone="cliTone(c)">
+                    <Icon :name="CLI_ICON[cliTone(c)]" />
+                    <span class="core-cli-text">
+                      <span><span class="core-cli-name">{{ t(`agent.cli.${c.cli}`) }}</span>: <CodeText :parts="cliStateParts(t, c)" /></span>
+                      <span v-if="cliAdvice(t, c)" class="core-cli-advice"><CodeText :parts="cliAdvice(t, c)!" /></span>
+                    </span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </details>
         </div>
         <div class="core-row-actions">
           <button
-            v-if="repairable(row)"
-            type="button"
-            class="btn btn-sm"
-            aria-haspopup="dialog"
-            :aria-describedby="`${rowId(row)}-name`"
-            data-testid="core-repair"
-            @click="openAdd(row)"
-          >
-            <Icon name="key" />{{ t('cores.list.repair') }}
-          </button>
-          <button
             v-if="!row.active"
+            v-tip="useTip(row)"
             type="button"
             class="btn btn-sm"
-            :aria-describedby="`${rowId(row)}-name`"
+            :aria-labelledby="`${rowId(row)}-use ${rowId(row)}-name`"
             :aria-disabled="activating !== null"
             data-testid="core-use"
             @click="use(row)"
           >
-            <Icon name="play" />{{ activating === row.id ? t('cores.list.switching') : t('cores.list.use') }}
+            <Icon name="play" /><span :id="`${rowId(row)}-use`">{{ activating === row.id ? t('cores.list.switching') : t('cores.list.use') }}</span>
           </button>
-          <button
-            v-if="stopped(row)"
-            type="button"
-            class="btn btn-sm"
-            :aria-describedby="`${rowId(row)}-name`"
-            :aria-disabled="retrying !== null"
-            data-testid="core-row-retry"
-            @click="retryStopped(row)"
-          >
-            <Icon name="refresh" />{{ retrying === row.id ? t('cores.failed.retrying') : t('cores.failed.retry') }}
-          </button>
-          <button
-            v-if="row.transport === 'ssh'"
-            type="button"
-            class="btn btn-sm"
-            aria-haspopup="dialog"
-            :aria-describedby="`${rowId(row)}-name`"
-            data-testid="core-forwarding-entry"
-            @click="openForwarding(row)"
-          >
-            <Icon name="sliders" />{{ t('cores.forwarding.entry') }}
-          </button>
-          <button
-            v-if="stoppable(row)"
-            type="button"
-            class="btn btn-sm"
-            aria-haspopup="dialog"
-            :aria-describedby="`${rowId(row)}-name`"
-            data-testid="core-stop-entry"
-            @click="openStop(row)"
-          >
-            <Icon name="power" />{{ t('cores.stop.entry') }}
-          </button>
-          <button
-            v-if="row.transport !== 'local'"
-            type="button"
-            class="btn btn-sm btn-quiet"
-            aria-haspopup="dialog"
-            :aria-describedby="`${rowId(row)}-name`"
-            data-testid="core-remove-entry"
-            @click="openRemove(row)"
-          >
-            <Icon name="x" />{{ t('cores.list.remove') }}
-          </button>
+          <RowMenu v-if="actionsOf(row).length" :of="coreLabel(t, row)" :actions="actionsOf(row)" testid="core-row-menu" />
         </div>
       </li>
     </ul>
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="cores-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
     <p class="setting-state" role="status" data-testid="cores-done">{{ done }}</p>
-    <p v-if="rows.length > 1" class="field-hint">{{ t('cores.list.switchHint') }}</p>
-    <p v-if="rows.some((r) => r.transport !== 'local')" id="cores-at-start-hint" class="field-hint" data-testid="cores-at-start-hint">{{ t('cores.list.atStartHint') }}</p>
     <div class="actions">
       <button ref="addButton" type="button" class="btn" aria-haspopup="dialog" data-testid="core-add" @click="openAdd()">
         <Icon name="plus" />{{ t('cores.list.add') }}

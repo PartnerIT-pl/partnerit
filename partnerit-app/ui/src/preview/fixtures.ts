@@ -1021,7 +1021,7 @@ export function installProbe(scenario: string | null, host: string, user: string
   const missing = { ...base.core, installed: null, matches: false, path: null, scope: null }
   if (windows) return { ...base, ssh: { ...base.ssh, port_open: false, login: 'not_tried', code: 'ssh_unreachable', system: null }, core: missing, admin: null, installs: [], install: null }
   if (!scenario?.startsWith('install-')) return base
-  if (scenario === 'install-login' || (scenario === 'install-login-asking' && !interactive))
+  if (scenario === 'install-login' || ((scenario === 'install-login-asking' || scenario === 'install-checked') && !interactive))
     return { ...base, ssh: { ...base.ssh, login: 'failed', code: 'ssh_auth_failed', detail: 'deploy@build-01.example.test: Permission denied (publickey,password).', system: null }, core: missing, admin: null, installs: [], install: null }
   if (scenario === 'install-unreachable')
     return { ...base, ssh: { ...base.ssh, port_open: false, login: 'not_tried', code: 'ssh_unreachable', system: null }, rdp: { port: 3389, port_open: true }, core: missing, admin: null, installs: [], install: null }

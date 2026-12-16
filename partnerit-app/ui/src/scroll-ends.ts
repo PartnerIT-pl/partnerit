@@ -1,11 +1,11 @@
-// A dialog's content scrolls under its row of actions, which stays in view (components.css, "the row of actions"). This
-// module does what the style cannot do in every WebView:
+// A dialog's content scrolls under its row of actions, which stays in view (components.css, "the row of actions"); so does
+// the first-start screen with the registration of a core (CoreSetup.vue). This module does what the style cannot do in every WebView:
 //   - it says that there is more below: `data-more` on the part that scrolls, `row` when the fade and the line belong
 //     on the docked row of actions, `edge` when they belong on the part's own lower edge;
 //   - it keeps the control that has the keyboard out from behind the row. The browser scrolls a focused control into
 //     the scrolling part, but does not know that the row covers the end of it. `scroll-padding` would say so, and would
 //     also make the browser scroll to the end whenever a button of the row itself is focused, past the question.
-const BODIES = '.modal-body, .prompt-question'
+const BODIES = '.modal-body, .prompt-question, .core-setup'
 const SCROLLERS = `${BODIES}, .modal-scroll`
 
 /** It scrolls its content now (a part without a box of its own does not, whatever its `overflow` says). */

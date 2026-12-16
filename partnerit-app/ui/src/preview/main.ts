@@ -142,7 +142,7 @@
 //   setup=choose-missing|local-missing|wss|wss-filled|wss-errors|wss-wrong|pairing|ssh|ssh-warn  with
 //                         screen=core-setup (or dialog=core-add): Continue with nothing chosen, "this computer" with no
 //                         core found, the WSS step empty, filled, sent empty, refused (wrong code), pairing (no answer
-//                         yet), the SSH step, and the SSH step with both forwardings on
+//                         yet), the SSH step, and the SSH step with both forwardings on (ssh-folded: with its disclosure folded)
 //   cores=one|many|remote|none  the list of cores (fixtures.ts `coresView`; default one: the local core)
 //   askcore=wss           the questions and holds of dialog=… and holds=… are the WSS core's, not the active core's; the
 //                         WSS core has lists of its own (an unguarded Claude Code launch, the RDP desktop ai-win-app01
@@ -160,6 +160,8 @@
 //   dialog=core-add|core-remove|core-remove-force|core-repair  over the list of cores: adding a core, the question
 //                         before removing the WSS core, the second question when it cannot be reached (also with
 //                         unpair=fail), and pairing the core in use again (with cores=remote&link=untrusted_certificate)
+//   coremenu=<transport>  with dialog=cores: the menu of that core's row, open
+//   coredetails=<transport>|all  with dialog=cores: the closed part of that core's row (or of every row), unfolded
 //   unpair=fail           removing a core without force is refused: the core cannot be reached
 //   link=reconnecting     on the workspace: the link broke and the window links it again (try 3, 8 s pause); the
 //                         terminals and views are marked, the band counts down
@@ -610,7 +612,7 @@ function runInstall(plan: string): Promise<InstallOutcome> {
     const installed: InstallOutcome = { state: 'installed', version: F.INSTALL_VERSION, core_reports: F.INSTALL_VERSION, path }
     void (async () => {
       const uac = F.uacScenario(s)
-      const stopAt = s === 'install-running' || s === 'install-failed' ? 3 : ['install-sudo', 'install-su', 'install-cancelled', 'install-rdp-consent'].includes(s) || uac ? 2 : steps.length + 1
+      const stopAt = s === 'install-running' || s.startsWith('install-failed') ? 3 : ['install-sudo', 'install-su', 'install-cancelled', 'install-rdp-consent'].includes(s) || uac ? 2 : steps.length + 1
       for (const st of steps) if (st.id < stopAt) await doStep(st.id, st.kind)
       const at = steps.find((x) => x.id === stopAt)
       if (uac && at) return runUacInstall(plan, uac, at.id, step, (o) => installFinish?.(o), installed)
@@ -634,7 +636,7 @@ function runInstall(plan: string): Promise<InstallOutcome> {
         void emit('core-install-sudo-prompt', { plan, id: 77, host: installProbeView?.host ?? '', kind: s === 'install-su' ? 'su' : 'sudo', account: s === 'install-su' ? 'root' : 'deploy' })
         return
       }
-      if (s === 'install-failed' && at) {
+      if (s.startsWith('install-failed') && at) {
         await step(at.id, 'running')
         for (const l of ['Reading package lists...', 'Building dependency tree...', `E: Version '${F.INSTALL_VERSION}' for 'partnerit-core' was not found`]) await out(at.id, l)
         await step(at.id, 'failed', 100)
@@ -1769,7 +1771,8 @@ async function setupScenario(): Promise<void> {
     void emit('rdp-prompts', { questions: rdpPrompts }, F.coreRdp.id)
     await until(() => document.querySelector('[data-testid=rdp-prompt]'))
   }
-  if (setup === 'ssh-warn') {
+  if (setup === 'ssh-warn' || setup === 'ssh-folded') {
+    if (setup === 'ssh-warn') document.querySelector<HTMLDetailsElement>('[data-testid=core-more]')!.open = true
     document.querySelector<HTMLInputElement>('[data-testid=core-x11-choice][data-value=trusted]')?.click()
     click('core-forward-agent')
     type('core-destination', 'deploy@build-01.example.test')
@@ -1843,6 +1846,15 @@ async function installScenario(setup: string): Promise<void> {
       await until(() => document.querySelector('[data-testid=core-install-admin]'))
       type('core-install-admin', 'admin')
       return
+    case 'install-checked':
+      // The check needed a login; its answer, when one comes back to it.
+      primary()
+      await installAt('plan')
+      click('core-install-back')
+      return void (await installAt('probe', '[data-reason=checked]'))
+    case 'install-plan-routes':
+      await installAt('plan')
+      return click('core-install-route-change')
     case 'install-plan':
     case 'install-file':
     case 'install-instructions':
@@ -1914,9 +1926,22 @@ async function installScenario(setup: string): Promise<void> {
     click('core-install-cancel')
   }
   await installAt('outcome')
+  // Back in the plan after a run that stopped half way.
+  if (setup === 'install-failed-plan') {
+    click('core-install-show-plan')
+    await installAt('plan')
+  }
 }
 
 /** The list of cores in the settings and its questions (`dialog=cores`, `core-add`, `core-remove…`, `core-repair`). */
+/** Opens the menu of a core's row as a person does: with its button in view, and time to see it before an item is chosen. */
+async function openRowMenu(row: HTMLElement | null): Promise<void> {
+  const button = row?.querySelector<HTMLElement>('[data-testid=core-row-menu]')
+  button?.scrollIntoView({ block: 'nearest' })
+  button?.click()
+  await nextTick()
+}
+
 async function coresScenario(): Promise<void> {
   if (!dialog || !(dialog === 'cores' || dialog.startsWith('core-'))) return
   if (dialog === 'core-question') {
@@ -1944,8 +1969,14 @@ async function coresScenario(): Promise<void> {
     await setupScenario()
   }
   if (dialog === 'core-repair') click('core-repair')
+  // coremenu=<transport>: the menu of that core's row, open; coredetails=<transport>|all: the closed part, unfolded.
+  const menuOf = q.get('coremenu')
+  if (menuOf) await openRowMenu(document.querySelector<HTMLElement>(`[data-testid=core-row][data-transport=${menuOf}]`))
+  const detailsOf = q.get('coredetails')
+  for (const d of detailsOf ? document.querySelectorAll<HTMLDetailsElement>(`[data-testid=core-row]${detailsOf === 'all' ? '' : `[data-transport=${detailsOf}]`} [data-testid=core-row-details]`) : []) d.open = true
   if (dialog === 'core-forwarding') {
-    document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=ssh] [data-testid=core-forwarding-entry]')?.click()
+    await openRowMenu(document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=ssh]'))
+    pressInRowMenu(document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=ssh]'), 'core-forwarding-entry')
     await until(() => document.querySelector('[data-testid=core-forwarding]'))
     if (q.get('relink') === '1') {
       document.querySelector<HTMLInputElement>('[data-testid=core-x11-choice][data-value=untrusted]')?.click()
@@ -1955,7 +1986,8 @@ async function coresScenario(): Promise<void> {
     }
   }
   if (dialog === 'core-stop') {
-    document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss] [data-testid=core-stop-entry]')?.click()
+    await openRowMenu(document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss]'))
+    pressInRowMenu(document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss]'), 'core-stop-entry')
     await until(() => document.querySelector('[data-testid=core-stop]'))
     if (q.get('stop') === 'refused' || q.get('stop') === 'done') {
       click('core-stop-ok')
@@ -1963,7 +1995,8 @@ async function coresScenario(): Promise<void> {
     }
   }
   if (dialog === 'core-remove' || dialog === 'core-remove-force') {
-    document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss] [data-testid=core-remove-entry]')?.click()
+    await openRowMenu(document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss]'))
+    pressInRowMenu(document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss]'), 'core-remove-entry')
     await until(() => document.querySelector('[data-testid=core-remove]'))
     if (dialog === 'core-remove-force') {
       click('core-remove-ok')

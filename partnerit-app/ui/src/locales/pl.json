@@ -1339,7 +1339,9 @@
   "common": {
     "loading": "Wczytywanie…",
     "optional": "(opcjonalnie)",
-    "moreActions": "Więcej czynności: {of}"
+    "moreActions": "Więcej czynności: {of}",
+    "steps": "Kroki",
+    "stepDone": "gotowe"
   },
   "shell": {
     "tabs": "Terminale",
@@ -2284,15 +2286,14 @@
     },
     "list": {
       "legend": "Rdzenie PartnerIT",
-      "hint": "Okno może być połączone z kilkoma rdzeniami naraz. Używany rdzeń to ten, którego sesje, agentów i systemy okno pokazuje; każda karta zostaje przy rdzeniu, na którym ją otwarto.",
+      "hint": "Okno pokazuje sesje, agentów i systemy jednego rdzenia naraz: używanego. Połączenia z pozostałymi rdzeniami i ich karty zostają otwarte.",
       "unread": "Nie udało się odczytać listy rdzeni.",
-      "inUse": "w użyciu",
+      "inUse": "używany",
       "use": "Użyj",
       "switching": "Przełączanie…",
       "remove": "Usuń…",
       "repair": "Sparuj ponownie…",
       "add": "Dodaj rdzeń…",
-      "switchHint": "Gdy użyjesz innego rdzenia, połączenia z pozostałymi zostają: ich karty są dalej otwarte, a praca toczy się dalej.",
       "switched": "Okno używa teraz rdzenia „{name}”.",
       "removed": "Usunięto „{name}”, a klucz okna został tam unieważniony.",
       "removedKept": "Usunięto „{name}” z listy.",
@@ -2313,7 +2314,7 @@
       "atStart": "Łączony przy każdym uruchomieniu okna",
       "switchedLocal": "Okno używa teraz rdzenia na tym komputerze.",
       "atStartSwitch": "Łącz przy każdym uruchomieniu okna",
-      "atStartHint": "Łączenie przy każdym uruchomieniu działa od następnego uruchomienia okna; otwarte teraz połączenia zostają bez zmian.",
+      "atStartHint": "Działa od następnego uruchomienia okna. Otwarte teraz połączenie zostaje bez zmian.",
       "atStartSaved": "Z „{name}” okno połączy się przy każdym uruchomieniu, począwszy od następnego.",
       "whenUsedSaved": "Od następnego uruchomienia okna z „{name}” okno połączy się dopiero wtedy, gdy go użyjesz.",
       "webLocal": {
@@ -2322,6 +2323,14 @@
         "tradeoff": "Strony działają płynniej, ale agenci mogą z nich korzystać tylko wtedy, gdy to okno jest połączone z rdzeniem.",
         "onSaved": "Strony WWW rdzenia „{name}” będą się otwierać w przeglądarce na tym komputerze. Otwarte teraz sesje zostają tam, gdzie działają.",
         "offSaved": "Strony WWW rdzenia „{name}” będą się otwierać w przeglądarce na komputerze rdzenia. Otwarte teraz sesje zostają tam, gdzie działają."
+      },
+      "useTip": "Pokaż sesje, agentów i systemy tego rdzenia",
+      "useTipLink": "Połącz się z tym rdzeniem i pokaż jego sesje, agentów i systemy",
+      "details": {
+        "local": "Łączenie przy uruchomieniu",
+        "localClis": "Łączenie przy uruchomieniu, CLI agentów",
+        "remote": "Łączenie przy uruchomieniu, strony WWW",
+        "remoteClis": "Łączenie przy uruchomieniu, strony WWW, CLI agentów"
       }
     },
     "register": {
@@ -2362,7 +2371,7 @@
         "accountHint": "Konto, na którym działa rdzeń, na przykład operator",
         "accountMissing": "Podaj konto, na którym działa rdzeń.",
         "nameHint": "Widoczna na liście rdzeni. Gdy pole jest puste: konto{'@'}jumphost.",
-        "more": "Opcje połączenia",
+        "more": "Nazwa, port i proxy",
         "port": "Port",
         "portHint": "7443, chyba że administrator jumphosta podał inny.",
         "proxy": "Jumphost stoi za proxy, które kończy TLS",
@@ -2386,7 +2395,8 @@
         "nameHint": "Widoczna na liście rdzeni. Gdy pole jest puste: cel.",
         "forwarding": "Przekazywanie",
         "agent": "Przekazuj agenta SSH",
-        "agentHint": "Każdy, kto ma roota na jumphoście, może używać Twoich kluczy SSH, dopóki połączenie jest otwarte."
+        "agentHint": "Każdy, kto ma roota na jumphoście, może używać Twoich kluczy SSH, dopóki połączenie jest otwarte.",
+        "more": "Opcje, nazwa i przekazywanie"
       },
       "back": "Wstecz",
       "cancel": "Anuluj",
@@ -2394,8 +2404,8 @@
         "choose": "Dalej",
         "local": "Szukaj rdzenia",
         "wss": "Sparuj i dodaj",
-        "ssh": "Dodaj rdzeń",
-        "rdp": "Dodaj rdzeń"
+        "ssh": "Sprawdź i dodaj",
+        "rdp": "Sprawdź i dodaj"
       },
       "busy": {
         "detect": "Szukanie rdzenia na tym komputerze…",
@@ -2403,7 +2413,8 @@
         "add": "Dodawanie rdzenia…",
         "link": "Łączenie z rdzeniem przez SSH… Jeśli ssh poprosi o hasło, kod albo potwierdzenie klucza jumphosta, otworzy się okno z pytaniem.",
         "rdpLink": "Łączenie z rdzeniem przez RDP… Otworzy się okno z pytaniem o hasło do konta, a za pierwszym razem także o certyfikat komputera.",
-        "probe": "Sprawdzanie, czy na {host} jest zainstalowany partnerit-core…"
+        "probe": "Sprawdzanie, czy na {host} jest zainstalowany partnerit-core…",
+        "rdpLinkSignedIn": "Łączenie z rdzeniem przez logowanie użyte do sprawdzenia… Jeśli Windows zapyta ponownie, otworzy się okno z pytaniem."
       },
       "repair": {
         "title": "Ponowne parowanie z „{name}”",
@@ -2424,13 +2435,14 @@
         "accountInvalid": "Konto Windows ma postać użytkownik albo DOMENA\\użytkownik, bez znaków takich jak / : * ? \" < > |.",
         "nameHint": "Widoczna na liście rdzeni. Jeśli zostawisz puste: konto{'@'}komputer.",
         "portHint": "3389, chyba że administrator komputera podał Ci inny.",
-        "takeover": "Połączenie przejmuje sesję Windows tego konta. Jeśli ktoś jest zalogowany na to konto przy tym komputerze, jego ekran zostanie zablokowany, a sesja będzie działać dalej w połączeniu."
+        "takeover": "Połączenie przejmuje sesję Windows tego konta. Jeśli ktoś jest zalogowany na to konto przy tym komputerze, jego ekran zostanie zablokowany, a sesja będzie działać dalej w połączeniu.",
+        "more": "Nazwa i port"
       }
     },
     "remove": {
       "title": "Usunąć rdzeń „{name}”?",
       "address": "Adres:",
-      "revokes": "Okno najpierw unieważni swój klucz na tym rdzeniu. Aby znów się z nim połączyć, trzeba będzie sparować okno ponownie.",
+      "revokes": "Okno najpierw unieważni swój klucz na tym rdzeniu.",
       "workStays": "Terminale, sesje i agenci działający na tym rdzeniu nie zostaną zakończeni: działają tam dalej.",
       "active": "To jest używany rdzeń. Okno przejdzie wtedy na inny rdzeń z listy albo poprosi o dodanie nowego.",
       "cancel": "Anuluj",
@@ -2441,7 +2453,12 @@
       "forceBefore": "Jeśli mimo to go usuniesz, rdzeń nadal będzie akceptował klucz tego okna, dopóki ktoś nie uruchomi polecenia",
       "forceAfter": "na tamtym komputerze.",
       "forceOk": "Usuń mimo to",
-      "scroll": "Co oznacza usunięcie"
+      "scroll": "Co oznacza usunięcie",
+      "again": {
+        "wss": "Aby znów się z nim połączyć, trzeba będzie nowego kodu parowania z tamtego komputera.",
+        "ssh": "Aby znów się z nim połączyć, wystarczy dodać go ponownie: sparuje się przez logowanie SSH, bez kodu.",
+        "rdp": "Aby znów się z nim połączyć, wystarczy dodać go ponownie: sparuje się przez logowanie do Windows, bez kodu."
+      }
     },
     "question": {
       "pairing": {
@@ -2661,7 +2678,7 @@
         },
         "rdp_check": {
           "title": "Sprawdzić partnerit-core na {host}?",
-          "intro": "Pulpit zdalny na {host} odpowiada. PartnerIT może raz zalogować się jako {account}, sprawdzić, czy jest tam partnerit-core {version}, i zainstalować go, jeśli go brakuje. Windows zapyta o hasło konta przy tym logowaniu i ponownie przy łączeniu z rdzeniem.",
+          "intro": "Pulpit zdalny na {host} odpowiada. PartnerIT może zalogować się jako {account}, sprawdzić, czy jest tam partnerit-core {version}, i zainstalować go, jeśli go brakuje. Windows zapyta o hasło konta raz: instalacja i połączenie z rdzeniem użyją tego samego logowania.",
           "primary": "Zaloguj i sprawdź"
         },
         "rdp_unreachable": {
@@ -2678,6 +2695,11 @@
         "code": {
           "probe_timed_out": "{host} nie odpowiedział na sprawdzenie w wyznaczonym czasie.",
           "ssh_failed": "ssh nie zalogował się do {host}."
+        },
+        "checked": {
+          "title": "Sprawdzono {host}",
+          "intro": "Potrzebny jest tu partnerit-core {version}. Przejdź dalej z tym, co wykazało sprawdzenie, albo sprawdź ponownie.",
+          "primary": "Dalej"
         }
       },
       "question": {
@@ -2771,7 +2793,11 @@
         "recommended": "(zalecane)",
         "commands": "Polecenia ({n})",
         "condition": "Tylko jeśli:",
-        "submit": "Zainstaluj"
+        "submit": "Zainstaluj",
+        "source": "Źródło pliku",
+        "changeWho": "Zmień, dla kogo instalować",
+        "changeSource": "Zmień źródło pliku",
+        "changeDone": "Ukryj wybór"
       },
       "route": {
         "repository": {
@@ -2902,7 +2928,8 @@
           "title": "partnerit-core {version} jest zainstalowany na {host}",
           "intro": "Teraz PartnerIT doda rdzeń i połączy się z nim.",
           "introAt": "Zainstalowano w {path}. Teraz PartnerIT doda rdzeń i połączy się z nim.",
-          "add": "Dodaj rdzeń"
+          "add": "Dodaj rdzeń",
+          "form": "Wróć do adresu"
         },
         "failed": {
           "title": "Instalacja na {host} nie została dokończona"
@@ -2982,7 +3009,19 @@
         "opening": "Otwieranie sesji na {host}…",
         "keys": "Każdy klawisz trafia do sesji, także Tab i Escape. Ctrl+F6 opuszcza sesję; instalację przerywa tylko „Anuluj instalację”.",
         "accepted": "Okno UAC zostało zaakceptowane. Trwa instalacja dla wszystkich użytkowników."
-      }
+      },
+      "already": "Na {host} instalacja już działała. Ukończone tam kroki: {steps}. Powrót ich nie cofa.",
+      "close": "Zamknij"
+    },
+    "steps": {
+      "where": "Miejsce",
+      "computer": "Komputer",
+      "pair": "Parowanie",
+      "check": "Sprawdzenie",
+      "who": "Dla kogo",
+      "plan": "Plan",
+      "byHand": "Ręcznie",
+      "install": "Instalacja"
     }
   },
   "coreLink": {

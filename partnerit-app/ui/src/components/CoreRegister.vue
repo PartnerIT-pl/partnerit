@@ -7,7 +7,11 @@
 // person leaves it after typing and again on submit, typing only clears its error, and a failed submit puts the
 // keyboard on the first field in error. The submit button is never disabled to block the checks; it is disabled while
 // the pairing runs, so the code is not sent twice. The checks repeat the window's (src-tauri/src/cores.rs), which
-// decides. Multi-step: Back keeps what was typed, and a new step puts the keyboard on its heading.
+// decides. Multi-step: the steps known so far stand above the heading (ui/StepTrail.vue), Back goes one step and keeps
+// what was typed (except the pairing code, below), and a new step puts the keyboard on its heading.
+//
+// A step asks first for what it cannot do without and whether the core is linked at every start. The rest has a default
+// and is under a disclosure named after its content, open when a value in it is not the default.
 //
 // The pairing code (forms/sms-otp-form): one text field, not one box per character, in the monospace font and grouped
 // as the core shows it (`ABCD-EFGH-JKMN-PQRS`); paste works; the hint is above the field. The code is read from the
@@ -15,7 +19,7 @@
 // after the pairing, and never logged. A code that fails is typed again.
 //
 // A Windows computer over RDP: the computer, the Windows account (`user` or `DOMAIN\user`) and the port under
-// "Connection options". The window signs in to the account's session and links the core there; it asks for the
+// the disclosure. The window signs in to the account's session and links the core there; it asks for the
 // computer's certificate and the account's password in its RDP question dialog (RdpPromptDialog.vue), which opens over
 // this form. Linking takes over the account's Windows session, so the step says that before it is sent: someone
 // signed in to that account at the computer itself loses the screen to the link.
@@ -23,7 +27,8 @@
 // Installing the core: when the SSH or RDP step is sent, the window first checks the computer quietly
 // (`core_install_probe`: whether its ports answer, and an SSH login that asks nothing). When the right core is there the
 // core is added at once, as before; otherwise CoreInstall.vue takes the step's place and leads to installing
-// partnerit-core there (owner's request, 2026-12-14). Its Back comes back to the step with what was typed; its "add"
+// partnerit-core there (owner's request, 2026-12-14). Back from its first stage comes back to the step with what was
+// typed, and with a note of what an installation already did on that computer, which Back does not undo; its "add"
 // goes on with the adding as before. A destination the check cannot take (probe.rs `valid_host`) is added unchecked.
 // Over RDP the window kept the check's connection (job-ds8r): the core is registered with exactly the computer, port and
 // account of the check, so its first link takes that connection and Windows does not ask for the password again; the
@@ -42,6 +47,7 @@ import CoreForwardingFields, { type X11Choice } from './CoreForwardingFields.vue
 import SshLinkNotice from './SshLinkNotice.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
+import StepTrail from './ui/StepTrail.vue'
 import LoadingState from './ui/LoadingState.vue'
 
 type Kind = 'local' | 'wss' | 'ssh' | 'rdp'
@@ -62,7 +68,8 @@ const props = withDefaults(
   }>(),
   { inDialog: false, activate: false, start: 'choose', preset: undefined, titleId: 'core-register-title' },
 )
-const emit = defineEmits<{ done: [view: CoresView]; cancel: [] }>()
+/** `first`: whether the first step, where the core runs, is shown. */
+const emit = defineEmits<{ done: [view: CoresView]; cancel: []; first: [shown: boolean] }>()
 const { t, te } = useI18n()
 
 const KINDS: { kind: Kind; icon: IconName }[] = [
@@ -81,6 +88,12 @@ const missing = ref(false)
 const busy = ref<null | 'detect' | 'pair' | 'add' | 'link' | 'rdpLink' | 'probe'>(null)
 /** The installation view in the step's place, after a check that found no core of the window's version. */
 const installing = ref<{ transport: 'ssh' | 'rdp'; target: { host: string; user?: string; port?: number; rdpPort?: number; options?: string[] }; probe: InstallProbe; account?: string } | null>(null)
+/** The administrator's account typed in an installation one came back from, for the same computer. */
+const adminTyped = ref<{ host: string; account: string } | null>(null)
+/** What an installation one came back from already did, and on which computer: going back undoes nothing. */
+const alreadyDone = ref<{ host: string; steps: string[] } | null>(null)
+/** The link of a core added after the check takes the check's RDP sign-in, so Windows asks for nothing again. */
+const signedIn = ref(false)
 /** The computer being checked, for the busy line. */
 const probing = ref('')
 const notFound = ref(false)
@@ -103,7 +116,8 @@ const edited = new Set<FieldName>()
 const heading = ref<HTMLElement | null>(null)
 const choices = ref<HTMLElement | null>(null)
 const codeField = ref<HTMLInputElement | null>(null)
-const more = ref<HTMLDetailsElement | null>(null)
+/** The step's disclosure is open: set when the step is shown, then the person's. */
+const moreOpen = ref(false)
 const problemEl = ref<HTMLElement | null>(null)
 
 const headingTag = computed(() => (props.inDialog ? 'h2' : 'h1'))
@@ -179,6 +193,8 @@ function check(field: FieldName, submitting: boolean): string | null {
   }
 }
 
+const onMore = (e: Event) => (moreOpen.value = (e.target as HTMLDetailsElement).open)
+
 function onInput(field: FieldName): void {
   edited.add(field)
   delete errors[field]
@@ -219,8 +235,19 @@ async function checkAll(fields: FieldName[]): Promise<boolean> {
   return false
 }
 
+/** The fields under the step's disclosure. */
+const IN_MORE: FieldName[] = ['name', 'port', 'options', 'sshName', 'rdpPort', 'rdpName']
+/** Whether something under the step's disclosure is not the default. */
+function moreUsed(s: Step): boolean {
+  if (s === 'wss') return Boolean(wss.name.trim()) || wss.port !== '7443' || wss.behindProxy
+  if (s === 'ssh') return Boolean(ssh.name.trim() || ssh.options.trim()) || ssh.x11 !== 'off' || ssh.agent
+  if (s === 'rdp') return Boolean(rdp.name.trim()) || rdp.port !== '3389'
+  return false
+}
+moreOpen.value = moreUsed(step.value)
+
 async function focusField(f: FieldName): Promise<void> {
-  if ((f === 'port' || f === 'rdpPort') && more.value) more.value.open = true
+  if (IN_MORE.includes(f)) moreOpen.value = true
   await nextTick()
   document.getElementById(`core-${f}`)?.focus()
 }
@@ -236,6 +263,7 @@ async function showProblem(text: string): Promise<void> {
 async function goTo(next: Step): Promise<void> {
   step.value = next
   problem.value = null
+  moreOpen.value = moreUsed(next)
   await nextTick()
   heading.value?.focus()
 }
@@ -420,6 +448,8 @@ async function addRdp(checked?: { host: string; port: number; account: string })
   }
 }
 
+const busyText = computed(() => (busy.value ? t(`cores.register.busy.${busy.value === 'rdpLink' && signedIn.value ? 'rdpLinkSignedIn' : busy.value}`, { host: probing.value }) : ''))
+
 // The keyboard was on the submit button, which is disabled while the core is linked: when a question of ssh closes,
 // it comes back to the line that says the link is being made, not to the page's body.
 const busyEl = ref<HTMLElement | null>(null)
@@ -458,20 +488,30 @@ function submit(): void {
 async function installedAdd(probe: string | null): Promise<void> {
   const was = installing.value
   installing.value = null
+  moreOpen.value = moreUsed(step.value)
+  signedIn.value = probe !== null && was?.transport === 'rdp'
   await nextTick()
   const added =
     was?.transport === 'rdp' && was.account
       ? await addRdp({ host: was.target.host, port: was.target.rdpPort ?? Number(rdp.port.trim()), account: was.account })
       : await addSsh()
+  signedIn.value = false
   if (!added && probe) void installApi.close(probe).catch(() => undefined)
 }
 
-/** The installation view's Back: the step again, with what was typed and the keyboard on its heading. */
-async function installBack(): Promise<void> {
+/** Back from the installation view: the step again, with what was typed and the keyboard on its heading. */
+async function installBack(left: { admin: string; done: string[] }): Promise<void> {
+  const host = installing.value?.target.host ?? ''
+  adminTyped.value = left.admin ? { host, account: left.admin } : null
+  if (left.done.length) alreadyDone.value = { host, steps: left.done }
   installing.value = null
+  moreOpen.value = moreUsed(step.value)
   await nextTick()
   heading.value?.focus()
 }
+
+// The first-start screen says why there is no core only on the first step.
+watch([step, installing], () => emit('first', step.value === 'choose' && !installing.value))
 
 // Pairing a known core again (a preset address on the WSS step) says so, with the core's name.
 const repairing = computed(() => Boolean(props.preset) && step.value === 'wss')
@@ -480,6 +520,8 @@ const title = computed(() =>
     ? t('cores.register.repair.title', { name: props.preset?.name || props.preset?.host || '' })
     : t(`cores.register.${step.value}.title`),
 )
+/** The steps known now: what the check of the computer leads to is known only after it. */
+const trail = computed(() => (props.start !== 'choose' || step.value === 'choose' ? null : [t('cores.steps.where'), t(step.value === 'wss' ? 'cores.steps.pair' : 'cores.steps.computer')]))
 </script>
 
 <template>
@@ -491,16 +533,25 @@ const title = computed(() =>
     :account="installing.account"
     :heading-tag="headingTag"
     :title-id="titleId"
+    :in-dialog="inDialog"
+    :admin="adminTyped?.host === installing.target.host ? adminTyped.account : undefined"
+    :done="alreadyDone?.host === installing.target.host ? alreadyDone.steps : undefined"
+    @cancel="emit('cancel')"
     @add="installedAdd"
     @back="installBack"
   />
   <form v-else class="core-register" novalidate :data-step="step" data-testid="core-register" :aria-busy="busy ? 'true' : undefined" @submit.prevent="submit">
     <header class="core-register-head">
+      <StepTrail v-if="trail" :steps="trail" :current="1" />
       <!-- In a dialog the choice step opens with the keyboard on its heading too: a ring on the first way would read as
            a choice already made (as on the first-start screen). -->
       <component :is="headingTag" :id="titleId" ref="heading" tabindex="-1" :autofocus="inDialog && step === 'choose'" data-testid="core-register-title">{{ title }}</component>
       <p v-if="step !== 'choose'" class="muted">{{ repairing ? t('cores.register.repair.intro') : t(`cores.register.${step}.intro`) }}</p>
     </header>
+
+    <p v-if="alreadyDone && step !== 'choose'" class="message" data-tone="info" data-testid="core-register-already">
+      <Icon name="info" /><span>{{ t('cores.install.already', { host: alreadyDone.host, steps: alreadyDone.steps.join(', ') }) }}</span>
+    </p>
 
     <!-- 1. Where the core runs: a radio group (forms/forms: 2 to 5 options as visible radio buttons). -->
     <template v-if="step === 'choose'">
@@ -598,23 +649,6 @@ const title = computed(() =>
         />
         </template>
       </FormField>
-      <FormField id="core-name" :label="t('cores.register.name')" optional :hint="t('cores.register.wss.nameHint')" :error="errors.name" error-testid="core-name-error">
-        <template #default="{ describedby, invalid }">
-          <input
-            id="core-name"
-            v-model="wss.name"
-            class="input"
-            type="text"
-            name="core-name"
-            autocomplete="off"
-            :aria-describedby="describedby"
-            :aria-invalid="invalid"
-            data-testid="core-name"
-            @input="onInput('name')"
-            @blur="onBlur('name')"
-          />
-        </template>
-      </FormField>
       <div class="setting-choice">
         <label class="choice">
           <input v-model="wss.connectAtStart" type="checkbox" aria-describedby="core-at-start-hint" data-testid="core-connect-at-start" />
@@ -622,9 +656,26 @@ const title = computed(() =>
         </label>
         <p id="core-at-start-hint" class="field-hint">{{ t('cores.register.atStartHint') }}</p>
       </div>
-      <details ref="more" class="core-more" :open="wss.port !== '7443' || wss.behindProxy || undefined">
+      <details class="core-more" :open="moreOpen" data-testid="core-more" @toggle="onMore">
         <summary>{{ t('cores.register.wss.more') }}</summary>
         <div class="core-more-body">
+          <FormField id="core-name" :label="t('cores.register.name')" optional :hint="t('cores.register.wss.nameHint')" :error="errors.name" error-testid="core-name-error">
+            <template #default="{ describedby, invalid }">
+              <input
+                id="core-name"
+                v-model="wss.name"
+                class="input"
+                type="text"
+                name="core-name"
+                autocomplete="off"
+                :aria-describedby="describedby"
+                :aria-invalid="invalid"
+                data-testid="core-name"
+                @input="onInput('name')"
+                @blur="onBlur('name')"
+              />
+            </template>
+          </FormField>
           <FormField id="core-port" :label="t('cores.register.wss.port')" :hint="t('cores.register.wss.portHint')" :error="errors.port" error-testid="core-port-error">
             <template #default="{ describedby, invalid }">
               <input
@@ -701,23 +752,6 @@ const title = computed(() =>
         </FormField>
       </div>
       <p class="message" data-tone="warning" data-testid="core-rdp-takeover"><Icon name="alert" /><span>{{ t('cores.register.rdp.takeover') }}</span></p>
-      <FormField id="core-rdpName" :label="t('cores.register.name')" optional :hint="t('cores.register.rdp.nameHint')" :error="errors.rdpName" error-testid="core-rdp-name-error">
-        <template #default="{ describedby, invalid }">
-          <input
-            id="core-rdpName"
-            v-model="rdp.name"
-            class="input"
-            type="text"
-            name="core-rdp-name"
-            autocomplete="off"
-            :aria-describedby="describedby"
-            :aria-invalid="invalid"
-            data-testid="core-rdp-name"
-            @input="onInput('rdpName')"
-            @blur="onBlur('rdpName')"
-          />
-        </template>
-      </FormField>
       <div class="setting-choice">
         <label class="choice">
           <input v-model="rdp.connectAtStart" type="checkbox" aria-describedby="core-rdp-at-start-hint" data-testid="core-connect-at-start" />
@@ -725,9 +759,26 @@ const title = computed(() =>
         </label>
         <p id="core-rdp-at-start-hint" class="field-hint">{{ t('cores.register.atStartHint') }}</p>
       </div>
-      <details ref="more" class="core-more" :open="rdp.port !== '3389' || undefined">
-        <summary>{{ t('cores.register.wss.more') }}</summary>
+      <details class="core-more" :open="moreOpen" data-testid="core-more" @toggle="onMore">
+        <summary>{{ t('cores.register.rdp.more') }}</summary>
         <div class="core-more-body">
+          <FormField id="core-rdpName" :label="t('cores.register.name')" optional :hint="t('cores.register.rdp.nameHint')" :error="errors.rdpName" error-testid="core-rdp-name-error">
+            <template #default="{ describedby, invalid }">
+              <input
+                id="core-rdpName"
+                v-model="rdp.name"
+                class="input"
+                type="text"
+                name="core-rdp-name"
+                autocomplete="off"
+                :aria-describedby="describedby"
+                :aria-invalid="invalid"
+                data-testid="core-rdp-name"
+                @input="onInput('rdpName')"
+                @blur="onBlur('rdpName')"
+              />
+            </template>
+          </FormField>
           <FormField id="core-rdpPort" :label="t('cores.register.wss.port')" :hint="t('cores.register.rdp.portHint')" :error="errors.rdpPort" error-testid="core-rdp-port-error">
             <template #default="{ describedby, invalid }">
               <input
@@ -773,43 +824,6 @@ const title = computed(() =>
           />
         </template>
       </FormField>
-      <FormField id="core-options" :label="t('cores.register.ssh.options')" optional :hint="t('cores.register.ssh.optionsHint')" :error="errors.options" error-testid="core-options-error">
-        <template #default="{ describedby, invalid }">
-          <textarea
-            id="core-options"
-            v-model="ssh.options"
-            class="input mono"
-            rows="2"
-            name="core-options"
-            autocomplete="off"
-            autocapitalize="none"
-            autocorrect="off"
-            spellcheck="false"
-            :aria-describedby="describedby"
-            :aria-invalid="invalid"
-            data-testid="core-options"
-            @input="onInput('options')"
-            @blur="onBlur('options')"
-          ></textarea>
-        </template>
-      </FormField>
-      <FormField id="core-sshName" :label="t('cores.register.name')" optional :hint="t('cores.register.ssh.nameHint')" :error="errors.sshName" error-testid="core-ssh-name-error">
-        <template #default="{ describedby, invalid }">
-          <input
-            id="core-sshName"
-            v-model="ssh.name"
-            class="input"
-            type="text"
-            name="core-ssh-name"
-            autocomplete="off"
-            :aria-describedby="describedby"
-            :aria-invalid="invalid"
-            data-testid="core-ssh-name"
-            @input="onInput('sshName')"
-            @blur="onBlur('sshName')"
-          />
-        </template>
-      </FormField>
       <div class="setting-choice">
         <label class="choice">
           <input v-model="ssh.connectAtStart" type="checkbox" aria-describedby="core-ssh-at-start-hint" data-testid="core-connect-at-start" />
@@ -817,15 +831,61 @@ const title = computed(() =>
         </label>
         <p id="core-ssh-at-start-hint" class="field-hint">{{ t('cores.register.atStartHint') }}</p>
       </div>
-      <CoreForwardingFields v-model:x11="ssh.x11" v-model:agent="ssh.agent" id-base="core-register" />
+      <details class="core-more" :open="moreOpen" data-testid="core-more" @toggle="onMore">
+        <summary>{{ t('cores.register.ssh.more') }}</summary>
+        <div class="core-more-body">
+          <FormField id="core-options" :label="t('cores.register.ssh.options')" optional :hint="t('cores.register.ssh.optionsHint')" :error="errors.options" error-testid="core-options-error">
+            <template #default="{ describedby, invalid }">
+              <textarea
+                id="core-options"
+                v-model="ssh.options"
+                class="input mono"
+                rows="2"
+                name="core-options"
+                autocomplete="off"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                :aria-describedby="describedby"
+                :aria-invalid="invalid"
+                data-testid="core-options"
+                @input="onInput('options')"
+                @blur="onBlur('options')"
+              ></textarea>
+            </template>
+          </FormField>
+          <FormField id="core-sshName" :label="t('cores.register.name')" optional :hint="t('cores.register.ssh.nameHint')" :error="errors.sshName" error-testid="core-ssh-name-error">
+            <template #default="{ describedby, invalid }">
+              <input
+                id="core-sshName"
+                v-model="ssh.name"
+                class="input"
+                type="text"
+                name="core-ssh-name"
+                autocomplete="off"
+                :aria-describedby="describedby"
+                :aria-invalid="invalid"
+                data-testid="core-ssh-name"
+                @input="onInput('sshName')"
+                @blur="onBlur('sshName')"
+              />
+            </template>
+          </FormField>
+          <CoreForwardingFields v-model:x11="ssh.x11" v-model:agent="ssh.agent" id-base="core-register" />
+        </div>
+      </details>
+      <!-- Folded, the disclosure does not hide what gives the jumphost something of this computer. -->
+      <p v-if="!moreOpen && (ssh.agent || ssh.x11 === 'trusted')" class="field-hint" data-tone="warning" data-testid="core-forwarding-folded">
+        <Icon name="alert" /><span>{{ t(`cores.list.forwards.${ssh.agent && ssh.x11 !== 'off' ? 'both' : ssh.agent ? 'agent' : 'x11'}${ssh.x11 === 'trusted' ? 'Trusted' : ''}`) }}</span>
+      </p>
     </template>
 
     <p v-if="problem" ref="problemEl" class="message" data-tone="danger" role="alert" tabindex="-1" data-testid="core-register-problem">
       <Icon name="alert" /><span>{{ problem }}</span>
     </p>
     <div v-if="busy" ref="busyEl" class="core-register-busy" role="status" tabindex="-1" data-testid="core-register-busy" :data-busy="busy">
-      <LoadingState :label="t(`cores.register.busy.${busy}`, { host: probing })" />
-      <span>{{ t(`cores.register.busy.${busy}`, { host: probing }) }}</span>
+      <LoadingState :label="busyText" />
+      <span>{{ busyText }}</span>
     </div>
     <SshLinkNotice v-if="busy === 'link'" />
 

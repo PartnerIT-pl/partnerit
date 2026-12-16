@@ -6,7 +6,7 @@
 // Usage (from partnerit-app/ui, under the memory cap):
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs [--only <substring>] [--keys <substring>] [--no-shots] [--no-keys]
 //   (--only keeps the screenshots whose name contains the text, or one of several separated by
-//   commas, --keys the groups of keyboard checks whose title does)
+//   commas, --keys the groups of keyboard checks whose title does; a text that matches no group is a failure)
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced]
 // Writes PNG files to partnerit-app/tmp/ui-preview/ (git-ignored).
 //
@@ -857,7 +857,11 @@ const VIEWS = [
   ['core-setup-wss-wrong', 'screen=core-setup&setup=wss-wrong'],
   ['core-setup-pairing', 'screen=core-setup&setup=pairing'],
   ['core-setup-ssh', 'screen=core-setup&setup=ssh-warn'],
+  ['core-setup-ssh-folded', 'screen=core-setup&setup=ssh-folded'],
+  ['core-setup-ssh-empty', 'screen=core-setup&setup=ssh'],
   ['cores-list', 'dialog=cores&cores=many'],
+  ['cores-list-menu', 'dialog=cores&cores=ssh&coremenu=ssh'],
+  ['cores-list-details', 'dialog=cores&cores=ssh&coredetails=ssh'],
   ['cores-list-failed', 'screen=login&dialog=cores&cores=remote&link=untrusted_certificate'],
   ['core-add', 'dialog=core-add&cores=many'],
   ['core-add-wss', 'dialog=core-add&cores=many&setup=wss-filled'],
@@ -925,8 +929,8 @@ const VIEWS = [
   ['login-logout', 'screen=login&notice=logout'],
   ['login-needs-core', 'screen=login&notice=core_needs_login&cores=many'],
   ['login-view-failed', 'screen=login&problem=login_view_failed'],
-  ['cores-list-login', 'dialog=cores&cores=many&login=through&clis=mixed'],
-  ['cores-list-clis-missing', 'dialog=cores&clis=missing'],
+  ['cores-list-login', 'dialog=cores&cores=many&login=through&clis=mixed&coredetails=all'],
+  ['cores-list-clis-missing', 'dialog=cores&clis=missing&coredetails=all'],
   ['account-menu-through', 'menu=account&cores=many&login=through&account=long'],
   ['agent-start-clis', 'dialog=agent&clis=missing'],
   // An empty directory is the core's shared PartnerIT folder (job-1tvn): its path under the field, not yet created on a
@@ -942,7 +946,7 @@ const VIEWS = [
   ['clis5-start-mixed', 'dialog=agent&clis=mixed'],
   ['clis5-start-pi', 'dialog=agent&clis=pi'],
   ['clis5-start-opencode', 'dialog=agent&clis=opencode'],
-  ['clis5-cores-mixed', 'dialog=cores&clis=mixed'],
+  ['clis5-cores-mixed', 'dialog=cores&clis=mixed&coredetails=all'],
   ['clis5-refused-keyring', 'tab=3&agentcli=codex&agenterror=keyring'],
   ['clis5-refused-hooks', 'tab=3&agentcli=codex&agenterror=codexhooks'],
   ['clis5-refused-pi', 'tab=3&agentcli=pi&agenterror=notloggedin'],
@@ -970,7 +974,7 @@ const VIEWS = [
   // X11 forwarding of an SSH core (job-4lj.111): the three choices in the registration, the row with X11 forwarded or
   // without a display, the dialog that changes it (trusted chosen), the offer to link again, the workspace's notice.
   ['x11-register', 'screen=core-setup&setup=ssh-warn'],
-  ['x11-row-forwarded', 'dialog=cores&cores=ssh&x11=forwarded'],
+  ['x11-row-forwarded', 'dialog=cores&cores=ssh&x11=forwarded&coredetails=ssh'],
   ['x11-row-nodisplay', 'dialog=cores&cores=ssh&x11=nodisplay'],
   ['x11-dialog', 'dialog=core-forwarding&cores=ssh&x11=nodisplay-trusted'],
   ['x11-relink', 'dialog=core-forwarding&cores=ssh&relink=1'],
@@ -993,7 +997,7 @@ const VIEWS = [
   ['core-failed-stopped', 'screen=core-failed&cores=remote&link=core_link_stopped'],
   // The opt-in local-browser mode (9.19c): the switch of a core, the mark of a web tab and of its row, the row while the
   // link is down, the question about another host, the steps refused meanwhile.
-  ['weblocal-cores-list', 'dialog=cores&cores=many&weblocal=wss'],
+  ['weblocal-cores-list', 'dialog=cores&cores=many&weblocal=wss&coredetails=all'],
   ['weblocal-tab', 'desktop=web-agent&webplace=local'],
   ['weblocal-sessions', 'panel=sessions&scroll=web&webplace=local'],
   ['weblocal-detached', 'panel=sessions&scroll=web&webplace=local&link=reconnecting'],
@@ -1010,6 +1014,10 @@ const VIEWS = [
   ['install-question-unknown', 'screen=core-setup&setup=install-question-unknown'],
   ['install-plan', 'screen=core-setup&setup=install-plan'],
   ['install-plan-user', 'screen=core-setup&setup=install-plan-user'],
+  ['install-plan-routes', 'screen=core-setup&setup=install-plan-routes'],
+  ['install-checked', 'screen=core-setup&setup=install-checked'],
+  ['install-failed-plan', 'screen=core-setup&setup=install-failed-plan'],
+  ['install-add-done', 'dialog=core-add&cores=many&setup=install-done'],
   ['install-file', 'screen=core-setup&setup=install-file'],
   ['install-file-unverified', 'screen=core-setup&setup=install-file-unverified'],
   ['install-instructions', 'screen=core-setup&setup=install-instructions'],
@@ -1062,7 +1070,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
+const CRAMPED = new Set(['start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
@@ -1076,8 +1084,8 @@ if (!args.includes('--no-shots')) {
     await setup(opts)
     for (const [view, query] of VIEWS) {
       if (variant === 'wide' && !WIDE.has(view)) continue
-      // The common full screen, for the two views that list records.
-      if (variant.startsWith('hd') && !/^(audit|incidents)/.test(view)) continue
+      // The common full screen, for the views that list records and the screens of cores.
+      if (variant.startsWith('hd') && !/^(audit|incidents|cores-list$|core-setup-ssh$|install-plan$)/.test(view)) continue
       if (/1440|1920/.test(variant) && !BAR.test(view)) continue
       if (variant.endsWith('text200-narrow') && !CRAMPED.has(view) && !DIALOG.test(query)) continue
       const name = `${view}--${variant}`
@@ -1274,8 +1282,10 @@ const check = (ok, what, detail) => {
  * Each group sets up its own state, so that any group runs alone (--keys): it starts in the default window and opens
  * its own page; nothing carries over from the group before it, not even a window size left by one that failed.
  */
+let groupsRun = 0
 async function group(mode, title, fn) {
-  if (onlyKeys && !title.includes(onlyKeys)) return
+  if (onlyKeys && !onlyKeys.split(',').some((part) => title.includes(part))) return
+  groupsRun++
   try {
     await setup({})
     await fn((ok, what, detail) => check(ok, `${mode}: ${what}`, detail))
@@ -2936,7 +2946,14 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=cores-setting]')`)
     await sleep(300)
     ok((await active()) === 'cores-legend', '"Manage cores…" opens the settings with the keyboard on the cores', await active())
-    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-remove-entry]').focus()`)
+    const menuRemo = async () => {
+      await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-row-menu]').focus()`)
+      await key('ArrowUp')
+      await sleep(150)
+      for (let i = 0; i < 4 && (await active()) !== 'core-remove-entry'; i++) await key('ArrowUp')
+    }
+    await menuRemo()
+    ok((await active()) === 'core-remove-entry' && (await evaluate(`document.activeElement.getAttribute('role')`)) === 'menuitem', 'ArrowUp on the row\'s menu button opens it at its end, and the arrows reach the action', await active())
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=core-remove]')`)
     await sleep(200)
@@ -2944,7 +2961,13 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     await sleep(300)
     ok(!(await shown('core-remove')) && (await calls('core_unregister')) === '[]', 'Escape cancels and removes nothing', await calls('core_unregister'))
-    ok((await active()) === 'core-remove-entry', 'and the keyboard is back on Remove…', await active())
+    ok((await active()) === 'core-row-menu', 'and the keyboard is back on the button of the row\'s menu', await active())
+    await key('Enter')
+    await sleep(150)
+    await key('Escape')
+    await sleep(150)
+    ok((await active()) === 'core-row-menu' && (await shown('cores-setting')) && (await evaluate(`document.activeElement.getAttribute('aria-expanded')`)) === 'false', 'Escape closes the open menu only: the settings stay, the keyboard is on the button', await active())
+    await menuRemo()
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=core-remove]')`)
     await key('Tab')
@@ -2990,19 +3013,31 @@ async function keyChecks(mode, extra) {
     await open(`dialog=cores&cores=rdp${extra}`)
     await waitFor(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-at-start]')`)
     ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=core-row][data-transport=local] [data-testid=core-at-start]'))`)), 'the local core has no switch', 'it has one')
-    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-at-start]').focus()`)
+    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-row-details] > summary').focus()`)
+    await key('Enter')
+    await sleep(150)
+    await key('Tab')
+    ok((await active()) === 'core-at-start', 'Enter unfolds the row\'s closed part, and Tab goes to its switch', await active())
     await key('Space')
     await sleep(300)
     ok((await calls('core_set_connect_at_start')) === JSON.stringify([{ id: WSS, connectAtStart: true }]), 'Space on the switch links the core at every start', await calls('core_set_connect_at_start'))
     ok((await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-row-start]').dataset.connectAtStart`)) === 'true' && (await evaluate(`document.querySelector('[data-testid=cores-done]').textContent.length > 0`)), 'the row keeps it and the status says so', 'not kept')
-    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-stop-entry]').focus()`)
+    const menuStop = async () => {
+      await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-row-menu]').focus()`)
+      await key('ArrowUp')
+      await sleep(150)
+      for (let i = 0; i < 4 && (await active()) !== 'core-stop-entry'; i++) await key('ArrowUp')
+    }
+    await menuStop()
+    ok((await active()) === 'core-stop-entry' && (await evaluate(`document.activeElement.getAttribute('role')`)) === 'menuitem', 'ArrowUp on the row\'s menu button opens it at its end, and the arrows reach the action', await active())
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=core-stop]')`)
     await sleep(200)
     ok((await active()) === 'core-stop-cancel', 'End all and stop… asks first, with Cancel focused', await active())
     await key('Escape')
     await sleep(300)
-    ok(!(await shown('core-stop')) && (await calls('core_end_all_and_stop')) === '[]' && (await active()) === 'core-stop-entry', 'Escape ends nothing and the keyboard is back on the button', `${await calls('core_end_all_and_stop')} ${await active()}`)
+    ok(!(await shown('core-stop')) && (await calls('core_end_all_and_stop')) === '[]' && (await active()) === 'core-row-menu', 'Escape ends nothing and the keyboard is back on the button of the menu', `${await calls('core_end_all_and_stop')} ${await active()}`)
+    await menuStop()
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=core-stop]')`)
     await key('Tab')
@@ -3073,6 +3108,47 @@ async function keyChecks(mode, extra) {
     ok((await active()) === 'core-install-title', 'Enter plans with that choice, with the keyboard on the plan\'s heading', await active())
     ok((await calls('core_install_plan')).includes('"install":"elevated_login","admin":"admin"'), 'the plan is asked with the chosen way and account', await calls('core_install_plan'))
 
+    // Back goes one step: from the plan to the question with its answer, from there (nothing was asked before it) to the
+    // form with what was typed; the account typed for the administrator is there when one comes forward again.
+    const value = (testid) => evaluate(`document.querySelector('[data-testid=${testid}]')?.value ?? null`)
+    const stepNow = () => evaluate(`document.querySelector('[data-testid=step-trail] [aria-current=step]')?.textContent.trim() ?? ''`)
+    const planStep = await stepNow()
+    await evaluate(`document.querySelector('[data-testid=core-install-back]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-install][data-stage=question]')`, 3000)
+    await sleep(200)
+    ok((await active()) === 'core-install-title' && (await evaluate(`document.querySelector('[data-testid=core-install-radio-elevated_login]').checked`)) && (await value('core-install-admin')) === 'admin', 'Back from the plan shows the question with its answer', `${await active()} ${await value('core-install-admin')}`)
+    ok(planStep !== '' && planStep !== (await stepNow()), 'the line of steps names the step shown', `${planStep} / ${await stepNow()}`)
+    const planned = await count('core_install_plan')
+    await evaluate(`document.querySelector('[data-testid=core-install-primary]').click()`)
+    await waitFor(`document.querySelector('[data-testid=core-install][data-stage=plan]')`, 3000)
+    ok((await count('core_install_plan')) === planned, 'Continue with the same answer keeps the plan', `${planned} ${await count('core_install_plan')}`)
+    await evaluate(`document.querySelector('[data-testid=core-install-change]').click()`)
+    await waitFor(`document.querySelector('[data-testid=core-install][data-stage=question]')`, 3000)
+    await evaluate(`document.querySelector('[data-testid=core-install-back]').click()`)
+    await waitFor(`document.querySelector('[data-testid=core-install][data-stage=plan]')`, 3000).catch(() => {})
+    ok((await evaluate(`document.querySelector('[data-testid=core-install]')?.dataset.stage`)) === 'plan', 'after Change… Back returns to the plan', await evaluate(`document.querySelector('[data-testid=core-install]')?.dataset.stage`))
+    await evaluate(`document.querySelector('[data-testid=core-install-back]').click()`)
+    await sleep(200)
+    await evaluate(`document.querySelector('[data-testid=core-install-back]').click()`)
+    await waitFor(`document.querySelector('[data-testid=core-register][data-step=ssh]')`, 3000)
+    await sleep(200)
+    ok((await active()) === 'core-register-title' && (await value('core-destination')) === 'deploy@build-01.example.test', 'Back from the question shows the form with what was typed', `${await active()} ${await value('core-destination')}`)
+    await evaluate(`document.querySelector('[data-testid=core-register-submit]').click()`)
+    await waitFor(`document.querySelector('[data-testid=core-install][data-stage=question]')`, 3000)
+    ok(await evaluate(`![...document.querySelectorAll('[data-testid=core-install-choices] input')].some((r) => r.checked)`), 'forward again, no way of installing is chosen in advance', 'a radio is checked')
+    await evaluate(`document.querySelector('[data-testid=core-install-radio-elevated_login]').click()`)
+    await sleep(200)
+    ok((await value('core-install-admin')) === 'admin', 'and the administrator\'s account typed before is there', await value('core-install-admin'))
+
+    // A run that stopped half way: the plan and every stage before it say what is done there, and Back undoes nothing.
+    await open(`screen=core-setup&setup=install-failed-plan${extra}`)
+    await sleep(200)
+    ok((await shown('core-install-already')) && (await count('core_install_run')) === 1, 'the plan after a failed run says which steps are done there', 'not said')
+    await evaluate(`document.querySelector('[data-testid=core-install-back]').click()`)
+    await waitFor(`document.querySelector('[data-testid=core-register][data-step=ssh]')`, 3000)
+    ok(await shown('core-register-already'), 'and so does the form of the address', 'not said')
+
     await open(`screen=core-setup&setup=install-sudo${extra}`)
     await sleep(300)
     ok((await active()) === 'prompt-field', "sudo's question takes the keyboard in the run's view", await active())
@@ -3091,10 +3167,16 @@ async function keyChecks(mode, extra) {
     // it has the keyboard, is whole in view. In a run, Cancel is in view above the steps and the output.
     await setup({ width: 800, height: 600 })
     await open(`dialog=core-add&cores=many&setup=install-plan${extra}`)
-    await evaluate(`document.querySelector('[data-testid=core-install-primary]').focus()`)
-    await sleep(300)
     const inView = (testid) => `(() => { const r = document.querySelector('[data-testid=${testid}]').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth ? 'ok' : [r.top, r.bottom, innerHeight].map(Math.round).join(' ') })()`
-    ok((await evaluate(inView('core-install-primary'))) === 'ok', 'a small window: Install in the dialog scrolls into view when it has the keyboard', await evaluate(inView('core-install-primary')))
+    ok((await evaluate(inView('core-install-primary'))) === 'ok', 'a small window: Install in the dialog is in view without scrolling', await evaluate(inView('core-install-primary')))
+    for (const [width, height] of [[800, 600], [1280, 800]]) {
+      await setup({ width, height })
+      for (const [state, testid] of [['ssh', 'core-register-submit'], ['install-question', 'core-install-primary'], ['install-plan', 'core-install-primary'], ['install-failed', 'core-install-primary'], ['install-checked', 'core-install-primary']]) {
+        await open(`screen=core-setup&setup=${state}${extra}`)
+        ok((await evaluate(inView(testid))) === 'ok', `${width} × ${height}: the main button of ${state} is in view without scrolling`, await evaluate(inView(testid)))
+      }
+    }
+    await setup({ width: 800, height: 600 })
     await open(`screen=core-setup&setup=install-running${extra}`)
     ok((await evaluate(inView('core-install-cancel'))) === 'ok', 'a small window: Cancel of a run is in view', await evaluate(inView('core-install-cancel')))
   })
@@ -3113,6 +3195,17 @@ async function keyChecks(mode, extra) {
     await sleep(200)
     const p1 = await probeId()
     ok((await count('core_install_close')) === 0, 'the plan after the sign-in closes nothing', await calls('core_install_close'))
+    await evaluate(`document.querySelector('[data-testid=core-install-back]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-install][data-reason=checked]')`, 3000)
+    await sleep(200)
+    ok((await active()) === 'core-install-title' && (await count('core_install_close')) === 0, 'Back from the plan goes to the check, which keeps its sign-in', `${await active()} ${await calls('core_install_close')}`)
+    await evaluate(`document.querySelector('[data-testid=core-install-primary]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-install][data-stage=plan]')`, 3000)
+    ok((await count('core_install_probe_rdp')) === 1, 'Continue goes on to the plan without a second sign-in', String(await count('core_install_probe_rdp')))
+    await evaluate(`document.querySelector('[data-testid=core-install-back]').click()`)
+    await waitFor(`document.querySelector('[data-testid=core-install][data-reason=checked]')`, 3000)
     await evaluate(`document.querySelector('[data-testid=core-install-back]').focus()`)
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=core-register][data-step=rdp]')`, 3000)
@@ -3231,14 +3324,19 @@ async function keyChecks(mode, extra) {
     const calls = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === '${cmd}').map((c) => c.args))`)
     await open(`dialog=cores&cores=ssh${extra}`)
     await waitFor(`document.querySelector('[data-testid=core-row][data-transport=ssh] [data-testid=core-forwarding-entry]')`)
-    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=ssh] [data-testid=core-forwarding-entry]').focus()`)
+    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=ssh] [data-testid=core-row-menu]').focus()`)
+    await key('Enter')
+    await sleep(150)
+    ok((await active()) === 'core-forwarding-entry', 'Enter opens the row\'s menu on Forwarding…', await active())
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=core-forwarding]')`)
     await sleep(200)
     ok((await evaluate(`document.activeElement?.dataset.value`)) === 'off', 'Forwarding… opens the dialog with the keyboard on the X11 choice in force', await active())
     await key('Escape')
     await sleep(300)
-    ok(!(await shown('core-forwarding')) && (await calls('core_set_forwarding')) === '[]' && (await active()) === 'core-forwarding-entry', 'Escape changes nothing and the keyboard is back on Forwarding…', `${await calls('core_set_forwarding')} ${await active()}`)
+    ok(!(await shown('core-forwarding')) && (await calls('core_set_forwarding')) === '[]' && (await active()) === 'core-row-menu', 'Escape changes nothing and the keyboard is back on the button of the menu', `${await calls('core_set_forwarding')} ${await active()}`)
+    await key('Enter')
+    await sleep(150)
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=core-forwarding]')`)
     await sleep(200)
@@ -3349,7 +3447,10 @@ async function keyChecks(mode, extra) {
     await open(`dialog=cores&cores=many${extra}`)
     await waitFor(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-web-local]')`)
     ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=core-row][data-transport=local] [data-testid=core-web-local]'))`)), 'the local core has no local-browser switch', 'it has one')
-    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-at-start]').focus()`)
+    await evaluate(`document.querySelector('[data-testid=core-row][data-transport=wss] [data-testid=core-row-details] > summary').focus()`)
+    await key('Enter')
+    await sleep(150)
+    await key('Tab')
     await key('Tab')
     ok((await active()) === 'core-web-local', 'Tab goes from linking at every start to the local-browser switch', await active())
     const described = await evaluate(`(document.activeElement.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent.trim() ?? '').join(' | ')`)
@@ -3803,5 +3904,9 @@ for (const [v, where] of cspSeen) console.log(`FAIL: csp: ${v} [${where.length} 
 console.log(cspSeen.size ? `csp: ${cspSeen.size} kind(s) of violation` : `csp: no violation of the window's style policy (${policy})`)
 ws.close()
 cleanup()
-if (!args.includes('--no-keys')) console.log(keyFailures ? `keys: ${keyFailures} failure(s)` : 'keys: all checks passed')
+if (!args.includes('--no-keys') && !groupsRun) {
+  console.log(`keys: no group's title contains "${onlyKeys}"`)
+  keyFailures++
+}
+if (!args.includes('--no-keys')) console.log(keyFailures ? `keys: ${keyFailures} failure(s)` : `keys: all checks passed (${groupsRun} groups run)`)
 process.exit(keyFailures || lintFindings || cspSeen.size || openFailures.length ? 1 : 0)

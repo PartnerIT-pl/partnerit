@@ -1339,7 +1339,9 @@
   "common": {
     "loading": "Loading…",
     "optional": "(optional)",
-    "moreActions": "More actions for {of}"
+    "moreActions": "More actions for {of}",
+    "steps": "Steps",
+    "stepDone": "done"
   },
   "shell": {
     "tabs": "Terminals",
@@ -2284,7 +2286,7 @@
     },
     "list": {
       "legend": "PartnerIT cores",
-      "hint": "The window holds links to several cores at once. The core in use is the one whose sessions, agents and systems the window shows; every tab stays on the core it was opened on.",
+      "hint": "The window shows the sessions, agents and systems of one core at a time: the core in use. The links to the other cores and their tabs stay open.",
       "unread": "The list of cores could not be read.",
       "inUse": "in use",
       "use": "Use",
@@ -2292,7 +2294,6 @@
       "remove": "Remove…",
       "repair": "Pair again…",
       "add": "Add a core…",
-      "switchHint": "Using another core keeps the links to the others: their tabs stay open and their work goes on.",
       "switched": "The window now uses “{name}”.",
       "removed": "“{name}” was removed, and the window's key was revoked there.",
       "removedKept": "“{name}” was removed from the list.",
@@ -2313,7 +2314,7 @@
       "atStart": "Linked at every start of the window",
       "switchedLocal": "The window now uses the core on this computer.",
       "atStartSwitch": "Link at every start of the window",
-      "atStartHint": "Linking at every start applies from the next start of the window; the links open now stay as they are.",
+      "atStartHint": "Applies from the next start of the window. The link open now stays as it is.",
       "atStartSaved": "“{name}” will be linked at every start of the window, from the next start.",
       "whenUsedSaved": "From the next start of the window, “{name}” will be linked when you use it.",
       "webLocal": {
@@ -2322,6 +2323,14 @@
         "tradeoff": "Pages respond smoothly, but agents can use them only while this window is linked to the core.",
         "onSaved": "Web pages of “{name}” will open in a browser on this computer. Sessions open now keep their browser where it is.",
         "offSaved": "Web pages of “{name}” will open in the browser on the core's computer. Sessions open now keep their browser where it is."
+      },
+      "useTip": "Show this core's sessions, agents and systems",
+      "useTipLink": "Link this core and show its sessions, agents and systems",
+      "details": {
+        "local": "Linking at start",
+        "localClis": "Linking at start, agent CLIs",
+        "remote": "Linking at start, web pages",
+        "remoteClis": "Linking at start, web pages, agent CLIs"
       }
     },
     "register": {
@@ -2362,7 +2371,7 @@
         "accountHint": "The account the core runs under, for example operator",
         "accountMissing": "Enter the account the core runs under.",
         "nameHint": "Shown on the list of cores. Left empty: account{'@'}jumphost.",
-        "more": "Connection options",
+        "more": "Name, port and proxy",
         "port": "Port",
         "portHint": "7443, unless the jumphost's administrator gave you another one.",
         "proxy": "The jumphost is behind a proxy that ends TLS",
@@ -2386,7 +2395,8 @@
         "nameHint": "Shown on the list of cores. Left empty: the destination.",
         "forwarding": "Forwarding",
         "agent": "Forward the SSH agent",
-        "agentHint": "Anyone with root on the jumphost can use your SSH keys while the link is open."
+        "agentHint": "Anyone with root on the jumphost can use your SSH keys while the link is open.",
+        "more": "Options, name and forwarding"
       },
       "back": "Back",
       "cancel": "Cancel",
@@ -2394,8 +2404,8 @@
         "choose": "Continue",
         "local": "Look for the core",
         "wss": "Pair and add",
-        "ssh": "Add the core",
-        "rdp": "Add the core"
+        "ssh": "Check and add",
+        "rdp": "Check and add"
       },
       "busy": {
         "detect": "Looking for the core on this computer…",
@@ -2403,7 +2413,8 @@
         "add": "Adding the core…",
         "link": "Linking the core over SSH… If ssh asks for a password, a code or to confirm the jumphost's key, a dialog opens for it.",
         "rdpLink": "Linking the core over RDP… A dialog asks for the account's password, and the first time for the computer's certificate.",
-        "probe": "Checking whether partnerit-core is installed on {host}…"
+        "probe": "Checking whether partnerit-core is installed on {host}…",
+        "rdpLinkSignedIn": "Linking the core with the sign-in of the check… If Windows asks again, a dialog opens for it."
       },
       "repair": {
         "title": "Pair again with “{name}”",
@@ -2424,13 +2435,14 @@
         "accountInvalid": "A Windows account is user or DOMAIN\\user, without characters such as / : * ? \" < > |.",
         "nameHint": "Shown on the list of cores. Left empty: account{'@'}computer.",
         "portHint": "3389, unless the computer's administrator gave you another one.",
-        "takeover": "Linking takes over this account's Windows session. If someone is signed in to the account at that computer, its screen locks and the session continues under the link."
+        "takeover": "Linking takes over this account's Windows session. If someone is signed in to the account at that computer, its screen locks and the session continues under the link.",
+        "more": "Name and port"
       }
     },
     "remove": {
       "title": "Remove the core “{name}”?",
       "address": "Address:",
-      "revokes": "The window first revokes its own key on that core. To link it again, you will have to pair again.",
+      "revokes": "The window first revokes its own key on that core.",
       "workStays": "Terminals, sessions and agents running on that core are not ended: they go on there.",
       "active": "This is the core in use. The window then uses another core from the list, or asks you to add one.",
       "cancel": "Cancel",
@@ -2441,7 +2453,12 @@
       "forceBefore": "If you remove it anyway, the core still accepts this window's key until someone runs",
       "forceAfter": "on that computer.",
       "forceOk": "Remove anyway",
-      "scroll": "What removing does"
+      "scroll": "What removing does",
+      "again": {
+        "wss": "To link it again, you will need a new pairing code from that computer.",
+        "ssh": "To link it again, add it again: it pairs over your SSH login, without a code.",
+        "rdp": "To link it again, add it again: it pairs over your Windows sign-in, without a code."
+      }
     },
     "question": {
       "pairing": {
@@ -2661,7 +2678,7 @@
         },
         "rdp_check": {
           "title": "Check partnerit-core on {host}?",
-          "intro": "Remote Desktop answers on {host}. PartnerIT can sign in once as {account} to see whether partnerit-core {version} is installed, and install it if it is not. Windows asks for the account’s password for this sign-in, and again when the core is linked.",
+          "intro": "Remote Desktop answers on {host}. PartnerIT can sign in as {account} to see whether partnerit-core {version} is installed, and install it if it is not. Windows asks for the account’s password once: the installation and the core’s link use the same sign-in.",
           "primary": "Sign in and check"
         },
         "rdp_unreachable": {
@@ -2678,6 +2695,11 @@
         "code": {
           "probe_timed_out": "{host} did not answer the check in time.",
           "ssh_failed": "ssh could not log in to {host}."
+        },
+        "checked": {
+          "title": "{host} was checked",
+          "intro": "The core to add here is partnerit-core {version}. Continue with what the check found, or check again.",
+          "primary": "Continue"
         }
       },
       "question": {
@@ -2771,7 +2793,11 @@
         "recommended": "(recommended)",
         "commands": "Commands ({n})",
         "condition": "Runs only if:",
-        "submit": "Install"
+        "submit": "Install",
+        "source": "File from",
+        "changeWho": "Change for whom to install",
+        "changeSource": "Change where the file comes from",
+        "changeDone": "Hide the choices"
       },
       "route": {
         "repository": {
@@ -2902,7 +2928,8 @@
           "title": "partnerit-core {version} is installed on {host}",
           "intro": "Next, PartnerIT adds the core and links it.",
           "introAt": "Installed at {path}. Next, PartnerIT adds the core and links it.",
-          "add": "Add the core"
+          "add": "Add the core",
+          "form": "Back to the address"
         },
         "failed": {
           "title": "The installation on {host} did not finish"
@@ -2982,7 +3009,19 @@
         "opening": "Opening the session on {host}…",
         "keys": "Every key goes to the session, Tab and Escape too. Ctrl+F6 leaves the session; only “Cancel the installation” stops the installation.",
         "accepted": "The UAC prompt was accepted. Installing for all users."
-      }
+      },
+      "already": "An installation already ran on {host}. Finished there: {steps}. Going back does not undo this.",
+      "close": "Close"
+    },
+    "steps": {
+      "where": "Where",
+      "computer": "Computer",
+      "pair": "Pairing",
+      "check": "Check",
+      "who": "For whom",
+      "plan": "Plan",
+      "byHand": "By hand",
+      "install": "Installation"
     }
   },
   "coreLink": {

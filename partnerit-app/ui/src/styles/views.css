@@ -474,10 +474,33 @@
   min-inline-size: 0;
 }
 
+/* On the first-start screen the row of actions stays in view at the end of the window, as in a dialog (components.css),
+   and the step scrolls under it. The screen gives up its padding at the end, so nothing shows through below the row. */
+.core-setup {
+  padding-block-end: 0;
+}
+
+.core-setup .login-foot {
+  padding-block-end: var(--space-5);
+}
+
+.core-setup .core-register > .actions {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  padding-block: var(--space-3);
+  background: var(--bg);
+}
+
 .core-register-head {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+
+/* A new step puts the keyboard on its heading: the line of steps above it comes into view with it. */
+.core-register-head > :is(h1, h2) {
+  scroll-margin-block-start: 4rem;
 }
 
 .core-register-head > h2 {
@@ -655,7 +678,31 @@
   max-inline-size: 24rem;
 }
 
-/* "For whom" with its Change… on the same line while it fits. */
+/* The steps of a task (ui/StepTrail.vue): one quiet line over the heading; the current step has weight and the text's own
+   colour, a finished one a check mark. */
+.step-trail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  list-style: none;
+}
+
+.step-trail > li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.step-trail > [aria-current] {
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+/* "For whom" and the file's source with their Change… on the same line while it fits. */
 .install-who {
   display: flex;
   flex-wrap: wrap;
@@ -667,7 +714,12 @@
   margin-block: calc(-1 * var(--space-1));
 }
 
-.install-route-one,
+.install-route-hint {
+  flex-basis: 100%;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
 .install-file,
 .install-manual {
   display: flex;
@@ -675,7 +727,6 @@
   gap: var(--space-2);
 }
 
-.install-route-one > p,
 .install-file > p,
 .install-manual > p {
   margin: 0;
@@ -898,7 +949,6 @@
 }
 
 /* Where the file comes from, and the file, when they are not a fieldset: the legend's weight all the same. */
-.install-route-one > .setting-legend,
 .install-file > .setting-legend {
   font-weight: var(--weight-strong);
 }
@@ -1085,13 +1135,33 @@
   padding-inline-start: var(--space-4);
 }
 
-/* A changed forwarding waits for the next link: the sentence, and "Link again now" under it. */
-.core-row-relink {
+/* What repairs a core, under the state it repairs: a button, or the sentence about a changed forwarding and its button. */
+.core-row-cure {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-3);
-  margin-block-start: var(--space-1);
+  margin-block: var(--space-1);
+}
+
+/* What is looked up about a core: closed under its state, the summary named after what is in it. */
+.core-row-details {
+  font-size: var(--text-sm);
+}
+
+.core-row-details > summary {
+  inline-size: fit-content;
+  min-block-size: var(--target-size);
+  align-content: center;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.core-row-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-block: var(--space-1) var(--space-2);
 }
 
 /* The state of an agent CLI under its name in the start dialog: quiet; a state the core would refuse is put into words
@@ -1202,25 +1272,13 @@
   gap: var(--space-1);
 }
 
-/* A small window or large text: the actions go under the row's words. */
-@media (max-width: 48rem) {
-  .core-row {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .core-row-actions {
-    grid-column: 2;
-    justify-content: flex-start;
-  }
-}
-
-/* The list in a narrow place (the settings dialog): the actions go under the row's words, so names and addresses keep
-   the row's width. Container queries are an enhancement; without them the window's width decides, as above. */
+/* "Use" and the row's menu stand at the end of the row, at the same place in every row. In a very narrow list (a small
+   window at a large text) they go under the row's words. Container queries are an enhancement. */
 .core-list {
   container-type: inline-size;
 }
 
-@container (max-width: 44rem) {
+@container (max-width: 26rem) {
   .core-row {
     grid-template-columns: auto minmax(0, 1fr);
   }

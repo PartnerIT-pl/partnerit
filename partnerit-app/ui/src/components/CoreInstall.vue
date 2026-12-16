@@ -21,10 +21,17 @@
 //                the time left (CoreInstallSession.vue), hidden again once the prompt is answered;
 //   outcome      installed (then the core is added), failed with what to do next, or cancelled.
 //
+// The steps known so far stand above the heading (ui/StepTrail.vue): what follows the check is named once the check has
+// found it. Back goes one step: from the question or the plan to the stage before it, with its answers, and out of this
+// view only from its first stage. A check that found its answer is shown as made, with that answer, so going on from it
+// asks nothing again. An outcome has no Back, because nothing on the other computer is undone: "Show the plan" leads to
+// the plan, and an installed core offers the form of its address. After a run every earlier stage says which steps are
+// already done there.
+//
 // One RDP sign-in per wizard (job-ds8r): the window keeps the RDP connection of the check for the run, and after a run
 // for the new core's first link, so the password is asked once. "add" hands the probe to CoreRegister.vue, whose
 // registration (same computer, port and account as the check) takes the kept connection; this view then closes
-// nothing. Every other end of the wizard — Back, "Add without installing", its dialog or the page closed — closes what
+// nothing. Every other end of the wizard — Back to the form, "Add without installing", its dialog or the page closed — closes what
 // the probe kept (`core_install_close`) once, before the core is added without the check.
 //
 // Forms (forms/forms): radio groups in a fieldset with a legend; changing a choice submits nothing (the route's choice
@@ -57,12 +64,13 @@ import { pickOneFile } from '../dialogs'
 import FormField from './ui/FormField.vue'
 import LoadingState from './ui/LoadingState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
+import StepTrail from './ui/StepTrail.vue'
 import PasswordQuestion from './PasswordQuestion.vue'
 import CoreInstallSession from './CoreInstallSession.vue'
 
 type Stage = 'probe' | 'question' | 'plan' | 'instructions' | 'running' | 'outcome'
-/** Why the check stopped. */
-type Reason = 'auth' | 'hostkey' | 'unreachable' | 'shell' | 'other' | 'rdp_check' | 'rdp_unreachable' | 'rdp_failed'
+/** Why the check stopped, or that it was made (shown only when one comes back to it). */
+type Reason = 'checked' | 'auth' | 'hostkey' | 'unreachable' | 'shell' | 'other' | 'rdp_check' | 'rdp_unreachable' | 'rdp_failed'
 
 const props = withDefaults(
   defineProps<{
@@ -75,18 +83,25 @@ const props = withDefaults(
     account?: string
     headingTag?: 'h1' | 'h2'
     titleId?: string
+    /** Inside a dialog: Cancel closes it. */
+    inDialog?: boolean
+    /** The administrator's account typed before, for this computer. */
+    admin?: string
+    /** The steps an earlier installation here already finished on this computer. */
+    done?: string[]
   }>(),
-  { account: undefined, headingTag: 'h1', titleId: 'core-install-title' },
+  { inDialog: false, done: () => [], admin: undefined, account: undefined, headingTag: 'h1', titleId: 'core-install-title' },
 )
 /** `add`: the probe whose kept RDP connection the registration may take (null: nothing is kept for it any more). */
-const emit = defineEmits<{ add: [probe: string | null]; back: [] }>()
+/** `back`: out of the first stage, with the administrator's account typed here and the steps a run has finished. */
+const emit = defineEmits<{ add: [probe: string | null]; back: [left: { admin: string; done: string[] }]; cancel: [] }>()
 const { t, te } = useI18n()
 
 const probed = ref<InstallProbe>(props.probe)
 const rdpProbed = ref<InstallRdpProbe | null>(null)
 const plan = ref<InstallPlan | null>(null)
 const stage = ref<Stage>('probe')
-const reason = ref<Reason>('other')
+const reason = ref<Reason>(props.transport === 'ssh' && props.probe.ssh.login === 'ok' && props.probe.ssh.system ? 'checked' : 'other')
 /** The error of the step before (a failed login, a refused sign-in), said in the probe stage. */
 const reasonError = ref<ApiError | null>(null)
 const busy = ref<null | 'login' | 'rdp' | 'check' | 'plan' | 'file' | 'run'>(null)
@@ -95,6 +110,8 @@ const problem = ref<string | null>(null)
 // The person's choices, kept while the plan is made again.
 const install = ref<InstallKind | null>(null)
 const adminAccount = ref('')
+/** The account in the question's field: the plan keeps its own until the question is sent. */
+const adminTyped = ref(props.admin ?? '')
 const route = ref<InstallRoute | null>(null)
 const chosen = ref<InstallChosenFile | null>(null)
 /** The path of the person's file: sent again with a checksum file picked later. */
@@ -104,6 +121,16 @@ const acceptUnverified = ref(false)
 const choice = ref<InstallKind | null>(null)
 const choiceErrors = ref<{ choice?: string; admin?: string; accept?: string }>({})
 const outcome = ref<InstallOutcome | null>(null)
+/** The check stopped and was shown: it is a stage to come back to. */
+const checkShown = ref(false)
+/** The question of who installs was answered: it is a stage to come back to. */
+const asked = ref(false)
+/** The question was opened with "Change…": its Back is the plan. */
+const changing = ref(false)
+/** The choice of the file's source is open in the plan. */
+const choosingRoute = ref(false)
+/** The steps that runs of this wizard have finished on the computer, by title. */
+const doneSteps = ref<string[]>([...props.done])
 /** What the outcome's run was: the steps' states and output stay in view under the outcome. */
 const said = ref('')
 
@@ -193,9 +220,34 @@ function decide(): void {
 
 async function toStage(next: Stage, why?: Reason): Promise<void> {
   if (why) reason.value = why
+  if (next === 'probe') checkShown.value = true
+  problem.value = null
   stage.value = next
   await nextTick()
   heading.value?.focus()
+}
+
+/** Back: the stage before this one, with its answers; out of this view from the first. */
+function back(): void {
+  if (stage.value === 'question' && changing.value) {
+    changing.value = false
+    void toStage('plan')
+  } else if ((stage.value === 'plan' || stage.value === 'instructions') && asked.value) {
+    openQuestion()
+  } else if (stage.value !== 'probe' && checkShown.value) {
+    void toStage('probe', 'checked')
+  } else leave()
+}
+/** Out of this view, to the form of the computer's address. */
+const leave = () => emit('back', { admin: adminTyped.value.trim(), done: doneSteps.value })
+
+/** On from a check that was already made. */
+function afterCheck(): void {
+  const p = plan.value
+  if (!p) void makePlan({})
+  else if (p.state === 'question') void toStage('question')
+  else if (asked.value) openQuestion()
+  else void toStage(p.state === 'instructions' ? 'instructions' : 'plan')
 }
 
 async function showProblem(text: string): Promise<void> {
@@ -234,6 +286,7 @@ async function checkRdp(): Promise<void> {
   busy.value = 'rdp'
   try {
     rdpProbed.value = await installApi.probeRdp(probed.value.id, props.account)
+    plan.value = null
     busy.value = null
     if (rdpProbed.value.core.matches) {
       addChecked()
@@ -264,7 +317,7 @@ async function makePlan(change: { install?: InstallKind | null; admin?: string; 
     })
     plan.value = p
     install.value = p.install
-    if (p.admin) adminAccount.value = p.admin
+    if (p.admin) adminAccount.value = adminTyped.value = p.admin
     route.value = p.state === 'ready' ? p.route : next.route
     // A new plan has no file of the person's: it is chosen for this plan.
     if (p.route !== 'window_file' || !p.chosen) {
@@ -276,6 +329,7 @@ async function makePlan(change: { install?: InstallKind | null; admin?: string; 
     if (p.state === 'question') {
       choice.value = null
       choiceErrors.value = {}
+      changing.value = false
       await toStage('question')
     } else if (p.state === 'instructions') await toStage('instructions')
     else if (stage.value !== 'plan') await toStage('plan')
@@ -292,11 +346,16 @@ async function makePlan(change: { install?: InstallKind | null; admin?: string; 
   }
 }
 
-/** "Change…" on the plan: the question again, with the way in force chosen. */
-async function changeInstall(): Promise<void> {
+/** The question again, with the way in force chosen. */
+function openQuestion(): void {
   choice.value = install.value
   choiceErrors.value = {}
-  await toStage('question')
+  void toStage('question')
+}
+/** "Change…" on the plan. */
+function changeInstall(): void {
+  changing.value = true
+  openQuestion()
 }
 
 /** The installs offered in the question. */
@@ -310,15 +369,24 @@ async function sendChoice(): Promise<void> {
     choicesEl.value?.querySelector<HTMLInputElement>('input[type=radio]')?.focus()
     return
   }
-  const a = adminAccount.value.trim()
+  const a = adminTyped.value.trim()
   if (choice.value === 'elevated_login' && (!a || /[\s@'"]/.test(a) || a.startsWith('-'))) {
     choiceErrors.value = { admin: t(a ? 'cores.install.question.adminInvalid' : 'cores.install.question.adminMissing') }
     await nextTick()
     adminField.value?.focus()
     return
   }
-  const wasReady = plan.value?.state === 'ready'
-  if ((await makePlan({ install: choice.value, admin: a })) && wasReady && plan.value?.state === 'ready') await toStage('plan')
+  const ready = plan.value?.state === 'ready'
+  // The way in force again: the plan stays as it is, with the file chosen for it.
+  if (ready && choice.value === install.value && (choice.value !== 'elevated_login' || a === adminAccount.value.trim())) {
+    asked.value = true
+    changing.value = false
+    await toStage('plan')
+    return
+  }
+  if (!(await makePlan({ install: choice.value, admin: a })) || plan.value?.state === 'question') return
+  asked.value = true
+  changing.value = false
 }
 
 async function chooseRoute(r: InstallRoute): Promise<void> {
@@ -399,6 +467,10 @@ async function startRun(): Promise<void> {
   try {
     const o = await installApi.run(p.id, acceptUnverified.value)
     outcome.value = o
+    for (const s of p.steps) {
+      const title = stepTitle(s)
+      if (installRun.steps[s.id]?.state === 'done' && !doneSteps.value.includes(title)) doneSteps.value.push(title)
+    }
   } catch (e) {
     busy.value = null
     // Refused before anything ran (a choice still needed, the file not accepted): back to the plan, saying why.
@@ -513,7 +585,7 @@ const leaveSession = () => progressLine.value?.focus()
 
 // ---- words
 
-const installLabel = (k: InstallKind) => t(`cores.install.kind.${props.transport === 'rdp' ? 'windows' : 'ssh'}.${k}.title`, { account: accountName.value, admin: adminAccount.value.trim() || '…' })
+const installLabel = (k: InstallKind) => t(`cores.install.kind.${props.transport === 'rdp' ? 'windows' : 'ssh'}.${k}.title`, { account: accountName.value, admin: (stage.value === 'question' ? adminTyped : adminAccount).value.trim() || '…' })
 const installHint = (k: InstallKind) => {
   const n = { account: accountName.value, host: host.value }
   // The UAC prompt's way says which prompt Windows shows this account, when the sign-in told.
@@ -666,7 +738,8 @@ function primary(): void {
   if (busy.value) return
   switch (stage.value) {
     case 'probe':
-      if (reason.value === 'auth' || reason.value === 'hostkey' || reason.value === 'other') void check(true)
+      if (reason.value === 'checked') afterCheck()
+      else if (reason.value === 'auth' || reason.value === 'hostkey' || reason.value === 'other') void check(true)
       else if (reason.value === 'rdp_check' || reason.value === 'rdp_failed') void checkRdp()
       else if (reason.value === 'unreachable' || reason.value === 'rdp_unreachable') void check(false)
       else void addUnchecked()
@@ -713,8 +786,18 @@ async function installForAccount(): Promise<void> {
 
 /** In the probe stage: whether the core can be added without the check (a login the check could not make may still
  *  work for the link). */
-const canSkip = computed(() => stage.value === 'probe' && reason.value !== 'shell')
-const hasBack = computed(() => stage.value !== 'running')
+const canSkip = computed(() => stage.value === 'probe' && reason.value !== 'shell' && reason.value !== 'checked')
+const hasBack = computed(() => stage.value !== 'running' && stage.value !== 'outcome')
+/** The steps known now, and the one shown. */
+const trail = computed(() => {
+  const known = [t('cores.steps.where'), t('cores.steps.computer'), t('cores.steps.check')]
+  if (stage.value === 'probe') return { steps: known, current: 2 }
+  if (stage.value === 'instructions') return { steps: [...known, t('cores.steps.byHand')], current: 3 }
+  // The question about who installs is asked only where the account's rights leave it open.
+  if (stage.value === 'question' || asked.value) known.push(t('cores.steps.who'))
+  const steps = [...known, t('cores.steps.plan'), t('cores.steps.install')]
+  return { steps, current: stage.value === 'question' ? 3 : steps.length - (stage.value === 'plan' ? 2 : 1) }
+})
 const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 'unreachable' && probed.value.rdp.port_open)
 </script>
 
@@ -730,9 +813,15 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
     @submit.prevent="primary"
   >
     <header class="core-register-head">
+      <StepTrail :steps="trail.steps" :current="trail.current" :finished="stage === 'outcome' && outcome?.state === 'installed'" />
       <component :is="headingTag" :id="titleId" ref="heading" tabindex="-1" data-testid="core-install-title">{{ title }}</component>
       <p v-if="intro" class="muted" data-testid="core-install-intro">{{ intro }}</p>
     </header>
+
+    <!-- After a run: what it did there stays done, whichever stage one goes back to. -->
+    <p v-if="doneSteps.length && stage !== 'running' && stage !== 'outcome'" class="message" data-tone="info" data-testid="core-install-already">
+      <Icon name="info" /><span>{{ t('cores.install.already', { host, steps: doneSteps.join(', ') }) }}</span>
+    </p>
 
     <!-- What stopped the check: said under the intro, with the hint for a Windows computer. -->
     <template v-if="stage === 'probe'">
@@ -742,6 +831,16 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
       <p v-if="rdpAnswers || reason === 'shell'" class="message" data-tone="info" data-testid="core-install-rdp-hint">
         <Icon name="info" /><span>{{ t('cores.install.probe.rdpHint', { host }) }}</span>
       </p>
+      <dl v-if="reason === 'checked'" class="facts" data-testid="core-install-facts">
+        <dt>{{ t('cores.install.facts.computer') }}</dt>
+        <dd><span class="core-literal">{{ who }}</span><template v-if="systemText"> · {{ systemText }}</template></dd>
+        <dt>{{ t('cores.install.facts.now') }}</dt>
+        <dd><span class="core-literal">{{ installedText }}</span></dd>
+        <template v-if="rightsText">
+          <dt>{{ t('cores.install.facts.rights') }}</dt>
+          <dd>{{ rightsText }}</dd>
+        </template>
+      </dl>
     </template>
 
     <!-- Who installs: one radio group, nothing chosen in advance; an administrator's account when that way is chosen. -->
@@ -789,7 +888,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
         <input
           id="core-install-admin"
           ref="adminField"
-          v-model="adminAccount"
+          v-model="adminTyped"
           class="input"
           type="text"
           name="core-install-admin"
@@ -818,15 +917,34 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
           <dt>{{ t('cores.install.facts.install') }}</dt>
           <dd class="install-who" data-testid="core-install-who" :data-install="plan.install">
             <span>{{ installLabel(plan.install) }}</span>
-            <button v-if="plan.installs.length > 1" type="button" class="btn btn-quiet btn-sm" data-testid="core-install-change" :disabled="Boolean(busy)" @click="changeInstall">
+            <button v-if="plan.installs.length > 1" type="button" class="btn btn-quiet btn-sm" :aria-label="t('cores.install.plan.changeWho')" data-testid="core-install-change" :disabled="Boolean(busy)" @click="changeInstall">
               {{ t('cores.install.plan.change') }}
             </button>
           </dd>
         </template>
+        <dt>{{ t('cores.install.plan.source') }}</dt>
+        <dd class="install-who" data-testid="core-install-route" :data-route="plan.route">
+          <span>{{ routeLabel(plan.route) }}</span>
+          <!-- The route that fits is chosen; the others open under the facts. -->
+          <button
+            v-if="plan.routes.length > 1"
+            type="button"
+            class="btn btn-quiet btn-sm"
+            :aria-label="t('cores.install.plan.changeSource')"
+            :aria-expanded="choosingRoute"
+            aria-controls="core-install-routes"
+            data-testid="core-install-route-change"
+            :disabled="Boolean(busy)"
+            @click="choosingRoute = !choosingRoute"
+          >
+            {{ choosingRoute ? t('cores.install.plan.changeDone') : t('cores.install.plan.change') }}
+          </button>
+          <span v-if="!choosingRoute" class="install-route-hint">{{ routeHint(plan.route) }}</span>
+        </dd>
       </dl>
       <p v-if="rootNote" class="field-hint" data-testid="core-install-root-note">{{ rootNote }}</p>
 
-      <fieldset v-if="plan.routes.length > 1" class="setting-set install-routes">
+      <fieldset v-if="plan.routes.length > 1 && choosingRoute" id="core-install-routes" class="setting-set install-routes">
         <legend>{{ t('cores.install.plan.routes') }}</legend>
         <div class="setting-choice" v-for="r in plan.routes" :key="r">
           <label class="choice">
@@ -845,10 +963,6 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
           <p :id="`core-install-route-${r}-hint`" class="field-hint">{{ routeHint(r) }}</p>
         </div>
       </fieldset>
-      <div v-else class="install-route-one">
-        <p class="setting-legend">{{ t('cores.install.plan.routes') }}</p>
-        <p class="field-hint" data-testid="core-install-route" :data-route="plan.route">{{ routeLabel(plan.route) }}. {{ routeHint(plan.route) }}</p>
-      </div>
 
       <!-- The person's own file: the system's file dialog suggests the exact name; a file no checksum file confirms needs
            the person's explicit acceptance. -->
@@ -989,8 +1103,17 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
     </div>
 
     <div v-if="stage !== 'running'" class="actions core-register-actions">
-      <button v-if="hasBack" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-back" @click="emit('back')">
+      <button v-if="hasBack" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-back" @click="back">
         <Icon name="arrowLeft" />{{ t('cores.install.back') }}
+      </button>
+      <button v-if="inDialog" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-close" @click="emit('cancel')">
+        {{ stage === 'outcome' ? t('cores.install.close') : t('cores.register.cancel') }}
+      </button>
+      <button v-if="stage === 'outcome' && outcome?.state === 'installed'" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-form" @click="leave">
+        {{ t('cores.install.outcome.installed.form') }}
+      </button>
+      <button v-if="stage === 'probe' && reason === 'checked'" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-check-again" @click="transport === 'rdp' ? checkRdp() : check(true)">
+        {{ t('cores.install.instructions.again') }}
       </button>
       <button v-if="canSkip" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-skip" @click="addUnchecked">
         {{ t('cores.install.skip') }}

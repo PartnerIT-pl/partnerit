@@ -336,7 +336,8 @@ like the core and its terminals. A launch without working guards is visible in t
 A *core* (`partnerit-core`) holds the work: the terminals, the agents, the sessions, the guards and the audit log. The
 window finds the core on this computer at every start. To work through a core on another computer (for example a
 jumphost), open **Add a core** (on the first start or in Settings → PartnerIT cores) and choose "On another computer,
-over SSH" or "On a Windows computer, over RDP". When that computer has no `partnerit-core` of the window's version,
+over SSH" or "On a Windows computer, over RDP". The form asks for the address (over RDP also the account) and whether to
+link the core at every start; the `ssh` options, the port, a name and the forwarding are folded under it. When that computer has no `partnerit-core` of the window's version,
 the window offers to install it.
 
 First it checks the computer without asking anything: the SSH and RDP ports, then an SSH login with your keys, agent
@@ -345,13 +346,18 @@ and `~/.ssh/config` only, which reads the system, the architecture, the package 
 When the quiet login is refused, "Log in and check" logs in with questions; over RDP, "Sign in and check" signs in
 once, and the window keeps that RDP connection (never the password) for the installation and for adding the core, so
 the password is asked once for the whole wizard; a kept connection closes after 15 minutes unused after the check, 5
-after the installation, when the installation fails or is cancelled, or when you leave the wizard. "Add without installing" always adds the core as it is.
+after the installation, when the installation fails or is cancelled, or when you leave the wizard. "Add without installing", offered while the check has not succeeded, adds the core as it is.
+
+A line above the heading shows the steps known so far, and **Back** goes one step back, with what you typed (a
+pairing code is the exception: it is typed again). Back undoes nothing on the other computer: after an installation ran,
+the earlier steps say what is already done there. In the settings, Cancel leaves the wizard from every step except a running
+installation.
 
 When your account has no administrator's rights, the window asks how to install, with nothing chosen in advance:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-core-install-question-dark.png">
-  <img alt="The core wizard asks how partnerit-core should be installed on build-01.example.test, where the account deploy has no administrator&#39;s rights (Debian 13, x86_64). Three choices, none selected: For deploy only, into ~/.local/bin; For all users, logged in as an administrator; For all users, through su with root&#39;s password. Buttons Back and Continue" src="branding/screenshot-core-install-question-light.png" width="720">
+  <img alt="The core wizard asks how partnerit-core should be installed on build-01.example.test, where the account deploy has no administrator&#39;s rights (Debian 13, x86_64). A line above the question shows the steps: Where, Computer and Check done, For whom current, then Plan and Installation. Three choices, none selected: For deploy only, into ~/.local/bin; For all users, logged in as an administrator; For all users, through su with root&#39;s password. Buttons Back and Continue" src="branding/screenshot-core-install-question-light.png" width="720">
 </picture>
 
 - **for the whole computer**, through a second SSH login as an administrator's account you name, through `su -` with
@@ -360,7 +366,7 @@ When your account has no administrator's rights, the window asks how to install,
   `~/.local/lib/partnerit-core`, and later updated the same way.
 
 The installation then shows a plan: numbered steps, each with where it runs and its exact commands, run only after you
-choose Install. The plan takes the first route that fits, and you may choose another: the project's package
+choose Install. The plan takes the first route that fits, and you may choose another with "Change…": the project's package
 repository; the release file downloaded by the computer and checked against `SHA256SUMS-<system>`; for a computer
 without internet, the file downloaded by the window and sent over the same SSH login; or a file you pick yourself (a
 file without a checksum shows its SHA-256 and needs your confirmation). A system with no published build gets
@@ -462,8 +468,10 @@ installed places (`/usr/bin`, `/usr/local/bin` on macOS, `%LOCALAPPDATA%\Program
 kept in `cores.json` next to the window's `settings.json`, without any password, token or code. Several cores can be
 linked at once; the *active* core (chosen in the core menu at the end of the status bar, F6 then Enter) is the one whose
 sessions, agents and systems the window shows. Questions and approvals of every linked core are shown whichever core
-is active, and each answer goes to the core that asked. Removing a core first revokes the window's key on it. "End all
-and stop…" on a core's row ends everything that core runs, after a question that lists what ends.
+is active, and each answer goes to the core that asked. Removing a core first revokes the window's key on it. In Settings →
+PartnerIT cores each row says the state of the core's link first and offers "Use"; "Forwarding…", "Remove…" and "End all and
+stop…" are in the row's "…" menu, and linking at every start, web pages and the agent CLIs unfold under it. "End all and
+stop…" ends everything that core runs, after a question that lists what ends.
 
 **Logging in.** "Log in" opens the server's own page in a separate view, where you type the password and the TOTP
 code; the core never sees them. The view keeps nothing after it closes and reaches the server only through the core.
@@ -720,8 +728,8 @@ workstation is not tested yet.
   <img alt="A browser tab of the window, view only while the agents drive it: the users page of a demo admin console at admin.example.test lists four operator accounts, with the button Take control above it" src="branding/screenshot-browser-light.png" width="720">
 </picture>
 
-**The local-browser mode** (off by default; "Open web pages on this computer" under each core in
-Settings) runs a core's browser on your own computer while the core stays in charge: the core drives it and opens
+**The local-browser mode** (off by default; "Open web pages on this computer", unfolded under each remote
+core in Settings) runs a core's browser on your own computer while the core stays in charge: the core drives it and opens
 every connection the page makes, so the page reaches only what the core reaches. Sites approved in the session pass
 (with the rest of the same registrable domain); a host whose resolved address is loopback, private, link-local or
 carrier-grade NAT is refused; every other host waits for your answer. When the window's link breaks, the session's
@@ -987,7 +995,7 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
   local drive as `%LOCALAPPDATA%`.
 - A core with no window attached keeps its agents working but refuses what needs you (passwords, host keys, approvals)
   with `no_operator_window`. Reconnect, read the refused steps in the band over the workspace, and answer what they
-  need. To stop everything, use "End all and stop…" on the core's row in Settings → PartnerIT cores.
+  need. To stop everything, use "End all and stop…" in the "…" menu of the core's row in Settings → PartnerIT cores.
 - A link that fails over SSH says why. Test it from a shell: `ssh -T <destination> partnerit-core --version`.
 - On a shared jumphost every operator has a core of their own: `partnerit-core config show` and
   `partnerit-core windows list` show that account's core only.

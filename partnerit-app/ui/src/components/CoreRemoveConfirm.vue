@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // The question before a core leaves the list (ui-components/dialog, the confirmation of a destructive action). It
-// names the core and says what removing does: the window first revokes its own key on that core, so linking it again
-// needs a new pairing, and the work on that core goes on there. Cancel is the safe action and has the keyboard;
+// names the core and says what removing does: the window first revokes its own key on that core, what linking it again
+// then takes (a pairing code over the web, only adding it again over SSH and RDP, which pair over their own login), and
+// that the work on that core goes on there. Cancel is the safe action and has the keyboard;
 // Escape cancels; the two buttons are outside any form, so Enter elsewhere never confirms.
 //
 // When the core cannot be reached the window refuses (`core_not_unpaired`, with the reason): the same dialog then asks
@@ -71,7 +72,7 @@ async function remove(): Promise<void> {
       <ScrollArea :label="t('cores.remove.scroll')">
         <div v-if="phase === 'ask'" id="core-remove-text" class="stack">
           <p v-if="address" class="core-remove-address"><span class="muted">{{ t('cores.remove.address') }}</span> <span class="core-literal">{{ address }}</span></p>
-          <p>{{ t('cores.remove.revokes') }}</p>
+          <p data-testid="core-remove-again">{{ t('cores.remove.revokes') }} {{ t(`cores.remove.again.${core.transport}`) }}</p>
           <p>{{ t('cores.remove.workStays') }}</p>
           <p v-if="core.active" class="muted" data-testid="core-remove-active">{{ t('cores.remove.active') }}</p>
         </div>

@@ -842,7 +842,7 @@
 /* There is more below (scroll-ends.ts): the content fades out at a line, on the docked row or, where a part scrolls by
    itself, on its own lower edge. The same sign as at the ends of the tab strip, plus the line, because the scrollbars
    of some systems show only while one scrolls. It takes no room, so nothing moves when it comes and goes. */
-:is(.modal-body, .prompt-question)[data-more='row'] .actions::before,
+:is(.modal-body, .prompt-question, .core-setup)[data-more='row'] .actions::before,
 .modal-body[data-more='edge']::after,
 .modal-scroll[data-more]::after {
   content: '';
@@ -853,10 +853,15 @@
   pointer-events: none;
 }
 
-:is(.modal-body, .prompt-question)[data-more='row'] .actions::before {
+:is(.modal-body, .prompt-question, .core-setup)[data-more='row'] .actions::before {
   position: absolute;
   inset-inline: 0;
   inset-block-end: 100%;
+}
+
+/* The first-start screen stands on the page's own background. */
+.core-setup[data-more='row'] .actions::before {
+  background: linear-gradient(to top, var(--bg), transparent);
 }
 
 .modal-body .modal-scroll .actions::before,
@@ -880,7 +885,7 @@
 
 /* There the fade is lower, so it does not grey the only line of a question on a tab that fits. */
 @media (max-height: 25em) {
-  :is(.modal-body, .prompt-question)[data-more='row'] .actions::before {
+  :is(.modal-body, .prompt-question, .core-setup)[data-more='row'] .actions::before {
     block-size: var(--space-3);
   }
 }
