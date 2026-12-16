@@ -1790,7 +1790,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (after.alive.includes(pid1)) throw new Error(`the stand-in ${pid1} still runs`)
       if (!after.alive.includes(pid2)) throw new Error(`the other launch's stand-in ${pid2} was ended too`)
       if (after.launch_dirs !== before.launch_dirs - 1) throw new Error(`launch directories ${before.launch_dirs} -> ${after.launch_dirs}`)
-      if (services.agents.some((a) => a.terminal === guarded.session.id)) throw new Error('the closed launch is still listed')
+      // The list comes by an event, not with the answer to the close.
+      await waitFor('the closed launch to leave the list', () => !services.agents.some((a) => a.terminal === guarded.session.id), 3000)
       return `pid ${pid1} gone; launch directories ${before.launch_dirs} -> ${after.launch_dirs}`
     })
 

@@ -136,6 +136,17 @@ function setAgents(core: string | null, views: AgentView[]): void {
   services.agents = views.map((view) => ({ ...view, core: core ?? undefined }))
 }
 
+/** A core's launches, and its sessions, in its own list and, for the active core, in the list on screen. */
+function showAgents(core: string, views: AgentView[]): void {
+  setCoreAgents(core, views)
+  if (core === shownCore()) setAgents(core, views)
+}
+
+function showSessions(core: string, rows: SessionRow[]): void {
+  setCoreSessions(core, rows)
+  if (core === shownCore()) setSessions(core, rows)
+}
+
 /** Whether a row of the active core's lists belongs to `core` (a tab's core; none: the active core). */
 const ofCore = (row: { core?: string }, core: string | null | undefined): boolean => (row.core ?? null) === (core === undefined ? shownCore() : core)
 
@@ -334,26 +345,43 @@ export function syncShown(): boolean {
   return !isStandalone() && services.sync?.state !== 'disabled'
 }
 
+/** How many times each list of each core was sent by an event (`itemKey(core, event)`). */
+const sent = new Map<string, number>()
+
+/** Subscribes to an event that carries a whole list of a core, and counts it for `readList`. */
+async function listenList<T>(event: string, set: (value: T, core: string) => void): Promise<void> {
+  await listenCore<T>(event, (value, core) => {
+    const key = itemKey(core, event)
+    sent.set(key, (sent.get(key) ?? 0) + 1)
+    set(value, core)
+  })
+}
+
+/**
+ * Reads the list that `event` keeps up to date. The answer and the events come by two ways, so an event of a later change
+ * can arrive first: the list it brought stays, and the older answer is dropped (a closed agent would stay listed).
+ */
+async function readList<T>(event: string, core: string, read: () => Promise<T>, set: (value: T) => void): Promise<void> {
+  const key = itemKey(core, event)
+  const before = sent.get(key)
+  const value = await read()
+  if (sent.get(key) === before) set(value)
+}
+
 /** Subscribes first, then reads, so a change between the two is not lost. */
 export async function initServices(): Promise<void> {
-  await listenCore<PromptsView>('ssh-prompts', (view, core) => setPrompts(core, view))
-  await listenCore<RdpPromptsView>('rdp-prompts', (view, core) => setRdp(core, view.questions))
-  await listenCore<VncPromptsView>('vnc-prompts', (view, core) => setVnc(core, view.questions))
-  await listenCore<WebPromptsView>('web-prompts', (view, core) => setWeb(core, view.questions))
-  await listenCore<HoldView[]>('approvals', (views, core) => setHolds(core, views))
-  await listenCore<EndedHoldView[]>('approvals-ended', (views, core) => setEndedHolds(core, views))
-  await listenCore<AgentView[]>('agents', (views, core) => {
-    setCoreAgents(core, views)
-    if (core === shownCore()) setAgents(core, views)
-  })
+  await listenList<PromptsView>('ssh-prompts', (view, core) => setPrompts(core, view))
+  await listenList<RdpPromptsView>('rdp-prompts', (view, core) => setRdp(core, view.questions))
+  await listenList<VncPromptsView>('vnc-prompts', (view, core) => setVnc(core, view.questions))
+  await listenList<WebPromptsView>('web-prompts', (view, core) => setWeb(core, view.questions))
+  await listenList<HoldView[]>('approvals', (views, core) => setHolds(core, views))
+  await listenList<EndedHoldView[]>('approvals-ended', (views, core) => setEndedHolds(core, views))
+  await listenList<AgentView[]>('agents', (views, core) => showAgents(core, views))
   // Sent before the `agents` event that no longer lists the launch, so its last directory can still be read here. Every
   // linked core's: a tab of a core that is not the active one shows its agent's end too.
   await listenCore<AgentEnded>('agent_ended', (ended, core) => noteEnded(ended, core))
-  await listenCore<SessionRow[]>('sessions', (rows, core) => {
-    setCoreSessions(core, rows)
-    if (core === shownCore()) setSessions(core, rows)
-  })
-  await listenCore<DisplayView[]>('display_sessions', (views, core) => setCoreDisplays(core, views))
+  await listenList<SessionRow[]>('sessions', (rows, core) => showSessions(core, rows))
+  await listenList<DisplayView[]>('display_sessions', (views, core) => setCoreDisplays(core, views))
   await listenShown<SyncView>('sync', (view) => {
     services.sync = view
   })
@@ -399,19 +427,19 @@ export async function initServices(): Promise<void> {
 
 /** Reads what the core `core` asks: its questions and held commands. */
 async function readQueues(core: string): Promise<void> {
-  setPrompts(core, await api.promptsPending(core))
-  setRdp(core, (await api.rdpPromptsPending(core)).questions)
-  setVnc(core, (await api.vncPromptsPending(core)).questions)
-  setWeb(core, (await api.webPromptsPending(core)).questions)
-  setEndedHolds(core, await api.approvalsEnded(core))
-  setHolds(core, await api.approvalsPending(core))
-  setCoreAgents(core, await api.agentsList(core))
-  setCoreSessions(core, await api.sessionsList(core))
-  // A core that cannot list display sessions now: the event brings the list.
-  const displays = await api.displaySessions(core).catch(() => null)
-  if (displays) setCoreDisplays(core, displays)
-  // `agent_ended` is sent once and not replayed: an agent that ended while the link was down is found here.
+  await readList('ssh-prompts', core, () => api.promptsPending(core), (v) => setPrompts(core, v))
+  await readList('rdp-prompts', core, () => api.rdpPromptsPending(core), (v) => setRdp(core, v.questions))
+  await readList('vnc-prompts', core, () => api.vncPromptsPending(core), (v) => setVnc(core, v.questions))
+  await readList('web-prompts', core, () => api.webPromptsPending(core), (v) => setWeb(core, v.questions))
+  await readList('approvals-ended', core, () => api.approvalsEnded(core), (v) => setEndedHolds(core, v))
+  await readList('approvals', core, () => api.approvalsPending(core), (v) => setHolds(core, v))
+  // `agent_ended` is sent once and not replayed: an agent that ended while the link was down is found here. Before the list
+  // that no longer has it, as with the events: its last directory is read from the list on screen.
   for (const e of (await api.agentsEnded(core)) ?? []) noteEnded(e, core)
+  await readList('agents', core, () => api.agentsList(core), (v) => showAgents(core, v))
+  await readList('sessions', core, () => api.sessionsList(core), (v) => showSessions(core, v))
+  // A core that cannot list display sessions now: the event brings the list.
+  await readList('display_sessions', core, () => api.displaySessions(core), (v) => setCoreDisplays(core, v)).catch(() => {})
 }
 
 /**
@@ -429,13 +457,11 @@ export async function reloadQueues(core: string): Promise<void> {
 /** Reads every list the events keep up to date: at the start, and again when the page missed events of the active core. */
 async function readServices(): Promise<void> {
   const core = shownCore()
-  if (core) await readQueues(core)
-  const agents = await api.agentsList(core)
-  const sessions = await api.sessionsList(core)
+  // No linked core: nothing can be read.
+  if (!core) return
+  await readQueues(core)
   // Another core became active meanwhile: its own reading brings its lists.
   if (core !== shownCore()) return
-  setAgents(core, agents)
-  setSessions(core, sessions)
   await readInbox()
   // `tools-status` is a state, not a change: the one that came during a gap is read again.
   await readTools()
