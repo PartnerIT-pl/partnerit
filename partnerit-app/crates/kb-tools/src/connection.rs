@@ -69,21 +69,26 @@ impl KnowledgeLayer {
     /// Records the connection of the named session of `protocol`, when its host is the registry's and it is logged
     /// in. A failure is logged and never reaches the caller: the login succeeded.
     pub fn record_session_connection(&self, protocol: &str, session: &str) {
+        // A host that is seen here for the first time starts where the one who opened the session works.
+        let holder;
         let (s, c) = match protocol {
             "ssh" => {
                 let Some(ssh) = self.ssh() else { return };
                 let Some(info) = ssh.list().into_iter().find(|i| i.name == session) else { return };
                 let Some(c) = ssh_connection(&info.target) else { return };
+                holder = if info.person.is_none() { info.holder } else { None };
                 (SessionRef { protocol: "ssh", name: session.to_string(), source: None }, c)
             }
             other => {
                 let Some(src) = self.sources().into_iter().find(|s| s.protocol() == other) else { return };
                 let Some(c) = src.connection(session) else { return };
+                holder = if src.person_custody(session).is_none() { src.holder(session) } else { None };
                 (SessionRef { protocol: src.protocol(), name: session.to_string(), source: Some(src) }, c)
             }
         };
         // A session whose host the registry cannot tell (still connecting, ambiguous, a changed key) records nothing.
-        let HostOf::Known(host) = self.host_of(&s) else { return };
+        let view = holder.map_or_else(|| self.whole(), |who| self.view_of(&self.scope_of(&who)));
+        let HostOf::Known(host) = self.host_of(&s, &view) else { return };
         if let Err(e) = self.record_connection(&host, s.protocol, &c) {
             eprintln!("[PartnerIT] the connection to host {} could not be recorded: {e}", host.short_id());
         }

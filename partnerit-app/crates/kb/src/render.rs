@@ -17,8 +17,8 @@ use std::fmt::Write as _;
 use partnerit_systems::RecordKind;
 
 use crate::kb::{HostState, Inner};
-use crate::scope::{agent_facts_in, divided, state_in};
-use crate::model::{short_id, AgentFact, Catalog, Confidence, Fact, Note, NoteKind, Target, Value};
+use crate::scope::{agent_facts_in, divided, state_in, Sight};
+use crate::model::{short_id, AgentFact, Confidence, Fact, Note, NoteKind, Target, Value};
 
 /// The line between the generated facts and the notes.
 /// The notes below it are rendered from `notes.jsonl`, which only grows (a change or a deletion of a person's note is a
@@ -27,7 +27,7 @@ use crate::model::{short_id, AgentFact, Catalog, Confidence, Fact, Note, NoteKin
 pub const NOTES_MARKER: &str = "<!-- partnerit-kb:notes - the facts above are regenerated from the fact store; the notes below are rendered from the notes record (notes.jsonl), which keeps every note; add notes with kb_note, text typed here by hand is not kept -->";
 
 /// The name a host is shown with: the registry's machine name, else the name the host reported, else its short id.
-pub(crate) fn host_name(inner: &Inner, catalog: &Catalog, host: &str) -> String {
+pub(crate) fn host_name(inner: &Inner, catalog: Sight<'_>, host: &str) -> String {
     if let Some(n) = catalog.host(host).and_then(|h| h.name.clone()) {
         return n;
     }
@@ -37,13 +37,13 @@ pub(crate) fn host_name(inner: &Inner, catalog: &Catalog, host: &str) -> String 
     format!("host {}", short_id(host))
 }
 
-pub(crate) fn system_name(catalog: &Catalog, system: &str) -> String {
+pub(crate) fn system_name(catalog: Sight<'_>, system: &str) -> String {
     catalog.system(system).map(|s| s.name.clone()).unwrap_or_else(|| format!("system {}", short_id(system)))
 }
 
 /// The hosts of a target, by name: the host itself, or the hosts the catalogue places in the system (with or without
 /// data).
-pub(crate) fn hosts_of(inner: &Inner, catalog: &Catalog, target: &Target) -> Vec<String> {
+pub(crate) fn hosts_of(inner: &Inner, catalog: Sight<'_>, target: &Target) -> Vec<String> {
     let mut ids: BTreeSet<String> = BTreeSet::new();
     match target {
         Target::Host(h) => {
@@ -318,7 +318,7 @@ fn render_host_section(ctx: &Ctx, section: &str, facts: &[&Fact], out: &mut Stri
 
 /// The systems whose placement facts and notes a document shows for `host`: the system of a system's document, the
 /// host's current systems in a host's document.
-pub(crate) fn shown_systems(catalog: &Catalog, target: &Target, host: &str) -> Vec<String> {
+pub(crate) fn shown_systems(catalog: Sight<'_>, target: &Target, host: &str) -> Vec<String> {
     match target {
         Target::System(s) => vec![s.clone()],
         Target::Host(_) => catalog.systems_of(host).to_vec(),
@@ -341,7 +341,7 @@ pub(crate) fn fact_route(f: &AgentFact) -> String {
 }
 
 /// The table of the agents' facts of one host: each value with what the collectors read for the same key.
-fn render_agent_facts(ctx: &Ctx, catalog: &Catalog, state: &HostState, facts: &[&AgentFact], out: &mut String) {
+fn render_agent_facts(ctx: &Ctx, catalog: Sight<'_>, state: &HostState, facts: &[&AgentFact], out: &mut String) {
     out.push_str("| Item | Value | Recorded | Basis |
 |---|---|---|---|
 ");
@@ -400,7 +400,7 @@ fn sorted_notes(inner: &Inner, document_id: &str, system: Option<&str>) -> Vec<N
 }
 
 /// `2 host(s)`, and `, 1 cluster(s)` or `, 1 cloud account(s)` when there are any.
-pub(crate) fn count_records(catalog: &Catalog, records: &[String]) -> String {
+pub(crate) fn count_records(catalog: Sight<'_>, records: &[String]) -> String {
     let count = |k: RecordKind| records.iter().filter(|h| catalog.kind(h) == k).count();
     let mut out = format!("{} host(s)", count(RecordKind::Host));
     for k in [RecordKind::Cluster, RecordKind::CloudAccount] {
@@ -412,7 +412,7 @@ pub(crate) fn count_records(catalog: &Catalog, records: &[String]) -> String {
 }
 
 /// The scope of a placement as a reader sees it: `namespaces shop, shop-jobs`, or `the whole cluster`.
-pub(crate) fn scope_text(catalog: &Catalog, host: &str, system: &str) -> String {
+pub(crate) fn scope_text(catalog: Sight<'_>, host: &str, system: &str) -> String {
     let Some(scope) = catalog.host(host).and_then(|h| h.scopes.get(system)).filter(|s| !s.is_empty()) else {
         return format!("the whole {}", catalog.kind(host).label());
     };
@@ -429,8 +429,9 @@ pub(crate) fn scope_text(catalog: &Catalog, host: &str, system: &str) -> String 
     parts.join("; ")
 }
 
-/// The document of `target`.
-pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> String {
+/// The document of `target`. Rendered for an agent in a workspace it is not the stored document: `catalog` then holds only
+/// what the agent may see.
+pub(crate) fn render(inner: &Inner, target: &Target, catalog: Sight<'_>) -> String {
     let hosts = hosts_of(inner, catalog, target);
     // What this document shows of each record: for a system only its scope.
     let states: BTreeMap<&str, std::borrow::Cow<HostState>> = hosts.iter().map(|h| (h.as_str(), state_in(inner, catalog, target, h))).collect();
@@ -467,6 +468,10 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> Strin
             }
         }
         Target::Host(h) => match catalog.systems_of(h) {
+            // It looks like a host in no system, which would be wrong to say.
+            _ if catalog.is_granted(h) => {
+                let _ = writeln!(out, "- **Kind:** {what} `{h}`, not in your workspace");
+            }
             [] => {
                 let _ = writeln!(out, "- **Kind:** {what} `{h}`, not assigned to a system");
             }
@@ -645,7 +650,9 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> Strin
                 .iter()
                 .map(|s| (format!("In the system {}", system_name(catalog, s)), sorted_notes(inner, &doc, Some(s))))
                 .collect();
-            groups.push(("Without a system".to_string(), sorted_notes(inner, &doc, None)));
+            if catalog.shows_unplaced_notes(h) {
+                groups.push(("Without a system".to_string(), sorted_notes(inner, &doc, None)));
+            }
             groups.retain(|(_, v)| !v.is_empty());
             let headed = groups.len() > 1;
             for (title, notes) in &groups {
@@ -666,7 +673,9 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> Strin
             }
         }
     }
-    if !any {
+    if matches!(target, Target::Host(h) if catalog.is_granted(h)) {
+        out.push_str("Not shown: this is not in your workspace.\n");
+    } else if !any {
         out.push_str("No notes yet.\n");
     }
     out

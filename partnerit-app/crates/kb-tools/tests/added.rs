@@ -59,9 +59,9 @@ async fn world_with(script: Arc<Script>, bd: Option<VerifiedBd>) -> World {
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
     let beads = bd.map(|bd| Beads::new(Config::new(data.path().join("beads"), "app-test"), bd).unwrap());
     if let Some(b) = &beads {
-        partnerit_beads::tool::register_tools(host.registry(), b.clone(), systems.clone(), fx.audit.clone(), Some("partnerit-test-user".into())).unwrap();
+        partnerit_beads::tool::register_tools(host.registry(), b.clone(), partnerit_systems::AgentRegistry::new(systems.clone()), fx.audit.clone(), Some("partnerit-test-user".into())).unwrap();
     }
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), beads, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), beads, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
     let told = Arc::new(Mutex::new(Vec::new()));
     let t = told.clone();
     layer.on_new_host(Arc::new(move |h| t.lock().unwrap().push(format!("host {} {}", h.id, if h.not_connected_yet() { "waiting" } else { "connected" }))));

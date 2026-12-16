@@ -34,7 +34,7 @@ fn fake_token() -> String {
 }
 
 fn caller(n: u32) -> Caller {
-    Caller { conversation: conv(n), cli: "claude".into(), call_id: format!("call-{n}") }
+    Caller { conversation: conv(n), cli: "claude".into(), call_id: format!("call-{n}"), scope: Default::default() }
 }
 
 fn labelled_sends(fx: &Fx, label: &str) -> usize {
@@ -71,7 +71,7 @@ async fn a_collection_describes_the_container_through_the_guarded_session() {
     let incidents = Arc::new(Recorded::default());
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let settings_path = kb.root().join(partnerit_kb_tools::SETTINGS_FILE);
-    let layer = register_tools_with(host.registry(), kb.clone(), &m, systems.clone(), None, fx.audit.clone(), incidents.clone(), Settings::new(&settings_path), Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), &m, partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), incidents.clone(), Settings::new(&settings_path), Options::default()).unwrap();
 
     // A fake secret where `linux.identity` reads it (`cat /etc/timezone`).
     let token = fake_token();
@@ -181,7 +181,7 @@ async fn a_collection_describes_the_container_through_the_guarded_session() {
     // ---- the time budget stops the collection cleanly.
     let other = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
     let tiny = Options { budget: Duration::from_millis(1), ..Options::default() };
-    let small: Arc<KnowledgeLayer> = register_tools_with(other.registry(), kb.clone(), &m, systems.clone(), None, fx.audit.clone(), incidents.clone(), Settings::new(&settings_path), tiny).unwrap();
+    let small: Arc<KnowledgeLayer> = register_tools_with(other.registry(), kb.clone(), &m, partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), incidents.clone(), Settings::new(&settings_path), tiny).unwrap();
     let r5 = small.collect(&c1, &CollectRequest { refresh: true, ..Default::default() }).await.unwrap();
     assert!(r5.collectors.iter().any(|c| c.status == Status::NotRun), "{r5:?}");
     assert!(r5.message.contains("time budget"), "{}", r5.message);
@@ -259,7 +259,7 @@ async fn a_connect_to_an_unknown_host_is_announced_once() {
     let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let settings_path = kb.root().join(partnerit_kb_tools::SETTINGS_FILE);
-    let layer = register_tools_with(host.registry(), kb, &m, systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), Settings::new(&settings_path), Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb, &m, partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), Settings::new(&settings_path), Options::default()).unwrap();
     let announced: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = announced.clone();
     layer.on_new_host(Arc::new(move |h| sink.lock().unwrap().push(h.id)));

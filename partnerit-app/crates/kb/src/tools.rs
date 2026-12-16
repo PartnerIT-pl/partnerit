@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{invalid, Result};
 use crate::kb::{Kb, NoteInput};
-use crate::model::{Catalog, NoteKind, Target};
+use crate::model::{NoteKind, Target};
+use crate::scope::Sight;
 use crate::search::{Scope, SearchHit, DEFAULT_SEARCH_LIMIT};
 
 /// Default bound of `kb_system`'s document text.
@@ -90,7 +91,7 @@ fn one_target(system: &Option<String>, host: &Option<String>, area: &Option<Stri
 }
 
 /// `kb_search`.
-pub fn kb_search(kb: &Kb, catalog: &Catalog, args: &KbSearchArgs) -> Result<KbSearchResult> {
+pub fn kb_search<'a>(kb: &Kb, catalog: impl Into<Sight<'a>>, args: &KbSearchArgs) -> Result<KbSearchResult> {
     let scope = match (&args.system, &args.host) {
         (None, None) => Scope::All,
         (Some(s), None) => Scope::System(Target::system(s)?.document_id()["system:".len()..].to_string()),
@@ -102,7 +103,8 @@ pub fn kb_search(kb: &Kb, catalog: &Catalog, args: &KbSearchArgs) -> Result<KbSe
 }
 
 /// `kb_system`: the digest and the document of a system or a host.
-pub fn kb_system(kb: &Kb, catalog: &Catalog, args: &KbSystemArgs) -> Result<KbSystemResult> {
+pub fn kb_system<'a>(kb: &Kb, catalog: impl Into<Sight<'a>>, args: &KbSystemArgs) -> Result<KbSystemResult> {
+    let catalog = catalog.into();
     let target = one_target(&args.system, &args.host, &None)?;
     let mut document = kb.render(&target, catalog)?;
     let max = args.max_bytes.unwrap_or(DEFAULT_DOCUMENT_BYTES).max(1024);

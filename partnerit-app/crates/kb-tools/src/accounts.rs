@@ -17,14 +17,16 @@ use partnerit_classify::Dialect;
 use partnerit_gate::measure::ClusterName;
 use partnerit_kb::{aws as aws_kb, Fact, PlacementScope};
 use partnerit_mcp::{CallContext, ToolError, ToolOutput};
-use partnerit_systems::{Adder, Error as RegistryError, Host, RecordKind, ScopeChange, System};
+use partnerit_systems::{Adder, Error as RegistryError, Host, RecordKind, ScopeChange, System, View};
 use serde_json::{json, Map, Value as Json};
 
 use crate::aws::{aws_message, LinkedAccountSystem, LinkedProfile};
 use crate::aws_check::{AccountRequest, LinkedAccount, ProfileCheck, ProfileLink};
-use crate::clusters::{how_arg, MAX_CLUSTERS_PER_CONVERSATION};
+use crate::clusters::{how_arg, others_text, MAX_CLUSTERS_PER_CONVERSATION};
+use crate::collect::Caller;
 use crate::kube::{Asker, Trouble};
 use crate::layer::{age_text, parse_ts, KnowledgeLayer, FULL_DIGESTS};
+use crate::reader::{granted, granted_refusal, granted_text, CLOUD, OUTSIDE};
 use crate::targets::{command, few, label_of, name};
 use crate::tools::{author_of, caller, fail, output, str_arg, system_list};
 
@@ -109,8 +111,8 @@ fn system_scope_json(account: &Host, s: &System) -> Json {
 
 impl KnowledgeLayer {
     /// An account by its id, its short id, or its name, when only one has it.
-    pub(crate) fn find_account(&self, given: &str) -> Option<Host> {
-        let all = self.accounts();
+    pub(crate) fn find_account(&self, view: &View, given: &str) -> Option<Host> {
+        let all = self.accounts_in(view);
         if let Some(h) = all.iter().find(|h| h.id.eq_ignore_ascii_case(given) || h.short_id().eq_ignore_ascii_case(given)) {
             return Some(h.clone());
         }
@@ -120,8 +122,8 @@ impl KnowledgeLayer {
         }
     }
 
-    fn unknown_account(&self, given: &str) -> ToolError {
-        let mut known: Vec<String> = self.accounts().iter().map(|h| format!("{} [{}]", name(&label_of(h)), h.short_id())).collect();
+    fn unknown_account(&self, view: &View, given: &str) -> ToolError {
+        let mut known: Vec<String> = self.accounts_in(view).iter().map(|h| format!("{} [{}]", name(&label_of(h)), h.short_id())).collect();
         let more = known.len().saturating_sub(LISTED);
         known.truncate(LISTED);
         let list = if known.is_empty() { "none".to_string() } else { known.join(", ") };
@@ -151,8 +153,8 @@ impl KnowledgeLayer {
 
     /// The scope a call asks for. The whole account only when the call says so: an agent cannot narrow it again. Everything the
     /// collectors could not use is refused here, before anything is contacted.
-    fn account_scope(&self, ctx: &CallContext, a: &Map<String, Json>, system: &str) -> Result<Wanted, ToolError> {
-        let system = self.find_system(system).ok_or_else(|| self.unknown_system(&ctx.conversation, system))?;
+    fn account_scope(&self, ctx: &CallContext, view: &View, a: &Map<String, Json>, system: &str) -> Result<Wanted, ToolError> {
+        let system = view.find_system(system).ok_or_else(|| self.unknown_system(&ctx.conversation, view, system))?;
         let regions = Self::list_arg(a, "regions", MOST_REGIONS)?;
         let tags = Self::tags_arg(a)?;
         let whole = a.get("whole_account").and_then(Json::as_bool).unwrap_or(false);
@@ -186,7 +188,7 @@ impl KnowledgeLayer {
     // ---- placing
 
     /// Places the account in a system, or adds regions to its place there. `Ok(None)`: it was all there already.
-    fn add_account_place(&self, ctx: &CallContext, account: &Host, w: &Wanted, how: &str) -> Result<Option<&'static str>, ToolError> {
+    fn add_account_place(&self, ctx: &CallContext, view: &View, account: &Host, w: &Wanted, how: &str) -> Result<Option<&'static str>, ToolError> {
         let registry = |e: RegistryError| match e {
             RegistryError::Invalid { .. } => fail("invalid_argument", format!("{e}. Nothing was added to the system.")),
             e => fail("registry_error", e.to_string()),
@@ -194,12 +196,17 @@ impl KnowledgeLayer {
         let person = "Only the user changes this, in PartnerIT: ask them.";
         let data = || json!({"system": w.system.prefix, "account": name(&label_of(account)), "regions": w.scope.regions, "tags": w.scope.tags, "how": how, "agent": author_of(ctx), "call_id": ctx.call_id});
         // Asked of the registry again: the account may have been placed since it was read.
-        let now = self.systems.host(&account.id).unwrap_or_else(|| account.clone());
-        let placed = now.systems.contains(&w.system.id);
-        if w.scope.is_empty() && !placed && !now.systems.is_empty() {
-            return Err(fail("shared_account", format!("The account {} belongs to other systems too: {}. A system cannot get all of it from an agent: give its `regions` and `tags`. {person}", name(&label_of(&now)), system_list(&self.systems_of(&now)))));
+        let now = view.host(&account.id).unwrap_or_else(|| account.clone());
+        if granted(view, &now.id) {
+            return Err(granted_refusal(&now));
         }
-        let done = if !placed && self.systems.place(&account.id, &w.system.id, &w.scope).map_err(registry)? {
+        let placed = now.systems.contains(&w.system.id);
+        // Systems outside the workspace count too: they are not named.
+        let hidden = self.shared_outside(view, &now);
+        if w.scope.is_empty() && !placed && (hidden || !now.systems.is_empty()) {
+            return Err(fail("shared_account", format!("The account {} belongs to other systems too: {}. A system cannot get all of it from an agent: give its `regions` and `tags`. {person}", name(&label_of(&now)), others_text(&self.systems_of(&now, view), hidden))));
+        }
+        let done = if !placed && view.place(&account.id, &w.system.id, &w.scope).map_err(registry)? {
             self.audit_addition(ctx, "kb_account_placed", Some(&w.system.id), Some(&account.id), data());
             Some("placed")
         } else if w.scope.is_empty() {
@@ -208,7 +215,7 @@ impl KnowledgeLayer {
             }
             None
         } else {
-            match self.systems.extend_scope(&account.id, &w.system.id, &w.scope).map_err(registry)? {
+            match view.extend_scope(&account.id, &w.system.id, &w.scope).map_err(registry)? {
                 ScopeChange::Extended(_) => {
                     self.audit_addition(ctx, "kb_scope_extended", Some(&w.system.id), Some(&account.id), data());
                     Some("extended")
@@ -226,7 +233,7 @@ impl KnowledgeLayer {
             }
         };
         if done.is_some() {
-            let account = self.systems.host(&account.id).unwrap_or(now);
+            let account = view.host(&account.id).unwrap_or(now);
             self.sync_placement(&account);
             self.write_documents(&account);
         }
@@ -238,9 +245,11 @@ impl KnowledgeLayer {
         self.refuse_secrets_deep(&ctx, "kb_add_cloud_account", &a)?;
         let profile = str_arg(&a, "profile").ok_or_else(|| fail("usage", "parameter `profile` is required: the name of an AWS profile of this core (kb_targets lists them)"))?;
         let how = how_arg(&a)?;
+        let mut scope = ctx.scope.clone();
+        let mut view = self.view_of(&scope);
         // Everything that can be refused without AWS comes first: nothing is contacted or recorded then.
         let wanted = match str_arg(&a, "system") {
-            Some(s) => Some(self.account_scope(&ctx, &a, s)?),
+            Some(s) => Some(self.account_scope(&ctx, &view, &a, s)?),
             None if ["regions", "tags", "whole_account"].iter().any(|k| a.contains_key(*k)) => return Err(fail("usage", "`regions`, `tags` and `whole_account` say what belongs to a system: give `system` too")),
             None => None,
         };
@@ -249,8 +258,13 @@ impl KnowledgeLayer {
         let req = ProfileLink { profile, region: str_arg(&a, "region"), name: str_arg(&a, "name"), adder: Some(Adder { agent: &agent, why: how, limit: MAX_CLUSTERS_PER_CONVERSATION }) };
         let before = self.linked_profiles().iter().any(|l| l.profile == profile && l.state.as_deref() == Some("ok") && req.region.is_none_or(|r| l.region.as_deref() == Some(r)));
         let linked: LinkedAccount = self.link_profile(Asker::Agent(&who), &req).await.map_err(|r| fail(&r.code, r.message))?;
-        let placed = wanted.as_ref().map(|w| self.add_account_place(&ctx, &linked.record, w, how));
-        let record = self.systems.host(&linked.record.id).unwrap_or_else(|| linked.record.clone());
+        if view.standing(&linked.record.id).is_none() {
+            // Linked after the person allowed the account, which the scope of this call does not say yet.
+            scope.granted.push(linked.record.id.clone());
+            view = self.view_of(&scope);
+        }
+        let placed = wanted.as_ref().map(|w| self.add_account_place(&ctx, &view, &linked.record, w, how));
+        let record = view.host(&linked.record.id).unwrap_or_else(|| linked.record.clone());
         if linked.created {
             self.announce_host(&record);
         }
@@ -259,7 +273,7 @@ impl KnowledgeLayer {
             // The link stays: it is true whatever the system has of the account.
             Some(p) => p.map_err(|e| fail("linked_not_placed", format!("The profile is linked to the account {}, but the system did not get its part: {}", name(&label_of(&linked.record)), e.message)))?,
         };
-        let mut v = self.account_result(&record, wanted.as_ref(), placed);
+        let mut v = self.account_result(&view, &record, wanted.as_ref(), placed);
         v["created"] = json!(linked.created);
         v["linked"] = json!(!before);
         let what = match (linked.created, before) {
@@ -276,21 +290,24 @@ impl KnowledgeLayer {
         if ["namespaces", "whole_cluster"].iter().any(|k| a.contains_key(*k)) {
             return Err(fail("usage", "`namespaces` and `whole_cluster` belong to a cluster; an account has `regions`, `tags` and `whole_account`"));
         }
-        let account = self.find_account(given).ok_or_else(|| self.unknown_account(given))?;
-        let wanted = self.account_scope(ctx, a, system)?;
-        let placed = self.add_account_place(ctx, &account, &wanted, how)?;
-        let account = self.systems.host(&account.id).unwrap_or(account);
-        Ok(output(&self.account_result(&account, Some(&wanted), placed)))
+        let view = self.view(ctx);
+        let account = self.find_account(&view, given).ok_or_else(|| self.unknown_account(&view, given))?;
+        let wanted = self.account_scope(ctx, &view, a, system)?;
+        let placed = self.add_account_place(ctx, &view, &account, &wanted, how)?;
+        let account = view.host(&account.id).unwrap_or(account);
+        Ok(output(&self.account_result(&view, &account, Some(&wanted), placed)))
     }
 
     /// The common part of the answers of `kb_add_cloud_account` and `kb_set_scope` for an account.
-    fn account_result(&self, account: &Host, w: Option<&Wanted>, placed: Option<&str>) -> Json {
-        let systems = self.systems_of(account);
+    fn account_result(&self, view: &View, account: &Host, w: Option<&Wanted>, placed: Option<&str>) -> Json {
+        let systems = self.systems_of(account, view);
         let shared = w.and_then(|w| {
             let twice: Vec<System> = systems.iter().filter(|s| s.id != w.system.id && account.scope(&s.id).regions.iter().any(|r| w.scope.regions.contains(r))).cloned().collect();
             (!twice.is_empty()).then(|| format!(" One of the regions belongs to another system too: {}. Tell the user when that is not meant.", system_list(&twice)))
         });
+        let permitted = granted(view, &account.id).then(|| format!(" {}", granted_text(account.kind)));
         let text = match (w, placed) {
+            (None, _) if permitted.is_some() => permitted.as_deref().unwrap_or_default(),
             (None, _) if account.systems.is_empty() => " It belongs to no system yet: kb_set_scope gives a system its regions and tags.",
             (None, _) => "",
             (Some(_), Some("placed")) => " The system has its part of the account now.",
@@ -303,11 +320,12 @@ impl KnowledgeLayer {
                 let p = &w.system.prefix;
                 vec![format!("kb_collect {{\"account\": \"{id}\", \"system\": \"{p}\"}} reads what the system has in the account"), format!("kb_system {{\"system\": \"{p}\"}} gives the digest")]
             }
+            None if permitted.is_some() => Vec::new(),
             None => vec![format!("kb_set_scope {{\"system\": \"<prefix>\", \"account\": \"{id}\", \"regions\": [\"...\"], \"how\": \"...\"}}")],
         };
         json!({
             "account": account.id, "short_id": id, "name": name(&label_of(account)),
-            "profiles": self.linked_profiles_of(account).iter().map(profile_json).collect::<Vec<_>>(),
+            "profiles": self.linked_profiles_for(account, view).iter().map(profile_json).collect::<Vec<_>>(),
             "systems": systems.iter().map(|s| system_scope_json(account, s)).collect::<Vec<_>>(),
             "message": format!("{text}{}", shared.unwrap_or_default()), "next": next,
         })
@@ -317,13 +335,13 @@ impl KnowledgeLayer {
 
     /// What `kb_targets` adds for AWS: the linked accounts, the profiles that are not linked, and the accounts that only other
     /// cores reach.
-    pub(crate) fn targets_json(&self) -> Json {
-        let found = self.profiles();
-        let accounts = self.accounts();
+    pub(crate) fn targets_json(&self, view: &View) -> Json {
+        let found = self.profiles_in(view);
+        let accounts = self.accounts_in(view);
         let mut linked: Vec<Json> = Vec::new();
         let mut elsewhere: Vec<Json> = Vec::new();
         for a in &accounts {
-            let profiles = self.linked_profiles_of(a);
+            let profiles = self.linked_profiles_for(a, view);
             if profiles.is_empty() {
                 if elsewhere.len() < LISTED {
                     let (reach, advice) = self.reachable_from(a);
@@ -332,7 +350,10 @@ impl KnowledgeLayer {
                 continue;
             }
             if linked.len() < LISTED {
-                let mut v = json!({"account": a.id, "short_id": a.short_id(), "name": name(&label_of(a)), "profiles": profiles.iter().map(profile_json).collect::<Vec<_>>(), "systems": self.systems_of(a).iter().map(|s| system_scope_json(a, s)).collect::<Vec<_>>()});
+                let mut v = json!({"account": a.id, "short_id": a.short_id(), "name": name(&label_of(a)), "profiles": profiles.iter().map(profile_json).collect::<Vec<_>>(), "systems": self.systems_of(a, view).iter().map(|s| system_scope_json(a, s)).collect::<Vec<_>>()});
+                if granted(view, &a.id) {
+                    v["not_in_your_workspace"] = json!(granted_text(a.kind));
+                }
                 if a.is_production(None) {
                     v["production"] = json!(true);
                 }
@@ -342,7 +363,7 @@ impl KnowledgeLayer {
         let free: Vec<_> = found.profiles.iter().filter(|p| p.record.is_none()).collect();
         let mut v = json!({
             "accounts": linked,
-            "accounts_total": accounts.iter().filter(|a| !self.linked_profiles_of(a).is_empty()).count(),
+            "accounts_total": accounts.iter().filter(|a| !self.linked_profiles_for(a, view).is_empty()).count(),
             "profiles_not_linked": free.iter().take(LISTED).map(|p| json!({"profile": name(&p.profile), "config": p.config, "region": p.region, "login": p.login, "account_in_file": p.account.as_deref().map(name), "role_in_file": p.role.as_deref().map(name)})).collect::<Vec<_>>(),
             "profiles_not_linked_total": free.len(),
         });
@@ -358,20 +379,32 @@ impl KnowledgeLayer {
         v
     }
 
-    /// `kb_targets` with `verify`, when it names a profile or an account: their live check.
-    pub(crate) async fn verify_account_target(&self, by: Asker<'_>, given: &str) -> Option<Vec<ProfileCheck>> {
-        let linked = self.linked_profiles();
-        if let Some(l) = linked.iter().find(|l| l.profile == given) {
-            let account = self.systems.host(&l.record)?;
-            return Some(self.check_profiles_now(by, &account, Some(given)).await);
+    /// `kb_targets` with `verify`, when it names a profile or an account: their live check. A profile of an account outside the
+    /// workspace is checked after the person allowed it; the name of such an account is an unknown one.
+    pub(crate) async fn verify_account_target(&self, who: &mut Caller, given: &str) -> Result<Option<Vec<ProfileCheck>>, ToolError> {
+        let mut view = self.view_of(&who.scope);
+        let named = |v: &View| self.linked_profiles_in(v).into_iter().find(|l| l.profile == given);
+        let account = self.find_account(&view, given).filter(|a| !self.linked_profiles_for(a, &view).is_empty());
+        if named(&view).is_none() && account.is_none() && !self.names_cluster(&view, given) {
+            if let Some(outside) = named(&self.whole()).and_then(|l| self.stored(&l.record)) {
+                let conversation = who.conversation.clone();
+                self.ask_for_records(&conversation, &mut who.scope, CLOUD, &[outside]).await.map_err(|m| fail(OUTSIDE, m))?;
+                view = self.view_of(&who.scope);
+            }
         }
-        let account = self.find_account(given).filter(|a| !self.linked_profiles_of(a).is_empty())?;
-        Some(self.check_profiles_now(by, &account, None).await)
+        let by = Asker::Agent(who);
+        if let Some(account) = named(&view).and_then(|l| view.host(&l.record)) {
+            return Ok(Some(self.check_profiles_now(by, &account, Some(given)).await));
+        }
+        Ok(match account {
+            Some(a) => Some(self.check_profiles_now(by, &a, None).await),
+            None => None,
+        })
     }
 
     /// The error for `verify` of a profile that is not linked, or `None` when it is not a profile either.
-    pub(crate) fn unlinked_profile(&self, given: &str) -> Option<ToolError> {
-        self.profiles().profiles.iter().any(|p| p.profile == given && p.record.is_none()).then(|| {
+    pub(crate) fn unlinked_profile(&self, view: &View, given: &str) -> Option<ToolError> {
+        self.profiles_in(view).profiles.iter().any(|p| p.profile == given && p.record.is_none()).then(|| {
             fail("not_linked", format!("The profile {:?} is not linked to an account, and only linked ones are checked. Nothing was contacted. kb_add_cloud_account links it.", name(given)))
         })
     }
@@ -383,10 +416,11 @@ impl KnowledgeLayer {
         if ["session", "protocol", "cluster", "context"].iter().any(|k| a.contains_key(*k)) {
             return Err(fail("usage", "give `account`, `cluster` or `session`, not several: an account is read by the core with its own aws"));
         }
-        let account = self.find_account(given).ok_or_else(|| self.unknown_account(given))?;
+        let view = self.view(ctx);
+        let account = self.find_account(&view, given).ok_or_else(|| self.unknown_account(&view, given))?;
         let system = match str_arg(a, "system") {
             None => None,
-            Some(s) => Some(self.find_system(s).ok_or_else(|| self.unknown_system(&ctx.conversation, s))?),
+            Some(s) => Some(view.find_system(s).ok_or_else(|| self.unknown_system(&ctx.conversation, &view, s))?),
         };
         let who = caller(ctx);
         let req = AccountRequest { system: system.as_ref().map(|s| s.id.clone()), profile: str_arg(a, "profile").map(str::to_string), collectors, refresh };
@@ -398,17 +432,17 @@ impl KnowledgeLayer {
             let n = o.remove("commands").and_then(|c| c.as_array().map(Vec::len)).unwrap_or(0);
             o.insert("commands_run".into(), json!(n));
         }
-        let account = self.systems.host(&account.id).unwrap_or(account);
-        let systems = system.map(|s| vec![s]).unwrap_or_else(|| self.systems_of(&account));
+        let account = view.host(&account.id).unwrap_or(account);
+        let systems = system.map(|s| vec![s]).unwrap_or_else(|| self.systems_of(&account, &view));
         v["digests"] = if systems.is_empty() {
-            json!([self.account_digest(&account, None, self.options.digest_bytes)])
+            json!([self.account_digest(&account, None, self.options.digest_bytes, &view)])
         } else {
             systems
                 .iter()
                 .take(FULL_DIGESTS)
                 .map(|s| {
                     let mut e = KnowledgeLayer::system_json(s);
-                    e["digest"] = json!(self.account_digest(&account, Some(&s.id), self.options.digest_bytes));
+                    e["digest"] = json!(self.account_digest(&account, Some(&s.id), self.options.digest_bytes, &view));
                     e
                 })
                 .collect()
@@ -433,7 +467,7 @@ impl KnowledgeLayer {
 
     /// The digests of the accounts among `hosts` for a system (or for the account itself), together at most the size of one
     /// digest.
-    pub(crate) fn account_digests(&self, hosts: &[Host], system: Option<&str>, checks: &[ProfileCheck]) -> Option<Json> {
+    pub(crate) fn account_digests(&self, hosts: &[Host], system: Option<&str>, checks: &[ProfileCheck], view: &View) -> Option<Json> {
         let accounts: Vec<&Host> = hosts.iter().filter(|h| h.kind == RecordKind::CloudAccount).collect();
         if accounts.is_empty() {
             return None;
@@ -444,7 +478,7 @@ impl KnowledgeLayer {
                 .iter()
                 .take(10)
                 .map(|a| {
-                    let mut v = json!({"account": a.id, "name": name(&label_of(a)), "digest": self.account_digest(a, system, each)});
+                    let mut v = json!({"account": a.id, "name": name(&label_of(a)), "digest": self.account_digest(a, system, each, view)});
                     let failed: Vec<&str> = checks.iter().filter(|k| k.record == a.id && k.state != "ok").map(|k| k.message.as_str()).collect();
                     if !failed.is_empty() {
                         v["check"] = json!(failed.join(" "));
@@ -458,11 +492,11 @@ impl KnowledgeLayer {
     /// What `system` needs to know about its part of `account`, at most about `max` bytes: how to reach it from this core, the
     /// state of the login, the regions and tags of the system, its EKS clusters and its resources. Nothing about the regions,
     /// tags or resources of other systems. `None` for `system`: the account itself, without resources.
-    pub(crate) fn account_digest(&self, account: &Host, system: Option<&str>, max: usize) -> String {
+    pub(crate) fn account_digest(&self, account: &Host, system: Option<&str>, max: usize, view: &View) -> String {
         let scope = system.map(|s| account.scope(s)).unwrap_or_default();
         let facts: Vec<Fact> = match system {
-            Some(s) => self.kb.facts_in_system(&self.catalog(), &account.id, s).map(|(f, _)| f).unwrap_or_default(),
-            None => self.kb.facts(&account.id).into_iter().filter(|f| f.key.starts_with("cloud.")).collect(),
+            Some(s) => self.kb.facts_in_system(self.seen(view).sight(), &account.id, s).map(|(f, _)| f).unwrap_or_default(),
+            None => self.kb.facts_seen(self.seen(view).sight(), &account.id).0.into_iter().filter(|f| f.key.starts_with("cloud.")).collect(),
         };
         let text = |k: &str| facts.iter().find(|f| f.key == k).map(|f| name(&f.value.display()));
         let mut head = format!("AWS account {}.", name(&label_of(account)));
@@ -473,7 +507,7 @@ impl KnowledgeLayer {
             head.push_str(" Marked as production.");
         }
         let mut must: Vec<String> = Vec::new();
-        match self.linked_profiles_of(account).into_iter().next() {
+        match self.linked_profiles_for(account, view).into_iter().next() {
             None => {
                 let (_, advice) = self.reachable_from(account);
                 must.push(format!("No profile on this core reaches this account. {advice} Do not create a profile."));
@@ -506,7 +540,7 @@ impl KnowledgeLayer {
                 }
                 must.push(format!("The system's part of the account: {}.", part.join("; ")));
             }
-            rest.extend(self.eks_lines(&facts));
+            rest.extend(self.eks_lines(&facts, view));
             rest.extend(resource_lines(&facts));
             if scope.tags.is_empty() && !scope.is_empty() {
                 rest.push("No tags are named for this system, so only its EKS clusters are collected, not its other resources.".into());
@@ -531,14 +565,14 @@ impl KnowledgeLayer {
     }
 
     /// One line per EKS cluster of the facts, with the cluster of the registry that has its address.
-    fn eks_lines(&self, facts: &[Fact]) -> Vec<String> {
+    fn eks_lines(&self, facts: &[Fact], view: &View) -> Vec<String> {
         let mut by: BTreeMap<(String, String), BTreeMap<&str, String>> = BTreeMap::new();
         for f in facts {
             let Some((region, rest)) = f.key.strip_prefix("region[").and_then(|k| k.split_once("].resource[eks:cluster/")) else { continue };
             let Some((cluster, field)) = rest.split_once("].") else { continue };
             by.entry((region.to_string(), cluster.to_string())).or_default().insert(if field == "tags" { "tags" } else { field }, f.value.display());
         }
-        let clusters = self.clusters();
+        let clusters = self.clusters_in(view);
         by.iter()
             .take(10)
             .map(|((region, cluster), fields)| {
@@ -550,24 +584,25 @@ impl KnowledgeLayer {
     }
 
     /// The account an EKS cluster belongs to, for the digest of the cluster. `None` while no collection of an account found it.
-    pub(crate) fn cluster_account_line(&self, cluster: &Host) -> Option<String> {
+    pub(crate) fn cluster_account_line(&self, cluster: &Host, view: &View) -> Option<String> {
         let a = self.account_of_cluster(cluster)?;
-        let record = self.systems.host(&a.record)?;
+        // An account outside the workspace is not mentioned, nor is the number that the cluster has of it.
+        let record = view.host(&a.record)?;
         Some(format!("It is the EKS cluster {} of the AWS account {} (number {}) in {}: aws needs that account's profile.", name(&a.cluster), name(&label_of(&record)), name(&a.account), name(&a.region)))
     }
 
     // ---- the start instructions and the guards
 
     /// The best linked profile of each linked account, those of a system first.
-    pub(crate) fn account_index(&self) -> Vec<LinkedProfile> {
-        let mut best: Vec<LinkedProfile> = self.accounts().iter().filter_map(|a| self.linked_profiles_of(a).into_iter().next()).collect();
+    pub(crate) fn account_index(&self, view: &View) -> Vec<LinkedProfile> {
+        let mut best: Vec<LinkedProfile> = self.accounts_in(view).iter().filter_map(|a| self.linked_profiles_for(a, view).into_iter().next()).collect();
         best.sort_by(|a, b| (a.systems.is_empty(), &a.label, &a.record).cmp(&(b.systems.is_empty(), &b.label, &b.record)));
         best
     }
 
     /// `N AWS profiles are not linked to an account ...`, or nothing.
-    pub(crate) fn unlinked_profiles_text(&self) -> Option<String> {
-        match self.profiles().profiles.iter().filter(|p| p.record.is_none()).count() {
+    pub(crate) fn unlinked_profiles_text(&self, view: &View) -> Option<String> {
+        match self.profiles_in(view).profiles.iter().filter(|p| p.record.is_none()).count() {
             0 => None,
             1 => Some("1 AWS profile is not linked to an account: kb_targets lists it.".into()),
             n => Some(format!("{n} AWS profiles are not linked to an account: kb_targets lists them.")),
@@ -589,7 +624,8 @@ impl KnowledgeLayer {
     }
 
     /// The account behind each `aws` command of `line` that names a linked profile, for the text of a held command. A command
-    /// without `--profile` is not named: on a machine with an instance role or `AWS_PROFILE` it is right. From memory.
+    /// without `--profile` is not named: on a machine with an instance role or `AWS_PROFILE` it is right. From memory. For the question to the person, who sees
+    /// everything; what of it reaches the agent passes [`KnowledgeLayer::hide_outside`].
     pub fn command_accounts(&self, line: &str, dialect: Dialect) -> Vec<(CloudRisk, ClusterName)> {
         let linked = self.linked_profiles();
         cloud_risks(line, dialect)
@@ -604,7 +640,7 @@ impl KnowledgeLayer {
                     return None;
                 }
                 let systems: Vec<&LinkedAccountSystem> = l.systems.iter().filter(|s| region.as_ref().is_none_or(|r| s.regions.is_empty() || s.regions.contains(r))).collect();
-                let account = self.systems.host(&l.record)?;
+                let account = self.stored(&l.record)?;
                 let production = account.is_production(None) || systems.iter().any(|s| account.is_production(Some(&s.id)));
                 let doubt = match l.state.as_deref() {
                     Some("ok") => None,

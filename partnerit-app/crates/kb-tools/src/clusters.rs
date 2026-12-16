@@ -10,13 +10,15 @@ use std::time::{Duration, Instant};
 
 use partnerit_kb::PlacementScope;
 use partnerit_mcp::{CallContext, ToolError, ToolOutput};
-use partnerit_systems::{Adder, Error as RegistryError, Host, RecordKind, ScopeChange, System};
+use partnerit_systems::{Adder, Error as RegistryError, Host, RecordKind, ScopeChange, System, View};
 use serde_json::{json, Map, Value};
 
 use crate::add::MAX_HOSTS_PER_CONVERSATION;
+use crate::collect::Caller;
 use crate::kube::{Asker, LinkedContext};
 use crate::kube_check::{ClusterRequest, ContextCheck, LinkRequest};
 use crate::layer::{age_text, parse_ts, KnowledgeLayer, FULL_DIGESTS};
+use crate::reader::{granted, granted_refusal, granted_text, KUBERNETES, OUTSIDE};
 use crate::targets::{label_of, name, state_advice};
 use crate::tools::{author_of, caller, fail, output, str_arg, system_list};
 
@@ -64,8 +66,8 @@ impl KnowledgeLayer {
     }
 
     /// A cluster by its id, its short id, or the name the index shows, when only one has it.
-    pub(crate) fn find_cluster(&self, given: &str) -> Option<Host> {
-        let all = self.clusters();
+    pub(crate) fn find_cluster(&self, view: &View, given: &str) -> Option<Host> {
+        let all = self.clusters_in(view);
         if let Some(h) = all.iter().find(|h| h.id.eq_ignore_ascii_case(given) || h.short_id().eq_ignore_ascii_case(given)) {
             return Some(h.clone());
         }
@@ -75,8 +77,8 @@ impl KnowledgeLayer {
         }
     }
 
-    fn unknown_cluster(&self, given: &str) -> ToolError {
-        let mut known: Vec<String> = self.clusters().iter().map(|h| format!("{} [{}]", name(&label_of(h)), h.short_id())).collect();
+    fn unknown_cluster(&self, view: &View, given: &str) -> ToolError {
+        let mut known: Vec<String> = self.clusters_in(view).iter().map(|h| format!("{} [{}]", name(&label_of(h)), h.short_id())).collect();
         let more = known.len().saturating_sub(LISTED);
         known.truncate(LISTED);
         let list = if known.is_empty() { "none".to_string() } else { known.join(", ") };
@@ -85,8 +87,8 @@ impl KnowledgeLayer {
     }
 
     /// The scope a call asks for. The whole cluster only when the call says so: an agent cannot narrow it again.
-    fn wanted_scope(&self, ctx: &CallContext, a: &Map<String, Value>, system: &str) -> Result<Wanted, ToolError> {
-        let system = self.find_system(system).ok_or_else(|| self.unknown_system(&ctx.conversation, system))?;
+    fn wanted_scope(&self, ctx: &CallContext, view: &View, a: &Map<String, Value>, system: &str) -> Result<Wanted, ToolError> {
+        let system = view.find_system(system).ok_or_else(|| self.unknown_system(&ctx.conversation, view, system))?;
         let namespaces = namespaces_arg(a)?;
         let whole = a.get("whole_cluster").and_then(Value::as_bool).unwrap_or(false);
         match (namespaces.is_empty(), whole) {
@@ -97,7 +99,7 @@ impl KnowledgeLayer {
     }
 
     /// Places the cluster in a system, or adds namespaces to its place there. `Ok(None)`: it was all there already.
-    fn add_place(&self, ctx: &CallContext, cluster: &Host, w: &Wanted, how: &str) -> Result<Option<&'static str>, ToolError> {
+    fn add_place(&self, ctx: &CallContext, view: &View, cluster: &Host, w: &Wanted, how: &str) -> Result<Option<&'static str>, ToolError> {
         let registry = |e: RegistryError| match e {
             RegistryError::Invalid { .. } => fail("invalid_argument", format!("{e}. Nothing was added to the system.")),
             e => fail("registry_error", e.to_string()),
@@ -105,12 +107,17 @@ impl KnowledgeLayer {
         let person = "Only the user changes this, in PartnerIT: ask them.";
         let data = || json!({"system": w.system.prefix, "cluster": name(&label_of(cluster)), "namespaces": w.scope.namespaces, "how": how, "agent": author_of(ctx), "call_id": ctx.call_id});
         // Asked of the registry again: the cluster may have been placed since it was read.
-        let now = self.systems.host(&cluster.id).unwrap_or_else(|| cluster.clone());
-        let placed = now.systems.contains(&w.system.id);
-        if w.scope.is_empty() && !placed && !now.systems.is_empty() {
-            return Err(fail("shared_cluster", format!("The cluster {} belongs to other systems too: {}. A system cannot get all of it from an agent: give the `namespaces` of this system. {person}", name(&label_of(&now)), system_list(&self.systems_of(&now)))));
+        let now = view.host(&cluster.id).unwrap_or_else(|| cluster.clone());
+        if granted(view, &now.id) {
+            return Err(granted_refusal(&now));
         }
-        let done = if !placed && self.systems.place(&cluster.id, &w.system.id, &w.scope).map_err(registry)? {
+        let placed = now.systems.contains(&w.system.id);
+        // Systems outside the workspace count too: they are not named.
+        let hidden = self.shared_outside(view, &now);
+        if w.scope.is_empty() && !placed && (hidden || !now.systems.is_empty()) {
+            return Err(fail("shared_cluster", format!("The cluster {} belongs to other systems too: {}. A system cannot get all of it from an agent: give the `namespaces` of this system. {person}", name(&label_of(&now)), others_text(&self.systems_of(&now, view), hidden))));
+        }
+        let done = if !placed && view.place(&cluster.id, &w.system.id, &w.scope).map_err(registry)? {
             self.audit_addition(ctx, "kb_cluster_placed", Some(&w.system.id), Some(&cluster.id), data());
             Some("placed")
         } else if w.scope.is_empty() {
@@ -119,7 +126,7 @@ impl KnowledgeLayer {
             }
             None
         } else {
-            match self.systems.extend_scope(&cluster.id, &w.system.id, &w.scope).map_err(registry)? {
+            match view.extend_scope(&cluster.id, &w.system.id, &w.scope).map_err(registry)? {
                 ScopeChange::Extended(_) => {
                     self.audit_addition(ctx, "kb_scope_extended", Some(&w.system.id), Some(&cluster.id), data());
                     Some("extended")
@@ -131,7 +138,7 @@ impl KnowledgeLayer {
             }
         };
         if done.is_some() {
-            let cluster = self.systems.host(&cluster.id).unwrap_or(now);
+            let cluster = view.host(&cluster.id).unwrap_or(now);
             self.sync_placement(&cluster);
             self.write_documents(&cluster);
         }
@@ -139,8 +146,8 @@ impl KnowledgeLayer {
     }
 
     /// The systems of a cluster with their part of it, and a note when one of `namespaces` is in two of them.
-    fn places_json(&self, cluster: &Host, w: Option<&Wanted>) -> (Value, Option<String>) {
-        let systems = self.systems_of(cluster);
+    fn places_json(&self, view: &View, cluster: &Host, w: Option<&Wanted>) -> (Value, Option<String>) {
+        let systems = self.systems_of(cluster, view);
         let list = systems
             .iter()
             .map(|s| {
@@ -162,7 +169,7 @@ impl KnowledgeLayer {
         if !self.has_kube() && !self.has_aws() {
             return Err(fail("unavailable", "This core has no access to kubeconfig files or to the AWS files."));
         }
-        let who = caller(&ctx);
+        let mut who = caller(&ctx);
         if self.has_kube() {
             self.discover_contexts(Asker::Agent(&who)).await;
         }
@@ -172,30 +179,36 @@ impl KnowledgeLayer {
         let mut account_checks: Option<Vec<crate::aws_check::ProfileCheck>> = None;
         let checked: Option<Vec<ContextCheck>> = match str_arg(&a, "verify") {
             None => None,
-            Some(given) => match self.verify_account_target(Asker::Agent(&who), given).await {
+            Some(given) => match self.verify_account_target(&mut who, given).await? {
                 Some(c) => {
                     account_checks = Some(c);
                     None
                 }
-                None => Some(match self.unlinked_profile(given) {
+                None => Some(match self.unlinked_profile(&self.view_of(&who.scope), given) {
                     Some(e) => return Err(e),
-                    None => self.verify_target(Asker::Agent(&who), given).await?,
+                    None => self.verify_target(&mut who, given).await?,
                 }),
             },
         };
-        let found = self.contexts();
-        let linked = self.linked_contexts();
+        // After `verify`: the person may have allowed a target of another workspace by now.
+        let view = self.view_of(&who.scope);
+        let found = self.contexts_in(&view);
+        let linked = self.linked_contexts_in(&view);
+        let all = self.clusters_in(&view);
         let mut clusters: Vec<Value> = Vec::new();
-        for c in self.clusters().iter().filter(|c| linked.iter().any(|l| l.record == c.id)).take(LISTED) {
-            let contexts: Vec<Value> = self.linked_contexts_of(c).iter().map(context_json).collect();
-            let mut v = json!({"cluster": c.id, "short_id": c.short_id(), "name": name(&label_of(c)), "contexts": contexts, "systems": self.places_json(c, None).0});
+        for c in all.iter().filter(|c| linked.iter().any(|l| l.record == c.id)).take(LISTED) {
+            let contexts: Vec<Value> = self.linked_contexts_for(c, &view).iter().map(context_json).collect();
+            let mut v = json!({"cluster": c.id, "short_id": c.short_id(), "name": name(&label_of(c)), "contexts": contexts, "systems": self.places_json(&view, c, None).0});
+            if granted(&view, &c.id) {
+                v["not_in_your_workspace"] = json!(granted_text(c.kind));
+            }
             if c.is_production(None) {
                 v["production"] = json!(true);
             }
             if c.awaits_identity() {
                 v["identity"] = json!("not confirmed: the account of the context may not read it");
             }
-            if let Some(a) = self.cluster_account_line(c) {
+            if let Some(a) = self.cluster_account_line(c, &view) {
                 v["cloud_account"] = json!(a);
             }
             clusters.push(v);
@@ -204,7 +217,7 @@ impl KnowledgeLayer {
         let mut v = json!({
             "core": self.core_label().0,
             "clusters": clusters,
-            "clusters_total": self.clusters().iter().filter(|c| linked.iter().any(|l| l.record == c.id)).count(),
+            "clusters_total": all.iter().filter(|c| linked.iter().any(|l| l.record == c.id)).count(),
             "not_linked": free.iter().take(LISTED).map(|c| json!({"context": name(&c.context), "kubeconfig": c.config, "server": c.server.as_deref().map(name), "namespace": c.namespace.as_deref().map(name), "current": c.current})).collect::<Vec<_>>(),
             "not_linked_total": free.len(),
         });
@@ -215,12 +228,12 @@ impl KnowledgeLayer {
             v["problems"] = serde_json::to_value(&found.problems).unwrap_or_default();
         }
         // Clusters that only other cores reach are the reason why a task cannot go on here.
-        let elsewhere: Vec<Value> = self.clusters().iter().filter(|c| !linked.iter().any(|l| l.record == c.id)).take(LISTED).map(|c| json!({"cluster": c.id, "name": name(&label_of(c)), "advice": self.reachable_from(c).1, "reachable_from": self.reachable_from(c).0})).collect();
+        let elsewhere: Vec<Value> = all.iter().filter(|c| !linked.iter().any(|l| l.record == c.id)).take(LISTED).map(|c| json!({"cluster": c.id, "name": name(&label_of(c)), "advice": self.reachable_from(c).1, "reachable_from": self.reachable_from(c).0})).collect();
         if !elsewhere.is_empty() {
             v["not_reached_from_this_core"] = json!(elsewhere);
         }
         if self.has_aws() {
-            if let (Some(o), Some(extra)) = (v.as_object_mut(), self.targets_json().as_object().cloned()) {
+            if let (Some(o), Some(extra)) = (v.as_object_mut(), self.targets_json(&view).as_object().cloned()) {
                 o.extend(extra);
             }
         }
@@ -234,13 +247,32 @@ impl KnowledgeLayer {
         Ok(output(&v))
     }
 
-    /// The live check of one linked context, or of every linked context of one cluster.
-    async fn verify_target(&self, by: Asker<'_>, given: &str) -> Result<Vec<ContextCheck>, ToolError> {
-        let linked = self.linked_contexts();
+    /// Whether `given` is a linked context or a cluster that the view has.
+    pub(crate) fn names_cluster(&self, view: &View, given: &str) -> bool {
+        self.linked_contexts_in(view).iter().any(|l| l.context == given) || self.find_cluster(view, given).is_some()
+    }
+
+    /// The live check of one linked context, or of every linked context of one cluster. A context of a cluster outside the
+    /// workspace is checked after the person allowed it; the name of such a cluster is an unknown one, because the agent can only
+    /// have the name of a context from the files of this core.
+    async fn verify_target(&self, who: &mut Caller, given: &str) -> Result<Vec<ContextCheck>, ToolError> {
+        let mut view = self.view_of(&who.scope);
+        if !self.names_cluster(&view, given) {
+            let mut outside: Vec<String> = self.linked_contexts().into_iter().filter(|l| l.context == given).map(|l| l.record).collect();
+            outside.dedup();
+            let outside: Vec<Host> = outside.iter().filter_map(|r| self.stored(r)).collect();
+            if !outside.is_empty() {
+                let conversation = who.conversation.clone();
+                self.ask_for_records(&conversation, &mut who.scope, KUBERNETES, &outside).await.map_err(|m| fail(OUTSIDE, m))?;
+                view = self.view_of(&who.scope);
+            }
+        }
+        let by = Asker::Agent(who);
+        let linked = self.linked_contexts_in(&view);
         let mut meant: Vec<LinkedContext> = linked.iter().filter(|l| l.context == given).cloned().collect();
         if meant.is_empty() {
-            if let Some(c) = self.find_cluster(given) {
-                meant = self.linked_contexts_of(&c);
+            if let Some(c) = self.find_cluster(&view, given) {
+                meant = self.linked_contexts_for(&c, &view);
                 if meant.is_empty() {
                     let (_, advice) = self.reachable_from(&c);
                     return Err(fail("no_context", format!("No context on this core reaches the cluster {}. {advice} Do not create a kubeconfig.", name(&label_of(&c)))));
@@ -248,14 +280,14 @@ impl KnowledgeLayer {
             }
         }
         if meant.is_empty() {
-            if self.contexts().contexts.iter().any(|c| c.context == given) {
+            if self.contexts_in(&view).contexts.iter().any(|c| c.context == given) {
                 return Err(fail("not_linked", format!("The context {:?} is not linked to a cluster, and only linked ones are checked. Nothing was contacted. kb_add_cluster links it.", name(given))));
             }
-            return Err(self.unknown_cluster(given));
+            return Err(self.unknown_cluster(&view, given));
         }
         let mut out = Vec::new();
         for l in meant.iter().take(3) {
-            if let Some(h) = self.systems.host(&l.record) {
+            if let Some(h) = view.host(&l.record) {
                 out.extend(self.check_now(by, &h, &l.config, &l.context).await);
             }
         }
@@ -266,9 +298,11 @@ impl KnowledgeLayer {
         self.refuse_secrets_in(&ctx, "kb_add_cluster", &a)?;
         let context = str_arg(&a, "context").ok_or_else(|| fail("usage", "parameter `context` is required: the name of a kubectl context of this core (kb_targets lists them)"))?;
         let how = how_arg(&a)?;
+        let mut scope = ctx.scope.clone();
+        let mut view = self.view_of(&scope);
         // Everything that can be refused without the cluster comes first: nothing is contacted or recorded then.
         let wanted = match str_arg(&a, "system") {
-            Some(s) => Some(self.wanted_scope(&ctx, &a, s)?),
+            Some(s) => Some(self.wanted_scope(&ctx, &view, &a, s)?),
             None if a.contains_key("namespaces") || a.contains_key("whole_cluster") => return Err(fail("usage", "`namespaces` and `whole_cluster` say what belongs to a system: give `system` too")),
             None => None,
         };
@@ -284,8 +318,13 @@ impl KnowledgeLayer {
         };
         let before = self.linked_contexts().iter().any(|l| l.context == context && req.config.is_none_or(|c| c == l.config) && l.state.as_deref() == Some("ok"));
         let linked = self.link_context(Asker::Agent(&who), &req).await.map_err(|r| fail(&r.code, r.message))?;
-        let placed = wanted.as_ref().map(|w| self.add_place(&ctx, &linked.record, w, how));
-        let record = self.systems.host(&linked.record.id).unwrap_or_else(|| linked.record.clone());
+        if view.standing(&linked.record.id).is_none() {
+            // Linked after the person allowed the cluster, which the scope of this call does not say yet.
+            scope.granted.push(linked.record.id.clone());
+            view = self.view_of(&scope);
+        }
+        let placed = wanted.as_ref().map(|w| self.add_place(&ctx, &view, &linked.record, w, how));
+        let record = view.host(&linked.record.id).unwrap_or_else(|| linked.record.clone());
         if linked.created {
             self.announce_host(&record);
         }
@@ -294,7 +333,7 @@ impl KnowledgeLayer {
             // The link stays: it is true whatever the system has of the cluster.
             Some(p) => p.map_err(|e| fail("linked_not_placed", format!("The context is linked to the cluster {}, but the system did not get its part: {}", name(&label_of(&linked.record)), e.message)))?,
         };
-        let mut v = self.cluster_result(&record, wanted.as_ref(), placed);
+        let mut v = self.cluster_result(&view, &record, wanted.as_ref(), placed);
         v["created"] = json!(linked.created);
         v["linked"] = json!(!before);
         if !linked.identified {
@@ -323,17 +362,20 @@ impl KnowledgeLayer {
             return Err(fail("usage", "`regions`, `tags` and `whole_account` belong to an account: give `account` instead of `cluster`"));
         }
         let given = str_arg(&a, "cluster").ok_or_else(|| fail("usage", "parameter `cluster` (or `account`) is required: the name as kb_targets shows it, its id or its short id"))?;
-        let cluster = self.find_cluster(given).ok_or_else(|| self.unknown_cluster(given))?;
-        let wanted = self.wanted_scope(&ctx, &a, system)?;
-        let placed = self.add_place(&ctx, &cluster, &wanted, how)?;
-        let cluster = self.systems.host(&cluster.id).unwrap_or(cluster);
-        Ok(output(&self.cluster_result(&cluster, Some(&wanted), placed)))
+        let view = self.view(&ctx);
+        let cluster = self.find_cluster(&view, given).ok_or_else(|| self.unknown_cluster(&view, given))?;
+        let wanted = self.wanted_scope(&ctx, &view, &a, system)?;
+        let placed = self.add_place(&ctx, &view, &cluster, &wanted, how)?;
+        let cluster = view.host(&cluster.id).unwrap_or(cluster);
+        Ok(output(&self.cluster_result(&view, &cluster, Some(&wanted), placed)))
     }
 
     /// The common part of the answers of `kb_add_cluster` and `kb_set_scope`.
-    fn cluster_result(&self, cluster: &Host, w: Option<&Wanted>, placed: Option<&str>) -> Value {
-        let (systems, shared) = self.places_json(cluster, w);
+    fn cluster_result(&self, view: &View, cluster: &Host, w: Option<&Wanted>, placed: Option<&str>) -> Value {
+        let (systems, shared) = self.places_json(view, cluster, w);
+        let permitted = granted(view, &cluster.id).then(|| format!(" {}", granted_text(cluster.kind)));
         let text = match (w, placed) {
+            (None, _) if permitted.is_some() => permitted.as_deref().unwrap_or_default(),
             (None, _) if cluster.systems.is_empty() => " It belongs to no system yet: kb_set_scope gives a system its namespaces.",
             (None, _) => "",
             (Some(_), Some("placed")) => " The system has its part of the cluster now.",
@@ -342,7 +384,7 @@ impl KnowledgeLayer {
         };
         let id = cluster.short_id();
         let next: Vec<String> = match w {
-            Some(w) if self.linked_contexts_of(cluster).is_empty() => vec![format!("kb_system {{\"system\": \"{}\"}} says which core reaches the cluster", w.system.prefix)],
+            Some(w) if self.linked_contexts_for(cluster, view).is_empty() => vec![format!("kb_system {{\"system\": \"{}\"}} says which core reaches the cluster", w.system.prefix)],
             Some(w) => {
                 let p = &w.system.prefix;
                 vec![
@@ -350,11 +392,12 @@ impl KnowledgeLayer {
                     format!("kb_system {{\"system\": \"{p}\"}} gives the digest"),
                 ]
             }
+            None if permitted.is_some() => Vec::new(),
             None => vec![format!("kb_set_scope {{\"system\": \"<prefix>\", \"cluster\": \"{id}\", \"namespaces\": [\"...\"], \"how\": \"...\"}}")],
         };
         json!({
             "cluster": cluster.id, "short_id": id, "name": name(&label_of(cluster)),
-            "contexts": self.linked_contexts_of(cluster).iter().map(context_json).collect::<Vec<_>>(),
+            "contexts": self.linked_contexts_for(cluster, view).iter().map(context_json).collect::<Vec<_>>(),
             "systems": systems, "message": format!("{text}{}", shared.unwrap_or_default()), "next": next,
         })
     }
@@ -364,10 +407,11 @@ impl KnowledgeLayer {
         if a.contains_key("session") || a.contains_key("protocol") {
             return Err(fail("usage", "give `cluster` or `session`, not both: a cluster is read by the core with its own kubectl"));
         }
-        let cluster = self.find_cluster(given).ok_or_else(|| self.unknown_cluster(given))?;
+        let view = self.view(ctx);
+        let cluster = self.find_cluster(&view, given).ok_or_else(|| self.unknown_cluster(&view, given))?;
         let system = match str_arg(a, "system") {
             None => None,
-            Some(s) => Some(self.find_system(s).ok_or_else(|| self.unknown_system(&ctx.conversation, s))?),
+            Some(s) => Some(view.find_system(s).ok_or_else(|| self.unknown_system(&ctx.conversation, &view, s))?),
         };
         let who = caller(ctx);
         let req = ClusterRequest { system: system.as_ref().map(|s| s.id.clone()), context: str_arg(a, "context").map(str::to_string), collectors, refresh };
@@ -379,17 +423,17 @@ impl KnowledgeLayer {
             let n = o.remove("commands").and_then(|c| c.as_array().map(Vec::len)).unwrap_or(0);
             o.insert("commands_run".into(), json!(n));
         }
-        let cluster = self.systems.host(&cluster.id).unwrap_or(cluster);
-        let systems = system.map(|s| vec![s]).unwrap_or_else(|| self.systems_of(&cluster));
+        let cluster = view.host(&cluster.id).unwrap_or(cluster);
+        let systems = system.map(|s| vec![s]).unwrap_or_else(|| self.systems_of(&cluster, &view));
         v["digests"] = if systems.is_empty() {
-            json!([self.cluster_digest(&cluster, None, self.options.digest_bytes)])
+            json!([self.cluster_digest(&cluster, None, self.options.digest_bytes, &view)])
         } else {
             systems
                 .iter()
                 .take(FULL_DIGESTS)
                 .map(|s| {
                     let mut e = KnowledgeLayer::system_json(s);
-                    e["digest"] = json!(self.cluster_digest(&cluster, Some(&s.id), self.options.digest_bytes));
+                    e["digest"] = json!(self.cluster_digest(&cluster, Some(&s.id), self.options.digest_bytes, &view));
                     e
                 })
                 .collect()
@@ -413,7 +457,7 @@ impl KnowledgeLayer {
 
     /// The digests of the clusters among `hosts` for a system (or for the cluster itself), together at most the size of one
     /// digest; every one keeps what is needed to use the right cluster.
-    pub(crate) fn cluster_digests(&self, hosts: &[Host], system: Option<&str>, checks: &[ContextCheck]) -> Option<Value> {
+    pub(crate) fn cluster_digests(&self, hosts: &[Host], system: Option<&str>, checks: &[ContextCheck], view: &View) -> Option<Value> {
         let clusters: Vec<&Host> = hosts.iter().filter(|h| h.kind == RecordKind::Cluster).collect();
         if clusters.is_empty() {
             return None;
@@ -424,7 +468,7 @@ impl KnowledgeLayer {
                 .iter()
                 .take(10)
                 .map(|c| {
-                    let mut v = json!({"cluster": c.id, "name": name(&label_of(c)), "digest": self.cluster_digest(c, system, each)});
+                    let mut v = json!({"cluster": c.id, "name": name(&label_of(c)), "digest": self.cluster_digest(c, system, each, view)});
                     // Why the check of this call did not end well; the digest has the advice.
                     let failed: Vec<&str> = checks.iter().filter(|k| k.record == c.id && k.state != "ok").map(|k| k.message.as_str()).collect();
                     if !failed.is_empty() {
@@ -434,6 +478,15 @@ impl KnowledgeLayer {
                 })
                 .collect(),
         )
+    }
+}
+
+/// `[shop], [bill] and systems outside your workspace`.
+pub(crate) fn others_text(visible: &[System], hidden: bool) -> String {
+    match (visible.is_empty(), hidden) {
+        (true, _) => "systems outside your workspace".into(),
+        (false, false) => system_list(visible),
+        (false, true) => format!("{} and systems outside your workspace", system_list(visible)),
     }
 }
 

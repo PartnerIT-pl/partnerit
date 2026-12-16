@@ -8,9 +8,9 @@ use partnerit_systems::RecordKind;
 use serde::{Deserialize, Serialize};
 
 use crate::kb::Inner;
-use crate::model::{AgentFact, Catalog, Confidence, Fact, Note, NoteKind, Target, Value};
+use crate::model::{AgentFact, Confidence, Fact, Note, NoteKind, Target, Value};
 use crate::render::{count_records, date, fact_route, host_name, hosts_of, scope_text, show, shown_systems, system_name};
-use crate::scope::{agent_facts_in, state_in, systems_with};
+use crate::scope::{agent_facts_in, state_in, systems_with, Sight};
 
 /// Hits returned when the caller gives no limit.
 pub const DEFAULT_SEARCH_LIMIT: usize = 20;
@@ -95,7 +95,11 @@ struct Candidate {
 ///   and its unplaced notes;
 ///   In both other scopes a hit names only the systems the fact belongs to.
 /// - `All`: every fact, and every note a document shows (not the notes of a system a host has left).
-pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scope, limit: usize) -> (Vec<SearchHit>, usize) {
+///
+/// For an agent in a workspace ([`Sight::limits`]) each of them is cut to the catalogue: no fact, note or name of a record or
+/// a system that is not in it, the notes of a group only when the group is visible, and no such match in the number of
+/// matches.
+pub(crate) fn search(inner: &Inner, catalog: Sight<'_>, query: &str, scope: &Scope, limit: usize) -> (Vec<SearchHit>, usize) {
     let q = query.trim().to_lowercase();
     let tokens: Vec<String> = q.split_whitespace().take(10).map(|t| t.chars().take(100).collect()).collect();
     if tokens.is_empty() {
@@ -133,7 +137,7 @@ pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scop
             at: f.collected_at.clone(),
         }
     };
-    for h in inner.hosts.keys() {
+    for h in inner.hosts.keys().filter(|h| catalog.shows(h)) {
         let keep = match scope {
             Scope::All => true,
             Scope::System(s) => in_system(h, s),
@@ -170,7 +174,7 @@ pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scop
             at: f.recorded_at.clone(),
         }
     };
-    for ((h, system), facts) in &inner.agent_facts {
+    for ((h, system), facts) in inner.agent_facts.iter().filter(|((h, _), _)| catalog.shows(h)) {
         // A placement's fact shows while the host is in that system; a fact of the host always.
         let shown = system.as_deref().is_none_or(|s| in_system(h, s));
         let keep = shown
@@ -214,14 +218,14 @@ pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scop
     for ((doc, system), notes) in &inner.notes {
         let host = doc.strip_prefix("host:");
         let keep = if let Some(sys) = doc.strip_prefix("system:") {
-            match scope {
+            catalog.shows_system(sys) && match scope {
                 Scope::All => true,
                 Scope::System(s) => s == sys,
                 Scope::Host(_) => false,
             }
         } else if let Some(h) = host {
             // A placed note shows while the host is in that system; an unplaced note always.
-            let shown = system.as_deref().is_none_or(|s| in_system(h, s));
+            let shown = catalog.shows(h) && system.as_deref().map_or_else(|| catalog.shows_unplaced_notes(h), |s| in_system(h, s));
             shown
                 && match scope {
                     Scope::All => true,
@@ -230,7 +234,7 @@ pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scop
                 }
         } else {
             // An area's notes: only in the search over everything.
-            matches!(scope, Scope::All)
+            matches!(scope, Scope::All) && catalog.shows_area(doc.strip_prefix("area:").unwrap_or(doc))
         };
         if keep {
             for n in notes {
@@ -312,7 +316,7 @@ fn some(items: &[String], max: usize) -> String {
 }
 
 /// The short text for an agent that has just connected; at most `max_bytes` (at least 200) bytes.
-pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_bytes: usize) -> String {
+pub(crate) fn digest(inner: &Inner, catalog: Sight<'_>, target: &Target, max_bytes: usize) -> String {
     let hosts = hosts_of(inner, catalog, target);
     let mut lines: Vec<String> = Vec::new();
     let (what, notes): (String, Vec<&Note>) = match target {
@@ -340,6 +344,7 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
                 RecordKind::CloudAccount => "Cloud account",
             };
             let w = match systems {
+                _ if catalog.is_granted(h) => format!("{what} \"{}\", not in your workspace.", host_name(inner, catalog, h)),
                 [] => format!("{what} \"{}\", not assigned to a system.", host_name(inner, catalog, h)),
                 [s] => format!("{what} \"{}\" of the system \"{}\".", host_name(inner, catalog, h), system_name(catalog, s)),
                 several => format!(
@@ -348,7 +353,9 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
                     several.iter().map(|s| format!("\"{}\"", system_name(catalog, s))).collect::<Vec<_>>().join(", ")
                 ),
             };
-            (w, inner.host_notes(h, systems))
+            let mut notes = inner.host_notes(h, systems);
+            notes.retain(|n| n.system_id.is_some() || catalog.shows_unplaced_notes(h));
+            (w, notes)
         }
         Target::Area(a) => (format!("Area \"{a}\"."), inner.notes_of(&target.document_id(), None).iter().collect()),
     };
@@ -360,8 +367,10 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
     let states: BTreeMap<&str, _> = hosts.iter().map(|h| (h.as_str(), state_in(inner, catalog, target, h))).collect();
     let runs: Vec<_> = hosts.iter().filter_map(|h| inner.hosts.get(h)).flat_map(|hs| hs.runs.values()).collect();
     let any_agent_fact = hosts.iter().any(|h| !agent_facts_in(inner, catalog, target, h, &shown_systems(catalog, target, h)).is_empty());
+    let notes_hidden = matches!(target, Target::Host(h) if catalog.is_granted(h));
     if runs.is_empty() && notes.is_empty() && !any_agent_fact {
-        lines.push("Nothing is known yet: no collector has run, no agent recorded a fact and there are no notes.".into());
+        let text = if notes_hidden { "No facts are known yet: no collector has run and no agent recorded a fact." } else { "Nothing is known yet: no collector has run, no agent recorded a fact and there are no notes." };
+        lines.push(text.into());
         return bound(lines.join("\n"), max_bytes);
     }
     match runs.iter().map(|r| date(&r.collected_at)).max() {
@@ -486,7 +495,9 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
     if !conflicts.is_empty() {
         lines.push(format!("Conflicts (collected value shown, agent's differs): {}.", some(&conflicts, 5)));
     }
-    if notes.is_empty() {
+    if notes_hidden {
+        lines.push("Notes: not shown.".into());
+    } else if notes.is_empty() {
         lines.push("Notes: none.".into());
     } else {
         let mut sorted = notes.clone();

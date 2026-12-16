@@ -675,7 +675,7 @@ impl Services {
         let ui = self.ui().clone();
         beads.set_change_hook(move |revision| crate::ui::emit(&*ui, crate::issues::EVENT, serde_json::json!({ "revision": revision })));
         // The feeder reads the journals of the same databases (a clone shares them).
-        if let Err(e) = partnerit_beads::tool::register_tools(host.registry(), beads.clone(), systems.clone(), audit.clone(), user) {
+        if let Err(e) = partnerit_beads::tool::register_tools(host.registry(), beads.clone(), partnerit_systems::AgentRegistry::new(systems.clone()), audit.clone(), user) {
             eprintln!("[PartnerIT] the bd tool is not offered: {e}");
             return None;
         }
@@ -1071,11 +1071,13 @@ impl Services {
         // base; the Beads handle is optional (the layer then says the issue databases are not available).
         let knowledge = match (&kb, &systems) {
             (Some(kb), Some(systems)) => {
-                match partnerit_kb_tools::register_tools(host.registry(), kb.clone(), &ssh, systems.clone(), kb_beads, audit.clone(), sink) {
+                match partnerit_kb_tools::register_tools(host.registry(), kb.clone(), &ssh, partnerit_systems::AgentRegistry::new(systems.clone()), kb_beads, audit.clone(), sink) {
                     Ok(layer) => {
                         // The layer records a new host while the connect runs (its `knowledge` field), before the
                         // observer below sees the connect finish; it announces the host, the observer then finds it known.
                         layer.set_core(core_ref(&self.core));
+                        let launches = Arc::downgrade(&host);
+                        layer.set_launch_scopes(Arc::new(move |who| launches.upgrade().map(|h| h.launches().scope(who)).unwrap_or_default()));
                         if let Some(setup) = &self.kube {
                             layer.set_kube(setup.clone());
                             // The AWS files are read where the kubeconfig files are: a build that discovers nothing for kubectl reads

@@ -488,11 +488,11 @@ fn way_of_profile(l: &LinkedProfile) -> Way {
 
 impl KnowledgeLayer {
     fn system_ref(&self, id: &str) -> Option<SystemRef> {
-        self.systems.system(id).map(|s| SystemRef { id: s.id, name: shown(&s.name), prefix: s.prefix })
+        self.registry().system(id).map(|s| SystemRef { id: s.id, name: shown(&s.name), prefix: s.prefix })
     }
 
     fn placements_of(&self, h: &Host) -> Vec<PlacementView> {
-        self.systems_of(h)
+        self.systems_of(h, &self.whole())
             .into_iter()
             .map(|s| {
                 let scope = h.scope(&s.id);
@@ -572,7 +572,7 @@ impl KnowledgeLayer {
     }
 
     fn targets_of_kind(&self) -> Vec<Host> {
-        let mut all: Vec<Host> = self.systems.hosts().into_iter().filter(|h| !h.is_host()).collect();
+        let mut all: Vec<Host> = self.registry().hosts().into_iter().filter(|h| !h.is_host()).collect();
         all.sort_by_key(|h| (h.kind == RecordKind::CloudAccount, label_of(h), h.id.clone()));
         all
     }
@@ -601,7 +601,7 @@ impl KnowledgeLayer {
     }
 
     fn target(&self, id: &str, kinds: &[RecordKind]) -> Done<Host> {
-        let h = self.systems.host(id).ok_or_else(|| PersonError::Registry(partnerit_systems::Error::UnknownHost(id.to_string())))?;
+        let h = self.registry().host(id).ok_or_else(|| PersonError::Registry(partnerit_systems::Error::UnknownHost(id.to_string())))?;
         if !kinds.contains(&h.kind) {
             return Err(PersonError::Code("registry_not_a_target", json!({"detail": format!("{} is a {}", h.short_id(), h.kind.label())})));
         }
@@ -621,7 +621,7 @@ impl KnowledgeLayer {
     }
 
     fn after_placement(&self, record: &str) {
-        if let Some(h) = self.systems.host(record) {
+        if let Some(h) = self.registry().host(record) {
             self.sync_placement(&h);
             self.write_documents(&h);
         }
@@ -633,7 +633,7 @@ impl KnowledgeLayer {
             (None, None) => Ok(None),
             (None, Some(_)) => Err(PersonError::Code("target_scope_invalid", json!({"detail": "a scope needs a system"}))),
             (Some(s), scope) => {
-                if self.systems.system(s).is_none() {
+                if self.registry().system(s).is_none() {
                     return Err(PersonError::Registry(partnerit_systems::Error::UnknownSystem(s.clone())));
                 }
                 let scope = scope.as_ref().ok_or_else(|| code("target_scope_required"))?.scope(kind)?;
@@ -643,7 +643,7 @@ impl KnowledgeLayer {
     }
 
     fn place_checked(&self, by: &str, record: &str, system: &str, scope: &PlacementScope) -> Done<&'static str> {
-        if self.systems.place(record, system, scope)? {
+        if self.registry().place(record, system, scope)? {
             self.after_placement(record);
             self.audit_person(by, PLACED_KIND, Some(system), record, json!({"namespaces": scope.namespaces, "regions": scope.regions, "tags": scope.tags.keys().collect::<Vec<_>>(), "whole": scope.is_empty()}));
             Ok("placed")
@@ -687,7 +687,7 @@ impl KnowledgeLayer {
             Ok(l) => l,
             Err(r) => match r.undecided.clone() {
                 Some(details) => {
-                    let records = details.records.iter().filter_map(|id| self.systems.host(id)).map(|h| self.target_row(&h)).collect();
+                    let records = details.records.iter().filter_map(|id| self.registry().host(id)).map(|h| self.target_row(&h)).collect();
                     return Ok(LinkAnswer::Undecided { refusal: r.code, context: shown(&input.context), config: input.config.as_deref().map(shown), details, records });
                 }
                 None => return Err(r.into()),
@@ -701,7 +701,7 @@ impl KnowledgeLayer {
             Some((system, scope)) => Some(self.place_checked(by, &linked.record.id, system, scope)?),
             None => None,
         };
-        let record = self.systems.host(&linked.record.id).unwrap_or(linked.record);
+        let record = self.registry().host(&linked.record.id).unwrap_or(linked.record);
         Ok(LinkAnswer::Linked { record: self.target_row(&record), created: linked.created, identified: linked.identified, placement })
     }
 
@@ -717,7 +717,7 @@ impl KnowledgeLayer {
             Some((system, scope)) => Some(self.place_checked(by, &linked.record.id, system, scope)?),
             None => None,
         };
-        let record = self.systems.host(&linked.record.id).unwrap_or(linked.record);
+        let record = self.registry().host(&linked.record.id).unwrap_or(linked.record);
         Ok(LinkAnswer::Linked { record: self.target_row(&record), created: linked.created, identified: true, placement })
     }
 
@@ -727,7 +727,7 @@ impl KnowledgeLayer {
     /// with [`KnowledgeLayer::set_scope_by_person`].
     pub fn place_by_person(&self, by: &str, record: &str, system: &str, scope: &ScopeInput) -> Done<TargetRow> {
         let h = self.target(record, &[RecordKind::Cluster, RecordKind::CloudAccount])?;
-        if self.systems.system(system).is_none() {
+        if self.registry().system(system).is_none() {
             return Err(PersonError::Registry(partnerit_systems::Error::UnknownSystem(system.to_string())));
         }
         let scope = scope.scope(h.kind)?;
@@ -742,14 +742,14 @@ impl KnowledgeLayer {
     pub fn set_scope_by_person(&self, by: &str, record: &str, system: &str, scope: &ScopeInput) -> Done<TargetRow> {
         let h = self.target(record, &[RecordKind::Cluster, RecordKind::CloudAccount])?;
         let scope = scope.scope(h.kind)?;
-        if self.systems.system(system).is_none() {
+        if self.registry().system(system).is_none() {
             return Err(PersonError::Registry(partnerit_systems::Error::UnknownSystem(system.to_string())));
         }
         if !h.systems.iter().any(|s| s == system) {
             return Err(code("target_not_placed"));
         }
         let before = h.scope(system);
-        self.systems.set_scope(&h.id, system, &scope)?;
+        self.registry().set_scope(&h.id, system, &scope)?;
         if before != scope {
             self.after_placement(&h.id);
             let narrowed = before.is_empty() || before.namespaces.iter().any(|n| !scope.namespaces.contains(n)) || before.regions.iter().any(|n| !scope.regions.contains(n));
@@ -773,7 +773,7 @@ impl KnowledgeLayer {
         if !h.systems.iter().any(|s| s == system) {
             return Err(code("target_not_placed"));
         }
-        self.systems.unassign(&h.id, system)?;
+        self.registry().unassign(&h.id, system)?;
         let catalog = self.catalog();
         if let Ok(t) = Target::system(system) {
             let _ = self.kb.write_document(&t, &catalog);
@@ -791,7 +791,7 @@ impl KnowledgeLayer {
             return Err(code("target_not_placed"));
         }
         let before = system.map_or(h.production, |s| h.production_in.get(s).copied());
-        self.systems.set_production(&h.id, system, production)?;
+        self.registry().set_production(&h.id, system, production)?;
         let after = production.then_some(ProductionMark::Confirmed);
         if before != after {
             self.write_documents(&h);
@@ -899,7 +899,7 @@ impl KnowledgeLayer {
         if confirm.trim() != name {
             return Err(code("target_name_mismatch"));
         }
-        let gone = self.systems.delete_target(&h.id, by)?.host;
+        let gone = self.registry().delete_target(&h.id, by)?.host;
         let mut problems = Vec::new();
         let mut removed = Default::default();
         match self.kb.delete_host(&gone.id) {

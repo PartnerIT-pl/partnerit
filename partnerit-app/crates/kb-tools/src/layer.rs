@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use partnerit_audit::Writer;
 use partnerit_beads::{Beads, Filter, Target as BeadsTarget};
-use partnerit_kb::{Catalog, HostInfo, Kb, SystemInfo, Target};
+use partnerit_kb::{Catalog, Kb, Target};
 use partnerit_secrets::IncidentSink;
 use partnerit_ssh::SshManager;
-use partnerit_systems::{CoreRef, Host, Observation, Reach, Registry, System};
+use partnerit_systems::{AgentRegistry, CoreRef, Error as RegistryError, Host, Observation, Reach, System, View};
 use partnerit_tool_common::workspace::WorkspaceGate;
 use serde_json::{json, Value};
 use time::OffsetDateTime;
@@ -52,7 +52,8 @@ pub struct KnowledgeLayer {
     pub(crate) kb: Arc<Kb>,
     /// Weak: the SSH manager holds this layer as its connect hook.
     pub(crate) ssh: Weak<SshManager>,
-    pub(crate) systems: Arc<Registry>,
+    /// What an agent reads, it reads through a view of this (see [`crate::reader`]).
+    pub(crate) systems: AgentRegistry,
     pub(crate) beads: Option<Beads>,
     pub(crate) audit: Arc<Writer>,
     pub(crate) incidents: Arc<dyn IncidentSink>,
@@ -74,6 +75,8 @@ pub struct KnowledgeLayer {
     pub(crate) last_collections: Mutex<std::collections::HashMap<String, KeptCollection>>,
     /// Asks the person before an agent uses a record of another workspace ([`KnowledgeLayer::set_workspace_gate`]).
     pub(crate) gate: OnceLock<Arc<dyn WorkspaceGate>>,
+    /// The scope of a launch by its conversation ([`KnowledgeLayer::set_launch_scopes`]).
+    pub(crate) scopes: OnceLock<crate::reader::LaunchScopes>,
 }
 
 /// The report of a collection, kept for the window's view of the record.
@@ -102,6 +105,14 @@ pub type NewSystemCallback = Arc<dyn Fn(System) + Send + Sync>;
 pub(crate) enum HostOf {
     Known(Host),
     Refused { status: &'static str, message: String },
+}
+
+/// The answer about a session whose host belongs to another workspace. It does not say which.
+fn outside_host(session: &str) -> HostOf {
+    HostOf::Refused {
+        status: crate::reader::OUTSIDE,
+        message: format!("The machine of {session} is a host outside your workspace, which the person has not allowed for this conversation. Nothing is read from or written to the knowledge base for it."),
+    }
 }
 
 /// The most cores listed for one host in a result.
@@ -183,8 +194,8 @@ impl KnowledgeLayer {
         *self.new_host.lock().unwrap_or_else(|p| p.into_inner()) = Some(f);
     }
 
-    /// Sets the gate that a tool asks before it uses a cluster or an account of another workspace. Once; without it nothing is
-    /// asked. No tool asks it yet.
+    /// Sets the gate that a tool asks before it uses a cluster, an account or a session of another workspace. Once; without it
+    /// an agent in a workspace is refused all of them.
     pub fn set_workspace_gate(&self, gate: Arc<dyn WorkspaceGate>) -> bool {
         self.gate.set(gate).is_ok()
     }
@@ -202,11 +213,12 @@ impl KnowledgeLayer {
     }
 
     /// Records that this core reached the host, when the core is named and the host is the registry's.
-    fn reached(&self, host: HostOf) -> HostOf {
+    fn reached(&self, host: HostOf, view: &View) -> HostOf {
         let (HostOf::Known(h), Some(core)) = (&host, self.core.get()) else { return host };
-        match self.systems.record_reach(&h.id, core) {
+        // person(): the application notes that this core reached the host; what is returned comes from the view.
+        match self.systems.person().record_reach(&h.id, core) {
             // The host as the registry holds it now, with this core in `reachable_from`.
-            Ok(_) => HostOf::Known(self.systems.host(&h.id).unwrap_or_else(|| h.clone())),
+            Ok(_) => HostOf::Known(view.host(&h.id).unwrap_or_else(|| h.clone())),
             Err(e) => {
                 eprintln!("[PartnerIT] the core could not be recorded for host {}: {e}", h.short_id());
                 host
@@ -278,11 +290,11 @@ impl KnowledgeLayer {
         self.sources().iter().find(|s| s.protocol() == protocol)?.far_end(session)
     }
 
-    /// Every open session as `name (protocol)`, for a message.
-    pub(crate) fn session_names(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.ssh().map(|m| m.list().into_iter().map(|s| format!("{} (ssh)", s.name)).collect()).unwrap_or_default();
+    /// Every open session that the agent may work in, as `name (protocol)`, for a message.
+    pub(crate) fn session_names(&self, who: &partnerit_identity::ConversationId, view: &View) -> Vec<String> {
+        let mut out: Vec<String> = self.ssh().map(|m| m.list().into_iter().filter(|s| self.may_use_session(who, view, "ssh", &s.name)).map(|s| format!("{} (ssh)", s.name)).collect()).unwrap_or_default();
         for src in self.sources() {
-            out.extend(src.sessions().into_iter().map(|n| format!("{n} ({})", src.protocol())));
+            out.extend(src.sessions().into_iter().filter(|n| self.may_use_session(who, view, src.protocol(), n)).map(|n| format!("{n} ({})", src.protocol())));
         }
         out
     }
@@ -290,9 +302,10 @@ impl KnowledgeLayer {
     /// The session a call means. A `name` is looked up among the SSH sessions and those of every source (`protocol`
     /// narrows it; a name two protocols share needs it). Without a name: the SSH layer's choice (the session this
     /// conversation holds, or the only one), else the one session of another protocol this conversation holds, else
-    /// the only session of the named `protocol`. Errors are `(code, message)`.
-    pub(crate) fn find_session(&self, who: &partnerit_identity::ConversationId, name: Option<&str>, protocol: Option<&str>) -> Result<SessionRef, (&'static str, String)> {
-        let found = self.find_session_any(who, name, protocol)?;
+    /// the only session of the named `protocol`. Errors are `(code, message)`. A session with a host of another workspace that
+    /// the agent may not use does not exist for it.
+    pub(crate) fn find_session(&self, who: &partnerit_identity::ConversationId, view: &View, name: Option<&str>, protocol: Option<&str>) -> Result<SessionRef, (&'static str, String)> {
+        let found = self.find_session_any(who, view, name, protocol)?;
         self.refuse_person_session(who, &found)?;
         Ok(found)
     }
@@ -326,7 +339,7 @@ impl KnowledgeLayer {
         ))
     }
 
-    fn find_session_any(&self, who: &partnerit_identity::ConversationId, name: Option<&str>, protocol: Option<&str>) -> Result<SessionRef, (&'static str, String)> {
+    fn find_session_any(&self, who: &partnerit_identity::ConversationId, view: &View, name: Option<&str>, protocol: Option<&str>) -> Result<SessionRef, (&'static str, String)> {
         let protocol = protocol.map(str::trim).filter(|p| !p.is_empty()).map(str::to_ascii_lowercase);
         let known: Vec<&str> = std::iter::once("ssh").chain(self.sources().iter().map(|s| s.protocol())).collect::<Vec<_>>();
         if let Some(p) = &protocol {
@@ -335,21 +348,22 @@ impl KnowledgeLayer {
             }
         }
         let wants = |p: &str| protocol.as_deref().is_none_or(|x| x == p);
+        let usable = |protocol: &str, n: &str| self.may_use_session(who, view, protocol, n);
         let ssh = self.ssh();
         let sources = self.sources();
         if let Some(n) = name {
             let mut found: Vec<SessionRef> = Vec::new();
-            if wants("ssh") && ssh.as_ref().is_some_and(|m| m.list().iter().any(|s| s.name == n)) {
+            if wants("ssh") && ssh.as_ref().is_some_and(|m| m.list().iter().any(|s| s.name == n)) && usable("ssh", n) {
                 found.push(SessionRef { protocol: "ssh", name: n.to_string(), source: None });
             }
             for src in sources.iter().filter(|s| wants(s.protocol())) {
-                if src.sessions().iter().any(|s| s == n) {
+                if src.sessions().iter().any(|s| s == n) && usable(src.protocol(), n) {
                     found.push(SessionRef { protocol: src.protocol(), name: n.to_string(), source: Some(src.clone()) });
                 }
             }
             return match found.len() {
                 1 => Ok(found.remove(0)),
-                0 => Err(("unknown_session", format!("There is no session {:?}{}. Open sessions: {}.", clean(&n.chars().take(80).collect::<String>()), protocol.as_deref().map(|p| format!(" of protocol {p}")).unwrap_or_default(), list_or_none(self.session_names())))),
+                0 => Err(("unknown_session", format!("There is no session {:?}{}. Open sessions: {}.", clean(&n.chars().take(80).collect::<String>()), protocol.as_deref().map(|p| format!(" of protocol {p}")).unwrap_or_default(), list_or_none(self.session_names(who, view))))),
                 _ => Err((
                     "session_ambiguous",
                     format!("Sessions of several protocols are named {:?} ({}); repeat the call with `protocol` set to one of them.", clean(n), found.iter().map(|f| f.protocol).collect::<Vec<_>>().join(", ")),
@@ -358,36 +372,36 @@ impl KnowledgeLayer {
         }
         if wants("ssh") {
             if let Some(m) = &ssh {
-                if let Ok(n) = m.session_name(who, None) {
+                if let Some(n) = m.session_name(who, None).ok().filter(|n| usable("ssh", n)) {
                     return Ok(SessionRef { protocol: "ssh", name: n, source: None });
                 }
             }
         }
         let mut held: Vec<SessionRef> = Vec::new();
         for src in sources.iter().filter(|s| wants(s.protocol())) {
-            held.extend(src.held_by(who).into_iter().map(|n| SessionRef { protocol: src.protocol(), name: n, source: Some(src.clone()) }));
+            held.extend(src.held_by(who).into_iter().filter(|n| usable(src.protocol(), n)).map(|n| SessionRef { protocol: src.protocol(), name: n, source: Some(src.clone()) }));
         }
         if held.len() == 1 {
             return Ok(held.remove(0));
         }
         if let Some(p) = &protocol {
             if let Some(src) = sources.iter().find(|s| s.protocol() == p) {
-                let all = src.sessions();
+                let all: Vec<String> = src.sessions().into_iter().filter(|n| usable(src.protocol(), n)).collect();
                 if let [only] = all.as_slice() {
                     return Ok(SessionRef { protocol: src.protocol(), name: only.clone(), source: Some(src.clone()) });
                 }
             }
         }
-        Err(("unknown_target", format!("No target was given and no session can be chosen. Open sessions: {}.", list_or_none(self.session_names()))))
+        Err(("unknown_target", format!("No target was given and no session can be chosen. Open sessions: {}.", list_or_none(self.session_names(who, view)))))
     }
 
     /// The registry's host of a session of any protocol (see [`crate::sources`] for the rules of RDP, VNC and web).
-    pub(crate) fn host_of(&self, s: &SessionRef) -> HostOf {
-        self.reached(self.resolve_host_of(s))
+    pub(crate) fn host_of(&self, s: &SessionRef, view: &View) -> HostOf {
+        self.reached(self.resolve_host_of(s, view), view)
     }
 
-    fn resolve_host_of(&self, s: &SessionRef) -> HostOf {
-        let Some(src) = &s.source else { return self.resolve_ssh_host(&s.name) };
+    fn resolve_host_of(&self, s: &SessionRef, view: &View) -> HostOf {
+        let Some(src) = &s.source else { return self.resolve_ssh_host(&s.name, view) };
         let session = &s.name;
         match src.far_end(session) {
             None => HostOf::Refused { status: "unknown_session", message: format!("The {} session '{session}' is no longer open.", s.protocol) },
@@ -402,7 +416,7 @@ impl KnowledgeLayer {
                 // Without a machine name the registry would take the oldest of several hosts sharing the fingerprint
                 // (clones); the person decides instead, as for an ambiguous SSH host.
                 if evidence.machine_name.is_none() {
-                    let sharing: Vec<Host> = self.systems.hosts().into_iter().filter(|h| h.is_host() && h.fingerprints.iter().any(|f| evidence.fingerprints.iter().any(|e| e.kind == f.kind && e.value == f.value))).collect();
+                    let sharing: Vec<Host> = view.hosts().into_iter().filter(|h| h.is_host() && h.fingerprints.iter().any(|f| evidence.fingerprints.iter().any(|e| e.kind == f.kind && e.value == f.value))).collect();
                     if sharing.len() > 1 {
                         return HostOf::Refused {
                             status: "host_ambiguous",
@@ -415,17 +429,17 @@ impl KnowledgeLayer {
                         };
                     }
                 }
-                self.observe(&evidence, &format!("the {} session '{session}' ({what})", s.protocol))
+                self.observe(&evidence, &format!("the {} session '{session}' ({what})", s.protocol), view)
             }
             Some(FarEnd::Address { host, what }) => {
-                let matched: Vec<Host> = self
-                    .systems
+                let matched: Vec<Host> = view
                     .hosts()
                     .into_iter()
                     // A cluster is never the far end of a session: its record holds the address of its API server.
                     .filter(|h| h.is_host() && h.addresses.iter().any(|a| crate::sources::host_part(&a.address).as_deref() == Some(host.as_str())))
                     .collect();
                 match matched.as_slice() {
+                    [] if !view.outside(&host).is_empty() => outside_host(&format!("the {} session '{session}'", s.protocol)),
                     [one] => HostOf::Known(one.clone()),
                     [] => HostOf::Refused {
                         status: "host_not_identified",
@@ -458,11 +472,11 @@ impl KnowledgeLayer {
 
     /// The registry's host of a logged-in SSH session. Observing a known host again changes nothing; a new one is
     /// recorded (as the window does after every connect). Facts are filed only for a host the registry is sure of.
-    pub(crate) fn host_of_session(&self, session: &str) -> HostOf {
-        self.reached(self.resolve_ssh_host(session))
+    pub(crate) fn host_of_session(&self, session: &str, view: &View) -> HostOf {
+        self.reached(self.resolve_ssh_host(session, view), view)
     }
 
-    fn resolve_ssh_host(&self, session: &str) -> HostOf {
+    fn resolve_ssh_host(&self, session: &str, view: &View) -> HostOf {
         let Some(ssh) = self.ssh() else {
             return HostOf::Refused { status: "no_ssh", message: "The SSH layer is not available.".into() };
         };
@@ -472,13 +486,14 @@ impl KnowledgeLayer {
                 message: format!("Session '{session}' has not finished its login, so its host is not known yet. Check it with tmux_ssh_status."),
             };
         };
-        self.observe(&evidence, &format!("session '{session}'"))
+        self.observe(&evidence, &format!("session '{session}'"), view)
     }
 
-    /// Matches a session's evidence against the registry with the SSH rules. `what` names the session for a message.
-    fn observe(&self, evidence: &partnerit_systems::Evidence, what: &str) -> HostOf {
+    /// Matches a session's evidence against the registry with the SSH rules. `what` names the session for a message. A new host
+    /// starts in the workspace of the view.
+    fn observe(&self, evidence: &partnerit_systems::Evidence, what: &str, view: &View) -> HostOf {
         let session = what;
-        let observed = self.systems.observe(evidence);
+        let observed = view.observe(evidence);
         if let Some(host) = observed.as_ref().ok().and_then(Observation::first_connection) {
             // The record an agent added is now a machine: announced as a new host is, so the window can ask the server.
             self.write_documents(host);
@@ -489,7 +504,7 @@ impl KnowledgeLayer {
                 self.announce_host(&host);
                 HostOf::Known(host)
             }
-            Ok(Observation::Known { host, name_changed: None, .. }) => HostOf::Known(self.join_added(host, evidence)),
+            Ok(Observation::Known { host, name_changed: None, .. }) => HostOf::Known(self.join_added(host, evidence, view)),
             Ok(Observation::Known { host, name_changed: Some(_), .. }) => HostOf::Refused {
                 status: "machine_name_changed",
                 message: format!(
@@ -515,45 +530,46 @@ impl KnowledgeLayer {
                 status: "host_not_identified",
                 message: format!("The host key or certificate of {session} could not be read, so the host cannot be identified and nothing is read from or written to the knowledge base for it."),
             },
+            Err(RegistryError::OutsideWorkspace) => outside_host(session),
             Err(e) => HostOf::Refused { status: "registry_error", message: format!("The registry of hosts could not record the host: {e}") },
         }
     }
 
-    /// The names of the registry, each checked for secrets.
+    /// The names of the whole registry, each checked for secrets: for the documents on disk, which are the person's. What an
+    /// agent reads is made with [`KnowledgeLayer::seen`].
     pub(crate) fn catalog(&self) -> Catalog {
-        Catalog {
-            systems: self.systems.systems().into_iter().map(|s| SystemInfo { id: s.id, name: clean(&s.name), role: None, area: s.area }).collect(),
-            hosts: self.systems.hosts().into_iter().map(|h| HostInfo { name: h.shown_name().map(clean), id: h.id, systems: h.systems, kind: h.kind, scopes: h.scopes }).collect(),
-        }
+        crate::reader::names(&self.whole())
     }
 
     /// When the registry places the host in a system and the knowledge base still has unplaced notes of it (written
     /// before it had one, for example after a crash between the registry's write and the move), they move into the
     /// host's first system ([`partnerit_kb::Kb::assign_host`] does nothing when there are none).
+    /// That is the first system of the whole record, not of what an agent sees of it: a note of another system must not move
+    /// into the agent's.
     pub(crate) fn sync_placement(&self, host: &Host) {
-        if let Some(first) = host.systems.first() {
-            let _ = self.kb.assign_host(&host.id, first);
+        if let Some(first) = self.stored(&host.id).and_then(|h| h.systems.into_iter().next()) {
+            let _ = self.kb.assign_host(&host.id, &first);
         }
     }
 
-    /// The systems of a host, in the order the registry holds them (the order they were added). Empty while the host
-    /// has none.
-    pub(crate) fn systems_of(&self, host: &Host) -> Vec<System> {
-        self.systems.systems_of(&host.id).unwrap_or_default()
+    /// The systems of a host that the view has, in the order the registry holds them (the order they were added). Empty while
+    /// the host has none, and for a host the agent is only allowed to use ([`crate::reader::granted`]).
+    pub(crate) fn systems_of(&self, host: &Host, view: &View) -> Vec<System> {
+        view.systems_of(&host.id).unwrap_or_default()
     }
 
     /// One entry per system of a host for an agent: `{id, name, prefix, digest}` (and `open_issues` when `issues`).
     /// The first [`FULL_DIGESTS`] systems in placement order carry their digest; the others only name, prefix and a
     /// pointer to `kb_system`, so the result stays bounded however many systems a host has.
-    pub(crate) async fn system_entries(&self, host: &Host, systems: &[System], issues: bool) -> Vec<Value> {
-        let catalog = self.catalog();
+    pub(crate) async fn system_entries(&self, host: &Host, systems: &[System], issues: bool, view: &View) -> Vec<Value> {
+        let seen = self.seen(view);
         let mut out = Vec::new();
         for (i, s) in systems.iter().enumerate() {
             let mut e = Self::system_json(s);
             if i < FULL_DIGESTS {
-                e["digest"] = json!(self.kb.system_digest(&Target::System(s.id.clone()), &catalog, self.options.digest_bytes).unwrap_or_else(|e| format!("(the digest could not be made: {e})")));
+                e["digest"] = json!(self.kb.system_digest(&Target::System(s.id.clone()), seen.sight(), self.options.digest_bytes).unwrap_or_else(|e| format!("(the digest could not be made: {e})")));
                 if issues {
-                    e["open_issues"] = self.open_issues(host, Some(s)).await;
+                    e["open_issues"] = self.open_issues(host, Some(s), view).await;
                 }
             } else {
                 e["digest"] = Value::Null;
@@ -583,7 +599,16 @@ impl KnowledgeLayer {
     /// writing: no database is created. Bounded in time. An issue tied to a host (the label `host:<short id>`, the
     /// `host` of the `bd` tool) says so in `hosts` ([`KnowledgeLayer::issue_hosts`]); in a system's list those of `host`
     /// come first, so the bound does not hide them.
-    pub(crate) async fn open_issues(&self, host: &Host, system: Option<&System>) -> Value {
+    /// The general database is closed to an agent in a workspace: it holds issues of no system, from any workspace.
+    pub(crate) async fn open_issues(&self, host: &Host, system: Option<&System>, view: &View) -> Value {
+        if system.is_none() && view.workspace().is_some() {
+            let why = if crate::reader::granted(view, &host.id) {
+                crate::reader::granted_text(host.kind)
+            } else {
+                format!("This {} is in no system, so it has no issues you can read: issues belong to a system. Place it with kb_add_host when you know its system.", host.kind.label())
+            };
+            return json!({"available": false, "message": why});
+        }
         let Some(beads) = self.beads.clone() else {
             return json!({"available": false, "message": "The issue databases are not available in this build."});
         };
@@ -617,7 +642,7 @@ impl KnowledgeLayer {
                             t.push('…');
                         }
                         let mut v = json!({"id": i.id, "title": t, "status": i.status});
-                        let hosts = self.issue_hosts(&i.labels, host, system);
+                        let hosts = self.issue_hosts(&i.labels, host, system, view);
                         if !hosts.is_empty() {
                             v["hosts"] = json!(hosts);
                         }
@@ -635,8 +660,8 @@ impl KnowledgeLayer {
     /// The hosts an issue is tied to, from its labels `host:<short id>`: `{host, host_label, this_host?, note?}`. The label
     /// stays when the host leaves the system or its record is merged into another; `note` says so, because the label
     /// alone would point to nothing unnoticed.
-    fn issue_hosts(&self, labels: &[String], this: &Host, system: Option<&System>) -> Vec<Value> {
-        let hosts = self.systems.hosts();
+    fn issue_hosts(&self, labels: &[String], this: &Host, system: Option<&System>, view: &View) -> Vec<Value> {
+        let hosts = view.hosts();
         labels
             .iter()
             .filter_map(|l| l.strip_prefix("host:"))
@@ -651,6 +676,8 @@ impl KnowledgeLayer {
                     }
                     v
                 }
+                // The same words for a host outside the workspace and for none.
+                None if view.workspace().is_some() => json!({"host": clean(short), "note": "no host of your workspace has this id"}),
                 None => json!({"host": clean(short), "note": "no host of this registry has this id: its record was deleted or merged into another, or the issue comes from another core"}),
             })
             .collect()

@@ -51,6 +51,7 @@ mod hook;
 pub mod kube;
 pub mod kube_check;
 mod layer;
+mod reader;
 pub mod local;
 pub mod person;
 pub mod settings;
@@ -72,6 +73,7 @@ pub use aws::{AwsSetup, LinkedAccountSystem, LinkedProfile, ProfileView, Profile
 pub use aws_check::{AccountReport, AccountRequest, ClusterAccount, LinkedAccount, ProfileCheck, ProfileLink};
 pub use kube::{Asker, CommandRun, ContextView, Contexts, KubeSetup, LinkedContext, LinkedSystem};
 pub use kube_check::{ClusterReport, ClusterRequest, ContextCheck, Decision, LinkRequest, Linked, Undecided};
+pub use reader::LaunchScopes;
 pub use layer::{KnowledgeLayer, NewHostCallback, NewSystemCallback, Options};
 pub use settings::{Effective, Settings, SettingsTarget, Switches, SETTINGS_FILE};
 pub use sources::{Connection, FarEnd, PsOutput, SessionSource, SourceFail};
@@ -85,7 +87,7 @@ pub fn register_tools(
     registry: &Registry,
     kb: Arc<Kb>,
     ssh: &Arc<SshManager>,
-    systems: Arc<partnerit_systems::Registry>,
+    systems: partnerit_systems::AgentRegistry,
     beads: Option<Beads>,
     audit: Arc<Writer>,
     incidents: Arc<dyn IncidentSink>,
@@ -100,14 +102,14 @@ pub fn register_tools_with(
     registry: &Registry,
     kb: Arc<Kb>,
     ssh: &Arc<SshManager>,
-    systems: Arc<partnerit_systems::Registry>,
+    systems: partnerit_systems::AgentRegistry,
     beads: Option<Beads>,
     audit: Arc<Writer>,
     incidents: Arc<dyn IncidentSink>,
     settings: Settings,
     options: Options,
 ) -> Result<Arc<KnowledgeLayer>, RegistryError> {
-    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default(), aws: Default::default(), last_collections: Default::default(), gate: Default::default() });
+    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default(), aws: Default::default(), last_collections: Default::default(), gate: Default::default(), scopes: Default::default() });
     tools::register(registry, &layer)?;
     // Without a hook the connect result is as before; a second layer does not replace the first.
     ssh.set_connect_hook(layer.clone());

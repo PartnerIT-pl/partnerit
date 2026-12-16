@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use partnerit_audit::{Context, Event};
 use partnerit_kb::{aws as aws_kb, BindingInput, ParseResult, Value};
-use partnerit_systems::{AccountAddition, AccountEvidence, Adder, Host, Provider, RecordKind};
+use partnerit_systems::{AccountAddition, AccountEvidence, Adder, Host, Provider, Recognised, RecordKind, View};
 use serde::Serialize;
 use serde_json::json;
 use time::OffsetDateTime;
@@ -33,6 +33,7 @@ use crate::aws::{aws_message, LinkedProfile, Named};
 use crate::collect::{CollectorReport, Refusal, Status};
 use crate::kube::{Answer, Asker, CommandRun, Trouble};
 use crate::layer::{clean, host_label, parse_ts, KnowledgeLayer};
+use crate::reader::{scope_by, CLOUD};
 
 /// The kind of the audit record of a profile that was linked to an account.
 pub const LINKED_ACCOUNT_KIND: &str = "kb_account_linked";
@@ -210,11 +211,11 @@ impl KnowledgeLayer {
             eprintln!("[PartnerIT] the identity of the account {} could not be recorded: {e}", account.short_id());
         }
         if let Some(core) = self.core.get() {
-            if let Err(e) = self.systems.record_reach(&account.id, core) {
+            if let Err(e) = self.registry().record_reach(&account.id, core) {
                 eprintln!("[PartnerIT] the core could not be recorded for the account {}: {e}", account.short_id());
             }
         }
-        let account = self.systems.host(&account.id).unwrap_or_else(|| account.clone());
+        let account = self.stored(&account.id).unwrap_or_else(|| account.clone());
         self.write_documents(&account);
         account
     }
@@ -248,7 +249,7 @@ impl KnowledgeLayer {
                 return result(account, t.state(), message);
             }
         };
-        let found = AccountEvidence::new(Provider::Aws, &p.identity.partition, &p.identity.account).map(|ev| self.systems.find_account(&ev));
+        let found = AccountEvidence::new(Provider::Aws, &p.identity.partition, &p.identity.account).map(|ev| self.registry().find_account(&ev));
         match found {
             Ok(Some(host)) if host.id == account.id => {
                 let host = self.confirmed_profile(by, &host, c, region, &p);
@@ -273,6 +274,15 @@ impl KnowledgeLayer {
                 result(account, "failed", format!("The answer of AWS could not be used: {e}."))
             }
         }
+    }
+
+    /// A check as the one who asked may read it: see [`KnowledgeLayer::check_now`].
+    fn profile_check_for(&self, view: &View, asked: &Host, check: ProfileCheck) -> ProfileCheck {
+        if check.record == asked.id || view.standing(&check.record).is_some() {
+            return check;
+        }
+        let message = format!("The profile {:?} now reaches an account outside your workspace, not {}. Do not use it. When you need it, call kb_targets with `verify` and the name of the profile: that asks the person.", check.profile, host_label(asked));
+        ProfileCheck { record: asked.id.clone(), state: "moved", message, ..check }
     }
 
     fn profile_binding_id(&self, c: &Named) -> String {
@@ -303,6 +313,9 @@ impl KnowledgeLayer {
     /// [`KnowledgeLayer::ensure_account_checked`] with the time that is left of a larger budget (the tool that checks a whole
     /// system shares it between its clusters and accounts).
     pub async fn ensure_account_checked_within(&self, by: Asker<'_>, account: &Host, budget: Duration) -> Vec<ProfileCheck> {
+        // The work is on the whole record; what the checks say is made for the one who asks.
+        let account = &self.stored(&account.id).unwrap_or_else(|| account.clone());
+        let view = self.view_by(by);
         if self.aws_setup().is_none() || account.kind != RecordKind::CloudAccount || self.settings.effective(&account.id, &account.systems).switches.collection_disabled {
             return Vec::new();
         }
@@ -327,7 +340,7 @@ impl KnowledgeLayer {
                 break;
             }
             let mut run = Run::new(by, Some(account), left);
-            out.push(self.verify_profile(&mut run, account, &named, &region).await);
+            out.push(self.profile_check_for(&view, account, self.verify_profile(&mut run, account, &named, &region).await));
         }
         out
     }
@@ -335,6 +348,8 @@ impl KnowledgeLayer {
     /// The live check of the linked profiles of an account now, whatever the age of the last one: all of them, or the one named. At
     /// most three. Empty when the person switched the collection of the account off, or no such profile is linked.
     pub async fn check_profiles_now(&self, by: Asker<'_>, account: &Host, profile: Option<&str>) -> Vec<ProfileCheck> {
+        let account = &self.stored(&account.id).unwrap_or_else(|| account.clone());
+        let view = self.view_by(by);
         if self.aws_setup().is_none() || self.settings.effective(&account.id, &account.systems).switches.collection_disabled {
             return Vec::new();
         }
@@ -344,7 +359,7 @@ impl KnowledgeLayer {
         let mut out = Vec::new();
         for (named, region, _) in self.profile_candidates(account).into_iter().filter(|(n, ..)| profile.is_none_or(|p| n.profile.name == p)).take(3) {
             let mut run = Run::new(by, Some(account), CHECK_BUDGET);
-            out.push(self.verify_profile(&mut run, account, &named, &region).await);
+            out.push(self.profile_check_for(&view, account, self.verify_profile(&mut run, account, &named, &region).await));
         }
         out
     }
@@ -355,7 +370,10 @@ impl KnowledgeLayer {
         if self.aws_setup().is_none() {
             return Err(Refusal::new("unavailable", "This core has no access to the AWS files."));
         }
-        let found = self.discover_profiles(by).await;
+        self.discover_profiles(by).await;
+        let mut scope = scope_by(by);
+        let mut view = self.view_of(&scope);
+        let found = self.profiles_in(&view);
         let named = match &self.found_profiles(|p| p.name == req.profile)[..] {
             [one] => one.clone(),
             _ => {
@@ -374,9 +392,13 @@ impl KnowledgeLayer {
             Some(_) => return Err(Refusal::new("bad_region", "The region is not written as AWS names it, for example eu-central-1. Nothing was contacted.")),
             None => return Err(Refusal::new("no_region", format!("The profile {} has no region, and none was given. Name one, for example eu-central-1. Nothing was contacted.", named.profile.name))),
         };
+        // The person is asked about an account of another workspace before it is contacted.
+        if let Some(outside) = self.linked_profiles().into_iter().find(|l| l.profile == named.profile.name).filter(|l| view.standing(&l.record).is_none()).and_then(|l| self.stored(&l.record)) {
+            view = self.ask_to_link(by, &mut scope, CLOUD, &[outside]).await?;
+        }
         // A profile that is linked and checked already is not contacted again.
-        let known = self.linked_profiles().into_iter().find(|l| l.profile == named.profile.name && l.state.as_deref() == Some("ok") && l.region.as_deref() == Some(region.as_str()));
-        if let Some((l, record)) = known.and_then(|l| self.systems.host(&l.record).map(|h| (l, h))) {
+        let known = self.linked_profiles_in(&view).into_iter().find(|l| l.profile == named.profile.name && l.state.as_deref() == Some("ok") && l.region.as_deref() == Some(region.as_str()));
+        if let Some((l, record)) = known.and_then(|l| view.host(&l.record).map(|h| (l, h))) {
             return Ok(LinkedAccount { record, created: false, profile: Some(l) });
         }
         let mut run = Run::new(by, None, Duration::from_secs(30));
@@ -385,21 +407,25 @@ impl KnowledgeLayer {
             Refusal::new(t.state(), format!("The profile {:?} was not linked: {}.", named.profile.name, aws_message(&t, &named.profile.name, Some(named.profile.login))))
         })?;
         let evidence = AccountEvidence::new(Provider::Aws, &p.identity.partition, &p.identity.account).map_err(|e| Refusal::new("failed", format!("The profile was not linked: {e}.")))?;
+        if let Recognised::Outside(hosts) = view.recognise_account(&evidence) {
+            view = self.ask_to_link(by, &mut scope, CLOUD, &hosts).await?;
+        }
         let name = req.name.or(p.alias.as_deref()).unwrap_or(&named.profile.name);
-        let (record, created) = match self.systems.add_account(&evidence, name, req.adder).map_err(|e| Refusal::new("registry_error", e.to_string()))? {
+        let (record, created) = match view.add_account(&evidence, name, req.adder).map_err(|e| Refusal::new("registry_error", e.to_string()))? {
             AccountAddition::Created(h) => (h, true),
             AccountAddition::Known(h) => (h, false),
             AccountAddition::LimitReached => return Err(Refusal::new("limit_reached", "This conversation has added the most accounts one conversation may add. Nothing was recorded. Do not retry; tell the person which accounts are missing.")),
         };
         // The profile was linked to another account before.
         for old in self.linked_profiles().into_iter().filter(|l| l.profile == named.profile.name && l.record != record.id) {
-            if let (Ok(true), Some(h)) = (self.kb.binding_gone(&old.record, "cloud", &old.binding), self.systems.host(&old.record)) {
+            if let (Ok(true), Some(h)) = (self.kb.binding_gone(&old.record, "cloud", &old.binding), self.stored(&old.record)) {
                 self.write_documents(&h);
             }
         }
         let record = self.confirmed_profile(by, &record, &named, &region, &p);
         self.audit_account_link(by, &record, &named, &region, if created { "created" } else { "linked" }, None);
-        let profile = self.linked_profiles_of(&record).into_iter().find(|l| l.profile == named.profile.name);
+        let record = view.host(&record.id).unwrap_or(record);
+        let profile = self.linked_profiles_for(&record, &view).into_iter().find(|l| l.profile == named.profile.name);
         Ok(LinkedAccount { record, created, profile })
     }
 
@@ -407,7 +433,8 @@ impl KnowledgeLayer {
     /// in the regions of the systems. One at a time per account.
     pub async fn collect_account(&self, by: Asker<'_>, account: &str, req: &AccountRequest) -> Result<AccountReport, Refusal> {
         let started = Instant::now();
-        let account = self.systems.host(account).filter(|h| h.kind == RecordKind::CloudAccount).ok_or_else(|| Refusal::new("not_an_account", "There is no such cloud account in the registry."))?;
+        let view = self.view_by(by);
+        let account = self.stored(account).filter(|h| view.standing(&h.id).is_some()).filter(|h| h.kind == RecordKind::CloudAccount).ok_or_else(|| Refusal::new("not_an_account", "There is no such cloud account in the registry."))?;
         if let Some(s) = req.system.as_ref().filter(|s| !account.systems.contains(s)) {
             return Err(Refusal::new("not_in_system", format!("The account {} does not belong to the system {}.", host_label(&account), clean(s))));
         }
@@ -438,26 +465,29 @@ impl KnowledgeLayer {
         }
         let (named, region, _) = candidates.remove(0);
         let mut run = Run::new(by, Some(&account), self.options.budget);
-        let check = self.verify_profile(&mut run, &account, &named, &region).await;
+        let check = self.profile_check_for(&view, &account, self.verify_profile(&mut run, &account, &named, &region).await);
         let usable = check.state == "ok" && check.record == account.id;
         report.check = Some(check);
         if usable {
-            self.collect_account_parts(&mut run, &account, &named, &region, req, &switches.disabled, &mut report).await;
+            self.collect_account_parts(&mut run, &view, &account, &named, &region, req, &switches.disabled, &mut report).await;
         } else {
             report.outcome = "not_collected";
             report.message = format!("Nothing was collected. {}", report.check.as_ref().map_or("", |c| c.message.as_str()));
         }
         report.commands = std::mem::take(&mut run.commands);
         report.seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-        self.write_documents(&self.systems.host(&account.id).unwrap_or(account.clone()));
+        self.write_documents(&account);
         self.record_account_collected(by, &account, &named, &report);
         Ok(report)
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn collect_account_parts(&self, run: &mut Run<'_>, account: &Host, c: &Named, region: &str, req: &AccountRequest, disabled: &[String], report: &mut AccountReport) {
+    async fn collect_account_parts(&self, run: &mut Run<'_>, view: &View, account: &Host, c: &Named, region: &str, req: &AccountRequest, disabled: &[String], report: &mut AccountReport) {
         let reach = aws_kb::Reach { profile: &c.profile.name, region };
-        let systems: Vec<String> = account.systems.iter().filter(|s| req.system.as_ref().is_none_or(|w| w == *s)).cloned().collect();
+        // Only the systems of the one who asks are collected.
+        let shown = view.host(&account.id).unwrap_or_else(|| account.clone());
+        let permitted = crate::reader::granted(view, &account.id);
+        let systems: Vec<String> = shown.systems.iter().filter(|s| req.system.as_ref().is_none_or(|w| w == *s)).cloned().collect();
         // What each system looks at: its regions (the profile's own when none) and its tags.
         let plans: Vec<(Vec<String>, Vec<(String, String)>)> = systems
             .iter()
@@ -495,8 +525,11 @@ impl KnowledgeLayer {
             if def.id == aws_kb::AWS_EKS {
                 report.clusters_linked += self.read_eks(run, &reach, account, &regions, &mut entry).await;
             } else if plans.iter().all(|(_, tags)| tags.is_empty()) {
-                notes.push("Resources are read only with the tags of a system: name the system's tags first.".into());
-                entry = CollectorReport::new(def.id, Status::Skipped, Some("no system of this account names its tags".into()));
+                if !permitted {
+                    notes.push("Resources are read only with the tags of a system: name the system's tags first.".into());
+                }
+                let why = if permitted { "the tags of this account belong to systems outside your workspace" } else { "no system of this account names its tags" };
+                entry = CollectorReport::new(def.id, Status::Skipped, Some(why.into()));
             } else {
                 self.read_resources(run, &reach, account, &plans, &mut entry).await;
             }

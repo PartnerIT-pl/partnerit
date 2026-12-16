@@ -18,12 +18,70 @@
 //! not filtered.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use partnerit_systems::{PlacementScope, RecordKind};
 
 use crate::access::parse_access_key;
 use crate::kb::{HostState, Inner};
 use crate::model::{AgentFact, Catalog, Fact, Target, Value};
+
+/// What an agent in a workspace may not see of the records in its catalogue. The catalogue itself holds only the systems
+/// and records that it may see.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Limits {
+    /// Records that are not wholly the agent's: also placed in a system it may not see, or only permitted for this
+    /// conversation. Of a cluster or an account they show the whole record and the parts of the visible systems; and no
+    /// note that names no system, because it may be about the other ones.
+    pub partial: BTreeSet<String>,
+    /// Those of them that the person only permitted: nothing of their systems, notes and issues is the agent's.
+    pub granted: BTreeSet<String>,
+    /// The groups of systems whose own notes the agent may see.
+    pub areas: BTreeSet<String>,
+}
+
+/// A catalogue with the limits of the one who reads. `&Catalog` becomes one without limits: the person, and an agent without
+/// a workspace.
+#[derive(Debug, Clone, Copy)]
+pub struct Sight<'a> {
+    pub catalog: &'a Catalog,
+    pub limits: Option<&'a Limits>,
+}
+
+impl<'a> From<&'a Catalog> for Sight<'a> {
+    fn from(catalog: &'a Catalog) -> Self {
+        Sight { catalog, limits: None }
+    }
+}
+
+impl std::ops::Deref for Sight<'_> {
+    type Target = Catalog;
+    fn deref(&self) -> &Catalog {
+        self.catalog
+    }
+}
+
+impl Sight<'_> {
+    pub(crate) fn shows(&self, host: &str) -> bool {
+        self.limits.is_none() || self.catalog.host(host).is_some()
+    }
+
+    pub(crate) fn shows_system(&self, system: &str) -> bool {
+        self.limits.is_none() || self.catalog.system(system).is_some()
+    }
+
+    pub(crate) fn shows_area(&self, area: &str) -> bool {
+        self.limits.is_none_or(|l| l.areas.contains(area))
+    }
+
+    pub(crate) fn is_granted(&self, host: &str) -> bool {
+        self.limits.is_some_and(|l| l.granted.contains(host))
+    }
+
+    pub(crate) fn shows_unplaced_notes(&self, host: &str) -> bool {
+        self.limits.is_none_or(|l| self.catalog.host(host).is_some() && !l.partial.contains(host))
+    }
+}
 
 /// `ns[<index>].<rest>` → (`ns`, index, rest); `None` outside the two families that a scope divides.
 pub(crate) fn divided(key: &str) -> Option<(&'static str, &str, &str)> {
@@ -69,60 +127,108 @@ pub(crate) fn covers<'a>(scope: &PlacementScope, key: &str, value_of: &dyn Fn(&s
 
 /// The rights of a binding (`shop: edit; mail: view; cluster: none`) without the namespaces outside the scope.
 pub fn rights_in_scope(rights: &str, scope: &PlacementScope) -> String {
-    if scope.is_empty() {
+    rights_in_scopes(rights, std::slice::from_ref(scope))
+}
+
+/// [`rights_in_scope`] for several scopes: what any of them has. Without a scope only the rights on the whole cluster.
+pub fn rights_in_scopes(rights: &str, scopes: &[PlacementScope]) -> String {
+    if scopes.iter().any(PlacementScope::is_empty) {
         return rights.to_string();
     }
     rights
         .split(';')
         .map(str::trim)
-        .filter(|p| p.split_once(':').is_none_or(|(n, _)| n == "cluster" || scope.namespaces.iter().any(|s| s == n)))
+        .filter(|p| p.split_once(':').is_none_or(|(n, _)| n == "cluster" || scopes.iter().any(|scope| scope.namespaces.iter().any(|s| s == n))))
         .collect::<Vec<_>>()
         .join("; ")
 }
 
-/// The scope that limits what `target` shows of `host`: the placement's for a system, none for the record's own document.
-fn limit(catalog: &Catalog, target: &Target, host: &str) -> Option<PlacementScope> {
-    let Target::System(s) = target else { return None };
-    catalog.host(host).and_then(|h| h.scopes.get(s)).filter(|s| !s.is_empty()).cloned()
+/// The scopes that limit what `target` shows of `host`, a fact of any of them being shown: the placement's for a system;
+/// none (`None`) for the record's own document, except for a reader who may see only some of the record's systems.
+fn limit(catalog: Sight<'_>, target: &Target, host: &str) -> Option<Vec<PlacementScope>> {
+    let scopes = match target {
+        Target::System(s) => vec![catalog.host(host).and_then(|h| h.scopes.get(s)).cloned().unwrap_or_default()],
+        _ if catalog.limits.is_some_and(|l| l.partial.contains(host)) => catalog.host(host).map(|h| h.systems.iter().map(|s| h.scopes.get(s).cloned().unwrap_or_default()).collect()).unwrap_or_default(),
+        _ => return None,
+    };
+    (!scopes.iter().any(PlacementScope::is_empty)).then_some(scopes)
+}
+
+/// Whether a fact says which account a cluster belongs to, and that account is none the reader may see.
+fn names_hidden_account(catalog: Sight<'_>, key: &str, account: Option<&Value>) -> bool {
+    catalog.limits.is_some() && key.starts_with("k8s.cloud.") && !matches!(account, Some(Value::Text(id)) if catalog.host(id).is_some())
 }
 
 /// The collected facts and the runs of `host` as `target` shows them.
-pub(crate) fn state_in<'a>(inner: &'a Inner, catalog: &Catalog, target: &Target, host: &str) -> Cow<'a, HostState> {
-    let Some(all) = inner.hosts.get(host) else { return Cow::Owned(HostState::default()) };
-    let Some(scope) = limit(catalog, target, host) else { return Cow::Borrowed(all) };
+pub(crate) fn state_in<'a>(inner: &'a Inner, catalog: Sight<'_>, target: &Target, host: &str) -> Cow<'a, HostState> {
+    let Some(all) = inner.hosts.get(host).filter(|_| catalog.shows(host)) else { return Cow::Owned(HostState::default()) };
+    let scopes = limit(catalog, target, host);
+    if scopes.is_none() && catalog.limits.is_none() {
+        return Cow::Borrowed(all);
+    }
     let value_of = |k: &str| all.current.get(k).map(|f| &f.value);
     let mut out = HostState { runs: all.runs.clone(), ..HostState::default() };
     for (k, f) in &all.current {
-        if covers(&scope, k, &value_of) {
-            out.current.insert(k.clone(), within(f, &scope));
+        if names_hidden_account(catalog, k, value_of("k8s.cloud.record")) {
+            continue;
+        }
+        match &scopes {
+            None => {
+                out.current.insert(k.clone(), f.clone());
+            }
+            Some(scopes) if covered(scopes, k, &value_of) => {
+                out.current.insert(k.clone(), within(f, scopes, catalog.limits.is_some()));
+            }
+            Some(_) => {}
         }
     }
     Cow::Owned(out)
 }
 
-/// The fact with a value about several namespaces reduced to the scope.
-fn within(f: &Fact, scope: &PlacementScope) -> Fact {
+/// Whether the record's own document would show a fact with this key to the reader.
+pub(crate) fn shows_key(inner: &Inner, catalog: Sight<'_>, host: &str, key: &str) -> bool {
+    let collected = inner.hosts.get(host);
+    let value_of = |k: &str| collected.and_then(|h| h.current.get(k)).map(|f| &f.value);
+    catalog.shows(host)
+        && !names_hidden_account(catalog, key, value_of("k8s.cloud.record"))
+        && limit(catalog, &Target::Host(host.to_string()), host).is_none_or(|scopes| covered(&scopes, key, &value_of))
+}
+
+/// Whether a fact belongs to one of the scopes; one about the whole record always does.
+fn covered<'a>(scopes: &[PlacementScope], key: &str, value_of: &dyn Fn(&str) -> Option<&'a Value>) -> bool {
+    divided(key).is_none() && !key.starts_with("ns[") && !key.starts_with("region[") || scopes.iter().any(|s| covers(s, key, value_of))
+}
+
+/// The fact with a value about several namespaces, or (for a reader with limits) the tags of several systems, reduced to the
+/// scopes.
+fn within(f: &Fact, scopes: &[PlacementScope], limited: bool) -> Fact {
     let mut f = f.clone();
     if let (Value::Text(t), Ok(Some(k))) = (&f.value, parse_access_key(&f.key)) {
         if k.protocol == "k8s" && k.field == "rights" {
-            f.value = Value::Text(rights_in_scope(t, scope));
+            f.value = Value::Text(rights_in_scopes(t, scopes));
         }
+    }
+    if let (true, Some((_, true)), Value::List(tags)) = (limited, resource(&f.key), &mut f.value) {
+        tags.retain(|t| scopes.iter().any(|s| s.tags.iter().any(|(k, v)| *t == format!("{k}={v}"))));
     }
     f
 }
 
 /// The agents' and the person's facts of `host` that `target` shows; `systems` as for [`Inner::agent_facts_of`].
-pub(crate) fn agent_facts_in<'a>(inner: &'a Inner, catalog: &Catalog, target: &Target, host: &str, systems: &[String]) -> Vec<&'a AgentFact> {
+pub(crate) fn agent_facts_in<'a>(inner: &'a Inner, catalog: Sight<'_>, target: &Target, host: &str, systems: &[String]) -> Vec<&'a AgentFact> {
     let mut facts = inner.agent_facts_of(host, systems);
-    if let Some(scope) = limit(catalog, target, host) {
+    if !catalog.shows(host) {
+        facts.clear();
+    }
+    if let Some(scopes) = limit(catalog, target, host) {
         let collected = inner.hosts.get(host);
-        facts.retain(|f| f.system_id.is_some() || covers(&scope, &f.key, &|k| collected.and_then(|h| h.current.get(k)).map(|f| &f.value)));
+        facts.retain(|f| f.system_id.is_some() || covered(&scopes, &f.key, &|k| collected.and_then(|h| h.current.get(k)).map(|f| &f.value)));
     }
     facts
 }
 
 /// The systems of `host` that a fact of the record belongs to, in placement order.
-pub(crate) fn systems_with(inner: &Inner, catalog: &Catalog, host: &str, key: &str) -> Vec<String> {
+pub(crate) fn systems_with(inner: &Inner, catalog: Sight<'_>, host: &str, key: &str) -> Vec<String> {
     let Some(h) = catalog.host(host) else { return Vec::new() };
     let collected = inner.hosts.get(host);
     let value_of = |k: &str| collected.and_then(|h| h.current.get(k)).map(|f| &f.value);

@@ -54,6 +54,9 @@ pub const PLATFORM_PROBE: &str = "uname -s";
 /// The kinds of a command channel's failure that mean nothing ran: the collection stops before the next collector.
 const NOTHING_RAN: &[&str] = &["paused_by_user", "paused", "held_by_other_conversation", "no_session", "session_ended", "connecting", "no_worker", "locked", "drive_failed"];
 
+/// The keys are also those of a host that is not the agent's to join.
+const NOT_JOINED: &str = "The SSH host keys of this machine did not settle which record it is, so nothing was joined. The user decides in the application.";
+
 /// The channel the collectors' commands go through.
 enum Channel {
     Ssh(std::sync::Arc<partnerit_ssh::SshManager>),
@@ -68,6 +71,8 @@ pub struct Caller {
     /// `claude` or `copilot`.
     pub cli: String,
     pub call_id: String,
+    /// What the conversation may see and reach, as it was when the call arrived.
+    pub scope: partnerit_mcp::LaunchScope,
 }
 
 /// What the agent asked for.
@@ -223,7 +228,8 @@ impl KnowledgeLayer {
     pub async fn collect(&self, caller: &Caller, req: &CollectRequest) -> Result<CollectReport, Refusal> {
         let started = Instant::now();
         let who = &caller.conversation;
-        let sref: SessionRef = self.find_session(who, req.session.as_deref(), req.protocol.as_deref()).map_err(|(code, why)| Refusal::new(code, why))?;
+        let view = self.view_of(&caller.scope);
+        let sref: SessionRef = self.find_session(who, &view, req.session.as_deref(), req.protocol.as_deref()).map_err(|(code, why)| Refusal::new(code, why))?;
         let channel = match &sref.source {
             None => Channel::Ssh(self.ssh().ok_or_else(|| Refusal::new("no_ssh", "The SSH layer is not available."))?),
             Some(src) if src.runs_powershell() => Channel::PowerShell(src.clone()),
@@ -249,7 +255,7 @@ impl KnowledgeLayer {
             }
         }
         let session_key = self.session_key_of(&sref);
-        let mut host = match self.host_of(&sref) {
+        let mut host = match self.host_of(&sref, &view) {
             HostOf::Known(h) => h,
             HostOf::Refused { status, message } => return Err(Refusal::new(status, message)),
         };
@@ -258,10 +264,11 @@ impl KnowledgeLayer {
             return Err(Refusal::new("not_a_host", format!("{} is a {}, not a host: the collectors of hosts do not run for it.", host_label(&host), host.kind.label())));
         }
         self.sync_placement(&host);
-        let systems = self.systems_of(&host);
-        // The host's own switches keep applying after it has systems; the effective ones are the union (owner,
-        // 2026-12-10), so placing a host never starts a collector someone switched off on it.
-        let effective = self.settings.effective(&host.id, &systems.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+        let systems = self.systems_of(&host, &view);
+        // The host's own switches keep applying after it has systems; the effective ones are the union (owner, 2026-12-10), so
+        // placing a host never starts a collector someone switched off on it. Every system of the host counts, also one the agent
+        // may not see: the report calls that one "a system".
+        let effective = self.settings.effective(&host.id, &self.stored(&host.id).map(|h| h.systems).unwrap_or_default());
         let switches = effective.switches.clone();
         // Who switched `collector` off, for the report ("system web1", "the host").
         let who_off = |collector: &str| -> String {
@@ -304,7 +311,7 @@ impl KnowledgeLayer {
                         "The host reports the system {seen:?}. Collectors over SSH exist for Linux and FreeBSD only, so nothing was collected. A Windows host is described through its RDP session: kb_collect with that session."
                     );
                     report.seconds = started.elapsed().as_secs_f64();
-                    self.record_collected(caller, &session, session_key.as_deref(), &host, &systems, &report);
+                    self.record_collected(caller, &session, session_key.as_deref(), &host, &report);
                     return Ok(report);
                 };
                 platform
@@ -461,9 +468,11 @@ impl KnowledgeLayer {
             let catalog = self.catalog();
             // The host's document and the document of each of its systems: the facts belong to the host and show in all.
             let mut targets = vec![Target::Host(host.id.clone())];
-            targets.extend(host.systems.iter().map(|s| Target::System(s.clone())));
+            targets.extend(self.stored(&host.id).map(|h| h.systems).unwrap_or_default().into_iter().map(Target::System));
             for t in targets {
                 match self.kb.write_document(&t, &catalog) {
+                    // The document of a system outside the workspace is written and not mentioned.
+                    _ if matches!(&t, Target::System(s) if !host.systems.contains(s)) => {}
                     Ok(_) => report.documents_written.push(t.document_id()),
                     Err(e) => report.message.push_str(&format!("The document {} could not be written: {e}. ", t.document_id())),
                 }
@@ -488,18 +497,20 @@ impl KnowledgeLayer {
             report.message.push_str(&format!(" Stopped early: {why}."));
         }
         report.seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-        self.record_collected(caller, &session, session_key.as_deref(), &host, &systems, &report);
+        self.record_collected(caller, &session, session_key.as_deref(), &host, &report);
         Ok(report)
     }
 
     pub(crate) fn collect_incident(&self, conversation: Option<&ConversationId>, call_id: &str, key: Option<String>, host: &Host, s: &partnerit_kb::SecretHit, collector: &str) -> Incident {
         let user = self.ssh().and_then(|m| m.settings().user_id.clone());
+        // For the person: every system of the record counts.
+        let systems = self.stored(&host.id).map_or_else(|| host.systems.clone(), |h| h.systems);
         Incident {
             id: incident_id(),
             who: Who { user, conversation: conversation.cloned() },
             // The system, or the host while it has none (the rule of the SSH routes).
             // Several systems: the host's id, as the facts belong to the host and no one system is meant.
-            where_: Where { system: Some(if let [only] = host.systems.as_slice() { only.clone() } else { host.id.clone() }), host: Some(host.id.clone()), session: key },
+            where_: Where { system: Some(if let [only] = systems.as_slice() { only.clone() } else { host.id.clone() }), host: Some(host.id.clone()), session: key },
             detected_at: partnerit_audit::format_rfc3339_millis(time::OffsetDateTime::now_utc()),
             route: Route::ToolResult,
             rule: s.rule.clone(),
@@ -534,7 +545,14 @@ impl KnowledgeLayer {
     ///
     /// Never by name and address alone. Without the keys (no OpenSSH server, unreadable files, the collector switched
     /// off) nothing here runs and the machine stays two hosts until a connection or a later collection supplies them.
+    ///
+    /// Two records are one only when the agent has both in its workspace: joining one of another workspace would put the machine
+    /// into two, which only the person decides. The report then says no more than that nothing was joined.
     fn identify_machine(&self, caller: &Caller, session: &str, session_key: Option<&str>, host: &mut Host, systems: &mut Vec<System>, report: &mut CollectReport) {
+        let view = self.view_of(&caller.scope);
+        let own = |id: &str| view.standing(id) == Some(partnerit_systems::Standing::InScope);
+        // person(): the comparison and the join are the application's own work; what is named comes from the view.
+        let registry = self.systems.person();
         let keys: Vec<partnerit_systems::Fingerprint> = match self.kb.facts(&host.id).into_iter().find(|f| f.key == SSH_HOST_KEYS_KEY) {
             Some(f) => match f.value {
                 FactValue::List(l) => l.iter().filter_map(|k| crate::sources::parse_ssh_fingerprint(k)).collect(),
@@ -545,18 +563,19 @@ impl KnowledgeLayer {
         if keys.is_empty() {
             return;
         }
-        let note = match self.systems.identify(&host.id, &keys) {
-            Ok(Identification::Unclaimed) => match self.systems.add_fingerprints(&host.id, &keys) {
+        let note = match registry.identify(&host.id, &keys) {
+            Ok(Identification::Unclaimed) => match registry.add_fingerprints(&host.id, &keys) {
                 Ok(0) => None,
                 Ok(n) => {
-                    if let Some(h) = self.systems.host(&host.id) {
+                    if let Some(h) = view.host(&host.id) {
                         *host = h;
                     }
                     Some(format!("{n} SSH host key(s) of this machine were added to its host record, so a connection over SSH is this host."))
                 }
                 Err(e) => Some(format!("The SSH host keys could not be added to the host record: {e}.")),
             },
-            Ok(Identification::SameMachine { keep, absorb }) => match self.systems.check_merge(&keep, &absorb).map_err(|e| e.to_string()).and_then(|()| self.kb.merge_host(&keep, &absorb).map_err(|e| e.to_string())).and_then(|moved| self.systems.merge_hosts(&keep, &absorb).map(|h| (moved, h)).map_err(|e| e.to_string())) {
+            Ok(Identification::SameMachine { keep, absorb }) if !own(&keep) || !own(&absorb) => Some(NOT_JOINED.to_string()),
+            Ok(Identification::SameMachine { keep, absorb }) => match registry.check_merge(&keep, &absorb).map_err(|e| e.to_string()).and_then(|()| self.kb.merge_host(&keep, &absorb).map_err(|e| e.to_string())).and_then(|moved| registry.merge_hosts(&keep, &absorb).map(|h| (moved, h)).map_err(|e| e.to_string())) {
                 Ok((moved, joined)) => {
                     let ctx = Context {
                         user_id: self.ssh().and_then(|m| m.settings().user_id.clone()),
@@ -567,8 +586,8 @@ impl KnowledgeLayer {
                     };
                     let data = json!({"session": session, "kept": keep, "absorbed": absorb, "facts": moved.facts, "agent_facts": moved.agent_facts, "notes": moved.notes, "evidence": "ssh-host-key"});
                     let _ = self.audit.append(&ctx, Event::Unknown { kind: "kb_host_merged".into(), data });
-                    *host = joined;
-                    *systems = self.systems_of(host);
+                    *host = view.host(&joined.id).unwrap_or(joined);
+                    *systems = self.systems_of(host, &view);
                     self.sync_placement(host);
                     Some(format!(
                         "This machine's SSH host key is the one the host {} was recorded with over SSH: the two records were one machine and are joined ({} fact(s), {} agent fact(s), {} note(s) moved).",
@@ -580,6 +599,7 @@ impl KnowledgeLayer {
                 }
                 Err(e) => Some(format!("The records of this machine could not be joined: {e}.")),
             },
+            Ok(Identification::Clones { hosts } | Identification::Ambiguous { hosts }) if hosts.iter().any(|h| !own(&h.id)) => Some(NOT_JOINED.to_string()),
             Ok(Identification::Clones { hosts }) => Some(format!(
                 "The SSH host keys of this machine are also those of {} host(s) under another machine name (clones of one image: {}), so they stay separate hosts.",
                 hosts.len(),
@@ -595,20 +615,22 @@ impl KnowledgeLayer {
         report.machine = note;
     }
 
-    fn record_collected(&self, caller: &Caller, session: &str, session_key: Option<&str>, host: &Host, systems: &[System], r: &CollectReport) {
+    fn record_collected(&self, caller: &Caller, session: &str, session_key: Option<&str>, host: &Host, r: &CollectReport) {
+        // For the audit log, which is the person's: every system of the host.
+        let systems = self.stored(&host.id).map(|h| h.systems).unwrap_or_default();
         let ssh = self.ssh();
         let ctx = Context {
             user_id: ssh.as_ref().and_then(|m| m.settings().user_id.clone()),
             conversation: Some(caller.conversation.clone()),
             // The audit context holds one system: the host's only one; with several, `data.systems` lists them all.
-            system_id: if let [only] = systems { Some(only.id.clone()) } else { None },
+            system_id: if let [only] = systems.as_slice() { Some(only.clone()) } else { None },
             host_id: Some(host.id.clone()),
             session_key: session_key.map(str::to_string),
         };
         let count = |st: Status| r.collectors.iter().filter(|c| c.status == st).count();
         let sum = |f: fn(&CollectorReport) -> usize| r.collectors.iter().map(f).sum::<usize>();
         let data = json!({
-            "session": session, "protocol": r.protocol, "host": host.id, "systems": systems.iter().map(|s| &s.id).collect::<Vec<_>>(), "platform": r.platform, "root": r.root, "outcome": r.outcome,
+            "session": session, "protocol": r.protocol, "host": host.id, "systems": systems, "platform": r.platform, "root": r.root, "outcome": r.outcome,
             "run": count(Status::Run), "fresh": count(Status::Fresh), "skipped": count(Status::Skipped), "failed": count(Status::Failed),
             "not_run": count(Status::NotRun), "added": sum(|c| c.added), "superseded": sum(|c| c.superseded), "gone": sum(|c| c.gone),
             "to_confirm": sum(|c| c.to_confirm), "secrets": sum(|c| c.secrets), "seconds": r.seconds,

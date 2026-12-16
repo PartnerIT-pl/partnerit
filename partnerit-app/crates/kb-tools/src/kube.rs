@@ -42,8 +42,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use partnerit_audit::{Context, Event};
-use partnerit_kb::{kubernetes as k8s, AccessEntry, BindingInput, KubeContext};
-use partnerit_systems::{Host, RecordKind, System};
+use partnerit_kb::{kubernetes as k8s, rights_in_scopes, AccessEntry, BindingInput, KubeContext, PlacementScope};
+use partnerit_systems::{Host, RecordKind, System, View};
 use serde::Serialize;
 use serde_json::json;
 
@@ -444,8 +444,13 @@ impl KnowledgeLayer {
         list
     }
 
+    /// Every cluster of the registry, for the application's own work and the person; an agent gets [`Self::clusters_in`].
     pub(crate) fn clusters(&self) -> Vec<Host> {
-        self.systems.hosts().into_iter().filter(|h| h.kind == RecordKind::Cluster).collect()
+        self.registry().hosts().into_iter().filter(|h| h.kind == RecordKind::Cluster).collect()
+    }
+
+    pub(crate) fn clusters_in(&self, view: &View) -> Vec<Host> {
+        view.hosts().into_iter().filter(|h| h.kind == RecordKind::Cluster).collect()
     }
 
     /// Whether a configuration file changed since it was read, or was not read yet. Looks only at the time and the size.
@@ -561,21 +566,43 @@ impl KnowledgeLayer {
         out
     }
 
+    /// [`KnowledgeLayer::contexts`] for the one who asks: a context of a cluster outside the view is neither listed nor counted.
+    pub(crate) fn contexts_in(&self, view: &View) -> Contexts {
+        let mut all = self.contexts();
+        if view.workspace().is_some() {
+            all.contexts.retain(|c| c.record.as_ref().is_none_or(|r| view.standing(r).is_some()));
+        }
+        all
+    }
+
     /// The contexts of the last discovery that fit `pick`.
     pub(crate) fn found_contexts(&self, pick: impl Fn(&str, &KubeContext) -> bool) -> Vec<Named> {
         held(&self.kube.files).iter().flat_map(|(config, f)| f.contexts.iter().map(move |c| (config, c))).filter(|(f, c)| pick(f, c)).map(|(f, c)| Named { config: f.clone(), context: c.clone() }).collect()
     }
 
-    /// Every context of this core that is linked to a cluster, by the cluster's name. From memory, without a command.
+    /// Every context of this core that is linked to a cluster, by the cluster's name. From memory, without a command. For the
+    /// application's own work and the person; an agent gets [`Self::linked_contexts_in`].
     pub fn linked_contexts(&self) -> Vec<LinkedContext> {
-        let mut out: Vec<LinkedContext> = self.clusters().iter().flat_map(|c| self.linked_contexts_of(c)).collect();
+        self.linked_contexts_in(&self.whole())
+    }
+
+    pub(crate) fn linked_contexts_in(&self, view: &View) -> Vec<LinkedContext> {
+        let mut out: Vec<LinkedContext> = self.clusters_in(view).iter().flat_map(|c| self.linked_contexts_for(c, view)).collect();
         out.sort_by(|a, b| (&a.label, &a.record, &a.context).cmp(&(&b.label, &b.record, &b.context)));
         out
     }
 
     /// [`KnowledgeLayer::linked_contexts`] of one cluster, the one to use first.
     pub fn linked_contexts_of(&self, cluster: &Host) -> Vec<LinkedContext> {
-        let systems: Vec<System> = self.systems_of(cluster);
+        self.linked_contexts_for(cluster, &self.whole())
+    }
+
+    /// [`KnowledgeLayer::linked_contexts_of`] with the systems of the view. The rights name namespaces, so of a cluster that also
+    /// belongs to systems outside the view only the rights in the visible systems' namespaces are left.
+    pub(crate) fn linked_contexts_for(&self, cluster: &Host, view: &View) -> Vec<LinkedContext> {
+        let systems: Vec<System> = self.systems_of(cluster, view);
+        let partial = crate::reader::granted(view, &cluster.id) || self.shared_outside(view, cluster);
+        let scopes: Vec<PlacementScope> = cluster.systems.iter().map(|s| cluster.scope(s)).collect();
         let mut entries = self.own_bindings(cluster, false);
         entries.sort_by_key(|e| {
             let b = e.binding.clone().unwrap_or_default();
@@ -602,7 +629,7 @@ impl KnowledgeLayer {
                     state: b.state,
                     verified_at: b.verified_at,
                     identity: b.identity,
-                    rights: b.rights,
+                    rights: if partial { b.rights.map(|r| rights_in_scopes(&r, &scopes)) } else { b.rights },
                     client_version: b.client_version,
                     systems: systems.iter().map(|s| LinkedSystem { id: s.id.clone(), name: clean(&s.name), prefix: s.prefix.clone(), namespaces: cluster.scope(&s.id).namespaces }).collect(),
                     production: cluster.is_production(None),

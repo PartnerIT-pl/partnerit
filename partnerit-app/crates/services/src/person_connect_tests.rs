@@ -50,7 +50,7 @@ async fn a_typed_address_is_recorded_after_the_login_and_a_cancelled_attempt_lea
     let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
     let tools = partnerit_mcp::Host::new(partnerit_mcp::HostConfig { app_version: "test".into(), user_id: Some(BY.into()) }, fx.audit.clone());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(tools.registry(), kb.clone(), &m, systems.clone(), None, fx.audit.clone(), Arc::new(Nobody), settings, Options::default()).unwrap();
+    let layer = register_tools_with(tools.registry(), kb.clone(), &m, partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Nobody), settings, Options::default()).unwrap();
     let services = Services::new(ServicesConfig {
         kube: None,
         ui: Arc::new(crate::ui::NoUi),

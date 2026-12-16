@@ -80,6 +80,11 @@ pub trait SessionSource: Send + Sync {
     fn sessions(&self) -> Vec<String>;
     /// The sessions `who` holds now.
     fn held_by(&self, who: &ConversationId) -> Vec<String>;
+    /// The conversation that holds the named session now; `None` when none does, or the source cannot say. A host that such a
+    /// session reaches for the first time is recorded in the workspace of that conversation.
+    fn holder(&self, _session: &str) -> Option<ConversationId> {
+        None
+    }
     /// Whether the named session is the person's own (opened from the window, in the person's custody): `Some(delegate)`,
     /// where `delegate` is the conversation the person handed it to; `None` for an agent's session or no such session.
     /// The knowledge tools read nothing of a person session (its far end names the host the person is working on) for

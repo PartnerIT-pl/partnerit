@@ -24,6 +24,14 @@
 //! - A label outlives the placement: when the host leaves the system, or its record is merged into another, the label
 //!   stays as it was, in every database. `kb_system` and the connect digest mark such an issue (`partnerit-kb-tools`).
 //!
+//! # An agent in a workspace
+//!
+//! The registry is read through the launch's view ([`AgentRegistry`]), so only the systems and hosts of the workspace are
+//! resolved and listed, and a name from outside gets the words of a name that does not exist. `general` holds the issues of
+//! every workspace and is closed. `area:<id>` is open only while every system of the area is in the workspace. A host that the
+//! person only allowed the agent to connect to has no place in a system, so no issue is tied to it. An agent without a
+//! workspace notices nothing of this.
+//!
 //! # What happens to a call, in order
 //!
 //! 1. The shape of the arguments is checked (`invalid_argument`).
@@ -57,6 +65,7 @@ use std::{sync::Arc, time::Duration};
 
 use partnerit_audit::{Context, Event, Reach, Reached, SecretFormat, SecretRoute, Writer};
 use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
+use partnerit_systems::{AgentRegistry, Standing, View};
 use serde_json::{json, Map, Value};
 
 use crate::{
@@ -106,7 +115,7 @@ pub fn area_prefix(area: &str) -> String {
 
 struct Tool {
     beads: Beads,
-    systems: Arc<partnerit_systems::Registry>,
+    systems: AgentRegistry,
     audit: Arc<Writer>,
     user_id: Option<String>,
     options: Options,
@@ -119,7 +128,7 @@ struct Tool {
 pub fn register_tools(
     registry: &Registry,
     beads: Beads,
-    systems: Arc<partnerit_systems::Registry>,
+    systems: AgentRegistry,
     audit: Arc<Writer>,
     user_id: Option<String>,
 ) -> Result<(), RegistryError> {
@@ -130,7 +139,7 @@ pub fn register_tools(
 pub fn register_tools_with(
     registry: &Registry,
     beads: Beads,
-    systems: Arc<partnerit_systems::Registry>,
+    systems: AgentRegistry,
     audit: Arc<Writer>,
     user_id: Option<String>,
     options: Options,
@@ -148,7 +157,7 @@ pub fn register_tools_with(
     )
 }
 
-const DESCRIPTION: &str = "Read and write the open issues (Beads) of a system. This is the only way to do it: the `bd` program is blocked in your shell. `system` is the system's prefix or id (an unknown one returns the list of known systems), `general` for an issue that belongs to no system, or `area:<id>` for an issue shared by an area's systems; `args` is the bd subcommand and its arguments as a list of strings (list, show, search, ready, create, update, note, close, comment, dep, label ...; anything else returns the allowed list). The first create for a system makes its database; writes of several conversations are queued, and a `busy` error means: try again. `host` (the short id of a host or a cluster) ties an issue to one host: with create or update the issue gets the label host:<id> (in a system's database the host must be in that system; `general` takes any host), and with list, ready, search, count, blocked or stale only that host's issues are returned. Use it whenever an issue is about one host, not a label written by hand. Never put a secret in an issue. Example: {\"system\": \"web1\", \"args\": [\"create\", \"--title=Renew the TLS certificate\", \"--type=task\", \"--priority=2\", \"--description=State: ...\\nTo do: ...\"]}. Example: {\"system\": \"web1\", \"args\": [\"list\", \"--status=open\"]}.";
+const DESCRIPTION: &str = "Read and write the open issues (Beads) of a system. This is the only way to do it: the `bd` program is blocked in your shell. `system` is the system's prefix or id (an unknown one returns the list of known systems), `general` for an issue that belongs to no system, or `area:<id>` for an issue shared by an area's systems (an agent started in a workspace uses only the systems of it: `general` is closed there, and so is an area with a system outside); `args` is the bd subcommand and its arguments as a list of strings (list, show, search, ready, create, update, note, close, comment, dep, label ...; anything else returns the allowed list). The first create for a system makes its database; writes of several conversations are queued, and a `busy` error means: try again. `host` (the short id of a host or a cluster) ties an issue to one host: with create or update the issue gets the label host:<id> (in a system's database the host must be in that system; `general` takes any host), and with list, ready, search, count, blocked or stale only that host's issues are returned. Use it whenever an issue is about one host, not a label written by hand. Never put a secret in an issue. Example: {\"system\": \"web1\", \"args\": [\"create\", \"--title=Renew the TLS certificate\", \"--type=task\", \"--priority=2\", \"--description=State: ...\\nTo do: ...\"]}. Example: {\"system\": \"web1\", \"args\": [\"list\", \"--status=open\"]}.";
 
 fn schema() -> Value {
     json!({
@@ -305,12 +314,14 @@ impl Tool {
         }
 
         // 3. The allow list.
-        let checked = allow::check(&call.argv).map_err(|e| lib_error(&e))?;
+        let checked = allow::check(&call.argv).map_err(|e| lib_error(&e, false))?;
         let write = checked.rule.write;
         let subcommand = checked.rule.path.join(" ");
 
         // 4. The target.
-        let (target, prefix) = self.resolve(call.system)?;
+        let view = self.systems.view(ctx.scope.workspace.as_deref(), &ctx.scope.granted);
+        let scoped = view.workspace().is_some();
+        let (target, prefix) = self.resolve(&view, call.system)?;
         let mut argv = call.argv.clone();
         if let Some(host) = call.host {
             let flag = match subcommand.as_str() {
@@ -324,9 +335,9 @@ impl Tool {
                     ))
                 }
             };
-            let host = self.find_host(host)?;
+            let host = find_host(&view, host)?;
             if write {
-                self.check_place(&host, &target)?;
+                check_place(&view, &host, &target)?;
             }
             // Right behind the subcommand (one word for each of these), before any `--`.
             argv.insert(1, format!("--{flag}=host:{}", host.short_id()));
@@ -336,7 +347,7 @@ impl Tool {
             .beads
             .database(target, &prefix)
             .and_then(|d| d.as_actor(&actor))
-            .map_err(|e| lib_error(&e))?;
+            .map_err(|e| lib_error(&e, scoped))?;
 
         // 5. Run: a write waits for its turn, a read does not.
         let output = if write {
@@ -358,93 +369,109 @@ impl Tool {
         } else {
             tokio::task::spawn_blocking(move || db.run(&argv)).await
         };
-        let output = output.map_err(|e| fail("internal", format!("the bd run was interrupted: {e}")))?.map_err(|e| lib_error(&e))?;
+        let output = output.map_err(|e| fail("internal", format!("the bd run was interrupted: {e}")))?.map_err(|e| lib_error(&e, scoped))?;
         Ok(ToolOutput::text(render(&output, self.options.max_output)))
     }
 
     /// The target and the prefix of its database.
-    fn resolve(&self, system: &str) -> Result<(Target, String), ToolError> {
+    fn resolve(&self, view: &View, system: &str) -> Result<(Target, String), ToolError> {
+        let scoped = view.workspace().is_some();
         let existing_or = |target: Target, derived: String| -> Result<(Target, String), ToolError> {
-            let prefix = match self.beads.existing(target.clone()).map_err(|e| lib_error(&e))? {
+            let prefix = match self.beads.existing(target.clone()).map_err(|e| lib_error(&e, scoped))? {
                 Some(db) => db.prefix().to_string(),
                 None => derived,
             };
             Ok((target, prefix))
         };
         if system.eq_ignore_ascii_case("general") {
+            if scoped {
+                return Err(fail(
+                    "outside_workspace",
+                    "`general` is closed for an agent in a workspace: it holds the issues of no system, whatever workspace they are about. Nothing was run. Record the issue in a system of your workspace.",
+                ));
+            }
             return existing_or(Target::General, general_prefix().to_string());
         }
         if let Some(area) = system.strip_prefix("area:") {
             let target = Target::area(area).map_err(|e| fail("invalid_argument", e.to_string()))?;
+            if !view.has_area(area) {
+                // The same words for an area that does not exist and for one with a system outside the workspace.
+                return Err(fail("unknown_area", format!("There is no area {:?} that is wholly in your workspace. Nothing was run. Use a system of your workspace.", shown(area))));
+            }
             return existing_or(target, area_prefix(area));
         }
-        let systems = self.systems.systems();
-        let found = systems.iter().find(|s| s.prefix.eq_ignore_ascii_case(system) || s.id.eq_ignore_ascii_case(system));
-        match found {
-            Some(s) => Ok((Target::system(&s.id).map_err(|e| lib_error(&e))?, s.prefix.clone())),
+        match view.find_system(system) {
+            Some(s) => Ok((Target::system(&s.id).map_err(|e| lib_error(&e, scoped))?, s.prefix)),
             None => {
+                let systems = view.systems();
                 let known = if systems.is_empty() {
                     "there are no systems yet".to_string()
                 } else {
                     systems.iter().map(|s| format!("{} ({})", s.prefix, s.name)).collect::<Vec<_>>().join(", ")
                 };
+                let others = if scoped { "" } else { " Use `general` for an issue that belongs to no system, or `area:<id>` for an area." };
                 Err(fail(
                     "unknown_system",
                     format!(
-                        "There is no system {:?}. Known systems (prefix and name): {known}. Use `general` for an issue that belongs to no system, or `area:<id>` for an area. A system you found that is missing can be created with kb_add_system, when your tool list has it; its prefix works here at once.",
+                        "There is no system {:?}. Known systems (prefix and name): {known}.{others} A system you found that is missing can be created with kb_add_system, when your tool list has it; its prefix works here at once.",
                         shown(system)
                     ),
                 ))
             }
         }
     }
+}
 
-    /// An issue of a system (or of an area) is tied only to a host of that system (of a system of that area).
-    fn check_place(&self, host: &partnerit_systems::Host, target: &Target) -> Result<(), ToolError> {
-        let all = self.systems.systems();
-        let shown = match target {
-            Target::General => return Ok(()),
-            Target::System(id) => all.iter().find(|s| s.id == *id).map_or_else(|| "this system".into(), |s| format!("the system {}", s.prefix)),
-            Target::Area(area) => format!("a system of the area {area}"),
-        };
-        let systems = crate::place::systems_of(&all, target);
-        if systems.iter().any(|s| host.systems.contains(&s.id)) {
-            return Ok(());
-        }
-        let members: Vec<_> = self.systems.hosts().into_iter().filter(|h| systems.iter().any(|s| h.systems.contains(&s.id))).collect();
-        let prefix = if let [only] = systems.as_slice() { only.prefix.as_str() } else { "<prefix>" };
-        if !host.is_host() {
-            // An issue of a cluster or an account works like a host's, but `kb_add_host` does not place one.
-            let how = if host.kind == partnerit_systems::RecordKind::Cluster { "When you know which of its namespaces belong to the system, add them first with kb_set_scope (when your tool list has it); otherwise ask the user, or leave `host` out." } else { "Ask the user to place it in the system, or leave `host` out." };
-            return Err(fail(
-                "host_not_in_system",
-                format!("The {} {} is not in {shown}, so no issue there can be tied to it; nothing was changed. {how}", host.kind.label(), named(host)),
-            ));
-        }
-        Err(fail(
-            "host_not_in_system",
-            format!(
-                "The host {} is not in {shown}, so no issue there can be tied to it; nothing was changed. Hosts there (short id and name): {}. When you know that the host belongs to it, place it first with kb_add_host {{\"host\": \"{}\", \"system\": \"{prefix}\", \"how\": \"...\"}} (when your tool list has it), then repeat the call; otherwise ask the user, or leave `host` out.",
-                named(host),
-                named_list(&members),
-                host.short_id()
-            ),
-        ))
+/// An issue of a system (or of an area) is tied only to a host of that system (of a system of that area).
+fn check_place(view: &View, host: &partnerit_systems::Host, target: &Target) -> Result<(), ToolError> {
+    if view.standing(&host.id) == Some(Standing::Granted) {
+        return Err(fail(
+            "outside_workspace",
+            format!("The {} {} is not in your workspace; the person only allowed you to use it in this conversation, so no issue can be tied to it. Nothing was changed. The person places it in the window; otherwise leave `host` out.", host.kind.label(), named(host)),
+        ));
     }
+    let all = view.systems();
+    let shown = match target {
+        Target::General => return Ok(()),
+        Target::System(id) => all.iter().find(|s| s.id == *id).map_or_else(|| "this system".into(), |s| format!("the system {}", s.prefix)),
+        Target::Area(area) => format!("a system of the area {area}"),
+    };
+    let systems = crate::place::systems_of(&all, target);
+    if systems.iter().any(|s| host.systems.contains(&s.id)) {
+        return Ok(());
+    }
+    let members: Vec<_> = view.hosts().into_iter().filter(|h| systems.iter().any(|s| h.systems.contains(&s.id))).collect();
+    let prefix = if let [only] = systems.as_slice() { only.prefix.as_str() } else { "<prefix>" };
+    if !host.is_host() {
+        // An issue of a cluster or an account works like a host's, but `kb_add_host` does not place one.
+        let how = if host.kind == partnerit_systems::RecordKind::Cluster { "When you know which of its namespaces belong to the system, add them first with kb_set_scope (when your tool list has it); otherwise ask the user, or leave `host` out." } else { "Ask the user to place it in the system, or leave `host` out." };
+        return Err(fail(
+            "host_not_in_system",
+            format!("The {} {} is not in {shown}, so no issue there can be tied to it; nothing was changed. {how}", host.kind.label(), named(host)),
+        ));
+    }
+    Err(fail(
+        "host_not_in_system",
+        format!(
+            "The host {} is not in {shown}, so no issue there can be tied to it; nothing was changed. Hosts there (short id and name): {}. When you know that the host belongs to it, place it first with kb_add_host {{\"host\": \"{}\", \"system\": \"{prefix}\", \"how\": \"...\"}} (when your tool list has it), then repeat the call; otherwise ask the user, or leave `host` out.",
+            named(host),
+            named_list(&members),
+            host.short_id()
+        ),
+    ))
+}
 
-    fn find_host(&self, host: &str) -> Result<partnerit_systems::Host, ToolError> {
-        let hosts = self.systems.hosts();
-        match hosts.iter().find(|h| h.short_id().eq_ignore_ascii_case(host) || h.id.eq_ignore_ascii_case(host)) {
-            Some(h) => Ok(h.clone()),
-            None => Err(fail(
-                "unknown_host",
-                format!(
-                    "There is no host {:?}. Known hosts (short id and name): {}. A host you found that is missing can be added with kb_add_host, when your tool list has it.",
-                    shown(host),
-                    named_list(&hosts)
-                ),
-            )),
-        }
+fn find_host(view: &View, host: &str) -> Result<partnerit_systems::Host, ToolError> {
+    match view.find_host(host) {
+        Some(h) => Ok(h),
+        None => Err(fail(
+            "unknown_host",
+            format!(
+                "There is no host {:?}. Known hosts (short id and name): {}. A host you found that is missing can be added with kb_add_host, when your tool list has it.",
+                shown(host),
+                named_list(&view.hosts())
+            ),
+        )),
     }
 }
 
@@ -499,8 +526,9 @@ fn cut(mut s: String, max: usize) -> String {
     s
 }
 
-/// The error for the agent. The text of `bd`'s standard error goes through the redaction first.
-fn lib_error(e: &Error) -> ToolError {
+/// The error for the agent. The text of `bd`'s standard error goes through the redaction first. `scoped`: the agent is in a
+/// workspace.
+fn lib_error(e: &Error, scoped: bool) -> ToolError {
     match e {
         Error::NotAllowed(m) => fail("not_allowed", m.clone()),
         Error::NoDatabase(_) => fail(
@@ -513,6 +541,8 @@ fn lib_error(e: &Error) -> ToolError {
             fail("bd_failed", format!("bd {subcommand} failed with exit code {code}: {}", text.trim()))
         }
         Error::TimedOut { .. } => fail("timed_out", e.to_string()),
+        // The library names the target that has the prefix, which may be a system outside the workspace.
+        Error::PrefixTaken { prefix, .. } if scoped => fail("prefix_conflict", format!("The prefix {prefix:?} is taken by another database. Tell the user.")),
         Error::PrefixTaken { .. } | Error::PrefixMismatch { .. } | Error::InvalidPrefix { .. } => fail("prefix_conflict", e.to_string()),
         Error::InvalidName { .. } => fail("invalid_argument", e.to_string()),
         other => fail("bd_error", other.to_string()),

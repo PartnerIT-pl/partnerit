@@ -51,7 +51,7 @@ async fn kb_note_names_the_system_of_a_host_in_several() {
     let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
     drop(layer);
 
     let h = match systems.observe(&evidence()).unwrap() {
@@ -146,8 +146,8 @@ async fn a_host_in_several_systems_gets_a_digest_per_system_and_its_own_switches
     let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), &m, systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
-    let caller = partnerit_kb_tools::Caller { conversation: conv(71), cli: "claude".into(), call_id: "call-71".into() };
+    let layer = register_tools_with(host.registry(), kb.clone(), &m, partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    let caller = partnerit_kb_tools::Caller { conversation: conv(71), cli: "claude".into(), call_id: "call-71".into(), scope: Default::default() };
 
     let target = || Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap();
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);

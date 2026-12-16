@@ -58,7 +58,7 @@ pub use merge::HostMerge;
 pub use access::{reduce_url as reduce_access_url, check_person_fact, default_id as default_access_id, is_access_key, parse_access_key, valid_account, valid_address, valid_id as valid_access_id, AccessDiffers, AccessEntry, AccessKey, AccessOutdated, AccessSource, SourceKind, ACCESS_FIELDS, ACCESS_PREFIX, ACCESS_PROTOCOLS, MAX_ACCESS_ID, access_fields, binding_id, is_binding_protocol, AccessBinding, BINDING_PROTOCOLS};
 pub use access_store::BindingInput;
 pub use partnerit_systems::{PlacementScope, RecordKind};
-pub use scope::{key_fits_kind, rights_in_scope};
+pub use scope::{key_fits_kind, rights_in_scope, rights_in_scopes, Limits, Sight};
 pub use notes::{person_author, PersonNoteInput};
 pub use kb::{AgentFactInput, AgentFactOutcome, CollectorRun, ConnectionInput, ConnectionOutcome, DocumentWrite, HostHoldings, Kb, NoteInput, PersonFactInput, RunOutcome, StoredDocument};
 pub use model::{

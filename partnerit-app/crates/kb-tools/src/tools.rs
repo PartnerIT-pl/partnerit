@@ -15,10 +15,11 @@ use partnerit_audit::{Context, Event, Reach, Reached};
 use partnerit_kb::{AgentFactInput, KbNoteArgs, KbSearchArgs, KbSystemArgs, NoteKind, Subject, Target, KNOWN_CHANNELS};
 use partnerit_mcp::{ArgSummary, CallContext, Reach as ToolReach, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
 use partnerit_secrets::{incident_id, CommandSecret, Incident, Occurrence, Origin, Route, Where, Who};
-use partnerit_systems::{Host, System};
+use partnerit_systems::{Host, System, View};
 use serde_json::{json, Map, Value};
 
 use crate::collect::{Caller, CollectRequest, COLLECT_TOOL};
+use crate::reader::{granted, granted_refusal, granted_text};
 use crate::layer::{clean, host_label, HostOf, KnowledgeLayer, SessionRef};
 
 /// Names of every tool this module registers.
@@ -69,7 +70,7 @@ pub(crate) fn author_of(ctx: &CallContext) -> String {
 }
 
 pub(crate) fn caller(ctx: &CallContext) -> Caller {
-    Caller { conversation: ctx.conversation.clone(), cli: ctx.cli.as_str().to_string(), call_id: ctx.call_id.clone() }
+    Caller { conversation: ctx.conversation.clone(), cli: ctx.cli.as_str().to_string(), call_id: ctx.call_id.clone(), scope: ctx.scope.clone() }
 }
 
 /// The audit summary: strings are checked for secrets (a hit is replaced by its rule); `lengths` are recorded only by
@@ -115,10 +116,11 @@ struct Resolved {
 }
 
 impl KnowledgeLayer {
-    /// The list of what exists, for an unknown-target error.
-    fn known_targets(&self, who: &partnerit_identity::ConversationId) -> String {
-        let systems: Vec<String> = self.systems.systems().iter().map(|s| format!("{} ({}, id {})", s.prefix, clean(&s.name), s.id)).collect();
-        let (hosts, others): (Vec<Host>, Vec<Host>) = self.systems.hosts().into_iter().partition(Host::is_host);
+    /// The list of what exists for the one who asks, for an unknown-target error. A name outside the workspace gets the same
+    /// words as a name that does not exist.
+    fn known_targets(&self, who: &partnerit_identity::ConversationId, view: &View) -> String {
+        let systems: Vec<String> = view.systems().iter().map(|s| format!("{} ({}, id {})", s.prefix, clean(&s.name), s.id)).collect();
+        let (hosts, others): (Vec<Host>, Vec<Host>) = view.hosts().into_iter().partition(Host::is_host);
         let hosts: Vec<String> = hosts.iter().take(30).map(|h| format!("{} [{}]", host_label(h), h.id)).collect();
         // Clusters and cloud accounts are named with `host` too, so they are listed, but never as hosts.
         let others = if others.is_empty() {
@@ -126,59 +128,54 @@ impl KnowledgeLayer {
         } else {
             format!(" Clusters and cloud accounts (named with `host` too): {}.", others.iter().take(30).map(|h| format!("{} [{}], a {}", host_label(h), h.id, h.kind.label())).collect::<Vec<_>>().join(", "))
         };
-        let sessions: Vec<String> = self.session_names();
-        let _ = who;
+        let sessions: Vec<String> = self.session_names(who, view);
         let list = |v: Vec<String>| if v.is_empty() { "none".to_string() } else { v.join(", ") };
         format!("Systems (prefix, name, id): {}. Hosts (name and short id, id): {}.{others} Connected sessions: {}. A system or host that you found and that is missing here can be added at once, without a connection: kb_add_system, kb_add_host.", list(systems), list(hosts), list(sessions))
     }
 
-    pub(crate) fn unknown_system(&self, who: &partnerit_identity::ConversationId, given: &str) -> ToolError {
-        fail("unknown_system", format!("There is no system {:?}. {}", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who)))
+    pub(crate) fn unknown_system(&self, who: &partnerit_identity::ConversationId, view: &View, given: &str) -> ToolError {
+        fail("unknown_system", format!("There is no system {:?}. {}", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who, view)))
     }
 
-    pub(crate) fn unknown_host(&self, who: &partnerit_identity::ConversationId, given: &str) -> ToolError {
-        fail("unknown_host", format!("There is no host {:?}. {}", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who)))
+    pub(crate) fn unknown_host(&self, who: &partnerit_identity::ConversationId, view: &View, given: &str) -> ToolError {
+        fail("unknown_host", format!("There is no host {:?}. {}", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who, view)))
     }
 
-    pub(crate) fn find_system(&self, s: &str) -> Option<System> {
-        self.systems.systems().into_iter().find(|x| x.prefix.eq_ignore_ascii_case(s) || x.id.eq_ignore_ascii_case(s))
-    }
-
-    pub(crate) fn find_host(&self, h: &str) -> Option<Host> {
+    pub(crate) fn find_host(&self, view: &View, h: &str) -> Option<Host> {
         // A cluster also by its name: the index in the start instructions has no ids.
-        self.systems.hosts().into_iter().find(|x| x.id.eq_ignore_ascii_case(h) || x.short_id().eq_ignore_ascii_case(h)).or_else(|| self.find_cluster(h)).or_else(|| self.find_account(h))
+        view.find_host(h).or_else(|| self.find_cluster(view, h)).or_else(|| self.find_account(view, h))
     }
 
     /// Exactly one of `system`, `host`, `session`; with none, the session this conversation holds (or the only one).
-    fn resolve_target(&self, who: &partnerit_identity::ConversationId, a: &Map<String, Value>) -> Result<Resolved, ToolError> {
+    fn resolve_target(&self, who: &partnerit_identity::ConversationId, view: &View, a: &Map<String, Value>) -> Result<Resolved, ToolError> {
         let given: Vec<&str> = ["system", "host", "session"].into_iter().filter(|k| str_arg(a, k).is_some()).collect();
         if given.len() > 1 {
             return Err(fail("usage", "give one of `system`, `host` or `session`, not several"));
         }
         if let Some(s) = str_arg(a, "system") {
-            return match self.find_system(s) {
+            return match view.find_system(s) {
                 Some(sys) => Ok(Resolved { target: Target::System(sys.id.clone()), host: None, system: Some(sys), systems: Vec::new(), session: None }),
-                None => Err(self.unknown_system(who, s)),
+                None => Err(self.unknown_system(who, view, s)),
             };
         }
         if let Some(h) = str_arg(a, "host") {
-            return match self.find_host(h) {
+            return match self.find_host(view, h) {
                 Some(host) => {
                     self.sync_placement(&host);
-                    let systems = self.systems_of(&host);
+                    let systems = self.systems_of(&host, view);
                     Ok(Resolved { target: Target::Host(host.id.clone()), host: Some(host), system: None, systems, session: None })
                 }
-                None => Err(self.unknown_host(who, h)),
+                None => Err(self.unknown_host(who, view, h)),
             };
         }
-        let session = self.find_session(who, str_arg(a, "session"), str_arg(a, "protocol")).map_err(|(code, why)| match code {
+        let session = self.find_session(who, view, str_arg(a, "session"), str_arg(a, "protocol")).map_err(|(code, why)| match code {
             "usage" | "session_ambiguous" | "person_session_open" => fail(code, why),
-            _ => fail("unknown_target", format!("{why} Name a `system`, `host` or `session`. {}", self.known_targets(who))),
+            _ => fail("unknown_target", format!("{why} Name a `system`, `host` or `session`. {}", self.known_targets(who, view))),
         })?;
-        match self.host_of(&session) {
+        match self.host_of(&session, view) {
             HostOf::Known(host) => {
                 self.sync_placement(&host);
-                let systems = self.systems_of(&host);
+                let systems = self.systems_of(&host, view);
                 Ok(Resolved { target: Target::Host(host.id.clone()), host: Some(host), system: None, systems, session: Some(session) })
             }
             HostOf::Refused { status, message } => Err(fail(status, message)),
@@ -189,11 +186,14 @@ impl KnowledgeLayer {
     /// is a note of the host's only system, unplaced while it has none, and refused with `system_required` while it
     /// has several. `system` together with `host` or `session` is a note of that placement; the host must be in the
     /// system (`not_in_system`).
-    fn resolve_note_place(&self, who: &partnerit_identity::ConversationId, a: &Map<String, Value>) -> Result<(Option<String>, Option<String>), ToolError> {
+    fn resolve_note_place(&self, who: &partnerit_identity::ConversationId, view: &View, a: &Map<String, Value>) -> Result<(Option<String>, Option<String>), ToolError> {
         let named_system = str_arg(a, "system");
         let has_host = str_arg(a, "host").is_some() || str_arg(a, "session").is_some();
         if named_system.is_none() || !has_host {
-            let r = self.resolve_target(who, a)?;
+            let r = self.resolve_target(who, view, a)?;
+            if let Some(h) = r.host.as_ref().filter(|h| granted(view, &h.id)) {
+                return Err(granted_refusal(h));
+            }
             return match &r.target {
                 Target::System(s) => Ok((Some(s.clone()), None)),
                 Target::Host(h) => match r.systems.as_slice() {
@@ -214,11 +214,14 @@ impl KnowledgeLayer {
         // `system` with `host` or `session`: resolve the host without the system, then the system.
         let mut rest = a.clone();
         rest.remove("system");
-        let r = self.resolve_target(who, &rest)?;
+        let r = self.resolve_target(who, view, &rest)?;
         let host = r.host.expect("a host or session argument gives a host");
+        if granted(view, &host.id) {
+            return Err(granted_refusal(&host));
+        }
         let given = named_system.expect("checked above");
-        let Some(sys) = self.find_system(given) else {
-            return Err(self.unknown_system(who, given));
+        let Some(sys) = view.find_system(given) else {
+            return Err(self.unknown_system(who, view, given));
         };
         if !r.systems.iter().any(|x| x.id.eq_ignore_ascii_case(&sys.id)) {
             let its = if r.systems.is_empty() { "it is in no system".to_string() } else { format!("its systems: {}", system_list(&r.systems)) };
@@ -279,14 +282,15 @@ impl KnowledgeLayer {
         let req = CollectRequest { session: str_arg(&a, "session").map(str::to_string), protocol: str_arg(&a, "protocol").map(str::to_string), collectors, refresh };
         let report = self.collect(&caller(&ctx), &req).await.map_err(|r| fail(&r.code, r.message))?;
         let mut v = serde_json::to_value(&report).unwrap_or_default();
-        if let Some(host) = self.find_host(&report.host) {
+        let view = self.view(&ctx);
+        if let Some(host) = view.host(&report.host) {
             // The digest of what the host belongs to: one per system, or the host's own while it has no system.
-            let systems = self.systems_of(&host);
+            let systems = self.systems_of(&host, &view);
             if systems.is_empty() {
-                let digest = self.kb.system_digest(&Target::Host(host.id.clone()), &self.catalog(), self.options.digest_bytes).unwrap_or_default();
+                let digest = self.kb.system_digest(&Target::Host(host.id.clone()), self.seen(&view).sight(), self.options.digest_bytes).unwrap_or_default();
                 v["digest"] = json!(digest);
             } else {
-                v["systems"] = Value::Array(self.system_entries(&host, &systems, false).await);
+                v["systems"] = Value::Array(self.system_entries(&host, &systems, false, &view).await);
             }
         }
         Ok(output(&v))
@@ -294,11 +298,12 @@ impl KnowledgeLayer {
 
     async fn tool_system(&self, ctx: CallContext, a: Map<String, Value>) -> Result<ToolOutput, ToolError> {
         let max = usize_arg(&a, "max_bytes", 256 * 1024)?;
-        let mut r = self.resolve_target(&ctx.conversation, &a)?;
+        let view = self.view(&ctx);
+        let mut r = self.resolve_target(&ctx.conversation, &view, &a)?;
         // First the live check of its clusters, so that the digest and the document below show what it found.
         let members = |r: &Resolved| match (&r.host, &r.system) {
-            (Some(h), _) => vec![self.systems.host(&h.id).unwrap_or_else(|| h.clone())],
-            (None, Some(s)) => self.systems.hosts_of(&s.id).unwrap_or_default(),
+            (Some(h), _) => vec![view.host(&h.id).unwrap_or_else(|| h.clone())],
+            (None, Some(s)) => view.hosts_of(&s.id).unwrap_or_default(),
             _ => Vec::new(),
         };
         let started = std::time::Instant::now();
@@ -309,18 +314,19 @@ impl KnowledgeLayer {
         if r.host.is_some() {
             r.host = hosts.first().cloned();
         }
-        let catalog = self.catalog();
+        // The document is made for the reader; the one on disk is the person's and shows everything.
+        let seen = self.seen(&view);
         let args = match &r.target {
             Target::System(s) => KbSystemArgs { system: Some(s.clone()), host: None, max_bytes: max },
             Target::Host(h) => KbSystemArgs { system: None, host: Some(h.clone()), max_bytes: max },
             Target::Area(_) => return Err(fail("usage", "areas are not described by this tool")),
         };
-        let res = partnerit_kb::kb_system(&self.kb, &catalog, &args).map_err(|e| fail("invalid_argument", e.to_string()))?;
+        let res = partnerit_kb::kb_system(&self.kb, seen.sight(), &args).map_err(|e| fail("invalid_argument", e.to_string()))?;
         let mut v = serde_json::to_value(&res).unwrap_or_default();
-        if let Some(clusters) = self.cluster_digests(&hosts, r.system.as_ref().map(|s| s.id.as_str()), &checks) {
+        if let Some(clusters) = self.cluster_digests(&hosts, r.system.as_ref().map(|s| s.id.as_str()), &checks, &view) {
             v["clusters"] = clusters;
         }
-        if let Some(accounts) = self.account_digests(&hosts, r.system.as_ref().map(|s| s.id.as_str()), &account_checks) {
+        if let Some(accounts) = self.account_digests(&hosts, r.system.as_ref().map(|s| s.id.as_str()), &account_checks, &view) {
             v["accounts"] = accounts;
         }
         let newest = hosts.iter().filter_map(|h| self.last_collection(&h.id)).min_by_key(|(_, age)| *age);
@@ -339,6 +345,9 @@ impl KnowledgeLayer {
             add_kind(&mut v, h, None);
             self.add_connection_state(&mut v, h);
             self.add_reach(&mut v, h);
+            if granted(&view, &h.id) {
+                v["not_in_your_workspace"] = json!(granted_text(h.kind));
+            }
         } else if let Some(s) = &r.system {
             // A system: the cores each of its hosts is reached from (the first hosts only, so the result stays bounded).
             let shown: Vec<Value> = hosts
@@ -359,22 +368,23 @@ impl KnowledgeLayer {
             v["session"] = json!({"name": s.name, "protocol": s.protocol});
         }
         v["open_issues"] = match (&r.host, &r.system) {
+            (Some(h), _) if granted(&view, &h.id) => Value::Null,
             // A host in systems: the issues are per system, listed under `systems`.
             (Some(h), _) if !r.systems.is_empty() => {
                 let mut list = Vec::new();
                 for s in &r.systems {
                     let mut e = KnowledgeLayer::system_json(s);
-                    e["open_issues"] = self.open_issues(h, Some(s)).await;
+                    e["open_issues"] = self.open_issues(h, Some(s), &view).await;
                     list.push(e);
                 }
                 v["systems"] = Value::Array(list);
                 Value::Null
             }
-            (Some(h), _) => self.open_issues(h, None).await,
+            (Some(h), _) => self.open_issues(h, None, &view).await,
             (None, Some(s)) => match hosts.first() {
-                Some(h) => self.open_issues(h, Some(s)).await,
+                Some(h) => self.open_issues(h, Some(s), &view).await,
                 // A system without hosts: the issue read needs only the system.
-                None => self.open_issues(&placeholder_host(), Some(s)).await,
+                None => self.open_issues(&placeholder_host(), Some(s), &view).await,
             },
             _ => Value::Null,
         };
@@ -387,16 +397,16 @@ impl KnowledgeLayer {
             return Err(e);
         }
         let limit = usize_arg(&a, "limit", partnerit_kb::MAX_SEARCH_LIMIT)?;
+        let view = self.view(&ctx);
         let system = match str_arg(&a, "system") {
-            Some(s) => Some(self.find_system(s).ok_or_else(|| self.unknown_system(&ctx.conversation, s))?.id),
+            Some(s) => Some(view.find_system(s).ok_or_else(|| self.unknown_system(&ctx.conversation, &view, s))?.id),
             None => None,
         };
         let host = match str_arg(&a, "host") {
-            Some(h) => Some(self.find_host(h).ok_or_else(|| self.unknown_host(&ctx.conversation, h))?.id),
+            Some(h) => Some(self.find_host(&view, h).ok_or_else(|| self.unknown_host(&ctx.conversation, &view, h))?.id),
             None => None,
         };
-        let catalog = self.catalog();
-        let res = partnerit_kb::kb_search(&self.kb, &catalog, &KbSearchArgs { query: query.to_string(), system, host, limit }).map_err(|e| fail("invalid_argument", e.to_string()))?;
+        let res = partnerit_kb::kb_search(&self.kb, self.seen(&view).sight(), &KbSearchArgs { query: query.to_string(), system, host, limit }).map_err(|e| fail("invalid_argument", e.to_string()))?;
         let mut v = serde_json::to_value(&res).unwrap_or_default();
         // The cores the hosts of the hits are reached from (the first hosts only).
         let mut seen: Vec<&str> = Vec::new();
@@ -407,7 +417,7 @@ impl KnowledgeLayer {
         }
         let mut reach = Map::new();
         for id in seen {
-            if let Some(h) = self.systems.host(id) {
+            if let Some(h) = view.host(id) {
                 let mut e = json!({});
                 self.add_reach(&mut e, &h);
                 reach.insert(id.to_string(), e);
@@ -441,7 +451,7 @@ impl KnowledgeLayer {
                 return Err(e);
             }
         }
-        let (system, host) = self.resolve_note_place(&ctx.conversation, &a)?;
+        let (system, host) = self.resolve_note_place(&ctx.conversation, &self.view(&ctx), &a)?;
         let author = author_of(&ctx);
         let args = KbNoteArgs { system: system.clone(), host: host.clone(), area: None, kind, text: text.to_string(), basis: basis.to_string(), refs };
         let res = partnerit_kb::kb_note(&self.kb, &args, &author).map_err(|e| match e {
@@ -484,12 +494,13 @@ impl KnowledgeLayer {
         }
         // The host: the named one (the session then only says where the fact came from: a monitoring panel shows facts
         // about other hosts), else the session's.
+        let view = self.view(&ctx);
         let (host, session) = match str_arg(&a, "host") {
             Some(h) => {
-                let host = self.find_host(h).ok_or_else(|| self.unknown_host(&ctx.conversation, h))?;
+                let host = self.find_host(&view, h).ok_or_else(|| self.unknown_host(&ctx.conversation, &view, h))?;
                 let session = match str_arg(&a, "session") {
                     None => None,
-                    Some(n) => match self.find_session(&ctx.conversation, Some(n), protocol_arg.as_deref().filter(|p| !matches!(*p, "local" | "other"))) {
+                    Some(n) => match self.find_session(&ctx.conversation, &view, Some(n), protocol_arg.as_deref().filter(|p| !matches!(*p, "local" | "other"))) {
                         Ok(s) => Some(s),
                         // A session that ended still names where the fact came from, with the protocol the agent gives.
                         Err(_) if protocol_arg.is_some() => Some(SessionRef { protocol: "", name: n.to_string(), source: None }),
@@ -499,11 +510,11 @@ impl KnowledgeLayer {
                 (host, session)
             }
             None => {
-                let session = self.find_session(&ctx.conversation, str_arg(&a, "session"), protocol_arg.as_deref().filter(|p| !matches!(*p, "local" | "other"))).map_err(|(code, why)| match code {
+                let session = self.find_session(&ctx.conversation, &view, str_arg(&a, "session"), protocol_arg.as_deref().filter(|p| !matches!(*p, "local" | "other"))).map_err(|(code, why)| match code {
                     "usage" | "session_ambiguous" | "person_session_open" => fail(code, why),
-                    _ => fail("unknown_target", format!("{why} A fact belongs to a host: name the `host`, or the `session` you learned it in. What holds for a whole system goes into kb_note with `system`. {}", self.known_targets(&ctx.conversation))),
+                    _ => fail("unknown_target", format!("{why} A fact belongs to a host: name the `host`, or the `session` you learned it in. What holds for a whole system goes into kb_note with `system`. {}", self.known_targets(&ctx.conversation, &view))),
                 })?;
-                match self.host_of(&session) {
+                match self.host_of(&session, &view) {
                     HostOf::Known(h) => (h, Some(session)),
                     HostOf::Refused { status, message } => return Err(fail(status, message)),
                 }
@@ -513,13 +524,20 @@ impl KnowledgeLayer {
         if let Some(Err(why)) = key.map(|k| partnerit_kb::key_fits_kind(k, host.kind)) {
             return Err(fail("invalid_argument", format!("{why}. Nothing was stored: {} is a {}.", host_label(&host), host.kind.label())));
         }
+        let seen = self.seen(&view);
+        if let Some(k) = key.filter(|k| !self.kb.shows_key(seen.sight(), &host.id, k)) {
+            return Err(fail("not_in_scope", format!("The key {:?} is about a part of the {} that none of your systems has. Nothing was stored.", clean(&k.chars().take(120).collect::<String>()), host.kind.label())));
+        }
+        if str_arg(&a, "system").is_some() && granted(&view, &host.id) {
+            return Err(granted_refusal(&host));
+        }
         self.sync_placement(&host);
-        let systems = self.systems_of(&host);
+        let systems = self.systems_of(&host, &view);
         let system = match str_arg(&a, "system") {
             None => None,
             Some(given) => {
-                let Some(sys) = self.find_system(given) else {
-                    return Err(self.unknown_system(&ctx.conversation, given));
+                let Some(sys) = view.find_system(given) else {
+                    return Err(self.unknown_system(&ctx.conversation, &view, given));
                 };
                 if !systems.iter().any(|x| x.id.eq_ignore_ascii_case(&sys.id)) {
                     let its = if systems.is_empty() { "it is in no system".to_string() } else { format!("its systems: {}", system_list(&systems)) };
@@ -554,19 +572,17 @@ impl KnowledgeLayer {
             // The documents that show the fact: the host's, and each system's that shows it.
             let catalog = self.catalog();
             let _ = self.kb.write_document(&Target::Host(host.id.clone()), &catalog);
-            let shown_in: Vec<&System> = match &system {
-                Some(s) => vec![s],
-                None => systems.iter().collect(),
-            };
-            for s in shown_in {
-                let _ = self.kb.write_document(&Target::System(s.id.clone()), &catalog);
+            // A fact of the whole host shows in every system of it, also in one the agent may not see.
+            let all = self.stored(&host.id).map(|h| h.systems).unwrap_or_default();
+            for s in system.as_ref().map_or_else(|| all.clone(), |s| vec![s.id.clone()]) {
+                let _ = self.kb.write_document(&Target::System(s), &catalog);
             }
             let audit_ctx = Context {
                 user_id: self.ssh().and_then(|m| m.settings().user_id.clone()),
                 conversation: Some(ctx.conversation.clone()),
-                system_id: match (&system, systems.as_slice()) {
+                system_id: match (&system, all.as_slice()) {
                     (Some(s), _) => Some(s.id.clone()),
-                    (None, [only]) => Some(only.id.clone()),
+                    (None, [only]) => Some(only.clone()),
                     _ => None,
                 },
                 host_id: Some(host.id.clone()),

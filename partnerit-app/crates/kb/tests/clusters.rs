@@ -5,8 +5,8 @@ mod common;
 
 use common::*;
 use partnerit_kb::{
-    binding_id, check_person_fact, parse_access_key, AgentFactInput, BindingInput, Catalog, Confidence, ConnectionInput, Error, HostInfo, ImportSet, ImportedFact, Kb, ParseResult, ParsedFact, PlacementScope, RecordKind,
-    Scope, SourceKind, Subject, SystemInfo, Target, Value,
+    binding_id, check_person_fact, parse_access_key, AgentFactInput, BindingInput, Catalog, Confidence, ConnectionInput, Error, HostInfo, ImportSet, ImportedFact, Kb, Limits, ParseResult, ParsedFact, PlacementScope, RecordKind,
+    Scope, Sight, SourceKind, Subject, SystemInfo, Target, Value,
 };
 
 const CORE: &str = "ops@jump-01.example.test (core-0000000a000000000000000000000000)";
@@ -256,4 +256,50 @@ fn nothing_secret_enters_through_the_fields_of_a_binding() {
     let r = kb.import(HOST_B, SYSTEM, &set).unwrap();
     assert_eq!((r.facts_added, r.facts_rejected.len()), (1, 1), "{r:?}");
     assert_eq!(kb.facts(HOST_B)[0].value, Value::text("https://api.example.test:6443"));
+}
+
+/// An agent in a workspace reads a record that also belongs to a system outside it: the facts of the whole record and of its own
+/// part, also in the record's own document. Of a record that the person only permitted, the facts of the whole record.
+#[test]
+fn a_limited_reader_sees_only_its_part_of_a_shared_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-16T10:00:00Z"));
+    collected(&kb, HOST_A, &[("k8s.version", Value::text("1.37.1")), ("ns[shop-ns].workload[deploy/web]", Value::text("web")), ("ns[mail-ns].workload[deploy/imap]", Value::text("imap"))]);
+    kb.add_agent_fact(HOST_A, None, &agent("ns[mail-ns].purpose", "agentmail")).unwrap();
+    kb.record_binding(HOST_A, &BindingInput { rights: Some("shop-ns: edit; mail-ns: view; cluster: none".into()), ..k8s(CORE, "prod") }, None).unwrap();
+    let host = Target::host(HOST_A).unwrap();
+    let whole = shared(RecordKind::Cluster, PlacementScope::namespaces(["shop-ns"]), PlacementScope::namespaces(["mail-ns"]));
+
+    // What the view of the workspace leaves of the catalogue: one system and its scope.
+    let mut catalog = whole.clone();
+    catalog.systems.truncate(1);
+    catalog.hosts[0].systems.truncate(1);
+    catalog.hosts[0].scopes.remove(SYSTEM_2);
+    let mut limits = Limits { partial: [HOST_A.to_string()].into(), ..Limits::default() };
+    let sight = Sight { catalog: &catalog, limits: Some(&limits) };
+    let doc = kb.render(&host, sight).unwrap();
+    assert!(doc.contains("1.37.1") && doc.contains("deploy/web") && doc.contains("shop-ns: edit; cluster: none"), "{doc}");
+    assert!(!doc.contains("Example mail"), "{doc}");
+    for hidden in ["mail-ns", "imap", "agentmail"] {
+        assert!(!doc.contains(hidden), "{hidden} in:\n{doc}");
+        let (hits, total) = kb.search(hidden, &Scope::All, sight, 50);
+        assert!(hits.is_empty() && total == 0, "{hidden}: {hits:?} of {total}");
+    }
+    assert!(kb.facts_seen(sight, HOST_A).0.iter().all(|f| !f.key.contains("mail-ns")));
+    assert!(kb.shows_key(sight, HOST_A, "ns[shop-ns].purpose") && kb.shows_key(sight, HOST_A, "k8s.version") && !kb.shows_key(sight, HOST_A, "ns[mail-ns].purpose"));
+    assert!(!kb.shows_key(sight, HOST_B, "k8s.version"), "a record outside the catalogue");
+
+    // Permitted only: no system of it is in the catalogue.
+    catalog.hosts[0].systems.clear();
+    catalog.hosts[0].scopes.clear();
+    limits.granted.insert(HOST_A.into());
+    let doc = kb.render(&host, Sight { catalog: &catalog, limits: Some(&limits) }).unwrap();
+    assert!(doc.contains("1.37.1") && doc.contains("not in your workspace"), "{doc}");
+    for hidden in ["shop-ns", "mail-ns", "deploy/web", "Example"] {
+        assert!(!doc.contains(hidden), "{hidden} in:\n{doc}");
+    }
+
+    // The person, and an agent without a workspace.
+    let doc = kb.render(&host, &whole).unwrap();
+    assert!(doc.contains("deploy/imap") && doc.contains("agentmail") && doc.contains("mail-ns: view"), "{doc}");
 }

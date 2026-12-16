@@ -89,8 +89,8 @@ fn fixture(options: Option<Options>) -> Option<Fixture> {
     fs::create_dir_all(&reg_dir).unwrap();
     let systems = Arc::new(Registry::open(&reg_dir).unwrap());
     match options {
-        None => register_tools(host.registry(), beads.clone(), systems.clone(), audit, Some("user-test".into())),
-        Some(o) => register_tools_with(host.registry(), beads.clone(), systems.clone(), audit, Some("user-test".into()), o),
+        None => register_tools(host.registry(), beads.clone(), partnerit_systems::AgentRegistry::new(systems.clone()), audit, Some("user-test".into())),
+        Some(o) => register_tools_with(host.registry(), beads.clone(), partnerit_systems::AgentRegistry::new(systems.clone()), audit, Some("user-test".into()), o),
     }
     .unwrap();
     Some(Fixture { _root: root, audit_path, host, systems, beads, data })
@@ -357,4 +357,54 @@ async fn an_issue_is_tied_to_a_host_of_its_system_and_lists_are_filtered_by_it()
     assert!(!err && text.contains(&first), "{text}");
     let (_, err) = call("shop", Some(&web.short_id()), &["create", "--title=Too late"]).await;
     assert!(err);
+}
+
+/// An agent in a workspace: its systems, its groups and its hosts; everything else is answered like something that does not
+/// exist, and `general` is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_in_a_workspace_reaches_only_the_databases_of_it() {
+    let _gate = GATE.lock().await;
+    let Some(fx) = fixture(None) else { return };
+    let (me, free) = (conv("inside"), conv("free"));
+    let ws = fx.systems.create_workspace("Alpha", None, "user-test").unwrap();
+    let shop = fx.systems.create_system("Alpha shop", "shop", Some("mixed"), "user-test").unwrap();
+    let mail = fx.systems.create_system("Alpha mail", "mail", Some("own"), "user-test").unwrap();
+    let other = fx.systems.create_system("Bravomk bank", "bravomk", Some("mixed"), "user-test").unwrap();
+    for s in [&shop, &mail] {
+        fx.systems.set_system_workspace(&s.id, Some(&ws.id)).unwrap();
+    }
+    let (web, db) = (fake_host(&fx.systems, "web01"), fake_host(&fx.systems, "bravomk-db"));
+    fx.systems.assign(&web.id, &shop.id).unwrap();
+    fx.systems.assign(&db.id, &other.id).unwrap();
+    fx.host.register_launch_in(&me, CliKind::Claude, Some(ws.id.clone())).unwrap();
+    let call = |who, system: &str, host: Option<String>, args: &[&str]| {
+        let mut v = json!({"system": system, "args": args});
+        if let Some(h) = host {
+            v["host"] = json!(h);
+        }
+        let fx = &fx;
+        async move { fx.call(who, CliKind::Claude, v).await }
+    };
+    for (system, title) in [("bravomk", "Close the ledger"), ("general", "Ask somebody"), ("area:mixed", "Share the contract")] {
+        let (text, err) = call(&free, system, None, &["create", &format!("--title={title}")]).await;
+        assert!(!err, "{text}");
+    }
+    let (text, err) = call(&me, "shop", Some(web.short_id()), &["create", "--title=Renew the certificate"]).await;
+    assert!(!err, "{text}");
+    let (text, err) = call(&me, "area:own", None, &["create", "--title=Choose an owner"]).await;
+    assert!(!err, "{text}");
+
+    for (system, says) in [("general", "`general` is closed"), ("GENERAL", "`general` is closed"), ("area:mixed", "There is no area \"mixed\""), ("area:nothing", "There is no area \"nothing\""), ("bravomk", "There is no system"), (other.id.as_str(), "There is no system"), ("nothing", "There is no system")] {
+        for args in [&["list"][..], &["create", "--title=x"]] {
+            let (text, err) = call(&me, system, None, args).await;
+            assert!(err && text.starts_with(says), "{system}: {text}");
+            assert!(!text.contains("Bravomk") && !text.contains("area:"), "{text}");
+        }
+    }
+    let (text, err) = call(&me, "shop", Some(db.short_id()), &["list"]).await;
+    assert!(err && text.starts_with("There is no host") && !text.contains("bravomk") && text.contains("web01"), "{text}");
+    // Permitted for the conversation: it may be used, and it still has no place in a system of the workspace.
+    assert!(fx.host.launches().grant(&me, std::slice::from_ref(&db.id)));
+    let (text, err) = call(&me, "shop", Some(db.short_id()), &["create", "--title=x"]).await;
+    assert!(err && text.contains("The person places it") && !text.contains("Bravomk bank"), "{text}");
 }

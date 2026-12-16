@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use partnerit_audit::{Context, Event};
 use partnerit_kb::{kubernetes as k8s, BindingInput, ParseResult, RunOutcome, Value, Versions};
-use partnerit_systems::{Adder, AmbiguityReason, ClusterAddition, ClusterEvidence, ClusterObservation, Host, Provider, RecordKind};
+use partnerit_systems::{Adder, AmbiguityReason, ClusterAddition, ClusterEvidence, ClusterObservation, Host, Provider, Recognised, RecordKind, View};
 use serde::Serialize;
 use serde_json::json;
 use time::OffsetDateTime;
@@ -24,6 +24,7 @@ use time::OffsetDateTime;
 use crate::collect::{CollectorReport, Refusal, Status};
 use crate::kube::{Answer, Asker, CommandRun, LinkedContext, Named, Trouble};
 use crate::layer::{clean, host_label, parse_ts, KnowledgeLayer};
+use crate::reader::{scope_by, KUBERNETES};
 
 /// The kind of the audit record of a context that was linked to a cluster.
 pub const LINKED_KIND: &str = "kb_cluster_linked";
@@ -263,11 +264,11 @@ impl KnowledgeLayer {
             eprintln!("[PartnerIT] the identity of the cluster {} could not be recorded: {e}", cluster.short_id());
         }
         if let Some(core) = self.core.get() {
-            if let Err(e) = self.systems.record_reach(&cluster.id, core) {
+            if let Err(e) = self.registry().record_reach(&cluster.id, core) {
                 eprintln!("[PartnerIT] the core could not be recorded for the cluster {}: {e}", cluster.short_id());
             }
         }
-        let cluster = self.systems.host(&cluster.id).unwrap_or_else(|| cluster.clone());
+        let cluster = self.stored(&cluster.id).unwrap_or_else(|| cluster.clone());
         self.write_documents(&cluster);
         cluster
     }
@@ -296,7 +297,7 @@ impl KnowledgeLayer {
             }
         };
         let found = match self.probe(run, c, &namespaces_of(cluster, None)).await {
-            Ok(p) => p.evidence(c).and_then(|ev| self.systems.observe_cluster(&ev).map(|o| (p, o)).map_err(|e| e.to_string())).map_err(Trouble::Failed),
+            Ok(p) => p.evidence(c).and_then(|ev| self.registry().observe_cluster(&ev).map(|o| (p, o)).map_err(|e| e.to_string())).map_err(Trouble::Failed),
             Err(t) => Err(t),
         };
         let (p, observed) = match found {
@@ -368,6 +369,9 @@ impl KnowledgeLayer {
     /// A context that waited for a person is not tried again by itself for 24 hours: its plugin could open a browser
     /// each time. An explicit collection tries it.
     pub async fn ensure_checked(&self, by: Asker<'_>, cluster: &Host) -> Vec<ContextCheck> {
+        // The work is on the whole record; what the checks say is made for the one who asks.
+        let cluster = &self.stored(&cluster.id).unwrap_or_else(|| cluster.clone());
+        let view = self.view_by(by);
         if self.kube_setup().is_none() || cluster.kind != RecordKind::Cluster || self.settings.effective(&cluster.id, &cluster.systems).switches.collection_disabled {
             return Vec::new();
         }
@@ -400,7 +404,7 @@ impl KnowledgeLayer {
                 // The whole budget may be gone; the next context still gets a short try.
                 run_until = run_until.max(Instant::now() + Duration::from_secs(5));
             }
-            out.extend(check);
+            out.extend(check.map(|c| self.check_for(&view, cluster, c)));
         }
         out
     }
@@ -408,6 +412,7 @@ impl KnowledgeLayer {
     /// Checks one linked context now, whatever its age: an agent or the person asked for exactly this one. `None` when the
     /// person switched the collection of the cluster off, or the context left its file.
     pub async fn check_now(&self, by: Asker<'_>, cluster: &Host, config: &str, context: &str) -> Option<ContextCheck> {
+        let cluster = &self.stored(&cluster.id).unwrap_or_else(|| cluster.clone());
         if self.kube_setup().is_none() || self.settings.effective(&cluster.id, &cluster.systems).switches.collection_disabled {
             return None;
         }
@@ -416,7 +421,18 @@ impl KnowledgeLayer {
         let _one = lock.lock().await;
         let (named, server, linked) = self.candidates(cluster).into_iter().find(|(n, ..)| n.config == config && n.context.name == context)?;
         let mut run = Run::new(by, Some(cluster), CHECK_BUDGET);
-        self.verify_candidate(&mut run, cluster, &named, server.as_deref(), linked.is_some()).await
+        let check = self.verify_candidate(&mut run, cluster, &named, server.as_deref(), linked.is_some()).await;
+        check.map(|c| self.check_for(&self.view_by(by), cluster, c))
+    }
+
+    /// A check as the one who asked may read it. The link follows a context that reaches another known cluster; when that one is
+    /// outside the view, nothing says which it is.
+    fn check_for(&self, view: &View, asked: &Host, check: ContextCheck) -> ContextCheck {
+        if check.record == asked.id || view.standing(&check.record).is_some() {
+            return check;
+        }
+        let message = format!("The context {:?} now reaches a cluster outside your workspace, not {}. Do not use it. When you need it, call kb_targets with `verify` and the name of the context: that asks the person.", check.context, host_label(asked));
+        ContextCheck { record: asked.id.clone(), state: "moved", message, ..check }
     }
 
     /// [`KnowledgeLayer::verify`] for a linked context; a renamed one becomes a link only when the cluster is the same.
@@ -427,7 +443,7 @@ impl KnowledgeLayer {
         // Noted before the outcome is known: only the one good outcome below makes a link, which is not looked for again.
         self.failed_now(named);
         let p = self.probe(run, named, &namespaces_of(cluster, None)).await.ok()?;
-        match self.systems.observe_cluster(&p.evidence(named).ok()?).ok()? {
+        match self.registry().observe_cluster(&p.evidence(named).ok()?).ok()? {
             ClusterObservation::Known { host, .. } | ClusterObservation::Unconfirmed { host } if host.id == cluster.id => {
                 let host = self.confirmed(run.by, &host, named, &p);
                 self.audit_link(run.by, &host, named, "renamed", None);
@@ -443,7 +459,10 @@ impl KnowledgeLayer {
         if self.kube_setup().is_none() {
             return Err(Refusal::new("unavailable", "This core has no access to kubeconfig files."));
         }
-        let found = self.discover_also(by, req.config).await;
+        self.discover_also(by, req.config).await;
+        let mut scope = scope_by(by);
+        let mut view = self.view_of(&scope);
+        let found = self.contexts_in(&view);
         let same_file = |f: &str| req.config.is_none_or(|w| w == f || (self.config_path(w).is_some() && self.config_path(w) == self.config_path(f)));
         let named = match &self.found_contexts(|f, c| c.name == req.context && same_file(f))[..] {
             [one] => one.clone(),
@@ -459,23 +478,31 @@ impl KnowledgeLayer {
             }
             several => return Err(Refusal::new("context_ambiguous", format!("Several files have a context of this name: {}. Name the file too.", several.iter().map(|n| n.config.clone()).collect::<Vec<_>>().join(", ")))),
         };
+        let here = |l: &LinkedContext| l.config == named.config && l.context == named.context.name;
+        // The person is asked about a cluster of another workspace before it is contacted.
+        if let Some(outside) = self.linked_contexts().into_iter().find(|l| here(l)).filter(|l| view.standing(&l.record).is_none()).and_then(|l| self.stored(&l.record)) {
+            view = self.ask_to_link(by, &mut scope, KUBERNETES, &[outside]).await?;
+        }
         // A context that is linked and checked already is not contacted again.
         if req.decision.is_none() {
-            let known = self.linked_contexts().into_iter().find(|l| l.config == named.config && l.context == named.context.name && l.state.as_deref() == Some("ok") && l.server == named.context.server);
-            if let Some((l, record)) = known.and_then(|l| self.systems.host(&l.record).map(|h| (l, h))) {
+            let known = self.linked_contexts_in(&view).into_iter().find(|l| here(l) && l.state.as_deref() == Some("ok") && l.server == named.context.server);
+            if let Some((l, record)) = known.and_then(|l| view.host(&l.record).map(|h| (l, h))) {
                 return Ok(Linked { identified: !record.awaits_identity(), record, created: false, context: Some(l) });
             }
         }
         let mut run = Run::new(by, None, Duration::from_secs(30));
         let p = self.probe(&mut run, &named, &[]).await.map_err(|t| Refusal::new(t.state(), format!("The context {:?} was not linked: {}.", named.context.name, t.message())))?;
         let evidence = p.evidence(&named).map_err(|e| Refusal::new("failed", format!("The context was not linked: {e}.")))?;
+        if let Recognised::Outside(hosts) = view.recognise_cluster(&evidence) {
+            view = self.ask_to_link(by, &mut scope, KUBERNETES, &hosts).await?;
+        }
         let registry = |e: partnerit_systems::Error| Refusal::new("registry_error", e.to_string());
         let name = req.name.unwrap_or(&named.context.name);
         let provider = req.provider.or_else(|| provider_of(p.versions.distribution));
         let (record, created) = match req.decision {
-            Some(Decision::Same(id)) => (self.systems.confirm_cluster(id, &evidence).map_err(registry)?, false),
-            Some(Decision::Another) => (self.systems.create_cluster(&evidence, name, provider).map_err(registry)?, true),
-            None => match self.systems.add_cluster(&evidence, name, provider, req.adder).map_err(registry)? {
+            Some(Decision::Same(id)) => (self.registry().confirm_cluster(id, &evidence).map_err(registry)?, false),
+            Some(Decision::Another) => (self.registry().create_cluster(&evidence, name, provider).map_err(registry)?, true),
+            None => match view.add_cluster(&evidence, name, provider, req.adder).map_err(registry)? {
                 ClusterAddition::Created(h) => (h, true),
                 ClusterAddition::Found(ClusterObservation::Known { host, .. } | ClusterObservation::Unconfirmed { host }) => (host, false),
                 ClusterAddition::Found(ClusterObservation::Rebuilt { hosts }) => {
@@ -505,13 +532,14 @@ impl KnowledgeLayer {
         };
         // The context was linked to another cluster before.
         for old in self.linked_contexts().into_iter().filter(|l| l.config == named.config && l.context == named.context.name && l.record != record.id) {
-            if let (Ok(true), Some(h)) = (self.kb.binding_gone(&old.record, "k8s", &old.binding), self.systems.host(&old.record)) {
+            if let (Ok(true), Some(h)) = (self.kb.binding_gone(&old.record, "k8s", &old.binding), self.stored(&old.record)) {
                 self.write_documents(&h);
             }
         }
         let record = self.confirmed(by, &record, &named, &p);
         self.audit_link(by, &record, &named, if created { "created" } else { "linked" }, None);
-        let context = self.linked_contexts_of(&record).into_iter().find(|l| l.config == named.config && l.context == named.context.name);
+        let record = view.host(&record.id).unwrap_or(record);
+        let context = self.linked_contexts_for(&record, &view).into_iter().find(|l| l.config == named.config && l.context == named.context.name);
         Ok(Linked { record, created, identified: p.uid.is_some(), context })
     }
 
@@ -519,7 +547,9 @@ impl KnowledgeLayer {
     /// API groups, the namespaces and the workloads in the namespaces of the systems. One at a time per cluster.
     pub async fn collect_cluster(&self, by: Asker<'_>, cluster: &str, req: &ClusterRequest) -> Result<ClusterReport, Refusal> {
         let started = Instant::now();
-        let cluster = self.systems.host(cluster).filter(|h| h.kind == RecordKind::Cluster).ok_or_else(|| Refusal::new("not_a_cluster", "There is no such cluster in the registry."))?;
+        let view = self.view_by(by);
+        // The whole record: what one system's collection did not look at must not count as gone for the others.
+        let cluster = self.stored(cluster).filter(|h| view.standing(&h.id).is_some()).filter(|h| h.kind == RecordKind::Cluster).ok_or_else(|| Refusal::new("not_a_cluster", "There is no such cluster in the registry."))?;
         if let Some(s) = req.system.as_ref().filter(|s| !cluster.systems.contains(s)) {
             return Err(Refusal::new("not_in_system", format!("The cluster {} does not belong to the system {}.", host_label(&cluster), clean(s))));
         }
@@ -550,29 +580,34 @@ impl KnowledgeLayer {
         }
         let (named, server, linked) = candidates.remove(0);
         let mut run = Run::new(by, Some(&cluster), self.options.budget);
-        report.check = self.verify_candidate(&mut run, &cluster, &named, server.as_deref(), linked.is_some()).await;
+        report.check = self.verify_candidate(&mut run, &cluster, &named, server.as_deref(), linked.is_some()).await.map(|c| self.check_for(&view, &cluster, c));
         let usable = report.check.as_ref().is_some_and(|c| c.state == "ok" && c.record == cluster.id);
         if usable {
-            self.collect_parts(&mut run, &cluster, &named, req, &switches.disabled, &mut report).await;
+            self.collect_parts(&mut run, &view, &cluster, &named, req, &switches.disabled, &mut report).await;
         } else {
             report.outcome = "not_collected";
             report.message = format!("Nothing was collected. {}", report.check.as_ref().map_or("The only context at the cluster's address did not reach it.", |c| c.message.as_str()));
         }
         report.commands = std::mem::take(&mut run.commands);
         report.seconds = seconds(started);
-        self.write_documents(&self.systems.host(&cluster.id).unwrap_or(cluster.clone()));
+        self.write_documents(&cluster);
         self.record_cluster_collected(by, &cluster, &named, &report);
         Ok(report)
     }
 
-    async fn collect_parts(&self, run: &mut Run<'_>, cluster: &Host, c: &Named, req: &ClusterRequest, disabled: &[String], report: &mut ClusterReport) {
+    #[allow(clippy::too_many_arguments)]
+    async fn collect_parts(&self, run: &mut Run<'_>, view: &View, cluster: &Host, c: &Named, req: &ClusterRequest, disabled: &[String], report: &mut ClusterReport) {
         let config = self.config_path(&c.config).unwrap_or_default();
         let reach = k8s::Reach { config: &config, context: &c.context.name };
         let all = namespaces_of(cluster, None);
-        let wanted = namespaces_of(cluster, req.system.as_deref());
+        // Only the systems of the one who asks are collected.
+        let shown = view.host(&cluster.id).unwrap_or_else(|| cluster.clone());
+        let wanted = namespaces_of(&shown, req.system.as_deref());
+        let permitted = crate::reader::granted(view, &cluster.id);
+        let no_names = if permitted { "the namespaces of this cluster belong to systems outside your workspace" } else { "no system of this cluster names its namespaces" };
         // A system with the whole cluster: facts of any namespace may be its own.
         let whole = cluster.systems.iter().any(|s| cluster.scope(s).is_empty());
-        let no_scope = if cluster.systems.is_empty() { true } else { req.system.iter().chain(if req.system.is_none() { cluster.systems.iter() } else { [].iter() }).any(|s| cluster.scope(s).is_empty()) };
+        let no_scope = if shown.systems.is_empty() { !permitted } else { req.system.iter().chain(if req.system.is_none() { shown.systems.iter() } else { [].iter() }).any(|s| shown.scope(s).is_empty()) };
         // A namespace that this run did not look at keeps its facts, unless it left the scope of every system.
         let looked_at = |ns: Option<&str>, read: &[String]| ns.is_some_and(|n| read.iter().any(|r| r == n) || (!whole && !all.iter().any(|a| a == n)));
         let runs = self.kb.runs(&cluster.id);
@@ -634,7 +669,7 @@ impl KnowledgeLayer {
                     a => fail(&mut entry, a.and_then(|a| a.trouble).as_ref()),
                 },
                 k8s::K8S_CLASSES => self.read_classes(run, &reach, cluster, &mut entry).await,
-                k8s::K8S_GITOPS | k8s::K8S_ENTRY if wanted.is_empty() => entry = CollectorReport::new(def.id, Status::Skipped, Some("no system of this cluster names its namespaces".into())),
+                k8s::K8S_GITOPS | k8s::K8S_ENTRY if wanted.is_empty() => entry = CollectorReport::new(def.id, Status::Skipped, Some(no_names.into())),
                 k8s::K8S_GITOPS => self.read_gitops(run, &reach, cluster, &wanted, &all, whole, &mut entry).await,
                 k8s::K8S_ENTRY => self.read_entries(run, &reach, cluster, &wanted, &all, whole, &mut entry).await,
                 _ => {
@@ -642,7 +677,7 @@ impl KnowledgeLayer {
                         notes.push("Workloads are read only in the namespaces of a system: name the system's namespaces first.".into());
                     }
                     if wanted.is_empty() {
-                        entry = CollectorReport::new(def.id, Status::Skipped, Some("no system of this cluster names its namespaces".into()));
+                        entry = CollectorReport::new(def.id, Status::Skipped, Some(no_names.into()));
                     } else {
                         let argocd = self.kb.facts(&cluster.id).iter().any(|f| f.key == "k8s.api[argoproj.io].kinds");
                         let mut parsed = ParseResult { collector: def.id.into(), complete: true, facts: vec![], unparsed: vec![], secrets: vec![] };

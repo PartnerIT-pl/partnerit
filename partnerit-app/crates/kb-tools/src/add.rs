@@ -17,10 +17,11 @@
 use partnerit_audit::{Context, Event};
 use partnerit_kb::Target;
 use partnerit_mcp::{CallContext, ToolError, ToolOutput};
-use partnerit_systems::{Error as RegistryError, Evidence, Host, HostAddition, System, SystemAddition};
+use partnerit_systems::{Error as RegistryError, Evidence, Host, HostAddition, Standing, System, SystemAddition, View};
 use serde_json::{json, Map, Value};
 
 use crate::layer::{clean, host_label, KnowledgeLayer};
+use crate::reader::{granted, granted_refusal, granted_text};
 use crate::tools::{author_of, fail, output, str_arg, system_list};
 
 /// Most systems and hosts one conversation may add. A conversation explores one system or a few, so ten leaves room for
@@ -39,14 +40,14 @@ fn bool_arg(a: &Map<String, Value>, k: &str) -> bool {
 }
 
 /// `name (short id) at address, in system x` of each host, for a refusal.
-fn candidates(layer: &KnowledgeLayer, hosts: &[Host]) -> String {
+fn candidates(layer: &KnowledgeLayer, view: &View, hosts: &[Host]) -> String {
     let mut out: Vec<String> = hosts
         .iter()
         .take(CANDIDATES_SHOWN)
         .map(|h| {
             let addresses = h.addresses.iter().map(|a| clean(&a.address)).collect::<Vec<_>>().join(" and ");
-            let systems = layer.systems_of(h);
-            let place = if systems.is_empty() { "in no system".to_string() } else { format!("in {}", system_list(&systems)) };
+            let systems = layer.systems_of(h, view);
+            let place = if granted(view, &h.id) { "not in your workspace".to_string() } else if systems.is_empty() { "in no system".to_string() } else { format!("in {}", system_list(&systems)) };
             format!("{} [{}] at {addresses}, {place}", host_label(h), h.id)
         })
         .collect();
@@ -85,9 +86,18 @@ impl KnowledgeLayer {
         let why = str_arg(&a, "why").ok_or_else(|| fail("usage", "parameter `why` is required: what the system is and how you found it, one line"))?;
         let another = bool_arg(&a, "another_system");
         let agent = author_of(&ctx);
-        let added = self.systems.create_system_by_agent(name, prefix, str_arg(&a, "area"), &agent, why, another, MAX_SYSTEMS_PER_CONVERSATION).map_err(|e| match e {
+        let view = self.view(&ctx);
+        // A system of this workspace in a group with systems of another one would close the group's notes and issues to both. The
+        // answer is the same for a group that does not exist.
+        if let Some(g) = str_arg(&a, "area").filter(|g| !view.has_area(g)) {
+            return Err(fail("unknown_area", format!("There is no group {:?} that is wholly in your workspace. Nothing was created. Leave `area` out; the user groups systems in the window.", clean(&g.chars().take(80).collect::<String>()))));
+        }
+        let added = view.create_system(name, prefix, str_arg(&a, "area"), &agent, why, another, MAX_SYSTEMS_PER_CONVERSATION).map_err(|e| match e {
             RegistryError::DuplicatePrefix(p) => {
-                let holder = self.find_system(&p).map(|s| system_list(&[s])).unwrap_or_default();
+                // A holder outside the workspace is not named: only that the prefix is not free.
+                let Some(holder) = view.find_system(&p).map(|s| system_list(&[s])) else {
+                    return fail("prefix_taken", "The prefix is taken. Choose another. Nothing was created.");
+                };
                 fail("prefix_taken", format!("The prefix {p:?} belongs to the system {holder}. Nothing was created. If that is the system you mean, use it; otherwise choose another prefix."))
             }
             RegistryError::Invalid { .. } => fail("invalid_argument", format!("{e}. Nothing was created.")),
@@ -129,12 +139,13 @@ impl KnowledgeLayer {
 
     pub(crate) async fn tool_add_host(&self, ctx: CallContext, a: Map<String, Value>) -> Result<ToolOutput, ToolError> {
         self.refuse_secrets(&ctx, "kb_add_host", &a)?;
+        let view = self.view(&ctx);
         let how = str_arg(&a, "how").ok_or_else(|| fail("usage", "parameter `how` is required: where you found the host, or how you know that it belongs to the system, one line"))?;
         let another = bool_arg(&a, "another_host");
         // The system first: an unknown one must not leave a host behind.
         let system = match str_arg(&a, "system") {
             None => None,
-            Some(s) => Some(self.find_system(s).ok_or_else(|| self.unknown_system(&ctx.conversation, s))?),
+            Some(s) => Some(view.find_system(s).ok_or_else(|| self.unknown_system(&ctx.conversation, &view, s))?),
         };
         let agent = author_of(&ctx);
         let (host, added) = match (str_arg(&a, "host"), str_arg(&a, "address")) {
@@ -142,7 +153,10 @@ impl KnowledgeLayer {
                 if system.is_none() {
                     return Err(fail("usage", "`host` names a host of the registry, so the call must say where it goes: give `system`. A new host is added with `address` and `port`."));
                 }
-                let record = self.find_host(h).ok_or_else(|| self.unknown_host(&ctx.conversation, h))?;
+                let record = self.find_host(&view, h).ok_or_else(|| self.unknown_host(&ctx.conversation, &view, h))?;
+                if granted(&view, &record.id) {
+                    return Err(granted_refusal(&record));
+                }
                 // A cluster or an account belongs to a system with a scope, which this tool cannot say: without one the
                 // system would see every namespace or region of it.
                 if !record.is_host() {
@@ -155,20 +169,22 @@ impl KnowledgeLayer {
                 let port = a.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).ok_or_else(|| fail("usage", "`port` is required with `address`: the port the host is connected to, from 1 to 65535 (SSH usually 22, RDP 3389)"))?;
                 let name = str_arg(&a, "machine_name");
                 let refused = |code: &str, text: String| Err(fail(code, format!("Nothing was added. {text}")));
-                match self.systems.add_host_by_agent(address, port, name, &agent, how, another, MAX_HOSTS_PER_CONVERSATION).map_err(|e| match e {
+                match view.add_host(address, port, name, &agent, how, another, MAX_HOSTS_PER_CONVERSATION).map_err(|e| match e {
                     RegistryError::Invalid { .. } => fail("invalid_argument", format!("{e}. Nothing was added.")),
                     e => fail("registry_error", e.to_string()),
                 })? {
                     HostAddition::Created(h) => (h, true),
+                    // The address is of a host the agent is only allowed to use: it cannot be placed here either.
+                    HostAddition::Known(h) if system.is_some() && granted(&view, &h.id) => return Err(granted_refusal(&h)),
                     HostAddition::Known(h) => (h, false),
                     HostAddition::NameDiffers(h) => {
-                        return refused("address_in_use", format!("The address belongs to a host recorded under another machine name: {}. If it is the same machine, repeat the call with `host` set to its id. If another machine answers there now, connect to it: the connection tells the two apart.", candidates(self, &[h])))
+                        return refused("address_in_use", format!("The address belongs to a host recorded under another machine name: {}. If it is the same machine, repeat the call with `host` set to its id. If another machine answers there now, connect to it: the connection tells the two apart.", candidates(self, &view, &[h])))
                     }
                     HostAddition::SameAddress(list) => {
-                        return refused("host_ambiguous", format!("Several hosts have this address: {}. Name the one you mean with `host`; when you cannot tell, ask the user.", candidates(self, &list)))
+                        return refused("host_ambiguous", format!("Several hosts have this address: {}. Name the one you mean with `host`; when you cannot tell, ask the user.", candidates(self, &view, &list)))
                     }
                     HostAddition::Similar(list) => {
-                        return refused("similar_host", format!("These hosts have the same host name or IP address at another port, or the same machine name: {}. If one of them is the machine you mean, use its id (with `host` and `system` this tool places it; another port is a way in, which kb_fact records under `access.<protocol>[<port>].port`). If yours is a different machine, repeat the call with `another_host` true. When you cannot tell, ask the user.", candidates(self, &list)))
+                        return refused("similar_host", format!("These hosts have the same host name or IP address at another port, or the same machine name: {}. If one of them is the machine you mean, use its id (with `host` and `system` this tool places it; another port is a way in, which kb_fact records under `access.<protocol>[<port>].port`). If yours is a different machine, repeat the call with `another_host` true. When you cannot tell, ask the user.", candidates(self, &view, &list)))
                     }
                     HostAddition::LimitReached => {
                         return refused("limit_reached", format!("This conversation has added {MAX_HOSTS_PER_CONVERSATION} hosts, the most one conversation may add. Do not retry: tell the user which hosts are still missing. A host is also recorded by its first connection."))
@@ -182,11 +198,11 @@ impl KnowledgeLayer {
         }
         let mut placed = false;
         if let Some(s) = system.as_ref().filter(|s| !host.systems.contains(&s.id)) {
-            self.systems.assign(&host.id, &s.id).map_err(|e| fail("registry_error", format!("the host {} is in the registry, but it could not be placed in the system: {e}", host_label(&host))))?;
+            view.assign(&host.id, &s.id).map_err(|e| fail("registry_error", format!("the host {} is in the registry, but it could not be placed in the system: {e}", host_label(&host))))?;
             placed = true;
             self.audit_addition(&ctx, "kb_host_placed", Some(&s.id), Some(&host.id), json!({"system": s.prefix, "how": how, "agent": agent, "call_id": ctx.call_id}));
         }
-        let host = self.systems.host(&host.id).unwrap_or(host);
+        let host = view.host(&host.id).unwrap_or(host);
         if placed {
             // The first placement takes the notes written while the host had no system (as the window's assignment does).
             self.sync_placement(&host);
@@ -197,7 +213,7 @@ impl KnowledgeLayer {
         if added {
             self.announce_host(&host);
         }
-        let systems = self.systems_of(&host);
+        let systems = self.systems_of(&host, &view);
         let mut v = json!({
             "added": added,
             "placed": placed,
@@ -215,6 +231,7 @@ impl KnowledgeLayer {
         let s = system.as_ref().or(if let [only] = systems.as_slice() { Some(only) } else { None });
         v["next"] = match s {
             Some(s) => next_calls(s, Some(&host)),
+            None if granted(&view, &host.id) => json!([granted_text(host.kind)]),
             None => json!([format!("kb_add_host {{\"host\": \"{}\", \"system\": \"<prefix>\", \"how\": \"...\"}} places it in a system", host.short_id())]),
         };
         Ok(output(&v))
@@ -237,30 +254,37 @@ impl KnowledgeLayer {
         }
     }
 
+    /// Tells the window of a record: the whole one, whatever an agent sees of it.
     pub(crate) fn announce_host(&self, host: &Host) {
         let f = self.new_host.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(f) = f {
-            f(host.clone());
+            f(self.stored(&host.id).unwrap_or_else(|| host.clone()));
         }
     }
 
     /// Writes the host's document and those of its systems again; a failure is not the caller's (they are written again
     /// at the next connect or collection).
+    /// The documents are the person's: every system of the record, with everything in it.
     pub(crate) fn write_documents(&self, host: &Host) {
         let catalog = self.catalog();
         let _ = self.kb.write_document(&Target::Host(host.id.clone()), &catalog);
-        for s in &host.systems {
+        for s in &self.stored(&host.id).map_or_else(|| host.systems.clone(), |h| h.systems) {
             let _ = self.kb.write_document(&Target::System(s.clone()), &catalog);
         }
     }
 
     /// A known host was reached at an address for which an agent or a person had added a record: the record was about this machine, so
     /// its notes, facts and placements go to the known host and it disappears. Returns the host as it is then.
-    pub(crate) fn join_added(&self, host: Host, evidence: &Evidence) -> Host {
+    /// For an agent in a workspace both records must be in it: an address alone does not join two workspaces, and a record that
+    /// is only added there would disappear from the other one. The person can join them in the window.
+    pub(crate) fn join_added(&self, host: Host, evidence: &Evidence, view: &View) -> Host {
         let mut kept = host;
-        for gone in self.systems.added_duplicates(&kept.id, &evidence.address) {
+        // person(): the join is the application's own work, limited to records of the view.
+        let registry = self.systems.person();
+        let own = |id: &str| view.standing(id) == Some(Standing::InScope);
+        for gone in registry.added_duplicates(&kept.id, &evidence.address).into_iter().filter(|g| own(&g.id) && own(&kept.id)).collect::<Vec<_>>() {
             // The knowledge base first: its merge can be repeated after a crash, the registry's removes the record.
-            let joined = self.systems.check_merge(&kept.id, &gone.id).map_err(|e| e.to_string()).and_then(|()| self.kb.merge_host(&kept.id, &gone.id).map_err(|e| e.to_string())).and_then(|moved| self.systems.merge_hosts(&kept.id, &gone.id).map(|h| (moved, h)).map_err(|e| e.to_string()));
+            let joined = registry.check_merge(&kept.id, &gone.id).map_err(|e| e.to_string()).and_then(|()| self.kb.merge_host(&kept.id, &gone.id).map_err(|e| e.to_string())).and_then(|moved| registry.merge_hosts(&kept.id, &gone.id).map(|h| (moved, h)).map_err(|e| e.to_string()));
             match joined {
                 Ok((moved, h)) => {
                     let ctx = Context { user_id: self.ssh().and_then(|m| m.settings().user_id.clone()), host_id: Some(h.id.clone()), ..Context::default() };
@@ -268,7 +292,7 @@ impl KnowledgeLayer {
                     let _ = self.audit.append(&ctx, Event::Unknown { kind: "kb_host_merged".into(), data });
                     self.sync_placement(&h);
                     self.write_documents(&h);
-                    kept = h;
+                    kept = view.host(&h.id).unwrap_or(h);
                 }
                 Err(e) => eprintln!("[PartnerIT] the added record of host {} could not be joined: {e}", kept.short_id()),
             }
@@ -278,13 +302,13 @@ impl KnowledgeLayer {
 
     /// For the connect of `host`: the records that were added for one of its addresses and did not become it, because the
     /// machine has another name than the one written down.
-    pub(crate) fn not_joined(&self, host: &Host) -> Option<String> {
+    pub(crate) fn not_joined(&self, host: &Host, view: &View) -> Option<String> {
         let waiting: Vec<Host> =
-            self.systems.hosts().into_iter().filter(|h| h.is_host() && h.id != host.id && h.awaits_identity() && h.addresses.iter().any(|a| host.addresses.iter().any(|b| b.address == a.address))).collect();
+            view.hosts().into_iter().filter(|h| h.is_host() && h.id != host.id && h.awaits_identity() && h.addresses.iter().any(|a| host.addresses.iter().any(|b| b.address == a.address))).collect();
         (!waiting.is_empty()).then(|| {
             format!(
                 "A host had been added for this address, before anyone connected, under another machine name, and this machine is not it: {}. That record was left as it is. Tell the user, who decides whether its notes are about this machine.",
-                candidates(self, &waiting)
+                candidates(self, view, &waiting)
             )
         })
     }

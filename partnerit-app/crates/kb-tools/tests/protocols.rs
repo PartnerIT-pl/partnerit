@@ -105,7 +105,7 @@ async fn sessions_of_every_protocol_name_their_host_and_agents_record_facts() {
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let incidents = Arc::new(Recorded::default());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
 
     // Two hosts the registry knows from SSH: a panel host, and the host of a VNC tunnel.
     let panel = systems.create_host(&partnerit_systems::Evidence::new("panel.example.test", 22, Some("panel"), vec![ssh_fp("cGFuZWxmYWtla2V5")])).unwrap();
@@ -198,7 +198,7 @@ async fn sessions_of_every_protocol_name_their_host_and_agents_record_facts() {
 
     // kb_collect over RDP: the admin probe, then the Windows collectors through the channel; the privileged one is
     // skipped for an account without an administrator's rights.
-    let caller = partnerit_kb_tools::Caller { conversation: conv(73), cli: "claude".into(), call_id: "call-73".into() };
+    let caller = partnerit_kb_tools::Caller { conversation: conv(73), cli: "claude".into(), call_id: "call-73".into(), scope: Default::default() };
     let report = layer.collect(&caller, &CollectRequest { session: Some("ai-win-example".into()), ..CollectRequest::default() }).await.unwrap_or_else(|r| panic!("{}: {}", r.code, r.message));
     assert_eq!((report.protocol, report.platform, report.root), ("rdp", Some("windows"), false), "{report:?}");
     let labels = rdp.labels.lock().unwrap().clone();
@@ -227,7 +227,7 @@ async fn a_name_two_protocols_share_needs_the_protocol() {
     let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
     layer.add_session_source(Fake::new("rdp", vec![("ai-twin", rdp_far_end("twin.example.test", 3389, Some("TWIN"), &"cd".repeat(32)))]));
     layer.add_session_source(Fake::new("vnc", vec![("ai-twin", vnc_far_end(None))]));
     let (text, err) = host.call_tool_direct(&conv(74), CliKind::Claude, "kb_system", json!({"session": "ai-twin"}).as_object().cloned()).await;
@@ -251,7 +251,7 @@ async fn a_person_session_is_read_only_after_the_hand_over() {
     let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
     let rdp = Fake::new("rdp", vec![("user-win-example", rdp_far_end("win-example.example.test", 3389, Some("WIN-EXAMPLE"), &"ab".repeat(32)))]);
     let tunnel_fps = vec!["SHA256:dm5jZmFrZWtleQ (ED25519)".to_string()];
     let vnc = Fake::new("vnc", vec![("user-vnc-tunnel", vnc_far_end(Some(("admin@vnc-host.example.test:22", "localhost:5901", &tunnel_fps))))]);
@@ -295,7 +295,7 @@ async fn tools_tell_which_cores_a_host_is_reached_from() {
     let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
     layer.set_core(partnerit_systems::CoreRef { instance: "core-aaaa".into(), host: "ws1".into(), account: "account-fake".into() });
     let panel = systems.create_host(&partnerit_systems::Evidence::new("panel.example.test", 22, Some("panel"), vec![ssh_fp("cGFuZWxmYWtla2V5")])).unwrap();
     let db = systems.create_host(&partnerit_systems::Evidence::new("db.example.test", 22, Some("db"), vec![ssh_fp("ZGJmYWtla2V5")])).unwrap();
@@ -354,7 +354,7 @@ async fn a_machine_reached_over_ssh_and_rdp_becomes_one_host() {
     let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
     layer.add_session_source(Fake::new("rdp", vec![("ai-win-example", rdp_far_end("win-example.example.test", 3389, Some("WIN-EXAMPLE"), &"ab".repeat(32)))]));
     // The fixture of `windows.ssh_host_keys` carries two keys: the first is the one the SSH connection saw.
     let seen_over_ssh = ssh_fp("Zm9yLXRlc3RzLW9ubHktZmFrZS1maW5nZXJwcmludA");
@@ -365,7 +365,7 @@ async fn a_machine_reached_over_ssh_and_rdp_becomes_one_host() {
     let note = partnerit_kb::NoteInput { kind: partnerit_kb::NoteKind::Observation, text: "Runs the reports.".into(), basis: "looked".into(), author: "user:1".into(), refs: vec![] };
     kb.add_note(&partnerit_kb::Target::host(&by_ssh.id).unwrap(), Some(&shop.id), &note).unwrap();
 
-    let caller = partnerit_kb_tools::Caller { conversation: conv(75), cli: "claude".into(), call_id: "call-75".into() };
+    let caller = partnerit_kb_tools::Caller { conversation: conv(75), cli: "claude".into(), call_id: "call-75".into(), scope: Default::default() };
     let report = layer.collect(&caller, &CollectRequest { session: Some("ai-win-example".into()), ..CollectRequest::default() }).await.unwrap_or_else(|r| panic!("{}: {}", r.code, r.message));
     let said = report.machine.clone().unwrap_or_default();
     assert!(said.contains("were one machine and are joined"), "{said}");
@@ -400,7 +400,7 @@ async fn an_agents_access_entry_is_checked_and_a_login_through_a_source_becomes_
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let incidents = Arc::new(Recorded::default());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
     layer.set_core(partnerit_systems::CoreRef { instance: "core-aaaa".into(), host: "jump-example".into(), account: "alice".into() });
     let cert = "ab".repeat(32);
     let rdp = Fake::new("rdp", vec![("ai-win-example", rdp_far_end("win-example.example.test", 33890, Some("WIN-EXAMPLE"), &cert))]);

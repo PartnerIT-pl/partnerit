@@ -317,7 +317,7 @@ async fn a_cluster_is_linked_and_collected_without_changing_it() {
     let systems = Arc::new(Registry::open(&data.path().join("registry")).unwrap());
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), Arc::new(NoIncidents), settings, Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(NoIncidents), settings, Options::default()).unwrap();
     layer.set_core(CoreRef { instance: format!("core-{:032x}", 7), host: "ws.example.test".into(), account: "ops".into() });
     let env = partnerit_kb::kubernetes::KUBECTL_ENV.iter().map(|(k, v)| (k.into(), v.into())).collect();
     layer.set_kube(KubeSetup { program: LocalProgram { program: dir.path().join("kubectl").into(), env, directory: None }, files: vec![config.clone()], home: None, default_file: Some(config.clone()) });

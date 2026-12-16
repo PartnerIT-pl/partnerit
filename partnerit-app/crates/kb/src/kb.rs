@@ -14,6 +14,7 @@ use crate::changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::access::{self, Writer};
 use crate::collect::{collector, definition, parse, ParseResult, SecretHit, Unparsed};
 use crate::error::{invalid, Error, Result};
+use crate::scope::Sight;
 use crate::model::{
     check_area, check_uuid, cut, fact_slot, PERSON_AUTHOR_PREFIX, AgentFact, Catalog, Confidence, Fact, Gone, Note, NoteKind, Record, Run, Subject, Target, Value, is_channel_name,
     MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_TEXT_BYTES,
@@ -919,9 +920,26 @@ impl Kb {
     }
 
     /// Renders the document of `target` (see [`crate::render`]).
-    pub fn render(&self, target: &Target, catalog: &Catalog) -> Result<String> {
+    pub fn render<'a>(&self, target: &Target, catalog: impl Into<Sight<'a>>) -> Result<String> {
         let target = self.checked_target(target)?;
-        Ok(crate::render::render(&self.lock(), &target, catalog))
+        Ok(crate::render::render(&self.lock(), &target, catalog.into()))
+    }
+
+    /// Whether a fact of the record with this key is one the reader may see: not of a namespace, a region or an account that
+    /// belongs to systems outside the catalogue.
+    pub fn shows_key<'a>(&self, catalog: impl Into<Sight<'a>>, host: &str, key: &str) -> bool {
+        crate::scope::shows_key(&self.lock(), catalog.into(), &host.to_ascii_lowercase(), key)
+    }
+
+    /// The collected and the agents' current facts of a host as a reader with limits sees them, and the text of the
+    /// record's own document uses: without the namespaces and regions of systems that are not in the catalogue.
+    pub fn facts_seen<'a>(&self, catalog: impl Into<Sight<'a>>, host: &str) -> (Vec<Fact>, Vec<AgentFact>) {
+        let (catalog, host) = (catalog.into(), host.to_ascii_lowercase());
+        let target = Target::Host(host.clone());
+        let inner = self.lock();
+        let collected = crate::scope::state_in(&inner, catalog, &target, &host).current.values().cloned().collect();
+        let agent = crate::scope::agent_facts_in(&inner, catalog, &target, &host, catalog.systems_of(&host)).into_iter().cloned().collect();
+        (collected, agent)
     }
 
     /// Renders the document and writes it when its content changed, recording a `document_regenerated` change.
@@ -929,7 +947,7 @@ impl Kb {
         let target = self.checked_target(target)?;
         let path = self.document_path(&target)?;
         let mut inner = self.lock();
-        let text = crate::render::render(&inner, &target, catalog);
+        let text = crate::render::render(&inner, &target, catalog.into());
         let sha256 = sha256_hex(text.as_bytes());
         if std::fs::read(&path).is_ok_and(|old| old == text.as_bytes()) {
             return Ok(DocumentWrite { path, sha256, changed: false });
@@ -948,20 +966,20 @@ impl Kb {
 
     /// Searches facts, notes and names (see [`crate::search`]): the best `limit` hits (at most
     /// [`crate::MAX_SEARCH_LIMIT`]) and the number of all matches. Scope identifiers are compared in lower case.
-    pub fn search(&self, query: &str, scope: &crate::Scope, catalog: &Catalog, limit: usize) -> (Vec<crate::SearchHit>, usize) {
+    pub fn search<'a>(&self, query: &str, scope: &crate::Scope, catalog: impl Into<Sight<'a>>, limit: usize) -> (Vec<crate::SearchHit>, usize) {
         let scope = match scope {
             crate::Scope::All => crate::Scope::All,
             crate::Scope::System(s) => crate::Scope::System(s.to_ascii_lowercase()),
             crate::Scope::Host(h) => crate::Scope::Host(h.to_ascii_lowercase()),
         };
-        crate::search::search(&self.lock(), catalog, query, &scope, limit)
+        crate::search::search(&self.lock(), catalog.into(), query, &scope, limit)
     }
 
     /// A short English text about `target` for an agent that has just connected, at most `max_bytes` (at least
     /// 200); it says plainly when nothing is known yet.
-    pub fn system_digest(&self, target: &Target, catalog: &Catalog, max_bytes: usize) -> Result<String> {
+    pub fn system_digest<'a>(&self, target: &Target, catalog: impl Into<Sight<'a>>, max_bytes: usize) -> Result<String> {
         let target = self.checked_target(target)?;
-        Ok(crate::search::digest(&self.lock(), catalog, &target, max_bytes))
+        Ok(crate::search::digest(&self.lock(), catalog.into(), &target, max_bytes))
     }
 
     /// The current facts of a host, by key.
@@ -972,8 +990,8 @@ impl Kb {
 
     /// The collected and the agents' current facts of a host as one of its systems shows them: of a record with a scope
     /// in that system (a cluster, a cloud account) only those of the scope, like the system's document ([`crate::scope`]).
-    pub fn facts_in_system(&self, catalog: &Catalog, host: &str, system: &str) -> Result<(Vec<Fact>, Vec<AgentFact>)> {
-        let (host, target) = (host.to_ascii_lowercase(), Target::system(system)?);
+    pub fn facts_in_system<'a>(&self, catalog: impl Into<Sight<'a>>, host: &str, system: &str) -> Result<(Vec<Fact>, Vec<AgentFact>)> {
+        let (catalog, host, target) = (catalog.into(), host.to_ascii_lowercase(), Target::system(system)?);
         let Target::System(system) = &target else { return Ok(Default::default()) };
         let inner = self.lock();
         let collected = crate::scope::state_in(&inner, catalog, &target, &host).current.values().cloned().collect();

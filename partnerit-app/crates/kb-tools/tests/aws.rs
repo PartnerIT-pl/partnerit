@@ -75,7 +75,7 @@ async fn world() -> World {
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let incidents = Arc::new(Recorded::default());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
     layer.set_core(CoreRef { instance: format!("core-{:032x}", 7), host: "ws.example.test".into(), account: "ops".into() });
     let program = dir.path().join("aws");
     std::fs::write(&program, AWS.replace("@DIR@", &dir.path().display().to_string())).unwrap();
@@ -122,7 +122,7 @@ impl World {
 }
 
 fn caller() -> Caller {
-    Caller { conversation: conv(82), cli: "claude".into(), call_id: "call-1".into() }
+    Caller { conversation: conv(82), cli: "claude".into(), call_id: "call-1".into(), scope: Default::default() }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

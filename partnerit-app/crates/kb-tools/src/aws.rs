@@ -46,7 +46,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use partnerit_audit::{Context, Event};
 use partnerit_kb::{aws as aws_kb, AccessEntry, AwsProfile, BindingInput};
-use partnerit_systems::{Host, PlacementScope, RecordKind, System};
+use partnerit_systems::{Host, PlacementScope, RecordKind, System, View};
 use serde::Serialize;
 use serde_json::json;
 
@@ -348,8 +348,13 @@ impl KnowledgeLayer {
         Answer { out, trouble, run }
     }
 
+    /// Every account of the registry, for the application's own work and the person; an agent gets [`Self::accounts_in`].
     pub(crate) fn accounts(&self) -> Vec<Host> {
-        self.systems.hosts().into_iter().filter(|h| h.kind == RecordKind::CloudAccount).collect()
+        self.accounts_in(&self.whole())
+    }
+
+    pub(crate) fn accounts_in(&self, view: &View) -> Vec<Host> {
+        view.hosts().into_iter().filter(|h| h.kind == RecordKind::CloudAccount).collect()
     }
 
     /// The bindings of this core on an account record. `gone`: those whose profile left the files instead of the current
@@ -465,6 +470,15 @@ impl KnowledgeLayer {
         }
     }
 
+    /// [`KnowledgeLayer::profiles`] for the one who asks: a profile of an account outside the view is neither listed nor counted.
+    pub(crate) fn profiles_in(&self, view: &View) -> Profiles {
+        let mut all = self.profiles();
+        if view.workspace().is_some() {
+            all.profiles.retain(|p| p.record.as_ref().is_none_or(|r| view.standing(r).is_some()));
+        }
+        all
+    }
+
     /// The profiles of the last discovery that fit `pick`.
     pub(crate) fn found_profiles(&self, pick: impl Fn(&AwsProfile) -> bool) -> Vec<Named> {
         let Some(setup) = self.aws_setup() else { return Vec::new() };
@@ -472,16 +486,26 @@ impl KnowledgeLayer {
         held(&self.aws.read).as_ref().map(|r| r.profiles.iter().filter(|p| pick(p)).map(|p| Named { config: config.clone(), profile: p.clone() }).collect()).unwrap_or_default()
     }
 
-    /// Every profile of this core that is linked to an account, by the account's name. From memory, without a command.
+    /// Every profile of this core that is linked to an account, by the account's name. From memory, without a command. For the
+    /// application's own work and the person; an agent gets [`Self::linked_profiles_in`].
     pub fn linked_profiles(&self) -> Vec<LinkedProfile> {
-        let mut out: Vec<LinkedProfile> = self.accounts().iter().flat_map(|a| self.linked_profiles_of(a)).collect();
+        self.linked_profiles_in(&self.whole())
+    }
+
+    pub(crate) fn linked_profiles_in(&self, view: &View) -> Vec<LinkedProfile> {
+        let mut out: Vec<LinkedProfile> = self.accounts_in(view).iter().flat_map(|a| self.linked_profiles_for(a, view)).collect();
         out.sort_by(|a, b| (&a.label, &a.record, &a.profile).cmp(&(&b.label, &b.record, &b.profile)));
         out
     }
 
     /// [`KnowledgeLayer::linked_profiles`] of one account, the one to use first.
     pub fn linked_profiles_of(&self, account: &Host) -> Vec<LinkedProfile> {
-        let systems: Vec<System> = self.systems_of(account);
+        self.linked_profiles_for(account, &self.whole())
+    }
+
+    /// [`KnowledgeLayer::linked_profiles_of`] with the systems of the view.
+    pub(crate) fn linked_profiles_for(&self, account: &Host, view: &View) -> Vec<LinkedProfile> {
+        let systems: Vec<System> = self.systems_of(account, view);
         let mut entries = self.own_profile_bindings(account, false);
         entries.sort_by_key(|e| {
             let b = e.binding.clone().unwrap_or_default();

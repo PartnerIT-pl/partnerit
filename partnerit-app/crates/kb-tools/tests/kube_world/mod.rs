@@ -70,6 +70,11 @@ pub struct World {
 }
 
 pub async fn world() -> World {
+    world_with(None).await
+}
+
+/// With `bd`, the tool `bd` is registered too and the layer reads the open issues.
+pub async fn world_with(bd: Option<partnerit_beads::VerifiedBd>) -> World {
     let fx = Fx::new(Script::new(), |_| {}).await;
     let dir = tempfile::tempdir().unwrap();
     for d in ["kb", "registry", "home/.kube", "clusters", "contexts"] {
@@ -80,7 +85,11 @@ pub async fn world() -> World {
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let incidents = Arc::new(Recorded::default());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
+    let beads = bd.map(|bd| partnerit_beads::Beads::new(partnerit_beads::Config::new(dir.path().join("beads"), "app-test"), bd).unwrap());
+    if let Some(b) = &beads {
+        partnerit_beads::tool::register_tools(host.registry(), b.clone(), partnerit_systems::AgentRegistry::new(systems.clone()), fx.audit.clone(), Some("partnerit-test-user".into())).unwrap();
+    }
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), beads, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
     layer.set_core(CoreRef { instance: format!("core-{:032x}", 7), host: "ws.example.test".into(), account: "ops".into() });
     let program = dir.path().join("kubectl");
     std::fs::write(&program, KUBECTL.replace("@DIR@", &dir.path().display().to_string())).unwrap();
@@ -180,7 +189,7 @@ impl World {
 }
 
 pub fn caller() -> Caller {
-    Caller { conversation: conv(81), cli: "claude".into(), call_id: "call-1".into() }
+    Caller { conversation: conv(81), cli: "claude".into(), call_id: "call-1".into(), scope: Default::default() }
 }
 
 pub const FILE: &str = "home/.kube/config";
