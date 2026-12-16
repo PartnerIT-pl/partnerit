@@ -103,6 +103,15 @@ fn literals_with_the_shape_of_code_and_weak_words_are_found() {
         r#"const token: string = "⟦this.apiToken⟧""#,
         r#"password = "⟦2.5.4.35⟧""#,
         r#"Server=db;Password=⟦Summer![2024]⟧;Encrypt=yes"#,
+        "const password = `⟦correct horse battery staple⟧`;",
+        "password: string = `⟦correct horse battery staple⟧`",
+        "password=`⟦hunter2⟧`",
+        "token = `⟦Bearer Fk9Q-EXAMPLE-Z4⟧`;",
+        "token = `⟦Token fk9q-example-z3⟧`",
+        "password=⟦`summer⟧",
+        "let password: Password = ⟦12345⟧;",
+        "Token = ⟦parser⟧",
+        "login: Password = ⟦Summer⟧",
     ] {
         let start = marked.find('⟦').unwrap();
         let text = marked.replace(['⟦', '⟧'], "");

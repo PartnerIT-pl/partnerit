@@ -107,7 +107,7 @@
 //! | `windows.net-use`, `windows.net-user` | password | `net use … /user:x pass`, `net user name pass` (options in any place) | none known (`*` and `/options` are not values) |
 //! | `cmdline.sshpass`, `cmdline.mysql`, `cmdline.curl-user` | password | `sshpass -p`, `mysql -p…`, `curl -u user:pass` seen in `ps`, history, scripts | `mysql … -p<db-name>`-like misuse |
 //! | `cmdline.password-option`, `cmdline.token-option` | password, token | `--password x`, `-Password x`, `-pw x`, `-passin pass:x`, `--token x`, `--api-key=x` | an option named like a credential that takes a non-secret value |
-//! | `config.password` | password | `password=…`, `DB_PASS: …`, `"password": "…"`, `$db_password = '…'`; here and in the next two rules also literals of source code behind a type (`PASSWORD: &str = "…"`, `password string = "…"`, `char password[] = "…"`) or with a prefix (`b"…"`, `r#"…"#`, `` `…` ``) | a variable assigned a literal that is not a password (`passwd: files`, sudoers' `NOPASSWD:`, names of variables and about 200 words of documentation and code as whole values are excluded, and so are bare values with the shape of source code: types, paths, calls, members; also for the next two rules. One bare word stays reported) |
+//! | `config.password` | password | `password=…`, `DB_PASS: …`, `"password": "…"`, `$db_password = '…'`; here and in the next two rules also literals of source code behind a type (`PASSWORD: &str = "…"`, `password string = "…"`, `char password[] = "…"`) or with a prefix (`b"…"`, `r#"…"#`, `` `…` ``; between backticks with white space a command or a template is told from a literal, see `validate::spaced_literal`) | a variable assigned a literal that is not a password (`passwd: files`, sudoers' `NOPASSWD:`, names of variables and about 200 words of documentation and code as whole values are excluded, and so are bare values with the shape of source code: types, paths, calls, members; also for the next two rules. One bare word stays reported) |
 //! | `config.secret` | secret | `secret_key=…`, `client_secret: …`, `private_key=…`, `client-key-data: …`, `credentials=…` | a key that names a secret object (`existingSecret`, systemd's `ImportCredential=`, paths, key file names and PKCS#11 URIs are excluded) |
 //! | `config.token` | token | `TOKEN=…`, `api_key: …`, `_authToken=…`, `X-Auth-Token: …` | a key ending in `token` with a non-secret value |
 //! | `keyword.high-entropy` | token | a 20+ character string with ≥ 3.5 bits/character, letters and digits, right after a credential keyword (`--token abc…`, `secret: …`) | an identifier or digest printed right after such a keyword |
@@ -119,8 +119,9 @@
 //! no input makes a search super-linear; the block rules bound their own extent. The Kubernetes rule processes each
 //! object once, however often a mapping repeats `kind: Secret`. The test `pathological` times every adversarial input
 //! at two sizes and fails on growth faster than linear. The benchmark test prints the throughput on generated
-//! administrator output (2026-12-08, release build: 116 MB/s for whole texts, 100 MB/s for a stream in 4 KiB chunks,
-//! peak memory 142 MiB with a 67 MB input held in memory).
+//! administrator output (2026-12-16, release build, on a workstation with other work running: 46 MB/s for whole texts, which
+//! includes the catalog, 77 MB/s for a stream in 4 KiB chunks, which runs our own rules only; peak memory of the test 237 MiB
+//! with a 67 MB input held in memory).
 //!
 //! With the catalog (2026-12-16, release build): 1 MiB of ordinary output takes 21 ms on average, 64 KiB 1.1 ms, 4 KiB
 //! 0.06 ms; a text in which every provider's keyword stands 3 to 10 times as long. The first use loads the catalog in about

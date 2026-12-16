@@ -172,9 +172,9 @@ const fn with_comma(mut r: Rule) -> Rule {
 ///
 /// After `=` and `:=` also the literals of source code ([`string_prefix`], backticks), and before `=` a type
 /// ([`declared_type`]); there only the quoted literal counts. Not after `=>`: in the cargo registry every `… => b"…"` behind a
-/// credential word (33 places) is an arm of a `match` that names a label (`MasterSecret => b"exp master"`). Backticks hold a
-/// literal only without white space (else they are a shell's command or prose), and after `:` only before `,`, a closing
-/// bracket or the end of the line, because Markdown writes "the token: `name` is …".
+/// credential word (33 places) is an arm of a `match` that names a label (`MasterSecret => b"exp master"`). Backticks
+/// ([`backticks`]) count after `=>` too; after `:` only without white space and before `,`, a closing bracket or the end of
+/// the line, because Markdown writes "the token: `name` is …".
 macro_rules! assignment_value {
     () => {
         concat!(
@@ -186,14 +186,28 @@ macro_rules! assignment_value {
             double_quoted!(),
             "|",
             single_quoted!(),
-            r#"|`([^`\s]+)`)|(?::=|=>|=)\s*(?:"#,
+            "|",
+            backticks!(),
+            r")|(?::=|=>|=)\s*(?:",
             constructor!(),
-            r#"+"([^"]*)"|"([^"]*)"|'([^']*)'|([^\s"';\\]+)(?:\\r)?\\n"|([^\s"';]+))|:(?:\s*(?:"#,
+            r#"+"([^"]*)"|"([^"]*)"|'([^']*)'|"#,
+            backticks!(),
+            r#"|([^\s"';\\]+)(?:\\r)?\\n"|([^\s"';]+))|:(?:\s*(?:"#,
             double_quoted!(),
             "|",
             single_quoted!(),
             r#"|`([^`\s]+)`\s*(?:[,})\]]|$))|(?:\s+([^\s"';]+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
         )
+    };
+}
+
+/// What stands between backticks, as a whole: a literal of JavaScript or Go, a template, or a command of a shell, Perl, PHP or
+/// Ruby. `validate::spaced_literal` tells them apart where white space is in it. One that ends on a later line counts up to
+/// the end of this one. The character behind the backtick keeps the text between two pieces of Markdown out
+/// ("`token=`, then `x`").
+macro_rules! backticks {
+    () => {
+        r"`([^`\s.,;:)\]][^`]*)`|`([^`\s.,;:)\]][^`]*\s[^`]*)$"
     };
 }
 
@@ -244,14 +258,24 @@ macro_rules! declared_type {
     };
 }
 
+/// The keywords of a declaration in front of the key, or also its name, when the key is the type: `let token: Token = parser`
+/// has no match at `token`, because only a quoted literal counts behind a type, and without the declaration in `k` the check
+/// would take `Token = parser` for an assignment.
+macro_rules! declaration {
+    () => {
+        r"(?:(?:(?:let|const|var|val|mut|static|pub)\s+)*|(?:(?:let|const|var|val|mut|static|pub)\s+)+[a-z_][a-z0-9_]*\s*:\s*(?:[&*]|'[a-z_]+\s+|mut\s+|dyn\s+|[a-z_][a-z0-9_]*::)*)"
+    };
+}
+
 /// What may stand right before the key of an assignment: start of line, whitespace, a quote, `{ , ; ( [ $ = :`.
 /// Not `?`, `&`, `/`, `.` or `-`: query strings and command-line options have their own rules.
 ///
 /// Behind it opens the group `k`, which holds the whole assignment up to the end of the value, so that the check sees the
-/// key, whether the value is quoted, and the keyword of a declaration in front of the key (`let token = …`).
+/// key, whether the value is quoted, and the keyword of a declaration in front of the key (`let token = …`). See
+/// [`declaration`].
 macro_rules! assignment_start {
     () => {
-        r#"(?:^|[\s"'{,;(\[$=:])(?P<k>\*?(?:(?:let|const|var|val|mut|static|pub)\s+)*"#
+        concat!(r#"(?:^|[\s"'{,;(\[$=:])(?P<k>\*?"#, declaration!())
     };
 }
 
@@ -491,7 +515,7 @@ pub(crate) static RULES: &[Rule] = &[
         &["password", "pwd"],
         // Braces quote a value in ODBC. Around letters and digits alone they also are a placeholder to `placeholder.rs`, so
         // there the value is captured without them, and the check looks in `k`, the whole match, for a template's name.
-        r#"(?i)(?P<k>;\s*(?:pwd|password)\s*=\s*(?:\{([a-z0-9_.|]+)\}|(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"']*))|(?:^|[\s"'])(?:(?:let|const|var|val|mut|static)\s+)*(?:pwd|password)\s*=\s*(?:\{([a-z0-9_.|]+)\}|(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"'\s]*))\s*;)"#,
+        concat!(r#"(?i)(?P<k>;\s*(?:pwd|password)\s*=\s*(?:\{([a-z0-9_.|]+)\}|(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"']*))|(?:^|[\s"'])"#, declaration!(), r#"(?:pwd|password)\s*=\s*(?:\{([a-z0-9_.|]+)\}|(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"'\s]*))\s*;)"#),
         // Not a path: sudo's journal lines read `TTY=pts/0 ; PWD=/home/user ; USER=root`.
         Check::ConnectionString,
     ),

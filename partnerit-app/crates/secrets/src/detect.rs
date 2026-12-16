@@ -222,8 +222,20 @@ impl Engine {
         for (rule, ls, le) in line_jobs {
             let line = &text[ls..le];
             let re = self.rules[rule].re.as_ref().expect("line rule");
-            for caps in re.captures_iter(line) {
+            let mut from = 0;
+            while let Some(caps) = re.captures_at(line, from) {
+                let found = out.len();
                 self.accept(rule, line, &caps, ls, &mut out);
+                let end = caps.get_match().end().max(from + 1);
+                // A command in backticks that is no value may hold an assignment itself (`` token=`curl -d password=x` ``).
+                // The text between two backticks holds no third one, so every part of the line is read at most twice.
+                from = match self.value(rule, &caps) {
+                    Some(v) if out.len() == found && v.start() > from && line[v.start() - 1] == b'`' => v.start(),
+                    _ => end,
+                };
+                if from > line.len() {
+                    break;
+                }
             }
         }
         for &rule in &self.always {
@@ -243,16 +255,17 @@ impl Engine {
         merge(out)
     }
 
+    /// What a match of the rule captured as the value.
+    fn value<'t>(&self, rule: usize, caps: &regex::bytes::Captures<'t>) -> Option<regex::bytes::Match<'t>> {
+        let groups = &self.rules[rule].secret_groups;
+        if groups.is_empty() { caps.get(0) } else { groups.iter().find_map(|&g| caps.get(g)) }
+    }
+
     /// Turns one regex match into a hit, after trimming and the checks. `base` is the offset of `hay` in the text;
     /// `hay` is the slice the expression ran on (a line, or the text from a block trigger).
     fn accept(&self, rule: usize, hay: &[u8], caps: &regex::bytes::Captures<'_>, base: usize, out: &mut Vec<Hit>) {
         let c = &self.rules[rule];
-        let m = if c.secret_groups.is_empty() {
-            caps.get(0)
-        } else {
-            c.secret_groups.iter().find_map(|&g| caps.get(g))
-        };
-        let Some(m) = m else { return };
+        let Some(m) = self.value(rule, caps) else { return };
         let key = c.key_group.and_then(|g| caps.get(g)).map(|k| k.as_bytes());
         // `hay` starts at `base` in the text; `accept_range` works on absolute offsets with the hay as the text.
         let (s, e) = (m.start(), m.end());

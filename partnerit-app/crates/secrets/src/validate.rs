@@ -271,6 +271,12 @@ impl<'a> Assignment<'a> {
         // `password: Summer = "Summer"`: the type is not the value. Behind a bare value after `:` stands at most a comment.
         let behind = rest.strip_prefix(value).map(|r| r.strip_prefix(b",").unwrap_or(r).trim_ascii_start());
         let bare = behind.is_some_and(|r| !colon || r.is_empty() || r.starts_with(b"#"));
+        // `let token: Token = parser`: a bare value behind a type. Key and value are joined by the `=`.
+        let typed = declared && colon && !bare && {
+            let after = rest.iter().rev().take_while(|c| c.is_ascii_whitespace() || matches!(c, b',' | b';')).count();
+            rest[..rest.len() - after].strip_suffix(value).is_some_and(|r| r.trim_ascii_end().ends_with(b"="))
+        };
+        let (bare, colon) = (bare || typed, colon && !typed);
         let quote = rest.iter().position(|c| matches!(c, b'"' | b'\'' | b'`')).filter(|_| !bare);
         let literal = quote.map(|i| (&rest[..i], rest[i])).filter(|(head, q)| !head.ends_with(b"(") && !(head.is_empty() && *q != b'`'));
         Assignment { declared, key, colon, bare, pointer, literal }
@@ -286,6 +292,9 @@ impl<'a> Assignment<'a> {
     /// A plain `key = "…"` is judged as before: in a configuration file any of these can be the password.
     fn names_no_value(&self, v: &[u8]) -> bool {
         let Some((head, quote)) = self.literal else { return false };
+        if quote == b'`' && v.iter().any(u8::is_ascii_whitespace) {
+            return !spaced_literal(v, self.declared || !head.is_empty());
+        }
         let numbers = v.split(|c| *c == b'.').filter(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit)).count();
         if numbers >= 4 && v.split(|c| *c == b'.').count() == numbers {
             return true;
@@ -328,6 +337,60 @@ fn source_code(a: &Assignment<'_>, v: &[u8], password: bool) -> bool {
         return true;
     }
     code_shape(v) || a.colon && type_name(inner, password)
+}
+
+/// Whether the text between backticks, with white space in it, holds a credential. Most are a command (`` `cat /run/pw` ``)
+/// or a template (`` `Bearer ${token}` ``). A credential is:
+/// - the word behind the name of a scheme (`` `Bearer x1…` ``, `` `Basic …` ``), when nothing else is there;
+/// - a word with the shape of a random value anywhere ([`random_word`]), so also in a command's argument;
+/// - any text without a variable behind a declaration or a type (`` const password = `correct horse` ``): JavaScript and Go
+///   run no commands in backticks. Without the declaration the same text may be a command of Perl or Ruby.
+fn spaced_literal(v: &[u8], declared: bool) -> bool {
+    const SCHEMES: &[&[u8]] = &[b"bearer", b"basic", b"token", b"apikey", b"api-key"];
+    let own = without_variables(v);
+    let words: Vec<&[u8]> = own
+        .split(|c| c.is_ascii_whitespace() || matches!(c, b'"' | b'\'' | b',' | b';'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    if let [scheme, word] = words[..] {
+        let whole = word.len() >= 8 && !word.contains(&b'$') && word.iter().any(u8::is_ascii_alphabetic) && word.iter().any(u8::is_ascii_digit);
+        if whole && SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+            return true;
+        }
+    }
+    declared && own.len() == v.len() || words.iter().any(|w| random_word(w))
+}
+
+/// Eight or more characters of a token's alphabet with capitals, small letters and digits, which are neither an option, an
+/// assignment (the rules look at it by itself: `curl -d password=…`), a URL nor a path or name as people write them
+/// (`Fk9Q7zX3`, not `--region=Eu1`, `Prod/DbPassword1` or `sha256sum`).
+fn random_word(w: &[u8]) -> bool {
+    w.len() >= 8
+        && w[0] != b'-'
+        && mixed_case(w)
+        && w.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=' | b'_' | b'.' | b'~' | b'-' | b'!' | b'@' | b'#' | b'%' | b':' | b'|'))
+        && !contains(w, b"://")
+        && !w.strip_suffix(b"==").or_else(|| w.strip_suffix(b"=")).unwrap_or(w).contains(&b'=')
+        && !w.split(|c| matches!(c, b'/' | b':')).all(|s| s.is_empty() || name_runs(s).is_some())
+}
+
+/// `v` without its `${…}`; one that is not closed goes to the end.
+fn without_variables(v: &[u8]) -> Vec<u8> {
+    let (mut out, mut depth, mut i) = (Vec::with_capacity(v.len()), 0usize, 0);
+    while i < v.len() {
+        if depth == 0 && v[i..].starts_with(b"${") {
+            (depth, i) = (1, i + 2);
+            continue;
+        }
+        match v[i] {
+            b'{' if depth > 0 => depth += 1,
+            b'}' if depth > 0 => depth -= 1,
+            c if depth == 0 => out.push(c),
+            _ => {}
+        }
+        i += 1;
+    }
+    out
 }
 
 /// The number of letters and digits outside the `open … }` of an interpolated string, `None` when it has none of those.
@@ -709,6 +772,21 @@ mod tests {
             assert!(!none(k, v), "{k}");
         }
         let bare = |k: &str, v: &str| Assignment::of(k.as_bytes(), v.as_bytes()).bare;
+        let key = |k: &'static str, v: &str| (Assignment::of(k.as_bytes(), v.as_bytes()).key, Assignment::of(k.as_bytes(), v.as_bytes()).colon);
+        assert_eq!(key("let t: Token = parser;", "parser"), (&b"t"[..], false));
+        assert_eq!(key("let t: Token", "Token"), (&b"t"[..], true));
+        for (v, declared) in [
+            ("Bearer fk9q7z3x", false), ("cat -n Fk9Q7zX3", false), ("a ${b} Fk9Q7zX3", true), ("correct horse", true), ("a $b", true),
+        ] {
+            assert!(spaced_literal(v.as_bytes(), declared), "{v}");
+        }
+        for (v, declared) in [
+            ("Bearer ${a}", true), ("Bearer ${a", true), ("correct horse", false), ("Bearer reader", false), ("cat /run/x9/Pw1", false),
+            ("pass show Prod/DbPassword1", false), ("a --region=Eu1Fk9Q7", false), ("curl https://Fk9Q7zX3.test", false), ("sha256sum -b", false),
+            ("curl -d token=Fk9Q7zX3", false),
+        ] {
+            assert!(!spaced_literal(v.as_bytes(), declared), "{v}");
+        }
         assert!(bare("token: Token", "Token") && bare("token: Token, # x", "Token") && bare("*token = value", "value"));
         assert!(!bare("token: Token = \"Token", "Token") && !bare("token: Tokens = \"Token", "Token"));
     }
