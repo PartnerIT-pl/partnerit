@@ -425,9 +425,10 @@
   text-overflow: ellipsis;
 }
 
+/* Does not shrink with the start: a fraction of a pixel less would put an ellipsis here too. */
 .tab[data-selected='true'] .tab-title-end {
-  flex: 0 1 auto;
-  min-inline-size: 0;
+  flex: none;
+  max-inline-size: calc(100% - 3ch);
   overflow: hidden;
   text-overflow: ellipsis;
 }
