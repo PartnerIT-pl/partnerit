@@ -9,7 +9,7 @@
 // notes of more than one place, or the host is in several systems, each note names its system. Notes of a system the
 // host has left are not sent: they stay stored and show again when it returns.
 //
-// The person adds a note here, and changes and deletes their own (KbNoteEditor.vue, the form in place of the note). A
+// The person adds a note here, and changes and deletes their own (KbNoteEditor.vue, the form in place of the note).
 // One note is written at a time, so no text is lost by starting another. A
 // deletion reaches every device, so it asks first, in the note's own place, with the keyboard on the safe answer.
 import { computed, nextTick, ref, watch } from 'vue'
