@@ -678,7 +678,8 @@ other Copilot CLI tools are only detected). A Claude Code prompt with a secret i
 detected. A tool output over 4 MiB is withheld from the model. The visible terminal shows output unredacted.
 
 The Incidents view says what was found, where and who saw it, for example "GitHub token in a command on
-web-01.example.test. Claude Code 3f2a91bc saw it." You decide "Real secret" or "Not a leak"; each button says what follows.
+web-01.example.test. Claude Code, tab 2 saw it." (an agent is named by its tab, and by the start of its conversation's id
+once the tab is closed). You decide "Real secret" or "Not a leak"; each button says what follows.
 The incident then leaves the open list, and in its place the view says what to do next (change the secret) and offers Undo.
 Under "All" every decided incident has Undo. A decision and its undoing are both in the audit log. Details shows the rule,
 the tool and the rest of the record, and "Show in the audit" opens the audit on the minutes around it.
@@ -690,10 +691,11 @@ the tool and the rest of the record, and "Show in the audit" opens the audit on 
 
 **Audit view.** This workstation's audit records, newest first, with live updates. Each row says when, who (an agent, you
 or PartnerIT itself) and on which server, then what happened and how it ended; a record about a cluster or a cloud account
-names that instead. Choose the agent, the server and the time at the top; text, session, kind and outcome are under "More
+names that instead. Choose the agent, the server and the time (the last hour, today, yesterday, 7 days or an exact range) at the top; text, session, kind and outcome are under "More
 filters". A choice takes effect at once, the filters in effect stay in sight, and "Clear filters" removes them all. Open a
 row for every field of its record and its JSON. The hash chain is verified when the view opens: "Verified" at the top opens
-the result and "Check again", and a failed check is a warning over the list. A detected secret is shown by its rule and route, never with text. A
+the result and "Check again", and a failed check is a warning over the list. A detected secret is shown by its rule and route, and a
+blocked command or clipboard text by the kind of secret in it, never with text. A
 record of an SSH, RDP, VNC or web session names the server it is about (its host, for SSH and web also a port that is not the usual one;
 never a user name, path or query), so the log can be filtered by server; records written before 2026-12-16 name none. Every
 kind of record the application writes has a name in English and Polish, and a record that says something was refused or
@@ -718,7 +720,7 @@ account and NLA; not tested: Windows Server, domain accounts (Kerberos).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-rdp-dark.png">
-  <img alt="The window with the Windows desktop of the RDP session ai-win-app01 in a tab, view only: the bar says the agents have control, with the button Take control. The Sessions panel lists the sessions, each with its host, its account and who has control; WIN-APP01 is in control of Claude Code and has the buttons Show and Take control, and db-01.example.test, which you control, has Show and Give back control" src="branding/screenshot-rdp-light.png" width="720">
+  <img alt="The window with the Windows desktop of the RDP session ai-win-app01 in a tab, view only: the bar says the agents have control, with the button Take control. The Sessions panel lists the sessions, each with its host, its account and who has control; Claude Code is in control of WIN-APP01, whose card has the buttons Show and Take control, and db-01.example.test, which you control, has Show and Give back control" src="branding/screenshot-rdp-light.png" width="720">
 </picture>
 
 **VNC** (on `vnc-rs`): VNC authentication or none. VNC is not encrypted. PartnerIT connects from the core directly to
@@ -835,12 +837,12 @@ Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own
 only your keys reach it, and no agent can use it. For a host the registry does not have, type its address in the same
 field (`10.0.0.5`, `admin@web01:2222`, `https://…`): the last row offers to connect to it, and you choose the protocol,
 the port and the account. The core records the host only after a successful login (for VNC and web panels, once the
-connection succeeds); a failed or cancelled attempt records nothing. While a remote desktop, a VNC desktop or a web
-panel connects, the Connect dialog says what it waits for and steps aside for a question; Cancel (or Escape) stops the
+connection succeeds); a failed or cancelled attempt records nothing. While an RDP, VNC or web session
+connects, the Connect dialog says what it waits for and steps aside for a question; Cancel (or Escape) stops the
 attempt itself and brings back what you typed, as an error does. An SSH login runs on its own tab, with Cancel in the
 bar over the terminal and, when it fails, "Change and try again"; its password question is shown there too, so the
 other tabs stay usable. An agent that needs the session asks; you answer in the session's tab or the
-Sessions panel, can share none or some of the last lines, and take the session back at any time. Status: your own SSH, RDP,
+Sessions panel, can share none or some of the last lines, and take the session back at any time (in its tab, or in the menu "…" of its row). Status: your own SSH, RDP,
 VNC and web sessions and an agent's request for them pass the end-to-end tests against test containers, through the
 local core and through a jumphost core; the window's screens are checked in its preview, not yet in a window test.
 
