@@ -304,7 +304,10 @@ pub(crate) static RULES: &[Rule] = &[
         "github-token",
         "A GitHub personal, OAuth, user-to-server, server-to-server or refresh token.",
         &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"],
-        r#"\bgh[pousr]_([A-Za-z0-9]{36,255})\b"#,
+        // Since 2026-04-27 an installation token (also the GITHUB_TOKEN of Actions) is `ghs_<app id>_<JWT>`, about 520
+        // characters and of no fixed length (GitHub's changelog, 2026-04-24); user-to-server tokens are to follow, so every
+        // prefix may have it. The dots are optional for a token that a log has cut off.
+        r#"\bgh[pousr]_(?:([A-Za-z0-9]{1,40}_eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){0,2})|([A-Za-z0-9]{36,255})\b)"#,
         Check::None,
     ),
     line(

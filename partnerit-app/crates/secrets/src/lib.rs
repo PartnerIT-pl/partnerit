@@ -72,7 +72,7 @@
 //! | `gcp.api-key` | api-key | `AIza…` Google API keys | none known (browser keys are semi-public but still keys) |
 //! | `azure.storage-key` | azure-key | `AccountKey=` / `SharedAccessKey=` of connection strings | none known |
 //! | `azure.sas-signature` | azure-sas | `sig=` of SAS URLs | another service's 40+ character `sig=` parameter (also a credential) |
-//! | `github.token`, `github.fine-grained-token` | github-token | `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `github_pat_` | none known |
+//! | `github.token`, `github.fine-grained-token` | github-token | `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, also `ghs_<app id>_<JWT>`; `github_pat_` | none known |
 //! | `gitlab.token` | gitlab-token | `glpat-` and the other GitLab prefixes | none known |
 //! | `slack.token`, `slack.webhook` | slack-token, slack-webhook | `xox?-` tokens, `hooks.slack.com/services/…` | none known |
 //! | `stripe.key` | stripe-key | `sk_live_`, `rk_test_`, `whsec_` … | none known |
