@@ -760,7 +760,24 @@
     "vnc_input_blocked": "Zablokowane wejście VNC",
     "web_relay_refused": "Przeglądarka lokalna: połączenie odrzucone",
     "web_host_allowed": "Przeglądarka lokalna: host dozwolony",
-    "web_host_refused": "Przeglądarka lokalna: host odrzucony"
+    "web_host_refused": "Przeglądarka lokalna: host odrzucony",
+    "issue_created": "Utworzono zadanie",
+    "issue_changed": "Zmieniono zadanie",
+    "issue_commented": "Dodano komentarz do zadania",
+    "issue_closed": "Zamknięto zadanie",
+    "issue_reopened": "Otwarto ponownie zadanie",
+    "issue_dependency_added": "Dodano zależność",
+    "issue_dependency_removed": "Usunięto zależność",
+    "issue_given_to_agent": "Zadanie przekazane agentowi",
+    "workspace_created": "Dodanie obszaru roboczego",
+    "workspace_renamed": "Zmiana nazwy obszaru roboczego",
+    "workspace_moved": "Przeniesienie obszaru roboczego",
+    "workspace_deleted": "Usunięcie obszaru roboczego",
+    "system_workspace_changed": "Przeniesienie systemu do innego obszaru",
+    "host_workspace_changed": "Przeniesienie hosta do innego obszaru",
+    "agent_launch_workspace": "Uruchomienie agenta w obszarze roboczym",
+    "workspace_connect_requested": "Połączenie poza obszarem roboczym: pytanie do osoby",
+    "workspace_connect_answered": "Połączenie poza obszarem roboczym: odpowiedź"
   },
   "outcome": {
     "ok": "Udane",
@@ -782,7 +799,7 @@
     "found": "Znalezione zgłoszenia: {count}",
     "caption": "Zgłoszenia: {count}",
     "empty": "Nie przesłano żadnego zgłoszenia",
-    "emptyHint": "Stacje przesyłają zgłoszenia ze swoich baz Beads: bazy systemu, bazy obszaru i bazy ogólnej.",
+    "emptyHint": "Stacje przesyłają zgłoszenia ze swoich baz Beads: bazy systemu, bazy grupy systemów i bazy ogólnej.",
     "issue": "Zgłoszenie",
     "titleCol": "Tytuł",
     "titleContains": "Tytuł zawiera",
@@ -793,7 +810,7 @@
     "label": "Etykieta",
     "labels": "Etykiety",
     "database": "Baza",
-    "databaseHint": "„system:” i identyfikator, „area:” i nazwa albo „general”.",
+    "databaseHint": "„system:” i identyfikator, „area:” i nazwa grupy systemów albo „general”.",
     "updated": "Zmieniono",
     "updatedFrom": "Zmienione od (data UTC)",
     "updatedTo": "Zmienione do (data UTC)",
@@ -817,7 +834,7 @@
     "recordOf": "Zapis zmiany",
     "showRecord": "Pokaż zapis",
     "general": "Ogólna",
-    "area": "Obszar {name}",
+    "area": "Grupa systemów {name}",
     "withheld": "Treść zatrzymana przez aplikację",
     "withheldText": "Stacja zatrzymała treść tego zgłoszenia, więc serwer nie ma jego tytułu ani opisu. Poniżej jest wszystko, co serwer o nim wie.",
     "sameDatabase": "Zgłoszenia z tej bazy",
@@ -854,7 +871,7 @@
     "emptyHint": "Stacje przesyłają to, co odczytały o zarządzanych systemach: fakty z poleceniem źródłowym, notatki i wersje dokumentów.",
     "system": "System",
     "prefix": "Prefiks",
-    "area": "Obszar",
+    "area": "Grupa systemów",
     "hosts": "Hosty",
     "facts": "Zebrane fakty",
     "documents": "Dokumenty",
@@ -897,7 +914,7 @@
     "documentOf": {
       "system": "Opis systemu",
       "host": "Opis hosta",
-      "area": "Opis obszaru",
+      "area": "Opis grupy systemów",
       "cluster": "Opis klastra",
       "cloud_account": "Opis konta"
     },
@@ -1375,5 +1392,12 @@
   "recordIdentity": {
     "confirmed": "Potwierdzona",
     "not_confirmed": "Tożsamość niepotwierdzona"
+  },
+  "workspaces": {
+    "one": "Obszar roboczy",
+    "hint": "Razem z obszarami, które są w nim.",
+    "hintIssues": "Razem z obszarami, które są w nim. Zgłoszenia grup systemów i ogólne nie należą do żadnego obszaru.",
+    "hintRecords": "Razem z obszarami, które są w nim: według systemu, hosta albo agenta, którego tam uruchomiono.",
+    "none": "poza obszarami roboczymi"
   }
 }

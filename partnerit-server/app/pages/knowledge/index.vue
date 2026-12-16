@@ -4,7 +4,8 @@
 import type { Page, SystemRow } from '~/utils/api-types'
 
 const { t, n } = useI18n()
-const list = useListQuery({ filters: ['q'], sorts: ['last_seen_at', 'first_seen_at', 'system_id'], defaultSort: 'last_seen_at', defaultOrder: 'desc', descendingFirst: ['last_seen_at', 'first_seen_at'] })
+const list = useListQuery({ filters: ['q', 'workspace'], sorts: ['last_seen_at', 'first_seen_at', 'system_id'], defaultSort: 'last_seen_at', defaultOrder: 'desc', descendingFirst: ['last_seen_at', 'first_seen_at'] })
+const workspaces = useWorkspaces()
 const { data, state, detail, busy, reload } = useApi<Page<SystemRow>>(() => ({ path: '/api/manager/knowledge/systems', query: list.apiQuery.value }), {
   announce: (page) => (page.total ? t('knowledge.found', { count: n(page.total) }) : t('knowledge.empty')),
 })
@@ -18,6 +19,7 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
     <FilterForm :list="list" :label="t('knowledge.filters')">
       <template #default="{ form }">
         <FieldText v-model="form.q" name="q" type="search" :label="t('knowledge.searchId')" :hint="t('knowledge.searchIdHint')" mono :span="3" />
+        <FieldWorkspace v-model="form.workspace" />
       </template>
     </FilterForm>
 
@@ -30,6 +32,7 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
             <tr>
               <SortHeader :list="list" column="system_id" :label="t('knowledge.system')" />
               <th scope="col">{{ t('knowledge.prefix') }}</th>
+              <th v-if="workspaces.any.value" scope="col">{{ t('workspaces.one') }}</th>
               <th scope="col">{{ t('knowledge.area') }}</th>
               <th scope="col" class="num">{{ t('knowledge.hosts') }}</th>
               <th scope="col" class="num">{{ t('knowledge.records.short') }}</th>
@@ -55,6 +58,7 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
                 </span>
               </th>
               <td :data-label="t('knowledge.prefix')"><code v-if="row.prefix">{{ row.prefix }}</code><NoValue v-else /></td>
+              <td v-if="workspaces.any.value" class="cell-text" :data-label="t('workspaces.one')"><template v-if="workspaces.path(row.workspace)">{{ workspaces.path(row.workspace) }}</template><NoValue v-else /></td>
               <td :data-label="t('knowledge.area')"><template v-if="row.area">{{ row.area }}</template><NoValue v-else /></td>
               <td class="num" :data-label="t('knowledge.hosts')">{{ n(row.hosts) }}</td>
               <td class="num" :data-label="t('knowledge.records.short')">

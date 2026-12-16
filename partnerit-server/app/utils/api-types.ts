@@ -191,12 +191,25 @@ export interface IssueDetail {
 }
 
 // ---- knowledge base ----
+/** One live workspace of GET /api/manager/knowledge/workspaces. */
+export interface WorkspaceRow {
+  workspace_id: string
+  name: string
+  parent_id: string | null
+  /** The names from the top level down to this one. */
+  path: string[]
+  created_by: string | null
+  created_at: string | null
+}
+
 export interface SystemRow {
   system_id: string
   /** From the registry of systems; absent or null when no application uploaded a registry entry for the system. */
   name?: string | null
   prefix?: string | null
   area?: string | null
+  /** The workspace the system is in (an identifier); null for none, absent from an older server. */
+  workspace?: string | null
   collision?: boolean | null
   unassigned: boolean
   first_seen_at: string | null
@@ -491,6 +504,8 @@ export interface RegistryRow {
   name: string | null
   prefix: string | null
   area: string | null
+  /** The workspace the system is in (an identifier); null for none, absent from an older server. */
+  workspace?: string | null
   /** The first upload about the system was an attach to a system made elsewhere, not its creation. */
   adopted: boolean
   /** The caller can open the knowledge page of this system: knowledge exists for it and the caller may read it. */

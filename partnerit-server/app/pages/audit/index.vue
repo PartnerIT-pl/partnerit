@@ -8,7 +8,7 @@ const label = useLabel()
 const devices = useDevices()
 const { systemOptions } = useDirectory()
 const list = useListQuery({
-  filters: ['from', 'to', 'kind', 'user', 'device', 'outcome', 'tool', 'conversation', 'session', 'system', 'host', 'server'],
+  filters: ['from', 'to', 'kind', 'user', 'device', 'outcome', 'workspace', 'tool', 'conversation', 'session', 'system', 'host', 'server'],
   until: ['to'],
   sorts: ['ts', 'received_at', 'kind', 'user', 'device'],
   defaultSort: 'ts',
@@ -41,6 +41,7 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
         <FieldText v-model="form.user" name="user" :label="t('audit.user')" />
         <FieldSelect v-model="form.device" name="device" :label="t('common.device')" :options="devices" :span="2" />
         <FieldSelect v-model="form.outcome" name="outcome" :label="t('audit.outcome')" :options="outcomes" />
+        <FieldWorkspace v-model="form.workspace" :hint="t('workspaces.hintRecords')" />
       </template>
       <template #more="{ form }">
         <FieldText v-model="form.tool" name="tool" :label="t('audit.tool')" mono />

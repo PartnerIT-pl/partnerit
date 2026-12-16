@@ -197,6 +197,25 @@ export const AUDIT_KINDS = [
   'web_person_refused',
   'web_relay_asked',
   'web_relay_refused',
+  // issues
+  'issue_created',
+  'issue_changed',
+  'issue_commented',
+  'issue_dependency_added',
+  'issue_dependency_removed',
+  'issue_closed',
+  'issue_reopened',
+  'issue_given_to_agent',
+  // workspaces
+  'workspace_created',
+  'workspace_renamed',
+  'workspace_moved',
+  'workspace_deleted',
+  'system_workspace_changed',
+  'host_workspace_changed',
+  'agent_launch_workspace',
+  'workspace_connect_requested',
+  'workspace_connect_answered',
 ] as const
 
 export const AUDIT_OUTCOMES = ['ok', 'error', 'refused', 'approved', 'cancelled', 'timed_out'] as const

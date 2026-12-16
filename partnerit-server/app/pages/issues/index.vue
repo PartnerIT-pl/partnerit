@@ -8,7 +8,7 @@ const label = useLabel()
 const devices = useDevices()
 const { systemOptions } = useDirectory()
 const list = useListQuery({
-  filters: ['q', 'status', 'priority', 'type', 'assignee', 'label', 'database', 'system', 'device', 'updated_from', 'updated_to', 'include_deleted'],
+  filters: ['q', 'status', 'priority', 'type', 'assignee', 'workspace', 'label', 'database', 'system', 'device', 'updated_from', 'updated_to', 'include_deleted'],
   until: ['updated_to'],
   sorts: ['updated_at', 'created_at', 'closed_at', 'priority', 'status', 'title', 'assignee', 'id'],
   defaultSort: 'updated_at',
@@ -35,6 +35,7 @@ const detailOf = (row: IssueRow) => `/issues/${segment(row.device?.id ?? '')}/${
         <FieldSelect v-model="form.priority" name="priority" :label="t('issues.priority')" :options="priorities" />
         <FieldText v-model="form.type" name="type" :label="t('issues.type')" />
         <FieldText v-model="form.assignee" name="assignee" :label="t('issues.assignee')" />
+        <FieldWorkspace v-model="form.workspace" :hint="t('workspaces.hintIssues')" />
       </template>
       <template #more="{ form }">
         <FieldText v-model="form.label" name="label" :label="t('issues.label')" />

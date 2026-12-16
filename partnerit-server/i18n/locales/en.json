@@ -760,7 +760,24 @@
     "vnc_input_blocked": "VNC input blocked",
     "web_relay_refused": "Local browser: connection refused",
     "web_host_allowed": "Local browser: host allowed",
-    "web_host_refused": "Local browser: host refused"
+    "web_host_refused": "Local browser: host refused",
+    "issue_created": "Issue created",
+    "issue_changed": "Issue changed",
+    "issue_commented": "Comment added to an issue",
+    "issue_closed": "Issue closed",
+    "issue_reopened": "Issue reopened",
+    "issue_dependency_added": "Dependency added",
+    "issue_dependency_removed": "Dependency removed",
+    "issue_given_to_agent": "Issue given to an agent",
+    "workspace_created": "Workspace created",
+    "workspace_renamed": "Workspace renamed",
+    "workspace_moved": "Workspace moved",
+    "workspace_deleted": "Workspace deleted",
+    "system_workspace_changed": "System moved to another workspace",
+    "host_workspace_changed": "Host moved to another workspace",
+    "agent_launch_workspace": "Agent started in a workspace",
+    "workspace_connect_requested": "Connection outside the workspace: person asked",
+    "workspace_connect_answered": "Connection outside the workspace: answer"
   },
   "outcome": {
     "ok": "OK",
@@ -782,7 +799,7 @@
     "found": "Issues found: {count}",
     "caption": "Issues: {count}",
     "empty": "No issue was uploaded",
-    "emptyHint": "The stations upload the issues of their Beads databases: of a system, of an area, and the general one.",
+    "emptyHint": "The stations upload the issues of their Beads databases: of a system, of a system group, and the general one.",
     "issue": "Issue",
     "titleCol": "Title",
     "titleContains": "Title contains",
@@ -793,7 +810,7 @@
     "label": "Label",
     "labels": "Labels",
     "database": "Database",
-    "databaseHint": "\"system:\" and an identifier, \"area:\" and a name, or \"general\".",
+    "databaseHint": "\"system:\" and an identifier, \"area:\" and the name of a system group, or \"general\".",
     "updated": "Updated",
     "updatedFrom": "Updated from (UTC date)",
     "updatedTo": "Updated to (UTC date)",
@@ -817,7 +834,7 @@
     "recordOf": "Record of the change",
     "showRecord": "Show the record",
     "general": "General",
-    "area": "Area {name}",
+    "area": "System group {name}",
     "withheld": "Content withheld by the application",
     "withheldText": "The station kept the content of this issue back, so the server has no title and no description of it. What is shown here is all the server holds.",
     "sameDatabase": "Issues of this database",
@@ -854,7 +871,7 @@
     "emptyHint": "The stations upload what they read about the managed systems: facts with their source command, notes and document versions.",
     "system": "System",
     "prefix": "Prefix",
-    "area": "Area",
+    "area": "System group",
     "hosts": "Hosts",
     "facts": "Collected facts",
     "documents": "Documents",
@@ -897,7 +914,7 @@
     "documentOf": {
       "system": "Description of the system",
       "host": "Description of the host",
-      "area": "Description of the area",
+      "area": "Description of the system group",
       "cluster": "Description of the cluster",
       "cloud_account": "Description of the account"
     },
@@ -1375,5 +1392,12 @@
   "recordIdentity": {
     "confirmed": "Confirmed",
     "not_confirmed": "Identity not confirmed"
+  },
+  "workspaces": {
+    "one": "Workspace",
+    "hint": "With the workspaces inside it.",
+    "hintIssues": "With the workspaces inside it. Issues of system groups and general ones are in no workspace.",
+    "hintRecords": "With the workspaces inside it: by system, by host, or by the agent that was started there.",
+    "none": "in no workspace"
   }
 }

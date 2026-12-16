@@ -17,6 +17,7 @@ import type { AlsoIn } from '~/utils/knowledge'
 
 const { t, n } = useI18n()
 const { hostName, systemName } = useDirectory()
+const workspaces = useWorkspaces()
 const route = useRoute()
 const id = computed(() => param(route.params.system))
 const api = computed(() => `/api/manager/knowledge/systems/${segment(id.value)}`)
@@ -88,6 +89,10 @@ function otherSystems(hostId: string): AlsoIn[] {
           <dd><CopyValue :value="system.system_id" :what="t('common.systemId')" /></dd>
           <dt>{{ t('knowledge.prefix') }}</dt>
           <dd><code v-if="system.prefix">{{ system.prefix }}</code><NoValue v-else /></dd>
+          <template v-if="workspaces.any.value && !system.unassigned">
+            <dt>{{ t('workspaces.one') }}</dt>
+            <dd><NuxtLink v-if="workspaces.path(system.workspace)" :to="{ path: '/knowledge', query: { workspace: system.workspace } }">{{ workspaces.path(system.workspace) }}</NuxtLink><span v-else class="muted">{{ t('workspaces.none') }}</span></dd>
+          </template>
           <dt>{{ t('knowledge.area') }}</dt>
           <dd><template v-if="system.area">{{ system.area }}</template><NoValue v-else /></dd>
           <dt>{{ t('knowledge.firstSeen') }}</dt>

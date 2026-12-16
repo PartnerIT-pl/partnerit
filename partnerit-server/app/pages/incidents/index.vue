@@ -8,7 +8,7 @@ const label = useLabel()
 const devices = useDevices()
 const { systemOptions } = useDirectory()
 const list = useListQuery({
-  filters: ['state', 'from', 'to', 'rule', 'route', 'user', 'system', 'device', 'host', 'conversation', 'reached_model', 'reached_host', 'reached_disk'],
+  filters: ['state', 'from', 'to', 'rule', 'route', 'user', 'workspace', 'system', 'device', 'host', 'conversation', 'reached_model', 'reached_host', 'reached_disk'],
   until: ['to'],
   sorts: ['detected_at', 'received_at', 'state', 'rule', 'route', 'user'],
   defaultSort: 'detected_at',
@@ -40,6 +40,7 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
         <FieldSelect v-model="form.route" name="route" :label="t('incidents.route')" :options="routes" :span="2" />
         <FieldText v-model="form.user" name="user" :label="t('incidents.user')" />
         <FieldText v-model="form.system" name="system" :label="t('incidents.system')" :hint="t('filters.identifier')" :suggestions="systemOptions" mono :span="2" />
+        <FieldWorkspace v-model="form.workspace" :hint="t('workspaces.hintRecords')" />
       </template>
       <template #more="{ form }">
         <FieldSelect v-model="form.device" name="device" :label="t('common.device')" :options="devices" :span="2" />

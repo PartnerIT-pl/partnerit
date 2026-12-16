@@ -11,12 +11,13 @@ import type { Page, RegistryRow } from '~/utils/api-types'
 const { t, n } = useI18n()
 const { hostName, systemName } = useDirectory()
 const list = useListQuery({
-  filters: ['q', 'collisions'],
+  filters: ['q', 'workspace', 'collisions'],
   sorts: ['last_seen_at', 'first_seen_at', 'name', 'prefix'],
   defaultSort: 'last_seen_at',
   defaultOrder: 'desc',
   descendingFirst: ['last_seen_at', 'first_seen_at'],
 })
+const workspaces = useWorkspaces()
 const { data, state, detail, busy, reload } = useApi<Page<RegistryRow>>(() => ({ path: '/api/manager/knowledge/registry', query: list.apiQuery.value }), {
   announce: (page) => (page.total ? t('knowledge.registryFound', { count: n(page.total) }) : t('knowledge.registryEmpty')),
 })
@@ -36,6 +37,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
     <FilterForm :list="list" :label="t('knowledge.registryFilters')">
       <template #default="{ form }">
         <FieldText v-model="form.q" name="q" type="search" :label="t('knowledge.search')" :span="2" />
+        <FieldWorkspace v-model="form.workspace" />
         <FieldCheck v-model="form.collisions" name="collisions" :label="t('knowledge.onlyCollisions')" />
       </template>
     </FilterForm>
@@ -49,6 +51,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
             <tr>
               <SortHeader :list="list" column="name" :label="t('knowledge.system')" />
               <SortHeader :list="list" column="prefix" :label="t('knowledge.prefix')" />
+              <th v-if="workspaces.any.value" scope="col">{{ t('workspaces.one') }}</th>
               <th scope="col">{{ t('knowledge.area') }}</th>
               <th scope="col">{{ t('knowledge.createdBy') }}</th>
               <th scope="col">{{ t('knowledge.members') }}</th>
@@ -66,6 +69,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
                 </span>
               </th>
               <td :data-label="t('knowledge.prefix')"><code v-if="row.prefix">{{ row.prefix }}</code><NoValue v-else /></td>
+              <td v-if="workspaces.any.value" class="cell-text" :data-label="t('workspaces.one')"><template v-if="workspaces.path(row.workspace)">{{ workspaces.path(row.workspace) }}</template><NoValue v-else /></td>
               <td :data-label="t('knowledge.area')"><template v-if="row.area">{{ row.area }}</template><NoValue v-else /></td>
               <td :data-label="t('knowledge.createdBy')">
                 <span class="cell-stack">
