@@ -12,7 +12,7 @@
 // carries both itself.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { stamp } from '../datetime'
+import { dateTime } from '../datetime'
 import { asApiError, type Incident } from '../api'
 import { app } from '../state'
 import { loadPlaces } from '../audit'
@@ -45,7 +45,7 @@ function person(id: string | null): string {
 }
 const word = (group: string, v: unknown) => (typeof v === 'string' && te(`audit.${group}.${v}`) ? t(`audit.${group}.${v}`) : String(v ?? ''))
 
-const when = (ts: string) => stamp(ts)
+const when = (ts: string) => dateTime(ts)
 
 function who(i: Incident): string {
   if (i.route === 'user_prompt') return t('incidents.who.user', { id: person(i.who.user) })
@@ -79,7 +79,7 @@ const reached = (i: Incident) => t('incidents.reached', { model: word('reach', i
 function state(i: Incident): string {
   const s = i.state
   if (s.state === 'open') return t('incidents.state.open')
-  return t(`incidents.state.${s.state}`, { by: person(s.by), at: when(s.at) })
+  return t(`incidents.${isUnchecked(i) ? 'uncheckedState' : 'state'}.${s.state}`, { by: person(s.by), at: when(s.at) })
 }
 
 const what = (i: Incident) => whatWords(t, te, i)
@@ -245,7 +245,7 @@ onBeforeUnmount(() => closeInbox())
           <li v-if="notice" class="incident-notice" :data-item="i.id" data-testid="incident-decided" :data-decision="inbox.last?.decision">
             <Icon name="check" />
             <div data-focus tabindex="-1">
-              <p>{{ t(`incidents.decided.${inbox.last?.decision}`, { what: what(i) }) }}</p>
+              <p>{{ t(`incidents.${isUnchecked(i) ? 'uncheckedDecided' : 'decided'}.${inbox.last?.decision}`, { what: what(i) }) }}</p>
               <p v-if="inbox.last?.decision === 'confirm'" data-testid="incident-next">{{ t('incidents.next') }}</p>
             </div>
             <button type="button" class="btn btn-sm" data-testid="incident-undo" @click="onUndo(i, inbox.last?.at)">{{ t('incidents.undo') }}</button>

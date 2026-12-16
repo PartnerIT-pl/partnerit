@@ -1286,6 +1286,10 @@
       "confirmed": "Prawdziwy sekret. Decyzja: {by}, {at}",
       "dismissed": "To nie wyciek. Decyzja: {by}, {at}"
     },
+    "uncheckedState": {
+      "confirmed": "Był w nim sekret. Decyzja: {by}, {at}",
+      "dismissed": "Nie było sekretu. Decyzja: {by}, {at}"
+    },
     "problem": "Nie udało się zmienić incydentu.",
     "tableLabel": "Incydenty",
     "format": {
@@ -1355,6 +1359,10 @@
     "decided": {
       "confirm": "Prawdziwy sekret: {what}",
       "dismiss": "Zamknięte, bez wycieku: {what}"
+    },
+    "uncheckedDecided": {
+      "confirm": "Był w nim sekret: {what}",
+      "dismiss": "Zamknięte, bez sekretu: {what}"
     },
     "next": "Zmień teraz ten sekret: utwórz nowy tam, gdzie go wydano, podmień go wszędzie, gdzie był używany, i unieważnij stary.",
     "undo": "Cofnij",

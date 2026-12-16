@@ -1286,6 +1286,10 @@
       "confirmed": "Real secret, decided by {by}, {at}",
       "dismissed": "Not a leak, decided by {by}, {at}"
     },
+    "uncheckedState": {
+      "confirmed": "It held a secret, decided by {by}, {at}",
+      "dismissed": "No secret in it, decided by {by}, {at}"
+    },
     "problem": "The incident could not be updated.",
     "tableLabel": "Incidents",
     "format": {
@@ -1355,6 +1359,10 @@
     "decided": {
       "confirm": "Real secret: {what}",
       "dismiss": "Closed, no leak: {what}"
+    },
+    "uncheckedDecided": {
+      "confirm": "It held a secret: {what}",
+      "dismiss": "Closed, no secret in it: {what}"
     },
     "next": "Change this secret now: create a new one where it was issued, use it wherever the old one was, then revoke the old one.",
     "undo": "Undo",

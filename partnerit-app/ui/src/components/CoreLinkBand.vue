@@ -18,6 +18,7 @@
 // Neither band takes the keyboard: the terminals keep it.
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { recentTime } from '../datetime'
 import { asApiError, coresApi, type RefusedStep } from '../api'
 import { activeCore, coreErrorText, coreLabel, coreTag } from '../cores'
 import { dismissRefused, dismissX11, link, reconnecting, useNextTry } from '../link'
@@ -29,7 +30,7 @@ import { focusActiveTerminal } from '../workspace'
 import SshLinkNotice from './SshLinkNotice.vue'
 import Icon from './ui/Icon.vue'
 
-const { t, te, locale } = useI18n()
+const { t, te } = useI18n()
 
 const { retry, nextTry } = useNextTry(t)
 /** The core in use, by name; this computer's core has none, so its texts say "this computer's core" instead. */
@@ -109,8 +110,6 @@ const kindText = (kind: string) => t(KNOWN_KINDS.includes(kind) ? `coreLink.away
 /** Why a step of the local-browser mode was refused, in the person's words (the summary under it is the core's English). */
 const whyText = (s: RefusedStep) =>
   te(`coreLink.away.why.${s.kind}`) ? t(`coreLink.away.why.${s.kind}`, { reason: relayReasonText(t, te, s.reason) }) : null
-const stepTime = (ms: number) =>
-  new Intl.DateTimeFormat(locale.value, { dateStyle: Date.now() - ms > 20 * 3600_000 ? 'short' : undefined, timeStyle: 'short' }).format(ms)
 watch(
   () => steps.value.length,
   (n, before) => {
@@ -182,7 +181,7 @@ function x11Seen(core: string): void {
         <ul class="link-steps">
           <li v-for="(s, i) in steps" :key="i" class="link-step" data-testid="core-refused-step" :data-kind="s.kind">
             <span class="link-step-head">
-              <time :datetime="new Date(s.at_ms).toISOString()">{{ stepTime(s.at_ms) }}</time>
+              <time :datetime="new Date(s.at_ms).toISOString()">{{ recentTime(s.at_ms) }}</time>
               <strong>{{ kindText(s.kind) }}</strong>
               <span v-if="s.session" class="muted">{{ t('coreLink.away.session', { session: s.session }) }}</span>
             </span>

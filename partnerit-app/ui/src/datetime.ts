@@ -38,19 +38,26 @@ export function dateTime(value: string | number | Date): string {
   return d ? format({ dateStyle: 'medium', timeStyle: 'short' }).format(d) : String(value)
 }
 
+/** The time of day ("2:32 PM" / "14:32"); with its date when it was more than 20 hours ago. */
+export function recentTime(value: string | number | Date): string {
+  const d = asDate(value)
+  if (!d) return String(value)
+  return Date.now() - d.getTime() > 20 * 3600_000 ? dateTime(d) : format({ timeStyle: 'short' }).format(d)
+}
+
 /** The time of day with seconds, for events of the running session. */
 export function timeOfDay(value: string | number | Date): string {
   const d = asDate(value)
   return d ? format({ timeStyle: 'medium' }).format(d) : String(value)
 }
 
-/** The short date and the time with seconds ("11/1/26, 2:32:05 PM" / "1.11.2026, 14:32:05"): a record's moment. */
+/** The date and the time with seconds ("Nov 1, 2026, 2:32:05 PM" / "1 lis 2026, 14:32:05"): a record's moment. */
 export function stamp(value: string | number | Date): string {
   const d = asDate(value)
-  return d ? format({ dateStyle: 'short', timeStyle: 'medium' }).format(d) : String(value)
+  return d ? format({ dateStyle: 'medium', timeStyle: 'medium' }).format(d) : String(value)
 }
 
-/** The time of day for an event of today, else the short date and the time: the rows of a log. */
+/** The time of day for an event of today, else the date and the time: the rows of a log. */
 export function logTime(value: string | number | Date): string {
   const d = asDate(value)
   if (!d) return String(value)
