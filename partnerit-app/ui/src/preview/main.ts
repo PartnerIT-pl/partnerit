@@ -229,6 +229,13 @@ import type { DesktopPalette } from '../desktop-theme'
 
 const q = new URLSearchParams(location.search)
 if (q.get('fallback') === '1') forceFallback()
+if (q.get('fallback') === '1') {
+  // No WebGL either: the terminal keeps xterm's own renderer (terminal-session.ts).
+  const real = HTMLCanvasElement.prototype.getContext as (this: HTMLCanvasElement, kind: string, options?: unknown) => RenderingContext | null
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, options?: unknown) {
+    return kind === 'webgl2' ? null : real.call(this, kind, options)
+  } as typeof HTMLCanvasElement.prototype.getContext
+}
 if (q.get('missing')) forceMissing(q.get('missing')!.split(',') as Feature[])
 
 const screen = q.get('screen') ?? 'workspace'

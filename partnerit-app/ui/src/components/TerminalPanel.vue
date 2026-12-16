@@ -125,6 +125,7 @@ const take = () => setTerminalControl(props.tab, true)
 const giveBack = () => setTerminalControl(props.tab, false)
 
 onMounted(() => {
+  session.setVisible(props.active)
   if (host.value) void session.start(host.value)
 })
 
@@ -133,8 +134,11 @@ onMounted(() => {
 watch(
   () => props.active,
   (active) => {
-    if (!active) return
+    if (!active) return session.setVisible(false)
     requestAnimationFrame(() => {
+      // Shown and hidden again within a frame.
+      if (!props.active) return
+      session.setVisible(true)
       session.fitNow()
       if (!document.activeElement?.closest('[role=tablist], dialog, [data-testid=approvals-panel]')) session.focus()
     })

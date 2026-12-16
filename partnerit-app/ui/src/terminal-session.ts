@@ -1,5 +1,6 @@
 // One terminal in the window: an xterm.js view bound to one terminal of the bundled core through the Rust side.
 import { FitAddon } from '@xterm/addon-fit'
+import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { markRaw, reactive } from 'vue'
@@ -141,6 +142,23 @@ function fontSize(): number {
   return Math.round(base * scale)
 }
 
+/**
+ * How a terminal is drawn (job-7qhx.26). xterm's own renderer lets the browser lay a line out as text, and a cell of
+ * this font is 8.4 pixels wide at 14 px: equal letters begin at different fractions of a pixel and get different edges,
+ * which reads as missing antialiasing. The WebGL renderer draws every letter once and copies it to whole pixels, so
+ * equal letters are equal. A terminal gets it when it is shown. An engine keeps a limited number of contexts (16) and
+ * drops the oldest, so only the KEPT_CONTEXTS terminals shown last have one: changing between them costs nothing,
+ * while a new context takes about a tenth of a second (WebKitGTK, 2026-12-16). Every other terminal goes back to
+ * xterm's own renderer, which is idle in a hidden tab. That renderer is also the fallback where WebGL 2 is missing,
+ * and when a context is lost (a driver reset, a change of graphics card): the terminal then goes on at once and gets a
+ * new context the next time it is shown, at most MAX_LOSSES times.
+ */
+let webgl = true
+const MAX_LOSSES = 3
+const KEPT_CONTEXTS = 4
+/** The terminals with a context, the one shown last first. */
+const drawn: TerminalSession[] = []
+
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 const moreContrast = window.matchMedia('(prefers-contrast: more)')
 
@@ -205,6 +223,15 @@ export class TerminalSession {
   private lastSize = ''
   private observer: ResizeObserver | null = null
   private disposed = false
+  private visible = false
+  private gl: WebglAddon | null = null
+  private glLosses = 0
+  private resolution: MediaQueryList | null = null
+  // The window moved to a display of another scale: xterm draws again by itself, but a cell has another width.
+  private readonly onResolution = () => {
+    this.watchResolution()
+    this.scheduleFit()
+  }
   // A change of scheme, contrast or motion: read the tokens again (a frame later, once the styles are recomputed).
   private readonly onScheme = () => {
     requestAnimationFrame(() => {
@@ -237,8 +264,11 @@ export class TerminalSession {
   async start(host: HTMLElement): Promise<void> {
     this.host = host
     this.term.open(host)
+    // The letters are drawn once: not before the bundled face is there.
+    if (monoReady) this.chooseRenderer()
+    else void loadMono().then(() => this.remeasure())
     this.fitNow()
-    if (!monoReady) void loadMono().then(() => this.remeasure())
+    this.watchResolution()
     for (const q of WATCHED) q.addEventListener('change', this.onScheme)
     // The desktop theme (desktop-theme.ts) changed the colour roles: a new theme, the switch, or the theme taken back.
     window.addEventListener(TOKENS_CHANGED_EVENT, this.onScheme)
@@ -297,7 +327,63 @@ export class TerminalSession {
     if (this.disposed) return
     this.term.options.fontFamily = 'monospace'
     this.term.options.fontFamily = monoStack()
+    this.chooseRenderer()
     this.scheduleFit()
+  }
+
+  /** The tab is shown, or hidden (see `webgl`). */
+  setVisible(visible: boolean): void {
+    this.visible = visible
+    this.chooseRenderer()
+  }
+
+  /** WebGL for a terminal that is shown, xterm's own renderer where it cannot be had (see `webgl`). */
+  private chooseRenderer(): void {
+    if (!this.host || this.disposed || !this.term.element) return
+    if (this.visible && !this.gl && monoReady && webgl && this.glLosses < MAX_LOSSES) {
+      let addon: WebglAddon | null = null
+      try {
+        addon = new WebglAddon()
+        this.term.loadAddon(addon)
+        this.gl = addon
+        // The addon waits three seconds for the context to come back, with an empty screen: the fallback does not.
+        const lost = () => {
+          if (this.gl !== addon) return
+          this.glLosses++
+          this.dropWebgl()
+          this.scheduleFit()
+        }
+        for (const c of this.term.element.querySelectorAll('canvas')) c.addEventListener('webglcontextlost', lost)
+        addon.onContextLoss(lost)
+      } catch {
+        // No WebGL 2 here (no graphics driver, switched off): every terminal keeps xterm's renderer.
+        webgl = false
+        addon?.dispose()
+      }
+    }
+    if (this.visible && this.gl) {
+      if (drawn.includes(this)) drawn.splice(drawn.indexOf(this), 1)
+      drawn.unshift(this)
+      while (drawn.length > KEPT_CONTEXTS) drawn[drawn.length - 1].dropWebgl()
+    }
+    this.host.dataset.renderer = this.gl ? 'webgl' : 'dom'
+  }
+
+  private dropWebgl(): void {
+    const addon = this.gl
+    this.gl = null
+    if (drawn.includes(this)) drawn.splice(drawn.indexOf(this), 1)
+    const canvases = [...(this.term.element?.querySelectorAll('canvas') ?? [])]
+    addon?.dispose()
+    // The context and its memory go now, not when the engine collects the canvas.
+    for (const c of canvases) c.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext()
+    if (this.host) this.host.dataset.renderer = 'dom'
+  }
+
+  private watchResolution(): void {
+    this.resolution?.removeEventListener('change', this.onResolution)
+    this.resolution = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+    this.resolution.addEventListener('change', this.onResolution)
   }
 
   /** Fits to the host when it is visible (a hidden tab has no size). */
@@ -372,7 +458,9 @@ export class TerminalSession {
     this.observer?.disconnect()
     for (const q of WATCHED) q.removeEventListener('change', this.onScheme)
     window.removeEventListener(TOKENS_CHANGED_EVENT, this.onScheme)
+    this.resolution?.removeEventListener('change', this.onResolution)
     const id = this.id
+    this.dropWebgl()
     this.term.dispose()
     if (id) await api.close(id, this.core).catch(() => {})
   }
@@ -450,6 +538,9 @@ export class TerminalSession {
   private scheduleFit(): void {
     window.clearTimeout(this.resizeTimer)
     this.resizeTimer = window.setTimeout(() => {
+      if (this.disposed) return
+      // The system's text scale changed: everything around the terminal grew or shrank, so its host did too.
+      if (this.term.options.fontSize !== fontSize()) this.term.options.fontSize = fontSize()
       this.fitNow()
       this.measure()
       this.sendSize()

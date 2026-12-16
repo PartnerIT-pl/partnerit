@@ -87,6 +87,8 @@ const chrome = spawn(
     '--disable-component-update',
     '--disable-default-apps',
     '--disable-gpu',
+    // The terminal's WebGL renderer, drawn by the processor (terminal-session.ts).
+    '--enable-unsafe-swiftshader',
     '--hide-scrollbars',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
     '--proxy-server=127.0.0.1:9',
@@ -1468,6 +1470,68 @@ async function keyChecks(mode, extra) {
     ok((await count('terminal_input')) === typed, 'that Escape was not sent to the terminal', `${typed} -> ${await count('terminal_input')}`)
     await key('F6', CTRL)
     ok(!(await evaluate(`Boolean(document.activeElement?.closest('.xterm'))`)), 'Ctrl+F6 moves the keyboard out of the terminal to the next part of the window', await active())
+  })
+
+  await group(mode, 'how the terminal is drawn', async (ok) => {
+    // WebGL for the terminal on screen and the few shown before it; xterm's own renderer for the other tabs, without
+    // WebGL, and after a lost context.
+    const want = mode === 'fallback' ? 'dom' : 'webgl'
+    const hosts = () => evaluate(`JSON.stringify([...document.querySelectorAll('.term-host')].map((h) => (h.getClientRects().length ? 'shown ' : 'hidden ') + h.dataset.renderer))`)
+    const right = async () => JSON.parse(await hosts()).every((h) => h === `shown ${want}` || h.startsWith('hidden ')) && JSON.parse(await hosts()).filter((h) => h.endsWith('webgl')).length <= 4
+    const SHOWN = `[...document.querySelectorAll('.term-host')].find((h) => h.getClientRects().length)`
+    const width = () => evaluate(`${SHOWN}.querySelector('.xterm-screen').getBoundingClientRect().width`)
+    await open(`tab=1${extra}`)
+    // More terminals than contexts are kept.
+    for (let i = 0; i < 4; i++) {
+      await evaluate(`document.querySelector('[data-testid=new-terminal]').click()`)
+      await sleep(200)
+    }
+    await evaluate(`document.querySelectorAll('[role=tab]')[0].click()`)
+    await sleep(300)
+    ok(await right(), `the shown terminal is drawn by ${want}`, await hosts())
+    const before = await width()
+    // A tab is fitted the first time it is shown: the count starts after the first round.
+    let resized = 0
+    let always = true
+    for (let i = 0; i < 24; i++) {
+      if (i === 10) resized = await count('terminal_resize')
+      await key('PageDown', CTRL)
+      always &&= await right()
+    }
+    ok(always, 'and it stays so through 24 changes of the tab, with at most four contexts', await hosts())
+    await evaluate(`document.querySelectorAll('[role=tab]')[0].click()`)
+    await sleep(300)
+    ok((await width()) === before && (await count('terminal_resize')) === resized, 'the terminal keeps its size while tabs change', `${before} -> ${await width()}, ${await count('terminal_resize')} resizes`)
+    if (want === 'webgl') {
+      await evaluate(`(() => { for (const c of ${SHOWN}.querySelectorAll('canvas')) c.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext() })()`)
+      await sleep(300)
+      ok((await evaluate(`${SHOWN}.dataset.renderer + ' ' + (${SHOWN}.querySelector('.xterm-rows')?.textContent.trim().length > 20)`)) === 'dom true', 'a lost context: the text is there at once, drawn by the other renderer', await hosts())
+      await key('PageDown', CTRL)
+      await key('PageUp', CTRL)
+      await sleep(200)
+      ok(await right(), 'and the terminal has a context again the next time it is shown', await hosts())
+    }
+    await evaluate(`${SHOWN}.querySelector('.xterm-helper-textarea').focus()`)
+    const typed = await count('terminal_input')
+    await key('A')
+    await sleep(200)
+    ok((await count('terminal_input')) > typed, 'typing goes on', '')
+    await evaluate(`document.documentElement.style.fontSize = '24px'`)
+    await sleep(500)
+    const larger = await evaluate(`(() => { const r = ${SHOWN}; return [r.querySelector('.xterm-screen').getBoundingClientRect().width <= r.clientWidth, getComputedStyle(r.querySelector('.xterm-helper-textarea')).fontSize] })()`)
+    ok((await count('terminal_resize')) > resized && larger[0], 'another text scale: the terminal draws larger letters and fits its tab again', JSON.stringify(larger))
+    await evaluate(`document.documentElement.style.fontSize = ''`)
+    await sleep(500)
+    // Another scale of the display changes the width of a cell. Only the fit is checked: Chromium's emulation keeps the
+    // canvas at the pixels of the real display, so whether the letters are drawn for the new scale does not show here.
+    await page('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1.5, mobile: false })
+    const widths = []
+    for (let i = 0; i < 12; i++) {
+      await sleep(150)
+      widths.push(await evaluate(`(() => { const r = ${SHOWN}; return r.querySelector('.xterm-screen').getBoundingClientRect().width - r.clientWidth })()`))
+    }
+    ok(widths.at(-1) <= 0, 'a display of another scale and width: the terminal fits its tab', JSON.stringify(widths))
+    await page('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })
   })
 
   await group(mode, 'the Start agent dialog', async (ok) => {

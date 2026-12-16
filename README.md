@@ -768,9 +768,12 @@ server; a question about a host key or a certificate has the keyboard on Refuse,
 and checked by hand across most of its screens; not yet in WKWebView (macOS) or with a screen reader.
 
 Terminals, commands and paths use one monospace font: Cascadia Mono on Windows, DejaVu Sans Mono or Liberation Mono on
-Linux, the system's own on macOS. The window contains Cascadia Mono for a Windows that lacks it. Letters with jagged edges
-on a Windows you reach through a remote desktop mean that this connection has font smoothing switched off: switch it on in
-the remote desktop client (in Remote Desktop Connection: Experience, Font smoothing) and connect again.
+Linux, the system's own on macOS. The window contains Cascadia Mono for a Windows that lacks it. The terminal draws
+every letter on whole pixels through WebGL, so equal letters look equal; where WebGL 2 is missing, or the graphics
+driver drops it, the terminal goes on with a plainer drawing, in which the edges of equal letters can differ slightly.
+Letters that are jagged in the whole window, on a Windows you reach through a remote desktop, can also mean that the
+connection has font smoothing switched off: switch it on in the remote desktop client (in Remote Desktop Connection:
+Experience, Font smoothing) and connect again.
 
 A terminal keeps its own keys: Tab, Escape, the function keys and every Ctrl or Alt combination go to the program in
 it. The window takes only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down and Ctrl+F6.
