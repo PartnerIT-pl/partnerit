@@ -365,7 +365,31 @@ const SESSION_RECORDS: Record<number, { kind: string; data: Record<string, unkno
   156: { kind: 'clipboard_blocked', data: { session: 'user-win-01', direction: 'to_session', category: 'secret', rule: 'aws_access_key', length: 20 }, server: 'win-01.example.test', key: 'rdp-0000000000c2' },
 }
 
+/** Records about clusters and accounts, with the data of crates/kb-tools: `host` is the registry's id of the cluster or the
+ *  account, and no field names a server. The last two are of a version before 2026-12-16: one of a session, without its
+ *  server, and one that names neither. */
+export const CLUSTER_ID = '3f0c1b5e-0000-4000-8000-0000000000c9'
+export const CLOUD_ID = '3f0c1b5e-0000-4000-8000-0000000000d9'
+const PLACE_RECORDS: Record<number, Partial<AuditRecord> & { kind: string; data: Record<string, unknown> }> = {
+  136: { kind: 'kb_cluster_linked', host: CLUSTER_ID, conversation: null, data: { record: CLUSTER_ID, name: 'demo-cluster', context: 'demo-admin@demo-cluster', config: '~/.kube/config', server: 'https://k8s.example.test:6443', how: 'created', from: null, by: 'core', call_id: null } },
+  137: { kind: 'kb_cluster_placed', host: CLUSTER_ID, data: { system: 'shop', cluster: 'demo-cluster', namespaces: ['shop-web', 'shop-db'], how: 'the ingress names the shop', agent: 'claude', call_id: 'call-137' } },
+  138: { kind: 'kb_scope_extended', host: CLUSTER_ID, data: { system: 'shop', cluster: 'demo-cluster', namespaces: ['shop-jobs'], how: 'a job of the shop', agent: 'claude', call_id: 'call-138' } },
+  139: { kind: 'kb_account_linked', host: CLOUD_ID, conversation: null, data: { record: CLOUD_ID, name: '123456789012', profile: 'demo-readonly', config: '~/.aws/config', region: 'eu-central-1', login: 'sso', how: 'created', from: null, by: 'core', call_id: null } },
+  140: { kind: 'kb_local_command', host: CLUSTER_ID, data: { program: 'kubectl', command: 'kubectl --context demo-admin@demo-cluster get nodes -o json', label: 'nodes', by: 'agent', call_id: 'call-140', outcome: 'ok', exit_code: 0, timed_out: false, duration_ms: 310, output_bytes: 8120 } },
+  141: { kind: 'kb_local_command', host: CLOUD_ID, data: { program: 'aws', command: 'aws --profile demo-readonly --region eu-central-1 rds describe-db-instances', label: 'rds', by: 'agent', call_id: 'call-141', outcome: 'not_readable', exit_code: 254, timed_out: false, duration_ms: 820, output_bytes: 0 } },
+  142: { kind: 'kb_collected', host: CLUSTER_ID, data: { protocol: 'k8s', host: CLUSTER_ID, systems: [], context: 'demo-admin@demo-cluster', config: '~/.kube/config', state: 'ok', outcome: 'done', run: 9, fresh: 0, skipped: 1, failed: 1, not_run: 0, added: 34, superseded: 2, gone: 0, to_confirm: 0, secrets: 0, commands: 11, seconds: 6.2, by: 'agent', call_id: 'call-142' } },
+  144: { kind: 'ssh_command_sent', session: 'ssh-3', data: { session: 'ai-old-host', command: 'uptime' } },
+  145: { kind: 'kb_settings_changed', conversation: null, session: null, data: { by: ACCOUNT } },
+}
+
 function record(seq: number): AuditRecord {
+  const about = PLACE_RECORDS[seq]
+  if (about) {
+    return {
+      v: 1, seq, prev: `fakehash${String(seq - 1).padStart(4, '0')}`, ts: iso((200 - seq) * 47_000), device: 'device-fake-01', user: ACCOUNT,
+      conversation: 'conv-demo-0001', system: null, host: null, session: null, ...about, hash: `fakehash${String(seq).padStart(4, '0')}`,
+    }
+  }
   const sess = SESSION_RECORDS[seq]
   if (sess) {
     return {
@@ -400,6 +424,12 @@ function record(seq: number): AuditRecord {
 
 export const auditRecords: AuditRecord[] = Array.from({ length: 160 }, (_, i) => record(160 - i))
 
+/** The registry's rows of that cluster and that account. */
+export const auditPlaces = [
+  { id: CLUSTER_ID, kind: 'cluster', name: 'demo-cluster' },
+  { id: CLOUD_ID, kind: 'cloud_account', name: '123456789012' },
+].map(({ id, kind, name }) => ({ host_id: id, short_id: id.slice(0, 8), kind, machine_name: null, given_name: name, address: null, addresses: [], first_seen: null, last_seen: null, system_ids: [], duplicate_of: [] }))
+
 export const auditFacets: AuditFacets = {
   head_seq: 160,
   conversations: [{ id: 'conv-demo-0001', cli: 'claude', first: iso(9_000_000), last: iso(60_000), records: 80 }],
@@ -412,7 +442,7 @@ export const auditFacets: AuditFacets = {
     { server: 'shop.example.test', host_ids: [], last: iso(300_000), records: 4 },
     { server: 'win-01.example.test', host_ids: [], last: iso(400_000), records: 2 },
   ],
-  kinds: [...KINDS.map((kind) => ({ kind, count: 16 })), ...Object.values(SESSION_RECORDS).map((r) => ({ kind: r.kind, count: 1 }))],
+  kinds: [...KINDS.map((kind) => ({ kind, count: 16 })), ...[...new Set([...Object.values(SESSION_RECORDS), ...Object.values(PLACE_RECORDS)].map((r) => r.kind))].map((kind) => ({ kind, count: 1 }))],
 }
 
 // ---- incidents

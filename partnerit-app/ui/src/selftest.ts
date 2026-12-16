@@ -972,14 +972,11 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await sleep(50)
       await waitFor('the list to settle', settled)
     }
-    /** Presses "Apply filters": the controls hold a draft until then (the redesign of job-4l4). */
-    const applyFilters = async () => {
-      // The bar says that a changed filter waits to be applied; it says so after the page's next render.
-      await waitFor('the changed filter to be shown as waiting to be applied', () => byId('audit-filter-state')?.dataset.dirty === 'true', 3000)
-      byId('audit-filter-apply')!.click()
+    /** A changed filter takes effect by itself (job-7qhx.21): waits until the bar counts `n` filters and the list is read. */
+    const filtersApplied = async (n: number) => {
+      await waitFor(`the bar to count ${n} filter(s) in effect`, () => byId('audit-filter-state')?.dataset.applied === String(n), 3000)
       await sleep(100)
       await waitFor('the list to settle', settled)
-      if (byId('audit-filter-state')?.dataset.dirty !== 'false') throw new Error('the filter still reads as not applied after Apply')
     }
     /** The names a session's rows show: a session is renamed once after its login, and its key stays. */
     const sessionNames = (keys: string[]) => {
@@ -1042,7 +1039,11 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (rowOfKind('ssh_command_blocked')!.dataset.outcome !== 'refused') throw new Error('the refused command does not show its outcome')
       if (cell(rowOfKind('ssh_command_blocked')!, 'audit-outcome') !== tr('audit.outcome.refused')) throw new Error('the outcome text differs')
       if (cell(started, 'audit-who') !== tr('audit.who.agentUnknown', { id: 'conv-cor' })) throw new Error(`who reads "${cell(started, 'audit-who')}"`)
-      return `${rows().length} rows, newest ${seqs[0]}; view ${Math.round(view.getBoundingClientRect().width)} px wide`
+      // The command ran in the session, so its record names the server: the container's address with its port.
+      const server = cell(rowOfKind('ssh_command_sent')!, 'audit-server')
+      const host = target.target.split('@').pop()!
+      if (server !== `${host}:${target.port}`) throw new Error(`the server of a sent command reads "${server}", expected "${host}:${target.port}"`)
+      return `${rows().length} rows, newest ${seqs[0]}; server ${server}; view ${Math.round(view.getBoundingClientRect().width)} px wide`
     })
 
     await step('the filter by session narrows the list; the counts go to the script', async () => {
@@ -1050,10 +1051,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const total = rows().length
       await waitFor('the session in the filter', () => (byId('audit-filter-session') as HTMLSelectElement).querySelector(`option[value="${name}"]`))
       setSelect('audit-filter-session', name)
-      await sleep(300)
-      // Choosing an option only fills the form: the list is read again when the user applies it.
-      if (rows().length !== total) throw new Error(`the list changed to ${rows().length} of ${total} rows before the filter was applied`)
-      await applyFilters()
+      // Choosing an option is enough: there is no button that applies it.
+      await filtersApplied(1)
       await waitFor('rows of the session', () => rows().length > 0)
       await loadAll()
       const keys = audit.facets?.sessions.find((s) => s.name === name)?.keys ?? []
@@ -1061,7 +1060,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (n >= total) throw new Error(`the session filter shows ${n} of ${total} rows`)
       const known = sessionNames(keys)
       for (const r of rows()) {
-        const s = cell(r, 'audit-session')
+        const s = r.dataset.session ?? ''
         if (!known.has(s)) throw new Error(`a row of session "${s}" in the list of ${name}`)
       }
       Object.assign(out, { session: name, session_keys: keys, session_rows: n, session_max_seq: seqOf(rows()[0]), unfiltered_rows: total })
@@ -1075,10 +1074,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         const box = await waitFor(`the ${k} checkbox`, () => byId(`audit-kind-${k}`) as HTMLInputElement | null)
         box.click()
       }
-      await sleep(300)
-      if (new Set(rows().map((r) => r.dataset.kind)).size <= 2) throw new Error('the list was narrowed before the filter was applied')
-      await applyFilters()
-      if (byId('audit-filter-state')?.dataset.applied !== '1') throw new Error(`the bar counts ${byId('audit-filter-state')?.dataset.applied} applied filters, expected 1`)
+      await filtersApplied(1)
       await loadAll()
       const found = new Set(rows().map((r) => r.dataset.kind))
       if (found.size !== 2 || !kinds.every((k) => found.has(k))) throw new Error(`kinds in the list: ${[...found].join(', ')}`)
@@ -1109,8 +1105,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     await step('the secret row shows the rule, the route and what it reached, and the fake secret is nowhere in the page', async () => {
       const box = await waitFor('the secret_detected checkbox', () => byId('audit-kind-secret_detected') as HTMLInputElement | null)
       box.click()
-      await applyFilters()
-      if (rows().some((r) => r.dataset.kind !== 'secret_detected')) throw new Error('the applied kind filter shows other kinds')
+      await filtersApplied(1)
+      if (rows().some((r) => r.dataset.kind !== 'secret_detected')) throw new Error('the kind filter shows other kinds')
       const row = await waitFor('a secret row', () => rows().find((r) => r.dataset.kind === 'secret_detected'))
       if (!row.querySelector('[data-testid=audit-secret-badge]')) throw new Error('the secret row is not marked')
       row.querySelector<HTMLButtonElement>('[data-testid=audit-toggle]')!.click()
@@ -1168,7 +1164,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const keys = audit.facets?.sessions.find((s) => s.name === name)?.keys ?? []
       const known = sessionNames(keys)
       for (const r of rows()) {
-        const s = cell(r, 'audit-session')
+        const s = r.dataset.session ?? ''
         if (!known.has(s)) throw new Error(`a row of session "${s}"`)
       }
       return `${rows().length} rows of ${name}`

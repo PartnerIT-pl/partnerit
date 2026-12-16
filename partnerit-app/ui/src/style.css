@@ -1,6 +1,7 @@
-/* The window's styles: tokens, base, components, views (in that order). */
+/* The window's styles: tokens, base, components, views, the audit and the incidents, Systems (in that order). */
 @import './styles/tokens.css';
 @import './styles/base.css';
 @import './styles/components.css';
 @import './styles/views.css';
+@import './styles/records.css';
 @import './styles/kb.css';

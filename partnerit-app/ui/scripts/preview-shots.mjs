@@ -591,7 +591,15 @@ const VIEWS = [
   ['sessions-end', 'panel=sessions'],
   ['sync', 'panel=sync&sync=offline'],
   ['sync-problem', 'panel=sync&sync=problem'],
-  ['audit', 'view=audit&filters=open'],
+  ['audit', 'view=audit'],
+  ['audit-more', 'view=audit&filters=open'],
+  ['audit-set', 'view=audit&auditset=first'],
+  ['audit-set-all', 'view=audit&auditset=all'],
+  ['audit-set-all-open', 'view=audit&auditset=all&filters=open'],
+  ['audit-range', 'view=audit&auditset=range'],
+  ['audit-cluster', 'view=audit&auditset=cluster'],
+  ['audit-broken', 'view=audit&auditcheck=broken'],
+  ['audit-check', 'view=audit'],
   ['audit-failed', 'view=audit&filters=open&outcome=failed'],
   ['audit-folded', 'view=audit&filters=closed'],
   // The last record unfolded and the list scrolled to its end: nothing of it under the status bar (job-0t3).
@@ -1019,6 +1027,8 @@ const VARIANTS = [
   ['narrow-light', { width: 800, height: 600 }, ''],
   ['narrow-dark', { width: 800, height: 600, dark: true }, ''],
   ['wide', { width: 2560, height: 1080 }, ''],
+  ['hd', { width: 1920, height: 1080 }, ''],
+  ['hd-pl-dark', { width: 1920, height: 1080, dark: true }, '&lang=pl'],
   ['text200', { scale: 2 }, ''],
   ['text200-narrow', { width: 800, height: 600, scale: 2 }, ''],
   ['fallback-light', {}, '&fallback=1'],
@@ -1045,6 +1055,8 @@ if (!args.includes('--no-shots')) {
     await setup(opts)
     for (const [view, query] of VIEWS) {
       if (variant === 'wide' && !WIDE.has(view)) continue
+      // The common full screen, for the two views that list records.
+      if (variant.startsWith('hd') && !/^(audit|incidents)/.test(view)) continue
       if (variant.endsWith('text200-narrow') && !CRAMPED.has(view) && !DIALOG.test(query)) continue
       const name = `${view}--${variant}`
       if (only && !only.split(',').some((part) => name.includes(part))) continue
@@ -1054,6 +1066,10 @@ if (!args.includes('--no-shots')) {
       // Only the view named 'audit' unfolds a record; 'audit-failed' shows the filtered list whole.
       if (view === 'audit') {
         await evaluate(`document.querySelectorAll('[data-testid=audit-toggle]')[6]?.click()`)
+        await sleep(200)
+      }
+      if (view === 'audit-check') {
+        await evaluate(`document.querySelector('[data-testid=audit-integrity-toggle]').click()`)
         await sleep(200)
       }
       // A scroll pane's end: the last record unfolded (audit), then every pane that scrolls moved to its end.
@@ -1154,7 +1170,7 @@ if (!args.includes('--no-shots')) {
   const THEME_VIEWS = [
     ['terminal', 'tab=1&tabs=mixed'],
     ['sessions', 'panel=sessions'],
-    ['audit', 'view=audit&filters=open'],
+    ['audit', 'view=audit'],
     ['approvals', 'panel=approvals'],
     ['settings', 'dialog=settings'],
   ]
@@ -1672,27 +1688,83 @@ async function keyChecks(mode, extra) {
   })
 
   await group(mode, 'the audit view', async (ok) => {
-    await open(`tab=1${extra}`)
+    await open(`tab=1&auditplaces=1${extra}`)
     await evaluate(`document.querySelector('[data-testid=audit-entry]').focus()`)
     await key('Enter')
     await waitFor(`document.activeElement?.id === 'audit-title'`)
     ok(true, 'the audit view opens with its heading focused')
-    // The filters hold a draft: choosing an option does not read the list again; Apply does.
     await waitFor(`document.querySelectorAll('[data-testid=audit-row]').length > 0`)
     // A launch's warnings are summed up in words (job-ptw): their count and the first one cut to a line, not raw JSON.
     const launchSummary = `document.querySelector('[data-testid=audit-row][data-kind=agent_launch_warnings] [data-testid=audit-summary]')`
     ok(await evaluate(`(() => { const c = ${launchSummary}; const s = c?.textContent.trim() ?? ''; return Boolean(c) && !c.querySelector('code') && s.startsWith('Warnings: 2. The first: The project settings file') && s.endsWith('…') })()`), 'a launch\'s warnings are summed up as their count and the first one', await evaluate(`${launchSummary}?.innerHTML`))
-    const pages = await count('audit_page')
-    await evaluate(`(() => { const s = document.querySelector('[data-testid=audit-filter-session]'); s.value = 'ssh-2'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
-    await sleep(500)
-    ok((await count('audit_page')) === pages, 'choosing a filter option does not reload the list', `${pages} -> ${await count('audit_page')} reads`)
-    ok((await evaluate(`document.querySelector('[data-testid=audit-filter-state]').dataset.dirty`)) === 'true', 'the bar says the filter is changed and not applied', 'not shown as changed')
-    // Enter in a text field of the form submits it (a select keeps Enter for its own list).
-    await evaluate(`document.querySelector('[data-testid=audit-filter-text]').focus()`)
+    // Agent, server and time: at most four choices and no typing (V01), each in effect at once, without a button (V14).
+    const choose = (id, value) => evaluate(`(() => { const s = document.querySelector('[data-testid=' + ${JSON.stringify(id)} + ']'); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    const rows = (expr) => evaluate(`[...document.querySelectorAll('[data-testid=audit-row]')].map((r) => ${expr})`)
+    const applied = () => evaluate(`document.querySelector('[data-testid=audit-filter-state]').dataset.applied`)
+    const all = (await rows('r.dataset.seq')).length
+    ok(!(await shown('audit-filter-reset')) && !(await shown('audit-filter-session')), 'with no filter in effect nothing is there to clear, and the rare filters are folded', 'shown')
+    ok(JSON.stringify(await evaluate(`[...document.querySelector('[data-testid=audit-table] tbody tr').cells].slice(0, 3).map((c) => c.dataset.testid)`)) === '["audit-time","audit-who","audit-server"]', 'a row begins with when, who and on which server', 'another order')
+    await key('Tab')
+    await key('Tab')
+    await key('Tab')
+    ok((await active()) === 'audit-filter-conversation', 'Tab goes from the heading over the check and Close to the agent filter', await active())
+    await choose('audit-filter-server', 'web-01.example.test')
+    await sleep(400)
+    const on = await rows(`r.querySelector('[data-testid=audit-server]').textContent.trim()`)
+    ok(on.length > 0 && on.every((x) => x === 'web-01.example.test'), 'choosing a server narrows the list at once', JSON.stringify([...new Set(on)]))
+    await choose('audit-filter-conversation', 'conv-demo-0001')
+    await choose('audit-filter-period', 'hour')
+    await sleep(400)
+    const mine = await rows(`r.querySelector('[data-testid=audit-who]').textContent.trim()`)
+    ok(mine.length > 0 && mine.length < on.length && mine.every((x) => x === 'Claude Code conv-dem'), 'the agent and the time narrow it further', JSON.stringify([...new Set(mine)]))
+    ok((await applied()) === '3' && (await shown('audit-filter-reset')), 'the bar counts three filters and offers to clear them', await applied())
+    await evaluate(`document.querySelector('[data-testid=audit-filter-reset]').focus()`)
     await key('Enter')
-    await sleep(500)
-    ok((await count('audit_page')) > pages, 'Enter in a filter field applies the filters', 'no read')
-    ok(await evaluate(`[...document.querySelectorAll('[data-testid=audit-session]')].every((c) => c.textContent.trim() === 'ssh-2')`), 'the list shows the chosen session only', 'other sessions shown')
+    await sleep(400)
+    ok((await rows('1')).length === all && !(await shown('audit-filter-reset')), 'Clear filters shows every record again', `${(await rows('1')).length} of ${all}`)
+    ok((await active()) === 'audit-filter-conversation', 'and leaves the keyboard on the first filter', await active())
+    await evaluate(`document.querySelector('[data-testid=audit-filters-toggle]').focus()`)
+    await key('Enter')
+    await choose('audit-filter-session', 'ssh-2')
+    await sleep(400)
+    ok((await rows('r.dataset.session')).every((x) => x === 'ssh-2'), 'a filter behind "More filters" takes effect at once', 'other sessions shown')
+    ok(!(await shown('audit-chip-session')), 'while the fields are open the bar does not repeat it', 'repeated')
+    await evaluate(`document.querySelector('[data-testid=audit-filters-toggle]').focus()`)
+    await key('Enter')
+    ok((await shown('audit-chip-session')) && !(await shown('audit-filter-session')), 'folded, it stays in sight as a button in the bar', 'not shown')
+    await evaluate(`document.querySelector('[data-testid=audit-chip-session]').focus()`)
+    await key('Enter')
+    await sleep(400)
+    ok((await rows('1')).length === all && (await active()) === 'audit-filters-toggle', 'which takes it away and leaves the keyboard beside it', await active())
+    await key('Enter')
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=audit-filter-text]'); f.focus(); f.value = 'journalctl'; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await sleep(700)
+    const typed = await rows(`r.querySelector('[data-testid=audit-summary]').textContent`)
+    ok(typed.length > 0 && typed.every((x) => x.includes('journalctl')), 'a typed text takes effect when the typing pauses', JSON.stringify(typed.slice(0, 3)))
+    await evaluate(`document.querySelector('[data-testid=audit-filter-reset]').click()`)
+    // An exact range that ends before it begins is said under its field and changes nothing.
+    await choose('audit-filter-period', 'range')
+    await waitFor(`document.querySelector('[data-testid=audit-filter-to]')`)
+    ok((await applied()) === '0', 'an empty range is not counted as a filter', await applied())
+    await choose('audit-filter-from', '2026-12-02T10:00')
+    await choose('audit-filter-to', '2026-12-01T10:00')
+    await sleep(300)
+    ok((await shown('audit-filter-to-error')) && (await evaluate(`document.querySelector('[data-testid=audit-filter-to]').getAttribute('aria-invalid')`)) === 'true', 'a range that ends before it begins is said under the field', 'not said')
+    await evaluate(`document.querySelector('[data-testid=audit-filter-reset]').click()`)
+    await sleep(300)
+    // Records without a server: the session's name, called a session, or nothing.
+    const cell = (seq) => evaluate(`document.querySelector('[data-testid=audit-row][data-seq="${seq}"] [data-testid=audit-server]').textContent.trim()`)
+    ok((await cell(144)) === 'session ai-old-host' && (await cell(145)) === '', 'a record that names no server does not claim one', `${await cell(144)} / ${await cell(145)}`)
+    ok((await cell(142)) === 'cluster demo-cluster' && (await cell(139)) === 'account 123456789012', 'records about a cluster and an account name it', `${await cell(142)} / ${await cell(139)}`)
+    // The check of the log: one word, its details behind it.
+    await evaluate(`document.querySelector('[data-testid=audit-integrity-toggle]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok(await shown('audit-verify'), 'the check of the log opens its details', 'not open')
+    await key('Escape')
+    await sleep(200)
+    ok((await shown('audit-view')) && !(await shown('audit-verify')), 'Escape closes them and not the view', 'the view closed too')
+    await evaluate(`document.querySelector('[data-testid=audit-title], #audit-title').focus()`)
     await key('Escape')
     await sleep(300)
     ok((await active()) === 'audit-entry', 'Escape closes the audit view and focus returns', await active())

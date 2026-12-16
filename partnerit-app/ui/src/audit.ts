@@ -10,6 +10,7 @@ import {
   type AuditRecord,
   type AuditVerify,
 } from './api'
+import { kbApi, type HostRow } from './kb-api'
 
 /** Records asked for in one page. */
 export const PAGE = 100
@@ -18,22 +19,26 @@ export const POLL_MS = 1500
 /** A page cut short by the window's scan limit is asked again, at most this many times in a row. */
 const CONTINUE_LIMIT = 6
 
-/** What the filter controls hold, as typed. */
+/** The stretch of time that is shown: everything, up to now from a moment ago, or an exact range (`from`, `to`). */
+export type Period = '' | 'hour' | 'today' | 'week' | 'range'
+
+/** The filters in effect. */
 export interface Selection {
   conversation: string
-  /** A session's name (as `facets.sessions` lists it). */
+  /** A session's name (as `facets.sessions` lists it), or its key. */
   session: string
-  /** A server's address (as `facets.servers` lists it). */
+  /** A server's address (as `facets.servers` lists it), or the registry's id of a cluster or an account. */
   server: string
   kinds: string[]
   outcome: '' | 'ok' | 'failed' | 'refused' | 'held'
   text: string
-  /** `datetime-local` values (local time). */
+  period: Period
+  /** `datetime-local` values (local time), for the period `range`. */
   from: string
   to: string
 }
 
-export const emptySelection = (): Selection => ({ conversation: '', session: '', server: '', kinds: [], outcome: '', text: '', from: '', to: '' })
+export const emptySelection = (): Selection => ({ conversation: '', session: '', server: '', kinds: [], outcome: '', text: '', period: '', from: '', to: '' })
 
 export const audit = reactive({
   open: false,
@@ -52,13 +57,35 @@ export const audit = reactive({
   facets: null as AuditFacets | null,
   /** The view is at the top of the list: new records are put in at once. */
   following: true,
-  verify: { running: false, result: null as AuditVerify | null, problem: null as string | null },
+  verify: { running: false, result: null as AuditVerify | null, problem: null as string | null, at: null as number | null },
+  /** The registry's records by id: what a record names by an id only (a cluster, an account) is shown by its name. */
+  places: {} as Record<string, Place>,
 })
 
-/** Opens the view, filtered to one session or one conversation when given (the sessions panel's Audit actions). */
-export function openAudit(filter: { session?: string; conversation?: string } = {}): void {
-  const touched = filter.session !== undefined || filter.conversation !== undefined
-  if (touched) audit.sel = { ...emptySelection(), session: filter.session ?? '', conversation: filter.conversation ?? '' }
+/** A cluster and an account stand in the registry beside the hosts; a host has no `kind` there. */
+export interface Place {
+  name: string
+  kind: 'host' | 'cluster' | 'cloud_account'
+}
+
+/** Reads the names of the registry's records. Without them (the registry is not open) a record shows what it holds. */
+export async function loadPlaces(): Promise<void> {
+  try {
+    const [systems, unassigned] = await Promise.all([kbApi.systemsList(), kbApi.hostsUnassigned()])
+    const places: Record<string, Place> = {}
+    for (const h of [...unassigned, ...systems.flatMap((s) => s.hosts)] as (HostRow & { kind?: Place['kind'] })[]) places[h.host_id] = { name: h.given_name ?? h.machine_name ?? h.address ?? h.short_id, kind: h.kind ?? 'host' }
+    audit.places = places
+  } catch {
+    // The names stay as they were.
+  }
+}
+
+/** What the view is opened with: a session, a conversation, or a stretch of time (`datetime-local` values). */
+export type AuditPreset = Partial<Pick<Selection, 'session' | 'conversation' | 'from' | 'to'>>
+
+/** Opens the view; with a preset, filtered to it and to nothing else (the Audit actions of the sessions and the incidents). */
+export function openAudit(preset: AuditPreset = {}): void {
+  if (Object.keys(preset).length) audit.sel = { ...emptySelection(), ...preset, session: preset.session ?? '', conversation: preset.conversation ?? '', period: preset.from || preset.to ? 'range' : '' }
   audit.open = true
 }
 
@@ -66,26 +93,45 @@ export function closeAudit(): void {
   audit.open = false
 }
 
-/** The filter of the window's command, built from what the controls hold. */
+const HOUR_MS = 3_600_000
+
+/** The moments between which a selection's period lies, at this moment. */
+function bounds(sel: Selection): { from: string | null; to: string | null } {
+  const iso = (local: string, plus = 0) => {
+    const t = local ? new Date(local).getTime() : NaN
+    return Number.isNaN(t) ? null : new Date(t + plus).toISOString()
+  }
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
+  switch (sel.period) {
+    case 'hour':
+      return { from: ago(HOUR_MS), to: null }
+    case 'today':
+      return { from: new Date(new Date().setHours(0, 0, 0, 0)).toISOString(), to: null }
+    case 'week':
+      return { from: ago(7 * 24 * HOUR_MS), to: null }
+    case 'range':
+      // The end of the minute that was typed.
+      return { from: iso(sel.from), to: iso(sel.to, 59_999) }
+    default:
+      return { from: null, to: null }
+  }
+}
+
+/** The filter of the window's command, built from the filters in effect. */
 export function buildFilter(sel: Selection, facets: AuditFacets | null): AuditFilter {
   const entry = sel.session ? facets?.sessions.find((s) => s.name === sel.session) : undefined
   const server = sel.server ? facets?.servers.find((s) => s.server === sel.server) : undefined
-  const iso = (local: string) => {
-    const t = local ? new Date(local) : null
-    return t && !Number.isNaN(t.getTime()) ? t.toISOString() : null
-  }
   return {
     conversation: sel.conversation || null,
-    sessions: entry?.named ? [entry.name] : [],
+    // A session the facets do not list by this name is given by its key: the records match by it as well.
+    sessions: entry ? (entry.named ? [entry.name] : []) : sel.session ? [sel.session] : [],
     session_keys: entry?.keys ?? [],
     // The address, and the registry's host ids that go with it (records of the registry's own, such as notes, have only the id).
     servers: server ? [server.server, ...server.host_ids] : sel.server ? [sel.server] : [],
     kinds: sel.kinds,
     outcomes: sel.outcome ? [sel.outcome] : [],
     text: sel.text.trim() || null,
-    from: iso(sel.from),
-    // The end of the minute that was typed.
-    to: sel.to ? (iso(sel.to) ? new Date(new Date(sel.to).getTime() + 59_999).toISOString() : null) : null,
+    ...bounds(sel),
   }
 }
 
@@ -185,6 +231,7 @@ export async function runVerify(): Promise<void> {
   audit.verify.problem = null
   try {
     audit.verify.result = await api.auditVerify()
+    audit.verify.at = Date.now()
   } catch (e) {
     audit.verify.result = null
     audit.verify.problem = asApiError(e).code
@@ -204,12 +251,14 @@ export function resetAudit(): void {
   audit.partial = false
   audit.headSeq = 0
   audit.facets = null
+  audit.places = {}
   audit.problem = null
   audit.verify.result = null
+  audit.verify.at = null
   audit.verify.problem = null
 }
 
-// ---- how a record reads (the outcome and the summary are in `audit-rules.ts`)
+// ---- how a record reads (the sentences are in AuditView.vue, the outcome and the summary are in `audit-rules.ts`)
 
 /** Characters of a conversation's identifier the page shows. */
 export const SHORT_ID = 8
@@ -221,10 +270,11 @@ export { outcomeOf, summaryOf } from './audit-rules'
 
 export type Who = { kind: 'user' } | { kind: 'application' } | { kind: 'agent'; cli: string | null; id: string }
 
-/** `by` values of the web records that name an actor other than the user. The SSH, RDP and VNC records put the user's
- *  name in `by`; the web records put an actor there (`user`, `agent`, `page`, `application`, `known_certificates`). */
+/** `by` values that name an actor other than the user. The SSH, RDP and VNC records put the user's name in `by`; the web
+ *  records put an actor there (`user`, `agent`, `page`, `application`, `known_certificates`), and so do those about
+ *  clusters and accounts (`person`, `agent`, `core`: the core by itself, when it starts or starts an agent). */
 const NOT_USER_BY = new Set(['agent', 'page'])
-const APPLICATION_BY = new Set(['application', 'known_certificates'])
+const APPLICATION_BY = new Set(['application', 'known_certificates', 'core'])
 
 /** Who did it: the user (a record with `by` naming the user), an agent's conversation, or the application itself. */
 export function whoOf(r: AuditRecord, facets: AuditFacets | null): Who {
@@ -240,3 +290,32 @@ export function whoOf(r: AuditRecord, facets: AuditFacets | null): Who {
 
 /** The session column: the name when the record has one, else the key. */
 export const sessionOf = (r: AuditRecord): string => str(r.data?.session) || r.session || ''
+
+/** What a record is about: a server, a cluster or an account, by its name or address; a host that only its registry id
+ *  names (`id`); nothing for a record that does not say (those written before 2026-12-16, or about no server). */
+export interface About {
+  kind: 'host' | 'cluster' | 'cloud_account' | 'id'
+  name: string
+}
+
+const CLUSTER_KINDS = new Set(['kb_cluster_linked', 'kb_cluster_placed', 'kb_scope_extended'])
+const REGISTRY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function aboutOf(r: AuditRecord): About | null {
+  const d = r.data ?? {}
+  // The records of a collection from a cluster hold the kubectl context's name in `context`; only an object names a server.
+  const context = d.context && typeof d.context === 'object' ? (d.context as { server?: unknown }) : null
+  if (str(context?.server)) return { kind: 'host', name: str(context?.server) }
+  // The name the registry has now, else the one written in the record.
+  const place = r.host ? audit.places[r.host] : undefined
+  if (place) return { kind: place.kind, name: place.name }
+  if (CLUSTER_KINDS.has(r.kind) && str(d.name || d.cluster)) return { kind: 'cluster', name: str(d.name || d.cluster) }
+  if (r.kind === 'kb_account_linked' && str(d.name)) return { kind: 'cloud_account', name: str(d.name) }
+  if (r.kind === 'kb_collected' && d.protocol === 'k8s' && str(d.context)) return { kind: 'cluster', name: str(d.context) }
+  if (r.kind === 'kb_collected' && d.protocol === 'cloud' && str(d.profile)) return { kind: 'cloud_account', name: str(d.profile) }
+  if (!r.host) return null
+  const known = audit.facets?.servers.find((s) => s.host_ids.includes(r.host!))
+  if (known) return { kind: 'host', name: known.server }
+  // The decisions on incidents hold the host's address there, not an id.
+  return REGISTRY_ID.test(r.host) ? { kind: 'id', name: shortId(r.host) } : { kind: 'host', name: r.host }
+}

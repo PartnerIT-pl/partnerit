@@ -757,15 +757,21 @@
   },
   "audit": {
     "entry": "Audit",
-    "title": "Audit: what the agents and the application did",
+    "title": "Audit",
     "close": "Close",
-    "verifyAgain": "Verify again",
+    "verifyAgain": "Check again",
     "integrity": {
       "running": "Verifying the log...",
       "ok": "Verified: {count} records, head {head}",
-      "grown": " (the log has grown since; verify again)",
+      "grown": "Records written after this check are not covered by it.",
       "problem": "Problem at record {record}: {kind}",
-      "failed": "The log could not be verified ({detail})"
+      "failed": "The log could not be verified ({detail})",
+      "hint": "Every record holds a hash of the one before it, so a changed or missing record shows here.",
+      "word": {
+        "ok": "Verified {at}",
+        "running": "Verifying...",
+        "failed": "Verification failed"
+      }
     },
     "problem": {
       "broken_hash": "the record was changed",
@@ -784,7 +790,7 @@
     "filter": {
       "agent": "Agent",
       "session": "Session",
-      "kind": "Kinds",
+      "kind": "Kind",
       "outcome": "Outcome",
       "text": "Text in the summary",
       "from": "From",
@@ -794,22 +800,32 @@
       "reset": "Clear filters",
       "title": "Filters",
       "kindsChosen": "Chosen: {n}",
-      "apply": "Apply filters",
-      "active": "Applied: {n}",
-      "none": "No filter is applied.",
-      "changed": "Changed; not applied yet."
+      "active": "Filters in effect: {n}",
+      "server": "Server",
+      "time": "Time",
+      "anyAgent": "Everyone",
+      "anyServer": "Any server",
+      "otherPlaces": "Clusters and accounts",
+      "placeNamed": "{name} ({kind})",
+      "agentTab": "{agent}, tab {tab}",
+      "agentLast": "{agent}, last {at}",
+      "more": "More filters",
+      "named": "{filter}: {value}",
+      "remove": "Remove the filter {filter}",
+      "unreadable": "Enter a whole date and time.",
+      "backwards": "The range ends before it begins."
     },
     "col": {
       "time": "Time",
       "who": "Who",
-      "session": "Session",
-      "kind": "Kind",
-      "summary": "Summary",
-      "outcome": "Outcome"
+      "kind": "What happened",
+      "summary": "Details",
+      "outcome": "Outcome",
+      "server": "Server"
     },
     "who": {
-      "user": "User",
-      "application": "Application",
+      "user": "You",
+      "application": "PartnerIT",
       "agent": "{cli} {id}",
       "agentUnknown": "Agent {id}"
     },
@@ -1025,7 +1041,13 @@
         "tab_closed": "Ended by the application: its tab was closed",
         "session_ended": "Ended by the application: the login ended or the window was closed",
         "start_failed": "The start failed"
-      }
+      },
+      "clusterLinked": "Context {context} from {config}",
+      "clusterPlaced": "System {system}, namespaces: {namespaces}",
+      "clusterPlacedWhole": "System {system}, the whole cluster",
+      "scopeExtended": "System {system}, added namespaces: {namespaces}",
+      "accountLinked": "Profile {profile}, region {region}",
+      "collected": "Collectors run: {run}, failed: {failed}. New facts: {added}"
     },
     "copy": "Copy JSON",
     "copied": "Copied",
@@ -1058,7 +1080,31 @@
       "no_shell": "the account has no login shell",
       "ok": "succeeded"
     },
-    "tableLabel": "Audit records"
+    "tableLabel": "Audit records",
+    "period": {
+      "any": "Any time",
+      "hour": "Last hour",
+      "today": "Today",
+      "week": "Last 7 days",
+      "range": "Exact range"
+    },
+    "about": {
+      "cluster": "cluster",
+      "cloud_account": "account",
+      "id": "host",
+      "session": "session"
+    },
+    "local": {
+      "timeout": "No answer in time.",
+      "not_readable": "This login may not read it.",
+      "not_found": "It does not exist there.",
+      "login_expired": "The login has expired.",
+      "needs_person": "It waits for you to log in.",
+      "unreachable": "It could not be reached.",
+      "failed": "It failed."
+    },
+    "json": "As JSON",
+    "serverNote": "Records from before 2026-12-16 do not name their server, so they are not listed here."
   },
   "sync": {
     "entry": "Synchronisation",

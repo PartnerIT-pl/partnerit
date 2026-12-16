@@ -27,6 +27,7 @@
 //   hostsession=1         an open session to every host: its deletion is refused
 //   report=plain|secrets  with host=known: the first candidate attached and its report shown (with secrets: the
 //                         imported description held secrets, and some fields differ)
+import { auditPlaces } from './fixtures'
 import { emit } from './emit'
 import { nextTick } from 'vue'
 import type { HostRow, Note, SystemRow, SystemSwitches } from '../kb-api'
@@ -103,7 +104,8 @@ export function kbPreview(q: URLSearchParams, standalone: boolean) {
         return { value: listed().sort((a, b) => a.name.localeCompare(b.name)) }
       case 'registry_hosts_unassigned':
         if (mode === 'fail') fail('registry_unavailable')
-        return { value: unassigned() }
+        // With the audit open the registry also has the cluster and the account that its records are about.
+        return { value: [...unassigned(), ...(q.get('view') === 'audit' || q.get('auditplaces') === '1' ? auditPlaces : [])] }
       case 'registry_lookup_host':
         if (standalone) fail('registry_unavailable')
         if (args.hostId === K.WEB01) return { value: K.observedWeb() }

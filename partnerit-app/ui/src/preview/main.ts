@@ -73,8 +73,14 @@
 //   agentend=clean|failed|signal|lost|gone  the program of the Claude Code tab ended by itself: cleanly (the tab
 //                         closes) or not (the tab stays and says how). With tab=2 the user was looking at it; with
 //                         another tab, or a view over the terminals, a notification says it
-//   filters=open|closed   the audit filter fields shown or folded, whatever the window's width
-//   outcome=ok|failed|refused|held  with view=audit: that outcome chosen in the filter and applied
+//   filters=open|closed   the audit's "More filters" shown or folded (folded without it)
+//   outcome=ok|failed|refused|held  with view=audit: that outcome chosen in the filter
+//   auditset=first|all|range|cluster|session  with view=audit: filters in effect. first: an agent, a server and the last
+//                         hour; all: those and every one behind "More filters"; range: an exact range, its end unreadable
+//                         to the page (it ends before it begins); cluster: the records about a cluster; session: as the
+//                         Audit action of a session opens it
+//   auditplaces=1         the registry has the cluster and the account of the audit's records (with view=audit it has)
+//   auditcheck=broken|unread  with view=audit: the check of the log found a changed record, or could not read the log
 //   empty=1               no session, no agent, no incident, an empty audit log
 //   status=network        a failed login renewal in the status bar
 //   dialog=rdp-unknown|rdp-changed|rdp-vouched|rdp-password  a question of an RDP connection (a certificate, the password)
@@ -204,7 +210,7 @@ import { emit } from './emit'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
-import { outcomeOf } from '../audit'
+import { audit, openAudit, outcomeOf } from '../audit'
 import type { AgentCli, AgentEnded, AgentView, AppState, AuditFilter, CoreRow, EndedHoldView, HoldView, Incident, InstallOutcome, InstallPlan, InstallProbe, PromptsView, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
 import { services } from '../services'
 import { setShownCore, shownCore } from '../api'
@@ -650,12 +656,16 @@ let terminals = 0
 
 const counts = () => ({ open: incidents.filter((i) => i.state.state === 'open').length, total: incidents.length, revision: incidents.length })
 
-function auditPage(filter: AuditFilter, before: number | null, limit: number) {
+function auditPage(filter: AuditFilter, before: number | null, limit: number, after: number | null) {
   const rows = (empty ? [] : F.auditRecords).filter(
     (r) =>
       (before === null || r.seq < before) &&
+      (after === null || r.seq > after) &&
       (!filter.kinds.length || filter.kinds.includes(r.kind)) &&
-      (!filter.sessions.length || filter.sessions.includes(String(r.data.session))) &&
+      (!filter.conversation || r.conversation === filter.conversation) &&
+      (!filter.from || r.ts >= filter.from) &&
+      (!filter.to || r.ts <= filter.to) &&
+      (!(filter.sessions.length || filter.session_keys.length) || filter.sessions.includes(String(r.data.session)) || filter.sessions.includes(r.session ?? '') || filter.session_keys.includes(r.session ?? '')) &&
       (!filter.servers.length || filter.servers.includes(String((r.data.context as { server?: string } | undefined)?.server)) || (r.host !== null && filter.servers.includes(r.host))) &&
       // The window filters by the outcome it derives itself (`outcome_of`); the preview uses the page's twin of it.
       (!filter.outcomes.length || filter.outcomes.includes(outcomeOf(r) ?? '')) &&
@@ -1280,10 +1290,12 @@ mockIPC(
         void emit('sessions', sessions)
         return null
       case 'audit_page':
-        return auditPage(args.filter as AuditFilter, args.before as number | null, Number(args.limit))
+        return auditPage(args.filter as AuditFilter, args.before as number | null, Number(args.limit), args.after as number | null)
       case 'audit_facets':
         return F.auditFacets
       case 'audit_verify':
+        if (q.get('auditcheck') === 'broken') return { ok: false, count: 0, last_seq: 0, last_hash: '', record: 87, kind: 'broken_hash', error: null }
+        if (q.get('auditcheck') === 'unread') return { ok: false, count: 0, last_seq: 0, last_hash: '', record: null, kind: null, error: 'Permission denied (os error 13)' }
         // An empty log verifies as empty, so the integrity line and the empty list say the same.
         return empty
           ? { ok: true, count: 0, last_seq: 0, last_hash: '', record: null, kind: null, error: null }
@@ -1480,6 +1492,23 @@ async function workspaceScenario(): Promise<void> {
     const toggle = document.querySelector<HTMLButtonElement>('[data-testid=audit-filters-toggle]')
     if (toggle && (toggle.getAttribute('aria-expanded') === 'true') !== (filters === 'open')) toggle.click()
   }
+  const set = q.get('auditset')
+  if (view === 'audit' && set) {
+    await until(() => document.querySelector('[data-testid=audit-row]'))
+    const first = { conversation: 'conv-demo-0001', server: 'web-01.example.test', period: 'week' as const }
+    if (set === 'first') Object.assign(audit.sel, { ...first, period: 'hour' })
+    if (set === 'all') Object.assign(audit.sel, { ...first, session: 'ssh-1', kinds: ['ssh_command_sent', 'ssh_command_result'], outcome: 'ok', text: 'exit code' })
+    if (set === 'cluster') audit.sel.server = F.CLUSTER_ID
+    if (set === 'session') openAudit({ session: 'ssh-2' })
+    if (set === 'range') {
+      Object.assign(audit.sel, { period: 'range', from: '2026-12-01T08:00' })
+      await until(() => document.querySelector('[data-testid=audit-filter-to]'))
+      const to = document.querySelector<HTMLInputElement>('[data-testid=audit-filter-to]')!
+      to.value = '2026-11-30T08:00'
+      to.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await new Promise((r) => setTimeout(r, 200))
+  }
   const outcome = q.get('outcome')
   if (view === 'audit' && outcome) {
     await until(() => document.querySelector('[data-testid=audit-row]'))
@@ -1487,7 +1516,6 @@ async function workspaceScenario(): Promise<void> {
     if (select) {
       select.value = outcome
       select.dispatchEvent(new Event('change', { bubbles: true }))
-      select.form?.requestSubmit()
       await new Promise((r) => setTimeout(r, 200))
     }
   }

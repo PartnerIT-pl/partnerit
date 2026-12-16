@@ -2,7 +2,7 @@
 // to the terminals; and one main view at a time over the terminals (audit, incidents, knowledge base). The open state
 // itself stays where it was (services, audit, inbox, kb); these helpers keep the choices exclusive.
 import { reactive } from 'vue'
-import { audit, closeAudit, openAudit } from './audit'
+import { audit, closeAudit, openAudit, type AuditPreset } from './audit'
 import { closeInbox, inbox, openInbox } from './inbox'
 import { closeKb, kb, openKb } from './kb'
 import { services, syncShown } from './services'
@@ -48,14 +48,14 @@ export function view(): View | null {
 }
 
 /**
- * Shows a main view (or none: the terminals), filtered to one session or conversation for the audit.
+ * Shows a main view (or none: the terminals), for the audit with what it is to be filtered to.
  *
  * The change is made at once, not inside a same-document view transition. With `document.startViewTransition` the
  * change waits for the browser's callback. The application's window ran it (WebKitGTK 2.54.3), but the same engine in
  * its test browser on a virtual display without GPU compositing never showed the Audit or Incidents view
  * (2026-12-09). A cross-fade is not worth a view that may not open.
  */
-export function showView(v: View | null, filter?: { session?: string; conversation?: string }): void {
+export function showView(v: View | null, filter?: AuditPreset): void {
   // The audit and incidents tables are wide: a docked panel would narrow them, so it makes room.
   if (v) closeSide()
   if (v !== 'kb') closeKb()

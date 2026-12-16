@@ -2828,32 +2828,6 @@
   font-size: var(--text-sm);
 }
 
-.integrity {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-1);
-  flex: 1 1 18rem;
-  min-inline-size: 0;
-  margin: 0;
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-
-.integrity > .icon {
-  align-self: center;
-}
-
-.integrity[data-tone='success'] > .icon {
-  color: var(--success);
-}
-
-.integrity[data-tone='danger'] {
-  color: var(--danger);
-}
-
-/* The filters: a form inside a search landmark. Its bar (the disclosure button and what is applied) is always shown;
-   the fields can be folded away so that the table keeps the room in a compact window. */
 .filter-bar {
   display: flex;
   flex-wrap: wrap;
@@ -2870,11 +2844,6 @@
   flex-wrap: wrap;
   align-items: flex-end;
   gap: var(--space-2) var(--space-3);
-  margin-block-start: var(--space-2);
-  padding: var(--space-3);
-  border: var(--border-width) solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
 }
 
 .filters .field {
@@ -2895,25 +2864,6 @@
 /* Date and time fields are taller than the others by default in some engines: every field of the row has one height. */
 .filters .input {
   block-size: calc(var(--target-size) + var(--space-1));
-}
-
-.filters-end {
-  display: flex;
-  gap: var(--space-2);
-}
-
-/* The button of the row is as tall as its fields, so the row has one top and one bottom edge. */
-.filters-end .btn {
-  min-block-size: calc(var(--target-size) + var(--space-1));
-}
-
-/* The hint of the two date fields: after the button, beside it while the row has room and under it when not, so it
-   costs the list no height of its own in a wide window and the fields keep one bottom edge. */
-.filters-note {
-  flex: 1 1 20rem;
-  align-self: center;
-  margin: 0;
-  max-inline-size: var(--measure);
 }
 
 .main-view .table-region {

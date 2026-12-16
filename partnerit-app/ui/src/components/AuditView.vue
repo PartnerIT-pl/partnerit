@@ -1,24 +1,30 @@
 <script setup lang="ts">
-// The audit view: what the agents and the application did on this workstation, read from the application's audit log
-// (src-tauri/src/audit_view.rs). It covers the terminals at full width: the integrity line, the filters, a table
-// (newest first) whose rows open to every field of their record, paging towards older records, and the live update,
-// which never moves what the user is reading: scrolled down, new records wait behind a button. A detected secret
-// appears as its rule, route and what it reached; the record never holds the text, and the page never looks for it.
+// The audit view: what the agents, the person and the application did on this workstation, read from the application's
+// audit log (src-tauri/src/audit_view.rs). It covers the terminals at full width. A row says when, who and on which
+// server, then what happened and how it ended; it opens to every field of its record. A detected secret appears as its
+// rule, route and what it reached; the record never holds the text, and the page never looks for it.
 //
-// The filters are a form in a search landmark (forms/forms): the controls hold a draft, and "Apply filters" (or Enter
-// in a field) reads the list again. Nothing is applied by merely changing a control, so walking through a list of
-// options with the arrow keys does not reload the table under the user. "Clear filters" clears and applies. The
-// fields can be folded away; they start folded in a compact window, where the table needs the room.
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+// The filters (job-7qhx.21): agent, server and time stand first, the rest is behind "More filters". Each takes effect at
+// once: a choice when it is made, the text while it is typed, an exact time when its field holds one. There is no draft
+// and no button to apply it; reading is cheap, and an answer that a newer choice has overtaken is dropped (audit.ts).
+// What is in effect is always in sight: the three first filters show it themselves, a folded one leaves a button in the
+// bar that takes it away, and "Clear filters" is there as long as there is something to clear.
+//
+// The live update never moves what the person is reading: scrolled down, new records wait behind a button. The check of
+// the log's chain runs when the view opens. Passed, it is one quiet word with the details behind it; failed, it is a
+// message over the list.
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { logTime } from '../datetime'
+import { logTime, timeOfDay } from '../datetime'
 import type { AuditRecord } from '../api'
 import {
+  aboutOf,
   audit,
   emptySelection,
   flushWaiting,
   loadFacets,
   loadOlder,
+  loadPlaces,
   outcomeOf,
   poll,
   POLL_MS,
@@ -27,12 +33,14 @@ import {
   sessionOf,
   summaryOf,
   whoOf,
-  type Selection,
+  type About,
+  type Period,
 } from '../audit'
 import { withKeys } from '../keyboard'
 import { partsText } from '../code-parts.ts'
 import { warningParts } from '../launch-texts.ts'
 import { announce } from '../notify'
+import { agentWords, personWords, tabOfConversation } from '../who-text'
 import { showView } from '../panels'
 import { useViewFlow } from '../view-flow'
 import { focusActiveTerminal } from '../workspace'
@@ -55,11 +63,7 @@ let pollTimer: number | undefined
 let copyTimer: number | undefined
 let opener: HTMLElement | null = null
 
-// What the filter controls hold; `audit.sel` is what is applied.
-const clone = (sel: Selection): Selection => ({ ...sel, kinds: [...sel.kinds] })
-const draft = reactive<Selection>(clone(audit.sel))
-const filtersOpen = ref(true)
-let filtersTouched = false
+const moreOpen = ref(false)
 let announceResult = false
 
 const OUTCOMES = ['ok', 'failed', 'refused', 'held'] as const
@@ -75,13 +79,11 @@ const outcomeText = (o: string | null) => (o ? t(`audit.outcome.${o}`) : '')
 
 const when = (ts: string) => logTime(ts)
 
-const cliText = (cli: string) => (te(`agent.cli.${cli}`) ? t(`agent.cli.${cli}`) : cli)
-
 function who(r: AuditRecord): string {
   const w = whoOf(r, audit.facets)
-  if (w.kind === 'user') return t('audit.who.user')
+  if (w.kind === 'user') return personWords(t, r.user)
   if (w.kind === 'application') return t('audit.who.application')
-  return w.cli ? t('audit.who.agent', { cli: cliText(w.cli), id: w.id }) : t('audit.who.agentUnknown', { id: w.id })
+  return agentWords(t, te, w.cli, w.id)
 }
 
 /** The same text in parts, with an agent's conversation id apart: the cell sets the id as one unbreakable word, so a
@@ -90,9 +92,21 @@ function whoParts(r: AuditRecord): { before: string; id: string; after: string }
   const w = whoOf(r, audit.facets)
   if (w.kind !== 'agent') return { before: who(r), id: '', after: '' }
   const mark = '\u0000'
-  const text = w.cli ? t('audit.who.agent', { cli: cliText(w.cli), id: mark }) : t('audit.who.agentUnknown', { id: mark })
+  const text = agentWords(t, te, w.cli, mark)
   const at = text.indexOf(mark)
   return at < 0 ? { before: who(r), id: '', after: '' } : { before: text.slice(0, at), id: w.id, after: text.slice(at + mark.length) }
+}
+
+/** Up to this many characters the name of a server stays on one line: a break after a hyphen reads as another name. */
+const PLACE_WHOLE = 24
+
+/** What stands in the server's column. A record that names no server says which session it belongs to, when it does, and
+ *  otherwise nothing: the column never guesses. `word` tells what the name is when it is not a server's. */
+function place(r: AuditRecord): { name: string; word: string } | null {
+  const a: About | null = aboutOf(r)
+  if (a) return { name: a.name, word: a.kind === 'host' ? '' : t(`audit.about.${a.kind}`) }
+  const session = sessionOf(r)
+  return session ? { name: session, word: t('audit.about.session') } : null
 }
 
 const isSecret = (r: AuditRecord) => r.kind === 'secret_detected'
@@ -104,9 +118,18 @@ const word = (group: string, v: unknown) => (typeof v === 'string' && te(`audit.
 const isUnchecked = (r: AuditRecord) => isSecret(r) && String(r.data?.rule ?? '').startsWith('hook.unchecked.')
 
 /** A sentence of the interface, or text of the record itself (a command, a tool's arguments), which is set as code. */
-function summary(r: AuditRecord): { text: string; code: boolean } {
+function summary(r: AuditRecord): { text: string; code: boolean; note?: string } {
+  // A command that the core ran itself: the command, and in words when it gave no answer.
+  if (r.kind === 'kb_local_command') return { text: summaryOf(r), code: true, note: localNote(r) }
   const s = sentence(r)
   return s === null ? { text: summaryOf(r), code: true } : { text: s, code: false }
+}
+
+function localNote(r: AuditRecord): string | undefined {
+  const d = r.data ?? {}
+  if (d.timed_out === true) return t('audit.local.timeout')
+  if (typeof d.outcome !== 'string' || d.outcome === 'ok') return undefined
+  return te(`audit.local.${d.outcome}`) ? t(`audit.local.${d.outcome}`) : t('audit.local.failed')
 }
 
 /** A text of a record cut at a word to about one line of the summary column, with an ellipsis when it was cut. */
@@ -155,6 +178,17 @@ function sentence(r: AuditRecord): string | null {
     // The count and the first warning, cut to a line; every warning is in the record's details.
     const first = clip(partsText(warningParts(t, String(d.warnings[0]))))
     return d.warnings.length === 1 ? t('audit.summary.launchWarning', { first }) : t('audit.summary.launchWarnings', { n: d.warnings.length, first })
+  }
+  if (r.kind === 'kb_cluster_linked' && typeof d.context === 'string') return t('audit.summary.clusterLinked', { context: d.context, config: String(d.config ?? '') })
+  if ((r.kind === 'kb_cluster_placed' || r.kind === 'kb_scope_extended') && typeof d.system === 'string') {
+    const namespaces = Array.isArray(d.namespaces) ? d.namespaces.join(', ') : ''
+    if (r.kind === 'kb_scope_extended') return t('audit.summary.scopeExtended', { system: d.system, namespaces })
+    return namespaces ? t('audit.summary.clusterPlaced', { system: d.system, namespaces }) : t('audit.summary.clusterPlacedWhole', { system: d.system })
+  }
+  if (r.kind === 'kb_account_linked' && typeof d.profile === 'string') return t('audit.summary.accountLinked', { profile: d.profile, region: String(d.region ?? '') })
+  if (r.kind === 'kb_collected' && typeof d.run === 'number') {
+    const n = (v: unknown) => (typeof v === 'number' ? v : 0)
+    return t('audit.summary.collected', { run: d.run, added: n(d.added), failed: n(d.failed) })
   }
   if (r.kind === 'ssh_su' && typeof d.outcome === 'string') {
     return t('audit.summary.su', { account: String(d.account ?? ''), host: String(d.host ?? ''), outcome: word('suOutcome', d.outcome) })
@@ -213,42 +247,117 @@ function toTop(): void {
   scroller.value?.focus({ preventScroll: true })
 }
 
+// ---- the filters
+
 const applied = computed(() => JSON.stringify(audit.sel))
-/** How many filters are applied. */
+
+const conversationLabel = (id: string): string => {
+  const w = whoOf({ conversation: id, data: {} } as unknown as AuditRecord, audit.facets)
+  return w.kind === 'agent' ? agentWords(t, te, w.cli, w.id) : id
+}
+/** The conversations of agents, the latest first: an agent at work by its tab, an earlier one by when it was last heard. */
+const conversations = computed(() => {
+  const list = (audit.facets?.conversations ?? []).map((c) => {
+    const tab = tabOfConversation(c.id)
+    return { id: c.id, label: tab ? t('audit.filter.agentTab', { agent: conversationLabel(c.id), tab }) : t('audit.filter.agentLast', { agent: conversationLabel(c.id), at: logTime(c.last) }) }
+  })
+  const chosen = audit.sel.conversation
+  if (chosen && !list.some((c) => c.id === chosen)) list.unshift({ id: chosen, label: conversationLabel(chosen) })
+  return list
+})
+const servers = computed(() => {
+  const list = (audit.facets?.servers ?? []).map((s) => s.server)
+  const chosen = audit.sel.server
+  if (chosen && !list.includes(chosen) && !audit.places[chosen]) list.unshift(chosen)
+  return list
+})
+/** Clusters and accounts: their records name them by the registry's id. */
+const otherPlaces = computed(() =>
+  Object.entries(audit.places)
+    .filter(([, p]) => p.kind !== 'host')
+    .map(([id, p]) => ({ id, label: t('audit.filter.placeNamed', { name: p.name, kind: t(`audit.about.${p.kind}`) }) }))
+    .sort((a, b) => a.label.localeCompare(b.label)),
+)
+const sessionLabel = (session: string) => audit.facets?.sessions.find((s) => s.name === session || s.keys.includes(session))?.name ?? session
+const sessions = computed(() => {
+  const list = (audit.facets?.sessions ?? []).map((s) => ({ value: s.name, label: s.name }))
+  const chosen = audit.sel.session
+  if (chosen && !list.some((s) => s.value === chosen)) list.unshift({ value: chosen, label: sessionLabel(chosen) })
+  return list
+})
+const PERIODS: Period[] = ['', 'hour', 'today', 'week', 'range']
+
+/** The filters behind "More filters" that are in effect, in words, each with what takes it away. */
+const more = computed(() => {
+  const s = audit.sel
+  const out: { key: string; text: string; clear: () => void }[] = []
+  const add = (key: string, value: string, clear: () => void) => out.push({ key, text: t('audit.filter.named', { filter: t(`audit.filter.${key}`), value }), clear })
+  if (s.text.trim()) add('text', s.text.trim(), () => (s.text = ''))
+  if (s.session) add('session', sessionLabel(s.session), () => (s.session = ''))
+  if (s.kinds.length) add('kind', s.kinds.length === 1 ? kindText(s.kinds[0]) : String(s.kinds.length), () => (s.kinds = []))
+  if (s.outcome) add('outcome', outcomeText(s.outcome), () => (s.outcome = ''))
+  return out
+})
+/** How many filters are in effect. */
 const appliedCount = computed(() => {
   const s = audit.sel
-  return [s.conversation, s.session, s.outcome, s.text.trim(), s.from, s.to].filter(Boolean).length + (s.kinds.length ? 1 : 0)
+  return [s.conversation, s.server, s.period === 'range' ? s.from || s.to : s.period].filter(Boolean).length + more.value.length
 })
-const dirty = computed(() => JSON.stringify(draft) !== applied.value)
 
-function apply(): void {
-  announceResult = true
-  if (dirty.value) audit.sel = clone(draft)
-  else void reload()
-}
+const agentSelect = ref<HTMLSelectElement | null>(null)
+const moreButton = ref<HTMLButtonElement | null>(null)
 
+/** Both buttons leave the page with the press: the keyboard goes on from a control next to them. */
 function resetFilters(): void {
-  announceResult = appliedCount.value > 0
-  Object.assign(draft, emptySelection())
   audit.sel = emptySelection()
+  agentSelect.value?.focus()
+}
+function clearOne(clear: () => void): void {
+  clear()
+  moreButton.value?.focus()
 }
 
 function toggleKind(kind: string, on: boolean): void {
-  const kinds = draft.kinds.filter((k) => k !== kind)
+  const kinds = audit.sel.kinds.filter((k) => k !== kind)
   if (on) kinds.push(kind)
-  draft.kinds = kinds
+  audit.sel.kinds = kinds
 }
 
-function toggleFilters(): void {
-  filtersTouched = true
-  filtersOpen.value = !filtersOpen.value
+// The text takes effect when the typing pauses, or at once with Enter and on leaving the field.
+const TYPING_MS = 300
+const text = ref(audit.sel.text)
+let typingTimer: number | undefined
+function applyText(): void {
+  window.clearTimeout(typingTimer)
+  if (text.value.trim() !== audit.sel.text.trim()) audit.sel.text = text.value
+}
+function onTextInput(): void {
+  window.clearTimeout(typingTimer)
+  typingTimer = window.setTimeout(applyText, TYPING_MS)
 }
 
-const conversations = computed(() => audit.facets?.conversations ?? [])
-const conversationLabel = (c: { id: string; cli: string | null }) => {
-  const w = whoOf({ conversation: c.id, data: {} } as unknown as AuditRecord, audit.facets)
-  return w.kind === 'agent' ? (w.cli ? t('audit.who.agent', { cli: cliText(w.cli), id: w.id }) : t('audit.who.agentUnknown', { id: w.id })) : c.id
+// The exact range. A field holds a time only when all of it is filled in; what cannot be read as one is said under the
+// field and changes nothing, and neither does a range that ends before it begins.
+type Edge = 'from' | 'to'
+const range = ref<Record<Edge, string>>({ from: audit.sel.from, to: audit.sel.to })
+const rangeError = ref<Record<Edge, string | null>>({ from: null, to: null })
+function onRange(edge: Edge, e: Event): void {
+  const field = e.target as HTMLInputElement
+  range.value[edge] = field.value
+  const unreadable = field.validity.badInput || (field.value !== '' && Number.isNaN(new Date(field.value).getTime()))
+  rangeError.value = { ...rangeError.value, [edge]: unreadable ? t('audit.filter.unreadable') : null }
+  if (unreadable) return
+  const { from, to } = range.value
+  const other: Edge = edge === 'from' ? 'to' : 'from'
+  if (from && to && new Date(from) > new Date(to)) {
+    rangeError.value = { ...rangeError.value, [edge]: t('audit.filter.backwards') }
+    return
+  }
+  if (rangeError.value[other] === t('audit.filter.backwards')) rangeError.value = { ...rangeError.value, [other]: null }
+  Object.assign(audit.sel, { from, to })
 }
+
+// ---- the check of the log's chain
 
 const integrity = computed(() => {
   const v = audit.verify
@@ -261,16 +370,16 @@ const integrity = computed(() => {
     const kind = r.kind ?? ''
     return { state: 'problem', text: t('audit.integrity.problem', { record: r.record ?? 0, kind: te(`audit.problem.${kind}`) ? t(`audit.problem.${kind}`) : kind }) }
   }
-  const stale = audit.headSeq > r.last_seq ? t('audit.integrity.grown') : ''
-  return { state: 'ok', text: t('audit.integrity.ok', { count: r.count, head: r.last_hash || '-' }) + stale }
+  return { state: 'ok', text: t('audit.integrity.ok', { count: r.count, head: r.last_hash || '-' }) }
 })
-const INTEGRITY: Record<string, { tone: 'success' | 'danger' | 'neutral'; icon: IconName }> = {
-  ok: { tone: 'success', icon: 'shieldCheck' },
-  running: { tone: 'neutral', icon: 'clock' },
-  problem: { tone: 'danger', icon: 'alert' },
-  error: { tone: 'danger', icon: 'alert' },
-  idle: { tone: 'neutral', icon: 'shield' },
-}
+const broken = computed(() => integrity.value.state === 'problem' || integrity.value.state === 'error')
+/** Records written after the check: it says nothing about them. */
+const grown = computed(() => integrity.value.state === 'ok' && audit.headSeq > (audit.verify.result?.last_seq ?? 0))
+const integrityWord = computed(() => {
+  if (broken.value) return t('audit.integrity.word.failed')
+  if (integrity.value.state !== 'ok') return t('audit.integrity.word.running')
+  return t('audit.integrity.word.ok', { at: timeOfDay(audit.verify.at ?? Date.now()) })
+})
 
 function close(): void {
   const back = opener
@@ -284,6 +393,8 @@ function close(): void {
 function onKey(e: KeyboardEvent): void {
   if (e.key !== 'Escape' || e.defaultPrevented) return
   if ((e.target as HTMLElement).closest('dialog, [popover], .popover-panel')) return
+  // An open panel goes first, also while the keyboard is on the button that opened it.
+  if (viewEl.value?.querySelector('.popover-anchor > [aria-expanded="true"]')) return
   e.preventDefault()
   close()
 }
@@ -297,8 +408,7 @@ watch(
     if (!open) return
     opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
     expanded.value = new Set()
-    // The fields start folded in a compact window (the number is the shell's, views.css); the user's choice stays.
-    if (!filtersTouched) filtersOpen.value = window.matchMedia('(min-width: 70.01em)').matches
+    void loadPlaces()
     void loadFacets()
     void reload()
     void runVerify()
@@ -308,14 +418,20 @@ watch(
   { immediate: true },
 )
 
-// The applied filter changed (Apply, Clear, or an Audit action of the sessions panel): the controls show it and the
-// first page is read again.
+// A filter changed, here or by an Audit action of another view: the first page is read again, and the fields that keep
+// what is typed show what is in effect.
 watch(applied, () => {
-  Object.assign(draft, clone(audit.sel))
+  const s = audit.sel
+  if (s.text.trim() !== text.value.trim()) text.value = s.text
+  if (s.from !== range.value.from || s.to !== range.value.to) {
+    range.value = { from: s.from, to: s.to }
+    rangeError.value = { from: null, to: null }
+  }
+  announceResult = true
   if (audit.open) void reload()
 })
 
-// After the user applied or cleared the filters, the number of records found is announced once.
+// After a filter changed, the number of records found is announced once.
 watch(
   () => audit.loading,
   (loading) => {
@@ -328,6 +444,7 @@ watch(
 onBeforeUnmount(() => {
   window.clearInterval(pollTimer)
   window.clearTimeout(copyTimer)
+  window.clearTimeout(typingTimer)
 })
 </script>
 
@@ -345,55 +462,97 @@ onBeforeUnmount(() => {
   >
     <header class="view-head">
       <h2 id="audit-title" ref="heading" tabindex="-1"><Icon name="list" />{{ t('audit.title') }}</h2>
-      <p class="integrity" :data-tone="INTEGRITY[integrity.state].tone" role="status">
-        <Icon :name="INTEGRITY[integrity.state].icon" />
-        <span data-testid="audit-integrity" :data-state="integrity.state">{{ integrity.text }}</span>
-      </p>
       <div class="actions">
-        <button type="button" class="btn btn-sm" data-testid="audit-verify" :aria-disabled="audit.verify.running" @click="audit.verify.running || runVerify()">
-          <Icon name="refresh" />{{ t('audit.verifyAgain') }}
-        </button>
+        <PopoverPanel id="audit-integrity-panel" class="audit-integrity" button-class="btn btn-sm btn-quiet" button-testid="audit-integrity-toggle">
+          <template #button><Icon :name="broken ? 'alert' : integrity.state === 'ok' ? 'shieldCheck' : 'clock'" />{{ integrityWord }}</template>
+          <p class="integrity-text" data-testid="audit-integrity" :data-state="integrity.state">{{ integrity.text }}</p>
+          <p v-if="grown" class="integrity-text">{{ t('audit.integrity.grown') }}</p>
+          <p class="field-hint">{{ t('audit.integrity.hint') }}</p>
+          <button type="button" class="btn btn-sm" data-testid="audit-verify" :aria-disabled="audit.verify.running" @click="audit.verify.running || runVerify()">
+            <Icon name="refresh" />{{ t('audit.verifyAgain') }}
+          </button>
+        </PopoverPanel>
         <button v-tip="withKeys(t('audit.close'), 'audit')" type="button" class="btn btn-sm btn-quiet" data-testid="audit-close" @click="close()">
           <Icon name="x" />{{ t('audit.close') }}
         </button>
       </div>
     </header>
 
-    <form role="search" :aria-label="t('audit.filter.title')" data-testid="audit-filters" novalidate @submit.prevent="apply()">
-      <div class="filter-bar">
-        <button
-          type="button"
-          class="btn btn-sm"
-          :aria-expanded="filtersOpen"
-          aria-controls="audit-filter-fields"
-          data-testid="audit-filters-toggle"
-          @click="toggleFilters()"
-        >
-          <Icon name="filter" />{{ t('audit.filter.title') }}<Icon :name="filtersOpen ? 'chevronDown' : 'chevronRight'" />
-        </button>
-        <span class="muted" data-testid="audit-filter-state" :data-applied="appliedCount" :data-dirty="dirty">
-          {{ dirty ? t('audit.filter.changed') : appliedCount ? t('audit.filter.active', { n: appliedCount }) : t('audit.filter.none') }}
-        </span>
-        <button type="button" class="btn btn-quiet btn-sm" data-testid="audit-filter-reset" @click="resetFilters()">{{ t('audit.filter.reset') }}</button>
-      </div>
-      <div v-show="filtersOpen" id="audit-filter-fields" class="filters">
-        <FormField id="audit-filter-text" class="field-wide" :label="t('audit.filter.text')">
-          <input id="audit-filter-text" v-model="draft.text" name="audit-text" type="search" class="input" data-testid="audit-filter-text" autocomplete="off" spellcheck="false" />
-        </FormField>
+    <p v-if="broken" class="message" data-tone="danger" role="alert" data-testid="audit-broken">
+      <Icon name="alert" /><span>{{ integrity.text }}</span>
+    </p>
+
+    <form class="audit-filters" role="search" :aria-label="t('audit.filter.title')" data-testid="audit-filters" novalidate @submit.prevent="applyText()">
+      <div class="audit-first">
         <FormField id="audit-filter-conversation" :label="t('audit.filter.agent')">
           <span class="select-wrap">
-            <select id="audit-filter-conversation" v-model="draft.conversation" name="audit-agent" class="input" data-testid="audit-filter-conversation">
-              <option value="">{{ t('audit.filter.all') }}</option>
-              <option v-for="c in conversations" :key="c.id" :value="c.id">{{ conversationLabel(c) }}</option>
+            <select id="audit-filter-conversation" ref="agentSelect" v-model="audit.sel.conversation" name="audit-agent" class="input" :data-set="Boolean(audit.sel.conversation)" data-testid="audit-filter-conversation">
+              <option value="">{{ t('audit.filter.anyAgent') }}</option>
+              <option v-for="c in conversations" :key="c.id" :value="c.id">{{ c.label }}</option>
             </select>
             <Icon name="chevronDown" />
           </span>
         </FormField>
+        <FormField id="audit-filter-server" :label="t('audit.filter.server')">
+          <span class="select-wrap">
+            <select id="audit-filter-server" v-model="audit.sel.server" name="audit-server" class="input" :data-set="Boolean(audit.sel.server)" data-testid="audit-filter-server">
+              <option value="">{{ t('audit.filter.anyServer') }}</option>
+              <option v-for="s in servers" :key="s" :value="s">{{ s }}</option>
+              <optgroup v-if="otherPlaces.length" :label="t('audit.filter.otherPlaces')">
+                <option v-for="p in otherPlaces" :key="p.id" :value="p.id">{{ p.label }}</option>
+              </optgroup>
+            </select>
+            <Icon name="chevronDown" />
+          </span>
+        </FormField>
+        <FormField id="audit-filter-period" :label="t('audit.filter.time')">
+          <span class="select-wrap">
+            <select id="audit-filter-period" v-model="audit.sel.period" name="audit-period" class="input" :data-set="Boolean(audit.sel.period)" data-testid="audit-filter-period">
+              <option v-for="p in PERIODS" :key="p" :value="p">{{ t(`audit.period.${p || 'any'}`) }}</option>
+            </select>
+            <Icon name="chevronDown" />
+          </span>
+        </FormField>
+        <button
+          ref="moreButton"
+          type="button"
+          class="btn audit-more"
+          :aria-expanded="moreOpen"
+          aria-controls="audit-filter-fields"
+          data-testid="audit-filters-toggle"
+          @click="moreOpen = !moreOpen"
+        >
+          <Icon name="filter" />{{ t('audit.filter.more') }}<Icon :name="moreOpen ? 'chevronDown' : 'chevronRight'" />
+        </button>
+      </div>
+      <div v-if="audit.sel.period === 'range'" class="audit-range" data-testid="audit-range">
+        <FormField v-for="edge in ['from', 'to'] as const" :id="`audit-filter-${edge}`" :key="edge" v-slot="{ invalid }" :label="t(`audit.filter.${edge}`)" :error="rangeError[edge]" :error-testid="`audit-filter-${edge}-error`">
+          <input
+            :id="`audit-filter-${edge}`"
+            :value="range[edge]"
+            :name="`audit-${edge}`"
+            type="datetime-local"
+            class="input"
+            :aria-invalid="invalid"
+            :aria-describedby="`${rangeError[edge] ? `audit-filter-${edge}-error ` : ''}audit-filter-dates-hint`"
+            :data-testid="`audit-filter-${edge}`"
+            @change="onRange(edge, $event)"
+          />
+        </FormField>
+        <!-- The date fields are the system's own controls: their empty pattern ("mm/dd/yyyy", "dd.mm.rrrr") comes from
+             the system's regional settings and the page cannot translate it. A persistent hint says so, instead of a
+             placeholder of our own (forms/forms: format instructions in helper text tied with aria-describedby). -->
+        <p id="audit-filter-dates-hint" class="field-hint" data-testid="audit-filter-dates-hint">{{ t('audit.filter.datesHint') }}</p>
+      </div>
+      <div v-show="moreOpen" id="audit-filter-fields" class="filters">
+        <FormField id="audit-filter-text" class="field-wide" :label="t('audit.filter.text')">
+          <input id="audit-filter-text" v-model="text" name="audit-text" type="search" class="input" data-testid="audit-filter-text" autocomplete="off" spellcheck="false" @input="onTextInput()" @change="applyText()" />
+        </FormField>
         <FormField id="audit-filter-session" :label="t('audit.filter.session')">
           <span class="select-wrap">
-            <select id="audit-filter-session" v-model="draft.session" name="audit-session" class="input" data-testid="audit-filter-session">
+            <select id="audit-filter-session" v-model="audit.sel.session" name="audit-session" class="input" data-testid="audit-filter-session">
               <option value="">{{ t('audit.filter.all') }}</option>
-              <option v-for="s in audit.facets?.sessions ?? []" :key="s.name" :value="s.name">{{ s.name }}</option>
+              <option v-for="s in sessions" :key="s.value" :value="s.value">{{ s.label }}</option>
             </select>
             <Icon name="chevronDown" />
           </span>
@@ -402,8 +561,7 @@ onBeforeUnmount(() => {
           <span id="audit-kinds-label" class="field-label">{{ t('audit.filter.kind') }}</span>
           <PopoverPanel id="audit-kinds" button-class="input select-like" labelledby="audit-kinds-label">
             <template #button>
-              <span>{{ draft.kinds.length ? t('audit.filter.kindsChosen', { n: draft.kinds.length }) : t('audit.filter.all') }}</span>
-              <span v-if="draft.kinds.length" class="visually-hidden" data-testid="audit-kinds-count">{{ draft.kinds.length }}</span>
+              <span>{{ audit.sel.kinds.length ? t('audit.filter.kindsChosen', { n: audit.sel.kinds.length }) : t('audit.filter.all') }}</span>
               <Icon name="chevronDown" />
             </template>
             <fieldset class="kind-list">
@@ -411,7 +569,7 @@ onBeforeUnmount(() => {
               <label v-for="k in audit.facets?.kinds ?? []" :key="k.kind" class="choice">
                 <input
                   type="checkbox"
-                  :checked="draft.kinds.includes(k.kind)"
+                  :checked="audit.sel.kinds.includes(k.kind)"
                   :data-testid="`audit-kind-${k.kind}`"
                   @change="toggleKind(k.kind, ($event.target as HTMLInputElement).checked)"
                 />
@@ -423,26 +581,22 @@ onBeforeUnmount(() => {
         </div>
         <FormField id="audit-filter-outcome" :label="t('audit.filter.outcome')">
           <span class="select-wrap">
-            <select id="audit-filter-outcome" v-model="draft.outcome" name="audit-outcome" class="input" data-testid="audit-filter-outcome">
+            <select id="audit-filter-outcome" v-model="audit.sel.outcome" name="audit-outcome" class="input" data-testid="audit-filter-outcome">
               <option value="">{{ t('audit.filter.all') }}</option>
               <option v-for="o in OUTCOMES" :key="o" :value="o">{{ t(`audit.outcome.${o}`) }}</option>
             </select>
             <Icon name="chevronDown" />
           </span>
         </FormField>
-        <FormField id="audit-filter-from" :label="t('audit.filter.from')">
-          <input id="audit-filter-from" v-model="draft.from" name="audit-from" type="datetime-local" class="input" aria-describedby="audit-filter-dates-hint" data-testid="audit-filter-from" />
-        </FormField>
-        <FormField id="audit-filter-to" :label="t('audit.filter.to')">
-          <input id="audit-filter-to" v-model="draft.to" name="audit-to" type="datetime-local" class="input" aria-describedby="audit-filter-dates-hint" data-testid="audit-filter-to" />
-        </FormField>
-        <div class="filters-end">
-          <button type="submit" class="btn btn-primary" data-testid="audit-filter-apply"><Icon name="filter" />{{ t('audit.filter.apply') }}</button>
-        </div>
-        <!-- The date fields are the system's own controls: their empty pattern ("mm/dd/yyyy", "dd.mm.rrrr") comes from
-             the system's regional settings and the page cannot translate it. A persistent hint says so, instead of a
-             placeholder of our own (forms/forms: format instructions in helper text tied with aria-describedby). -->
-        <p id="audit-filter-dates-hint" class="field-hint filters-note" data-testid="audit-filter-dates-hint">{{ t('audit.filter.datesHint') }}</p>
+      </div>
+      <div v-show="appliedCount" class="filter-bar" data-testid="audit-filter-state" :data-applied="appliedCount">
+        <span class="muted">{{ t('audit.filter.active', { n: appliedCount }) }}</span>
+        <template v-if="!moreOpen">
+          <button v-for="f in more" :key="f.key" type="button" class="btn btn-sm audit-chip" :aria-label="t('audit.filter.remove', { filter: f.text })" :data-testid="`audit-chip-${f.key}`" @click="clearOne(f.clear)">
+            <span>{{ f.text }}</span><Icon name="x" />
+          </button>
+        </template>
+        <button type="button" class="btn btn-quiet btn-sm" data-testid="audit-filter-reset" @click="resetFilters()">{{ t('audit.filter.reset') }}</button>
       </div>
     </form>
 
@@ -462,13 +616,13 @@ onBeforeUnmount(() => {
       <button v-if="audit.waiting.length" type="button" class="btn btn-primary btn-sm waiting" data-testid="audit-waiting" @click="toTop()">
         <Icon name="arrowUp" />{{ t('audit.waiting', { n: audit.waiting.length }) }}
       </button>
-      <table class="data-table" data-testid="audit-table">
+      <table class="data-table audit-table" data-testid="audit-table">
         <caption class="visually-hidden">{{ t('audit.title') }}</caption>
         <thead>
           <tr>
             <th scope="col">{{ t('audit.col.time') }}</th>
             <th scope="col">{{ t('audit.col.who') }}</th>
-            <th scope="col">{{ t('audit.col.session') }}</th>
+            <th scope="col">{{ t('audit.col.server') }}</th>
             <th scope="col">{{ t('audit.col.kind') }}</th>
             <th scope="col">{{ t('audit.col.summary') }}</th>
             <th scope="col">{{ t('audit.col.outcome') }}</th>
@@ -484,11 +638,14 @@ onBeforeUnmount(() => {
               :data-seq="r.seq"
               :data-kind="r.kind"
               :data-outcome="outcomeOf(r) ?? ''"
+              :data-session="sessionOf(r)"
               @click="onRowClick(r.seq)"
             >
               <td :data-label="t('audit.col.time')" class="cell-fixed" data-testid="audit-time" :title="r.ts">{{ when(r.ts) }}</td>
               <td :data-label="t('audit.col.who')" data-testid="audit-who"><template v-for="p in [whoParts(r)]" :key="r.seq">{{ p.before }}<span v-if="p.id" class="who-id">{{ p.id }}</span>{{ p.after }}</template></td>
-              <td :data-label="t('audit.col.session')" class="cell-fixed" data-testid="audit-session" :data-empty="!sessionOf(r)"><code v-if="sessionOf(r)">{{ sessionOf(r) }}</code></td>
+              <td :data-label="t('audit.col.server')" class="audit-place" data-testid="audit-server" :data-empty="!place(r)">
+                <template v-for="p in [place(r)]" :key="r.seq"><template v-if="p"><span v-if="p.word" class="muted">{{ `${p.word} ` }}</span><span :class="{ 'place-whole': p.name.length <= PLACE_WHOLE }">{{ p.name }}</span></template></template>
+              </td>
               <td :data-label="t('audit.col.kind')">
                 <span class="kind-cell">
                   <button
@@ -503,8 +660,7 @@ onBeforeUnmount(() => {
                 </span>
               </td>
               <td :data-label="t('audit.col.summary')" class="summary-cell" data-testid="audit-summary" :data-empty="!summary(r).text">
-                <code v-if="summary(r).code">{{ summary(r).text }}</code>
-                <template v-else>{{ summary(r).text }}</template>
+                <template v-for="s in [summary(r)]" :key="r.seq"><code v-if="s.code">{{ s.text }}</code><template v-else>{{ s.text }}</template><span v-if="s.note" class="muted">{{ ` ${s.note}` }}</span></template>
               </td>
               <td :data-label="t('audit.col.outcome')" data-testid="audit-outcome" :data-outcome="outcomeOf(r) ?? ''" :data-empty="!outcomeOf(r)">
                 <StatusBadge v-if="outcomeOf(r)" :tone="OUTCOME[outcomeOf(r)!]?.tone ?? 'neutral'" :icon="OUTCOME[outcomeOf(r)!]?.icon">{{ outcomeText(outcomeOf(r)) }}</StatusBadge>
@@ -525,7 +681,8 @@ onBeforeUnmount(() => {
                     </button>
                     <span class="muted" role="status">{{ copied === r.seq ? t('audit.copied') : '' }}</span>
                   </div>
-                  <pre data-testid="audit-json">{{ rawJson(r) }}</pre>
+                  <!-- The same record once more, for those who want it as the log holds it. -->
+                  <details><summary>{{ t('audit.json') }}</summary><pre data-testid="audit-json">{{ rawJson(r) }}</pre></details>
                 </div>
               </td>
             </tr>
@@ -538,6 +695,7 @@ onBeforeUnmount(() => {
         <span class="muted" data-testid="audit-count" :data-count="audit.rows.length">{{ t('audit.count', { n: audit.rows.length }) }}</span>
         <button v-if="audit.nextBefore !== null" type="button" class="btn btn-sm" :aria-disabled="audit.loading" data-testid="audit-older" @click="audit.loading || loadOlder()">{{ t('audit.older') }}</button>
         <span v-if="audit.partial && audit.nextBefore !== null" class="muted" data-testid="audit-partial">{{ t('audit.partial') }}</span>
+        <span v-if="audit.sel.server && audit.nextBefore === null" class="muted" data-testid="audit-server-note">{{ t('audit.serverNote') }}</span>
         <span v-if="audit.nextBefore === null && audit.rows.length" class="muted" data-testid="audit-end">{{ t('audit.end') }}</span>
       </footer>
     </div>

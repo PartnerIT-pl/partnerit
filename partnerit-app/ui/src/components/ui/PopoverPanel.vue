@@ -59,7 +59,7 @@ function onToggle(e: Event): void {
 }
 
 function onKey(e: KeyboardEvent): void {
-  if (e.key !== 'Escape' || native) return
+  if (e.key !== 'Escape' || native || !open.value) return
   e.preventDefault()
   e.stopPropagation()
   hide()
@@ -72,7 +72,7 @@ void props
 </script>
 
 <template>
-  <span class="popover-anchor" :style="{ anchorName: `--${id}` }">
+  <span class="popover-anchor" :style="{ anchorName: `--${id}` }" @keydown="onKey">
     <button
       :id="`${id}-button`"
       ref="button"
@@ -94,7 +94,6 @@ void props
       :popover="native ? 'auto' : undefined"
       :hidden="native ? undefined : !open"
       @toggle="onToggle"
-      @keydown="onKey"
     >
       <slot />
     </div>

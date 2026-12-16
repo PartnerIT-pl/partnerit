@@ -177,7 +177,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-audit-dark.png">
-    <img alt="The Audit view, verified: 160 records. Among the newest: a session opened, an agent stopped, a failed su to root on web-01.example.test, a secret detected by the rule github_token whose text is not recorded, and a command held for approval, rm -rf /srv/demo-app/releases/2026-11-*, unfolded to show its fields" src="branding/screenshot-audit-light.png" width="720">
+    <img alt="The Audit view, checked when it opened, with the filters Agent, Server and Time at the top. Each row says when, who and on which server, then what happened: a session opened on web-01.example.test, an agent stopped, clipboard text refused on win-01.example.test, and an approval not accepted because the session had changed, unfolded to show its fields" src="branding/screenshot-audit-light.png" width="720">
   </picture>
 
 - **Agents remember the systems they work on.** Read-only collectors gather facts about each Linux host (over SSH)
@@ -643,8 +643,12 @@ detected. A tool output over 4 MiB is withheld from the model. The visible termi
   <img alt="The Incidents view with All selected, three shown: an output of Copilot CLI too large to check, open; the rule aws_access_key in a tmux_ssh_run result on web-01.example.test, which reached the host, seen twice, open with Confirm and Dismiss; and the rule github_token, confirmed" src="branding/screenshot-incidents-light.png" width="720">
 </picture>
 
-**Audit view.** This workstation's audit records, newest first, with filters, live updates, the raw JSON of each
-record and the verification of the hash chain. A detected secret is shown by its rule and route, never with text. A
+**Audit view.** This workstation's audit records, newest first, with live updates. Each row says when, who (an agent, you
+or PartnerIT itself) and on which server, then what happened and how it ended; a record about a cluster or a cloud account
+names that instead. Choose the agent, the server and the time at the top; text, session, kind and outcome are under "More
+filters". A choice takes effect at once, the filters in effect stay in sight, and "Clear filters" removes them all. Open a
+row for every field of its record and its JSON. The hash chain is verified when the view opens: "Verified" at the top opens
+the result and "Check again", and a failed check is a warning over the list. A detected secret is shown by its rule and route, never with text. A
 record of an SSH, RDP, VNC or web session names the server it is about (its host, for SSH and web also a port that is not the usual one;
 never a user name, path or query), so the log can be filtered by server; records written before 2026-12-16 name none. Every
 kind of record the application writes has a name in English and Polish, and a record that says something was refused or

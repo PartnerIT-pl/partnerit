@@ -1,0 +1,131 @@
+/* The audit and the incidents: what is particular to these two views (job-7qhx.21, job-7qhx.22). What they share with
+ * other views (the view's head, the table and its cards, the segmented filter) is in views.css and components.css.
+ */
+
+/* ---- audit: the filters */
+
+/* The three choices that come first, and the way to the rest. On one line while there is room; the row keeps one bottom
+   edge. */
+.audit-filters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.audit-first,
+.audit-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2) var(--space-3);
+}
+
+.audit-first > .field {
+  flex: 1 1 10rem;
+  max-inline-size: 22rem;
+}
+
+.audit-first .field > label,
+.audit-range .field > label {
+  font-size: var(--text-sm);
+}
+
+.audit-first .input,
+.audit-more,
+.audit-range .input {
+  block-size: calc(var(--target-size) + var(--space-1));
+}
+
+/* A first filter that is in effect: a stronger edge and weight, next to what it says. */
+.audit-first .input[data-set='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: var(--weight-strong);
+}
+
+/* The two ends of a range: their errors stand under them, so the row is set by its top. */
+.audit-range {
+  align-items: flex-start;
+}
+
+.audit-range > .field {
+  flex: 0 1 15rem;
+}
+
+.audit-range > .field-hint {
+  flex: 1 1 18rem;
+  align-self: center;
+  margin: 0;
+  max-inline-size: var(--measure);
+}
+
+/* A folded filter that is in effect: its button takes it away. */
+.audit-chip {
+  max-inline-size: 100%;
+  font-weight: 400;
+}
+
+.audit-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- audit: the check of the log */
+
+.audit-integrity .popover-panel {
+  inline-size: 24rem;
+  padding: var(--space-3);
+}
+
+.audit-integrity .popover-panel > p {
+  margin: 0 0 var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+/* ---- audit: the rows */
+
+/* On a wide screen the outcome stays near the record it belongs to. */
+.audit-table {
+  max-inline-size: 100rem;
+}
+
+.audit-place {
+  min-inline-size: 8rem;
+  overflow-wrap: anywhere;
+}
+
+.place-whole {
+  white-space: nowrap;
+}
+
+/* Room for "Claude Code" on one line and the conversation's id under it. */
+.audit-row > [data-testid='audit-who'] {
+  min-inline-size: 7rem;
+}
+
+.record-raw summary {
+  cursor: pointer;
+}
+
+.record-raw details {
+  inline-size: 100%;
+}
+
+/* As a card (a narrow window) a record begins with one line: when, who and on which server. These need no label. */
+@supports (container-type: inline-size) {
+  @container table (width < 50em) {
+    :root:not(.no-enhance) .data-table .audit-row > td:nth-child(-n + 3) {
+      display: inline-block;
+      padding-inline-end: 0;
+    }
+
+    :root:not(.no-enhance) .data-table .audit-row > td:nth-child(-n + 3)[data-empty='true'] {
+      display: none;
+    }
+
+    :root:not(.no-enhance) .data-table .audit-row > td:nth-child(-n + 4)::before,
+    :root:not(.no-enhance) .data-table .audit-row > td:nth-child(5)::before {
+      content: none;
+    }
+  }
+}

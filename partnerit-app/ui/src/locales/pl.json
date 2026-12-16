@@ -757,15 +757,21 @@
   },
   "audit": {
     "entry": "Audyt",
-    "title": "Audyt: co zrobili agenci i aplikacja",
+    "title": "Audyt",
     "close": "Zamknij",
     "verifyAgain": "Sprawdź ponownie",
     "integrity": {
       "running": "Sprawdzanie dziennika...",
       "ok": "Sprawdzono: {count} zapisów, ostatni skrót {head}",
-      "grown": " (dziennik urósł od tego czasu; sprawdź ponownie)",
+      "grown": "Nie obejmuje to zapisów dodanych po tym sprawdzeniu.",
       "problem": "Problem w zapisie {record}: {kind}",
-      "failed": "Nie udało się sprawdzić dziennika ({detail})"
+      "failed": "Nie udało się sprawdzić dziennika ({detail})",
+      "hint": "Każdy zapis zawiera skrót poprzedniego, więc zmieniony lub brakujący zapis wyjdzie tu na jaw.",
+      "word": {
+        "ok": "Sprawdzono {at}",
+        "running": "Sprawdzanie...",
+        "failed": "Sprawdzenie nieudane"
+      }
     },
     "problem": {
       "broken_hash": "zapis został zmieniony",
@@ -784,7 +790,7 @@
     "filter": {
       "agent": "Agent",
       "session": "Sesja",
-      "kind": "Rodzaje",
+      "kind": "Rodzaj",
       "outcome": "Wynik",
       "text": "Tekst w podsumowaniu",
       "from": "Od",
@@ -794,22 +800,32 @@
       "reset": "Wyczyść filtry",
       "title": "Filtry",
       "kindsChosen": "Wybrane: {n}",
-      "apply": "Zastosuj filtry",
-      "active": "Zastosowane: {n}",
-      "none": "Żaden filtr nie jest zastosowany.",
-      "changed": "Zmienione; jeszcze nie zastosowane."
+      "active": "Włączone filtry: {n}",
+      "server": "Serwer",
+      "time": "Czas",
+      "anyAgent": "Wszyscy",
+      "anyServer": "Dowolny serwer",
+      "otherPlaces": "Klastry i konta",
+      "placeNamed": "{name} ({kind})",
+      "agentTab": "{agent}, karta {tab}",
+      "agentLast": "{agent}, ostatnio {at}",
+      "more": "Więcej filtrów",
+      "named": "{filter}: {value}",
+      "remove": "Usuń filtr {filter}",
+      "unreadable": "Podaj pełną datę i godzinę.",
+      "backwards": "Zakres kończy się przed początkiem."
     },
     "col": {
       "time": "Czas",
       "who": "Kto",
-      "session": "Sesja",
-      "kind": "Rodzaj",
-      "summary": "Podsumowanie",
-      "outcome": "Wynik"
+      "kind": "Co się stało",
+      "summary": "Szczegóły",
+      "outcome": "Wynik",
+      "server": "Serwer"
     },
     "who": {
-      "user": "Użytkownik",
-      "application": "Aplikacja",
+      "user": "Ty",
+      "application": "PartnerIT",
       "agent": "{cli} {id}",
       "agentUnknown": "Agent {id}"
     },
@@ -1025,7 +1041,13 @@
         "tab_closed": "Zakończony przez aplikację: zamknięto jego kartę",
         "session_ended": "Zakończony przez aplikację: wylogowano albo zamknięto okno",
         "start_failed": "Uruchomienie się nie powiodło"
-      }
+      },
+      "clusterLinked": "Kontekst {context} z pliku {config}",
+      "clusterPlaced": "System {system}, przestrzenie nazw: {namespaces}",
+      "clusterPlacedWhole": "System {system}, cały klaster",
+      "scopeExtended": "System {system}, dodane przestrzenie nazw: {namespaces}",
+      "accountLinked": "Profil {profile}, region {region}",
+      "collected": "Uruchomione kolektory: {run}, nieudane: {failed}. Nowe fakty: {added}"
     },
     "copy": "Kopiuj JSON",
     "copied": "Skopiowano",
@@ -1058,7 +1080,31 @@
       "no_shell": "konto nie ma powłoki logowania",
       "ok": "udane"
     },
-    "tableLabel": "Zapisy audytu"
+    "tableLabel": "Zapisy audytu",
+    "period": {
+      "any": "Cały okres",
+      "hour": "Ostatnia godzina",
+      "today": "Dzisiaj",
+      "week": "Ostatnie 7 dni",
+      "range": "Dokładny zakres"
+    },
+    "about": {
+      "cluster": "klaster",
+      "cloud_account": "konto",
+      "id": "host",
+      "session": "sesja"
+    },
+    "local": {
+      "timeout": "Brak odpowiedzi na czas.",
+      "not_readable": "To konto nie ma prawa odczytu.",
+      "not_found": "Nie ma tam tego obiektu.",
+      "login_expired": "Logowanie wygasło.",
+      "needs_person": "Czeka na Twoje logowanie.",
+      "unreachable": "Brak połączenia.",
+      "failed": "Polecenie się nie powiodło."
+    },
+    "json": "Jako JSON",
+    "serverNote": "Zapisy sprzed 2026-12-16 nie podają serwera, dlatego nie ma ich na tej liście."
   },
   "sync": {
     "entry": "Synchronizacja",
