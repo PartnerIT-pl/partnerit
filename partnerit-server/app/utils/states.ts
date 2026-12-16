@@ -62,6 +62,18 @@ const LOOKS: Record<string, Record<string, Look>> = {
     intact: look('success', 'link'),
     broken: look('danger', 'link-break'),
   },
+  // The login of a core to a cluster or an account, as it was at the last check.
+  bindingState: {
+    ok: look('success', 'check-circle'),
+    login_expired: look('warning', 'clock'),
+    unreachable: look('warning', 'x-circle'),
+    moved: look('danger', 'alert'),
+    ambiguous: look('warning', 'question'),
+  },
+  recordIdentity: {
+    confirmed: look('success', 'check-circle'),
+    not_confirmed: look('warning', 'question'),
+  },
   confidence: {
     read: look('neutral', 'check'),
     to_confirm: look('warning', 'question'),

@@ -6,6 +6,6 @@ import { listSystems } from '../../../../lib/manager/knowledge'
 //   order (default desc), page, limit (1 to 200; default 50).
 // Answer: {"v":1, "items":[{system_id, name, prefix, area, collision (the prefix is used by another system; from the registry stream, false when the
 //   registry has no such system), unassigned (true for the id 00000000-0000-0000-0000-000000000000, which the application
-//   uses for hosts without a system and for areas), first_seen_at, last_seen_at, hosts, current_facts, documents, notes}],
+//   uses for hosts without a system and for areas), first_seen_at, last_seen_at, hosts (machines), records (clusters and cloud accounts), current_facts, documents, notes}],
 //   page, limit, total, sort, order}. Older applications upload no registry: their systems have no name, and a page shows the id.
 export default defineEventHandler((event) => manage(event, (scope) => listSystems(scope, getQuery(event))))

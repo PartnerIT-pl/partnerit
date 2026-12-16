@@ -5,17 +5,15 @@
 // own entry, the host's configuration, a successful connection, an agent) with their dates and bases open in place, with
 // the value that won marked. The marks: values that differ between sources, an entry a collector no longer finds in the
 // host's configuration, an entry that rests only on an agent's word or an unconfirmed collector, and one the person retired.
-import type { AccessEntry, HostAccess } from '~/utils/api-types'
+import type { HostAccess } from '~/utils/api-types'
 
 defineProps<{ hosts: HostAccess[] }>()
 const { t, te, n } = useI18n()
 
 const protocol = (name: string) => (te(`knowledge.channel.${name}`) ? t(`knowledge.channel.${name}`) : name)
-/** A source's value counts as the winner of its field when it is the first one listed for that field. */
 /** The icon of a source kind, next to its words: a person, the host's own configuration, a connection, an agent's suggestion. */
 const KIND_ICON = { person: 'user', configuration: 'device', connection: 'link', agent: 'question' } as const
 const kindIcon = (kind: string) => KIND_ICON[kind as keyof typeof KIND_ICON] ?? 'info'
-const winners = (entry: AccessEntry) => new Set(entry.sources.filter((s, i, all) => all.findIndex((o) => o.field === s.field) === i).map((s) => s.fact_id))
 </script>
 
 <template>
@@ -72,21 +70,7 @@ const winners = (entry: AccessEntry) => new Set(entry.sources.filter((s, i, all)
               </span>
             </td>
             <td :data-label="t('knowledge.access.sources')">
-              <details class="disclosure">
-                <summary>{{ t('knowledge.access.sourcesCount', { n: n(entry.sources.length) }) }}</summary>
-                <ul class="plain-list">
-                  <li v-for="source in entry.sources" :key="source.fact_id">
-                    <code>{{ source.field }}</code> <FactValue :value="source.value" />
-                    <span class="cell-sub">
-                      {{ t(`knowledge.access.kind.${source.kind}`) }}<template v-if="source.kind === 'person' || source.kind === 'agent'"> ({{ source.author }})</template>,
-                      <TimeUtc :value="source.date" minutes />
-                      <template v-if="winners(entry).has(source.fact_id)">, {{ t('knowledge.access.wins') }}</template>
-                      <template v-if="source.gone_at">, {{ t('knowledge.access.outdated', { when: utcTime(source.gone_at, false) }) }}</template>
-                    </span>
-                    <span v-if="source.basis" class="cell-sub"><span class="fact-value">{{ source.basis }}</span></span>
-                  </li>
-                </ul>
-              </details>
+              <AccessSources :entry="entry" />
             </td>
           </tr>
         </template>

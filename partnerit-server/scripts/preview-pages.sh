@@ -11,14 +11,15 @@
 #   npm run preview:pages -- code <name>  address, fake password and current code of a preview account (admin, manager,
 #                                         operatorA, operatorB, lead, banned)
 #
-# The container is named partnerit-preview-pg and published on 127.0.0.1 only. Builds and servers run through
+# The container is named partnerit-preview-pg and published on 127.0.0.1 only; PREVIEW_PG, PREVIEW_PG_PORT and PREVIEW_PORT
+# give another name and other ports, for a preview beside one of another checkout. Builds and servers run through
 # scripts/run-limited.sh (memory cap; the build also waits for the workstation's heavy-build lock).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(cd .. && pwd)
-PG=partnerit-preview-pg
-PG_PORT=54893
-PORT_EN=38493
+PG=${PREVIEW_PG:-partnerit-preview-pg}
+PG_PORT=${PREVIEW_PG_PORT:-54893}
+PORT_EN=${PREVIEW_PORT:-38493}
 DIR="$PWD/tmp/preview"   # git-ignored: the state of the running preview, the server logs
 STATE="$DIR/state.json"
 
@@ -55,7 +56,7 @@ stop_servers() {
 cleanup() {
   trap - EXIT INT TERM
   stop_servers
-  docker stop "$PG" >/dev/null 2>&1   # started with --rm: stopping removes it
+  docker rm -fv "$PG" >/dev/null 2>&1   # with its data volume
   rm -f "$DIR/pid" "$STATE" "$DIR/admin-totp"
   echo "# preview stopped"
 }
@@ -72,7 +73,7 @@ unset NODE_ENV
 
 echo "# starting PostgreSQL ($PG, 127.0.0.1:$PG_PORT)"
 docker stop "$PG" >/dev/null 2>&1
-docker run -d --rm --name "$PG" -p "127.0.0.1:$PG_PORT:5432" -e POSTGRES_PASSWORD=preview-only-fake-pg-password -e POSTGRES_DB=partnerit_preview postgres:17-alpine >/dev/null || { echo "PostgreSQL did not start"; exit 1; }
+docker run -d --rm --memory 512m --name "$PG" -p "127.0.0.1:$PG_PORT:5432" -e POSTGRES_PASSWORD=preview-only-fake-pg-password -e POSTGRES_DB=partnerit_preview postgres:17-alpine >/dev/null || { echo "PostgreSQL did not start"; exit 1; }
 # Over TCP, not the Unix socket: see the same wait in tests/fixture.sh (the image's temporary initialisation server).
 for _ in $(seq 1 60); do docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -d partnerit_preview >/dev/null 2>&1 && break; sleep 0.5; done
 docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -d partnerit_preview >/dev/null 2>&1 || { echo "PostgreSQL is not ready"; exit 1; }

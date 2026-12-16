@@ -5,6 +5,7 @@ import type { AuditDetail, AuditRow, Page } from '~/utils/api-types'
 
 const { t, n } = useI18n()
 const label = useLabel()
+const { targetKind } = useDirectory()
 const route = useRoute()
 const device = computed(() => param(route.params.device))
 const number = computed(() => param(route.params.number))
@@ -81,7 +82,7 @@ const prevHash = computed(() => (typeof data.value?.payload?.prev === 'string' ?
             <dd><template v-if="record.user">{{ record.user }}</template><NoValue v-else /></dd>
             <dt>{{ t('common.system') }}</dt>
             <dd><SystemRef :id="record.system" :name="record.system_name" /></dd>
-            <dt>{{ t('common.host') }}</dt>
+            <dt>{{ targetKind(record.host) ? t(`knowledge.kind.${targetKind(record.host)}`) : t('common.host') }}</dt>
             <dd><HostRef :id="record.host" :name="record.host_name" /></dd>
             <dt>{{ t('audit.server') }}</dt>
             <dd><code v-if="record.server">{{ record.server }}</code><NoValue v-else /></dd>

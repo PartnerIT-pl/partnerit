@@ -9,12 +9,14 @@
 // The ways into the hosts (the access entries: SSH, RDP, VNC and web panels) are listed in their own section, read-only
 // (GET .../systems/<system>/access), each with its sources and the marks of a conflict, an outdated or an unconfirmed entry.
 // A host may be in several systems: the other systems of each host (`system_ids`, `shared`) come in the system's own
-// answer and are shown as information, "also in". The collision badge means only that another system uses the prefix.
+// answer and are shown as information, "also in". A Kubernetes cluster or a cloud account is no machine: it stands in a
+// section of its own with the part this system has of it, what it holds in tables (RecordContents.vue), and the
+// contexts and profiles of the cores that reach it apart from the ways into machines. The collision badge means only that another system uses the prefix.
 import type { Fact, HostAccess, Page, SystemDetail } from '~/utils/api-types'
 import type { AlsoIn } from '~/utils/knowledge'
 
 const { t, n } = useI18n()
-const { systemName } = useDirectory()
+const { hostName, systemName } = useDirectory()
 const route = useRoute()
 const id = computed(() => param(route.params.system))
 const api = computed(() => `/api/manager/knowledge/systems/${segment(id.value)}`)
@@ -35,8 +37,28 @@ const title = computed(() => {
   return system.value.name ? t('knowledge.one', { name: system.value.name }) : t('knowledge.oneUnnamed')
 })
 const crumbs = computed(() => [{ to: '/knowledge', label: t('knowledge.title') }])
-const hostOptions = computed(() => (data.value?.hosts ?? []).map((host) => ({ value: host.host_id, label: host.machine_name ?? host.host_id })))
-const machineOf = (hostId: string | null) => data.value?.hosts.find((host) => host.host_id === hostId)?.machine_name ?? null
+/** The machines of the system, and beside them its clusters and cloud accounts, each with the part this system has of it. */
+const machines = computed(() => (data.value?.hosts ?? []).filter((host) => !isTarget(host)))
+const targets = computed(() => (data.value?.hosts ?? []).filter(isTarget).sort((a, b) => recordLabel(a).localeCompare(recordLabel(b))))
+const hostOptions = computed(() => [
+  ...machines.value.map((host) => ({ value: host.host_id, label: host.machine_name ?? host.host_id })),
+  ...targets.value.map((record) => ({ value: record.host_id, label: `${recordLabel(record)} (${t(`knowledge.kind.${record.kind}`)})` })),
+])
+const recordOf = (hostId: string | null) => data.value?.hosts.find((host) => host.host_id === hostId) ?? null
+const nameOf = (hostId: string | null) => {
+  const record = recordOf(hostId)
+  return record && isTarget(record) ? recordLabel(record) : (record?.machine_name ?? null)
+}
+/** The label of the column and the filter that name where a fact is from: "Host" while the system has machines only. */
+const whereLabel = computed(() => (targets.value.length ? t('knowledge.member') : t('knowledge.host')))
+/** The ways into machines, and the contexts and profiles of cores: two different things, so two tables. */
+const accessHosts = computed(() => (access.data.value?.hosts ?? []).map((host) => ({ ...host, entries: host.entries.filter((entry) => !isBinding(entry)) })).filter((host) => host.entries.length))
+const accessTargets = computed(() => (access.data.value?.hosts ?? []).filter((host) => host.entries.some(isBinding)))
+const nameOfFact = (key: string, hostId: string | null) => {
+  const record = recordOf(hostId)
+  const name = record && isTarget(record) ? factName(key) : null
+  return name ? t(`knowledge.factName.${name}`) : null
+}
 /** With the history shown, or the facts that are gone: the column that says which row is which. */
 const withState = computed(() => list.values.value.history !== '' || list.values.value.include_gone !== '')
 const superseded = computed(() => new Set((facts.data.value?.items ?? []).map((fact) => fact.supersedes).filter(Boolean)))
@@ -82,14 +104,14 @@ function otherSystems(hostId: string): AlsoIn[] {
         </p>
       </section>
 
-      <section class="section" aria-labelledby="system-hosts">
+      <section v-if="machines.length || !targets.length" class="section" aria-labelledby="system-hosts">
         <div class="section-head">
           <h2 id="system-hosts">{{ t('knowledge.hosts') }}</h2>
-          <span class="count">{{ n(data.hosts.length) }}</span>
+          <span class="count">{{ n(machines.length) }}</span>
         </div>
-        <p v-if="!data.hosts.length" class="muted">{{ t('knowledge.hostsEmpty') }}</p>
+        <p v-if="!machines.length" class="muted">{{ t('knowledge.hostsEmpty') }}</p>
         <div v-else class="table-wrap">
-          <table class="data-table">
+          <table class="data-table wide">
             <thead>
               <tr>
                 <th scope="col">{{ t('knowledge.host') }}</th>
@@ -101,7 +123,7 @@ function otherSystems(hostId: string): AlsoIn[] {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="host in data.hosts" :key="host.host_id">
+              <tr v-for="host in machines" :key="host.host_id">
                 <th scope="row" :data-label="t('knowledge.host')">
                   <span class="cell-lines">
                     <span v-if="host.machine_name">{{ host.machine_name }}<HostClones :of="host.duplicate_of" mark /></span>
@@ -130,14 +152,73 @@ function otherSystems(hostId: string): AlsoIn[] {
         </div>
       </section>
 
+      <section v-if="targets.length" class="section" aria-labelledby="system-records">
+        <div class="section-head">
+          <h2 id="system-records">{{ t('knowledge.records.title') }}</h2>
+          <span class="count">{{ n(targets.length) }}</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table wide">
+            <thead>
+              <tr>
+                <th scope="col">{{ t('common.name') }}</th>
+                <th scope="col">{{ t('knowledge.records.partHere') }}</th>
+                <th scope="col">{{ t('knowledge.records.productionColumn') }}</th>
+                <th scope="col" class="num">{{ t('knowledge.facts') }}</th>
+                <th scope="col">{{ t('knowledge.alsoInColumn') }}</th>
+                <th scope="col">{{ t('knowledge.lastSeen') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="record in targets" :key="record.host_id" :data-record="record.host_id">
+                <th scope="row" :data-label="t('common.name')">
+                  <RecordRef :id="record.host_id" :kind="record.kind!" :name="recordLabel(record)" :provider="record.provider" words>
+                    <StateBadge v-if="record.identity === 'not_confirmed'" group="recordIdentity" :value="record.identity" />
+                  </RecordRef>
+                </th>
+                <td :data-label="t('knowledge.records.partHere')"><RecordPart :scope="record.scope" :kind="record.kind!" /></td>
+                <td :data-label="t('knowledge.records.productionColumn')"><RecordProduction :record="record.production?.record ?? null" :placement="record.production?.placement" /></td>
+                <td class="num" :data-label="t('knowledge.facts')"><NuxtLink :to="list.location({ host: record.host_id, page: 1 })">{{ n(record.current_facts) }}</NuxtLink></td>
+                <td :data-label="t('knowledge.alsoInColumn')">
+                  <ul v-if="otherSystems(record.host_id).length" class="plain-list" data-also-in>
+                    <li v-for="other in otherSystems(record.host_id)" :key="`${other.system_id}/${other.other_host_id ?? ''}`">
+                      <NuxtLink v-if="systemName(other.system_id)" :to="systemPage(other.system_id)">{{ systemName(other.system_id) }}</NuxtLink>
+                      <template v-else>{{ t('knowledge.otherSystem') }}</template>
+                      <span v-if="other.other_host_id" class="cell-sub">{{ t('knowledge.asRecord') }} <NuxtLink :to="recordPage(other.other_host_id)">{{ hostName(other.other_host_id) ?? t('knowledge.otherRecord') }}</NuxtLink></span>
+                    </li>
+                  </ul>
+                  <NoValue v-else />
+                </td>
+                <td :data-label="t('knowledge.lastSeen')"><TimeUtc :value="record.last_seen_at" minutes /></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section v-if="targets.length" id="system-contents" class="section" aria-labelledby="system-contents-title">
+        <div class="section-head">
+          <h2 id="system-contents-title">{{ t('knowledge.contents.heading') }}</h2>
+        </div>
+        <p class="muted">{{ t('knowledge.contents.lead') }}</p>
+        <RecordContents v-for="record in targets" :key="record.host_id" :system="id" :record="record" :open="targets.length === 1 || route.query.record === record.host_id" />
+      </section>
+
       <section class="section" aria-labelledby="system-access">
         <div class="section-head">
           <h2 id="system-access">{{ t('knowledge.access.title') }}</h2>
         </div>
-        <p class="muted">{{ t('knowledge.access.lead') }}</p>
+        <p v-if="machines.length || !targets.length" class="muted">{{ t('knowledge.access.lead') }}</p>
         <ViewState v-if="access.state.value !== 'ready'" :state="access.state.value" :detail="access.detail.value" @retry="access.reload" />
-        <HostAccess v-else-if="access.data.value?.hosts.length" :hosts="access.data.value.hosts" />
-        <p v-else class="muted">{{ t('knowledge.access.empty') }}</p>
+        <template v-else>
+          <HostAccess v-if="accessHosts.length" :hosts="accessHosts" />
+          <p v-else-if="machines.length || !targets.length" class="muted">{{ t('knowledge.access.empty') }}</p>
+          <template v-if="targets.length">
+            <h3>{{ t('knowledge.ways.title') }}</h3>
+            <p class="muted">{{ accessTargets.length ? t('knowledge.ways.lead') : t('knowledge.ways.empty') }}</p>
+            <RecordWays v-if="accessTargets.length" :hosts="accessTargets" :label="t('knowledge.ways.title')" />
+          </template>
+        </template>
       </section>
 
       <section class="section" aria-labelledby="system-facts">
@@ -146,7 +227,7 @@ function otherSystems(hostId: string): AlsoIn[] {
         </div>
         <FilterForm :list="list" :label="t('knowledge.factsFilters')">
           <template #default="{ form }">
-            <FieldSelect v-model="form.host" name="host" :label="t('knowledge.host')" :options="hostOptions" />
+            <FieldSelect v-model="form.host" name="host" :label="whereLabel" :options="hostOptions" />
             <FieldText v-model="form.prefix" name="prefix" :label="t('knowledge.keyPrefix')" mono />
             <FieldText v-model="form.q" name="q" type="search" :label="t('knowledge.keyContains')" mono />
             <FieldCheck v-model="form.history" name="history" :label="t('knowledge.history')" />
@@ -163,7 +244,7 @@ function otherSystems(hostId: string): AlsoIn[] {
                 <tr>
                   <SortHeader :list="list" column="key" :label="t('knowledge.key')" />
                   <th scope="col" class="col-main">{{ t('knowledge.value') }}</th>
-                  <th scope="col">{{ t('knowledge.host') }}</th>
+                  <th scope="col">{{ whereLabel }}</th>
                   <th scope="col">{{ t('knowledge.source') }}</th>
                   <SortHeader :list="list" column="collected_at" :label="t('knowledge.collected')" />
                   <th scope="col">{{ t('knowledge.confidence') }}</th>
@@ -172,7 +253,10 @@ function otherSystems(hostId: string): AlsoIn[] {
               </thead>
               <tbody>
                 <tr v-for="fact in facts.data.value.items" :key="fact.fact_id">
-                  <th scope="row" :data-label="t('knowledge.key')"><DottedName :value="fact.key" /></th>
+                  <th scope="row" :data-label="t('knowledge.key')">
+                    <span v-if="nameOfFact(fact.key, fact.host_id)" class="fact-name">{{ nameOfFact(fact.key, fact.host_id) }}</span>
+                    <DottedName :value="fact.key" />
+                  </th>
                   <td :data-label="t('knowledge.value')">
                     <div v-if="fact.conflict && fact.agent" class="fact-conflict" data-fact-conflict>
                       <span class="badge badge-warning"><AppIcon name="conflict" /><span>{{ t('knowledge.conflict') }}</span></span>
@@ -185,7 +269,7 @@ function otherSystems(hostId: string): AlsoIn[] {
                     </div>
                     <FactValue v-else :value="fact.value" />
                   </td>
-                  <td :data-label="t('knowledge.host')"><HostRef :id="fact.host_id" :name="fact.host_name ?? machineOf(fact.host_id)" :with-id="false" /></td>
+                  <td :data-label="whereLabel"><HostRef :id="fact.host_id" :name="fact.host_name ?? nameOf(fact.host_id)" :kind="recordOf(fact.host_id)?.kind" :with-id="false" /></td>
                   <td :data-label="t('knowledge.source')" :data-source="fact.source ?? 'collected'">
                     <AgentSource v-if="fact.source === 'agent' && fact.agent" :agent="fact.agent" />
                     <template v-else>

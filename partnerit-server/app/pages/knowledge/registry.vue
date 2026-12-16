@@ -9,7 +9,7 @@
 import type { Page, RegistryRow } from '~/utils/api-types'
 
 const { t, n } = useI18n()
-const { systemName } = useDirectory()
+const { hostName, systemName } = useDirectory()
 const list = useListQuery({
   filters: ['q', 'collisions'],
   sorts: ['last_seen_at', 'first_seen_at', 'name', 'prefix'],
@@ -24,6 +24,8 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
 
 /** The other system of a collision, by its name when one of the rows of this page or the registry knows it. */
 const nameOf = (id: string) => data.value?.items.find((row) => row.system_id === id)?.name ?? systemName(id)
+/** The machines of a system, then its clusters and accounts. */
+const membersOf = (row: RegistryRow) => [...row.hosts.filter((host) => !isTarget(host)), ...row.hosts.filter(isTarget)]
 const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: id } })
 </script>
 
@@ -49,7 +51,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
               <SortHeader :list="list" column="prefix" :label="t('knowledge.prefix')" />
               <th scope="col">{{ t('knowledge.area') }}</th>
               <th scope="col">{{ t('knowledge.createdBy') }}</th>
-              <th scope="col">{{ t('knowledge.hosts') }}</th>
+              <th scope="col">{{ t('knowledge.members') }}</th>
               <th scope="col">{{ t('knowledge.collision') }}</th>
               <SortHeader :list="list" column="last_seen_at" :label="t('knowledge.lastSeen')" />
             </tr>
@@ -75,19 +77,29 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
                   <span class="cell-sub"><TimeUtc :value="row.created.at ?? row.first_seen_at" minutes /></span>
                 </span>
               </td>
-              <td :data-label="t('knowledge.hosts')">
+              <td :data-label="t('knowledge.members')">
                 <ul v-if="row.hosts.length" class="plain-list hosts-list">
-                  <li v-for="host in row.hosts" :key="host.host_id">
-                    <span v-if="host.machine_name"><strong>{{ host.machine_name }}</strong><HostClones :of="host.duplicate_of" mark /></span>
-                    <CopyValue :value="host.host_id" :what="t('common.hostId')" short width="10rem" />
-                    <HostIdentity :addresses="host.addresses" :fingerprints="host.fingerprints" />
-                    <HostClones :of="host.duplicate_of" />
+                  <li v-for="host in membersOf(row)" :key="host.host_id" :data-kind="host.kind ?? 'host'">
+                    <!-- A cluster or an account: no machine, so no clones and no host keys; its fingerprint is on its page. -->
+                    <template v-if="isTarget(host)">
+                      <RecordRef :id="host.host_id" :kind="host.kind!" :name="recordLabel(host)" :provider="host.provider" words />
+                      <span class="cell-sub"><RecordPart :scope="host.scope" :kind="host.kind!" /></span>
+                      <RecordProduction v-if="host.production?.confirmed" :record="host.production.record" :placement="host.production.placement" />
+                      <StateBadge v-if="host.identity === 'not_confirmed'" group="recordIdentity" :value="host.identity" />
+                    </template>
+                    <template v-else>
+                      <span v-if="host.machine_name"><strong>{{ host.machine_name }}</strong><HostClones :of="host.duplicate_of" mark /></span>
+                      <CopyValue :value="host.host_id" :what="t('common.hostId')" short width="10rem" />
+                      <HostIdentity :addresses="host.addresses" :fingerprints="host.fingerprints" />
+                      <HostClones :of="host.duplicate_of" />
+                    </template>
                     <p v-if="alsoIn(row, host).length" class="also-in" data-also-in>
                       <span class="muted">{{ t('knowledge.alsoIn') }}</span>
                       <span v-for="other in alsoIn(row, host)" :key="`${other.system_id}/${other.other_host_id ?? ''}`" class="also-in-item">
                         <NuxtLink :to="inRegistry(other.system_id)">{{ nameOf(other.system_id) ?? t('knowledge.otherSystem') }}</NuxtLink>
-                        <span v-if="other.other_host_id" class="muted">{{ t('knowledge.asHost') }}</span>
-                        <CopyValue v-if="other.other_host_id" :value="other.other_host_id" :what="t('common.hostId')" short width="8rem" />
+                         <template v-if="other.other_host_id && isTarget(host)"><span class="muted">{{ t('knowledge.asRecord') }}</span> <NuxtLink :to="recordPage(other.other_host_id)">{{ hostName(other.other_host_id) ?? t('knowledge.otherRecord') }}</NuxtLink></template>
+                        <span v-if="other.other_host_id && !isTarget(host)" class="muted">{{ t('knowledge.asHost') }}</span>
+                        <CopyValue v-if="other.other_host_id && !isTarget(host)" :value="other.other_host_id" :what="t('common.hostId')" short width="8rem" />
                       </span>
                     </p>
                   </li>

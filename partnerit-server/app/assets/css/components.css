@@ -1163,6 +1163,107 @@
     align-items: start;
   }
 
+  /* ---- clusters and cloud accounts ---- */
+  /* The icon of a record stands on the line of its name; what it is goes under the name, not under the icon. */
+  .record-ref {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--space-1);
+    max-inline-size: 100%;
+  }
+
+  .record-ref > .icon {
+    flex: none;
+    align-self: start;
+    margin-block-start: 0.2em;
+    color: var(--text-muted);
+  }
+
+  .record-ref > span {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* The namespaces of a part: each name whole, a space between them. */
+  .record-part > code {
+    margin-inline-end: var(--space-2);
+  }
+
+  /* Room for the date of a source, so that opening the sources does not change the columns or push past the frame. */
+  .col-sources {
+    min-inline-size: 10.5rem;
+  }
+
+  /* The state of a login is a short sentence: in a narrow column it takes a second line instead of leaving its badge. */
+  [data-record-way] .badge {
+    white-space: normal;
+  }
+
+  .data-table th .record-ref .cell-sub {
+    font-weight: 400;
+  }
+
+  .record-placements {
+    gap: var(--space-2);
+  }
+
+  .record-placements > li {
+    display: block;
+  }
+
+  .record-sentence {
+    max-inline-size: 70ch;
+    text-wrap: pretty;
+  }
+
+  .record-related {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr));
+    gap: var(--space-2);
+  }
+
+  .record-related p {
+    margin: 0;
+  }
+
+  .record-contents > summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    min-block-size: var(--target);
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+
+  .record-contents > summary::before {
+    content: '\25b8';
+    content: '\25b8' / '';
+    color: var(--text-muted);
+  }
+
+  .record-contents[open] > summary::before {
+    content: '\25be';
+    content: '\25be' / '';
+  }
+
+  .record-contents[open] > summary {
+    margin-block-end: var(--space-2);
+  }
+
+  .record-contents + .record-contents {
+    margin-block-start: var(--space-2);
+  }
+
+  .fact-name {
+    display: block;
+  }
+
+  .fact-name + .dotted {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+  }
+
   /* ---- identifiers and hashes ---- */
   .mono {
     font-family: var(--font-mono);

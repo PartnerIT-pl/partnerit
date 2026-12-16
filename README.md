@@ -131,6 +131,7 @@ usable with the keyboard alone. `admin` manages users and devices; `manager` see
 | `/audit`, `/audit/chains`, `/audit/delegations` | the uploaded audit records, the state of each device's hash chain, and the delegated sign-ins |
 | `/issues` | the Beads issues of every database |
 | `/knowledge`, `/knowledge/registry` | systems with their hosts, facts and documents; the registry of every station |
+| `/knowledge/records` | Kubernetes clusters and cloud accounts: what each is, its part in every system, the production mark, the cores that reach it |
 | `/flags` | what the synchronisation intake flagged |
 | `/admin/users`, `/admin/devices`, `/admin/settings` | accounts, invitations and window keys; the cores that signed in; the offline ticket's lifetime |
 
@@ -321,8 +322,8 @@ like the core and its terminals. A launch without working guards is visible in t
 | System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted), shared through the server | works |
 | Knowledge base | systems and hosts agents add as they find them, collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
-| Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); the window has no screens for it yet |
-| AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`; the window has no screens for accounts yet |
+| Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); the window has no screens for it yet, the server shows uploaded clusters read-only |
+| AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`; the window has no screens for accounts yet, the server shows uploaded accounts read-only |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
@@ -602,6 +603,14 @@ the command to start with, the state of the login (with the command for you to r
 tags, the EKS clusters and the resources of its tags only, and for an EKS cluster the account it belongs to. `kb_collect` with
 `account` reads them now. A held `aws` command that names a linked profile says which account and system it acts on; a
 command without `--profile` is not refused, because it is right with an instance role.
+
+**Clusters and accounts on the server.** Knowledge, "Clusters and accounts" lists what the cores uploaded, with filters by
+kind, provider and system. The page of one record says what it is and whether its identity was confirmed, which part of it
+belongs to each system, whether a person confirmed the production mark, which cores reach it and the state of their login at
+the last check, and which other records may be the same cluster and why. What runs in it (namespaces, workloads and what
+manages them, GitOps sources, host names, storage classes, EKS clusters, resources) stands on the page of each system, beside
+its hosts. The pages change nothing, and the server contacts no cluster and no account. An operator sees only the systems they
+may read; the others are counted.
 
 **Secrets.** `partnerit-secrets` has 57 rules for keys, tokens, passwords in configuration, URLs and command lines,
 Kubernetes `Secret` objects, Cisco and Juniper configurations, SNMP communities, SQL account statements, Redis and
@@ -895,7 +904,7 @@ npm run build && npm run typecheck && npm run check:i18n
 npm run test:e2e                      # PostgreSQL container, production build, login, sync, manager API
 ```
 
-`npm run preview:pages` serves the pages with made-up data on `127.0.0.1:38493` without a database;
+`npm run preview:pages` serves the pages with made-up data on `127.0.0.1:38493` with a throwaway database in a container;
 `npm run preview:pages -- code operatorA` prints the e-mail, the made-up password and the current code of a preview
 account. Start the window built above, choose "Multi-user (server)" and the address `http://127.0.0.1:38493`.
 </details>

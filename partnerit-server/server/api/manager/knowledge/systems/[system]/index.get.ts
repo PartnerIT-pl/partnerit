@@ -2,7 +2,7 @@ import { systemDetail } from '../../../../../lib/manager/knowledge'
 
 // GET /api/manager/knowledge/systems/<system id>: one system with its hosts, the first page of its current facts and its documents.
 // Roles: admin and manager (all), operator (own uploads). 404 when there is none.
-// Answer: {"v":1, system (as one row of the list), hosts:[{host_id, machine_name, addresses, fingerprints:[{kind,
+// Answer: {"v":1, system (as one row of the list), hosts:[{host_id, kind (host|cluster|cloud_account), provider, identity, scope, production, machine_name, addresses, fingerprints:[{kind,
 //   algorithm, value}] (from the registry stream; null and empty when unknown), first_seen_at, last_seen_at, current_facts, system_ids (every system the host is placed in, in the order they were added),
 //   shared:[{host_id, other_system_id, other_host_id}] (other records of the same machine in other systems)}] (the hosts
 //   placed in this system now; a host in several systems is listed in each, with the same facts, and its notes are counted

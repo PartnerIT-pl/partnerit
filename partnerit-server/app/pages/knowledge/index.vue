@@ -32,6 +32,7 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
               <th scope="col">{{ t('knowledge.prefix') }}</th>
               <th scope="col">{{ t('knowledge.area') }}</th>
               <th scope="col" class="num">{{ t('knowledge.hosts') }}</th>
+              <th scope="col" class="num">{{ t('knowledge.records.short') }}</th>
               <th scope="col" class="num">{{ t('knowledge.facts') }}</th>
               <th scope="col" class="num">{{ t('knowledge.documents') }}</th>
               <th scope="col" class="num">{{ t('knowledge.notes') }}</th>
@@ -56,6 +57,10 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
               <td :data-label="t('knowledge.prefix')"><code v-if="row.prefix">{{ row.prefix }}</code><NoValue v-else /></td>
               <td :data-label="t('knowledge.area')"><template v-if="row.area">{{ row.area }}</template><NoValue v-else /></td>
               <td class="num" :data-label="t('knowledge.hosts')">{{ n(row.hosts) }}</td>
+              <td class="num" :data-label="t('knowledge.records.short')">
+                <NuxtLink v-if="row.records && !row.unassigned" :to="{ path: '/knowledge/records', query: { system: row.system_id } }">{{ n(row.records) }}</NuxtLink>
+                <template v-else>{{ n(row.records ?? 0) }}</template>
+              </td>
               <td class="num" :data-label="t('knowledge.facts')">{{ n(row.current_facts) }}</td>
               <td class="num" :data-label="t('knowledge.documents')">{{ n(row.documents) }}</td>
               <td class="num" :data-label="t('knowledge.notes')">{{ n(row.notes) }}</td>

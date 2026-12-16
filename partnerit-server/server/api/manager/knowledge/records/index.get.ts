@@ -8,6 +8,8 @@ import { listRecords } from '../../../../lib/clusters'
 //   last_seen_at), order (default desc), page, limit (1 to 200).
 // Answer: {"v":1, "items":[{host_id, kind, provider, label (the given name or the machine name: a label a person chose, never evidence),
 //   machine_name, given_name, identity ("confirmed", or "not_confirmed" when the UID of a cluster or the id of an account was never read),
+//   about:{version, distribution, namespaces (their number), account, partition, alias, eks:{account, cluster, region, record:{host_id,
+//   label}|null}|null} (what the facts say the record is, null where not read; an operator's own uploads; `eks.record` only when readable),
 //   addresses, fingerprints:[{kind: "k8s-cluster"|"cloud-account", algorithm, value}], authorities (certificate authorities a cluster was
 //   seen with; a hint),
 //   production:{record: "suggested"|"confirmed"|null, confirmed}, placements:[{system_id, name, prefix, scope:{namespaces, regions, tags},

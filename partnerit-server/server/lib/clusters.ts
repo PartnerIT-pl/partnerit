@@ -25,13 +25,14 @@
 //    agree together; the address alone decides nothing;
 //  - another UID at the same address is `other_uid_same_address` (rebuilt, or the address belongs to another cluster now);
 //  - an account is the same account when the `cloud-account` fingerprint is the same.
-import { and, asc, count, desc, eq, inArray, like, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, count, desc, eq, getTableColumns, inArray, like, or, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from './db'
-import { kbFact, registryAddress, registryAuthority, registryFingerprint, registryHost, registryPlacement, registryProduction, registryScope, registrySystem } from '../db/schema'
+import { kbAgentFact, kbFact, registryAddress, registryAuthority, registryFingerprint, registryHost, registryPlacement, registryProduction, registryScope, registrySystem } from '../db/schema'
 import { FINGERPRINT_RECORD_KIND, RECORD_LEVEL, isWholeRecord, scopeOf, type RecordKind, type ScopeValue } from './models/registry'
+import { groupAccess, isBindingProtocol, isConnectionCollector, parseAccessKey, type AccessEntry, type AccessFactInput } from './models/access'
 import { isRecord } from './models/util'
-import { hostRecordsVisible, namesOf, NotFound, registryVisible, type Scope } from './manager/common'
+import { hostRecordsVisible, namesOf, NotFound, own, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, oneOf, pageOf, text, type Query } from './manager/params'
 
 export type Mark = 'suggested' | 'confirmed'
@@ -215,6 +216,9 @@ export type Relation = 'same' | 'ambiguous' | 'possible' | 'other_uid_same_addre
 export interface RelatedRecord {
   host_id: string
   kind: RecordKind
+  /** The label a person or an agent chose, for the reader only: never evidence. */
+  label: string | null
+  last_seen_at: string | null
   relation: Relation
   /** What the relation rests on: `fingerprint`, `address`, `authority`. Never a name. */
   evidence: string[]
@@ -289,14 +293,20 @@ export async function relatedOf(scope: Scope, hostId: string): Promise<{ items: 
   const related: RelatedRecord[] = []
   for (const e of [...others.values()].sort((x, y) => (x.id < y.id ? -1 : 1))) {
     const r = relation(me, e)
-    if (r) related.push({ host_id: e.id, kind: e.kind, relation: r.relation, evidence: r.evidence })
+    if (r) related.push({ host_id: e.id, kind: e.kind, label: null, last_seen_at: null, relation: r.relation, evidence: r.evidence })
   }
-  const readable = new Set(
+  const readable = new Map(
     related.length === 0
       ? []
-      : (await db.select({ id: registryHost.hostId }).from(registryHost).where(and(inArray(registryHost.hostId, related.map((r) => r.host_id)), hostRecordsVisible(scope)))).map((r) => r.id),
+      : (await db.select().from(registryHost).where(and(inArray(registryHost.hostId, related.map((r) => r.host_id)), hostRecordsVisible(scope)))).map((r) => [r.hostId, r]),
   )
-  return { items: related.filter((r) => readable.has(r.host_id)), hidden: related.filter((r) => !readable.has(r.host_id)).length }
+  return {
+    items: related.flatMap((r) => {
+      const row = readable.get(r.host_id)
+      return row ? [{ ...r, label: row.givenName ?? row.machineName, last_seen_at: iso(row.lastSeenAt) }] : []
+    }),
+    hidden: related.filter((r) => !readable.has(r.host_id)).length,
+  }
 }
 
 // ---- the manager's list and detail
@@ -310,6 +320,98 @@ const NON_HOST: RecordKind[] = ['cluster', 'cloud_account']
  */
 export const identityOf = (kind: RecordKind, fingerprints: Array<{ kind: string }>): 'confirmed' | 'not_confirmed' =>
   fingerprints.some((f) => FINGERPRINT_RECORD_KIND[f.kind] === kind) ? 'confirmed' : 'not_confirmed'
+
+/** The facts about a whole record that say what it is, none of them part of a scope. */
+const ABOUT_KEYS = [
+  'k8s.version', 'k8s.distribution', 'k8s.ns.count', 'k8s.cloud.account', 'k8s.cloud.record', 'k8s.cloud.cluster', 'k8s.cloud.region', 'cloud.account', 'cloud.partition', 'cloud.alias',
+] as const
+
+/** What the facts say a record is; null where nobody read it or where the caller may not read the fact. */
+export interface RecordAbout {
+  version: string | null
+  distribution: string | null
+  /** How many namespaces the cluster has (their names are kept only for the systems' parts). */
+  namespaces: string | null
+  account: string | null
+  partition: string | null
+  alias: string | null
+  /** For an EKS cluster: the account it runs in, and the record of that account when the caller may read it. */
+  eks: { account: string | null; cluster: string | null; region: string | null; record: { host_id: string; label: string | null } | null } | null
+}
+
+const valueOf = (value: unknown): unknown => (isRecord(value) ? (value.v ?? null) : null)
+
+/** `RecordAbout` of the records: the collector's current fact, else an agent's about the whole record (the caller's own uploads for an operator). */
+async function aboutOf(scope: Scope, hostIds: string[]): Promise<(hostId: string) => RecordAbout> {
+  const keys = [...ABOUT_KEYS]
+  const [collected, recorded] = hostIds.length
+    ? await Promise.all([
+      scope.db.selectDistinctOn([kbFact.hostId, kbFact.key], getTableColumns(kbFact)).from(kbFact)
+        .where(and(inArray(kbFact.hostId, hostIds), inArray(kbFact.key, keys), own(scope, kbFact.userId))).orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId)),
+      scope.db.selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key], getTableColumns(kbAgentFact)).from(kbAgentFact)
+        .where(and(inArray(kbAgentFact.hostId, hostIds), inArray(kbAgentFact.key, keys), eq(kbAgentFact.systemId, NIL), own(scope, kbAgentFact.userId)))
+        .orderBy(kbAgentFact.hostId, kbAgentFact.key, desc(kbAgentFact.person), desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId)),
+    ])
+    : [[], []]
+  const values = new Map<string, unknown>()
+  for (const f of recorded) values.set(`${f.hostId}\u0000${f.key}`, valueOf(f.value))
+  for (const f of collected) if (f.goneAt === null) values.set(`${f.hostId}\u0000${f.key}`, valueOf(f.value))
+  const said = (id: string, key: (typeof ABOUT_KEYS)[number]): string | null => {
+    const v = values.get(`${id}\u0000${key}`)
+    return typeof v === 'string' || typeof v === 'number' ? String(v) : null
+  }
+  const accounts = [...new Set(hostIds.map((id) => said(id, 'k8s.cloud.record')).filter((x): x is string => x !== null))]
+  const rows = accounts.length ? await scope.db.select().from(registryHost).where(and(inArray(registryHost.hostId, accounts), eq(registryHost.kind, 'cloud_account'), hostRecordsVisible(scope))) : []
+  const readable = new Map(rows.map((r) => [r.hostId, { host_id: r.hostId, label: r.givenName ?? r.machineName }]))
+  return (id) => {
+    const eks = { account: said(id, 'k8s.cloud.account'), cluster: said(id, 'k8s.cloud.cluster'), region: said(id, 'k8s.cloud.region') }
+    return {
+      version: said(id, 'k8s.version'), distribution: said(id, 'k8s.distribution'), namespaces: said(id, 'k8s.ns.count'),
+      account: said(id, 'cloud.account'), partition: said(id, 'cloud.partition'), alias: said(id, 'cloud.alias'),
+      eks: eks.account || eks.cluster ? { ...eks, record: readable.get(said(id, 'k8s.cloud.record') ?? '') ?? null } : null,
+    }
+  }
+}
+
+/**
+ * The contexts (or profiles) with which cores reach a record: its access entries of the protocols `k8s` and `cloud`, and how many more
+ * entries exist that the caller may not read. The rule of `listAccess`: a manager reads all, an operator what they uploaded. The rights
+ * of a context name namespaces of the whole cluster: an operator sees those of the systems they may read, and the cluster as a whole.
+ */
+async function waysOf(scope: Scope, hostId: string, readable: ScopeValue[], hiddenPlacements: number): Promise<{ items: AccessEntry[]; hidden: number }> {
+  const family = (column: PgColumn) => or(like(column, 'access.k8s[%'), like(column, 'access.cloud[%'))
+  const [collected, recorded] = await Promise.all([
+    scope.db.selectDistinctOn([kbFact.key, kbFact.userId], getTableColumns(kbFact)).from(kbFact)
+      .where(and(eq(kbFact.hostId, hostId), family(kbFact.key))).orderBy(kbFact.key, kbFact.userId, desc(kbFact.collectedAt), desc(kbFact.itemId)),
+    scope.db.selectDistinctOn([kbAgentFact.key, kbAgentFact.person, kbAgentFact.userId], getTableColumns(kbAgentFact)).from(kbAgentFact)
+      .where(and(eq(kbAgentFact.hostId, hostId), family(kbAgentFact.key))).orderBy(kbAgentFact.key, kbAgentFact.person, kbAgentFact.userId, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId)),
+  ])
+  // No namespace has an empty name: that scope leaves the rights in the cluster as a whole.
+  const part: ScopeValue | undefined = scope.all || readable.some(isWholeRecord) || (readable.length === 0 && hiddenPlacements === 0)
+    ? undefined
+    : { namespaces: ['', ...readable.flatMap((s) => s.namespaces)], regions: [], tags: {} }
+  const mine = (userId: string) => scope.all || userId === scope.userId
+  const input = (all: boolean): AccessFactInput[] => {
+    // Of one key the latest collected fact counts, whoever uploaded it, as in `listAccess`.
+    const latest = new Map<string, (typeof collected)[number]>()
+    for (const f of collected) {
+      if (!all && !mine(f.userId)) continue
+      const known = latest.get(f.key)
+      if (!known || f.collectedAt > known.collectedAt || (f.collectedAt.getTime() === known.collectedAt.getTime() && f.itemId > known.itemId)) latest.set(f.key, f)
+    }
+    return [
+      ...[...latest.values()].map((f): AccessFactInput => ({
+        key: f.key, value: valueInScope(f.key, valueOf(f.value), part), kind: isConnectionCollector(f.collector) ? 'connection' : 'configuration', at: f.collectedAt, basis: f.command, confidence: f.confidence,
+        factId: f.factId, author: null, goneAt: f.goneAt,
+      })),
+      ...recorded.filter((f) => all || mine(f.userId)).map((f): AccessFactInput => ({
+        key: f.key, value: valueInScope(f.key, valueOf(f.value), part), kind: f.person ? 'person' : 'agent', at: f.recordedAt, basis: f.basis, confidence: null, factId: f.factId, author: f.author, goneAt: null,
+      })),
+    ].filter((f) => isBindingProtocol(parseAccessKey(f.key)?.protocol ?? ''))
+  }
+  const items = groupAccess(input(false))
+  return { items, hidden: scope.all ? 0 : Math.max(0, groupAccess(input(true)).length - items.length) }
+}
 
 /** The records of the caller's view as rows with the systems they may read (see `listRecords`). */
 async function present(scope: Scope, rows: Array<typeof registryHost.$inferSelect>) {
@@ -333,7 +435,7 @@ async function present(scope: Scope, rows: Array<typeof registryHost.$inferSelec
     : [[], []]
   const named = new Map(systems.map((s) => [s.systemId, s]))
   const mayRead = new Set(visible.map((v) => v.id))
-  const who = await namesOf(db, rows.map((r) => r.lastSeenUserId), rows.map((r) => r.lastSeenDeviceId))
+  const [who, about] = await Promise.all([namesOf(db, rows.map((r) => r.lastSeenUserId), rows.map((r) => r.lastSeenDeviceId)), aboutOf(scope, ids)])
   return rows.map((r) => {
     const kind = r.kind as RecordKind
     const mine = placed.get(r.hostId) ?? []
@@ -348,6 +450,7 @@ async function present(scope: Scope, rows: Array<typeof registryHost.$inferSelec
       machine_name: r.machineName,
       given_name: r.givenName,
       identity: identityOf(kind, fps),
+      about: about(r.hostId),
       addresses: addresses.filter((a) => a.hostId === r.hostId).slice(0, 20).map((a) => a.address),
       fingerprints: fps.slice(0, 20).map((f) => ({ kind: f.kind, algorithm: f.algorithm, value: f.value })),
       authorities: authorities.filter((a) => a.hostId === r.hostId).slice(0, 20).map((a) => a.authority),
@@ -404,5 +507,6 @@ export async function recordDetail(scope: Scope, hostId: string, query: Query) {
   const [row] = await scope.db.select().from(registryHost).where(and(eq(registryHost.hostId, hostId), inArray(registryHost.kind, NON_HOST), hostRecordsVisible(scope)))
   if (!row) throw new NotFound('record not found')
   const [[record], related] = await Promise.all([present(scope, [row]), relatedOf(scope, hostId)])
-  return { v: 1, ...record!, related: related.items, hidden_related: related.hidden }
+  const ways = await waysOf(scope, hostId, record!.placements.map((p) => p.scope), record!.hidden_placements)
+  return { v: 1, ...record!, ways: ways.items, hidden_ways: ways.hidden, related: related.items, hidden_related: related.hidden }
 }

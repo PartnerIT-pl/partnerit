@@ -347,6 +347,27 @@ check(stored(await send(devB, 'registry', [reg('host_deleted', { host_id: HD, de
 const afterHost = await download(devA, SN)
 check(afterHost.status === 200 && !afterHost.text.includes(HD) && (await lookup(devA, [fp(FPD)])).data?.systems?.length === 0, 'the deleted host record is in no system and no lookup finds its key', JSON.stringify(afterHost.data?.hosts))
 
+// ---- clusters and cloud accounts: the recorded items of the application, through the endpoints their pages read (job-iwj4.12) ----
+const recorded = JSON.parse(readFileSync(new URL('./fixtures/cluster-items.json', import.meta.url), 'utf8'))
+const { cluster: CLUSTER, account: ACCOUNT, machine: MACHINE, shop: SHOP, billing: BILLING } = recorded.roles
+const opT = await createUser(adminJar, 'op-targets@example.invalid', ['operator'])
+jars.t = await signIn(opT.email, USER_PASSWORD, opT.secret)
+const devT = await enrol('registry-laptop-targets', opT)
+const placedFact = (id, host, key, value) => ({ at: '2026-12-16T10:05:00.000Z', system_id: SHOP, kind: 'fact_added', fact_id: id, host_id: host, fact: { id, host_id: host, key, value, collector: 'k8s.workloads', command: 'kubectl get deployments', collected_at: '2026-12-16T10:05:00.000Z', confidence: 'read' } })
+check(stored(await send(devT, 'registry', recorded.registry)) && stored(await send(devT, 'kb', [...recorded.kb, placedFact('f01d0000-0000-4000-8000-0000000002f1', CLUSTER, 'ns[shop].workload[deploy/web].owner', 'argocd:shop'), placedFact('f01d0000-0000-4000-8000-0000000002f2', MACHINE, 'net.hostname', 'web01')].map((item, i) => ({ ...item, seq: i + 1 })))),
+  'a station uploads the recorded items of clusters and accounts')
+const recordsOf = async (who, query) => (await get(who, `/api/manager/knowledge/records?${query}`)).data?.items?.map((r) => r.host_id)
+check((await recordsOf('mgr', `kind=cluster&provider=aws&system=${SHOP}`))?.join() === CLUSTER && (await recordsOf('mgr', `kind=cloud_account&system=${SHOP}`))?.join() === ACCOUNT && (await recordsOf('mgr', `system=${SHOP}&limit=200`))?.includes(MACHINE) === false,
+  'the list of clusters and accounts filters by kind, provider and system, and holds no machine')
+const prod = (await get('mgr', `/api/manager/knowledge/records/${CLUSTER}`)).data
+check(prod?.about?.version === '1.37' && prod.ways?.length === 1 && prod.ways[0].binding?.state === 'ok' && prod.hidden_ways === 0 && prod.placements.length === 2 && prod.production.confirmed === true, 'the page of a cluster has what it is, its systems, the mark and the cores that reach it', JSON.stringify(prod)?.slice(0, 600))
+const shopRow = (await get('mgr', '/api/manager/knowledge/systems?q=Example%20shop')).data?.items?.find((r) => r.system_id === SHOP)
+check(shopRow?.hosts === 1 && shopRow.records >= 1, 'the list of systems counts the machine among the hosts and the clusters and accounts apart', JSON.stringify(shopRow))
+const shopDetail = (await get('mgr', `/api/manager/knowledge/systems/${SHOP}`)).data
+check(shopDetail?.hosts?.find((h) => h.host_id === CLUSTER)?.kind === 'cluster' && shopDetail.hosts.find((h) => h.host_id === MACHINE)?.kind === 'host', 'the page of a system is told which of its records are machines')
+check((await get('b', `/api/manager/knowledge/records/${CLUSTER}`)).status === 404, 'an operator who may read none of its systems does not learn that the cluster exists')
+check((await get('t', `/api/manager/knowledge/records/${CLUSTER}`)).data?.placements?.some((p) => p.system_id === BILLING), 'the operator who placed it reads it')
+
 // ---- nothing secret-shaped in any answer ----
 const all = answers.join('\n')
 check(!all.includes(BEARER) && !all.includes('Rg7qRg7q') && !/Bearer\s+[A-Za-z0-9._~+/=-]{20,}/.test(all) && !/eyJ[A-Za-z0-9_-]{8,}\.eyJ/.test(all) && !/PRIVATE KEY/.test(all),

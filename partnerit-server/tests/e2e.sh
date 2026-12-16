@@ -142,6 +142,9 @@ fg_run "${LIM[@]}" npx tsx tests/registry-fold.ts
 # Clusters and cloud accounts: the items the application writes (recorded by its feed crate), folded, filtered by scope, related by evidence.
 fg_run "${LIM[@]}" npx tsx tests/clusters-fold.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# How the pages read the facts of clusters and accounts (keys into tables), without a server.
+fg_run "${LIM[@]}" npx tsx tests/target-facts-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Agents' facts: the fold and the fact list over them, also in rolled-back transactions.
 fg_run "${LIM[@]}" npx tsx tests/agent-facts-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

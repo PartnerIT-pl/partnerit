@@ -11,7 +11,7 @@
 import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNull, like, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
-import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, registryPlacement, registrySystem } from '../../db/schema'
+import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, registryHost, registryPlacement, registrySystem } from '../../db/schema'
 import { ACCESS_PREFIX, groupAccess, isConnectionCollector, type AccessEntry, type AccessFactInput } from '../models/access'
 import { isRecord } from '../models/util'
 import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, registryOf } from '../registry'
@@ -116,25 +116,30 @@ export async function listSystems(scope: Scope, query: Query) {
       unassigned: r.systemId === UNASSIGNED_SYSTEM_ID,
       first_seen_at: iso(r.firstSeenAt),
       last_seen_at: iso(r.lastSeenAt),
-      ...(counts.get(r.systemId) ?? { hosts: 0, current_facts: 0, documents: 0, notes: 0 }),
+      ...(counts.get(r.systemId) ?? { hosts: 0, records: 0, current_facts: 0, documents: 0, notes: 0 }),
     })),
     total?.n ?? 0,
     p,
   )
 }
 
+/** Whether a host record is a cluster or a cloud account. A record the registry does not know is a machine. */
+const isTarget = sql<boolean>`coalesce(${registryHost.kind}, 'host') <> 'host'`
+
+/** The numbers of a system; `hosts` counts the machines and `records` the clusters and cloud accounts. */
 async function systemCounts(scope: Scope, ids: string[]) {
-  const out = new Map<string, { hosts: number; current_facts: number; documents: number; notes: number }>()
+  const out = new Map<string, { hosts: number; records: number; current_facts: number; documents: number; notes: number }>()
   if (ids.length === 0) return out
-  const of = (id: string) => out.get(id) ?? out.set(id, { hosts: 0, current_facts: 0, documents: 0, notes: 0 }).get(id)!
+  const of = (id: string) => out.get(id) ?? out.set(id, { hosts: 0, records: 0, current_facts: 0, documents: 0, notes: 0 }).get(id)!
   const db = scope.db
   const real = ids.filter((id) => id !== UNASSIGNED_SYSTEM_ID)
   const nil = ids.includes(UNASSIGNED_SYSTEM_ID)
   const placed = and(eq(registryPlacement.assigned, true), inArray(registryPlacement.systemId, real))
   if (real.length) {
-    const hosts = await db.select({ id: registryPlacement.systemId, n: count() }).from(registryPlacement)
-      .innerJoin(kbHost, eq(kbHost.hostId, registryPlacement.hostId)).where(and(placed, hostsMine(scope))).groupBy(registryPlacement.systemId)
-    for (const r of hosts) of(r.id).hosts = r.n
+    const hosts = await db.select({ id: registryPlacement.systemId, target: isTarget, n: count() }).from(registryPlacement)
+      .innerJoin(kbHost, eq(kbHost.hostId, registryPlacement.hostId)).leftJoin(registryHost, eq(registryHost.hostId, registryPlacement.hostId))
+      .where(and(placed, hostsMine(scope))).groupBy(registryPlacement.systemId, isTarget)
+    for (const r of hosts) of(r.id)[r.target ? 'records' : 'hosts'] = r.n
     const cur = currentFacts(scope, inArray(kbFact.hostId, placedIn(db, real)))
     const facts = await db.select({ id: registryPlacement.systemId, n: count() }).from(cur)
       .innerJoin(registryPlacement, eq(registryPlacement.hostId, cur.hostId)).where(and(placed, isNull(cur.goneAt))).groupBy(registryPlacement.systemId)
@@ -165,7 +170,8 @@ async function systemCounts(scope: Scope, ids: string[]) {
   }
   if (nil) {
     const nilId = UNASSIGNED_SYSTEM_ID
-    of(nilId).hosts = (await db.select({ n: count() }).from(kbHost).where(hostsWhere(scope, nilId)))[0]?.n ?? 0
+    const unplaced = await db.select({ target: isTarget, n: count() }).from(kbHost).leftJoin(registryHost, eq(registryHost.hostId, kbHost.hostId)).where(hostsWhere(scope, nilId)).groupBy(isTarget)
+    for (const r of unplaced) of(nilId)[r.target ? 'records' : 'hosts'] = r.n
     const cur = currentFacts(scope, hostInSystem(db, kbFact.hostId, nilId))
     of(nilId).current_facts = (await db.select({ n: count() }).from(cur).where(isNull(cur.goneAt)))[0]?.n ?? 0
     of(nilId).documents = (await db.select({ n: sql<number>`count(distinct ${kbDocumentVersion.documentId})::int` }).from(kbDocumentVersion)
@@ -377,7 +383,7 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
   known(query, [])
   const [system] = await scope.db.select().from(kbSystem).where(and(eq(kbSystem.systemId, systemId), systemVisible(scope, systemId)))
   if (!system) throw new NotFound('system not found')
-  const counts = (await systemCounts(scope, [systemId])).get(systemId) ?? { hosts: 0, current_facts: 0, documents: 0, notes: 0 }
+  const counts = (await systemCounts(scope, [systemId])).get(systemId) ?? { hosts: 0, records: 0, current_facts: 0, documents: 0, notes: 0 }
   const hostRows = await scope.db.select().from(kbHost).where(hostsWhere(scope, systemId)).orderBy(asc(kbHost.hostId)).limit(1000)
   const outside = await outsideScope(scope.db, await scopesIn(scope.db, systemId), kbFact.hostId, kbFact.key)
   const cur = currentFacts(scope, and(hostInSystem(scope.db, kbFact.hostId, systemId), outside ? not(outside) : undefined))
@@ -515,7 +521,7 @@ export async function listAccess(scope: Scope, systemId: string, query: Query) {
   if (!system) throw new NotFound('system not found')
   const hostRows = await scope.db.select({ id: kbHost.hostId }).from(kbHost).where(hostsWhere(scope, systemId)).orderBy(asc(kbHost.hostId)).limit(1000)
   const ids = hostRows.map((h) => h.id)
-  if (!ids.length) return { v: 1, hosts: [] as Array<{ host_id: string; machine_name: string | null; given_name: string | null; entries: AccessEntry[] }> }
+  if (!ids.length) return { v: 1, hosts: [] as Array<{ host_id: string; kind: string; provider: string | null; machine_name: string | null; given_name: string | null; entries: AccessEntry[] }> }
   const accessKey = (column: PgColumn) => like(column, `${ACCESS_PREFIX}%`)
   // Collected facts: one current fact per host and key (a configuration fact and a connection fact of one key take the place of each other).
   const cur = currentFacts(scope, and(inArray(kbFact.hostId, ids), accessKey(kbFact.key)))
@@ -542,7 +548,7 @@ export async function listAccess(scope: Scope, systemId: string, query: Query) {
     v: 1,
     hosts: ids
       .filter((id) => perHost.has(id))
-      .map((id) => ({ host_id: id, machine_name: info(id).machine_name, given_name: info(id).given_name, entries: groupAccess(perHost.get(id)!, includeRetired) }))
+      .map((id) => ({ host_id: id, kind: info(id).kind, provider: info(id).provider, machine_name: info(id).machine_name, given_name: info(id).given_name, entries: groupAccess(perHost.get(id)!, includeRetired) }))
       .filter((h) => h.entries.length > 0),
   }
 }

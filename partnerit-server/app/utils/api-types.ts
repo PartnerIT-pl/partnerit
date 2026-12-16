@@ -201,7 +201,10 @@ export interface SystemRow {
   unassigned: boolean
   first_seen_at: string | null
   last_seen_at: string | null
+  /** The machines of the system. */
   hosts: number
+  /** Its clusters and cloud accounts; absent from an older server, which counted them among the hosts. */
+  records?: number
   current_facts: number
   documents: number
   notes: number
@@ -213,9 +216,33 @@ export interface Fingerprint {
   value: string
 }
 
-export interface HostRow {
+export type RecordKind = 'host' | 'cluster' | 'cloud_account'
+
+/** A system's part of a cluster (namespaces) or an account (regions, tags); nothing listed is the whole record. */
+export interface RecordScope {
+  namespaces: string[]
+  regions: string[]
+  tags: Record<string, string>
+}
+
+export type Mark = 'suggested' | 'confirmed' | null
+
+/** What a row says of a record that is a cluster or a cloud account; a machine has the kind `host` and no more. */
+export interface TargetFields {
+  kind?: RecordKind
+  provider?: string | null
+  identity?: 'confirmed' | 'not_confirmed' | null
+  authorities?: string[]
+  /** The part of the record that this system has. */
+  scope?: RecordScope | null
+  /** The marks "production" of the whole record and of this placement; only `confirmed` counts. */
+  production?: { record: Mark; placement: Mark; confirmed: boolean } | null
+}
+
+export interface HostRow extends TargetFields {
   host_id: string
   machine_name?: string | null
+  given_name?: string | null
   addresses?: string[] | null
   fingerprints?: Fingerprint[] | null
   first_seen_at: string | null
@@ -290,10 +317,30 @@ export interface AccessEntry {
   outdated: { reason: 'gone'; since: string } | null
   needs_confirmation: boolean
   updated: string
+  /** Only for the protocols `k8s` and `cloud`: how one core reaches a cluster or an account. */
+  binding?: AccessBinding | null
+}
+
+/** The context or the profile of one core, with its state at the last check. */
+export interface AccessBinding {
+  core: string | null
+  config: string | null
+  context: string | null
+  server: string | null
+  profile: string | null
+  region: string | null
+  identity: string | null
+  login: string | null
+  rights: string | null
+  client_version: string | null
+  state: string | null
+  verified_at: string | null
 }
 
 export interface HostAccess {
   host_id: string
+  kind?: RecordKind
+  provider?: string | null
   machine_name: string | null
   /** The name a person gave the machine, to show instead of `machine_name`; absent from an older server. */
   given_name?: string | null
@@ -380,8 +427,45 @@ export interface VersionDetail {
   notes: Note[]
 }
 
+// ---- clusters and cloud accounts ----
+export interface RecordRow {
+  host_id: string
+  kind: 'cluster' | 'cloud_account'
+  provider: string | null
+  /** The name a person or an agent chose; never evidence of what the record is. */
+  label: string | null
+  identity: 'confirmed' | 'not_confirmed'
+  about: {
+    version: string | null
+    distribution: string | null
+    namespaces: string | null
+    account: string | null
+    partition: string | null
+    alias: string | null
+    eks: { account: string | null; cluster: string | null; region: string | null; record: { host_id: string; label: string | null } | null } | null
+  }
+  addresses: string[]
+  fingerprints: Fingerprint[]
+  authorities: string[]
+  production: { record: Mark; confirmed: boolean }
+  placements: Array<{ system_id: string; name: string | null; prefix: string | null; scope: RecordScope; mark: Mark; production: boolean }>
+  /** How many more systems hold the record that the reader may not read. */
+  hidden_placements: number
+  first_seen_at: string | null
+  last_seen_at: string | null
+  last_seen_by: { user: Named | null; device: NamedDevice | null }
+}
+
+export interface RecordDetail extends RecordRow {
+  v: number
+  ways: AccessEntry[]
+  hidden_ways: number
+  related: Array<{ host_id: string; kind: 'cluster' | 'cloud_account'; label: string | null; last_seen_at: string | null; relation: 'same' | 'ambiguous' | 'possible' | 'other_uid_same_address'; evidence: string[] }>
+  hidden_related: number
+}
+
 // ---- registry of systems ----
-export interface RegistryHost {
+export interface RegistryHost extends TargetFields {
   host_id: string
   machine_name: string | null
   /** The name a person gave the machine, to show instead of `machine_name`; absent from an older server. */

@@ -5,13 +5,13 @@
 
 export function useDocumentName() {
   const { t } = useI18n()
-  const { hostName, systemName } = useDirectory()
+  const { hostName, systemName, targetKind } = useDirectory()
 
   return (id: string): string => {
     const subject = documentSubject(id)
     if (subject.kind === 'other') return id
     const name = subject.kind === 'system' ? systemName(subject.id) : subject.kind === 'host' ? hostName(subject.id) : subject.id
-    const what = t(`knowledge.documentOf.${subject.kind}`)
+    const what = t(`knowledge.documentOf.${subject.kind === 'host' ? (targetKind(subject.id) ?? 'host') : subject.kind}`)
     return name ? `${what}: ${name}` : what
   }
 }

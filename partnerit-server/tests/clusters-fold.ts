@@ -17,7 +17,7 @@ import type { ModelItem } from '../server/lib/models/util'
 import { collisionsOf, describe, duplicateOf, hostsOf, lookup, parseLookup, BadRequest } from '../server/lib/registry'
 import { coversKey, identityOf, placementsOf, relation, relatedOf, rightsInScope, scopesIn } from '../server/lib/clusters'
 import { listRecords, recordDetail } from '../server/lib/clusters'
-import { listAccess, listFacts, systemDetail } from '../server/lib/manager/knowledge'
+import { listAccess, listFacts, listSystems, systemDetail } from '../server/lib/manager/knowledge'
 import { indexOf } from '../server/lib/sync'
 import { NotFound, type Scope } from '../server/lib/manager/common'
 import {
@@ -245,6 +245,23 @@ await inRollback(async (tx) => {
   const mine = await listRecords(operator(tx, 'user-of-dev-fx'), {}) as any
   const stranger = await listRecords(operator(tx, 'user-of-stranger'), {}) as any
   check(mine.total === 3 && stranger.total === 0, 'an operator sees the records they uploaded and none of another\'s, as for hosts', `${mine.total} ${stranger.total}`)
+  // What the pages need besides: what the record is, the ways of the cores, and the counts of machines and records apart.
+  const whole = await recordDetail(manager(tx), C, {}) as any
+  check(c.about.version === '1.37' && everything.items.find((i: any) => i.host_id === A).about.account === '123456789012' && c.about.eks === null, 'an item says what the facts know of the record: the version of a cluster, the number of an account', JSON.stringify(c.about))
+  check(whole.ways.length === 1 && whole.hidden_ways === 0 && whole.ways[0].binding.context === 'prod-eu-admin' && whole.ways[0].binding.state === 'ok' && whole.ways[0].binding.rights === 'shop: edit; billing: view; mail: view; cluster: none', 'the detail has the contexts of the cores; a manager reads their rights whole', JSON.stringify(whole.ways?.[0]?.binding))
+  await applyItems(tx, await store(tx, [
+    fact('dev-fx', C, 'k8s.cloud.account', '123456789012', '2026-12-16T11:11:00Z', 'f01d0000-0000-4000-8000-0000000000f1'),
+    fact('dev-fx', C, 'k8s.cloud.record', A, '2026-12-16T11:11:01Z', 'f01d0000-0000-4000-8000-0000000000f2'),
+    fact('dev-fx', C, 'k8s.cloud.cluster', 'prod-eu', '2026-12-16T11:11:02Z', 'f01d0000-0000-4000-8000-0000000000f3'),
+    fact('dev-fx', C, 'k8s.cloud.region', 'eu-central-1', '2026-12-16T11:11:03Z', 'f01d0000-0000-4000-8000-0000000000f4'),
+  ]))
+  const eks = (await recordDetail(manager(tx), C, {}) as any).about.eks
+  check(eks?.cluster === 'prod-eu' && eks.region === 'eu-central-1' && eks.record?.host_id === A && eks.record.label === 'shop-aws', 'an EKS cluster names its account and the record of the account', JSON.stringify(eks))
+  const counts = (await listSystems(manager(tx), {}) as any).items.find((i: any) => i.system_id === NIL)
+  await tx.insert((await import('../server/db/schema')).kbSystem).values({ systemId: SHOP, firstSeenAt: new Date('2026-12-16T10:00:00Z'), lastSeenAt: new Date('2026-12-16T10:00:00Z') }).onConflictDoNothing()
+  const shopRow = (await listSystems(manager(tx), {}) as any).items.find((i: any) => i.system_id === SHOP)
+  check(shopRow?.hosts === 0 && shopRow.records === 2 && (counts?.records ?? 0) === 0, 'the list of systems counts machines and clusters with accounts apart', JSON.stringify([shopRow, counts]))
+  check(access.hosts.find((h: any) => h.host_id === C)?.kind === 'cluster', 'the ways into a system say what each record is')
   let refused = ''
   try {
     await recordDetail(operator(tx, 'user-of-stranger'), C, {})
@@ -262,6 +279,13 @@ await inRollback(async (tx) => {
   await tx.insert((await import('../server/db/schema')).kbSystemUser).values({ systemId: BILL, userId: 'user-of-readable' })
   const bySystem = await listRecords(stranger2, {}) as any
   check(bySystem.total === 1 && bySystem.items[0].host_id === C && bySystem.items[0].placements.length === 1 && bySystem.items[0].placements[0].system_id === BILL && bySystem.items[0].hidden_placements === 1, 'an operator who may read one system sees the records placed in it with that placement, and a count of the others they may not read', JSON.stringify(bySystem.items.map((i: any) => [i.host_id, i.placements.length, i.hidden_placements])))
+  const foreign = await recordDetail(stranger2, C, {}) as any
+  check(foreign.ways.length === 0 && foreign.hidden_ways === 1 && foreign.about.version === null, 'the contexts and the facts another operator uploaded are not shown; the contexts are counted', JSON.stringify([foreign.ways, foreign.hidden_ways, foreign.about]))
+  // An operator who uploaded the context but may read only one of the two systems: the rights name no namespace of the other.
+  await tx.delete((await import('../server/db/schema')).kbSystemUser).where(eq((await import('../server/db/schema')).kbSystemUser.systemId, SHOP))
+  await tx.update((await import('../server/db/schema')).registrySystem).set({ createdUserId: 'user-of-another' }).where(eq((await import('../server/db/schema')).registrySystem.systemId, SHOP))
+  const partly = await recordDetail(operator(tx, 'user-of-dev-fx'), C, {}) as any
+  check(partly.hidden_placements === 1 && partly.ways[0].binding.rights === 'billing: view; cluster: none' && !JSON.stringify(partly.ways).includes('mail: view'), 'the rights of a context are reduced to the systems the operator may read, in the sources too', JSON.stringify(partly.ways))
 })
 
 // ---- identity: records of two cores are related by evidence, never by a name
@@ -323,6 +347,7 @@ await inRollback(async (tx) => {
     check(hiddenFrom.items.every((x) => x.host_id !== U2) && hiddenFrom.hidden >= 1, 'an operator is told how many related records they may not read, and sees none of them', JSON.stringify(hiddenFrom))
     const detail = await recordDetail(manager(tx), U1, {}) as any
     check(detail.related.length === 2 && detail.identity === 'confirmed' && (await recordDetail(manager(tx), U3, {}) as any).identity === 'not_confirmed', 'the detail of a record lists the related records and its identity')
+    check(detail.related.find((x: any) => x.host_id === U2)?.label === 'a completely different label' && !!detail.related[0].last_seen_at, 'a related record has its label for the reader')
 
     const found = await lookup(tx as Db, parseLookup({ v: 1, fingerprints: [{ kind: 'k8s-cluster', value: UID }] }))
     const hosts = (found.systems as any[]).flatMap((x) => x.hosts)

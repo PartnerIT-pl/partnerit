@@ -12,6 +12,7 @@ export function accessTarget(entry: Pick<AccessEntry, 'address' | 'port' | 'disp
 
 export const KNOWLEDGE_VIEWS = [
   { to: '/knowledge', label: 'knowledge.systems' },
+  { to: '/knowledge/records', label: 'knowledge.records.nav' },
   { to: '/knowledge/registry', label: 'knowledge.registry' },
   { to: '/knowledge/downloads', label: 'knowledge.downloads' },
 ] as const

@@ -34,6 +34,9 @@ export const ICONS = {
   user: [['circle', { cx: 8, cy: 5.4, r: 2.600 }], ['path', { d: 'M3 13.6c.6-2.400 2.600-3.700 5-3.700s4.400 1.300 5 3.700' }]],
   print: [['path', { d: 'M4.5 6V2.5h7V6' }], ['rect', { x: 2, y: 6, width: 12, height: 5.5, rx: 1 }], ['path', { d: 'M4.500 9.500h7v4h-7z' }]],
   device: [['rect', { x: 2.5, y: 3, width: 11, height: 7.5, rx: 1 }], ['path', { d: 'M1.500 13h13' }]],
+  // A Kubernetes cluster: the hexagon its users know, with nodes around one centre. A cloud account: a cloud.
+  cluster: [['path', { d: 'M8 1.9l5.300 3.050v6.100L8 14.100l-5.300-3.050v-6.100z' }], ['circle', { cx: 8, cy: 8, r: 1.500, class: 'solid' }], ['path', { d: 'M8 6.500V4.600M6.700 8.800L5 9.700M9.300 8.800l1.700.9' }]],
+  cloud: [['path', { d: 'M4.900 12.300h6.200a2.700 2.700 0 0 0 .5-5.350A3.800 3.800 0 0 0 4.350 6.300a3 3 0 0 0 .55 6z' }]],
   filter: [['path', { d: 'M2.500 3.500h11L9.300 8.600v3.900l-2.600 1V8.600z' }]],
   eye: [['path', { d: 'M1.500 8c1.700-3 3.900-4.500 6.500-4.500s4.800 1.500 6.500 4.500c-1.700 3-3.900 4.500-6.500 4.500S3.200 11 1.500 8z' }], ['circle', { cx: 8, cy: 8, r: 1.900 }]],
   'eye-off': [['path', { d: 'M1.500 8c1.700-3 3.900-4.500 6.500-4.500s4.800 1.500 6.500 4.500c-1.700 3-3.900 4.500-6.500 4.500S3.200 11 1.500 8z' }], ['circle', { cx: 8, cy: 8, r: 1.900 }], ['path', { d: 'M3 2.500l10 11' }]],

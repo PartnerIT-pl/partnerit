@@ -12,7 +12,7 @@
 //   node scripts/screenshots.mjs --keyboard              also walk each view with Tab and record the focus order
 //   node scripts/screenshots.mjs --strict                exit 1 when a page check found a problem
 //
-// Variants: light and dark at 1280x800, small (390x844), scale (default font size 32 px: text at 200 %), forced
+// Variants: light and dark at 1280x800, small (390x844), narrow (800x600), wide (1440x900), scale (default font size 32 px: text at 200 %), forced
 // (forced colours), pl (the Polish server), pl-dark (the Polish server, dark; only shots that ask for it), print (print media at A4 width; only shots that ask for it).
 //
 // Output, under tmp/shots/ (ignored by git): <variant>/<name>.png, sheet-<variant>-<n>.png (contact sheets),
@@ -36,6 +36,8 @@ const VARIANTS = {
   light: { width: 1280, height: 800, scheme: 'light' },
   dark: { width: 1280, height: 800, scheme: 'dark' },
   small: { width: 390, height: 844, scheme: 'light' },
+  narrow: { width: 800, height: 600, scheme: 'light' },
+  wide: { width: 1440, height: 900, scheme: 'light' },
   scale: { width: 1280, height: 800, scheme: 'light', fontSize: 32 },
   forced: { width: 1280, height: 800, scheme: 'dark', forced: true },
   pl: { width: 1280, height: 800, scheme: 'light', polish: true },

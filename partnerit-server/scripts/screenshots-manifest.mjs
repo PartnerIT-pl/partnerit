@@ -15,6 +15,8 @@
 const MAIN = ['light', 'dark', 'small', 'scale', 'forced', 'pl']
 const STATE = ['light', 'dark', 'small']
 const ONE = ['light']
+/** The pages of clusters and accounts also at the small window of the application's rule (800x600) and at a wide one. */
+const TARGETS = [...MAIN, 'pl-dark', 'narrow', 'wide']
 
 const password = (context, role) => context.state.accounts[role].password
 const email = (context, role) => context.state.accounts[role].email
@@ -37,6 +39,9 @@ const issue = (test) => async (context) => {
 
 const record = (which, device = 'a') => (context) => `/audit/${encodeURIComponent(context.state.devices[device])}/${typeof which === 'number' ? which : context.state[which]}`
 const system = (which) => (context) => `/knowledge/${encodeURIComponent(context.state.systems[which])}`
+const placed = (which) => (context) => `/knowledge/records/${encodeURIComponent(context.state.records[which])}`
+/** Back to the top after a link scrolled the page: a picture of the whole page would draw the sticky headers where the window was. */
+const toTop = (page) => page.evaluate('scrollTo(0, 0)')
 const documentOf = (which, suffix = '') => (context) => `/knowledge/documents/${encodeURIComponent(`system:${context.state.systems[which]}`)}${suffix}`
 const user = (role) => (context) => `/admin/users/${encodeURIComponent(context.state.accounts[role].id)}`
 const owner = (role) => (context) => `/admin/devices/user/${encodeURIComponent(context.state.accounts[role].id)}`
@@ -308,6 +313,31 @@ export const shots = [
   { name: 'system-unnamed', path: system('s3'), role: 'manager', variants: STATE },
   { name: 'system-unassigned', path: system('unassigned'), role: 'manager', variants: ONE },
   { name: 'system-missing', path: '/knowledge/11111111-2222-4333-8444-555555555555', role: 'manager', variants: ONE },
+  // ---- clusters and cloud accounts (job-iwj4.12) ----
+  { name: 'records', path: '/knowledge/records', role: 'manager', variants: TARGETS },
+  { name: 'records-filtered', path: (context) => `/knowledge/records?kind=cluster&provider=aws&system=${context.state.systems.shop}`, role: 'manager', variants: STATE },
+  { name: 'records-operator', path: '/knowledge/records', role: 'operatorB', variants: STATE },
+  { name: 'records-empty', path: '/knowledge/records', role: 'newcomer', variants: STATE },
+  { name: 'cluster', path: placed('cluster'), role: 'manager', variants: TARGETS },
+  {
+    name: 'cluster-sources',
+    path: placed('cluster'),
+    role: 'manager',
+    variants: ['light', 'small', 'narrow', 'pl', 'scale'],
+    steps: async (page) => {
+      await page.focus('[data-record-way] summary')
+      await page.press('Enter')
+    },
+    after: "document.querySelector('[data-record-way] details[open]')",
+  },
+  // The operator of station B reads one of the cluster's two systems: the other system and the other contexts are counted.
+  { name: 'cluster-operator', path: placed('cluster'), role: 'operatorB', variants: STATE },
+  { name: 'cluster-unconfirmed', path: placed('unconfirmed'), role: 'manager', variants: STATE },
+  { name: 'cloud-account', path: placed('account'), role: 'manager', variants: MAIN },
+  { name: 'record-missing', path: '/knowledge/records/11111111-2222-4333-8444-555555555555', role: 'manager', variants: ONE },
+  { name: 'system-targets', path: (context) => `${system('shop')(context)}?record=${context.state.records.cluster}`, role: 'manager', variants: TARGETS, ready: "document.querySelector('[data-family]')", steps: toTop },
+  { name: 'system-account', path: (context) => `${system('shop')(context)}?record=${context.state.records.account}`, role: 'manager', variants: STATE, ready: "document.querySelector('[data-family]')", steps: toTop },
+  { name: 'system-targets-operator', path: system('billing'), role: 'operatorB', variants: STATE, ready: "document.querySelector('[data-family]')", steps: toTop },
   { name: 'document', path: documentOf('s1'), role: 'manager', variants: MAIN },
   { name: 'document-version', path: documentOf('s1', '/versions/2'), role: 'manager', variants: MAIN },
   { name: 'document-version-first', path: documentOf('s1', '/versions/1'), role: 'manager', variants: ONE },

@@ -439,6 +439,84 @@ await send(devB, 'beads', beadsB)
 await send(devA, 'kb', kbA)
 await send(devA, 'kb', kbRefused)
 await send(devB, 'kb', kbB)
+// ---- Kubernetes clusters and cloud accounts (job-iwj4.12) ----
+// Station A uploads the items the application itself writes (tests/fixtures/cluster-items.json: a cluster in two systems, a
+// cluster of an unconfirmed identity, an AWS account), then what the collectors read (the keys of
+// partnerit-app/crates/kb/src/collect/kubernetes.rs and aws.rs), further records with the same identifier or address, and the
+// contexts of its cores in every state. Station B adopted only the billing system: its operator reads one of the two.
+const recorded = JSON.parse(readFileSync(new URL('./fixtures/cluster-items.json', import.meta.url), 'utf8'))
+const { cluster: CLUSTER, account: ACCOUNT, unconfirmed_cluster: DEV, machine: WEB, shop: SHOP, billing: BILLING } = recorded.roles
+const R = (n) => `f01d0000-0000-4000-8000-0000000001${pad(n)}`
+const again = (dev, stream, items) => items.map((item, i) => ({ ...item, seq: dev.next[stream] + i }))
+const UID = recorded.registry.find((item) => item.host_id === CLUSTER && item.kind === 'host_created').fingerprints
+await send(devA, 'registry', again(devA, 'registry', [...recorded.registry, ...registry([
+  ['host_created', { host_id: R(1), record_kind: 'cluster', provider: 'aws', machine_name: 'prod-eu-restored', address: 'api.restore-test.example.test:6443', fingerprints: UID }, '2026-12-14T10:00:00.000Z'],
+  ['cluster_authority_added', { host_id: R(1), authority: 'SHA256:fake-authority-restored' }, '2026-12-14T10:00:01.000Z'],
+  ['host_created', { host_id: R(2), record_kind: 'cluster', provider: null, machine_name: 'prod-eu-over-vpn', address: 'api.prod-eu.example.test:6443', fingerprints: [] }, '2026-12-13T10:00:00.000Z'],
+  ['cluster_authority_added', { host_id: R(2), authority: 'SHA256:fake-authority-one' }, '2026-12-13T10:00:01.000Z'],
+  ['host_created', { host_id: R(3), record_kind: 'cluster', provider: 'aws', machine_name: 'prod-eu-2025', address: 'api.prod-eu.example.test:6443', fingerprints: [{ kind: 'k8s-cluster', algorithm: 'UID', value: `SHA256:${sha('preview: the cluster before it was rebuilt')}` }] }, '2026-11-02T10:00:00.000Z'],
+  ['host_created', { host_id: R(4), record_kind: 'cluster', provider: 'gcp', machine_name: 'gke_example-analytics-project_europe-west1_analytics-batch-processing', address: '203.0.113.40:443', fingerprints: [{ kind: 'k8s-cluster', algorithm: 'UID', value: `SHA256:${sha('preview: the analytics cluster')}` }] }, '2026-12-10T10:00:00.000Z'],
+  ['host_assigned', { host_id: R(4), system_id: S1 }, '2026-12-10T10:00:01.000Z'],
+  ['placement_scope_set', { host_id: R(4), system_id: S1, scope: { namespaces: ['billing-reports', 'billing-exports-nightly', 'billing-sandbox'] } }, '2026-12-10T10:00:02.000Z'],
+  ['production_mark_set', { host_id: R(4), system_id: S1, mark: 'suggested' }, '2026-12-10T10:00:03.000Z'],
+])]))
+await send(devB, 'registry', again(devB, 'registry', registry([['system_adopted', { system_id: BILLING, name: 'Example billing', prefix: 'bil2', area: null, created_by: 'operator-b' }, '2026-12-16T10:20:00.000Z']])))
+
+let factNumber = 0
+const seen = (system, host, collector, command, at, values) => Object.entries(values).map(([key, value]) => {
+  const id = `f01d0000-0000-4000-8000-00000001${pad(++factNumber, 4)}`
+  return [system, 'fact_added', { fact_id: id, host_id: host, fact: { id, host_id: host, key, value, collector, command, collected_at: at, confidence: 'read' } }, at]
+})
+const way = (protocol, id, host, at, values) => seen(NIL, host, protocol === 'k8s' ? 'connection.k8s' : 'connection.cloud', protocol === 'k8s' ? 'kubectl config view' : 'aws sts get-caller-identity', at, Object.fromEntries(Object.entries(values).map(([field, value]) => [`access.${protocol}[${id}].${field}`, value])))
+const K1 = '2026-12-16T09:40:00.000Z'
+await send(devA, 'kb', again(devA, 'kb', [...recorded.kb, ...knowledge([
+  ...seen(NIL, CLUSTER, 'k8s.cluster', 'kubectl version -o json', K1, {
+    'k8s.version': 'v1.37.2', 'k8s.distribution': 'eks', 'k8s.ns.count': 14, 'k8s.cloud.account': '123456789012', 'k8s.cloud.record': ACCOUNT, 'k8s.cloud.cluster': 'prod-eu', 'k8s.cloud.region': 'eu-central-1',
+    'k8s.storageclass[gp3]': 'ebs.csi.aws.com, default, expandable', 'k8s.storageclass[efs-shared]': 'efs.csi.aws.com',
+    'k8s.ingressclass[nginx].controller': 'k8s.io/ingress-nginx', 'k8s.ingressclass[nginx].default': true,
+    'k8s.api[argoproj.io].kinds': ['Application', 'AppProject'], 'k8s.api[cert-manager.io].kinds': ['Certificate', 'ClusterIssuer'],
+  }),
+  ...seen(SHOP, CLUSTER, 'k8s.workloads', 'kubectl get deployments,statefulsets,daemonsets,cronjobs -n shop', K1, {
+    'ns[shop].exists': true, 'ns[shop].workload_count': 4, 'ns[shop].host_count': 2, 'ns[shop-jobs].exists': true, 'ns[shop-jobs].workload_count': 1, 'ns[shop-jobs].host_count': 0,
+    'ns[shop].workload[deploy/web]': ['registry.example.test/shop/web:2.14.1'], 'ns[shop].workload[deploy/web].containers': 1, 'ns[shop].workload[deploy/web].owner': 'argocd:shop',
+    'ns[shop].workload[deploy/checkout-payment-gateway]': ['registry.example.test/shop/checkout-payment-gateway:1.9.0', 'registry.example.test/mesh/proxy:1.27'], 'ns[shop].workload[deploy/checkout-payment-gateway].containers': 2, 'ns[shop].workload[deploy/checkout-payment-gateway].owner': 'argocd:shop',
+    'ns[shop].workload[sts/redis]': ['docker.io/library/redis:8.2'], 'ns[shop].workload[sts/redis].containers': 1, 'ns[shop].workload[sts/redis].owner': 'helm:shop-redis',
+    'ns[shop].workload[ds/log-agent]': 'unknown image', 'ns[shop].workload[ds/log-agent].containers': 1,
+    'ns[shop-jobs].workload[cronjob/nightly-report]': ['registry.example.test/shop/report:0.8'], 'ns[shop-jobs].workload[cronjob/nightly-report].containers': 1, 'ns[shop-jobs].workload[cronjob/nightly-report].owner': 'flux:apps/shop-jobs',
+    'ns[shop].gitops[argocd:shop]': 'https://git.example.test/shop/deploy.git', 'ns[shop].gitops[argocd:shop].path': 'overlays/prod', 'ns[shop].gitops[argocd:shop].automated': true, 'ns[shop].gitops[argocd:shop].self_heal': true,
+    'ns[shop-jobs].gitops[flux:apps/shop-jobs]': 'https://git.example.test/shop/jobs.git', 'ns[shop-jobs].gitops[flux:apps/shop-jobs].path': './prod', 'ns[shop-jobs].gitops[flux:apps/shop-jobs].suspended': true,
+    'ns[shop].host[shop.example.test]': ['web'], 'ns[shop].host[shop.example.test].via': 'ingress/web', 'ns[shop].host[shop.example.test].class': 'nginx',
+    'ns[shop].host[pay.shop.example.test]': ['checkout-payment-gateway'], 'ns[shop].host[pay.shop.example.test].via': 'httproute/pay',
+  }),
+  ...seen(SHOP, ACCOUNT, 'cloud.resources', 'aws resourcegroupstaggingapi get-resources', K1, {
+    'region[eu-central-1].resource[eks:cluster/prod-eu].arn': 'arn:aws:eks:eu-central-1:123456789012:cluster/prod-eu', 'region[eu-central-1].resource[eks:cluster/prod-eu].version': '1.37',
+    'region[eu-central-1].resource[eks:cluster/prod-eu].endpoint': 'https://api.prod-eu.example.test:6443', 'region[eu-central-1].resource[eks:cluster/prod-eu].created': '2026-02-11T08:00:00Z', 'region[eu-central-1].resource[eks:cluster/prod-eu].tags': ['Project=shop-example'],
+    'region[eu-central-1].resource[rds:db/shop-main]': 'rds:eu-central-1:db:shop-main', 'region[eu-central-1].resource[rds:db/shop-main].tags': ['Project=shop-example', 'Backup=daily'],
+    'region[eu-central-1].resource[s3:shop-example-assets]': 's3:::shop-example-assets', 'region[eu-central-1].resource[s3:shop-example-assets].tags': ['Project=shop-example'],
+  }),
+  ...seen(NIL, ACCOUNT, 'cloud.identity', 'aws sts get-caller-identity', K1, { 'cloud.account': '123456789012', 'cloud.partition': 'aws', 'cloud.alias': 'example-shop' }),
+  ...seen(SHOP, WEB, 'linux.identity', 'hostname -f', K1, { 'net.hostname': 'web01.example.test', 'os.release.id': 'debian' }),
+  ...seen(NIL, R(4), 'k8s.cluster', 'kubectl version -o json', K1, { 'k8s.version': 'v1.36.0-gke.1200', 'k8s.distribution': 'gke', 'k8s.ns.count': 31 }),
+  ...seen(S1, R(4), 'k8s.workloads', 'kubectl get namespace', K1, { 'ns[billing-reports].exists': true, 'ns[billing-reports].workload_count': 2, 'ns[billing-sandbox].exists': false }),
+  ...way('k8s', 'prod-eu-jump', CLUSTER, '2026-12-15T07:00:00.000Z', { core: 'ops-a@jump01.dc1.example.test (core-bbbb1111)', config: '~/.kube/prod', context: 'arn:aws:eks:eu-central-1:123456789012:cluster/prod-eu', identity: 'arn:aws:sts::123456789012:assumed-role/shop-deployer/ops-a', login: 'sso', rights: 'shop: admin; cluster: limited', state: 'login_expired', verified_at: '2026-12-15T07:00:00.000Z' }),
+  ...way('k8s', 'prod-eu-old', CLUSTER, '2026-12-02T07:00:00.000Z', { core: 'operator-a@ws-a.office.example.test (core-cccc2222)', config: '~/.kube/config', context: 'prod', state: 'moved', verified_at: '2026-12-02T07:00:00.000Z' }),
+  ...way('cloud', 'shop-aws-sso', ACCOUNT, K1, { core: 'ops@ws (core-aaaa0000)', config: '~/.aws/config', profile: 'shop-prod', region: 'eu-central-1', identity: 'arn:aws:sts::123456789012:assumed-role/ReadOnly/alice', login: 'sso', state: 'ok', verified_at: K1 }),
+  ...way('k8s', 'dev', DEV, '2026-12-16T09:00:00.000Z', { core: 'ops@ws (core-aaaa0000)', config: '~/.kube/config', context: 'dev', state: 'unreachable', verified_at: '2026-12-16T09:00:00.000Z' }),
+  ...[SHOP, BILLING].map((system) => [system, 'document_regenerated', { document_id: `system:${system}`, sha256: sha(`preview document of ${system}`), bytes: 1400 }, '2026-12-16T10:01:00.000Z']),
+  [SHOP, 'document_regenerated', { document_id: `host:${CLUSTER}`, sha256: sha('preview document of the cluster'), bytes: 2100 }, '2026-12-16T10:01:30.000Z'],
+])]))
+await send(devB, 'kb', again(devB, 'kb', knowledge([
+  ...seen(BILLING, CLUSTER, 'k8s.workloads', 'kubectl get deployments,statefulsets,daemonsets,cronjobs -n billing', '2026-12-16T09:10:00.000Z', {
+    'ns[billing].exists': true, 'ns[billing].workload_count': 2, 'ns[billing].host_count': 1,
+    'ns[billing].workload[deploy/invoices]': ['registry.example.test/billing/invoices:3.1'], 'ns[billing].workload[deploy/invoices].containers': 1, 'ns[billing].workload[deploy/invoices].owner': 'argocd:billing',
+    'ns[billing].workload[cronjob/month-end]': ['registry.example.test/billing/month-end:1.0'], 'ns[billing].workload[cronjob/month-end].containers': 1,
+    'ns[billing].gitops[argocd:billing]': 'https://git.example.test/billing/deploy.git', 'ns[billing].gitops[argocd:billing].automated': false,
+    'ns[billing].host[billing.example.test]': ['invoices'], 'ns[billing].host[billing.example.test].via': 'ingress/invoices', 'ns[billing].host[billing.example.test].class': 'nginx',
+  }),
+  ...way('k8s', 'prod-eu-b', CLUSTER, '2026-12-16T09:05:00.000Z', { core: 'operator-b@lt-b.office.example.test (core-dddd3333)', config: '~/.kube/config', context: 'prod-eu-billing', identity: 'operator-b', login: 'unknown', rights: 'billing: edit; shop: none; cluster: none', state: 'ok', verified_at: '2026-12-16T09:05:00.000Z' }),
+  [BILLING, 'document_regenerated', { document_id: `system:${BILLING}`, sha256: sha('preview document of billing, station B'), bytes: 1500 }, '2026-12-16T10:21:00.000Z'],
+])))
+
 // A repeat of a stored number with different content: the intake keeps the first one and raises a conflict flag.
 {
   const payload = { ...incidentsB[0], occurrences: 99 }
@@ -462,7 +540,8 @@ const state = {
   base: B,
   accounts,
   devices: { a: devA.deviceId, a2: devA2.deviceId, b: devB.deviceId, old: devOld.deviceId, banned: devBanned.deviceId, departed: devDeparted.deviceId, departed2: devDeparted2.deviceId, core: devCore.deviceId, backup: devBackup.deviceId, lab: devLab },
-  systems: { s1: S1, s2: S2, s3: S3, s5: S5, s6: S6, unassigned: NIL },
+  systems: { s1: S1, s2: S2, s3: S3, s5: S5, s6: S6, unassigned: NIL, shop: SHOP, billing: BILLING },
+  records: { cluster: CLUSTER, unconfirmed: DEV, account: ACCOUNT },
   hosts: { h1: H(1), h2: H(2), h3: H(3) },
   database: DB1,
   brokenRecord: 4,
