@@ -245,6 +245,10 @@ impl KnowledgeLayer {
             HostOf::Known(h) => h,
             HostOf::Refused { status, message } => return Err(Refusal::new(status, message)),
         };
+        // No session resolves to another kind; the host collectors must never write into a cluster's record.
+        if !host.is_host() {
+            return Err(Refusal::new("not_a_host", format!("{} is a {}, not a host: the collectors of hosts do not run for it.", host_label(&host), host.kind.label())));
+        }
         self.sync_placement(&host);
         let systems = self.systems_of(&host);
         // The host's own switches keep applying after it has systems; the effective ones are the union (owner,
@@ -544,7 +548,7 @@ impl KnowledgeLayer {
                 }
                 Err(e) => Some(format!("The SSH host keys could not be added to the host record: {e}.")),
             },
-            Ok(Identification::SameMachine { keep, absorb }) => match self.kb.merge_host(&keep, &absorb).map_err(|e| e.to_string()).and_then(|moved| self.systems.merge_hosts(&keep, &absorb).map(|h| (moved, h)).map_err(|e| e.to_string())) {
+            Ok(Identification::SameMachine { keep, absorb }) => match self.systems.check_merge(&keep, &absorb).map_err(|e| e.to_string()).and_then(|()| self.kb.merge_host(&keep, &absorb).map_err(|e| e.to_string())).and_then(|moved| self.systems.merge_hosts(&keep, &absorb).map(|h| (moved, h)).map_err(|e| e.to_string())) {
                 Ok((moved, joined)) => {
                     let ctx = Context {
                         user_id: self.ssh().and_then(|m| m.settings().user_id.clone()),

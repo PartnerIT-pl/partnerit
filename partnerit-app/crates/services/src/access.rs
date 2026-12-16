@@ -44,7 +44,7 @@ use std::sync::Arc;
 
 use partnerit_audit::{Context, Event};
 use partnerit_feed::partnerit_kb::{
-    check_person_fact, default_access_id, valid_access_id, AccessEntry, AccessKey, Error as KbError, Kb, PersonFactInput, Target, Value, ACCESS_FIELDS,
+    check_person_fact, default_access_id, valid_access_id, AccessEntry, AccessKey, Error as KbError, Kb, PersonFactInput, Target, Value, access_fields, key_fits_kind,
 };
 use partnerit_feed::partnerit_systems::{Fingerprint, Host, Registry};
 use partnerit_kb_tools::sources::host_part;
@@ -182,6 +182,8 @@ pub fn host_access(registry: &Registry, kb: &Kb, host_id: &str, include_retired:
 pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &str, id: Option<&str>, fields: &Fields, basis: Option<&str>) -> Result<Written, ApiError> {
     let host = host_of(registry, host_id)?;
     let protocol = protocol.trim().to_ascii_lowercase();
+    // A cluster has contexts (`k8s`), an account profiles (`cloud`), a host everything else.
+    key_fits_kind(&AccessKey::key(&protocol, "x", "label"), host.kind).map_err(|why| detail("kb_invalid", why))?;
     let given = fields.given();
     let own: Vec<String> = host.addresses.iter().filter_map(|a| host_part(&a.address)).collect();
     let id = match id.map(str::trim).filter(|i| !i.is_empty()) {
@@ -267,7 +269,7 @@ pub fn retire(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol
 fn fields_json(fields: &[(String, Value)]) -> serde_json::Value {
     let mut m = serde_json::Map::new();
     for (name, value) in fields {
-        debug_assert!(ACCESS_FIELDS.contains(&name.as_str()));
+        debug_assert!(["ssh", "k8s", "cloud"].iter().any(|p| access_fields(p).contains(&name.as_str())));
         m.insert(name.clone(), serde_json::to_value(value).unwrap_or(serde_json::Value::Null));
     }
     serde_json::Value::Object(m)
@@ -363,6 +365,20 @@ mod tests {
             other => panic!("expected a new host, got {other:?}"),
         };
         (Fixture { _dir: dir, registry, kb }, host)
+    }
+
+    #[test]
+    fn the_kinds_keep_their_own_ways_in() {
+        let (f, host) = fixture();
+        let seen = partnerit_feed::partnerit_systems::ClusterEvidence::new("https://k8s.example.test:6443", Some("00000000-0000-4000-8000-0000000fa4e1"), None).unwrap();
+        let cluster = f.registry.create_cluster(&seen, "shop", None).unwrap();
+        let ssh = Fields { port: Some(22), ..Fields::default() };
+        let e = set(&f.registry, &f.kb, BY, &cluster.id, "ssh", None, &ssh, None).unwrap_err();
+        assert_eq!(e.code, "kb_invalid");
+        let label = Fields { label: Some("production".into()), ..Fields::default() };
+        assert_eq!(set(&f.registry, &f.kb, BY, &host.id, "k8s", Some("prod"), &label, None).unwrap_err().code, "kb_invalid");
+        assert!(f.kb.agent_facts(&cluster.id, &[]).is_empty() && f.kb.agent_facts(&host.id, &[]).is_empty(), "nothing was stored");
+        assert_eq!(set(&f.registry, &f.kb, BY, &cluster.id, "k8s", Some("prod"), &label, None).unwrap().entry.label.as_deref(), Some("production"));
     }
 
     fn agent(key: &str, value: &str) -> AgentFactInput {

@@ -117,11 +117,18 @@ impl KnowledgeLayer {
     /// The list of what exists, for an unknown-target error.
     fn known_targets(&self, who: &partnerit_identity::ConversationId) -> String {
         let systems: Vec<String> = self.systems.systems().iter().map(|s| format!("{} ({}, id {})", s.prefix, clean(&s.name), s.id)).collect();
-        let hosts: Vec<String> = self.systems.hosts().iter().take(30).map(|h| format!("{} [{}]", host_label(h), h.id)).collect();
+        let (hosts, others): (Vec<Host>, Vec<Host>) = self.systems.hosts().into_iter().partition(Host::is_host);
+        let hosts: Vec<String> = hosts.iter().take(30).map(|h| format!("{} [{}]", host_label(h), h.id)).collect();
+        // Clusters and cloud accounts are named with `host` too, so they are listed, but never as hosts.
+        let others = if others.is_empty() {
+            String::new()
+        } else {
+            format!(" Clusters and cloud accounts (named with `host` too): {}.", others.iter().take(30).map(|h| format!("{} [{}], a {}", host_label(h), h.id, h.kind.label())).collect::<Vec<_>>().join(", "))
+        };
         let sessions: Vec<String> = self.session_names();
         let _ = who;
         let list = |v: Vec<String>| if v.is_empty() { "none".to_string() } else { v.join(", ") };
-        format!("Systems (prefix, name, id): {}. Hosts (name and short id, id): {}. Connected sessions: {}. A system or host that you found and that is missing here can be added at once, without a connection: kb_add_system, kb_add_host.", list(systems), list(hosts), list(sessions))
+        format!("Systems (prefix, name, id): {}. Hosts (name and short id, id): {}.{others} Connected sessions: {}. A system or host that you found and that is missing here can be added at once, without a connection: kb_add_system, kb_add_host.", list(systems), list(hosts), list(sessions))
     }
 
     pub(crate) fn unknown_system(&self, who: &partnerit_identity::ConversationId, given: &str) -> ToolError {
@@ -303,15 +310,17 @@ impl KnowledgeLayer {
         }
         if let Some(h) = &r.host {
             v["host_label"] = json!(host_label(h));
+            add_kind(&mut v, h, None);
             self.add_connection_state(&mut v, h);
             self.add_reach(&mut v, h);
-        } else if r.system.is_some() {
+        } else if let Some(s) = &r.system {
             // A system: the cores each of its hosts is reached from (the first hosts only, so the result stays bounded).
             let shown: Vec<Value> = hosts
                 .iter()
                 .take(SYSTEM_HOSTS_SHOWN)
                 .map(|h| {
                     let mut e = json!({"host": h.id, "host_label": host_label(h)});
+                    add_kind(&mut e, h, Some(&s.id));
                     self.add_connection_state(&mut e, h);
                     self.add_reach(&mut e, h);
                     e
@@ -474,6 +483,10 @@ impl KnowledgeLayer {
                 }
             }
         };
+        // The knowledge base does not know the kinds of its records: an SSH way into a cluster is refused here.
+        if let Some(Err(why)) = key.map(|k| partnerit_kb::key_fits_kind(k, host.kind)) {
+            return Err(fail("invalid_argument", format!("{why}. Nothing was stored: {} is a {}.", host_label(&host), host.kind.label())));
+        }
         self.sync_placement(&host);
         let systems = self.systems_of(&host);
         let system = match str_arg(&a, "system") {
@@ -484,7 +497,8 @@ impl KnowledgeLayer {
                 };
                 if !systems.iter().any(|x| x.id.eq_ignore_ascii_case(&sys.id)) {
                     let its = if systems.is_empty() { "it is in no system".to_string() } else { format!("its systems: {}", system_list(&systems)) };
-                    return Err(fail("not_in_system", format!("host {} is not in system {} ({}); {its}. A fact about a placement the host does not have is not stored.", host_label(&host), sys.prefix, clean(&sys.name))));
+                    let what = host.kind.label();
+                    return Err(fail("not_in_system", format!("{what} {} is not in system {} ({}); {its}. A fact about a placement the {what} does not have is not stored.", host_label(&host), sys.prefix, clean(&sys.name))));
                 }
                 Some(sys)
             }
@@ -573,6 +587,18 @@ impl KnowledgeLayer {
     }
 }
 
+/// For a cluster or a cloud account: `kind`, and in one system's answer the `scope` of that system (never another's).
+/// A host gets nothing, as before.
+fn add_kind(v: &mut Value, h: &Host, system: Option<&str>) {
+    if h.is_host() {
+        return;
+    }
+    v["kind"] = json!(h.kind.label());
+    if let Some(scope) = system.map(|s| h.scope(s)).filter(|s| !s.is_empty()) {
+        v["scope"] = serde_json::to_value(scope).unwrap_or_default();
+    }
+}
+
 /// `prefix (name)` of each system, for a message.
 pub(crate) fn system_list(systems: &[System]) -> String {
     systems.iter().map(|s| format!("{} ({})", s.prefix, clean(&s.name))).collect::<Vec<_>>().join(", ")
@@ -580,7 +606,7 @@ pub(crate) fn system_list(systems: &[System]) -> String {
 
 /// A host value for reading a system's issues when the system has no host (only the system is used).
 fn placeholder_host() -> Host {
-    Host { id: String::new(), fingerprints: Vec::new(), machine_name: None, addresses: Vec::new(), systems: Vec::new(), reachable_from: Vec::new(), added_by_agent: None }
+    Host::default()
 }
 
 const SESSION: &str = "Name of a connected session of any channel (SSH, RDP, VNC, a web panel, ...); its host is meant.";

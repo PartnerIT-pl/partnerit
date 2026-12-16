@@ -99,8 +99,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use partnerit_audit::{Context, Event};
-use partnerit_feed::partnerit_kb::{collectors, Change, ChangeEvent, Kb, Note, NoteKind, Target};
-use partnerit_feed::partnerit_systems::{Host, Registry, System};
+use partnerit_feed::partnerit_kb::{collectors, AgentFact, Catalog, Change, ChangeEvent, Fact, Kb, Note, NoteKind, Target};
+use partnerit_feed::partnerit_systems::{Host, RecordKind, Registry, System};
 use partnerit_kb_tools::{Settings, SettingsTarget, Switches};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -214,6 +214,9 @@ impl From<&Switches> for SwitchSummary {
 pub struct HostEntry {
     pub host_id: String,
     pub short_id: String,
+    /// `cluster` or `cloud_account`; absent for a host.
+    #[serde(skip_serializing_if = "RecordKind::is_host")]
+    pub kind: RecordKind,
     pub machine_name: Option<String>,
     pub address: Option<String>,
     /// Every system of the host, in placement order.
@@ -253,10 +256,14 @@ fn doc_info(kb: &Kb, target: &Target) -> Result<Option<DocInfo>, ApiError> {
 }
 
 /// The entry of a host under `system` (`None`: under the hosts that have no system). The facts are the host's, so they
-/// count in every system; the notes are those of the placement, or the unplaced ones.
-fn host_entry(kb: &Kb, settings: &Settings, h: &Host, system: Option<&str>) -> Result<Option<HostEntry>, ApiError> {
+/// count in every system (of a cluster or an account: those of its scope there); the notes are those of the placement,
+/// or the unplaced ones.
+fn host_entry(kb: &Kb, settings: &Settings, catalog: &Catalog, h: &Host, system: Option<&str>) -> Result<Option<HostEntry>, ApiError> {
     let target = Target::host(&h.id).map_err(kb_error)?;
-    let facts = kb.facts(&h.id).len();
+    let facts = match system {
+        Some(s) => kb.facts_in_system(catalog, &h.id, s).map_err(kb_error)?.0.len(),
+        None => kb.facts(&h.id).len(),
+    };
     let notes = match system {
         Some(s) => kb.notes_in(&target, Some(s)).len(),
         None => kb.host_notes(&h.id, &[]).len(),
@@ -268,6 +275,7 @@ fn host_entry(kb: &Kb, settings: &Settings, h: &Host, system: Option<&str>) -> R
     Ok(Some(HostEntry {
         host_id: row.host_id,
         short_id: row.short_id,
+        kind: row.kind,
         machine_name: row.machine_name,
         address: row.address,
         system_ids: row.system_ids,
@@ -282,13 +290,14 @@ fn host_entry(kb: &Kb, settings: &Settings, h: &Host, system: Option<&str>) -> R
 /// The systems and hosts that have a description.
 pub fn overview(registry: &Registry, kb: &Kb, settings: &Settings) -> Result<Overview, ApiError> {
     let hosts = registry.hosts();
+    let catalog = partnerit_feed::catalog_of(registry);
     let mut systems = Vec::new();
     for s in registry.systems() {
         let target = Target::system(&s.id).map_err(kb_error)?;
         let notes = kb.notes(&target).len();
         let mut mine = Vec::new();
         for h in hosts.iter().filter(|h| h.systems.contains(&s.id)) {
-            mine.extend(host_entry(kb, settings, h, Some(&s.id))?);
+            mine.extend(host_entry(kb, settings, &catalog, h, Some(&s.id))?);
         }
         if notes == 0 && mine.is_empty() {
             continue;
@@ -308,7 +317,7 @@ pub fn overview(registry: &Registry, kb: &Kb, settings: &Settings) -> Result<Ove
     systems.sort_by_key(|s| (s.name.to_lowercase(), s.id.clone()));
     let mut unassigned_hosts = Vec::new();
     for h in hosts.iter().filter(|h| h.systems.is_empty()) {
-        unassigned_hosts.extend(host_entry(kb, settings, h, None)?);
+        unassigned_hosts.extend(host_entry(kb, settings, &catalog, h, None)?);
     }
     unassigned_hosts.sort_by_key(|h| (h.machine_name.as_deref().unwrap_or("").to_lowercase(), h.host_id.clone()));
     Ok(Overview { systems, unassigned_hosts })
@@ -556,11 +565,9 @@ fn origin_view(o: &partnerit_feed::partnerit_kb::Origin) -> OriginView {
     OriginView { from: shown(&o.from), device: o.device.clone(), remote_host: o.remote_host.clone(), imported_at: o.imported_at.clone() }
 }
 
-fn host_facts(kb: &Kb, h: &Host, systems: &[String]) -> HostFacts {
+fn host_facts(h: &Host, collected: &[Fact], agent: &[AgentFact]) -> HostFacts {
     use partnerit_feed::partnerit_kb::Confidence;
-    let collected = kb.facts(&h.id);
-    let agent = kb
-        .agent_facts(&h.id, systems)
+    let agent = agent
         .iter()
         .map(|f| {
             let same = collected.iter().find(|c| c.key == f.key);
@@ -614,12 +621,14 @@ pub fn facts(registry: &Registry, kb: &Kb, kind: &str, id: &str) -> Result<Facts
     let subject = subject(registry, kind, id)?;
     let name = subject.name();
     Ok(match &subject {
-        Subject::Host(h) => FactsView { kind: Kind::Host, id: h.id.clone(), name, hosts: vec![host_facts(kb, h, &h.systems)] },
+        Subject::Host(h) => FactsView { kind: Kind::Host, id: h.id.clone(), name, hosts: vec![host_facts(h, &kb.facts(&h.id), &kb.agent_facts(&h.id, &h.systems))] },
         Subject::System(s) => {
             let mut hosts: Vec<Host> = registry.hosts().into_iter().filter(|h| h.systems.contains(&s.id)).collect();
             hosts.sort_by_key(|h| (h.machine_name.as_deref().unwrap_or("").to_lowercase(), h.id.clone()));
-            // Like the system's document: the agents' facts of this system's placement and the hosts' own.
-            let hosts = hosts.iter().map(|h| host_facts(kb, h, std::slice::from_ref(&s.id))).collect();
+            // Like the system's document: the agents' facts of this system's placement and the hosts' own, and of a
+            // cluster or an account only what belongs to this system's scope.
+            let catalog = partnerit_feed::catalog_of(registry);
+            let hosts = hosts.iter().map(|h| kb.facts_in_system(&catalog, &h.id, &s.id).map(|(c, a)| host_facts(h, &c, &a)).map_err(kb_error)).collect::<Result<_, _>>()?;
             FactsView { kind: Kind::System, id: s.id.clone(), name, hosts }
         }
     })
@@ -954,6 +963,25 @@ mod tests {
         let output = include_str!("../../kb/tests/fixtures/linux-handwritten/linux.identity.out");
         let run = CollectorRun { collector: "linux.identity".into(), output: output.to_string(), exit_code: Some(0) };
         kb.record_run(&host.id, &run, None).unwrap();
+    }
+
+    #[test]
+    fn a_system_lists_only_the_facts_of_its_part_of_a_cluster() {
+        use partnerit_feed::partnerit_kb::{AgentFactInput, Subject};
+        let f = fixture();
+        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
+        let mail = f.registry.create_system("Mail", "mail", None, BY).unwrap();
+        let seen = partnerit_feed::partnerit_systems::ClusterEvidence::new("https://k8s.example.test:6443", Some("00000000-0000-4000-8000-0000000fa4e1"), None).unwrap();
+        let c = f.registry.create_cluster(&seen, "shared", None).unwrap();
+        for (s, ns) in [(&shop, "shop-ns"), (&mail, "mail-ns")] {
+            f.registry.place(&c.id, &s.id, &partnerit_feed::partnerit_systems::PlacementScope::namespaces([ns])).unwrap();
+            let fact = AgentFactInput { subject: Subject::Network, name: None, key: Some(format!("ns[{ns}].purpose")), value: "example".into(), basis: "read with kubectl".into(), protocol: "local".into(), session: None, author: "claude:conv-example".into() };
+            f.kb.add_agent_fact(&c.id, None, &fact).unwrap();
+        }
+        let keys = |kind: &str, id: &str| facts(&f.registry, &f.kb, kind, id).unwrap().hosts[0].agent.iter().map(|a| a.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys("system", &shop.id), ["ns[shop-ns].purpose"]);
+        assert_eq!(keys("system", &mail.id), ["ns[mail-ns].purpose"]);
+        assert_eq!(keys("host", &c.id).len(), 2, "the record itself shows everything");
     }
 
     #[test]

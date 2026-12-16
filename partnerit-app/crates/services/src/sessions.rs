@@ -346,8 +346,9 @@ fn place(ssh: &SshManager, systems: Option<&Registry>, i: &SessionInfo) -> (Stri
     let from_shell = i.identity.as_deref().and_then(identity_parts).map(|(_, m)| m.to_string());
     let record = systems.zip(ssh.host_evidence(&i.name)).and_then(|(reg, ev)| {
         reg.hosts().into_iter().find(|h| {
-            h.fingerprints.iter().any(|f| ev.fingerprints.iter().any(|e| e.kind == f.kind && e.value == f.value))
-                || h.addresses.iter().any(|a| a.address == ev.address)
+            // Only hosts: a cluster's record holds the address of its API server, which may be this host's.
+            h.is_host()
+                && (h.fingerprints.iter().any(|f| ev.fingerprints.iter().any(|e| e.kind == f.kind && e.value == f.value)) || h.addresses.iter().any(|a| a.address == ev.address))
         })
     });
     // A person session has no host evidence before the hand-over (job-w646.3): the host the person chose names it.

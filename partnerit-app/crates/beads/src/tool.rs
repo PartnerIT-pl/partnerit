@@ -438,6 +438,13 @@ impl Tool {
         }
         let members: Vec<_> = self.systems.hosts().into_iter().filter(|h| systems.iter().any(|s| h.systems.contains(&s.id))).collect();
         let prefix = if let [only] = systems.as_slice() { only.prefix.as_str() } else { "<prefix>" };
+        if !host.is_host() {
+            // An issue of a cluster or an account works like a host's, but `kb_add_host` does not place one.
+            return Err(fail(
+                "host_not_in_system",
+                format!("The {} {} is not in {shown}, so no issue there can be tied to it; nothing was changed. Ask the user to place it in the system, or leave `host` out.", host.kind.label(), named(host)),
+            ));
+        }
         Err(fail(
             "host_not_in_system",
             format!(
@@ -465,11 +472,14 @@ impl Tool {
     }
 }
 
-/// `<short id> (<machine name>)`, the name a machine reported checked for secrets.
+/// `<short id> (<machine name>)`, the name a machine reported checked for secrets; a cluster or a cloud account says so.
 fn named(h: &partnerit_systems::Host) -> String {
-    match &h.machine_name {
-        Some(n) => format!("{} ({})", h.short_id(), partnerit_secrets::redact(n).text),
-        None => h.short_id(),
+    let name = h.machine_name.as_ref().map(|n| partnerit_secrets::redact(n).text);
+    match (name, h.is_host()) {
+        (Some(n), true) => format!("{} ({n})", h.short_id()),
+        (None, true) => h.short_id(),
+        (Some(n), false) => format!("{} ({n}, a {})", h.short_id(), h.kind.label()),
+        (None, false) => format!("{} (a {})", h.short_id(), h.kind.label()),
     }
 }
 

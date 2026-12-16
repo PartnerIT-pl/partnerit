@@ -4,12 +4,41 @@
 use partnerit_secrets::scan;
 use time::OffsetDateTime;
 
-use crate::access::{check_fact, default_id, group, split_host_port, valid_id, AccessEntry, AccessKey, GoneFact, Writer};
+use crate::access::{binding_id, check_fact, default_id, group, is_binding_protocol, split_host_port, valid_id, AccessEntry, AccessKey, GoneFact, Writer};
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::{invalid, Result};
 use crate::kb::{host_dir, line, new_uuid, rfc3339, ConnectionInput, ConnectionOutcome, Inner, Kb};
 use crate::model::{check_uuid, is_channel_name, Confidence, Fact, Record, Value, CONNECTION_COLLECTOR_PREFIX, MAX_CURRENT_FACTS_PER_HOST, MAX_LIST_ITEMS};
 use crate::store::{self, FACTS};
+
+/// What a core's discovery or check learned about one context or profile (see [`Kb::record_binding`]). A field that is
+/// `None` was not looked at and keeps its value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BindingInput {
+    /// `k8s` or `cloud`.
+    pub protocol: String,
+    /// The core: `<account>@<computer> (<instance>)`.
+    pub core: String,
+    /// The path of the configuration file.
+    pub config: String,
+    /// The name of the context (`k8s`) or of the profile (`cloud`).
+    pub name: String,
+    /// The API server as the configuration gives it; reduced to scheme, host, port and path.
+    pub server: Option<String>,
+    pub region: Option<String>,
+    pub identity: Option<String>,
+    pub login: Option<String>,
+    pub rights: Option<String>,
+    pub client_version: Option<String>,
+    pub state: Option<String>,
+    /// When the live check ran (UTC, RFC 3339); `None` when only the file was read.
+    pub verified_at: Option<String>,
+    /// The day an agent or the person last used it (`YYYY-MM-DD`).
+    pub last_used: Option<String>,
+    /// What the fact's command field says: the command of the check. It is shown in the documents of every system of the
+    /// record, so it must not name a namespace.
+    pub command: String,
+}
 
 impl Kb {
     /// The access entries of a host (see [`crate::access`]), `systems` being the host's current systems (the placements
@@ -37,6 +66,9 @@ impl Kb {
             return Err(invalid("connection protocol", &input.protocol, "must be a channel name"));
         }
         let protocol = input.protocol.as_str();
+        if is_binding_protocol(protocol) {
+            return Err(invalid("connection protocol", protocol, "a context or profile is recorded by its check, not by a connection"));
+        }
         let at = at.map(rfc3339).unwrap_or_else(|| self.now());
         let mut refused = Vec::new();
         let mut checked: Vec<(&'static str, Value)> = Vec::new();
@@ -70,14 +102,7 @@ impl Kb {
         }
         let get = |f: &str| checked.iter().find(|(n, _)| *n == f).map(|(_, v)| v.clone());
         let (address, port, display, url) = (get("address").map(|v| v.display()), get("port").and_then(int), get("display").and_then(int), get("url").map(|v| v.display()));
-        let command = {
-            let c: String = input.command.chars().filter(|c| !c.is_control()).take(500).collect();
-            if scan(&c).is_empty() {
-                c
-            } else {
-                partnerit_secrets::redact(&c).text
-            }
-        };
+        let command = clean_command(&input.command);
 
         let mut inner = self.lock();
         let own: Vec<String> = address.iter().cloned().chain(url.as_deref().and_then(|u| u.split_once("://")).map(|(_, r)| split_host_port(r.split('/').next().unwrap_or("")).0)).collect();
@@ -118,6 +143,60 @@ impl Kb {
                 }
             }
         }
+        let written = self.append_connection_facts(&mut inner, &host, protocol, &command, &at, wanted)?;
+        Ok(ConnectionOutcome { id, written, refused })
+    }
+
+    /// Records one context of a cluster or one profile of a cloud account on one core, as collected facts of the collector
+    /// `connection.<protocol>` under `access.<protocol>[<id>]...`, where the id is [`binding_id`]. As with
+    /// [`Kb::record_connection`], a value that is known is not written again, and a field that fails its check is left
+    /// out and named in [`ConnectionOutcome::refused`]. The caller makes sure that `record` is of the right kind.
+    /// `at` defaults to now.
+    pub fn record_binding(&self, record: &str, input: &BindingInput, at: Option<OffsetDateTime>) -> Result<ConnectionOutcome> {
+        let record = check_uuid("host identifier", record)?;
+        let protocol = input.protocol.as_str();
+        if !is_binding_protocol(protocol) {
+            return Err(invalid("binding protocol", protocol, "must be k8s or cloud"));
+        }
+        let id = binding_id(&input.core, &input.config, &input.name);
+        let at = at.map(rfc3339).unwrap_or_else(|| self.now());
+        let name_field = if protocol == "k8s" { "context" } else { "profile" };
+        // Without these the entry would not say what to use: an error, not a missing field.
+        let mut wanted = Vec::new();
+        for (field, value) in [("core", &input.core), ("config", &input.config), (name_field, &input.name)] {
+            let key = AccessKey::key(protocol, &id, field);
+            if let Some(v) = check_fact(&key, &Value::Text(value.clone()), Writer::Check)? {
+                wanted.push((key, v));
+            }
+        }
+        let mut refused = Vec::new();
+        let optional = [
+            ("server", &input.server),
+            ("region", &input.region),
+            ("identity", &input.identity),
+            ("login", &input.login),
+            ("rights", &input.rights),
+            ("client_version", &input.client_version),
+            ("state", &input.state),
+            ("verified_at", &input.verified_at),
+            ("last_used", &input.last_used),
+        ];
+        for (field, value) in optional {
+            let Some(value) = value else { continue };
+            let key = AccessKey::key(protocol, &id, field);
+            match check_fact(&key, &Value::Text(value.clone()), Writer::Check) {
+                Ok(Some(v)) => wanted.push((key, v)),
+                _ => refused.push(field.to_string()),
+            }
+        }
+        let mut inner = self.lock();
+        let written = self.append_connection_facts(&mut inner, &record, protocol, &clean_command(&input.command), &at, wanted)?;
+        Ok(ConnectionOutcome { id, written, refused })
+    }
+
+    /// Appends the facts whose value is new, with the collector `connection.<protocol>`, and returns how many.
+    fn append_connection_facts(&self, inner: &mut Inner, host: &str, protocol: &str, command: &str, at: &str, wanted: Vec<(String, Value)>) -> Result<usize> {
+        let hs = inner.hosts.get(host).cloned().unwrap_or_default();
         let collector = format!("{CONNECTION_COLLECTOR_PREFIX}{protocol}");
         let mut new_facts = Vec::new();
         let mut new_keys = 0;
@@ -135,42 +214,52 @@ impl Kb {
             };
             new_facts.push(Fact {
                 id: new_uuid(),
-                host_id: host.clone(),
+                host_id: host.to_string(),
                 key,
                 value,
                 collector: collector.clone(),
-                command: command.clone(),
-                collected_at: at.clone(),
+                command: command.to_string(),
+                collected_at: at.to_string(),
                 confidence: Confidence::Read,
                 supersedes,
                 origin: None,
             });
         }
-        let outcome = ConnectionOutcome { id, written: new_facts.len(), refused };
+        let written = new_facts.len();
         if new_facts.is_empty() {
-            return Ok(outcome);
+            return Ok(0);
         }
         let lines: Vec<String> = new_facts.iter().cloned().map(Record::Fact).map(|r| line(&r)).collect();
-        store::append_lines(&host_dir(self.root(), &host).join(FACTS), &lines)?;
-        let state = inner.hosts.entry(host.clone()).or_default();
+        store::append_lines(&host_dir(self.root(), host).join(FACTS), &lines)?;
+        let state = inner.hosts.entry(host.to_string()).or_default();
         state.records += lines.len();
         let mut events = Vec::new();
         for f in new_facts {
             state.gone.remove(&f.key);
             state.current.insert(f.key.clone(), f.clone());
             let ev = match f.supersedes.clone() {
-                Some(old) => ChangeEvent::FactSuperseded { fact_id: f.id.clone(), host_id: host.clone(), supersedes: old, fact: f },
-                None => ChangeEvent::FactAdded { fact_id: f.id.clone(), host_id: host.clone(), fact: f },
+                Some(old) => ChangeEvent::FactSuperseded { fact_id: f.id.clone(), host_id: host.to_string(), supersedes: old, fact: f },
+                None => ChangeEvent::FactAdded { fact_id: f.id.clone(), host_id: host.to_string(), fact: f },
             };
             events.push((UNASSIGNED_SYSTEM_ID.to_string(), ev));
         }
         let now = self.now();
         // The facts are on disk, the changes are not yet: a failure here leaves facts the next open repairs.
         inner.changes_pending = true;
-        self.push_changes(&mut inner, &now, events)?;
+        self.push_changes(inner, &now, events)?;
         inner.changes_pending = false;
-        let _ = self.compact_if_due(&mut inner, &host);
-        Ok(outcome)
+        let _ = self.compact_if_due(inner, host);
+        Ok(written)
+    }
+}
+
+/// What a fact's command field keeps: one line of at most 500 characters, without secrets.
+fn clean_command(command: &str) -> String {
+    let c: String = command.chars().filter(|c| !c.is_control()).take(500).collect();
+    if scan(&c).is_empty() {
+        c
+    } else {
+        partnerit_secrets::redact(&c).text
     }
 }
 

@@ -109,6 +109,9 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
         (Some(id), Some(reg)) => reg.host(&id.trim().to_ascii_lowercase()),
         _ => None,
     };
+    if let Some(Err(why)) = host.as_ref().map(crate::registry::host_only) {
+        return Err(error(code, "not_a_host", format!("{why}: no web page is opened for it.")));
+    }
     let entry_url = match entry {
         None => None,
         Some(id) => {

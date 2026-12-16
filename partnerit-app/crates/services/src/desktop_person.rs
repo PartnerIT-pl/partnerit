@@ -148,6 +148,9 @@ fn host_and_entry(services: &Arc<Services>, command: &'static str, protocol: &st
         (Some(id), Some(reg)) => reg.host(&id.trim().to_ascii_lowercase()),
         _ => None,
     };
+    if let Some(Err(why)) = host.as_ref().map(crate::registry::host_only) {
+        return Err(failed(command, "not_a_host", format!("{why}: no session is opened to it.")));
+    }
     let Some(id) = entry else { return Ok((host, None)) };
     let (Some(h), Some(kb)) = (&host, &r.kb) else {
         return Err(failed(command, "no_entry", "The access entry cannot be read: the host or the knowledge base is not known on this core."));

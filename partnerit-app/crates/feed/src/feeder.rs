@@ -20,7 +20,7 @@ use serde_json::Value;
 use crate::{
     audit::{self, AuditSource},
     beads,
-    cursor::Cursors,
+    cursor::{Cursors, ListCursor},
     error::{Error, Result, Warning},
     kb, registry,
 };
@@ -31,7 +31,9 @@ pub struct Sources {
     pub audit: Option<AuditSource>,
     pub beads: Option<Beads>,
     pub kb: Option<Arc<Kb>>,
-    /// The registry of hosts and systems.
+    /// The registry of hosts and systems. The knowledge base names its records only by their id, so without the registry
+    /// the changes of `kb` about clusters and accounts cannot be told from those about hosts: a caller that has a
+    /// registry and could not open it must leave `kb` out too while [`Config::hold_other_kinds`] is on.
     pub registry: Option<Arc<Registry>>,
 }
 
@@ -43,11 +45,16 @@ pub struct Config {
     pub beads_batch: usize,
     pub kb_batch: usize,
     pub registry_batch: usize,
+    /// Keep back what is about clusters and cloud accounts (their records, placements, scopes and marks in the registry;
+    /// their facts, notes and documents in the knowledge base). The server does not know these kinds yet and would
+    /// store them as hosts. What is kept back is remembered in the cursor file and is sent by the first feeder that
+    /// is opened with `false`: package 3b (job-iwj4) changes the default, and nobody has to do anything else.
+    pub hold_other_kinds: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { audit_batch: 200, beads_batch: 200, kb_batch: 200, registry_batch: 200 }
+        Config { audit_batch: 200, beads_batch: 200, kb_batch: 200, registry_batch: 200, hold_other_kinds: true }
     }
 }
 
@@ -198,8 +205,8 @@ impl Feeder {
                 let mut pruned = self.beads_pruned.lock().unwrap_or_else(|p| p.into_inner());
                 beads::pump(&self.queue, self.sources.beads.as_ref()?, &mut cursors.beads, self.config.beads_batch, &mut pruned, &mut rep)
             }
-            Source::Kb => kb::pump(&self.queue, self.sources.kb.as_ref()?, &mut cursors.kb, self.config.kb_batch, &mut rep),
-            Source::Registry => registry::pump(&self.queue, self.sources.registry.as_ref()?, &mut cursors.registry, self.config.registry_batch, &mut rep),
+            Source::Kb => kb::pump(&self.queue, self.sources.kb.as_ref()?, self.sources.registry.as_ref(), &mut cursors.kb, self.config.kb_batch, self.config.hold_other_kinds, &mut rep),
+            Source::Registry => registry::pump(&self.queue, self.sources.registry.as_ref()?, &mut cursors.registry, self.config.registry_batch, self.config.hold_other_kinds, &mut rep),
         }
         let crash = self.crash_hook.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|h| rep.enqueued > 0 && h(source));
         if crash {
@@ -303,12 +310,12 @@ fn reconcile(queue: &Queue, cursors: &mut Cursors, startup: &mut Vec<(Source, Wa
                     Source::Beads => beads::fold(&mut work.beads, &payload),
                     Source::Kb => {
                         if let Some(seq) = payload.get("seq").and_then(Value::as_u64) {
-                            work.kb.seq = work.kb.seq.max(seq);
+                            work.kb.sent(seq);
                         }
                     }
                     Source::Registry => {
                         if let Some(seq) = payload.get("seq").and_then(Value::as_u64) {
-                            work.registry.seq = work.registry.seq.max(seq);
+                            work.registry.sent(seq);
                         }
                     }
                 }

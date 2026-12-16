@@ -958,6 +958,17 @@ impl Kb {
         self.lock().hosts.get(&host).map(|h| h.current.values().cloned().collect()).unwrap_or_default()
     }
 
+    /// The collected and the agents' current facts of a host as one of its systems shows them: of a record with a scope
+    /// in that system (a cluster, a cloud account) only those of the scope, like the system's document ([`crate::scope`]).
+    pub fn facts_in_system(&self, catalog: &Catalog, host: &str, system: &str) -> Result<(Vec<Fact>, Vec<AgentFact>)> {
+        let (host, target) = (host.to_ascii_lowercase(), Target::system(system)?);
+        let Target::System(system) = &target else { return Ok(Default::default()) };
+        let inner = self.lock();
+        let collected = crate::scope::state_in(&inner, catalog, &target, &host).current.values().cloned().collect();
+        let agent = crate::scope::agent_facts_in(&inner, catalog, &target, &host, std::slice::from_ref(system)).into_iter().cloned().collect();
+        Ok((collected, agent))
+    }
+
     /// The last run of each collector on a host.
     pub fn runs(&self, host: &str) -> Vec<Run> {
         let host = host.to_ascii_lowercase();

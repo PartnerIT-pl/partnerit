@@ -21,8 +21,8 @@ fn two_systems(a_systems: &[&str]) -> Catalog {
             SystemInfo { id: SYSTEM_2.into(), name: "Example mail".into(), role: None, area: None },
         ],
         hosts: vec![
-            HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: a_systems.iter().map(|s| s.to_string()).collect() },
-            HostInfo { id: HOST_B.into(), name: Some("db-example-1".into()), systems: vec![SYSTEM.into()] },
+            HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: a_systems.iter().map(|s| s.to_string()).collect(), ..Default::default() },
+            HostInfo { id: HOST_B.into(), name: Some("db-example-1".into()), systems: vec![SYSTEM.into()], ..Default::default() },
         ],
     }
 }
@@ -274,9 +274,9 @@ fn the_first_layout_is_migrated_without_loss() {
     let cat = Catalog {
         systems: vec![SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, area: None }, SystemInfo { id: SYSTEM_2.into(), name: "Example mail".into(), role: None, area: None }],
         hosts: vec![
-            HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: vec![SYSTEM.into()] },
-            HostInfo { id: HOST_B.into(), name: Some("db-example-1".into()), systems: vec![SYSTEM_2.into()] },
-            HostInfo { id: HOST_C.into(), name: Some("bsd-example-1".into()), systems: vec![] },
+            HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: vec![SYSTEM.into()], ..Default::default() },
+            HostInfo { id: HOST_B.into(), name: Some("db-example-1".into()), systems: vec![SYSTEM_2.into()], ..Default::default() },
+            HostInfo { id: HOST_C.into(), name: Some("bsd-example-1".into()), systems: vec![], ..Default::default() },
         ],
     };
     assert!(!kb.facts(HOST_A).is_empty() && !kb.facts(HOST_B).is_empty() && !kb.facts(HOST_C).is_empty());

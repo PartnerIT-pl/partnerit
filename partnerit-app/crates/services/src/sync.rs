@@ -261,12 +261,22 @@ fn note_report(shared: &Mutex<Shared>, report: &Report) {
     }
 }
 
+fn kb_to_send<T>(kb: Option<T>, registry_open: bool) -> Option<T> {
+    if kb.is_some() && !registry_open {
+        eprintln!("[PartnerIT] the registry of hosts and systems is not open: the knowledge base is not sent to the server until it is");
+    }
+    kb.filter(|_| registry_open)
+}
+
 impl SyncRun {
     /// Opens the feeder (before anything is uploaded) and starts the two threads.
     pub fn start(parts: SyncParts<'_>) -> Result<Arc<SyncRun>, String> {
         let queue = parts.queue;
         let dir = parts.data_dir.join("sync").join(&parts.device_dir);
-        let sources = Sources { audit: Some(AuditSource { path: parts.audit_path, device_id: parts.device_id }), beads: parts.beads, kb: parts.kb, registry: parts.registry };
+        // The registry says which records are clusters and cloud accounts, and their facts wait until the server knows
+        // those kinds (job-iwj4.4). Without it nothing tells them from hosts, so the knowledge base waits as well.
+        let kb = kb_to_send(parts.kb, parts.registry.is_some());
+        let sources = Sources { audit: Some(AuditSource { path: parts.audit_path, device_id: parts.device_id }), beads: parts.beads, kb, registry: parts.registry };
         // Before the uploader exists: a restart folds the items a crashed run left in the queue into the cursors.
         let feeder = Arc::new(Feeder::open(dir.join("feed"), queue.clone(), sources).map_err(|e| format!("the feeder could not be opened: {e}"))?);
         let transport = Arc::new(HttpTransport::new(&parts.server_url, REQUEST_TIMEOUT).map_err(|e| format!("the connection to the server could not be prepared: {e}"))?);
@@ -440,4 +450,16 @@ pub async fn sync_send_now(services: &Arc<Services>) -> Result<SyncView, ApiErro
     let view = r.sync_view();
     crate::ui::emit(&**services.ui(), EVENT, view.clone());
     Ok(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_the_registry_the_knowledge_base_waits() {
+        assert_eq!(kb_to_send(Some("kb"), true), Some("kb"));
+        assert_eq!(kb_to_send(Some("kb"), false), None, "a cluster's facts could not be told from a host's");
+        assert_eq!(kb_to_send(None::<&str>, true), None);
+    }
 }

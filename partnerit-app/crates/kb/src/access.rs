@@ -14,6 +14,14 @@
 //! facts each keep their own slot ([`crate::AgentFact`]). So an entry shows at most three sources per field: the
 //! person's, the collected one and the agent's.
 //!
+//! # Bindings: the contexts of a cluster and the profiles of a cloud account
+//!
+//! The protocols `k8s` and `cloud` ([`BINDING_PROTOCOLS`]) belong to records that are no machines. An entry of theirs is a
+//! *binding*: the context (or profile) with which one core reaches the record. A context is local to one account on one
+//! machine, so the id contains the core ([`binding_id`]), and they have their own fields ([`AccessBinding`]) and none
+//! of a machine's. The core's own check writes a binding ([`Kb::record_binding`]); what only a check can know (the
+//! server, the identity, the rights, the state) neither the person nor an agent can write.
+//!
 //! What an entry may hold, and never: only names, ports and addresses. A secret in a value is refused (the secret
 //! detector runs on every text, a URL before it is reduced), an account is a name of at most 64 characters from a small
 //! set, and a URL is reduced to scheme, host, port and path.
@@ -35,6 +43,42 @@ pub const ACCESS_PROTOCOLS: [&str; 4] = ["ssh", "rdp", "vnc", "web"];
 /// The fields of an entry, in the order the view lists them.
 pub const ACCESS_FIELDS: [&str; 12] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "reached_from", "last_used", "retired"];
 
+/// The protocols whose entries are bindings (see the module).
+pub const BINDING_PROTOCOLS: [&str; 2] = ["k8s", "cloud"];
+const K8S_FIELDS: [&str; 12] = ["core", "config", "context", "server", "identity", "rights", "client_version", "state", "verified_at", "label", "last_used", "retired"];
+const CLOUD_FIELDS: [&str; 11] = ["core", "config", "profile", "region", "identity", "login", "state", "verified_at", "label", "last_used", "retired"];
+
+/// The states of a binding and the kinds of login of a cloud profile.
+const BINDING_STATES: [&str; 5] = ["ok", "login_expired", "unreachable", "moved", "ambiguous"];
+const LOGINS: [&str; 6] = ["sso", "role", "instance", "static", "process", "unknown"];
+/// Longest summary of rights, in bytes.
+const MAX_RIGHTS_BYTES: usize = 300;
+
+pub fn is_binding_protocol(protocol: &str) -> bool {
+    BINDING_PROTOCOLS.contains(&protocol)
+}
+
+/// The fields an entry of `protocol` can have, in the order the view lists them.
+pub fn access_fields(protocol: &str) -> &'static [&'static str] {
+    match protocol {
+        "k8s" => &K8S_FIELDS,
+        "cloud" => &CLOUD_FIELDS,
+        _ => &ACCESS_FIELDS,
+    }
+}
+
+/// The id of the binding of one context (or profile) in one configuration file on one core. `core` is
+/// `<account>@<computer> (<instance>)`. The start is readable, the core and the hash of the rest make it unique: a context
+/// name can be long and can differ from another only in characters that an id cannot hold.
+pub fn binding_id(core: &str, config: &str, name: &str) -> String {
+    let instance = core.rsplit_once(" (").map_or(core, |(_, i)| i.trim_end_matches(')')).trim();
+    let hash = |t: &str| crate::kb::sha256_hex(t.as_bytes())[..8].to_string();
+    let short: String = instance.strip_prefix("core-").unwrap_or("").chars().take(8).collect();
+    let short = if short.len() == 8 && short.bytes().all(|b| b.is_ascii_hexdigit()) { short.to_ascii_lowercase() } else { hash(instance) };
+    let name_part = slug(name, 14);
+    format!("{}-{short}-{}", if name_part.is_empty() { "x" } else { &name_part }, hash(&format!("{instance}\0{config}\0{name}")))
+}
+
 /// Longest id of an entry.
 pub const MAX_ACCESS_ID: usize = 32;
 
@@ -47,6 +91,8 @@ pub(crate) enum Writer {
     Person,
     /// A successful connection: only the fields a login tells.
     Connection,
+    /// The core's own discovery or check of a context or profile: every field of a binding but the person's.
+    Check,
 }
 
 /// A key of the family, split.
@@ -87,7 +133,11 @@ pub fn parse_access_key(key: &str) -> Result<Option<AccessKey>> {
     if !valid_id(id) {
         return Err(bad("the id must be 1 to 32 characters of a-z, 0-9 and '-'"));
     }
-    if !ACCESS_FIELDS.contains(&field) {
+    if is_binding_protocol(protocol) {
+        if !access_fields(protocol).contains(&field) {
+            return Err(bad("the field must be, for k8s, one of core, config, context, server, identity, rights, client_version, state, verified_at, label, last_used, retired; for cloud, one of core, config, profile, region, identity, login, state, verified_at, label, last_used, retired"));
+        }
+    } else if !ACCESS_FIELDS.contains(&field) {
         return Err(bad("the field must be one of address, port, display, url, product, label, account, domain, via, reached_from, last_used, retired"));
     }
     Ok(Some(AccessKey { protocol: protocol.to_string(), id: id.to_string(), field: field.to_string() }))
@@ -259,6 +309,19 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
     }
     let AccessKey { protocol, field, .. } = &parsed;
     let denied = |reason: &'static str| Err(invalid("access field", key, reason));
+    if is_binding_protocol(protocol) {
+        match (field.as_str(), writer) {
+            (_, Writer::Connection) => return denied("a context or profile is written by the check of the core, not by a connection"),
+            ("retired", Writer::Agent | Writer::Check) => return denied("only the person retires an entry"),
+            ("label", Writer::Check) => return denied("a label is given by a person or an agent"),
+            ("server" | "identity" | "rights" | "client_version" | "state" | "verified_at" | "last_used", Writer::Agent | Writer::Person) => return denied("written only by PartnerIT's own check of the context or profile"),
+            ("core" | "config" | "context" | "server" | "identity" | "rights" | "client_version" | "state" | "verified_at" | "profile" | "region" | "login", _) => return binding_value(key, field, value).map(Some),
+            // `label`, `retired` and `last_used` are checked as for every entry.
+            _ => {}
+        }
+    } else if writer == Writer::Check {
+        return denied("the check of a context or profile writes only k8s and cloud entries");
+    }
     match (field.as_str(), writer) {
         ("retired", Writer::Agent | Writer::Connection) => return denied("only the person retires an entry"),
         ("reached_from" | "last_used", Writer::Agent | Writer::Person) => return denied("written only by a successful connection"),
@@ -337,6 +400,75 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
     Ok(Some(v))
 }
 
+/// One of the fields that only a binding has, in its stored form. An error does not repeat the value of a field that
+/// could hold something private.
+fn binding_value(key: &str, field: &str, value: &Value) -> Result<Value> {
+    let t = text_of(key, value)?;
+    let bad = |reason: &'static str| Err(invalid("access value", key, reason));
+    let one_of = |list: &[&str], reason: &'static str| if list.contains(&t.as_str()) { Ok(t.clone()) } else { Err(invalid("access value", key, reason)) };
+    let name = |s: &str| !s.is_empty() && s.len() <= 63 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    Ok(Value::Text(match field {
+        "core" => one_line(key, &t, 300)?,
+        "config" => {
+            // Where the file is, never what is in it.
+            let drive = t.as_bytes().get(1) == Some(&b':') && matches!(t.as_bytes().get(2), Some(b'\\' | b'/'));
+            if !(t.starts_with('/') || t.starts_with("~/") || t.starts_with("\\\\") || drive) {
+                return bad("must be the path of the configuration file (absolute or ~/), never its content");
+            }
+            one_line(key, &t, 500)?
+        }
+        "context" | "profile" => one_line(key, &t, 200)?,
+        "server" => {
+            let reduced = reduce_url(&t).map_err(|_| invalid("access value", key, "must be the address of the API server, https://host:port"))?;
+            secret_check(&reduced)?;
+            reduced
+        }
+        "region" => {
+            if !name(&t) {
+                return bad("must be a region as the provider names it");
+            }
+            t
+        }
+        "identity" => {
+            let t = one_line(key, &t, 300)?;
+            // `arn:aws:sts::<account>:assumed-role/<role>/<session>`: the session name can be a person's or a job's and
+            // changes with every login.
+            let t = if t.starts_with("arn:") { t.splitn(6, ':').nth(5).unwrap_or("").to_string() } else { t };
+            match t.strip_prefix("assumed-role/") {
+                Some(rest) => format!("assumed-role/{}", rest.split('/').next().unwrap_or("")),
+                None if t.is_empty() => return bad("must name an identity"),
+                None => t,
+            }
+        }
+        "rights" => {
+            let parts: Vec<&str> = t.split(';').map(str::trim).filter(|p| !p.is_empty()).collect();
+            let ok = t == "cluster-admin" || (!parts.is_empty() && parts.iter().all(|p| p.split_once(':').is_some_and(|(n, r)| name(n) && !r.trim().is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric() || " ,-_*/.".contains(c)))));
+            // Refused, not cut: half a list of rights would read as the whole of it.
+            if !ok || t.len() > MAX_RIGHTS_BYTES {
+                return bad("must be cluster-admin or `<namespace>: <rights>; cluster: <rights>`, at most 300 bytes");
+            }
+            parts.join("; ")
+        }
+        "client_version" => {
+            if t.is_empty() || t.len() > 64 || !t.bytes().all(|b| b.is_ascii_alphanumeric() || b" .+-_".contains(&b)) {
+                return bad("must be the name and version of the client");
+            }
+            t
+        }
+        "state" => one_of(&BINDING_STATES, "must be ok, login_expired, unreachable, moved or ambiguous")?,
+        "login" => one_of(&LOGINS, "must be sso, role, instance, static, process or unknown")?,
+        "verified_at" => {
+            let b = t.as_bytes();
+            let shape = (20..=30).contains(&b.len()) && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && b[13] == b':' && b[16] == b':' && b[b.len() - 1] == b'Z';
+            if !shape || !b[..b.len() - 1].iter().all(|c| c.is_ascii_digit() || b"-T:.".contains(c)) {
+                return bad("must be a time in UTC, YYYY-MM-DDTHH:MM:SSZ");
+            }
+            t
+        }
+        _ => return Err(invalid("access field", key, "unknown field")),
+    }))
+}
+
 /// Checks a fact the person is about to write and returns its value in the stored form, without storing anything: for a
 /// key of the family `access.*` the shape of the key, the field and the value (see [`Kb::add_person_fact`]); any other
 /// key passes unchanged. The window commands check every field of an entry with it before the first is written.
@@ -401,6 +533,28 @@ pub struct AccessOutdated {
     pub since: String,
 }
 
+/// What only an entry of the protocols `k8s` and `cloud` has: how one core reaches a cluster or a cloud account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessBinding {
+    /// The core the context is on: `<account>@<computer> (<instance>)`.
+    pub core: Option<String>,
+    /// The path of the configuration file on that core.
+    pub config: Option<String>,
+    pub context: Option<String>,
+    /// The API server the context named when it was last read.
+    pub server: Option<String>,
+    pub profile: Option<String>,
+    pub region: Option<String>,
+    pub identity: Option<String>,
+    pub login: Option<String>,
+    /// For a reader of one system reduce it with [`crate::rights_in_scope`].
+    pub rights: Option<String>,
+    pub client_version: Option<String>,
+    /// `ok`, `login_expired`, `unreachable`, `moved` or `ambiguous`; `None` when no check has run.
+    pub state: Option<String>,
+    pub verified_at: Option<String>,
+}
+
 /// One way into a host, resolved from its facts (see the module).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessEntry {
@@ -435,6 +589,9 @@ pub struct AccessEntry {
     pub needs_confirmation: bool,
     /// The newest date of any source (UTC, RFC 3339).
     pub updated: String,
+    /// For the protocols `k8s` and `cloud` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<AccessBinding>,
 }
 
 /// One candidate for a field: the fact's data, in the order of precedence.
@@ -531,9 +688,14 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
         let gone_since = cands.iter().filter_map(|c| c.gone_at.clone()).max();
         let live_configuration = cands.iter().any(|c| c.kind == SourceKind::Configuration && c.gone_at.is_none());
         let outdated = gone_since.filter(|_| !live_configuration).map(|since| AccessOutdated { reason: "gone".to_string(), since });
-        let identifying = if protocol == "web" { ["url", "address", "port", "display"] } else { ["port", "display", "address", "url"] };
+        let identifying = match protocol.as_str() {
+            "web" => ["url", "address", "port", "display"],
+            "k8s" => ["context", "config", "server", "core"],
+            "cloud" => ["profile", "config", "region", "core"],
+            _ => ["port", "display", "address", "url"],
+        };
         let winner = identifying.iter().find_map(|f| winners.get(f)).map(|c| c.kind);
-        let needs_confirmation = ["address", "port", "display", "url"].iter().filter_map(|f| winners.get(f)).any(|c| c.rank == 2 || c.rank == 3);
+        let needs_confirmation = identifying.iter().filter_map(|f| winners.get(f)).any(|c| c.rank == 2 || c.rank == 3);
         let updated = cands.iter().map(|c| c.date.clone()).max().unwrap_or_default();
         let reached_from = match winners.get("reached_from").map(|c| &c.value) {
             Some(Value::List(l)) => l.clone(),
@@ -556,9 +718,24 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
         // The winner of each field first, in the order of the fields.
         sources.sort_by_key(|s| {
             let won = winners.get(s.field.as_str()).is_some_and(|w| w.fact_id == s.fact_id);
-            (ACCESS_FIELDS.iter().position(|f| *f == s.field).unwrap_or(usize::MAX), !won)
+            (access_fields(&protocol).iter().position(|f| *f == s.field).unwrap_or(usize::MAX), !won)
+        });
+        let binding = is_binding_protocol(&protocol).then(|| AccessBinding {
+            core: text("core"),
+            config: text("config"),
+            context: text("context"),
+            server: text("server"),
+            profile: text("profile"),
+            region: text("region"),
+            identity: text("identity"),
+            login: text("login"),
+            rights: text("rights"),
+            client_version: text("client_version"),
+            state: text("state"),
+            verified_at: text("verified_at"),
         });
         out.push(AccessEntry {
+            binding,
             address: text("address"),
             port: int("port"),
             display: int("display"),

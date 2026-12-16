@@ -14,7 +14,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use partnerit_systems::RecordKind;
+
 use crate::kb::{HostState, Inner};
+use crate::scope::{agent_facts_in, divided, state_in};
 use crate::model::{short_id, AgentFact, Catalog, Confidence, Fact, Note, NoteKind, Target, Value};
 
 /// The line between the generated facts and the notes.
@@ -73,6 +76,11 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("Access and identity", &["accounts."]),
     ("Updates", &["updates."]),
     ("Firewall", &["firewall."]),
+    // Of clusters and cloud accounts.
+    ("Kubernetes", &["k8s."]),
+    ("Namespaces", &["ns["]),
+    ("Cloud account", &["cloud."]),
+    ("Resources of the cloud account", &["region["]),
 ];
 
 fn section_of(key: &str) -> usize {
@@ -143,6 +151,14 @@ const FAMILIES: &[Family] = &[
     ("container", "Containers", "Container", &[("image", "Image"), ("state", "State"), ("tool", "Tool")]),
     ("accounts.group", "Administrator groups", "Group", &[("member_count", "Members")]),
     ("firewall.profile", "Firewall profiles", "Profile", &[("enabled", "Enabled")]),
+    ("k8s.api", "Additional API groups", "API group", &[("kinds", "Kinds")]),
+    ("k8s.storageclass", "Storage classes", "Class", &[]),
+    ("k8s.ingressclass", "Ingress classes", "Class", &[("controller", "Controller")]),
+    ("cloud.eks", "Kubernetes clusters of the account", "Cluster", &[]),
+    ("ns.workload", "Workloads", "Namespace / workload", &[("", "Images"), ("owner", "Managed by")]),
+    ("ns.gitops", "GitOps applications", "Namespace / application", &[]),
+    ("ns.host", "Host names of ingresses and routes", "Namespace / host name", &[]),
+    ("region.resource", "Resources", "Region / resource", &[]),
 ];
 
 /// `base[index].field` → (base, index, field); a key without brackets → (key, None, "").
@@ -151,6 +167,18 @@ pub(crate) fn split_key(key: &str) -> (&str, Option<&str>, &str) {
     let Some(close) = key[open..].find(']').map(|c| open + c) else { return (key, None, "") };
     let rest = &key[close + 1..];
     (&key[..open], Some(&key[open + 1..close]), rest.strip_prefix('.').unwrap_or(rest))
+}
+
+/// Where a fact stands in the tables: family, index and column. A member inside a namespace or a region
+/// (`ns[shop].workload[deploy/web].owner`) is a row of its own (`ns.workload`, `shop / deploy/web`, `owner`).
+fn place_of(key: &str) -> (String, Option<String>, String) {
+    if let Some((base, outer, rest)) = divided(key) {
+        if let (inner_base, Some(index), field) = split_key(rest) {
+            return (format!("{base}.{inner_base}"), Some(format!("{outer} / {index}")), field.to_string());
+        }
+    }
+    let (base, index, field) = split_key(key);
+    (base.to_string(), index.map(str::to_string), field.to_string())
 }
 
 /// Natural order: digit runs compare as numbers (`tcp/22` before `tcp/443`).
@@ -229,10 +257,10 @@ impl Ctx {
 
 fn render_host_section(ctx: &Ctx, section: &str, facts: &[&Fact], out: &mut String) {
     let mut scalars: Vec<&Fact> = Vec::new();
-    let mut families: BTreeMap<&str, BTreeMap<&str, Vec<&Fact>>> = BTreeMap::new();
+    let mut families: BTreeMap<String, BTreeMap<String, Vec<(String, &Fact)>>> = BTreeMap::new();
     for f in facts {
-        match split_key(&f.key) {
-            (base, Some(index), _) => families.entry(base).or_default().entry(index).or_default().push(f),
+        match place_of(&f.key) {
+            (base, Some(index), field) => families.entry(base).or_default().entry(index).or_default().push((field, f)),
             _ => scalars.push(f),
         }
     }
@@ -245,7 +273,7 @@ fn render_host_section(ctx: &Ctx, section: &str, facts: &[&Fact], out: &mut Stri
         }
         out.push('\n');
     }
-    let mut bases: Vec<&str> = families.keys().copied().collect();
+    let mut bases: Vec<&str> = families.keys().map(String::as_str).collect();
     bases.sort_by_key(|b| (FAMILIES.iter().position(|(k, ..)| k == b).unwrap_or(usize::MAX), b.to_string()));
     for base in bases {
         let rows = &families[base];
@@ -253,8 +281,8 @@ fn render_host_section(ctx: &Ctx, section: &str, facts: &[&Fact], out: &mut Stri
             Some((_, t, i, cols)) => (t.to_string(), i.to_string(), cols),
             None => (code(base), "Name".to_string(), &[]),
         };
-        let mut fields: Vec<String> = known.iter().map(|(f, _)| f.to_string()).filter(|f| rows.values().flatten().any(|x| split_key(&x.key).2 == f)).collect();
-        let mut extra: BTreeSet<String> = rows.values().flatten().map(|x| split_key(&x.key).2.to_string()).collect();
+        let mut fields: Vec<String> = known.iter().map(|(f, _)| f.to_string()).filter(|f| rows.values().flatten().any(|(x, _)| x == f)).collect();
+        let mut extra: BTreeSet<String> = rows.values().flatten().map(|(x, _)| x.clone()).collect();
         extra.retain(|f| !fields.contains(f));
         fields.extend(extra);
         let label = |f: &str| known.iter().find(|(k, _)| *k == f).map(|(_, l)| l.to_string()).unwrap_or_else(|| if f.is_empty() { "Value".into() } else { code(f) });
@@ -270,16 +298,16 @@ fn render_host_section(ctx: &Ctx, section: &str, facts: &[&Fact], out: &mut Stri
             out.push_str("---|");
         }
         out.push_str("---|\n");
-        let mut indices: Vec<&str> = rows.keys().copied().collect();
+        let mut indices: Vec<&str> = rows.keys().map(String::as_str).collect();
         indices.sort_by_key(|i| natural(i));
         for index in indices {
             let row = &rows[index];
             let _ = write!(out, "| {} |", cell(index));
             for f in &fields {
-                let v = row.iter().find(|x| split_key(&x.key).2 == f).map(|x| value_cell(x)).unwrap_or_default();
+                let v = row.iter().find(|(x, _)| x == f).map(|(_, x)| value_cell(x)).unwrap_or_default();
                 let _ = write!(out, " {v} |");
             }
-            let refs: BTreeSet<String> = row.iter().map(|x| ctx.src(x)).collect();
+            let refs: BTreeSet<String> = row.iter().map(|(_, x)| ctx.src(x)).collect();
             let _ = writeln!(out, " {} |", refs.into_iter().collect::<Vec<_>>().join(", "));
         }
         out.push('\n');
@@ -364,11 +392,42 @@ fn sorted_notes(inner: &Inner, document_id: &str, system: Option<&str>) -> Vec<N
     v
 }
 
+/// `2 host(s)`, and `, 1 cluster(s)` or `, 1 cloud account(s)` when there are any.
+pub(crate) fn count_records(catalog: &Catalog, records: &[String]) -> String {
+    let count = |k: RecordKind| records.iter().filter(|h| catalog.kind(h) == k).count();
+    let mut out = format!("{} host(s)", count(RecordKind::Host));
+    for k in [RecordKind::Cluster, RecordKind::CloudAccount] {
+        if count(k) > 0 {
+            let _ = write!(out, ", {} {}(s)", count(k), k.label());
+        }
+    }
+    out
+}
+
+/// The scope of a placement as a reader sees it: `namespaces shop, shop-jobs`, or `the whole cluster`.
+pub(crate) fn scope_text(catalog: &Catalog, host: &str, system: &str) -> String {
+    let Some(scope) = catalog.host(host).and_then(|h| h.scopes.get(system)).filter(|s| !s.is_empty()) else {
+        return format!("the whole {}", catalog.kind(host).label());
+    };
+    let mut parts = Vec::new();
+    if !scope.namespaces.is_empty() {
+        parts.push(format!("namespaces {}", scope.namespaces.join(", ")));
+    }
+    if !scope.regions.is_empty() {
+        parts.push(format!("regions {}", scope.regions.join(", ")));
+    }
+    if !scope.tags.is_empty() {
+        parts.push(format!("tags {}", scope.tags.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ")));
+    }
+    parts.join("; ")
+}
+
 /// The document of `target`.
 pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> String {
     let hosts = hosts_of(inner, catalog, target);
-    let empty = HostState::default();
-    let state = |h: &str| inner.hosts.get(h).unwrap_or(&empty);
+    // What this document shows of each record: for a system only its scope.
+    let states: BTreeMap<&str, std::borrow::Cow<HostState>> = hosts.iter().map(|h| (h.as_str(), state_in(inner, catalog, target, h))).collect();
+    let state = |h: &str| -> &HostState { &states[h] };
     let mut sources = BTreeMap::new();
     for h in &hosts {
         for c in state(h).runs.keys() {
@@ -387,11 +446,12 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> Strin
         Target::Host(h) => host_name(inner, catalog, h),
         Target::Area(a) => format!("Area {a}"),
     };
+    let what = if let Target::Host(h) = target { catalog.kind(h).label() } else { "" };
     let _ = writeln!(out, "# {}\n", title.replace('\n', " "));
     match target {
         Target::System(s) => {
             let info = catalog.system(s);
-            let _ = writeln!(out, "- **Kind:** system `{s}` with {} host(s)", hosts.len());
+            let _ = writeln!(out, "- **Kind:** system `{s}` with {}", count_records(catalog, &hosts));
             if let Some(role) = info.and_then(|i| i.role.as_deref()) {
                 let _ = writeln!(out, "- **Role:** {}", role.replace('\n', " "));
             }
@@ -401,14 +461,14 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> Strin
         }
         Target::Host(h) => match catalog.systems_of(h) {
             [] => {
-                let _ = writeln!(out, "- **Kind:** host `{h}`, not assigned to a system");
+                let _ = writeln!(out, "- **Kind:** {what} `{h}`, not assigned to a system");
             }
             [s] => {
-                let _ = writeln!(out, "- **Kind:** host `{h}` of the system {}", system_name(catalog, s));
+                let _ = writeln!(out, "- **Kind:** {what} `{h}` of the system {}", system_name(catalog, s));
             }
             several => {
                 let names: Vec<String> = several.iter().map(|s| system_name(catalog, s)).collect();
-                let _ = writeln!(out, "- **Kind:** host `{h}` of the systems {}", names.join(", "));
+                let _ = writeln!(out, "- **Kind:** {what} `{h}` of the systems {}", names.join(", "));
             }
         },
         Target::Area(a) => {
@@ -450,9 +510,10 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> Strin
         }
     }
 
-    if let Target::System(_) = target {
+    let (nodes, others): (Vec<&String>, Vec<&String>) = hosts.iter().partition(|h| catalog.kind(h).is_host());
+    if let (Target::System(_), true) = (target, !nodes.is_empty() || others.is_empty()) {
         out.push_str("## Nodes\n\n| Host | Identifier | Operating system | Kernel release | Processors | Memory | Last collection |\n|---|---|---|---|---|---|---|\n");
-        for h in &hosts {
+        for h in nodes {
             let st = state(h);
             let get = |k: &str| st.current.get(k).map(value_cell).unwrap_or_default();
             let os = [get("os.release.pretty_name"), get("os.release.name")].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
@@ -466,6 +527,15 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> Strin
                 get("cpu.count"),
                 get("mem.total_bytes")
             );
+        }
+        out.push('\n');
+    }
+
+    if let (Target::System(s), false) = (target, others.is_empty()) {
+        out.push_str("## Clusters and cloud accounts\n\n| Name | Kind | Identifier | Part of this system | Last collection |\n|---|---|---|---|---|\n");
+        for h in others {
+            let last = state(h).runs.values().map(|r| date(&r.collected_at)).max().unwrap_or("no data yet");
+            let _ = writeln!(out, "| {} | {} | `{}` | {} | {last} |", cell(&host_name(inner, catalog, h)), catalog.kind(h).label(), short_id(h), cell(&scope_text(catalog, h, s)));
         }
         out.push('\n');
     }
@@ -493,7 +563,7 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: &Catalog) -> Strin
     // placements this document shows.
     let mut body = String::new();
     for h in &hosts {
-        let facts = inner.agent_facts_of(h, &shown_systems(catalog, target, h));
+        let facts = agent_facts_in(inner, catalog, target, h, &shown_systems(catalog, target, h));
         if facts.is_empty() {
             continue;
         }

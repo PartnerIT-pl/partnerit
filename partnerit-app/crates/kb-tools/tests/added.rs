@@ -18,7 +18,7 @@ use partnerit_mcp::{CliKind, Host, HostConfig};
 use partnerit_secrets::{Incident, IncidentSink};
 use partnerit_ssh::askpass::PromptKind;
 use partnerit_ssh::Target;
-use partnerit_systems::{Evidence, Fingerprint, FingerprintKind, Observation, Registry};
+use partnerit_systems::{ClusterEvidence, Evidence, Fingerprint, FingerprintKind, Observation, PlacementScope, Registry};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -290,4 +290,46 @@ async fn refusals_name_the_candidates_and_leave_nothing_behind() {
     let World { fx, layer, .. } = w;
     drop(layer);
     fx.finish().await;
+}
+
+/// A cluster beside the hosts (job-iwj4.3): it is named as one, only its own kind of facts can be written about it, no
+/// host tool places it, and the system of one scope does not show the namespaces of another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cluster_is_never_taken_for_a_host() {
+    let w = world(Script::new()).await;
+    let shop = w.systems.create_system("Web shop", "shop", None, "test").unwrap();
+    let mail = w.systems.create_system("Mail", "mail", None, "test").unwrap();
+    let seen = ClusterEvidence::new("https://k8s.example.test:22", Some("00000000-0000-4000-8000-0000000fa4e1"), None).unwrap();
+    let c = w.systems.create_cluster(&seen, "shop-prod", None).unwrap();
+    w.systems.place(&c.id, &shop.id, &PlacementScope::namespaces(["shop-ns"])).unwrap();
+    w.systems.place(&c.id, &mail.id, &PlacementScope::namespaces(["mail-ns"])).unwrap();
+    let id = c.short_id();
+
+    let all = w.refused("kb_system", json!({"host": "nothing"}), "unknown_host").await;
+    assert!(all.contains("Hosts (name and short id, id): none.") && all.contains(&format!("[{}], a cluster", c.id)), "{all}");
+    let t = w.refused("kb_add_host", json!({"host": id, "system": "shop", "how": HOW}), "not_a_host").await;
+    assert!(t.contains("is a cluster"), "{t}");
+
+    // The address of its API server is no host: a host found there is a new record of its own.
+    let h = w.ok("kb_add_host", json!({"address": "k8s.example.test", "port": 22, "how": HOW})).await;
+    assert_eq!(h["added"], json!(true), "{h}");
+    assert_ne!(h["host"], json!(c.id));
+    let h = h["host"].as_str().unwrap().to_string();
+
+    let fact = |host: &str, key: &str, value: &str| json!({"host": host, "subject": "network", "key": key, "value": value, "basis": HOW, "protocol": "other"});
+    w.refused("kb_fact", fact(&id, "access.ssh[22].port", "22"), "invalid_argument").await;
+    w.refused("kb_fact", fact(&h, "ns[shop-ns].purpose", "shop"), "invalid_argument").await;
+    w.refused("kb_fact", fact(&h, "access.k8s[x].context", "prod"), "invalid_argument").await;
+    assert!(w.kb.agent_facts(&c.id, &[]).is_empty() && w.kb.agent_facts(&h, &[]).is_empty(), "nothing was stored");
+    w.ok("kb_fact", fact(&id, "ns[shop-ns].purpose", "agentshop")).await;
+    w.ok("kb_fact", fact(&id, "ns[mail-ns].purpose", "agentmail")).await;
+
+    let s = w.ok("kb_system", json!({"system": "shop"})).await;
+    let text = s.to_string();
+    assert!(text.contains("agentshop") && !text.contains("agentmail") && !text.contains("mail-ns"), "{s}");
+    assert_eq!((&s["hosts"][0]["kind"], &s["hosts"][0]["scope"]), (&json!("cluster"), &json!({"namespaces": ["shop-ns"]})), "{s}");
+    let found = w.ok("kb_search", json!({"query": "agentmail", "system": "shop"})).await;
+    assert_eq!(found["hits"], json!([]), "{found}");
+    let found = w.ok("kb_search", json!({"query": "agentmail", "system": "mail"})).await;
+    assert_eq!(found["hits"].as_array().unwrap().len(), 1, "{found}");
 }

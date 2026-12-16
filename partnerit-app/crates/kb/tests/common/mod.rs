@@ -60,8 +60,8 @@ pub fn catalog() -> Catalog {
     Catalog {
         systems: vec![SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: Some("Web shop of the example company".into()), area: Some("web".into()) }],
         hosts: vec![
-            HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: vec![SYSTEM.into()] },
-            HostInfo { id: HOST_B.into(), name: Some("db-example-1".into()), systems: vec![SYSTEM.into()] },
+            HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: vec![SYSTEM.into()], ..Default::default() },
+            HostInfo { id: HOST_B.into(), name: Some("db-example-1".into()), systems: vec![SYSTEM.into()], ..Default::default() },
         ],
     }
 }

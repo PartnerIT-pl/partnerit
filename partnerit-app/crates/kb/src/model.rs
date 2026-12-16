@@ -1,6 +1,9 @@
 //! The data of the knowledge base: values, facts, the records of `facts.jsonl`, notes, targets, the caller's
 //! catalogue of names, and the limits.
 
+use std::collections::BTreeMap;
+
+use partnerit_systems::{PlacementScope, RecordKind};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{invalid, Result};
@@ -416,14 +419,20 @@ pub struct SystemInfo {
     pub area: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A record of the registry: a host, a cluster or a cloud account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostInfo {
     pub id: String,
-    /// The machine name of the registry.
+    #[serde(default, skip_serializing_if = "RecordKind::is_host")]
+    pub kind: RecordKind,
+    /// The machine name of the registry; the label of a cluster or an account.
     pub name: Option<String>,
     /// The systems the host is placed in, in placement order (the registry's placements; the knowledge base keeps
     /// no copy of them).
     pub systems: Vec<String>,
+    /// The part of a cluster or an account that belongs to a system, by the system's id (see [`crate::scope`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scopes: BTreeMap<String, PlacementScope>,
 }
 
 impl Catalog {
@@ -433,6 +442,11 @@ impl Catalog {
 
     pub fn host(&self, id: &str) -> Option<&HostInfo> {
         self.hosts.iter().find(|h| h.id == id)
+    }
+
+    /// What a record is; a record the catalogue does not list counts as a host.
+    pub fn kind(&self, host: &str) -> RecordKind {
+        self.host(host).map(|h| h.kind).unwrap_or_default()
     }
 
     /// The systems a host is placed in (empty for a host the catalogue does not list).

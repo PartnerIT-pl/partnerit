@@ -154,6 +154,9 @@ pub async fn user_ssh_open(services: &Arc<Services>, manager: &Manager, a: UserS
         (Some(id), Some(reg)) => reg.host(&id.trim().to_ascii_lowercase()),
         _ => None,
     };
+    if let Some(Err(why)) = host.as_ref().map(crate::registry::host_only) {
+        return Err(failed("not_a_host", format!("{why}: no SSH session is opened to it.")));
+    }
     let entry = match &a.entry {
         None => None,
         Some(id) => {

@@ -12,30 +12,39 @@
 
 use std::sync::Arc;
 
-use partnerit_kb::Kb;
+use partnerit_kb::{ChangeEvent, Kb};
 use partnerit_sync::{Queue, Stream};
+use partnerit_systems::Registry;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    cursor::KbCursor,
+    cursor::{KbCursor, ListCursor},
     error::{Error, SecretAction, Warning},
     feeder::SourceReport,
     guard::{admit, find_secret, redact, size_of, ITEM_LIMIT},
 };
 
-pub(crate) fn pump(queue: &Queue, kb: &Arc<Kb>, cur: &mut KbCursor, limit: usize, rep: &mut SourceReport) {
-    if kb.last_change() <= cur.seq {
+pub(crate) fn pump(queue: &Queue, kb: &Arc<Kb>, registry: Option<&Arc<Registry>>, cur: &mut KbCursor, limit: usize, hold: bool, rep: &mut SourceReport) {
+    let after = cur.read_after(!hold);
+    if kb.last_change() <= after {
         return;
     }
-    let changes = match kb.changes_since(cur.seq) {
+    let mut changes = match kb.changes_since(after) {
         Ok(c) => c,
         Err(e) => {
             rep.error = Some(Error::Kb(e.to_string()));
             return;
         }
     };
+    changes.retain(|c| cur.waits(c.seq));
+    // Read after the changes: a record is in the registry before anything is written about it here.
+    let others = registry.filter(|_| hold).map(|r| r.other_kinds()).unwrap_or_default();
     rep.more = changes.len() > limit;
     for change in changes.into_iter().take(limit) {
+        if record_of(&change.event).is_some_and(|h| others.contains_key(h)) {
+            cur.hold(change.seq);
+            continue;
+        }
         let id = format!("seq {}", change.seq);
         let mut payload = match serde_json::to_value(&change) {
             Ok(v) => v,
@@ -65,7 +74,7 @@ pub(crate) fn pump(queue: &Queue, kb: &Arc<Kb>, cur: &mut KbCursor, limit: usize
         }
         match queue.enqueue(Stream::Kb, &payload) {
             Ok(n) => {
-                cur.seq = change.seq;
+                cur.sent(change.seq);
                 cur.queued = n;
                 rep.last_number = n;
                 rep.enqueued += 1;
@@ -76,6 +85,18 @@ pub(crate) fn pump(queue: &Queue, kb: &Arc<Kb>, cur: &mut KbCursor, limit: usize
                 return;
             }
         }
+    }
+}
+
+/// The record of the registry a change is about: a fact's, or the one whose document or notes it changes.
+fn record_of(event: &ChangeEvent) -> Option<&str> {
+    match event {
+        ChangeEvent::FactAdded { host_id, .. }
+        | ChangeEvent::FactSuperseded { host_id, .. }
+        | ChangeEvent::FactGone { host_id, .. }
+        | ChangeEvent::AgentFactAdded { host_id, .. }
+        | ChangeEvent::HostPlaced { host_id, .. } => Some(host_id),
+        ChangeEvent::NoteAdded { document_id, .. } | ChangeEvent::DocumentRegenerated { document_id, .. } | ChangeEvent::SystemPurged { document_id } => document_id.strip_prefix("host:"),
     }
 }
 

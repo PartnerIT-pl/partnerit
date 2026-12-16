@@ -204,7 +204,17 @@ impl KnowledgeLayer {
                 json!({"name": format!("{account}@{core_host}"), "instance": r.instance, "host": core_host, "account": account, "last_connected": r.last_connected, "this_core": Some(r.instance.as_str()) == me})
             })
             .collect();
-        let advice = if this_listed {
+        // A cluster or an account is reached with the CLI's own context or profile, not by a session: nothing to connect.
+        let advice = if !host.is_host() {
+            let what = host.kind.label();
+            if this_listed {
+                format!("This core has reached this {what} with a context or profile of its own.")
+            } else if list.is_empty() {
+                format!("No core is known to have reached this {what} yet.")
+            } else {
+                format!("Only the cores listed have reached this {what}: tell the person which of them to use (by its name).")
+            }
+        } else if this_listed {
             "This core has connected to this host: connect from this core.".to_string()
         } else if list.is_empty() {
             "No core is known to have connected to this host yet. Try to connect from this core; when that does not work, tell the person which core should be used.".to_string()
@@ -362,7 +372,7 @@ impl KnowledgeLayer {
                 // Without a machine name the registry would take the oldest of several hosts sharing the fingerprint
                 // (clones); the person decides instead, as for an ambiguous SSH host.
                 if evidence.machine_name.is_none() {
-                    let sharing: Vec<Host> = self.systems.hosts().into_iter().filter(|h| h.fingerprints.iter().any(|f| evidence.fingerprints.iter().any(|e| e.kind == f.kind && e.value == f.value))).collect();
+                    let sharing: Vec<Host> = self.systems.hosts().into_iter().filter(|h| h.is_host() && h.fingerprints.iter().any(|f| evidence.fingerprints.iter().any(|e| e.kind == f.kind && e.value == f.value))).collect();
                     if sharing.len() > 1 {
                         return HostOf::Refused {
                             status: "host_ambiguous",
@@ -382,7 +392,8 @@ impl KnowledgeLayer {
                     .systems
                     .hosts()
                     .into_iter()
-                    .filter(|h| h.addresses.iter().any(|a| crate::sources::host_part(&a.address).as_deref() == Some(host.as_str())))
+                    // A cluster is never the far end of a session: its record holds the address of its API server.
+                    .filter(|h| h.is_host() && h.addresses.iter().any(|a| crate::sources::host_part(&a.address).as_deref() == Some(host.as_str())))
                     .collect();
                 match matched.as_slice() {
                     [one] => HostOf::Known(one.clone()),
@@ -482,7 +493,7 @@ impl KnowledgeLayer {
     pub(crate) fn catalog(&self) -> Catalog {
         Catalog {
             systems: self.systems.systems().into_iter().map(|s| SystemInfo { id: s.id, name: clean(&s.name), role: None, area: s.area }).collect(),
-            hosts: self.systems.hosts().into_iter().map(|h| HostInfo { id: h.id, name: h.machine_name.as_deref().map(clean), systems: h.systems }).collect(),
+            hosts: self.systems.hosts().into_iter().map(|h| HostInfo { id: h.id, name: h.machine_name.as_deref().map(clean), systems: h.systems, kind: h.kind, scopes: h.scopes }).collect(),
         }
     }
 

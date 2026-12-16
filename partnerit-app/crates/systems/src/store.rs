@@ -8,7 +8,13 @@
 //! - 3: the registry also keeps `deleted_systems` (the tombstones of deleted systems, see
 //!   [`crate::Registry::delete_system`]) and its change list may hold `system_deleted`. A build that does not know the
 //!   kind could not read the change list, so it refuses a version 3 file with [`Error::NewerVersion`] instead of
-//!   reporting it as corrupt. A version 1 or 2 file is read as it is and written as version 3 at the next change.
+//!   reporting it as corrupt. A version 1 or 2 file is read as it is and written as version 3 at the next change;
+//! - 4: the registry holds, or held, a Kubernetes cluster or a cloud account: a record with a `kind`, and the change
+//!   kinds and fingerprint kinds that only such records have. A record without a `kind` is a host. An older build would
+//!   take a cluster for a machine and offer to connect to it, and would drop its scope and its marks at the next
+//!   write, so it has to refuse the file ([`Error::NewerVersion`], the file stays untouched).
+//!   A registry that never held one is still written as version 3, byte for byte as before: an older build loses
+//!   nothing in it, so going back to the previous release keeps working until the first cluster is added.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -18,10 +24,13 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::model::{Change, DeletedSystem, Host, System};
+use crate::model::{Change, ChangeKind, DeletedSystem, Host, System};
 
-/// The format version this build writes; it reads this one and every older one.
-pub const FORMAT_VERSION: u64 = 3;
+/// The newest format version; this build reads it and every older one, and writes the oldest that holds the content
+/// ([`State::version_needed`]).
+pub const FORMAT_VERSION: u64 = 4;
+/// What a registry of machines alone is written as.
+const HOSTS_ONLY_VERSION: u64 = 3;
 pub const FILE_NAME: &str = "systems.json";
 const LOCK_NAME: &str = "systems.lock";
 const TEMP_NAME: &str = "systems.json.tmp";
@@ -42,6 +51,17 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// The oldest format version that holds this content. The change list is append-only, so a registry that once had a
+    /// cluster keeps version 4.
+    pub fn version_needed(&self) -> u64 {
+        let host_only = self.changes.iter().all(|c| !matches!(&c.kind, ChangeKind::HostCreated { kind, .. } if !kind.is_host())) && self.hosts.iter().all(Host::is_host);
+        if host_only {
+            HOSTS_ONLY_VERSION
+        } else {
+            FORMAT_VERSION
+        }
+    }
+
     pub fn empty() -> Self {
         Self { version: FORMAT_VERSION, hosts: Vec::new(), systems: Vec::new(), deleted_systems: Vec::new(), changes: Vec::new() }
     }
@@ -108,7 +128,7 @@ fn parse(path: &Path, bytes: &[u8]) -> Result<State> {
         fold_version_1(&mut value).map_err(|reason| corrupt(reason.into()))?;
     }
     let mut state: State = serde_json::from_value(value).map_err(|e| corrupt(e.to_string()))?;
-    // Read as the current version: the next save writes the current format.
+    // The next change sets the version the content needs then (`Registry::mutate`).
     state.version = FORMAT_VERSION;
     Ok(state)
 }
@@ -179,7 +199,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         {
             let (store, mut state) = Store::open(dir.path()).unwrap();
-            state.hosts.push(Host { id: "11111111-1111-4111-8111-111111111111".into(), fingerprints: vec![], machine_name: Some("old".into()), addresses: vec![], systems: vec![], reachable_from: vec![], added_by_agent: None });
+            state.hosts.push(Host { id: "11111111-1111-4111-8111-111111111111".into(), machine_name: Some("old".into()), ..Host::default() });
             store.save(&state).unwrap();
             // The next write completes its temporary file and "crashes" before the rename.
             state.hosts[0].machine_name = Some("new".into());

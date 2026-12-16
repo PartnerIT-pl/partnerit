@@ -268,6 +268,17 @@ impl Kb {
                     report.secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()), format: h.format }));
                 }
             }
+            // A context or profile of another core must have the form this core's own check would have written: the file
+            // it names, never its content, an address without user information.
+            if access::parse_access_key(&key).ok().flatten().is_some_and(|k| access::is_binding_protocol(&k.protocol)) {
+                match access::check_fact(&key, &value, Writer::Check) {
+                    Ok(Some(v)) => value = v,
+                    _ => {
+                        reject(&mut report.facts_rejected, &id, "the value does not have the form of its field of a context or profile");
+                        continue;
+                    }
+                }
+            }
             if value.bound() {
                 report.truncated_values += 1;
             }

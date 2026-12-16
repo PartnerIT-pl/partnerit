@@ -1,8 +1,11 @@
 //! The data of the registry: fingerprints, hosts, systems, evidence and the change list. All of it is public
 //! information (a host-key fingerprint is public); nothing here holds a secret.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
+use crate::cluster::{PlacementScope, ProductionMark, Provider};
 use crate::error::{invalid, Result};
 
 /// Where a fingerprint comes from.
@@ -13,6 +16,51 @@ pub enum FingerprintKind {
     SshHostKey,
     /// The certificate an RDP server presented.
     RdpCertificate,
+    /// The UID of a Kubernetes cluster's `kube-system` namespace, hashed ([`Fingerprint::cluster`]).
+    K8sCluster,
+    /// A cloud account's id with its provider and partition, hashed ([`Fingerprint::cloud_account`]).
+    CloudAccount,
+}
+
+impl FingerprintKind {
+    /// The kind of record that has fingerprints of this kind.
+    pub fn record_kind(self) -> RecordKind {
+        match self {
+            FingerprintKind::SshHostKey | FingerprintKind::RdpCertificate => RecordKind::Host,
+            FingerprintKind::K8sCluster => RecordKind::Cluster,
+            FingerprintKind::CloudAccount => RecordKind::CloudAccount,
+        }
+    }
+}
+
+/// What a record of the registry is. The code, the file and the wire keep the names `host` and `host_id` for every
+/// kind (renaming them would touch about a hundred files and change nothing); texts for people and agents use
+/// [`RecordKind::label`]. A record without a kind is a host.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordKind {
+    /// A machine.
+    #[default]
+    Host,
+    /// A Kubernetes cluster.
+    Cluster,
+    /// An account of a cloud provider.
+    CloudAccount,
+}
+
+impl RecordKind {
+    /// `host`, `cluster` or `cloud account`.
+    pub fn label(self) -> &'static str {
+        match self {
+            RecordKind::Host => "host",
+            RecordKind::Cluster => "cluster",
+            RecordKind::CloudAccount => "cloud account",
+        }
+    }
+
+    pub fn is_host(&self) -> bool {
+        *self == RecordKind::Host
+    }
 }
 
 /// A SHA-256 fingerprint in the usual printed form (`SHA256:<base64>` for SSH, as `ssh-keygen -l` prints it).
@@ -67,14 +115,22 @@ pub struct AddressRecord {
     pub last_seen: String,
 }
 
-/// A machine as the registry knows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A record of the registry: a machine, a Kubernetes cluster or a cloud account ([`Host::kind`]). The fields that only
+/// a cluster or an account has are absent from the file when empty, so the record of a machine is written as before.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
     /// UUID, permanent.
     pub id: String,
+    #[serde(default, skip_serializing_if = "RecordKind::is_host")]
+    pub kind: RecordKind,
+    /// Who runs the cluster or the account; `None` for a machine and for a cluster of one's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
     pub fingerprints: Vec<Fingerprint>,
-    /// The machine's own name as it reports it (`uname -n`, the shell prompt, the RDP computer name).
+    /// The machine's own name as it reports it (`uname -n`, the shell prompt, the RDP computer name). For a cluster or an
+    /// account a label a person or an agent chose: it never proves or disproves the identity.
     pub machine_name: Option<String>,
+    /// A cluster's are the addresses of its API server ([`crate::cluster_address`]); an account has none.
     pub addresses: Vec<AddressRecord>,
     /// The systems the host is placed in (its *placements*), in the order they were added; empty for a host in no
     /// system. A host may belong to several systems at once (owner's decision, 2026-12-10).
@@ -88,6 +144,20 @@ pub struct Host {
     /// next write).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by_agent: Option<AddedByAgent>,
+    /// The fingerprints (`SHA256:...`) of the certificate authorities a cluster's API server was seen with. A hint of the
+    /// identity, never the identity, so they are kept apart from `fingerprints`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authorities: Vec<String>,
+    /// The part of the record that belongs to a system, by the system's id. A placement without an entry is the whole
+    /// record.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scopes: BTreeMap<String, PlacementScope>,
+    /// The mark "production" of the whole record. Ask [`Host::is_production`]: a suggestion does not count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production: Option<ProductionMark>,
+    /// The mark of a placement, by the system's id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub production_in: BTreeMap<String, ProductionMark>,
 }
 
 /// Which agent added a record, when and why. `why` is the agent's own text: shown as data, never as an instruction.
@@ -140,6 +210,22 @@ impl Host {
     /// connected and still await its identity.
     pub fn not_connected_yet(&self) -> bool {
         self.fingerprints.is_empty() && self.reachable_from.is_empty()
+    }
+
+    pub fn is_host(&self) -> bool {
+        self.kind.is_host()
+    }
+
+    /// The scope of the placement in `system`; empty (the whole record) when none was set.
+    pub fn scope(&self, system: &str) -> PlacementScope {
+        self.scopes.get(system).cloned().unwrap_or_default()
+    }
+
+    /// Whether the person marked the record as production, or with `system` the record or this placement. Only a
+    /// confirmed mark counts.
+    pub fn is_production(&self, system: Option<&str>) -> bool {
+        let confirmed = |m: Option<&ProductionMark>| m == Some(&ProductionMark::Confirmed);
+        confirmed(self.production.as_ref()) || system.is_some_and(|s| confirmed(self.production_in.get(s)))
     }
 
     pub(crate) fn has_address(&self, address: &str) -> bool {
@@ -308,7 +394,17 @@ pub struct Change {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChangeKind {
-    HostCreated { host: String, machine_name: Option<String>, address: String, fingerprints: Vec<Fingerprint> },
+    /// `kind` and `provider` are absent for a machine; `address` is `null` only for a cloud account.
+    HostCreated {
+        host: String,
+        machine_name: Option<String>,
+        address: Option<String>,
+        fingerprints: Vec<Fingerprint>,
+        #[serde(default, skip_serializing_if = "RecordKind::is_host")]
+        kind: RecordKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<Provider>,
+    },
     HostAddressAdded { host: String, address: String },
     HostFingerprintsAdded { host: String, fingerprints: Vec<Fingerprint> },
     HostNameSet { host: String, machine_name: String },
@@ -333,6 +429,37 @@ pub enum ChangeKind {
     /// A terminal or tool of the core connected to the host; the change's time is the connection. `core_host` is the
     /// name of the core's computer (`host` is the host record).
     HostReached { host: String, instance: String, core_host: String, account: String },
+    /// A cluster's API server was seen with this certificate authority (`SHA256:...`).
+    ClusterAuthorityAdded { host: String, authority: String },
+    /// The scope of a placement as a whole; an empty one is the whole record. `host_unassigned` ends the scope and the
+    /// mark of its placement without a change of their own.
+    PlacementScopeSet { host: String, system: String, scope: PlacementScope },
+    /// The mark "production" of the record (`system` absent) or of a placement; `mark` is `null` when it was removed.
+    ProductionMarkSet {
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system: Option<String>,
+        mark: Option<ProductionMark>,
+    },
+}
+
+impl ChangeKind {
+    /// The record the change is about; `None` for a change of a system alone.
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            ChangeKind::HostCreated { host, .. }
+            | ChangeKind::HostAddressAdded { host, .. }
+            | ChangeKind::HostFingerprintsAdded { host, .. }
+            | ChangeKind::HostNameSet { host, .. }
+            | ChangeKind::HostAssigned { host, .. }
+            | ChangeKind::HostUnassigned { host, .. }
+            | ChangeKind::HostReached { host, .. }
+            | ChangeKind::ClusterAuthorityAdded { host, .. }
+            | ChangeKind::PlacementScopeSet { host, .. }
+            | ChangeKind::ProductionMarkSet { host, .. } => Some(host),
+            ChangeKind::SystemCreated { .. } | ChangeKind::SystemRenamed { .. } | ChangeKind::SystemDeleted { .. } => None,
+        }
+    }
 }
 
 /// The tombstone of a deleted system: its identifier, when it was deleted and by whom. The name, prefix and area are
@@ -440,7 +567,7 @@ pub(crate) fn validate_why(s: &str) -> Result<String> {
     Ok(t.to_string())
 }
 
-fn looks_like_secret(name: &str) -> bool {
+pub(crate) fn looks_like_secret(name: &str) -> bool {
     !partnerit_secrets::scan(name).is_empty()
 }
 

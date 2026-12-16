@@ -12,6 +12,9 @@ pub enum Error {
     DuplicatePrefix(String),
     #[error("unknown host {0}")]
     UnknownHost(String),
+    /// An operation for one kind of record was asked of another kind.
+    #[error("the record {host} is a {}, not a {}", found.label(), needed.label())]
+    WrongKind { host: String, found: crate::RecordKind, needed: crate::RecordKind },
     #[error("unknown system {0}")]
     UnknownSystem(String),
     #[error("the system {0} was deleted and is not taken back")]

@@ -142,7 +142,13 @@ impl KnowledgeLayer {
                 if system.is_none() {
                     return Err(fail("usage", "`host` names a host of the registry, so the call must say where it goes: give `system`. A new host is added with `address` and `port`."));
                 }
-                (self.find_host(h).ok_or_else(|| self.unknown_host(&ctx.conversation, h))?, false)
+                let record = self.find_host(h).ok_or_else(|| self.unknown_host(&ctx.conversation, h))?;
+                // A cluster or an account belongs to a system with a scope, which this tool cannot say yet (job-iwj4.5):
+                // without one the system would see every namespace or region of it.
+                if !record.is_host() {
+                    return Err(fail("not_a_host", format!("{} is a {}, not a host: this tool cannot place it in a system. Nothing was changed. Ask the user to place it.", host_label(&record), record.kind.label())));
+                }
+                (record, false)
             }
             (None, Some(address)) => {
                 let port = a.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).ok_or_else(|| fail("usage", "`port` is required with `address`: the port the host is connected to, from 1 to 65535 (SSH usually 22, RDP 3389)"))?;
@@ -217,7 +223,11 @@ impl KnowledgeLayer {
     pub(crate) fn add_connection_state(&self, v: &mut Value, host: &Host) {
         v["connected"] = json!(!host.not_connected_yet());
         if host.not_connected_yet() {
-            v["connection_note"] = json!("not connected yet: the record rests on what was found about the host, no connection has confirmed it");
+            v["connection_note"] = json!(if host.is_host() {
+                "not connected yet: the record rests on what was found about the host, no connection has confirmed it".to_string()
+            } else {
+                format!("not confirmed yet: the identity of this {} was not read, the record rests on what was found about it", host.kind.label())
+            });
         }
         if let Some(a) = &host.added_by_agent {
             v["added_by"] = json!({"agent": clean(&a.agent), "at": a.at, "how_found": clean(&a.why)});
@@ -247,7 +257,7 @@ impl KnowledgeLayer {
         let mut kept = host;
         for gone in self.systems.added_duplicates(&kept.id, &evidence.address) {
             // The knowledge base first: its merge can be repeated after a crash, the registry's removes the record.
-            let joined = self.kb.merge_host(&kept.id, &gone.id).map_err(|e| e.to_string()).and_then(|moved| self.systems.merge_hosts(&kept.id, &gone.id).map(|h| (moved, h)).map_err(|e| e.to_string()));
+            let joined = self.systems.check_merge(&kept.id, &gone.id).map_err(|e| e.to_string()).and_then(|()| self.kb.merge_host(&kept.id, &gone.id).map_err(|e| e.to_string())).and_then(|moved| self.systems.merge_hosts(&kept.id, &gone.id).map(|h| (moved, h)).map_err(|e| e.to_string()));
             match joined {
                 Ok((moved, h)) => {
                     let ctx = Context { user_id: self.ssh().and_then(|m| m.settings().user_id.clone()), host_id: Some(h.id.clone()), ..Context::default() };
@@ -267,7 +277,7 @@ impl KnowledgeLayer {
     /// machine has another name than the agent wrote down.
     pub(crate) fn not_joined(&self, host: &Host) -> Option<String> {
         let waiting: Vec<Host> =
-            self.systems.hosts().into_iter().filter(|h| h.id != host.id && h.awaits_identity() && h.addresses.iter().any(|a| host.addresses.iter().any(|b| b.address == a.address))).collect();
+            self.systems.hosts().into_iter().filter(|h| h.is_host() && h.id != host.id && h.awaits_identity() && h.addresses.iter().any(|a| host.addresses.iter().any(|b| b.address == a.address))).collect();
         (!waiting.is_empty()).then(|| {
             format!(
                 "An agent had added a host for this address under another machine name, and this machine is not it: {}. That record was left as it is. Tell the user, who decides whether its notes are about this machine.",

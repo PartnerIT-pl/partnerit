@@ -877,6 +877,7 @@ impl Drop for RunningGuard {
 #[allow(clippy::too_many_arguments)]
 pub async fn probe_defaults(registry: &Registry, kb: &Kb, state: &ProbeState, core: &str, host_id: &str, protocols: Option<&[String]>, auto: bool, timeouts: Timeouts, aliases: &Aliases) -> Result<Probed, ApiError> {
     let host = host_of(registry, host_id)?;
+    crate::registry::host_only(&host).map_err(|why| detail("kb_invalid", why))?;
     let skipped = |at: Option<String>| Probed { host_id: host.id.clone(), core: core.to_string(), auto, skipped: true, probe: "done", probed_at: at, results: Vec::new(), suggestions: Vec::new(), outcome: "skipped" };
     let key = running_key(state, &host.id);
     let _guard = {
@@ -964,6 +965,7 @@ fn finish_probe(host: &Host, kb: &Kb, state: &ProbeState, core: &str, auto: bool
 /// the core that probed (it goes into the basis of a suggestion). The results are the window's, not an agent's.
 pub fn probe_suggestions(registry: &Registry, kb: &Kb, state: &ProbeState, core: &str, host_id: &str, results: Vec<PortResult>) -> Result<Probed, ApiError> {
     let host = host_of(registry, host_id)?;
+    crate::registry::host_only(&host).map_err(|why| detail("kb_invalid", why))?;
     let core: String = core.chars().filter(|c| !c.is_control()).take(200).collect();
     if results.len() > MAX_ADDRESSES * DEFAULT_PORTS.len() {
         return Err(detail("kb_invalid", "too many results"));
@@ -1011,7 +1013,9 @@ pub fn view_of(access: crate::access::HostAccess, registry: &Registry, state: &P
         })
         .collect();
     let probed_at = file.probed.get(&access.host_id).cloned();
-    HostAccessView { host_id: access.host_id, entries, fingerprints: access.fingerprints, probe: if probed_at.is_some() { "done" } else { "pending" }, probed_at }
+    // The ports of a cluster or an account are never probed, so the window must not start a probe.
+    let done = probed_at.is_some() || host.as_ref().is_some_and(|h| !h.is_host());
+    HostAccessView { host_id: access.host_id, entries, fingerprints: access.fingerprints, probe: if done { "done" } else { "pending" }, probed_at }
 }
 
 // ---- the commands
@@ -1137,6 +1141,21 @@ mod tests {
 
     fn fast() -> Timeouts {
         Timeouts { connect: Duration::from_millis(800), read: Duration::from_millis(800) }
+    }
+
+    #[tokio::test]
+    async fn the_ports_of_a_cluster_are_never_probed() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(&dir.path().join("systems")).unwrap();
+        let kb = Kb::open(&dir.path().join("kb")).unwrap();
+        let state = ProbeState::new(dir.path());
+        let seen = partnerit_feed::partnerit_systems::ClusterEvidence::new("https://k8s.example.test:6443", Some("00000000-0000-4000-8000-0000000fa4e1"), None).unwrap();
+        let c = registry.create_cluster(&seen, "shop", None).unwrap();
+        let e = probe_defaults(&registry, &kb, &state, "test", &c.id, None, true, fast(), &Aliases::default()).await.unwrap_err();
+        assert_eq!(e.code, "kb_invalid");
+        assert_eq!(probe_suggestions(&registry, &kb, &state, "test", &c.id, vec![]).unwrap_err().code, "kb_invalid");
+        let view = view_of(crate::access::host_access(&registry, &kb, &c.id, false).unwrap(), &registry, &state);
+        assert_eq!(view.probe, "done", "the window starts no probe");
     }
 
     #[test]

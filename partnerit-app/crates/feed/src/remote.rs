@@ -124,6 +124,8 @@ fn kind_name(k: FingerprintKind) -> &'static str {
     match k {
         FingerprintKind::SshHostKey => "ssh-host-key",
         FingerprintKind::RdpCertificate => "rdp-certificate",
+        FingerprintKind::K8sCluster => "k8s-cluster",
+        FingerprintKind::CloudAccount => "cloud-account",
     }
 }
 
@@ -161,12 +163,16 @@ pub fn catalog_of(registry: &Registry) -> Catalog {
             .into_iter()
             .map(|s| SystemInfo { id: s.id, name: clean_name(Some(&s.name)).unwrap_or_default(), role: None, area: s.area })
             .collect(),
-        hosts: registry.hosts().into_iter().map(|h| HostInfo { id: h.id, name: clean_name(h.machine_name.as_deref()), systems: h.systems }).collect(),
+        hosts: registry.hosts().into_iter().map(|h| HostInfo { id: h.id, kind: h.kind, name: clean_name(h.machine_name.as_deref()), systems: h.systems, scopes: h.scopes }).collect(),
     }
 }
 
 /// Asks the server which systems hold a host with one of the fingerprints of `host`. See [`Lookup`].
 pub fn lookup_host(client: &RegistryClient, tokens: &dyn TokenSource, registry: &Registry, host: &Host) -> Lookup {
+    if !host.is_host() {
+        // The server refuses a fingerprint kind it does not know, and it holds no such record yet (package 3b).
+        return Lookup::NotKnownNow { reason: format!("a {} is not synchronised with the server yet", host.kind.label()) };
+    }
     if host.fingerprints.is_empty() {
         return Lookup::Unknown;
     }
@@ -301,8 +307,17 @@ pub fn attach_host(client: &RegistryClient, tokens: &dyn TokenSource, registry: 
         return Err(AttachError::Invalid("the system identifier is not a UUID".into()));
     }
     let host = registry.host(host_id).ok_or_else(|| AttachError::UnknownHost(host_id.chars().take(80).collect()))?;
+    only_hosts(&host)?;
     let description = download_system(client, tokens, &system_id)?;
     attach_described(registry, kb, &host, &system_id, by, &description)
+}
+
+/// A cluster or an account has no counterpart on the server until package 3b.
+fn only_hosts(host: &Host) -> Result<(), AttachError> {
+    if host.is_host() {
+        return Ok(());
+    }
+    Err(partnerit_systems::Error::WrongKind { host: host.id.clone(), found: host.kind, needed: partnerit_systems::RecordKind::Host }.into())
 }
 
 /// What one [`refresh_system`] did.
@@ -326,7 +341,7 @@ pub fn refresh_system(client: &RegistryClient, tokens: &dyn TokenSource, registr
     if !is_uuid(&system_id) {
         return Err(AttachError::Invalid("the system identifier is not a UUID".into()));
     }
-    let placed = |hosts: Vec<Host>| -> Vec<Host> { hosts.into_iter().filter(|h| h.systems.iter().any(|s| s.eq_ignore_ascii_case(&system_id))).collect() };
+    let placed = |hosts: Vec<Host>| -> Vec<Host> { hosts.into_iter().filter(|h| h.is_host() && h.systems.iter().any(|s| s.eq_ignore_ascii_case(&system_id))).collect() };
     if placed(registry.hosts()).is_empty() {
         return Ok(RefreshReport { hosts: 0, added: 0 });
     }
@@ -344,6 +359,7 @@ pub fn refresh_system(client: &RegistryClient, tokens: &dyn TokenSource, registr
 
 /// [`attach_host`] with the description already downloaded (tests and callers that show it first).
 pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d: &SystemDescription) -> Result<AttachReport, AttachError> {
+    only_hosts(host)?;
     let header = &d.system;
     if header.system_id.to_ascii_lowercase() != system_id {
         return Err(AttachError::Invalid("the description is of another system".into()));

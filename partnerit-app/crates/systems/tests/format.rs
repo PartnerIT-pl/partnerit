@@ -1,7 +1,7 @@
 //! The registry file's format versions: a version 1 file (one `system` per host) is read without loss and written as
 //! version 2 (`systems`, a list of placements) at the next change. All values are visibly fake.
 
-use partnerit_systems::{ChangeKind, Registry, FILE_NAME, FORMAT_VERSION};
+use partnerit_systems::{ChangeKind, ClusterAddition, ClusterEvidence, FILE_NAME, FORMAT_VERSION, RecordKind, Registry};
 
 const HOST_PLACED: &str = "11111111-1111-4111-8111-111111111111";
 const HOST_FREE: &str = "22222222-2222-4222-8222-222222222222";
@@ -45,8 +45,8 @@ fn version_1() -> serde_json::Value {
 }
 
 #[test]
-fn a_version_1_file_is_read_without_loss_and_written_as_version_2_at_the_next_change() {
-    assert_eq!(FORMAT_VERSION, 3);
+fn a_version_1_file_is_read_without_loss_and_written_as_version_3_at_the_next_change() {
+    assert_eq!(FORMAT_VERSION, 4);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE_NAME);
     let original = serde_json::to_vec_pretty(&version_1()).unwrap();
@@ -67,7 +67,7 @@ fn a_version_1_file_is_read_without_loss_and_written_as_version_2_at_the_next_ch
     // Reading writes nothing: the file is still the version 1 file.
     assert_eq!(std::fs::read(&path).unwrap(), original);
 
-    // The next change writes the current version (3), with the placement list and without `system`.
+    // The next change writes version 3 (no cluster or cloud account, so not 4), with the placement list and without `system`.
     r.assign(HOST_PLACED, SYSTEM_2).unwrap();
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(v["version"], 3);
@@ -96,4 +96,32 @@ fn a_version_1_host_with_a_bad_system_is_refused_and_the_file_left_alone() {
     std::fs::write(&path, &bytes).unwrap();
     assert!(matches!(Registry::open(dir.path()), Err(partnerit_systems::Error::Corrupt { .. })));
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn a_file_of_hosts_stays_version_3_without_new_keys_and_the_first_cluster_makes_it_version_4() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    std::fs::write(&path, serde_json::to_vec(&version_1()).unwrap()).unwrap();
+    let r = Registry::open(dir.path()).unwrap();
+    r.assign(HOST_FREE, SYSTEM).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    // What the released builds know, and nothing else: they read this file without losing anything.
+    for key in ["\"kind\": \"host\"", "\"provider\"", "\"scopes\"", "\"authorities\"", "\"production\"", "\"production_in\""] {
+        assert!(!text.contains(key), "{key} in the file of a registry of hosts");
+    }
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["version"], 3);
+    assert!(r.hosts().iter().all(|h| h.kind == RecordKind::Host));
+
+    let ev = ClusterEvidence::new("https://k8s.example.test:6443", Some("11111111-2222-4333-8444-555555555555"), None).unwrap();
+    let ClusterAddition::Created(c) = r.add_cluster(&ev, "shop-dev", None, None).unwrap() else { panic!() };
+    let version = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()["version"].clone();
+    assert_eq!(version(), 4, "an older build refuses the file instead of taking the cluster for a host");
+    r.set_machine_name(HOST_FREE, "win-example").unwrap();
+    assert_eq!(version(), 4);
+    let before = (r.hosts(), r.changes_since(0));
+    drop(r);
+    let r = Registry::open(dir.path()).unwrap();
+    assert_eq!((r.hosts(), r.changes_since(0)), before);
+    assert_eq!(r.host(&c.id).unwrap().kind, RecordKind::Cluster);
 }

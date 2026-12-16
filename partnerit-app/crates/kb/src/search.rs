@@ -2,11 +2,15 @@
 //! read only what is stored, which is already redacted. No index files: the current facts are in memory, and a
 //! search walks them.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use partnerit_systems::RecordKind;
 use serde::{Deserialize, Serialize};
 
 use crate::kb::Inner;
 use crate::model::{AgentFact, Catalog, Confidence, Fact, Note, NoteKind, Target, Value};
-use crate::render::{date, fact_route, host_name, hosts_of, show, shown_systems, system_name};
+use crate::render::{count_records, date, fact_route, host_name, hosts_of, scope_text, show, shown_systems, system_name};
+use crate::scope::{agent_facts_in, state_in, systems_with};
 
 /// Hits returned when the caller gives no limit.
 pub const DEFAULT_SEARCH_LIMIT: usize = 20;
@@ -85,9 +89,11 @@ struct Candidate {
 ///
 /// Scopes (placements come from the catalogue):
 /// - `System(s)`: the facts of the hosts placed in `s` (the agents' facts of those hosts and of their placements in
-///   `s`), the notes of `s` and the notes of those hosts in `s`;
+///   `s`), the notes of `s` and the notes of those hosts in `s`. Of a cluster or an account only the facts in the scope of
+///   its placement in `s` (see [`crate::scope`]);
 /// - `Host(h)`: the facts of `h` (the agents' too, also of its current placements), its notes in its current systems
 ///   and its unplaced notes;
+///   In both other scopes a hit names only the systems the fact belongs to.
 /// - `All`: every fact, and every note a document shows (not the notes of a system a host has left).
 pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scope, limit: usize) -> (Vec<SearchHit>, usize) {
     let q = query.trim().to_lowercase();
@@ -98,9 +104,14 @@ pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scop
     let refs = |ids: &[String]| -> Vec<SystemRef> { ids.iter().map(|s| SystemRef { id: s.clone(), name: system_name(catalog, s) }).collect() };
     let in_system = |h: &str, s: &str| catalog.systems_of(h).iter().any(|x| x == s);
     let mut cands: Vec<Candidate> = Vec::new();
+    let limit_to = match scope {
+        Scope::System(s) => Target::System(s.clone()),
+        // No one system: nothing is left out.
+        Scope::All | Scope::Host(_) => Target::Area(String::new()),
+    };
     let fact_hit = |f: &Fact| {
         let hname = host_name(inner, catalog, &f.host_id);
-        let systems = refs(catalog.systems_of(&f.host_id));
+        let systems = refs(&systems_with(inner, catalog, &f.host_id, &f.key));
         let snames: Vec<&str> = systems.iter().map(|s| s.name.as_str()).collect();
         let shown = show(&f.key, &f.value);
         let haystack = format!("{} {} {} {} {}", f.key, f.value.display(), shown, hname, snames.join(" ")).to_lowercase();
@@ -122,21 +133,21 @@ pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scop
             at: f.collected_at.clone(),
         }
     };
-    for (h, hs) in &inner.hosts {
+    for h in inner.hosts.keys() {
         let keep = match scope {
             Scope::All => true,
             Scope::System(s) => in_system(h, s),
             Scope::Host(x) => x == h,
         };
         if keep {
-            cands.extend(hs.current.values().map(fact_hit));
+            cands.extend(state_in(inner, catalog, &limit_to, h).current.values().map(fact_hit));
         }
     }
     let agent_hit = |f: &AgentFact| {
         let hname = host_name(inner, catalog, &f.host_id);
         let systems = match &f.system_id {
             Some(s) => refs(std::slice::from_ref(s)),
-            None => refs(catalog.systems_of(&f.host_id)),
+            None => refs(&systems_with(inner, catalog, &f.host_id, &f.key)),
         };
         let snames: Vec<&str> = systems.iter().map(|s| s.name.as_str()).collect();
         let shown = f.value.display();
@@ -169,7 +180,8 @@ pub(crate) fn search(inner: &Inner, catalog: &Catalog, query: &str, scope: &Scop
                 Scope::Host(x) => x == h,
             };
         if keep {
-            cands.extend(facts.values().map(agent_hit));
+            let visible: BTreeSet<&str> = agent_facts_in(inner, catalog, &limit_to, h, system.as_slice()).into_iter().map(|f| f.id.as_str()).collect();
+            cands.extend(facts.values().filter(|f| visible.contains(f.id.as_str())).map(agent_hit));
         }
     }
     let note_hit = |n: &Note, system: Option<String>, host: Option<String>| {
@@ -314,7 +326,7 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
                 w.push_str(&format!(", area {a}"));
             }
             let names: Vec<String> = hosts.iter().map(|h| host_name(inner, catalog, h)).collect();
-            w.push_str(&format!(", {} host(s){}{}.", hosts.len(), if names.is_empty() { "" } else { ": " }, names.join(", ")));
+            w.push_str(&format!(", {}{}{}.", count_records(catalog, &hosts), if names.is_empty() { "" } else { ": " }, names.join(", ")));
             // The system's notes and its hosts' notes in this system: never notes of another system.
             let mut notes: Vec<&Note> = inner.notes_of(&target.document_id(), Some(s)).iter().collect();
             notes.extend(hosts.iter().flat_map(|h| inner.notes_of(&format!("host:{h}"), Some(s))));
@@ -322,11 +334,16 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
         }
         Target::Host(h) => {
             let systems = catalog.systems_of(h);
+            let what = match catalog.kind(h) {
+                RecordKind::Host => "Host",
+                RecordKind::Cluster => "Cluster",
+                RecordKind::CloudAccount => "Cloud account",
+            };
             let w = match systems {
-                [] => format!("Host \"{}\", not assigned to a system.", host_name(inner, catalog, h)),
-                [s] => format!("Host \"{}\" of the system \"{}\".", host_name(inner, catalog, h), system_name(catalog, s)),
+                [] => format!("{what} \"{}\", not assigned to a system.", host_name(inner, catalog, h)),
+                [s] => format!("{what} \"{}\" of the system \"{}\".", host_name(inner, catalog, h), system_name(catalog, s)),
                 several => format!(
-                    "Host \"{}\" of the systems {}.",
+                    "{what} \"{}\" of the systems {}.",
                     host_name(inner, catalog, h),
                     several.iter().map(|s| format!("\"{}\"", system_name(catalog, s))).collect::<Vec<_>>().join(", ")
                 ),
@@ -336,8 +353,13 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
         Target::Area(a) => (format!("Area \"{a}\"."), inner.notes_of(&target.document_id(), None).iter().collect()),
     };
     lines.push(what);
+    // The part of a shared cluster or account that this system has.
+    if let Target::System(s) = target {
+        lines.extend(hosts.iter().filter(|h| !catalog.kind(h).is_host()).take(10).map(|h| format!("- {} {}: {}.", catalog.kind(h).label(), host_name(inner, catalog, h), scope_text(catalog, h, s))));
+    }
+    let states: BTreeMap<&str, _> = hosts.iter().map(|h| (h.as_str(), state_in(inner, catalog, target, h))).collect();
     let runs: Vec<_> = hosts.iter().filter_map(|h| inner.hosts.get(h)).flat_map(|hs| hs.runs.values()).collect();
-    let any_agent_fact = hosts.iter().any(|h| !inner.agent_facts_of(h, &shown_systems(catalog, target, h)).is_empty());
+    let any_agent_fact = hosts.iter().any(|h| !agent_facts_in(inner, catalog, target, h, &shown_systems(catalog, target, h)).is_empty());
     if runs.is_empty() && notes.is_empty() && !any_agent_fact {
         lines.push("Nothing is known yet: no collector has run, no agent recorded a fact and there are no notes.".into());
         return bound(lines.join("\n"), max_bytes);
@@ -348,11 +370,20 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
     }
     let mut to_confirm = Vec::new();
     for h in hosts.iter().take(10) {
-        let Some(hs) = inner.hosts.get(h) else { continue };
+        let hs = &states[h.as_str()];
         if hs.current.is_empty() {
             continue;
         }
         let get = |k: &str| hs.current.get(k).map(|f| show(k, &f.value));
+        if !catalog.kind(h).is_host() {
+            // The full digest of a cluster or an account comes with the tools that collect it; until then what says
+            // which one it is.
+            let known: Vec<String> = ["k8s.distribution", "k8s.version", "k8s.ns.count", "cloud.account", "cloud.partition", "cloud.alias"].iter().filter_map(|k| get(k).map(|v| format!("{k} = {v}"))).collect();
+            if !known.is_empty() {
+                lines.push(format!("- {}: {}.", host_name(inner, catalog, h), known.join(", ")));
+            }
+            continue;
+        }
         let mut parts = Vec::new();
         if let Some(os) = get("os.release.pretty_name").or_else(|| match (get("os.release.name"), get("os.release.version_id")) {
             (Some(n), Some(v)) => Some(format!("{n} {v}")),
@@ -420,9 +451,9 @@ pub(crate) fn digest(inner: &Inner, catalog: &Catalog, target: &Target, max_byte
     let mut conflicts: Vec<String> = Vec::new();
     let mut agent_count = 0;
     for h in hosts.iter().take(10) {
-        let facts = inner.agent_facts_of(h, &shown_systems(catalog, target, h));
+        let facts = agent_facts_in(inner, catalog, target, h, &shown_systems(catalog, target, h));
         agent_count += facts.len();
-        let collected = inner.hosts.get(h);
+        let collected = states.get(h.as_str());
         let mut newest: Vec<&AgentFact> = facts.clone();
         newest.sort_by(|a, b| b.recorded_at.cmp(&a.recorded_at));
         for f in &facts {

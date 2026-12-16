@@ -28,20 +28,34 @@
 //!                                                   a core connected to the host at `at`
 //! ```
 //!
+//! Clusters and cloud accounts (held back until the server knows them, see the crate documentation) add: `record_kind`
+//! (`cluster`, `cloud_account`) and `provider` in `host_created`, where `address` is `null` for an account; fingerprints
+//! of the kinds `k8s-cluster` and `cloud-account`; and
+//!
+//! ```text
+//! {"seq":11,"at":"…","kind":"placement_scope_set","host_id":"<uuid>","system_id":"<uuid>","scope":{"namespaces":["shop"]}}
+//!                                                   the whole scope of the placement; {} is the whole record. The scope and
+//!                                                   the mark of a placement end with its `host_unassigned`
+//! {"seq":12,"at":"…","kind":"cluster_authority_added","host_id":"<uuid>","authority":"SHA256:…"}
+//! {"seq":13,"at":"…","kind":"production_mark_set","host_id":"<uuid>","system_id":"<uuid>"|null,"mark":"suggested"|"confirmed"|null}
+//! ```
+//!
+//! (`record_kind` and not `kind` as in the file: `kind` is the item's own.)
+//!
 //! Secrets: every string passes the last check as in the `kb` source. A hit is replaced by its marker and reported
 //! (a name that held a secret reaches the server as the marker); if the check still finds something, the item becomes
 //! a stub with `seq, at, kind, system_id, host_id` and `withheld`. Fingerprints are public (`SHA256:<base64>`), and a
 //! test makes sure the detector leaves them alone. An item larger than [`ITEM_LIMIT`] (thousands of fingerprints) is
 //! sent as a stub too.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use partnerit_sync::{Queue, Stream};
 use partnerit_systems::{Change, ChangeKind, Fingerprint, Registry};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    cursor::RegistryCursor,
+    cursor::{ListCursor, RegistryCursor},
     error::{SecretAction, Warning},
     feeder::SourceReport,
     guard::{admit, find_secret, redact, size_of, ITEM_LIMIT},
@@ -59,9 +73,15 @@ pub fn registry_item(change: &Change) -> Value {
             "system_id": system, "name": name, "prefix": prefix, "area": area, "created_by": created_by,
         }),
         ChangeKind::SystemRenamed { system, name } => json!({"kind": "system_renamed", "system_id": system, "name": name}),
-        ChangeKind::HostCreated { host, machine_name, address, fingerprints: f } => json!({
-            "kind": "host_created", "host_id": host, "machine_name": machine_name, "address": address, "fingerprints": fingerprints(f),
-        }),
+        ChangeKind::HostCreated { host, machine_name, address, fingerprints: f, kind, provider } => {
+            let mut v = json!({"kind": "host_created", "host_id": host, "machine_name": machine_name, "address": address, "fingerprints": fingerprints(f)});
+            // The item of a machine is as it always was.
+            if !kind.is_host() {
+                v["record_kind"] = json!(kind);
+                v["provider"] = json!(provider);
+            }
+            v
+        }
         ChangeKind::HostAddressAdded { host, address } => json!({"kind": "host_address_added", "host_id": host, "address": address}),
         ChangeKind::HostFingerprintsAdded { host, fingerprints: f } => json!({"kind": "host_fingerprints_added", "host_id": host, "fingerprints": fingerprints(f)}),
         ChangeKind::HostNameSet { host, machine_name } => json!({"kind": "host_name_set", "host_id": host, "machine_name": machine_name}),
@@ -69,6 +89,9 @@ pub fn registry_item(change: &Change) -> Value {
         ChangeKind::HostUnassigned { host, system } => json!({"kind": "host_unassigned", "host_id": host, "system_id": system}),
         ChangeKind::SystemDeleted { system, deleted_by } => json!({"kind": "system_deleted", "system_id": system, "deleted_by": deleted_by}),
         ChangeKind::HostReached { host, instance, core_host, account } => json!({"kind": "host_reached", "host_id": host, "instance": instance, "core_host": core_host, "account": account}),
+        ChangeKind::ClusterAuthorityAdded { host, authority } => json!({"kind": "cluster_authority_added", "host_id": host, "authority": authority}),
+        ChangeKind::PlacementScopeSet { host, system, scope } => json!({"kind": "placement_scope_set", "host_id": host, "system_id": system, "scope": scope}),
+        ChangeKind::ProductionMarkSet { host, system, mark } => json!({"kind": "production_mark_set", "host_id": host, "system_id": system, "mark": mark}),
     };
     let o = v.as_object_mut().expect("an object");
     o.insert("seq".into(), json!(change.seq));
@@ -76,13 +99,20 @@ pub fn registry_item(change: &Change) -> Value {
     v
 }
 
-pub(crate) fn pump(queue: &Queue, registry: &Arc<Registry>, cur: &mut RegistryCursor, limit: usize, rep: &mut SourceReport) {
-    if registry.last_change() <= cur.seq {
+pub(crate) fn pump(queue: &Queue, registry: &Arc<Registry>, cur: &mut RegistryCursor, limit: usize, hold: bool, rep: &mut SourceReport) {
+    let after = cur.read_after(!hold);
+    if registry.last_change() <= after {
         return;
     }
-    let changes = registry.changes_since(cur.seq);
+    let mut changes = registry.changes_since(after);
+    changes.retain(|c| cur.waits(c.seq));
+    let others = if hold { registry.other_kinds() } else { HashMap::new() };
     rep.more = changes.len() > limit;
     for change in changes.into_iter().take(limit) {
+        if change.kind.host().is_some_and(|h| others.contains_key(h)) {
+            cur.hold(change.seq);
+            continue;
+        }
         let id = format!("seq {}", change.seq);
         let mut payload = registry_item(&change);
         let redacted = redact(&mut payload);
@@ -105,7 +135,7 @@ pub(crate) fn pump(queue: &Queue, registry: &Arc<Registry>, cur: &mut RegistryCu
         }
         match queue.enqueue(Stream::Registry, &payload) {
             Ok(n) => {
-                cur.seq = change.seq;
+                cur.sent(change.seq);
                 cur.queued = n;
                 rep.last_number = n;
                 rep.enqueued += 1;

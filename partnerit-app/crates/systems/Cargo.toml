@@ -13,6 +13,7 @@ serde_json = "=1.0.157"
 thiserror = "=2.0.21"
 partnerit-secrets = { path = "../secrets" }
 getrandom = "=0.3.4"
+sha2 = "=0.10.9"
 time = { version = "=0.3.55", default-features = false, features = ["std"] }
 
 [dev-dependencies]

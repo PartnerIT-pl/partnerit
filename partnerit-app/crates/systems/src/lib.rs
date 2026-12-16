@@ -58,6 +58,11 @@
 //! `host_unassigned` for each host and one `system_deleted` change, which the synchronisation carries. What the system
 //! held outside the registry (its knowledge base and issue database) is removed by the caller.
 //!
+//! A record can also be a Kubernetes *cluster* or a *cloud account* ([`RecordKind`]): the same record with placements,
+//! notes and issues, but with its own identity, matching and scopes, described in [`cluster`](mod@crate::cluster).
+//! Everything above about matching is about machines: the functions for machines neither see nor change the other
+//! kinds, and refuse them with [`Error::WrongKind`] where one is named.
+//!
 //! The file is written atomically (temporary file in the same directory, flush, rename; mode 0600 on Unix). A lock
 //! file (`systems.lock`, an operating-system file lock held while the [`Registry`] exists) refuses a second process
 //! with [`Error::Locked`]. A corrupt file or one with a newer format version gives an error naming the file, and is
@@ -66,6 +71,7 @@
 //! The prefix and area rules are copies of `partnerit-beads`' (that crate pulls in the bundled-`bd` machinery); a test
 //! compares them with `partnerit-beads` so they cannot drift.
 
+mod cluster;
 mod error;
 mod model;
 mod store;
@@ -75,10 +81,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use time::{OffsetDateTime, UtcOffset};
 
+pub use cluster::{
+    cluster_address, AccountAddition, AccountEvidence, Adder, AmbiguityReason, ClusterAddition, ClusterEvidence, ClusterObservation, PlacementScope, ProductionMark, Provider, ScopeChange, MAX_SCOPE_NAMESPACES,
+    MAX_SCOPE_REGIONS, MAX_SCOPE_TAGS,
+};
 pub use error::{Error, Result};
 pub use model::{
     format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByAgent, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
-    Host, HostAddition, Identification, IssueHome, NameChange, Observation, Reach, System, SystemAddition,
+    Host, HostAddition, Identification, IssueHome, NameChange, Observation, Reach, RecordKind, System, SystemAddition,
 };
 pub use store::{FILE_NAME, FORMAT_VERSION};
 
@@ -192,6 +202,28 @@ fn host_index(st: &State, id: &str) -> Result<usize> {
     st.hosts.iter().position(|h| h.id == id).ok_or_else(|| Error::UnknownHost(id.to_string()))
 }
 
+/// The index of a record that must be of `kind`.
+fn index_of_kind(st: &State, id: &str, kind: RecordKind) -> Result<usize> {
+    let i = host_index(st, id)?;
+    if st.hosts[i].kind != kind {
+        return Err(Error::WrongKind { host: id.to_string(), found: st.hosts[i].kind, needed: kind });
+    }
+    Ok(i)
+}
+
+/// The fingerprints of a machine's evidence: an SSH host key or an RDP certificate, nothing else.
+fn check_machine_fingerprints(list: &[Fingerprint]) -> Result<()> {
+    match list.iter().find(|f| !f.kind.record_kind().is_host()) {
+        Some(f) => Err(invalid("fingerprint", &f.value, "is the identity of a cluster or a cloud account, not of a machine")),
+        None => Ok(()),
+    }
+}
+
+fn check_evidence(ev: &Evidence) -> Result<()> {
+    check_address(&ev.address)?;
+    check_machine_fingerprints(&ev.fingerprints)
+}
+
 fn system_index(st: &State, id: &str) -> Result<usize> {
     st.systems.iter().position(|s| s.id == id).ok_or_else(|| Error::UnknownSystem(id.to_string()))
 }
@@ -241,9 +273,10 @@ fn touch_address(host: &mut Host, address: &str, now: &str) -> bool {
 
 fn clones_in(hosts: &[Host]) -> std::collections::HashMap<String, Vec<CloneOf>> {
     let mut out: std::collections::HashMap<String, Vec<CloneOf>> = std::collections::HashMap::new();
-    for h in hosts {
+    // Machines only: the name of a cluster or an account is a label, so it cannot tell two of them apart.
+    for h in hosts.iter().filter(|h| h.is_host()) {
         let Some(name) = h.machine_name.as_deref() else { continue };
-        for other in hosts.iter().filter(|o| o.id != h.id) {
+        for other in hosts.iter().filter(|o| o.id != h.id && o.is_host()) {
             let Some(other_name) = other.machine_name.as_deref() else { continue };
             if same_name(name, other_name) {
                 continue;
@@ -267,7 +300,7 @@ fn clones_in(hosts: &[Host]) -> std::collections::HashMap<String, Vec<CloneOf>> 
 
 /// The record without a fingerprint whose first connection `ev` is (crate documentation, rule 3).
 fn added_record_for(st: &State, ev: &Evidence) -> Option<usize> {
-    let waiting: Vec<usize> = (0..st.hosts.len()).filter(|&i| st.hosts[i].awaits_identity() && st.hosts[i].has_address(&ev.address)).collect();
+    let waiting: Vec<usize> = (0..st.hosts.len()).filter(|&i| st.hosts[i].is_host() && st.hosts[i].awaits_identity() && st.hosts[i].has_address(&ev.address)).collect();
     let only = |list: Vec<usize>| if let [one] = list.as_slice() { Some(*one) } else { None };
     if let Some(n) = &ev.machine_name {
         let named: Vec<usize> = waiting.iter().copied().filter(|&i| st.hosts[i].machine_name.as_deref().is_some_and(|m| same_name(m, n))).collect();
@@ -276,7 +309,7 @@ fn added_record_for(st: &State, ev: &Evidence) -> Option<usize> {
         }
     }
     // The address alone decides: not when an identified host was reached there too.
-    if st.hosts.iter().any(|h| !h.awaits_identity() && h.has_address(&ev.address)) {
+    if st.hosts.iter().any(|h| h.is_host() && !h.awaits_identity() && h.has_address(&ev.address)) {
         return None;
     }
     only(waiting.into_iter().filter(|&i| ev.machine_name.is_none() || st.hosts[i].machine_name.is_none()).collect())
@@ -343,23 +376,48 @@ fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, area:
     Ok(s)
 }
 
+/// The indices of two different records of one kind.
+fn mergeable(st: &State, keep: &str, absorb: &str) -> Result<(usize, usize)> {
+    if keep == absorb {
+        return Err(invalid("host", absorb, "cannot be merged with itself"));
+    }
+    let k = host_index(st, keep)?;
+    Ok((k, index_of_kind(st, absorb, st.hosts[k].kind)?))
+}
+
 fn create_host_in(st: &mut State, ev: &Evidence, now: &str, added_by_agent: Option<AddedByAgent>) -> Host {
     let host = Host {
         id: new_uuid(),
         fingerprints: unique_fingerprints(&ev.fingerprints),
         machine_name: ev.machine_name.clone(),
         addresses: vec![AddressRecord { address: ev.address.clone(), first_seen: now.to_string(), last_seen: now.to_string() }],
-        systems: Vec::new(),
-        reachable_from: Vec::new(),
         added_by_agent,
+        ..Host::default()
     };
+    push_record(st, now, &host);
+    host
+}
+
+/// How many records of `kind` an agent has added.
+fn added_by(st: &State, kind: RecordKind, agent: &str) -> usize {
+    st.hosts.iter().filter(|h| h.kind == kind && h.added_by_agent.as_ref().is_some_and(|a| a.agent == agent)).count()
+}
+
+/// Adds a new record of any kind with its `host_created` change.
+fn push_record(st: &mut State, now: &str, host: &Host) {
     push_change(
         st,
         now,
-        ChangeKind::HostCreated { host: host.id.clone(), machine_name: host.machine_name.clone(), address: ev.address.clone(), fingerprints: host.fingerprints.clone() },
+        ChangeKind::HostCreated {
+            host: host.id.clone(),
+            machine_name: host.machine_name.clone(),
+            address: host.addresses.first().map(|a| a.address.clone()),
+            fingerprints: host.fingerprints.clone(),
+            kind: host.kind,
+            provider: host.provider,
+        },
     );
     st.hosts.push(host.clone());
-    host
 }
 
 impl Registry {
@@ -382,6 +440,7 @@ impl Registry {
         let mut next = inner.state.clone();
         let r = f(&mut next, &now)?;
         if next != inner.state {
+            next.version = next.version_needed();
             inner.store.save(&next)?;
             inner.state = next;
         }
@@ -397,7 +456,7 @@ impl Registry {
     /// Matches what a connect learned against the registry; see the crate documentation for the rules.
     pub fn observe(&self, evidence: &Evidence) -> Result<Observation> {
         let evidence = &evidence.without_secret_name();
-        check_address(&evidence.address)?;
+        check_evidence(evidence)?;
         if evidence.fingerprints.is_empty() {
             return Ok(Observation::Unidentified);
         }
@@ -461,7 +520,7 @@ impl Registry {
                     .hosts
                     .iter()
                     // A record without a fingerprint has no key that could have changed (rule 3 below).
-                    .filter(|h| !h.awaits_identity() && h.machine_name.as_deref().is_some_and(|m| same_name(m, n)))
+                    .filter(|h| h.is_host() && !h.awaits_identity() && h.machine_name.as_deref().is_some_and(|m| same_name(m, n)))
                     .filter_map(|h| h.addresses.iter().find(|a| a.address == evidence.address).map(|a| (a.last_seen.clone(), h)))
                     .max_by(|a, b| a.0.cmp(&b.0));
                 if let Some((_, h)) = moved {
@@ -480,7 +539,7 @@ impl Registry {
     /// known, where [`Registry::observe`] is not asked (the person's own SSH session before a hand-over).
     pub fn observe_added(&self, evidence: &Evidence) -> Result<Option<Host>> {
         let evidence = &evidence.without_secret_name();
-        check_address(&evidence.address)?;
+        check_evidence(evidence)?;
         self.mutate(|st, now| {
             if evidence.fingerprints.is_empty() || st.hosts.iter().any(|h| evidence.fingerprints.iter().any(|f| h.fingerprints.iter().any(|o| o.same(f)))) {
                 return Ok(None);
@@ -497,12 +556,12 @@ impl Registry {
     /// `address`; the caller joins them with [`Registry::merge_hosts`] (`host` stays).
     pub fn added_duplicates(&self, host: &str, address: &str) -> Vec<Host> {
         self.read(|st| {
-            let Some(known) = st.hosts.iter().find(|h| h.id == host && !h.awaits_identity() && h.has_address(address)) else { return Vec::new() };
+            let Some(known) = st.hosts.iter().find(|h| h.id == host && h.is_host() && !h.awaits_identity() && h.has_address(address)) else { return Vec::new() };
             let agrees = |h: &Host| match (&h.machine_name, &known.machine_name) {
                 (Some(a), Some(b)) => same_name(a, b),
                 _ => true,
             };
-            st.hosts.iter().filter(|h| h.id != host && h.awaits_identity() && h.has_address(address) && agrees(h)).cloned().collect()
+            st.hosts.iter().filter(|h| h.id != host && h.is_host() && h.awaits_identity() && h.has_address(address) && agrees(h)).cloned().collect()
         })
     }
 
@@ -511,14 +570,15 @@ impl Registry {
     /// may be shared with other hosts.
     pub fn create_host(&self, evidence: &Evidence) -> Result<Host> {
         let evidence = &evidence.without_secret_name();
-        check_address(&evidence.address)?;
+        check_evidence(evidence)?;
         self.mutate(|st, now| Ok(create_host_in(st, evidence, now, None)))
     }
 
     /// An agent adds a host it found without connecting to it: a record with the address, the machine name when known,
     /// who added it and why, and no fingerprint. Nothing is guessed: an address a host has already gives that host, and
     /// what could be the same machine (the same host at another port, the same machine name) is returned unless
-    /// `another` says it is another machine. `limit` bounds the hosts of one agent (`agent` is `<cli>:<conversation
+    /// `another` says it is another machine. Only machines are compared: an API server at `10.0.0.5:6443` says nothing
+    /// about the host at `10.0.0.5:22`. `limit` bounds the hosts of one agent (`agent` is `<cli>:<conversation
     /// id>`), counted in the registry, so a restart does not reset it. All in one step, so two calls at once make one
     /// record.
     #[allow(clippy::too_many_arguments)]
@@ -536,7 +596,7 @@ impl Registry {
         let agent = validate_text("agent", agent)?;
         let why = validate_why(why)?;
         self.mutate(|st, now| {
-            let there: Vec<&Host> = st.hosts.iter().filter(|h| h.has_address(&evidence.address)).collect();
+            let there: Vec<&Host> = st.hosts.iter().filter(|h| h.is_host() && h.has_address(&evidence.address)).collect();
             let name_is = |h: &Host| match (&h.machine_name, &evidence.machine_name) {
                 (Some(a), Some(b)) => Some(same_name(a, b)),
                 _ => None,
@@ -549,12 +609,12 @@ impl Registry {
             }
             if !another {
                 let part = address_host(&evidence.address);
-                let similar: Vec<Host> = st.hosts.iter().filter(|h| name_is(h) == Some(true) || h.addresses.iter().any(|a| address_host(&a.address) == part)).cloned().collect();
+                let similar: Vec<Host> = st.hosts.iter().filter(|h| h.is_host() && (name_is(h) == Some(true) || h.addresses.iter().any(|a| address_host(&a.address) == part))).cloned().collect();
                 if !similar.is_empty() {
                     return Ok(HostAddition::Similar(similar));
                 }
             }
-            if st.hosts.iter().filter(|h| h.added_by_agent.as_ref().is_some_and(|a| a.agent == agent)).count() >= limit {
+            if added_by(st, RecordKind::Host, &agent) >= limit {
                 return Ok(HostAddition::LimitReached);
             }
             Ok(HostAddition::Created(create_host_in(st, &evidence, now, Some(AddedByAgent { agent, at: now.to_string(), why }))))
@@ -562,9 +622,11 @@ impl Registry {
     }
 
     /// The human said the machine was reinstalled: its new fingerprints belong to `host`. Returns how many were new.
+    /// For a machine only; a cluster's counterpart is [`Registry::confirm_cluster`].
     pub fn add_fingerprints(&self, host: &str, fingerprints: &[Fingerprint]) -> Result<usize> {
+        check_machine_fingerprints(fingerprints)?;
         self.mutate(|st, now| {
-            let i = host_index(st, host)?;
+            let i = index_of_kind(st, host, RecordKind::Host)?;
             let added = merge_fingerprints(&mut st.hosts[i], fingerprints);
             let n = added.len();
             if n > 0 {
@@ -574,14 +636,16 @@ impl Registry {
         })
     }
 
-    /// The human accepted the machine's new name (after `name_changed`).
+    /// The human accepted the machine's new name (after `name_changed`), or gave a cluster or an account another label.
+    /// A label can suggest the mark "production" (see [`cluster`](mod@crate::cluster)).
     pub fn set_machine_name(&self, host: &str, name: &str) -> Result<()> {
         let name = validate_machine_name(name)?;
         self.mutate(|st, now| {
             let i = host_index(st, host)?;
             if st.hosts[i].machine_name.as_deref() != Some(name.as_str()) {
                 st.hosts[i].machine_name = Some(name.clone());
-                push_change(st, now, ChangeKind::HostNameSet { host: host.to_string(), machine_name: name });
+                push_change(st, now, ChangeKind::HostNameSet { host: host.to_string(), machine_name: name.clone() });
+                cluster::suggest_for_record(st, i, &name, now);
             }
             Ok(())
         })
@@ -596,9 +660,9 @@ impl Registry {
     /// named yet. A machine is never joined by its name and address alone. Changes nothing.
     pub fn identify(&self, host: &str, fingerprints: &[Fingerprint]) -> Result<Identification> {
         self.read(|st| {
-            let i = host_index(st, host)?;
+            let i = index_of_kind(st, host, RecordKind::Host)?;
             let mine = &st.hosts[i];
-            let others: Vec<usize> = (0..st.hosts.len()).filter(|&j| j != i && st.hosts[j].fingerprints.iter().any(|o| fingerprints.iter().any(|f| o.same(f)))).collect();
+            let others: Vec<usize> = (0..st.hosts.len()).filter(|&j| j != i && st.hosts[j].is_host() && st.hosts[j].fingerprints.iter().any(|o| fingerprints.iter().any(|f| o.same(f)))).collect();
             if others.is_empty() {
                 return Ok(Identification::Unclaimed);
             }
@@ -627,16 +691,16 @@ impl Registry {
     /// (`host_fingerprints_added`, `host_address_added`, `host_name_set`, `host_assigned`), and `host_unassigned` takes
     /// each placement away from `absorb`, so the server stops showing the facts and notes it still has under that
     /// identifier. The cores' own connections reach the server again with the next `host_reached` of `keep`.
+    /// Two clusters or two accounts can be joined the same way (their hints, scopes and marks too); records of different
+    /// kinds are refused with [`Error::WrongKind`], which [`Registry::check_merge`] tells before anything is merged.
+    ///
     /// Returns the merged host. The caller merges the knowledge base first (its `merge_host` can be repeated), so a
     /// crash between the two leaves two records that the next call joins.
     pub fn merge_hosts(&self, keep: &str, absorb: &str) -> Result<Host> {
-        if keep == absorb {
-            return Err(invalid("host", absorb, "cannot be merged with itself"));
-        }
         self.mutate(|st, now| {
-            let k = host_index(st, keep)?;
-            let a = host_index(st, absorb)?;
+            let (k, a) = mergeable(st, keep, absorb)?;
             let gone = st.hosts[a].clone();
+            let placed_before = st.hosts[k].systems.clone();
             let added = merge_fingerprints(&mut st.hosts[k], &gone.fingerprints);
             if !added.is_empty() {
                 push_change(st, now, ChangeKind::HostFingerprintsAdded { host: keep.to_string(), fingerprints: added });
@@ -665,6 +729,7 @@ impl Registry {
                     push_change(st, now, ChangeKind::HostAssigned { host: keep.to_string(), system: s.clone() });
                 }
             }
+            cluster::merge_into(st, k, &gone, &placed_before, now);
             for r in &gone.reachable_from {
                 match st.hosts[k].reachable_from.iter_mut().find(|o| o.instance == r.instance) {
                     Some(o) if o.last_connected >= r.last_connected => {}
@@ -679,6 +744,12 @@ impl Registry {
             let k = host_index(st, keep)?;
             Ok(st.hosts[k].clone())
         })
+    }
+
+    /// Whether [`Registry::merge_hosts`] would accept the two records. The caller asks before it merges the knowledge
+    /// base, whose merge comes first and does not know the kinds.
+    pub fn check_merge(&self, keep: &str, absorb: &str) -> Result<()> {
+        self.read(|st| mergeable(st, keep, absorb).map(|_| ()))
     }
 
     // ---- reachability
@@ -890,6 +961,7 @@ impl Registry {
             for h in 0..st.hosts.len() {
                 if let Some(p) = st.hosts[h].systems.iter().position(|s| s == system) {
                     st.hosts[h].systems.remove(p);
+                    cluster::leave(&mut st.hosts[h], system);
                     let host = st.hosts[h].id.clone();
                     push_change(st, now, ChangeKind::HostUnassigned { host: host.clone(), system: system.to_string() });
                     unassigned_hosts.push(host);
@@ -928,6 +1000,7 @@ impl Registry {
             let h = host_index(st, host)?;
             if let Some(i) = st.hosts[h].systems.iter().position(|s| s == system) {
                 let s = st.hosts[h].systems.remove(i);
+                cluster::leave(&mut st.hosts[h], system);
                 push_change(st, now, ChangeKind::HostUnassigned { host: host.to_string(), system: s });
             }
             Ok(())
@@ -940,6 +1013,7 @@ impl Registry {
         self.read(|st| st.systems.clone())
     }
 
+    /// Every record, of every kind: a caller that means machines asks [`Host::is_host`].
     pub fn hosts(&self) -> Vec<Host> {
         self.read(|st| st.hosts.clone())
     }

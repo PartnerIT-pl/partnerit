@@ -27,7 +27,7 @@ fn two_systems() -> Catalog {
             SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, area: None },
             SystemInfo { id: SYSTEM_2.into(), name: "Example mail".into(), role: None, area: None },
         ],
-        hosts: vec![HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: vec![SYSTEM.into(), SYSTEM_2.into()] }],
+        hosts: vec![HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: vec![SYSTEM.into(), SYSTEM_2.into()], ..Default::default() }],
     }
 }
 
@@ -128,7 +128,7 @@ fn a_placements_fact_shows_only_in_its_own_system() {
     assert_eq!(in_mail.len(), 1);
 
     // The host left the mail system: its fact there is not shown, but kept.
-    let left = Catalog { hosts: vec![HostInfo { id: HOST_A.into(), name: None, systems: vec![SYSTEM.into()] }], ..two_systems() };
+    let left = Catalog { hosts: vec![HostInfo { id: HOST_A.into(), name: None, systems: vec![SYSTEM.into()], ..Default::default() }], ..two_systems() };
     assert!(kb.agent_facts(HOST_A, &[SYSTEM.into()]).is_empty());
     assert!(!kb.render(&Target::host(HOST_A).unwrap(), &left).unwrap().contains("outgoing mail relay"));
     assert_eq!(kb.agent_facts(HOST_A, &[SYSTEM_2.into()]).len(), 1);

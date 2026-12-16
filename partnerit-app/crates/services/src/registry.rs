@@ -126,7 +126,7 @@ use std::sync::Arc;
 
 use partnerit_audit::{Context, Event};
 use partnerit_feed::partnerit_kb::{DocumentWrite, Kb, Target};
-use partnerit_feed::partnerit_systems::{Host, Registry, System};
+use partnerit_feed::partnerit_systems::{Host, RecordKind, Registry, System};
 use partnerit_feed::{AttachError, Lookup};
 use partnerit_sync::RegistryClient;
 use serde::Serialize;
@@ -214,6 +214,15 @@ fn lookup_blocking(services: &Services, host_id: &str) -> Result<LookupView, Api
     Ok(view_of(&host, lookup))
 }
 
+/// Refuses a cluster or a cloud account where a host is needed: nothing opens a session to it or reads its ports.
+pub(crate) fn host_only(record: &Host) -> Result<(), String> {
+    if record.is_host() {
+        Ok(())
+    } else {
+        Err(format!("{} is a {}, not a host", record.short_id(), record.kind.label()))
+    }
+}
+
 /// What the server knows about a host of the local registry.
 pub async fn registry_lookup_host(services: &Arc<Services>, host_id: String) -> Result<LookupView, ApiError> {
     let services = services.clone();
@@ -238,6 +247,7 @@ pub async fn registry_attach_host(services: &Arc<Services>, host_id: String, sys
             AttachError::UnknownSystem(_) => ApiError::new("registry_unknown_system"),
             AttachError::UnknownHost(_) => ApiError::new("registry_unknown_host"),
             AttachError::Invalid(r) => detail("registry_invalid", r),
+            AttachError::Registry(e @ partnerit_feed::partnerit_systems::Error::WrongKind { .. }) => detail("registry_invalid", e),
             AttachError::Registry(partnerit_feed::partnerit_systems::Error::DuplicatePrefix(p)) => ApiError::with("registry_prefix_taken", json!({ "prefix": p })),
             other => detail("registry_error", other),
         })
@@ -293,6 +303,9 @@ pub fn shown(s: &str) -> String {
 pub struct HostRow {
     pub host_id: String,
     pub short_id: String,
+    /// `cluster` or `cloud_account`; absent for a host.
+    #[serde(skip_serializing_if = "RecordKind::is_host")]
+    pub kind: RecordKind,
     pub machine_name: Option<String>,
     /// The address seen last.
     pub address: Option<String>,
@@ -396,6 +409,7 @@ pub fn host_row(h: &Host, clones: &Clones) -> HostRow {
     HostRow {
         host_id: h.id.clone(),
         short_id: h.short_id(),
+        kind: h.kind,
         machine_name: h.machine_name.as_deref().map(shown),
         address: newest.map(|a| a.address.clone()),
         addresses: h.addresses.iter().map(|a| a.address.clone()).collect(),
@@ -455,6 +469,7 @@ pub fn registry_error(e: partnerit_feed::partnerit_systems::Error) -> ApiError {
         E::Invalid { what, reason, .. } => ApiError::with("registry_invalid", json!({ "detail": format!("{what} is not valid: {reason}"), "field": what })),
         E::DuplicatePrefix(p) => ApiError::with("registry_prefix_taken", json!({ "prefix": p })),
         E::UnknownHost(_) => ApiError::new("registry_unknown_host"),
+        e @ E::WrongKind { .. } => detail("registry_invalid", e),
         E::UnknownSystem(_) | E::DeletedSystem(_) => ApiError::new("registry_unknown_system"),
         other => detail("registry_error", other),
     }
@@ -738,6 +753,23 @@ mod tests {
         keep_observed(&mut kept, view("h10"));
         assert_eq!(kept.len(), OBSERVED_KEPT, "a host seen again is kept once");
         assert_eq!(kept.last().unwrap().host_id, "h10", "and as the newest");
+    }
+
+    #[test]
+    fn a_cluster_is_told_from_a_host() {
+        let f = fixture();
+        let h = host(&f.registry, 1, "web01");
+        let seen = partnerit_feed::partnerit_systems::ClusterEvidence::new("https://web01.example.test:22", Some("00000000-0000-4000-8000-0000000fa4e1"), None).unwrap();
+        let c = f.registry.create_cluster(&seen, "shop", None).unwrap();
+        assert!(host_only(&h).is_ok());
+        assert!(host_only(&c).unwrap_err().ends_with("is a cluster, not a host"));
+        // The page learns the kind; a host's row is what it was.
+        let row = |h: &Host| serde_json::to_value(host_row(h, &Default::default())).unwrap();
+        assert_eq!(row(&c)["kind"], json!("cluster"));
+        assert!(row(&h).get("kind").is_none());
+        // The two are never one machine, and the page gets a code it knows.
+        assert_eq!(registry_error(f.registry.merge_hosts(&h.id, &c.id).unwrap_err()).code, "registry_invalid");
+        assert_eq!(f.registry.hosts().len(), 2);
     }
 
     fn code(r: Result<Placement, ApiError>) -> (&'static str, serde_json::Value) {
