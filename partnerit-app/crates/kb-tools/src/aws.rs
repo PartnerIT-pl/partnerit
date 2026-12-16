@@ -281,6 +281,13 @@ impl KnowledgeLayer {
         self.aws_setup().is_some()
     }
 
+    /// Whether a file of the AWS setup changed since it was read, or was not read yet. Looks only at the time and the size.
+    pub(crate) fn aws_files_changed(&self) -> bool {
+        let Some(setup) = self.aws_setup() else { return false };
+        let stamp = [setup.config_file.clone(), setup.credentials_file.clone()].map(|f| f.and_then(|f| std::fs::metadata(f).ok()).filter(|m| m.is_file()).map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len())));
+        held(&self.aws.read).as_ref().is_none_or(|r| r.stamp != stamp)
+    }
+
     pub(crate) fn aws_setup(&self) -> Option<&AwsSetup> {
         self.aws.setup.get()
     }

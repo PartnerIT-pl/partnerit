@@ -73,7 +73,8 @@ pub struct ProfileLink<'a> {
 #[derive(Debug, Clone)]
 pub struct LinkedAccount {
     pub record: Host,
-    /// The registry had no such account.
+    /// The registry had no such account. The caller announces it ([`KnowledgeLayer::announce_host`]) when an agent did it, after it
+    /// has placed the account: the window asks the person to place one that has no system.
     pub created: bool,
     /// `None` only when the knowledge base could not store the link.
     pub profile: Option<LinkedProfile>,
@@ -296,13 +297,19 @@ impl KnowledgeLayer {
     ///
     /// A profile that waited for a person is not tried again by itself for 24 hours: it could open a browser each time.
     pub async fn ensure_account_checked(&self, by: Asker<'_>, account: &Host) -> Vec<ProfileCheck> {
+        self.ensure_account_checked_within(by, account, CHECK_BUDGET).await
+    }
+
+    /// [`KnowledgeLayer::ensure_account_checked`] with the time that is left of a larger budget (the tool that checks a whole
+    /// system shares it between its clusters and accounts).
+    pub async fn ensure_account_checked_within(&self, by: Asker<'_>, account: &Host, budget: Duration) -> Vec<ProfileCheck> {
         if self.aws_setup().is_none() || account.kind != RecordKind::CloudAccount || self.settings.effective(&account.id, &account.systems).switches.collection_disabled {
             return Vec::new();
         }
         self.discover_profiles(by).await;
         let lock = self.account_lock(&account.id);
         let _one = lock.lock().await;
-        let run_until = Instant::now() + CHECK_BUDGET;
+        let run_until = Instant::now() + budget;
         let mut out = Vec::new();
         for (named, region, linked) in self.profile_candidates(account) {
             let fresh = linked.verified_at.as_deref().is_some_and(|t| younger(t, self.options.freshness));
@@ -320,6 +327,23 @@ impl KnowledgeLayer {
                 break;
             }
             let mut run = Run::new(by, Some(account), left);
+            out.push(self.verify_profile(&mut run, account, &named, &region).await);
+        }
+        out
+    }
+
+    /// The live check of the linked profiles of an account now, whatever the age of the last one: all of them, or the one named. At
+    /// most three. Empty when the person switched the collection of the account off, or no such profile is linked.
+    pub async fn check_profiles_now(&self, by: Asker<'_>, account: &Host, profile: Option<&str>) -> Vec<ProfileCheck> {
+        if self.aws_setup().is_none() || self.settings.effective(&account.id, &account.systems).switches.collection_disabled {
+            return Vec::new();
+        }
+        self.discover_profiles(by).await;
+        let lock = self.account_lock(&account.id);
+        let _one = lock.lock().await;
+        let mut out = Vec::new();
+        for (named, region, _) in self.profile_candidates(account).into_iter().filter(|(n, ..)| profile.is_none_or(|p| n.profile.name == p)).take(3) {
+            let mut run = Run::new(by, Some(account), CHECK_BUDGET);
             out.push(self.verify_profile(&mut run, account, &named, &region).await);
         }
         out
@@ -375,9 +399,6 @@ impl KnowledgeLayer {
         }
         let record = self.confirmed_profile(by, &record, &named, &region, &p);
         self.audit_account_link(by, &record, &named, &region, if created { "created" } else { "linked" }, None);
-        if created {
-            self.announce_host(&record);
-        }
         let profile = self.linked_profiles_of(&record).into_iter().find(|l| l.profile == named.profile.name);
         Ok(LinkedAccount { record, created, profile })
     }

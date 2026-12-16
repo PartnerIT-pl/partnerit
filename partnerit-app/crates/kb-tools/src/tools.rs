@@ -22,7 +22,7 @@ use crate::collect::{Caller, CollectRequest, COLLECT_TOOL};
 use crate::layer::{clean, host_label, HostOf, KnowledgeLayer, SessionRef};
 
 /// Names of every tool this module registers.
-pub const TOOL_NAMES: &[&str] = &["kb_collect", "kb_system", "kb_search", "kb_note", "kb_fact", "kb_add_system", "kb_add_host", "kb_targets", "kb_add_cluster", "kb_set_scope"];
+pub const TOOL_NAMES: &[&str] = &["kb_collect", "kb_system", "kb_search", "kb_note", "kb_fact", "kb_add_system", "kb_add_host", "kb_targets", "kb_add_cluster", "kb_set_scope", "kb_add_cloud_account"];
 
 /// The most hosts of a system whose cores `kb_system` lists, and of the hits whose cores `kb_search` lists.
 const SYSTEM_HOSTS_SHOWN: usize = 50;
@@ -84,6 +84,7 @@ fn summarise(args: &Map<String, Value>, lengths: &[&str]) -> String {
             match v {
                 Value::String(s) => withhold(s).unwrap_or_else(|| v.clone()),
                 Value::Array(items) => Value::Array(items.iter().map(|i| i.as_str().and_then(withhold).unwrap_or_else(|| i.clone())).collect()),
+                Value::Object(m) => Value::Object(m.iter().map(|(k, i)| (withhold(k).and_then(|w| w.as_str().map(str::to_string)).unwrap_or_else(|| k.clone()), i.as_str().and_then(withhold).unwrap_or_else(|| i.clone()))).collect()),
                 _ => v.clone(),
             }
         };
@@ -145,7 +146,7 @@ impl KnowledgeLayer {
 
     pub(crate) fn find_host(&self, h: &str) -> Option<Host> {
         // A cluster also by its name: the index in the start instructions has no ids.
-        self.systems.hosts().into_iter().find(|x| x.id.eq_ignore_ascii_case(h) || x.short_id().eq_ignore_ascii_case(h)).or_else(|| self.find_cluster(h))
+        self.systems.hosts().into_iter().find(|x| x.id.eq_ignore_ascii_case(h) || x.short_id().eq_ignore_ascii_case(h)).or_else(|| self.find_cluster(h)).or_else(|| self.find_account(h))
     }
 
     /// Exactly one of `system`, `host`, `session`; with none, the session this conversation holds (or the only one).
@@ -269,8 +270,11 @@ impl KnowledgeLayer {
         if let Some(cluster) = str_arg(&a, "cluster") {
             return self.collect_for_agent(&ctx, cluster, &a, collectors, refresh).await;
         }
-        if let Some(k) = ["system", "context"].into_iter().find(|k| a.contains_key(*k)) {
-            return Err(fail("usage", format!("`{k}` belongs to `cluster`; the host of a session is collected for all its systems")));
+        if let Some(account) = str_arg(&a, "account") {
+            return self.collect_for_account(&ctx, account, &a, collectors, refresh).await;
+        }
+        if let Some(k) = ["system", "context", "profile"].into_iter().find(|k| a.contains_key(*k)) {
+            return Err(fail("usage", format!("`{k}` belongs to `cluster` or `account`; the host of a session is collected for all its systems")));
         }
         let req = CollectRequest { session: str_arg(&a, "session").map(str::to_string), protocol: str_arg(&a, "protocol").map(str::to_string), collectors, refresh };
         let report = self.collect(&caller(&ctx), &req).await.map_err(|r| fail(&r.code, r.message))?;
@@ -297,7 +301,10 @@ impl KnowledgeLayer {
             (None, Some(s)) => self.systems.hosts_of(&s.id).unwrap_or_default(),
             _ => Vec::new(),
         };
-        let checks = self.check_clusters(&ctx, &members(&r)).await;
+        let started = std::time::Instant::now();
+        let checks = self.check_clusters(&ctx, &members(&r), started).await;
+        // The clusters and the accounts share the time of one call.
+        let account_checks = self.check_accounts(&ctx, &members(&r), started, crate::clusters::CHECKS_OF_A_SYSTEM).await;
         let hosts = members(&r);
         if r.host.is_some() {
             r.host = hosts.first().cloned();
@@ -312,6 +319,9 @@ impl KnowledgeLayer {
         let mut v = serde_json::to_value(&res).unwrap_or_default();
         if let Some(clusters) = self.cluster_digests(&hosts, r.system.as_ref().map(|s| s.id.as_str()), &checks) {
             v["clusters"] = clusters;
+        }
+        if let Some(accounts) = self.account_digests(&hosts, r.system.as_ref().map(|s| s.id.as_str()), &account_checks) {
+            v["accounts"] = accounts;
         }
         let newest = hosts.iter().filter_map(|h| self.last_collection(&h.id)).min_by_key(|(_, age)| *age);
         v["facts_collected"] = match newest {
@@ -648,8 +658,10 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
                 "protocol": {"type": "string", "enum": ["ssh", "rdp"], "description": PROTOCOL},
                 "collectors": {"type": "array", "items": {"type": "string"}, "description": "Only these collector ids (for example [\"linux.identity\"] or [\"windows.services\"]). Optional: all of the host's platform."},
                 "cluster": {"type": "string", "description": "Instead of `session`: a linked cluster, by its name as kb_targets shows it, its id or short id"},
-                "system": {"type": "string", "description": "With `cluster`: only the namespaces of this system (prefix or id)"},
+                "system": {"type": "string", "description": "With `cluster` or `account`: only the namespaces, regions and tags of this system (prefix or id)"},
                 "context": {"type": "string", "description": "With `cluster`: use this linked context. Optional: the best one"},
+                "account": {"type": "string", "description": "Instead of `session` or `cluster`: a linked AWS account, by its name as kb_targets shows it, its id or short id. The core reads its EKS clusters and, with the tags of a system, its resources, with the AWS CLI and read-only calls"},
+                "profile": {"type": "string", "description": "With `account`: use this linked profile. Optional: the best one"},
                 "refresh": {"type": "boolean", "description": "Run collectors again even if their last run is recent (default false)"},
             }),
             &[],
@@ -763,8 +775,8 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     )?;
     reg(
         "kb_targets",
-        "The Kubernetes clusters and kubectl contexts of this core: for each linked cluster its contexts with the start of every command for it (`use`), the state of the login, when the cluster last confirmed it, and the systems with their namespaces; then the contexts that are not linked to a cluster, and the clusters that only other cores reach. Reads the kubeconfig files of this core and contacts no cluster, except with `verify`, which checks one linked context (or the contexts of one linked cluster) now: call it when a context is marked as moved, expired or not answering and the user says that it is fixed. A check never logs in: when the login has expired, ask the user.",
-        obj(json!({"verify": {"type": "string", "description": "The name of a linked context or cluster to check now. Optional"}}), &[]),
+        "The Kubernetes clusters, kubectl contexts, AWS accounts and AWS profiles of this core: for each linked cluster its contexts with the start of every command for it (`use`), the state of the login, when the cluster last confirmed it, and the systems with their namespaces; then the contexts that are not linked to a cluster, and the clusters that only other cores reach. Reads the kubeconfig files of this core and contacts no cluster, except with `verify`, which checks one linked context (or the contexts of one linked cluster) now: call it when a context is marked as moved, expired or not answering and the user says that it is fixed. A check never logs in: when the login has expired, ask the user. The same for AWS: `accounts` with their profiles (`use` is the start of every aws command), and `profiles_not_linked`, which kb_add_cloud_account links; `verify` also takes a profile or an account. An expired SSO login is for the user: never run `aws sso login`.",
+        obj(json!({"verify": {"type": "string", "description": "The name of a linked context, cluster, AWS profile or account to check now. Optional"}}), &[]),
         &[],
         |l, c, a| Box::pin(async move { l.tool_targets(c, a).await }),
     )?;
@@ -788,19 +800,42 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     )?;
     reg(
         "kb_set_scope",
-        "Say which namespaces of a known Kubernetes cluster belong to a system: places the cluster in the system, or adds namespaces to its part. Contacts no cluster. It only adds: taking a namespace or a cluster away from a system, or narrowing a system that has the whole cluster (`whole_cluster`), is the user's, in PartnerIT. Use it when a manifest, the Argo CD or Helm configuration or the user's words tell you; when you cannot tell which system a namespace belongs to, ask the user. Never put a secret in any argument.",
+        "Say which part of a known Kubernetes cluster or AWS account belongs to a system: places it in the system, or adds namespaces (cluster) or regions (account) to its part. For an account give `account`, and `regions` and `tags` (or `whole_account`); a tag is given when the account is placed, and later only regions can be added, because another tag or a region next to none would take resources away. Contacts no cluster. It only adds: taking a namespace or a cluster away from a system, or narrowing a system that has the whole cluster (`whole_cluster`), is the user's, in PartnerIT. Use it when a manifest, the Argo CD or Helm configuration or the user's words tell you; when you cannot tell which system a namespace belongs to, ask the user. Never put a secret in any argument.",
         obj(
             json!({
                 "system": {"type": "string", "description": "The system's prefix or id"},
-                "cluster": {"type": "string", "description": "The cluster's name as kb_targets shows it, its id or short id"},
+                "cluster": {"type": "string", "description": "The cluster's name as kb_targets shows it, its id or short id. Instead: `account`"},
+                "account": {"type": "string", "description": "Instead of `cluster`: the account's name as kb_targets shows it, its id or short id"},
+                "regions": {"type": "array", "items": {"type": "string"}, "description": "With `account`: the regions that belong to the system, for example eu-central-1 (at most 8)"},
+                "tags": {"type": "object", "additionalProperties": {"type": "string"}, "description": "With `account`: a resource belongs to the system when it has all these tags (at most 8). Only when the account is placed"},
+                "whole_account": {"type": "boolean", "description": "Instead of `regions` and `tags`, for an account that belongs to no other system: all of it serves this system"},
                 "namespaces": {"type": "array", "items": {"type": "string"}, "description": "The namespaces to add (a system has at most 32 in one cluster)"},
                 "whole_cluster": {"type": "boolean", "description": "Instead of `namespaces`, for a cluster that belongs to no other system: all of it serves this system"},
                 "how": {"type": "string", "description": "How you know that they belong to the system, one line (at most 500 characters); shown to the user"},
             }),
-            &["system", "cluster", "how"],
+            &["system", "how"],
         ),
         &[],
         |l, c, a| Box::pin(async move { l.tool_set_scope(c, a).await }),
+    )?;
+    reg(
+        "kb_add_cloud_account",
+        "Link an AWS profile of this core to its account, when your work needs the account and kb_targets lists the profile under `profiles_not_linked`. The core asks AWS who the profile is (`aws sts get-caller-identity` and `aws iam list-account-aliases`: free, read-only, no keys or tokens are read or stored), finds the account's record or creates one, and, with `system` and `regions` and/or `tags`, says which part of the account belongs to a system. The user is not asked but notified. Refused, with nothing recorded: `unknown_profile` (kb_targets lists the profiles; never create one), `login_expired` (the user has to log in again, for example with `aws sso login`: never run it yourself), `needs_person` (a helper waits for the user), `unreachable`, `tool_missing`, `no_region` (give `region`), `scope_required` (name `regions` and `tags`, or `whole_account`), `limit_reached` (at most 50 accounts per conversation), `usage`. Link only profiles your work needs, and give the tags that really belong to the system; when you cannot tell, ask the user. Never put a secret in any argument.",
+        obj(
+            json!({
+                "profile": {"type": "string", "description": "The name of the profile, as kb_targets lists it"},
+                "region": {"type": "string", "description": "The region the commands use, for example eu-central-1. Optional when the profile names one"},
+                "name": {"type": "string", "description": "The account's name for people, for example shop-prod. Used only for an account that is new; default: its alias in AWS, else the profile's name"},
+                "system": {"type": "string", "description": "The prefix or id of a system that has a part of the account. Optional"},
+                "regions": {"type": "array", "items": {"type": "string"}, "description": "The regions that belong to `system` (at most 8)"},
+                "tags": {"type": "object", "additionalProperties": {"type": "string"}, "description": "A resource belongs to `system` when it has all these tags, for example {\"Project\": \"shop\"} (at most 8)"},
+                "whole_account": {"type": "boolean", "description": "Instead of `regions` and `tags`: the account serves only this system. Only the user can narrow it later"},
+                "how": {"type": "string", "description": "Where you found the profile, or how you know that the regions and tags belong to the system, one line (at most 500 characters); shown to the user"},
+            }),
+            &["profile", "how"],
+        ),
+        &[],
+        |l, c, a| Box::pin(async move { l.tool_add_cloud_account(c, a).await }),
     )?;
     Ok(())
 }

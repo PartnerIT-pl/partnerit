@@ -117,6 +117,8 @@ pub struct ClusterName {
     pub production: bool,
     /// Why the name may be wrong, for example that the context points at another server now.
     pub doubt: Option<String>,
+    /// The name is of an AWS account behind a profile, not of a cluster.
+    pub account: bool,
 }
 
 /// Adds to the report of `risks` (one section per risk, in their order) which cluster each command acts on. It only names:
@@ -135,7 +137,7 @@ pub fn name_clusters(report: &mut Report, risks: &[PosixRisk], names: &[(CloudRi
             let of = if name.systems.is_empty() { String::new() } else { format!(" (system {})", name.systems.join(", ")) };
             *place = Some(format!("{what} on {cluster}{of}"));
         }
-        section.notes.insert(0, Note::CloudCluster { cluster: name.cluster.clone(), systems: name.systems.clone(), production: name.production, doubt: name.doubt.clone() });
+        section.notes.insert(0, Note::CloudCluster { cluster: name.cluster.clone(), systems: name.systems.clone(), production: name.production, doubt: name.doubt.clone(), account: name.account });
     }
 }
 

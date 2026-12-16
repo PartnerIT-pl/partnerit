@@ -84,6 +84,15 @@ fn a_known_cluster_is_named_and_an_unknown_one_is_never_shown_as_safe() {
     assert!(r.sections[2].notes_en().starts_with("PartnerIT does not know which cluster this is"));
     assert!(agent_text::cloud_advice(&r).contains("Cluster: prod-eu (system Web shop)."));
 
+    // An AWS account behind a profile is called an account.
+    let aws = "aws --profile shop-sso --region eu-central-1 ec2 terminate-instances --instance-ids i-1";
+    let risks: Vec<PosixRisk> = assess_local(aws).into_iter().filter(|r| matches!(r, PosixRisk::Cloud(_))).collect();
+    let PosixRisk::Cloud(risk) = &risks[0] else { unreachable!() };
+    let mut r = measure::cloud_report(aws, &risks);
+    name_clusters(&mut r, &risks, &[(risk.clone(), ClusterName { cluster: Some("shop-prod".into()), systems: vec!["Web shop".into()], account: true, ..ClusterName::default() })]);
+    assert!(r.sections[0].notes_en().starts_with("Account: shop-prod (system Web shop)."), "{}", r.sections[0].notes_en());
+
+    let risks: Vec<PosixRisk> = assess_local(line).into_iter().filter(|r| matches!(r, PosixRisk::Cloud(_))).collect();
     let before = measure::cloud_report(line, &risks);
     let mut same = before.clone();
     name_clusters(&mut same, &risks, &[]);

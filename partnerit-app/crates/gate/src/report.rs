@@ -374,7 +374,8 @@ pub enum Note {
     CloudScope { scope: String, value: Option<String> },
     /// The cluster that a command of the agent's own shell acts on, from the knowledge base (job-iwj4.5); without `cluster` it is not known,
     /// which is never shown as harmless. `doubt`: why the name may be wrong, an English sentence.
-    CloudCluster { cluster: Option<String>, systems: Vec<String>, production: bool, doubt: Option<String> },
+    /// `account`: an AWS account behind a profile, not a cluster (job-iwj4.11).
+    CloudCluster { cluster: Option<String>, systems: Vec<String>, production: bool, doubt: Option<String>, account: bool },
     /// What goes along with a deleted object of this kind ([`partnerit_classify::cloud::Warning::name`]).
     CloudWarning { about: String },
     /// Why a cluster or cloud command is not measured, and the command that shows the effect without changing anything.
@@ -439,11 +440,11 @@ impl Note {
                 }
             }
             Note::CloudCluster { cluster: None, .. } => "PartnerIT does not know which cluster this is: check the context before you decide.".into(),
-            Note::CloudCluster { cluster: Some(c), systems, production, doubt } => {
+            Note::CloudCluster { cluster: Some(c), systems, production, doubt, account } => {
                 let of = if systems.is_empty() { "in no known system".to_string() } else { format!("system {}", systems.join(", ")) };
                 let mark = if *production { " Marked as production." } else { "" };
                 let doubt = doubt.as_ref().map(|d| format!(" {d}")).unwrap_or_default();
-                format!("Cluster: {c} ({of}).{mark}{doubt}")
+                format!("{}: {c} ({of}).{mark}{doubt}", if *account { "Account" } else { "Cluster" })
             }
             Note::CloudWarning { about } => match about.as_str() {
                 "namespace" => "Everything in the namespace is deleted with it.".into(),

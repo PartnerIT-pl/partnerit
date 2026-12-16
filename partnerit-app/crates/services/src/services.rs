@@ -38,7 +38,7 @@
 //!
 //! The knowledge base (`partnerit-kb`, through `partnerit-feed`) is opened at `<data directory>/kb/` after the registry, like it
 //! released between logins; its change list and the registry's are sources of the feeder (`kb`, `registry`). The
-//! knowledge tools for agents (`partnerit-kb-tools`: `kb_collect`, `kb_system`, `kb_search`, `kb_note`, `kb_fact`, `kb_add_system`, `kb_add_host`, `kb_targets`, `kb_add_cluster`, `kb_set_scope`, and the digest after a
+//! knowledge tools for agents (`partnerit-kb-tools`: `kb_collect`, `kb_system`, `kb_search`, `kb_note`, `kb_fact`, `kb_add_system`, `kb_add_host`, `kb_targets`, `kb_add_cluster`, `kb_add_cloud_account`, `kb_set_scope`, and the digest after a
 //! connect) are registered after the incident sink is set, with the window's knowledge base, registry, Beads handle,
 //! audit writer and sink; without the registry or the knowledge base they are absent (one log line). The layer is kept
 //! in [`Running::knowledge`] for the view's settings (`kb_view.rs`), which also sends `kb_changed` while the services

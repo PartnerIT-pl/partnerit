@@ -8,6 +8,8 @@
 //! - **Kubernetes** ([`kube`], [`kube_check`]): the contexts of the core's machine, their links to the clusters of the registry,
 //!   and the collectors of a cluster. The core runs `kubectl` itself, without a shell ([`local`]): one `kb_local_command`
 //!   audit record per command, and `kb_cluster_linked` when a context is linked.
+//! - **Cloud accounts for the agents** ([`accounts`]): the tool `kb_add_cloud_account`, and what `kb_targets`, `kb_set_scope`,
+//!   `kb_collect` and `kb_system` do for an AWS account, with its digest and its line in the start instructions.
 //! - **Tools** ([`tools`]): `kb_collect`, `kb_system`, `kb_search`, `kb_note`, and `kb_fact`, with which an agent records
 //!   at once what it learned about a host's architecture during any work, kept beside the collected facts with its
 //!   source and audited as `kb_fact_added`; `kb_add_system` and `kb_add_host` ([`add`]), with which an agent adds a system
@@ -38,6 +40,7 @@
 //!
 //! Not here: the window's wiring of the sources (`partnerit-services`) and the view of the documents.
 
+pub mod accounts;
 pub mod add;
 pub mod clusters;
 pub mod aws;
