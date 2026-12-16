@@ -146,20 +146,11 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     return `context ${CONTEXT} at ${SERVER}, file ${view.contexts_free[0]!.config}`
   })
 
-  await step('Systems lists the context under "Not linked yet" and contacted nothing', async () => {
-    byId('kb-entry')!.click()
-    await waitFor('the Systems view', () => shown(byId('kb-view')), 10000)
-    const group = await waitFor('the group of what is not linked', () => byId('kb-free'), 10000)
-    if (group.dataset.count !== '1') throw new Error(`the group counts ${group.dataset.count}`)
-    const title = group.querySelector('#kb-free-title')?.textContent ?? ''
-    if (!title.includes(tr('targets.free.title'))) throw new Error(`the group is titled "${title.trim()}"`)
-    if (!title.includes('1')) throw new Error(`the group's count reads "${title.trim()}"`)
-    // The script compares the time of this signal with the calls of the wrapper and with the API server's own log.
-    await invoke('selftest_signal', { name: 'listed' })
-    return `"${title.trim().replace(/\s+/g, ' ')}"`
-  })
-
-  await step('a system is made through its form', async () => {
+  await step('Systems opens empty and offers to link; a system is made through its form', async () => {
+    await openSystems()
+    // Nothing is known yet, so the list does not exist: the empty page offers the link by itself.
+    await waitFor('the empty page', () => byId('kb-none'), 10000)
+    if (!byId('kb-target-link')) throw new Error('the empty page does not offer to link a cluster')
     document.querySelector<HTMLElement>('[data-testid=kb-system-add]')!.click()
     await waitFor('the form of a system', () => byId('system-form'), 5000)
     fill('system-form-name', SYSTEM)
@@ -172,6 +163,20 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     if (!row || row.prefix !== PREFIX) throw new Error(`the registry holds ${JSON.stringify(rows)}`)
     systemId = row.id
     return `system ${PREFIX}`
+  })
+
+  await step('Systems lists the context under "Not linked yet" and contacted nothing', async () => {
+    await openSystems()
+    const group = await waitFor('the group of what is not linked', () => byId('kb-free'), 10000).catch((e) => {
+      throw new Error(`${e instanceof Error ? e.message : e}; the page's view: ${JSON.stringify(targets.view?.contexts_free ?? null)}, problem ${JSON.stringify(targets.problem)}, loading ${targets.loading}; the list shows "${byId('kb-list')?.textContent?.replace(/\s+/g, ' ').trim().slice(0, 200)}"`)
+    })
+    if (group.dataset.count !== '1') throw new Error(`the group counts ${group.dataset.count}`)
+    const title = group.querySelector('#kb-free-title')?.textContent ?? ''
+    if (!title.includes(tr('targets.free.title'))) throw new Error(`the group is titled "${title.trim()}"`)
+    if (!title.includes('1')) throw new Error(`the group's count reads "${title.trim()}"`)
+    // The script compares the time of this signal with the calls of the wrapper and with the API server's own log.
+    await invoke('selftest_signal', { name: 'listed' })
+    return `"${title.trim().replace(/\s+/g, ' ')}"`
   })
 
   await step('the context is linked with the system and the part "Only these": an empty namespace field is refused at the field first', async () => {

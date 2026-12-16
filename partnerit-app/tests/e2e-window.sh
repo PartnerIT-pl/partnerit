@@ -1042,7 +1042,7 @@ PY
   done
   python3 - "$PARTNERIT_SELFTEST_DIR/data/audit" <<'PY' && pass "cluster: the audit log holds the links, the placement, the production mark, the checks and the collection, the held command and its refusal, the unlinking and the deletion" || fail "cluster: the audit log is missing records of the cluster case"
 import json, pathlib, sys
-recs = [json.loads(l) for f in sorted(pathlib.Path(sys.argv[1]).glob("*.jsonl")) for l in f.read().splitlines() if l.strip().startswith("{")]
+recs = [json.loads(l) for f in sorted(pathlib.Path(sys.argv[1]).glob("*.jsonl")) for l in f.read_text().splitlines() if l.strip().startswith("{")]
 d = lambda r: r.get("data", {})
 ok = True
 def has(pred, what, n=1):
@@ -1056,7 +1056,8 @@ has(kind("target_placed"), "target_placed")
 has(lambda r: r["kind"] == "target_production_set" and d(r).get("production") is True, "target_production_set on")
 has(lambda r: r["kind"] == "kb_local_command" and "version" in json.dumps(d(r)), "kb_local_command of a check", 2)
 has(kind("kb_local_command"), "kb_local_command of the collection", 8)
-has(lambda r: r["kind"] == "approval_hold" and "kubectl" in json.dumps(d(r)), "approval_hold of the kubectl command")
+has(lambda r: r["kind"] == "approval_requested" and d(r).get("command") == "kubectl --context prod-eu delete namespace shop", "approval_requested of the kubectl command")
+has(lambda r: r["kind"] == "approval_hold" and "cloud-delete" in d(r).get("risks", []) and d(r).get("origin") == "local shell", "approval_hold for a cloud delete")
 has(kind("approval_cancelled"), "approval_cancelled (the refusal)")
 has(kind("approval_decision"), "approval_decision")
 has(kind("access_entry_retired"), "access_entry_retired (the unlinking)")
