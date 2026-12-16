@@ -302,8 +302,11 @@ export class TerminalSession {
       this.flushAcks()
       // Take the keyboard only when nothing else holds it: a password window or the approval panel may have opened
       // while the terminal was starting (an agent's start takes seconds), and a typed password must not land here.
+      // `focus` and not `term.focus`: with a known host key the question of the tab's ssh can be there before this line.
+      // The terminal is inert then, so it would not take the keyboard, and the question does not take it from the button
+      // that opened the Connect form (job-g1m9).
       const holder = document.activeElement
-      if (!holder?.closest('dialog, [role=dialog], [data-testid=approvals-panel]')) this.term.focus()
+      if (!holder?.closest('dialog, [role=dialog], [data-testid=approvals-panel]')) this.focus()
     } catch (e) {
       this.state.status = 'error'
       this.state.error = asApiError(e)

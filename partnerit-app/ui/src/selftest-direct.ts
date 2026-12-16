@@ -152,6 +152,9 @@ export async function directCase(k: DirectKit): Promise<void> {
   async function openConnectFromRow(protocol: string, port?: number): Promise<HTMLElement> {
     await showHost()
     const row = await waitFor(`the ${protocol} entry`, () => entryOf(protocol, port), 5000)
+    // A person comes from a button, which gets the keyboard back when the form closes; the question must still take it
+    // (job-g1m9: with a known host key it can appear before the terminal has started).
+    byId('connect-entry')?.focus()
     ;(row.querySelector('[data-testid=access-connect]') as HTMLButtonElement).click()
     return connectDialogReady(protocol, port)
   }
