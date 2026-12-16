@@ -107,6 +107,8 @@
 //            no agent): see selftest-web.ts
 //   direct   start with the stored login; the direct connections against the local sshd, xrdp, TigerVNC and test pages
 //            containers (free, no agent): see selftest-direct.ts
+//   cluster  start with the stored login; the Kubernetes screens of Systems against a real API server (k3s in a local
+//            container, a test core whose home holds a kubeconfig; free, no model call): see selftest-cluster.ts
 //   display-window  start with the stored login; the separate windows of display sessions (src-tauri/src/display_windows.rs):
 //            an agent's display session shown in a real window display-<n> with its program in the title, the window
 //            following the desktop's size and display_window_fit, display_move to a tab and back, and the person's close
@@ -135,6 +137,7 @@ import { vncCase } from './selftest-vnc'
 import { webCase } from './selftest-web'
 import { displayCase } from './selftest-display'
 import { directCase } from './selftest-direct'
+import { clusterCase } from './selftest-cluster'
 
 type I18n = Awaited<ReturnType<typeof setupI18n>>
 
@@ -3067,6 +3070,24 @@ Then report the exact output of step 2.`
         workspaceOpens,
         terminalText: (tab) => bufferLines(tab.session.term).join('\n'),
         type: (tab, text) => type(tab.session, text),
+      })
+      break
+    case 'cluster':
+      await clusterCase({
+        step,
+        waitFor,
+        waitForAsync,
+        tr,
+        report,
+        workspaceOpens,
+        workdir: async () => {
+          const st = await agentState()
+          return st.running ? (st.workdir ?? '') || null : null
+        },
+        startAgent: (directory) => startThroughForm('claude', directory),
+        agentRunning: (tab) => agentRunning(tab),
+        type: (tab, text) => type(tab.session, text),
+        lines: (tab) => bufferLines(tab.session.term),
       })
       break
     case 'display-window':

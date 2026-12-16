@@ -124,6 +124,20 @@
 # the audit log (the checks, the person's sessions, the whole hand-over) and looks for the fake passwords and for what is
 # left on the containers.
 #
+# The cluster case (job-iwj4.7) drives the Kubernetes screens of Systems against a real API server: k3s in a local container
+# (`partnerit-k3s-e2e-window-<pid>`, image rancher/k3s, unprivileged, no agent, no published port, 1500 MiB; the test downloads
+# nothing, the image must be there) and a second one (`...-b`) that plays the same cluster after it was rebuilt. The test core
+# gets its own HOME (PARTNERIT_SELFTEST_CORE_HOME) with a kubeconfig of one context, `prod-eu`, and a `kubectl` that is a wrapper
+# over `docker exec` (PARTNERIT_SELFTEST_CORE_PATH); the wrapper appends the time and the arguments of every call to a log. The
+# page (ui/src/selftest-cluster.ts) lists the context under "Not linked yet" (and says "listed" when it did), makes a system through
+# its form, links the context with the part "Only these", checks and collects it, confirms the production mark the name suggested,
+# has the stand-in agent send `kubectl --context prod-eu delete namespace shop` to the pre-tool hook (held; the panel names the
+# cluster, its system and Production above the command; refused), is told by the script's driver that the cluster was rebuilt
+# (signal "rebuild": the wrapper's container and the kubeconfig are switched) and answers the question, then unlinks and deletes the
+# record. Afterwards the script checks that nothing but offline `config` calls came before "listed" (the wrapper's log and the API
+# server's own audit log), that no call changed the cluster and the namespace is still there, the audit log of the window, and that
+# no token or certificate authority of the kubeconfig is in a file of the window's data directory.
+#
 # The display-window case (job-4lj.58) runs the separate windows of display sessions (src-tauri/src/display_windows.rs),
 # free and without a container: the self-test's core starts an agent's display session on this computer (its own Xvnc),
 # the page shows it in a separate window and reads the real windows through the test-only selftest_display_windows (their
@@ -132,7 +146,7 @@
 # destroyed, the session goes on). Afterwards the script checks that the core's display server (Xvnc) of the run is gone.
 #
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login-cancel login-timeout
-# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web direct display-window revoke agent-revoke
+# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web direct cluster display-window revoke agent-revoke
 # offline expired login-grace single-instance) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs. The paid agent cases are named "agent-paid" (every CLI
 # of PARTNERIT_E2E_CLIS) or "<cli>-agent" (one CLI); each adds the free "agent" case it needs, and "agent" alone is the free case.
@@ -199,6 +213,10 @@ VNCSSH_PORT=""
 WEBPAGES="partnerit-e2e-window-web-$$"
 WEBPAGES_PORT=""
 WEBPAGES_TLS_PORT=""
+K3S="partnerit-k3s-e2e-window-$$"
+K3S_B="$K3S-b"
+K3S_IMAGE=rancher/k3s:v1.37.3-k3s1
+K3S_DIR="$WORK/k3s"
 # The cores the windows of this run started (each self-test window links a core of its own with its directories under
 # its PARTNERIT_SELFTEST_DIR, and stops it at its end): one that is left, after a failed or killed run, is stopped here.
 stop_cores() {
@@ -215,6 +233,7 @@ cleanup() {
   docker stop -t 1 "$VNC" >/dev/null 2>&1
   docker stop -t 1 "$VNCSSH" >/dev/null 2>&1
   docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1
+  docker rm -fv "$K3S" "$K3S_B" >/dev/null 2>&1
   if [ -n "${PARTNERIT_E2E_KEEP_WORK:-}" ]; then echo "# work directory kept: $WORK"; else rm -rf "$WORK"; fi
   e2e_nested_stop
 }
@@ -869,6 +888,192 @@ PY
   if docker exec "$SSHD" pgrep -u tester >/dev/null; then fail "direct: a session of the test account is left on the sshd container"; else pass "direct: no session is left on the sshd container"; fi
 }
 
+# ---- the cluster case (job-iwj4.7): two k3s containers, the test core's kubeconfig and `kubectl`, the checks afterwards.
+# The objects of both clusters: the namespace the system owns with one workload, and the account the kubeconfig uses.
+k3s_objects() {
+  cat <<'YAML'
+apiVersion: v1
+kind: Namespace
+metadata: {name: shop}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop}
+spec:
+  replicas: 0
+  selector: {matchLabels: {a: web}}
+  template:
+    metadata: {labels: {a: web}}
+    spec: {containers: [{name: web, image: "registry.example.test/web:1.2"}]}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: collector, namespace: shop}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: collector}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects: [{kind: ServiceAccount, name: collector, namespace: shop}]
+YAML
+}
+
+# A kubeconfig of the one context `prod-eu` (the name suggests Production) for the cluster in container $1, into file $2. Its
+# token and certificate authority are visibly the test's own; both are kept in $K3S_DIR/secrets.txt for the search at the end.
+k3s_kubeconfig() {
+  local c=$1 file=$2 ca token
+  ca=$(docker exec "$c" kubectl config view --raw -o 'jsonpath={.clusters[0].cluster.certificate-authority-data}') || return 1
+  token=$(docker exec "$c" kubectl create token collector -n shop --duration=2h) || return 1
+  printf '%s\n%s\n' "$ca" "$token" >>"$K3S_DIR/secrets.txt"
+  cat >"$file" <<YAML
+apiVersion: v1
+kind: Config
+current-context: prod-eu
+clusters:
+- {name: demo, cluster: {server: "https://k3s.example.test:6443", certificate-authority-data: $ca}}
+contexts:
+- {name: prod-eu, context: {cluster: demo, user: collector}}
+users:
+- {name: collector, user: {token: $token}}
+YAML
+}
+
+start_k3s() {
+  local c until
+  docker info >/dev/null 2>&1 || { echo "FAIL: cluster: Docker is not available"; return 1; }
+  docker image inspect "$K3S_IMAGE" >/dev/null 2>&1 || { echo "FAIL: cluster: the image is missing (docker pull $K3S_IMAGE; the test downloads nothing)"; return 1; }
+  mkdir -p "$K3S_DIR/home/.kube" "$K3S_DIR/bin"
+  chmod 755 "$K3S_DIR" "$K3S_DIR/home" "$K3S_DIR/home/.kube" "$K3S_DIR/bin"   # the container's root reads them
+  : >"$K3S_DIR/secrets.txt"; : >"$K3S_DIR/calls.log"
+  printf 'apiVersion: audit.k8s.io/v1\nkind: Policy\nomitStages: [RequestReceived]\nrules: [{level: Metadata}]\n' >"$K3S_DIR/audit.yaml"
+  k3s_objects >"$K3S_DIR/objects.yaml"
+  for c in "$K3S" "$K3S_B"; do
+    # The same flags as crates/kb-tools/tests/k3s.rs: no agent, so no pod ever runs; no port is published.
+    fg_run docker run -d --name "$c" --memory 1500m --memory-swap 1500m --add-host k3s.example.test:127.0.0.1 -v "$K3S_DIR:$K3S_DIR" "$K3S_IMAGE" \
+      server --disable-agent --disable traefik,metrics-server,servicelb,local-storage,coredns --tls-san k3s.example.test \
+      "--kube-apiserver-arg=audit-policy-file=$K3S_DIR/audit.yaml" --kube-apiserver-arg=audit-log-path=/tmp/audit.log >/dev/null \
+      || { echo "FAIL: cluster: docker run of $c"; return 1; }
+  done
+  for c in "$K3S" "$K3S_B"; do
+    until=$((SECONDS+150))
+    until docker exec "$c" kubectl get configmap kube-root-ca.crt -n default >/dev/null 2>&1; do
+      [ $SECONDS -lt $until ] || { echo "FAIL: cluster: the API server of $c did not start"; docker logs --tail 15 "$c" 2>&1 | sed 's/^/#   /'; return 1; }
+      sleep 1
+    done
+    docker exec "$c" kubectl apply -f "$K3S_DIR/objects.yaml" >/dev/null || { echo "FAIL: cluster: the objects were not applied in $c"; return 1; }
+  done
+  k3s_kubeconfig "$K3S" "$K3S_DIR/home/.kube/config" && k3s_kubeconfig "$K3S_B" "$K3S_DIR/config.rebuilt" || { echo "FAIL: cluster: no kubeconfig could be made"; return 1; }
+  chmod 644 "$K3S_DIR/home/.kube/config" "$K3S_DIR/config.rebuilt"
+  printf '%s' "$K3S" >"$K3S_DIR/current"
+  # The `kubectl` of the test core: the container's own, in the container that `current` names; every call is logged first.
+  cat >"$K3S_DIR/bin/kubectl" <<SH
+#!/bin/sh
+printf '%s %s\n' "\$(date +%s.%N)" "\$*" >>"$K3S_DIR/calls.log"
+${DOCKER_HOST:+export DOCKER_HOST='$DOCKER_HOST'}
+export DOCKER_CONFIG='${DOCKER_CONFIG:-$HOME/.docker}'
+exec "$(command -v docker)" exec -e KUBERC="\$KUBERC" "\$(cat "$K3S_DIR/current")" kubectl "\$@"
+SH
+  chmod 755 "$K3S_DIR/bin/kubectl"
+  echo "# containers $K3S and $K3S_B (k3s, no published port); kubeconfig $K3S_DIR/home/.kube/config"
+}
+
+# While the cluster case runs: on the page's signal "rebuild" another cluster answers at the same address (the second container
+# behind the wrapper) and the person's kubeconfig holds the account of that one.
+cluster_driver() {
+  local pid=$1
+  for _ in $(seq 1 2400); do
+    [ -e "$PARTNERIT_SELFTEST_DIR/signal-rebuild" ] && break
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.25
+  done
+  [ -e "$PARTNERIT_SELFTEST_DIR/signal-rebuild" ] || return 0
+  printf '%s' "$K3S_B" >"$K3S_DIR/current.new" && mv -f "$K3S_DIR/current.new" "$K3S_DIR/current" && mv -f "$K3S_DIR/config.rebuilt" "$K3S_DIR/home/.kube/config" \
+    || echo "FAIL: cluster: the rebuilt cluster could not be switched in"
+}
+
+# What the cluster case left: the cluster, the calls, the audit log and the secrets of the kubeconfig.
+check_cluster_case() {
+  local found secrets="$K3S_DIR/secrets.txt" ns
+  docker exec "$K3S" cat /tmp/audit.log >"$K3S_DIR/api-a.log" 2>/dev/null; docker exec "$K3S_B" cat /tmp/audit.log >"$K3S_DIR/api-b.log" 2>/dev/null
+  python3 - "$PARTNERIT_SELFTEST_DIR/signal-listed" "$K3S_DIR/calls.log" "$K3S_DIR/api-a.log" "$K3S_DIR/api-b.log" <<'PY' && pass "cluster: nothing but offline config reads came before the list was shown; no call changed a cluster; the API servers saw only reads of the collector" || fail "cluster: the calls to kubectl or to the API servers are not as the case promises"
+import datetime, json, os, sys
+signal, calls, *apis = sys.argv[1:]
+at = os.stat(signal).st_mtime
+VALUED = {"--context", "--kubeconfig", "-n", "--namespace", "--request-timeout", "-o", "--output", "--cluster", "--user", "-l", "--selector", "--field-selector", "--chunk-size", "--as"}
+def verb(args):
+    words = args.split()
+    i = 0
+    while i < len(words):
+        if words[i] in VALUED: i += 2; continue
+        if words[i].startswith("-"): i += 1; continue
+        return words[i]
+    return ""
+rows = [(float(l.split(" ", 1)[0]), l.split(" ", 1)[1]) for l in open(calls).read().splitlines() if " " in l]
+ok = True
+before = [a for t, a in rows if t < at]
+after = [a for t, a in rows if t >= at]
+if not before or any(verb(a) != "config" for a in before):
+    print(f"  before the list was shown: {len(before)} calls, verbs {sorted({verb(a) for a in before})}"); ok = False
+BAD = {"delete", "apply", "patch", "replace", "edit", "scale", "rollout", "drain", "cordon", "uncordon", "taint", "label", "annotate", "exec", "run", "expose", "set", "create", "cp", "attach", "port-forward", "debug"}
+bad = sorted({verb(a) for a in after} & BAD)
+if bad:
+    print(f"  calls that change a cluster: {bad}"); ok = False
+print(f"  {len(before)} offline calls before the list, {len(after)} after; verbs after: {sorted({verb(a) for a in after})}")
+# The API servers' own logs: what the collector's account did, and when.
+def ts(r): return datetime.datetime.fromisoformat(r["stageTimestamp"].replace("Z", "+00:00")).timestamp()
+mine = 0
+for log in apis:
+    for line in open(log).read().splitlines():
+        try: r = json.loads(line)
+        except ValueError: continue
+        if r.get("user", {}).get("username") != "system:serviceaccount:shop:collector": continue
+        mine += 1
+        res = r.get("objectRef", {}).get("resource", "") or ""
+        if ts(r) < at: print(f"  the API server saw a request of the collector before the list was shown: {r['verb']} {res}"); ok = False
+        elif not (r["verb"] in ("get", "list") or (r["verb"] == "create" and res.startswith("selfsubject"))) or res in ("secrets", "pods"):
+            print(f"  the API server saw {r['verb']} {res}"); ok = False
+if not mine: print("  the API servers saw no request of the collector at all"); ok = False
+print(f"  {mine} requests of the collector in the API servers' logs")
+sys.exit(0 if ok else 1)
+PY
+  for ns in "$K3S" "$K3S_B"; do
+    if docker exec "$ns" kubectl get namespace shop >/dev/null 2>&1; then pass "cluster: the namespace shop is still in $ns (the held delete never ran, the record's deletion touched nothing)"
+    else fail "cluster: the namespace shop is gone from $ns"; fi
+  done
+  python3 - "$PARTNERIT_SELFTEST_DIR/data/audit" <<'PY' && pass "cluster: the audit log holds the links, the placement, the production mark, the checks and the collection, the held command and its refusal, the unlinking and the deletion" || fail "cluster: the audit log is missing records of the cluster case"
+import json, pathlib, sys
+recs = [json.loads(l) for f in sorted(pathlib.Path(sys.argv[1]).glob("*.jsonl")) for l in f.read().splitlines() if l.strip().startswith("{")]
+d = lambda r: r.get("data", {})
+ok = True
+def has(pred, what, n=1):
+    global ok
+    found = sum(1 for r in recs if pred(r))
+    if found < n: print(f"  missing: {what} (found {found}, need {n})"); ok = False
+kind = lambda k: (lambda r: r["kind"] == k)
+has(lambda r: r["kind"] == "kb_cluster_linked" and d(r).get("by") == "person" and d(r).get("how") == "created", "kb_cluster_linked created by the person")
+has(lambda r: r["kind"] == "kb_cluster_linked" and d(r).get("by") == "person" and d(r).get("how") == "linked", "kb_cluster_linked again by the person after the question")
+has(kind("target_placed"), "target_placed")
+has(lambda r: r["kind"] == "target_production_set" and d(r).get("production") is True, "target_production_set on")
+has(lambda r: r["kind"] == "kb_local_command" and "version" in json.dumps(d(r)), "kb_local_command of a check", 2)
+has(kind("kb_local_command"), "kb_local_command of the collection", 8)
+has(lambda r: r["kind"] == "approval_hold" and "kubectl" in json.dumps(d(r)), "approval_hold of the kubectl command")
+has(kind("approval_cancelled"), "approval_cancelled (the refusal)")
+has(kind("approval_decision"), "approval_decision")
+has(kind("access_entry_retired"), "access_entry_retired (the unlinking)")
+has(kind("target_deleted"), "target_deleted")
+if any(r["kind"] in ("approval_approved", "approval_used") for r in recs): print("  a held command was approved or used"); ok = False
+print(f"  {len(recs)} records")
+sys.exit(0 if ok else 1)
+PY
+  # The kubeconfig's secrets are in no file of the window's data directory or of its run, and the audit log (inside it) has none.
+  found=$(grep -rlF -f "$secrets" "$PARTNERIT_SELFTEST_DIR" "$WORK/cluster.json" "$WORK/cluster.err" 2>/dev/null)
+  if [ -z "$found" ]; then pass "cluster: no token or certificate authority of the kubeconfig is in a file of the window's data directory"
+  else fail "cluster: a secret of the kubeconfig was found in: $found"; fi
+  found=$(grep -rlE -e 'BEGIN [A-Z ]*(CERTIFICATE|PRIVATE KEY)' -e 'client-key-data' "$PARTNERIT_SELFTEST_DIR" 2>/dev/null)
+  if [ -z "$found" ]; then pass "cluster: no certificate or key block is in a file of the window's data directory"
+  else fail "cluster: a certificate or key block was found in: $found"; fi
+}
+
 audit_file() { ls "$PARTNERIT_SELFTEST_DIR"/data/audit/*.jsonl 2>/dev/null | head -1; }
 # `grep -c` prints 0 and fails on an empty file, so `|| echo 0` alone would print two lines.
 audit_lines() { local f; f=$(audit_file); if [ -n "$f" ]; then grep -c . "$f" || true; else echo 0; fi; }
@@ -1343,6 +1548,23 @@ if want direct; then                            # job-w646: the person's direct 
     docker stop -t 1 "$VNC" >/dev/null 2>&1 && VNC_PORT=""
     docker stop -t 1 "$VNCSSH" >/dev/null 2>&1 && VNCSSH_PORT=""
     docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1 && WEBPAGES_PORT="" WEBPAGES_TLS_PORT=""
+  else
+    FAILS=$((FAILS+1))
+  fi
+fi
+if want cluster; then                           # job-iwj4.7: the Kubernetes screens against a real API server (free)
+  if start_k3s; then
+    MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-cluster"     # a registry of its own: no cluster is known to it
+    wd="$WORK/cluster-agent-work"; mkdir -p "$PARTNERIT_SELFTEST_DIR" "$wd/cluster"
+    reseed
+    # The core's HOME holds the kubeconfig (the core reads it only then, partnerit-core/src/main.rs `kube_setup`); its search path has
+    # the stand-in agent and the wrapper `kubectl` first.
+    PARTNERIT_SELFTEST_CORE_PATH="$APP/tests/window/stand-in:$K3S_DIR/bin:$PATH" PARTNERIT_SELFTEST_CORE_HOME="$K3S_DIR/home" PARTNERIT_SELFTEST_GUARD_S=4 \
+      PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case cluster en_US.UTF-8 cluster_driver
+    check_cluster_case
+    export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
+    docker rm -fv "$K3S" "$K3S_B" >/dev/null 2>&1
   else
     FAILS=$((FAILS+1))
   fi
