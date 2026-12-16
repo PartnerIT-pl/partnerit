@@ -47,9 +47,11 @@ pub(crate) enum Check {
     OpenAiKey,
     /// High entropy of the group `k` (see `validate::high_entropy`).
     Entropy,
-    /// A password assignment: not an `nsswitch.conf` source (`passwd: files`).
+    /// A password assignment: not an `nsswitch.conf` source (`passwd: files`), not a `NOPASSWD:` tag of sudoers, not a
+    /// path of the system, not a name or usage text (see `validate::no_value`).
     ConfigPassword,
-    /// A secret or token assignment: not a file path, and not a key that names another object (`existingSecret`).
+    /// A secret or token assignment: not a reference to a file or key object, not a key that names another object
+    /// (`existingSecret`, `ImportCredential`), not a name or usage text (see `validate::no_value`).
     ConfigReference,
     /// A `.pgpass` password: not the tail of a colon-separated hex fingerprint (`AB:12:CD:…`, a public value).
     Pgpass,
@@ -149,10 +151,11 @@ const fn with_comma(mut r: Rule) -> Rule {
 /// The value part of an assignment, shared by the `config.*` rules. After `=`, `:=` or `=>`: a quoted value or a
 /// bare value up to whitespace, a quote or `;`. After `:` (YAML, JSON, HTTP headers): a quoted value, or a bare value
 /// that is the only word left on the line (an optional `#` comment after it), so that prose such as
-/// `passwd: all authentication tokens updated successfully` is not taken for an assignment.
+/// `passwd: all authentication tokens updated successfully` is not taken for an assignment. A second `:` right after the
+/// first one is a scope of C++, Rust or Perl (`HtmlToken::name`), not a value.
 macro_rules! assignment_value {
     () => {
-        r#"["']?\s*(?:(?::=|=>|=)\s*(?:"([^"]*)"|'([^']*)'|([^\s"';]+))|:\s*(?:"([^"]*)"|'([^']*)'|([^\s"';]+)\s*(?:#.*)?$))"#
+        r#"["']?\s*(?:(?::=|=>|=)\s*(?:"([^"]*)"|'([^']*)'|([^\s"';]+))|:(?:\s*(?:"([^"]*)"|'([^']*)')|(?:\s+([^\s"';]+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
     };
 }
 
@@ -723,7 +726,8 @@ pub(crate) static RULES: &[Rule] = &[
         concat!(
             "(?i)",
             key_boundary!(),
-            r#"(?P<k>[a-z0-9_.-]*(?:token|api[_-]?key|access[_-]?key|auth[_-]?key))"#,
+            // `pkcs11:…;token=NAME` names a token device; the whole prefix goes to `k`, so that the check sees it.
+            r#"(?P<k>pkcs11:[^\s"'?]*?\btoken|[a-z0-9_.-]*(?:token|api[_-]?key|access[_-]?key|auth[_-]?key))"#,
             assignment_value!()
         ),
         Check::ConfigReference,

@@ -92,8 +92,8 @@
 //! | `windows.net-use`, `windows.net-user` | password | `net use … /user:x pass`, `net user name pass` | none known (`*` and `/options` are not values) |
 //! | `cmdline.sshpass`, `cmdline.mysql`, `cmdline.curl-user` | password | `sshpass -p`, `mysql -p…`, `curl -u user:pass` seen in `ps`, history, scripts | `mysql … -p<db-name>`-like misuse |
 //! | `cmdline.password-option`, `cmdline.token-option` | password, token | `--password x`, `-Password x`, `-pw x`, `-passin pass:x`, `--token x`, `--api-key=x` | an option named like a credential that takes a non-secret value |
-//! | `config.password` | password | `password=…`, `DB_PASS: …`, `"password": "…"`, `$db_password = '…'` | a variable assigned a literal that is not a password (`passwd: files` is excluded) |
-//! | `config.secret` | secret | `secret_key=…`, `client_secret: …`, `private_key=…`, `client-key-data: …`, `credentials=…` | a key that names a secret object (`existingSecret` and paths are excluded) |
+//! | `config.password` | password | `password=…`, `DB_PASS: …`, `"password": "…"`, `$db_password = '…'` | a variable assigned a literal that is not a password (`passwd: files`, sudoers' `NOPASSWD:` and names of variables are excluded) |
+//! | `config.secret` | secret | `secret_key=…`, `client_secret: …`, `private_key=…`, `client-key-data: …`, `credentials=…` | a key that names a secret object (`existingSecret`, systemd's `ImportCredential=`, paths, key file names and PKCS#11 URIs are excluded) |
 //! | `config.token` | token | `TOKEN=…`, `api_key: …`, `_authToken=…`, `X-Auth-Token: …` | a key ending in `token` with a non-secret value |
 //! | `keyword.high-entropy` | token | a 20+ character string with ≥ 3.5 bits/character, letters and digits, right after a credential keyword (`--token abc…`, `secret: …`) | an identifier or digest printed right after such a keyword |
 //!

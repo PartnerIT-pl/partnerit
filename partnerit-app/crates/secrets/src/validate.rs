@@ -12,9 +12,13 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
         Check::OpenAiKey => mixed_case(value) && !value.starts_with(b"ant-"),
         Check::Jwt => jwt_header(value),
         Check::Entropy => high_entropy(key.unwrap_or(value)),
-        Check::ConfigPassword => !nsswitch_source(value),
+        Check::ConfigPassword => {
+            !nsswitch_source(value) && !system_path(value) && !key.is_some_and(|k| k.eq_ignore_ascii_case(b"nopasswd") || no_value(k, value))
+        }
         Check::Pgpass => !hex_fingerprint_tail(value),
-        Check::ConfigReference => !path_like(value) && !key.is_some_and(names_other_object),
+        Check::ConfigReference => {
+            !path_like(value) && !key_reference(value) && !key.is_some_and(|k| names_other_object(k, value) || no_value(k, value))
+        }
         Check::AdminLiteral => {
             admin_literal(value) && !key.is_some_and(is_username_prose) && (key != Some(&b"6"[..]) || cisco_type6(value))
         }
@@ -50,6 +54,7 @@ pub(crate) fn high_entropy(v: &[u8]) -> bool {
         && v.iter().any(u8::is_ascii_digit)
         && !is_uuid(v)
         && !path_like(v)
+        && !option(v)
         && entropy(v) >= 3.5
 }
 
@@ -61,6 +66,57 @@ fn is_uuid(v: &[u8]) -> bool {
 fn path_like(v: &[u8]) -> bool {
     v.starts_with(b"/") || v.starts_with(b"./") || v.starts_with(b"../") || v.starts_with(b"~/")
         || (v.len() > 2 && v[0].is_ascii_alphabetic() && v[1] == b':' && (v[2] == b'\\' || v[2] == b'/'))
+}
+
+/// A path below a standard directory (`password: /run/secrets/db`). Narrower than [`path_like`], because a random password
+/// may start with `/`.
+fn system_path(v: &[u8]) -> bool {
+    const ROOTS: &[&[u8]] = &[b"/etc/", b"/run/", b"/var/", b"/usr/", b"/home/", b"/root/", b"/opt/", b"/srv/", b"/proc/", b"/dev/", b"/tmp/"];
+    ROOTS.iter().any(|r| v.starts_with(r))
+}
+
+/// A value that says where a key is, as opposed to the key: a path that starts with a variable (`$dir/ca.key`, systemd's
+/// `%d/name`), a file name of a key or certificate (`tls-server.key`), a PKCS#11 URI without a PIN, or the `id=…,src=…`
+/// list with which podman and docker name a secret.
+fn key_reference(v: &[u8]) -> bool {
+    const FILES: &[&[u8]] = &[b".pem", b".key", b".crt", b".cer", b".der", b".p12", b".pfx", b".jks"];
+    let variable = match v {
+        [b'$', rest @ ..] => {
+            let name = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
+            name > 0 && rest.get(name) == Some(&b'/')
+        }
+        [b'%', c, b'/', ..] => c.is_ascii_alphabetic(),
+        _ => false,
+    };
+    let file = FILES.iter().any(|f| v.len() > f.len() && v.ends_with(f))
+        && v.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-' | b'/'));
+    let pkcs11 = v.starts_with(b"pkcs11:") && !contains(v, b"pin-value");
+    let named = [&b"id="[..], b"type=", b"source="].iter().any(|p| v.starts_with(p))
+        || [&b",type="[..], b",target=", b",src="].iter().any(|p| contains(v, p));
+    variable || file || pkcs11 || named
+}
+
+/// A long command-line option: `--`, lower-case letters, then nothing, `-` or `=`.
+fn option(v: &[u8]) -> bool {
+    let Some(rest) = v.strip_prefix(b"--") else { return false };
+    let word = rest.iter().take_while(|c| c.is_ascii_lowercase()).count();
+    word >= 2 && matches!(rest.get(word), None | Some(b'-' | b'='))
+}
+
+/// What stands behind a key without being its value:
+/// - the next option in usage text (`--key-pass= --ca`), only when the key is an option too;
+/// - the closing half of an optional argument (`[--password=STRING]`);
+/// - the name of an environment variable (`secret_key = S3_SECRET_KEY`): upper-case words joined by `_`, the last one a
+///   credential word.
+fn no_value(key: &[u8], v: &[u8]) -> bool {
+    const LAST: &[&[u8]] = &[b"KEY", b"TOKEN", b"SECRET", b"PASSWORD", b"PASSWD", b"PASS", b"PASSPHRASE"];
+    let usage = v.strip_suffix(b"]").is_some_and(|w| w.len() >= 2 && w.iter().all(|c| c.is_ascii_uppercase() || *c == b'_'));
+    let mut words = v.rsplit(|c| *c == b'_');
+    let variable = words.next().is_some_and(|w| LAST.contains(&w))
+        && v.contains(&b'_')
+        && v[0].is_ascii_uppercase()
+        && words.all(|w| !w.is_empty() && w.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()));
+    key.starts_with(b"-") && option(v) || usage || variable
 }
 
 /// `nsswitch.conf` sources: `passwd: files` is a database lookup order, not a password.
@@ -80,9 +136,19 @@ fn hex_fingerprint_tail(v: &[u8]) -> bool {
     })
 }
 
-/// A key that names another object holding the secret (Helm `existingSecret`, `secretName`-like keys end elsewhere).
-fn names_other_object(k: &[u8]) -> bool {
-    k.len() >= 8 && k[..8].eq_ignore_ascii_case(b"existing")
+/// A key that names another object holding the secret: Helm's `existingSecret` (`secretName`-like keys end elsewhere), the
+/// `token=` of a PKCS#11 URI, and the settings with which systemd passes a credential on by its name
+/// (`ImportCredential=`, `LoadCredential=`, `--load-credential=`). `SetCredential=<name>:<value>` does hold the secret,
+/// but only with something behind the colon.
+fn names_other_object(k: &[u8], v: &[u8]) -> bool {
+    const BY_NAME: &[&str] = &["importcredential", "loadcredential", "conditioncredential", "assertcredential", "passcredential"];
+    if k.len() >= 8 && k[..8].eq_ignore_ascii_case(b"existing") || k.len() > 7 && k[..7].eq_ignore_ascii_case(b"pkcs11:") {
+        return true;
+    }
+    let word: String = k.iter().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase() as char).collect();
+    let word = word.strip_suffix('s').unwrap_or(&word);
+    BY_NAME.iter().any(|n| word.ends_with(n))
+        || word.ends_with("setcredential") && v.iter().position(|c| *c == b':').is_none_or(|i| i + 1 == v.len())
 }
 
 /// A literal value in an administrator's command or device configuration, as opposed to:
@@ -182,6 +248,24 @@ mod tests {
         assert!(!high_entropy(b"authentication_failure_reason"));
         assert!(!high_entropy(b"123e4567-e89b-12d3-a456-426614174000"));
         assert!(high_entropy(b"Q7fK2pX9mZ4vR8tL1wN6bH3c"));
+    }
+
+    #[test]
+    fn references_and_names_are_not_values() {
+        for v in ["$dir/private/ca.key", "%d/app-key", "tls-server.key", "a/b.pem", "pkcs11:token=x;id=%01", "id=a,src=b", "app,type=env"] {
+            assert!(key_reference(v.as_bytes()), "{v}");
+        }
+        for v in ["$dir", "%d", ".key", "a b.pem", "pkcs11:token=x?pin-value=1234", "Zx8.key9", "id", "%ab/c"] {
+            assert!(!key_reference(v.as_bytes()), "{v}");
+        }
+        for (k, v) in [("--key-pass", "--ca"), ("--pass", "--hash=SHA-256"), ("--password", "STRING]"), ("token", "GITHUB_TOKEN"), ("key", "S3_SECRET_KEY")] {
+            assert!(no_value(k.as_bytes(), v.as_bytes()), "{k} {v}");
+        }
+        for (k, v) in [("password", "--ca"), ("--pass", "--"), ("--pass", "--Zx8"), ("password", "PASSWORD"), ("password", "STRING"), ("key", "Zx8_KEY"), ("key", "_KEY"), ("key", "FK9Q_EXAMPLE")] {
+            assert!(!no_value(k.as_bytes(), v.as_bytes()), "{k} {v}");
+        }
+        assert!(names_other_object(b"ImportCredential", b"x:y") && names_other_object(b"SetCredential", b"x:") && names_other_object(b"PassCredentials", b"x"));
+        assert!(!names_other_object(b"SetCredential", b"x:y") && !names_other_object(b"credentials", b"x"));
     }
 
     #[test]

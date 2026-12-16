@@ -8,13 +8,15 @@
 //!    refusing it taught the agent to read files without masking. This also covers `<password>`, `****`,
 //!    `*SENSITIVE*DATA*DELETED*` (Windows setup logs) and this crate's own marker `[REDACTED:<type>:<n>]`, so redacting
 //!    a redacted text changes nothing.
-//! 2. A reference to a variable or a template: `${…}`, `$(…)`, `$NAME` (the whole value), `%s`, `%d`, `%v`, `%(name)s`, `%NAME%`,
-//!    `{{ … }}`, `{% … %}`, `{}`, `{name}`, `#{…}`, Ansible `!vault`, sops `ENC[…]`.
-//! 3. A mask: the same one of `x X * # . - ? •` repeated three or more times (`xxxxx`, `########`).
+//! 2. A reference to a variable or a template: `${…}`, `$(…)`, `$NAME`, `$section::name`, `$object->member` (the whole value), `%s`, `%d`, `%v`, `%(name)s`, `%NAME%`,
+//!    `{{ … }}`, `{% … %}`, `{}`, `{name}`, `{one|other}`, `#{…}`, Ansible `!vault`, sops `ENC[…]`.
+//! 3. A mask: the same one of `x X * # . - ? •` repeated three or more times (`xxxxx`, `########`), also with the
+//!    padding of base64 (`xxxxx=`).
 //! 4. One of these words, ignoring case: `redacted`, `hidden`, `masked`, `removed`, `omitted`, `data+omitted`,
 //!    `null`, `none`, `nil`, `undefined`, `true`, `false`, `yes`, `no`, `on`, `off`, `required`, `optional`, `str`,
 //!    `string`, `bytes`, `secretstr`, `int`, `env`, `prompt`, `stdin`, `put your unique phrase here` (the
-//!    `wp-config-sample.php` default); or a value starting with `your_` / `your-` (`your_api_key_here`).
+//!    `wp-config-sample.php` default); several of these words joined by `|` (`on|off` in usage text); one HTML entity
+//!    (`&quot`: the value behind it is found in the decoded copy of a whole text); or a value starting with `your_` / `your-` (`your_api_key_here`).
 //! 5. Code rather than a value: starts with `=` (a comparison `==`), a call or index on an identifier (`getenv(`,
 //!    `os.environ[`), a dotted lower-case identifier (`settings.db_password`), or the PowerShell cmdlet that supplies
 //!    the value (`$password = ConvertTo-SecureString …`, `$password = Read-Host`; the literal after it has its own rule).
@@ -81,7 +83,7 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
             }
             if v.len() >= 2
                 && (v[1].is_ascii_alphabetic() || v[1] == b'_')
-                && v[2..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                && (v[2..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_') || is_member(&v[1..]))
             {
                 return true;
             }
@@ -98,7 +100,7 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
             if v.starts_with(b"{{") || v.starts_with(b"{%") {
                 return true;
             }
-            if v[v.len() - 1] == b'}' && v[1..v.len() - 1].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'.') {
+            if v[v.len() - 1] == b'}' && v[1..v.len() - 1].iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'|')) {
                 return true;
             }
         }
@@ -109,7 +111,8 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
         _ => {}
     }
     // 3. Masks.
-    if v.len() >= 3 && matches!(first, b'x' | b'X' | b'*' | b'#' | b'.' | b'-' | b'?') && v.iter().all(|c| *c == first) {
+    let unpadded = v.strip_suffix(b"=").map_or(v, |u| u.strip_suffix(b"=").unwrap_or(u));
+    if unpadded.len() >= 3 && matches!(first, b'x' | b'X' | b'*' | b'#' | b'.' | b'-' | b'?') && unpadded.iter().all(|c| *c == first) {
         return true;
     }
     if let Ok(s) = std::str::from_utf8(v) {
@@ -150,7 +153,11 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
         b"stdin",
         b"put your unique phrase here",
     ];
-    if WORDS.iter().any(|w| v.eq_ignore_ascii_case(w)) {
+    if v.split(|c| *c == b'|').all(|part| WORDS.iter().any(|w| part.eq_ignore_ascii_case(w))) {
+        return true;
+    }
+    const ENTITIES: &[&[u8]] = &[b"&quot", b"&apos", b"&amp", b"&lt", b"&gt", b"&nbsp", b"&#34", b"&#39", b"&#x22", b"&#x27"];
+    if ENTITIES.contains(&v) {
         return true;
     }
     if v.len() > 5 && (v[..5].eq_ignore_ascii_case(b"your_") || v[..5].eq_ignore_ascii_case(b"your-")) {
@@ -169,6 +176,12 @@ const CMDLETS: &[&[u8]] = &[
     b"ConvertTo-SecureString", b"ConvertFrom-SecureString", b"Read-Host", b"Get-Content", b"Get-Credential", b"Get-Secret", b"New-Object",
     b"Import-Clixml",
 ];
+
+/// `section::name` (OpenSSL configuration, PHP, Perl) or `object->member`, as a whole.
+fn is_member(v: &[u8]) -> bool {
+    let name = |p: &[u8]| !p.is_empty() && !p[0].is_ascii_digit() && p.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_');
+    v.windows(2).position(|w| w == b"::" || w == b"->").is_some_and(|i| name(&v[..i]) && name(&v[i + 2..]))
+}
 
 /// `name(`… or `name[`… where name is an identifier, possibly dotted (`os.environ[`, `getenv(`).
 fn is_identifier_call(v: &[u8]) -> bool {
@@ -202,12 +215,13 @@ mod tests {
     fn placeholders_and_values() {
         for p in [
             "<password>", "****", "${DB_PASS}", "$(cat /run/x)", "$PASS", "%s", "%(pw)s", "%DBPASS%", "{{ vault_pw }}", "{}", "{0}",
-            "xxxxx", "XXXXXXXX", "########", "[REDACTED:password:1]", "[^ ]*", ".*", "null", "False", "!vault", "ENC[AES256_GCM,data:x]",
+            "xxxxx", "XXXXXXXX", "xxxxxx==", "########", "[REDACTED:password:1]", "[^ ]*", ".*", "null", "False", "!vault", "ENC[AES256_GCM,data:x]",
             "getenv(", "Read-Host", "ConvertTo-SecureString", "os.environ[", "settings.db_password", "==", "your_token_here", "*SENSITIVE*DATA*DELETED*", "•••",
+            "$insta::secret", "$self->token", "on|off", "{all|private}", "&quot",
         ] {
             assert!(is_placeholder(p.as_bytes()), "{p} should be a placeholder");
         }
-        for s in ["changeme", "password", "Fk9Q-EXAMPLE-7zW3", "{SSHA}Zm9vYmFy", "$6$salt$hash", "$y$j9T$salt$hash", "x9", "a.b9"] {
+        for s in ["changeme", "password", "Fk9Q-EXAMPLE-7zW3", "{SSHA}Zm9vYmFy", "$6$salt$hash", "$y$j9T$salt$hash", "x9", "a.b9", "$a::9b", "$ab->", "on|Zx8", "&quote", "a|b"] {
             assert!(!is_placeholder(s.as_bytes()), "{s} should not be a placeholder");
         }
     }
