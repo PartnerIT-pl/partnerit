@@ -1,7 +1,7 @@
 //! The detector: one case-insensitive Aho-Corasick pass over the rule triggers, then each triggered rule's expression
 //! on the triggered line (line rules) or anchored at the trigger (block rules), then the Kubernetes rule, then the
 //! value checks and the merge of overlapping hits. [`plain`] adds the Kingfisher catalog (`catalog/mod.rs`) to it, and
-//! [`whole`] does both again on a decoded copy of the text (`decode.rs`).
+//! [`whole`] does both again on the decoded copies of the text (`decode.rs`).
 //!
 //! All expressions use the `regex` crate (finite automata, no backtracking, no look-around), so the time of one
 //! search is linear in the text it looks at. Line rules look only at one line; block rules stop at their own bounds
@@ -326,20 +326,31 @@ pub(crate) fn merge(mut hits: Vec<Hit>) -> Vec<Hit> {
     out
 }
 
-/// Every secret of a whole text: in the text as it stands ([`plain`]) and in its decoded copy (`decode.rs`).
+/// Every secret of a whole text. Where it holds UTF-16, what is inside is a text of its own, escapes included.
 pub(crate) fn whole(text: &[u8]) -> Vec<Hit> {
-    let markers = markers(text);
-    let mut decoded = Vec::new();
-    if let Some(copy) = decode::escapes(text) {
-        decoded.extend(through(text, &copy, plain(&copy.text, &self::markers(&copy.text))));
+    let own = readable(text);
+    match decode::utf16(text) {
+        Some(copy) => join(own, through(text, &copy, readable(&copy.text))),
+        None => own,
     }
-    drop_overlaps(&mut decoded, &markers);
-    join(plain(text, &markers), decoded)
 }
 
-/// The hits of a decoded copy as hits of the original `text`.
-fn through<'a>(text: &'a [u8], copy: &'a Decoded, hits: Vec<Hit>) -> impl Iterator<Item = Hit> + 'a {
-    hits.into_iter().map(|h| Hit { rule: h.rule, range: whole_characters(text, copy.original(&h.range)) })
+/// The secrets of a text in one character set: as it stands ([`plain`]) and in its copy without escapes.
+fn readable(text: &[u8]) -> Vec<Hit> {
+    let markers = markers(text);
+    let own = plain(text, &markers);
+    match decode::escapes(text) {
+        Some(copy) => join(own, through(text, &copy, plain(&copy.text, &self::markers(&copy.text)))),
+        None => own,
+    }
+}
+
+/// The hits of a decoded copy as hits of the original `text`, without those that overlap one of our markers in it.
+fn through(text: &[u8], copy: &Decoded, hits: Vec<Hit>) -> Vec<Hit> {
+    let back = |h: Hit| Hit { rule: h.rule, range: whole_characters(text, copy.original(&h.range)) };
+    let mut hits: Vec<Hit> = hits.into_iter().map(back).collect();
+    drop_marker_overlaps(text, &mut hits);
+    hits
 }
 
 /// Adds the hits of decoded copies to those of the text itself. Hits that overlap become one over all their bytes,
@@ -381,13 +392,13 @@ fn plain(text: &[u8], markers: &[Range<usize>]) -> Vec<Hit> {
     own
 }
 
-/// Scans `text` for secrets, with our own rules and the Kingfisher catalog, also in escaped form. The hits are
+/// Scans `text` for secrets, with our own rules and the Kingfisher catalog, also in escaped form and in UTF-16. The hits are
 /// sorted, do not overlap, and carry no text.
 pub fn scan(text: &str) -> Vec<Hit> {
     whole(text.as_bytes())
 }
 
-/// [`scan`] for bytes (terminal output that may not be valid UTF-8).
+/// [`scan`] for bytes (a file, terminal output that may not be valid UTF-8).
 pub fn scan_bytes(text: &[u8]) -> Vec<Hit> {
     whole(text)
 }

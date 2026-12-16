@@ -98,6 +98,13 @@ fn inputs(n: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("ampersands", [b"&lt;".to_vec(), vec![b'&'; n]].concat()),
         ("entity starts", [b"&lt;".to_vec(), repeat_to("&#x", n)].concat()),
         ("entities", repeat_to("&amp;", n)),
+        ("zeros", vec![0; n]),
+        ("utf-16", repeat_to("a\0", n)),
+        ("utf-16 starts", repeat_to("a\0b\0c\0x", n)),
+        ("utf-16 stretches", repeat_to("a\0b\0c\0d\0\r\n", n)),
+        ("utf-16 foreign", repeat_to(&format!("a\0b\0c\0d\0{}", "\u{5}\u{1}".repeat(40)), n)),
+        ("utf-16 hits", repeat_to("p\0w\0d\0=\0x\09\0Q\07\0;\0", n)),
+        ("utf-16 escapes", repeat_to("\\\0u\00\00\02\06\0", n)),
     ]
 }
 

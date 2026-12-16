@@ -42,11 +42,12 @@
 //! whether a match may still begin or grow. The catalog's rules span lines, look at neighbours up to the whole text away
 //! and depend on keywords that may follow the value, so no amount of held output would keep that promise.
 //!
-//! # Escaped text
+//! # Escaped text and UTF-16
 //!
 //! The same functions also look at a decoded copy of a text with escapes (`\uXXXX`, `\/`, HTML entities, and the other
-//! JSON escapes between double quotes; `decode.rs`), so a password in a JSON document inside a JSON string is found. The hit
-//! covers the escaped form; its number follows from those bytes, so a value that also stands unescaped in the context
+//! JSON escapes between double quotes; `decode.rs`), so a password in a JSON document inside a JSON string is found, and at one in
+//! which stretches of UTF-16LE (files written by Windows PowerShell, also after `from_utf8_lossy`) are UTF-8. The hit
+//! covers the encoded form; its number follows from those bytes, so a value that also stands unencoded in the context
 //! gets a second number. A stream is not decoded, for the reason above: an escape can be cut at every byte.
 //!
 //! # Our own rules

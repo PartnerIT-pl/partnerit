@@ -1,9 +1,9 @@
-//! Secrets written with escapes: found, hidden whole, and nothing else changes.
+//! Secrets written with escapes or in UTF-16: found, hidden whole, and nothing else changes.
 
 mod common;
 
 use common::expand;
-use partnerit_secrets::{redact, scan, CommandShell};
+use partnerit_secrets::{redact, scan, scan_bytes, CommandShell};
 
 /// The redacted text and the rules.
 fn redacted(text: &str) -> (String, Vec<&'static str>) {
@@ -110,4 +110,55 @@ fn a_command_with_an_escaped_secret_is_refused() {
     let command = r#"curl -d "{\"password\": \"Fk9Q EXAMPLE\"}" https://example.test"#;
     let found = partnerit_secrets::command_secret(command, CommandShell::Posix).unwrap();
     assert!(found.range.is_none_or(|r| command[r].contains("EXAMPLE")));
+}
+
+fn utf16(s: &str) -> Vec<u8> {
+    s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// A file of an RDP session's share as `partnerit-rdp-tools` reads it.
+fn lossy(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn a_file_of_windows_powershell_is_searched() {
+    let text = "\u{feff}Name : db\r\nPassword=Fk9Q-EXAMPLE-ż7\r\nHost : a\r\n";
+    let value = "Fk9Q-EXAMPLE-ż7";
+    let bytes = utf16(text);
+    let hits = scan_bytes(&bytes);
+    assert_eq!((hits.len(), &bytes[hits[0].range()]), (1, &utf16(value)[..]));
+    assert_eq!(redacted(&lossy(&bytes)), (lossy(&bytes).replace(&lossy(&utf16(value)), "[REDACTED:password:1]"), vec![PASSWORD]));
+}
+
+#[test]
+fn utf16_printed_in_the_middle_of_other_text_is_searched() {
+    // `Get-Content` without a byte order mark splits the lines itself and leaves the zeros of the line breaks.
+    let w = |s: &str| lossy(&utf16(s));
+    let text = format!("PS C:\\> type a.txt\r\n{}\r\n\0\r\n\0{}\r\nPS C:\\> ", w("user=a"), w("password=Fk9Q-EXAMPLE-7"));
+    assert_eq!(redacted(&text), (text.replace(&w("Fk9Q-EXAMPLE-7"), "[REDACTED:password:1]"), vec![PASSWORD]));
+    // A hit of the text next to it stays, and no line is joined to another.
+    let text = format!("password=Fk9Q-EXAMPLE-1\n{}\npassword=Fk9Q-EXAMPLE-2\n", w("password=Fk9Q-EXAMPLE-3"));
+    assert_eq!(redact(&text).text.lines().filter(|l| l.contains("[REDACTED:password:")).count(), 3);
+}
+
+#[test]
+fn json_in_utf16_is_searched_with_its_escapes() {
+    let text = r#"{"u":"https://fake:Fk9Q\u0026EXAMPLE@h/","f":"a: b\npassword: Fk9Q-EXAMPLE-7\n"}"#;
+    let w = |s: &str| lossy(&utf16(s));
+    let expected = w(text).replace(&w(r"Fk9Q\u0026EXAMPLE"), "[REDACTED:password:1]").replace(&w("Fk9Q-EXAMPLE-7"), "[REDACTED:password:2]");
+    assert_eq!(redacted(&w(text)), (expected, vec![URL, PASSWORD]));
+}
+
+/// Every entry of the corpora in UTF-16 gives the hits it gives in UTF-8, as bytes and after `from_utf8_lossy`.
+#[test]
+fn the_corpora_in_utf16() {
+    for (name, text) in common::all_texts() {
+        let expected: Vec<_> = scan(&text).iter().map(|h| (h.rule().id(), utf16(&text[h.range()]))).collect();
+        let bytes = utf16(&text);
+        let hits: Vec<_> = scan_bytes(&bytes).iter().map(|h| (h.rule().id(), bytes[h.range()].to_vec())).collect();
+        assert_eq!(hits, expected, "entry {name}");
+        let found: Vec<_> = redacted(&lossy(&bytes)).1;
+        assert_eq!(found, expected.iter().map(|e| e.0).collect::<Vec<_>>(), "entry {name}");
+    }
 }
