@@ -2,6 +2,9 @@
 //! and every rule trigger repeated many times. The time must stay linear: each input is timed at N and 2N bytes, and
 //! 2N may take at most about 2.5 times what N takes, for the whole-text scan and for the stream redactor.
 
+#[path = "common/sample.rs"]
+mod sample;
+
 use std::time::Duration;
 
 use partnerit_secrets::{scan_bytes, RedactionContext, StreamRedactor};
@@ -196,6 +199,40 @@ fn pathological_inputs_stay_linear() {
             Err(e) => panic!("scan {name}: {N} and {} bytes, more than {RATIO} times: {e}", 2 * N),
         }
     }
+}
+
+/// Every rule of the Kingfisher catalog against itself: its sample over and over, the first half of it (the start of a
+/// match that never ends) and its keyword, each on one line and at two sizes. One measurement is enough to pass. A rule that
+/// looks slow is measured as above, with larger inputs: between 16 and 32 KiB the groups of a match that spans the whole
+/// text are no longer found by the backtracking engine but by a slower one, a step of about six times that happens once
+/// (measured in a release build: 0.5, 3.2, 6.0, 12, 24, 48 ms for 16 to 512 KiB of an unfinished Facebook token).
+#[test]
+fn catalog_rules_stay_linear() {
+    const N: usize = 16 * 1024;
+    let running: std::collections::HashSet<&str> = partnerit_secrets::Rule::catalog().map(|r| r.id()).collect();
+    let definitions: Vec<_> =
+        sample::definitions().into_iter().filter(|d| running.contains(format!("text.secret.catalog.{}", d.id.replace('/', ".")).as_str())).collect();
+    assert!(definitions.len() > 400);
+    std::thread::scope(|s| {
+        for part in definitions.chunks(definitions.len().div_ceil(4)) {
+            s.spawn(move || {
+                for d in part {
+                    let Some(text) = sample::text(d).map(|t| t.replace('\n', " ")) else { continue };
+                    let half = text.char_indices().nth(text.chars().count() / 2).map_or("", |(i, _)| &text[..i]);
+                    let opened = format!("{} ", d.keyword);
+                    for (name, unit) in [("sample", text.as_str()), ("half", half), ("keyword", opened.as_str())] {
+                        let (small, large) = (repeat_to(unit, N), repeat_to(unit, 2 * N));
+                        scan(&small)();
+                        let (t1, t2) = (cpu_time(1, &mut scan(&small)), cpu_time(1, &mut scan(&large)));
+                        if t2.as_secs_f64() > t1.as_secs_f64() * RATIO {
+                            let (small, large) = (repeat_to(unit, 4 * N), repeat_to(unit, 8 * N));
+                            linear(&mut scan(&small), &mut scan(&large)).unwrap_or_else(|e| panic!("{} {name}: {e}", d.id));
+                        }
+                    }
+                }
+            });
+        }
+    });
 }
 
 #[test]

@@ -24,7 +24,7 @@ use std::ops::Range;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::detect::{engine, Hit};
+use crate::detect::{whole, Hit};
 use crate::Rule;
 
 /// The word in the marker `[REDACTED:<type>:<n>]`. The plan's table writes the marker with this word.
@@ -137,12 +137,22 @@ impl RedactionContext {
         Some(CorrelationKey(hex(&self.digest(v)[..16])))
     }
 
-    /// Redacts a whole text.
+    /// Redacts a whole text, with our own rules and the Kingfisher catalog.
     pub fn redact(&mut self, text: &str) -> Redaction {
-        let hits = engine().scan(text.as_bytes(), true);
+        self.replace(text, &whole(text.as_bytes()))
+    }
+
+    /// [`Self::redact`] with our own rules only: what [`crate::StreamRedactor`] makes of the same text. Only for tests that
+    /// compare the two.
+    #[doc(hidden)]
+    pub fn redact_own_rules(&mut self, text: &str) -> Redaction {
+        self.replace(text, &crate::scan_own_rules(text.as_bytes()))
+    }
+
+    fn replace(&mut self, text: &str, hits: &[Hit]) -> Redaction {
         let mut out = Vec::with_capacity(text.len());
         let mut rh = Vec::with_capacity(hits.len());
-        self.apply(text.as_bytes(), &hits, 0, 0, 1, &mut out, &mut rh);
+        self.apply(text.as_bytes(), hits, 0, 0, 1, &mut out, &mut rh);
         Redaction { text: into_string(out), hits: rh }
     }
 

@@ -58,7 +58,8 @@ fn redaction_speed_on_log_text() {
     }
     out += s.finish().bytes.len();
     let streamed = mb / t.elapsed().as_secs_f64();
-    assert_eq!(out, r.text.len());
+    // A stream runs our own rules only, so it is compared with those.
+    assert_eq!(out, RedactionContext::new().redact_own_rules(&text).text.len());
 
     println!(
         "redaction speed ({} build, {:.1} MB of log text, {} secrets): whole text {:.1} MB/s, stream in 4 KiB chunks {:.1} MB/s",

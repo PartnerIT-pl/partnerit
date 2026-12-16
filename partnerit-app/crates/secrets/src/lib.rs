@@ -27,7 +27,22 @@
 //! documentation ([`documented_example`]: AWS `…EXAMPLE`, the keys of the Azure emulators). Default and weak passwords (`changeme`, `password`)
 //! are reported.
 //!
-//! # Rules
+//! # Two sets of rules
+//!
+//! - **Our own** ([`Rule::all`], the table below): what administrators' files, output and commands hold.
+//! - **The Kingfisher catalog** ([`Rule::catalog`], `text.secret.catalog.…`): about 500 rules for the token and key formats of
+//!   single providers, from a pinned release of Kingfisher (<https://github.com/mongodb/kingfisher>, with rules of Betterleaks
+//!   and Veles/OSV-SCALIBR), evaluated here without the network and without Kingfisher's code; see `src/catalog/mod.rs`.
+//!   `catalog-exclusions.tsv` names the rules that do not run, with the reasons. `scripts/kingfisher-rules.sh` updates the
+//!   data.
+//!
+//! Every function that takes a whole text uses both: [`scan`], [`scan_bytes`], [`redact`], [`RedactionContext::redact`],
+//! [`command_secret`] and [`AuditRedactor`]. Where they overlap, our rule wins. [`StreamRedactor`] uses **only our own rules**:
+//! it promises that a stream gives the same result as our rules on the whole text, for which it has to know at every point
+//! whether a match may still begin or grow. The catalog's rules span lines, look at neighbours up to the whole text away
+//! and depend on keywords that may follow the value, so no amount of held output would keep that promise.
+//!
+//! # Our own rules
 //!
 //! Chosen from what an administrator's sessions show: files read with `cat`/`less` (configuration, keys, `.env`,
 //! `wp-config.php`, `.pgpass`, `.netrc`, `/etc/shadow`, unattend files), command output (`kubectl get secret -o
@@ -91,7 +106,13 @@
 //! at two sizes and fails on growth faster than linear. The benchmark test prints the throughput on generated
 //! administrator output (2026-12-08, release build: 116 MB/s for whole texts, 100 MB/s for a stream in 4 KiB chunks,
 //! peak memory 142 MiB with a 67 MB input held in memory).
+//!
+//! With the catalog (2026-12-16, release build): 1 MiB of ordinary output takes 21 ms on average, 64 KiB 1.1 ms, 4 KiB
+//! 0.06 ms; a text in which every provider's keyword stands 3 to 10 times as long. The first use loads the catalog in about
+//! 35 ms and takes 10 MiB. Expressions are compiled when a text needs them: a process that has met every rule holds about
+//! 100 MiB, and eight threads at once 160 MiB (`catalog/mod.rs`, `Compiled`).
 
+mod catalog;
 mod command;
 mod context;
 mod detect;
@@ -107,7 +128,7 @@ mod validate;
 
 pub use command::{command_secret, CommandSecret, CommandShell};
 pub use context::{marker, redact, AuditRedactor, CorrelationKey, RedactedHit, Redaction, RedactionContext, MARKER_WORD};
-pub use detect::{scan, scan_bytes, scan_without_prefilter, Hit};
+pub use detect::{scan, scan_bytes, scan_catalog_raw, scan_own_rules, scan_without_prefilter, Hit};
 pub use files::{credential_file, credential_file_in_command, CredentialFile};
 pub use incident::{Incident, Location, Occurrence, Origin, Route, State, StateError, Where, Who, REACH_UNKNOWN};
 pub use placeholder::documented_example;

@@ -29,6 +29,8 @@ pub(crate) enum Shape {
     Block { word_start: bool },
     /// The structural rule for Kubernetes `Secret` objects.
     Kubernetes,
+    /// A rule of the Kingfisher catalog (`catalog/mod.rs`). Not in [`RULES`]; its expression is in the catalog.
+    Catalog,
 }
 
 /// An extra test of the captured value, after the placeholder test.
@@ -74,17 +76,26 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// All rules, in priority order.
+    /// This crate's own rules, in priority order.
     pub fn all() -> &'static [Rule] {
         RULES
     }
 
+    /// The rules of the Kingfisher catalog that can be reported, in priority order. Only whole texts are checked with them.
+    pub fn catalog() -> impl Iterator<Item = &'static Rule> {
+        crate::catalog::catalog().reported()
+    }
+
     /// The rule with this identifier.
     pub fn by_id(id: &str) -> Option<&'static Rule> {
+        if id.starts_with(CATALOG_PREFIX) {
+            return Rule::catalog().find(|r| r.id == id);
+        }
         RULES.iter().find(|r| r.id == id)
     }
 
-    /// Stable identifier, `text.secret.<kind>.<variant>`. Safe to log: it never contains matched text.
+    /// Stable identifier: `text.secret.<kind>.<variant>`, or `text.secret.catalog.<Kingfisher's identifier>` (there with a
+    /// dot for a slash). Safe to log: it never contains matched text.
     pub fn id(&self) -> &'static str {
         self.id
     }
@@ -99,6 +110,9 @@ impl Rule {
         self.description
     }
 }
+
+/// Start of the identifiers of catalog rules.
+pub(crate) const CATALOG_PREFIX: &str = "text.secret.catalog.";
 
 const fn line(
     id: &'static str,

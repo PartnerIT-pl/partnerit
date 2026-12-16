@@ -281,7 +281,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core in progress: Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, logged in, each pass a run on the Windows 11 test VM in print mode (MCP tool call and the guard's denial of `ssh -V` in the audit log); the guard reads commands there as PowerShell, `cmd` and Git Bash lines with Windows program names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`), checked with each CLI's hook on the VM without a model run |
 | `tmux_ssh_*` | SSH in a visible session that one conversation holds at a time, prompt detection, background jobs, `su` with a password question | works on Linux (Unix targets); a takeover of the lease by the user is not built |
 | Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools, which are in progress |
-| Secret-leak control | detection, redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
+| Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
 | Audit view | what the agents and PartnerIT did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
 | Sessions panel | who holds which session, the last command, background jobs, pausing the agents to take the keyboard | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
@@ -498,7 +498,11 @@ conversation and session; a session that changed since the measurement withdraws
 as a notification and a count on Approvals; the panel never opens by itself, and the keyboard starts on Cancel.
 
 **Secrets.** `partnerit-secrets` has 54 rules for keys, tokens, passwords in configuration, URLs and command lines,
-Kubernetes `Secret` objects, Cisco and Juniper configurations, SQL account statements, Redis and PowerShell, and writes
+Kubernetes `Secret` objects, Cisco and Juniper configurations, SQL account statements, Redis and PowerShell. Next to them
+run 505 rules of the [Kingfisher](https://github.com/mongodb/kingfisher) catalog, which know the token and key formats of
+single providers (cloud, CI, payment, chat and AI services); where both find the same value, our own rule names it.
+Nothing is sent anywhere to check a finding. `catalog-exclusions.tsv` in that crate lists the catalog's rules that do not
+run, with the reasons (noise, duplicates, identifiers that are not secret, rules about file names). The detection writes
 incidents that never hold the secret. Example credentials from the providers' own documentation (AWS `…EXAMPLE`, the
 Azure emulators' keys) are not reported. Everything the SSH tools return is
 redacted; the agents' reads of credential files (private keys, `.env`, cloud credentials, `.netrc`, `.pgpass`, kube
@@ -798,6 +802,13 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
 
 PartnerIT is free software under the GNU Affero General Public License, version 3 (AGPL-3.0): see
 [`LICENSE`](LICENSE). Third-party components (for example the bundled `bd`) keep their own licences.
+
+A part of the secret detection uses the rule catalog of [Kingfisher](https://github.com/mongodb/kingfisher) (Apache-2.0,
+MongoDB), with rules from [Betterleaks](https://github.com/betterleaks/betterleaks) (MIT, Zachary Rice) and from Veles in
+[OSV-SCALIBR](https://github.com/google/osv-scalibr) (Apache-2.0, Google), converted to our own notation. Thank you to
+their authors. The notices are in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES), which is also in the packages, and next
+to the rules in `partnerit-app/crates/secrets/vendor/kingfisher/`; `scripts/kingfisher-rules.sh` takes a newer release of
+the catalog and prints what changes.
 
 The marks of the agent CLIs (`partnerit-app/ui/src/assets/cli-icons/`) are their owners' trademarks, used only to name
 each CLI. Claude Code, Copilot and OpenCode come from

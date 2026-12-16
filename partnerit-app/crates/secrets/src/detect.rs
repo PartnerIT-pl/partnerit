@@ -1,6 +1,6 @@
 //! The detector: one case-insensitive Aho-Corasick pass over the rule triggers, then each triggered rule's expression
 //! on the triggered line (line rules) or anchored at the trigger (block rules), then the Kubernetes rule, then the
-//! value checks and the merge of overlapping hits.
+//! value checks and the merge of overlapping hits. [`whole`] adds the Kingfisher catalog (`catalog/mod.rs`) to it.
 //!
 //! All expressions use the `regex` crate (finite automata, no backtracking, no look-around), so the time of one
 //! search is linear in the text it looks at. Line rules look only at one line; block rules stop at their own bounds
@@ -27,7 +27,8 @@ pub struct Hit {
 impl Hit {
     /// The rule that found it.
     pub fn rule(&self) -> &'static crate::Rule {
-        &crate::Rule::all()[self.rule as usize]
+        // A catalog rule is numbered behind our own table, so `merge` prefers ours by the number alone.
+        RULES.get(usize::from(self.rule)).unwrap_or_else(|| crate::catalog::catalog().rule(usize::from(self.rule)))
     }
 
     /// Byte range of the secret in the scanned text.
@@ -257,6 +258,13 @@ impl Engine {
 /// Removes hits that overlap a marker `[REDACTED:<type>:<n>]` already in the text, so that redacting a redacted
 /// text changes nothing (a marker's `:<type>:` would otherwise read as `key: value` to the assignment rules).
 fn drop_marker_overlaps(text: &[u8], hits: &mut Vec<Hit>) {
+    if !hits.is_empty() {
+        drop_overlaps(hits, &markers(text));
+    }
+}
+
+/// The markers in `text`, in order.
+fn markers(text: &[u8]) -> Vec<Range<usize>> {
     let prefix = format!("[{}:", crate::MARKER_WORD);
     let mut markers = Vec::new();
     let mut from = 0;
@@ -273,10 +281,15 @@ fn drop_marker_overlaps(text: &[u8], hits: &mut Vec<Hit>) {
             _ => from = s + 1,
         }
     }
-    if markers.is_empty() {
-        return;
-    }
-    hits.retain(|h| !markers.iter().any(|m| h.range.start < m.end && m.start < h.range.end));
+    markers
+}
+
+/// Removes the hits that overlap one of `ranges` (sorted, apart from each other).
+fn drop_overlaps(hits: &mut Vec<Hit>, ranges: &[Range<usize>]) {
+    hits.retain(|h| {
+        let before_end = ranges.partition_point(|r| r.start < h.range.end);
+        ranges[..before_end].last().is_none_or(|r| r.end <= h.range.start)
+    });
 }
 
 /// `<type>:<n>` with a lower-case type and a decimal number.
@@ -310,14 +323,46 @@ pub(crate) fn merge(mut hits: Vec<Hit>) -> Vec<Hit> {
     out
 }
 
-/// Scans `text` for secrets. The hits are sorted, do not overlap, and carry no text.
+/// Our own rules and the Kingfisher catalog on a whole text.
+///
+/// Where a catalog finding overlaps one of ours, ours stays as it is and the catalog's is dropped: our rules know
+/// placeholders and the text around a value, and the identifiers and markers people know do not change. Overlapping
+/// catalog findings become one hit, named by the rule the catalog ranks first.
+pub(crate) fn whole(text: &[u8]) -> Vec<Hit> {
+    let mut own = engine().scan(text, true);
+    let markers = markers(text);
+    let mut found = crate::catalog::catalog().hits(text, &markers);
+    if !found.is_empty() {
+        drop_overlaps(&mut found, &markers);
+        drop_overlaps(&mut found, &own.iter().map(Hit::range).collect::<Vec<_>>());
+        own.extend(merge(found));
+        own.sort_by_key(|h| h.range.start);
+    }
+    own
+}
+
+/// Scans `text` for secrets, with our own rules and the Kingfisher catalog. The hits are sorted, do not overlap, and
+/// carry no text.
 pub fn scan(text: &str) -> Vec<Hit> {
-    engine().scan(text.as_bytes(), true)
+    whole(text.as_bytes())
 }
 
 /// [`scan`] for bytes (terminal output that may not be valid UTF-8).
 pub fn scan_bytes(text: &[u8]) -> Vec<Hit> {
+    whole(text)
+}
+
+/// [`scan_bytes`] with our own rules only, as [`crate::StreamRedactor`] scans. Only for tests that compare with it.
+#[doc(hidden)]
+pub fn scan_own_rules(text: &[u8]) -> Vec<Hit> {
     engine().scan(text, true)
+}
+
+/// What the Kingfisher catalog alone finds, excluded rules included, before placeholders are dropped and findings merged.
+/// Only to compare with the original engine and to count what excluded rules would report.
+#[doc(hidden)]
+pub fn scan_catalog_raw(text: &[u8]) -> Vec<(&'static str, Range<usize>)> {
+    crate::catalog::catalog().raw(text)
 }
 
 /// Every line rule on every line, without the trigger prefilter. Only for tests that check that the triggers do not

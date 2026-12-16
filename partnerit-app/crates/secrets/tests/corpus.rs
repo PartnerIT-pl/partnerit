@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use partnerit_secrets::{redact, scan, scan_bytes, scan_without_prefilter, RedactionContext, Rule, StreamRedactor};
+use partnerit_secrets::{redact, scan, scan_bytes, scan_own_rules, scan_without_prefilter, RedactionContext, Rule, StreamRedactor};
 
 fn describe(text: &str, hits: &[partnerit_secrets::Hit]) -> String {
     hits.iter()
@@ -66,7 +66,7 @@ fn rule_identifiers_are_stable_and_unique() {
 #[test]
 fn prefilter_finds_what_a_full_scan_finds() {
     for (name, text) in common::all_texts() {
-        assert_eq!(scan(&text), scan_without_prefilter(text.as_bytes()), "entry {name}");
+        assert_eq!(scan_own_rules(text.as_bytes()), scan_without_prefilter(text.as_bytes()), "entry {name}");
     }
 }
 
@@ -126,8 +126,9 @@ fn stream(text: &[u8], cuts: &[usize]) -> (Vec<u8>, Vec<partnerit_secrets::Redac
     (bytes, hits)
 }
 
+/// The whole text with our own rules only: a stream does not run the Kingfisher catalog.
 fn whole(text: &str) -> (Vec<u8>, Vec<partnerit_secrets::RedactedHit>) {
-    let r = RedactionContext::with_key([9; 32]).redact(text);
+    let r = RedactionContext::with_key([9; 32]).redact_own_rules(text);
     (r.text.into_bytes(), r.hits)
 }
 

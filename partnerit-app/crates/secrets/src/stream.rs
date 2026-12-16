@@ -1,6 +1,11 @@
 //! Redaction of output that arrives in chunks (a terminal).
 //!
-//! The stream redactor emits text in segments and redacts each segment exactly as [`crate::redact`] would redact the
+//! **Only this crate's own rules** ([`crate::Rule::all`]). The Kingfisher catalog, which the functions for whole texts also use,
+//! does not run here: its rules can span lines without a known start, need another match anywhere in the text, or need a
+//! keyword that stands behind the value, so the guarantee below would not hold. "Whole-text redaction" in this file means
+//! redaction with our own rules; a token that only the catalog knows passes a stream unchanged.
+//!
+//! The stream redactor emits text in segments and redacts each segment exactly as those rules would redact the
 //! whole text, because it only cuts where no rule can look across the cut:
 //!
 //! - **At line boundaries.** Line rules look at one line; a line is emitted when its `\n` has arrived.

@@ -4146,6 +4146,7 @@ name = "partnerit-secrets"
 version = "0.2.6"
 dependencies = [
  "aho-corasick",
+ "flate2",
  "getrandom 0.3.4",
  "libc",
  "memchr",
@@ -4153,6 +4154,7 @@ dependencies = [
  "partnerit-patterns",
  "regex",
  "regex-automata",
+ "regex-syntax",
  "serde",
  "serde_json",
  "sha2 0.10.9",
