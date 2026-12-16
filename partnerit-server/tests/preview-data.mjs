@@ -163,11 +163,12 @@ const hostOf = { [S1]: [H(1), H(2)], [S2]: [H(3)], [S3]: [H(4), H(5)] }
 // ---- incidents (crates/feed/src/incidents.rs, crates/mcp/src/secret_hooks.rs) ----
 const RULES = [
   ['text.secret.password', 'password'], ['text.secret.password', 'password'], ['text.secret.token', 'token'], ['posix.secret.token', 'token'],
-  ['text.secret.private-key', 'private_key'], ['text.secret.other', 'other'],
+  ['text.secret.private-key.pem', 'private-key'], ['text.secret.github.token', 'github-token'],
 ]
 const ROUTES = [
   ['tool_result', { kind: 'tool_call', tool: 'tmux_ssh_run' }], ['tool_result', { kind: 'tool_call', tool: 'rdp_run' }], ['command', { kind: 'tool_call', tool: 'tmux_ssh_run' }],
-  ['claude_code_tool', { kind: 'agent_hook', tool: 'Bash' }], ['copilot_tool', { kind: 'agent_hook', tool: 'shell' }], ['user_prompt', { kind: 'prompt', tool: null }],
+  ['claude_code_tool', { kind: 'agent_hook', tool: 'Bash' }], ['copilot_tool', { kind: 'agent_hook', tool: 'shell' }],
+  ['codex_tool', { kind: 'agent_hook', tool: 'Bash' }], ['opencode_tool', { kind: 'agent_hook', tool: 'read' }], ['pi_tool', { kind: 'agent_hook', tool: 'bash' }], ['user_prompt', { kind: 'prompt', tool: null }],
 ]
 const REACH = ['yes', 'no', 'no', 'unknown']
 function incident(id, o) {
@@ -215,6 +216,11 @@ const incidentsA = [
       user: 'operator-a', conversation: 'conv-a-04', system: S1, host: H(1), session: 'sess-a-03', at: `2026-12-07T16:0${i}:00.000Z`, route: 'tool_result', origin: { kind: 'tool_call', tool: 'tmux_ssh_run' },
       rule, type, model: 'no', reachedHost: 'yes', disk: 'no', occurrences: 1, format,
     })),
+  // A kind of secret and a route that this server does not know (a newer application): shown as they are.
+  incident('inc-a-newer', {
+    user: 'operator-a', conversation: 'conv-a-04', system: S1, host: H(1), session: 'sess-a-03', at: '2026-12-07T16:05:00.000Z', route: 'newer_tool', origin: { kind: 'agent_hook', tool: 'read' },
+    rule: 'text.secret.newer.key', type: 'newer-key', model: 'no', reachedHost: 'yes', disk: 'no', occurrences: 1,
+  }),
   { v: 1, kind: 'incident', incident_id: 'inc-a-refused', id: 'inc-a-refused', access_token: TOKEN_VALUE },
 ]
 const incidentsA2 = incidentsOf('inc-w', 'operator-a', 12, { undecided: 1 })

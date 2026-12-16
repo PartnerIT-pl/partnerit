@@ -19,10 +19,10 @@ const { data, state, detail, busy, reload } = useApi<Page<IncidentRow>>(() => ({
   announce: (page) => (page.total ? t('incidents.found', { count: n(page.total) }) : t('incidents.empty')),
 })
 
-const options = (group: string, values: string[]) => values.map((value) => ({ value, label: label(group, value) }))
-const states = computed(() => options('incidentState', ['open', 'confirmed', 'dismissed', 'rejected']))
-const routes = computed(() => options('route', ['tool_result', 'command', 'claude_code_tool', 'copilot_tool', 'user_prompt']))
-const reach = computed(() => options('reach', ['yes', 'no', 'unknown']))
+const options = (group: string, values: readonly string[]) => values.map((value) => ({ value, label: label(group, value) }))
+const states = computed(() => options('incidentState', INCIDENT_STATES))
+const routes = computed(() => options('route', INCIDENT_ROUTES))
+const reach = computed(() => options('reach', REACH_VALUES))
 const section = computed(() => ({ label: t('nav.incidents'), views: [{ to: '/incidents', label: t('incidents.list') }, { to: '/incidents/report', label: t('incidents.report') }] }))
 const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '')}/${segment(row.incident_id)}`
 </script>
@@ -37,7 +37,7 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
         <FieldText v-model="form.from" name="from" type="date" :label="t('filters.from')" />
         <FieldText v-model="form.to" name="to" type="date" :label="t('filters.to')" />
         <FieldText v-model="form.rule" name="rule" :label="t('incidents.rule')" mono />
-        <FieldSelect v-model="form.route" name="route" :label="t('incidents.route')" :options="routes" />
+        <FieldSelect v-model="form.route" name="route" :label="t('incidents.route')" :options="routes" :span="2" />
         <FieldText v-model="form.user" name="user" :label="t('incidents.user')" />
         <FieldText v-model="form.system" name="system" :label="t('incidents.system')" :hint="t('filters.identifier')" :suggestions="systemOptions" mono :span="2" />
       </template>

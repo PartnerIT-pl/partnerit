@@ -119,6 +119,9 @@ const submitLabel = computed(() => {
 const PREFIX = /^[a-z][a-z0-9]{1,11}$/
 const AREA = /^[a-z0-9][a-z0-9_-]{0,62}$/
 
+/** A detected secret's kind in words; a kind this window does not know (a newer core's) as it is. */
+const secretKind = (kind: string) => (te(`registry.report.secrets.kinds.${kind}`) ? t(`registry.report.secrets.kinds.${kind}`) : kind)
+
 /** The rules of the registry (partnerit-systems), checked here so that the user hears about them before the application. */
 function validate(): boolean {
   errors.choice = errors.name = errors.prefix = errors.area = errors.system = ''
@@ -493,7 +496,7 @@ const rejected = computed(() => (report.value ? [...report.value.import.facts_re
               <tbody>
                 <tr v-for="(s, i) in report.import.secrets" :key="i" data-testid="attach-secret" :data-rule="s.rule">
                   <td><code>{{ s.rule }}</code></td>
-                  <td>{{ s.kind }}</td>
+                  <td>{{ secretKind(s.kind) }}</td>
                   <td><code v-if="s.key">{{ s.key }}</code><span v-else class="muted">{{ t('registry.report.secrets.noKey') }}</span></td>
                 </tr>
               </tbody>

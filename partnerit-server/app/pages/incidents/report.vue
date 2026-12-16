@@ -15,9 +15,9 @@ const { data, state, detail, reload } = useApi<IncidentSummary>(() => ({ path: '
   announce: (summary) => t('incidents.total', { count: n(summary.total) }),
 })
 
-const options = (group: string, values: string[]) => values.map((value) => ({ value, label: label(group, value) }))
-const states = computed(() => options('incidentState', ['open', 'confirmed', 'dismissed', 'rejected']))
-const routes = computed(() => options('route', ['tool_result', 'command', 'claude_code_tool', 'copilot_tool', 'user_prompt']))
+const options = (group: string, values: readonly string[]) => values.map((value) => ({ value, label: label(group, value) }))
+const states = computed(() => options('incidentState', INCIDENT_STATES))
+const routes = computed(() => options('route', INCIDENT_ROUTES))
 const section = computed(() => ({ label: t('nav.incidents'), views: [{ to: '/incidents', label: t('incidents.list') }, { to: '/incidents/report', label: t('incidents.report') }] }))
 
 const generated = ref('')
@@ -87,7 +87,7 @@ const print = () => window.print()
       </template>
       <template #more="{ form }">
         <FieldText v-model="form.rule" name="rule" :label="t('incidents.rule')" mono />
-        <FieldSelect v-model="form.route" name="route" :label="t('incidents.route')" :options="routes" />
+        <FieldSelect v-model="form.route" name="route" :label="t('incidents.route')" :options="routes" :span="2" />
         <FieldText v-model="form.user" name="user" :label="t('incidents.user')" />
         <FieldText v-model="form.system" name="system" :label="t('incidents.system')" :hint="t('filters.identifier')" :suggestions="systemOptions" mono :span="2" />
         <FieldSelect v-model="form.device" name="device" :label="t('common.device')" :options="devices" :span="2" />

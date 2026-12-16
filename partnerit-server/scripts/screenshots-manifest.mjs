@@ -229,11 +229,14 @@ export const shots = [
   { name: 'incident-format-valid', path: incident('rule=text.secret.token', (row) => row.format === 'valid'), role: 'manager', variants: [...STATE, 'pl', 'pl-dark'] },
   { name: 'incident-format-invalid', path: incident('rule=text.secret.token', (row) => row.format === 'invalid'), role: 'manager', variants: ['light', 'pl'] },
   { name: 'incident-format-expired', path: incident('rule=text.secret.jwt.token', (row) => row.format === 'expired'), role: 'manager', variants: ['light', 'pl'] },
+  { name: 'incident-newer-kind', path: incident('rule=text.secret.newer.key'), role: 'manager', variants: ['light', 'pl'] },
+  { name: 'incidents-route', path: '/incidents?route=claude_code_tool', role: 'manager', variants: ['light', 'dark', 'small', 'scale', 'pl', 'pl-dark'] },
+  { name: 'incident-route', path: incident('route=codex_tool'), role: 'manager', variants: ['light', 'dark', 'small', 'scale', 'pl', 'pl-dark'] },
   { name: 'incident-missing', path: (context) => `/incidents/${context.state.devices.a}/no-such-incident`, role: 'manager', variants: STATE },
 
   // ---- the incidents report ----
   { name: 'report', path: '/incidents/report', role: 'manager', variants: [...MAIN, 'print'] },
-  { name: 'report-period', path: '/incidents/report?from=2026-11-20&to=2026-11-30&state=confirmed', role: 'manager', variants: [...STATE, 'print'] },
+  { name: 'report-period', path: '/incidents/report?from=2026-11-20&to=2026-11-30&state=confirmed&route=claude_code_tool', role: 'manager', variants: ['pl', ...STATE, 'print'] },
   { name: 'report-empty', path: '/incidents/report?from=2020-01-01&to=2020-01-31', role: 'manager', variants: STATE },
   { name: 'report-operator', path: '/incidents/report', role: 'operatorA', variants: ['light', 'print'] },
 

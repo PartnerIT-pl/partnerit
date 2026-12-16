@@ -325,8 +325,8 @@ export function attachReport(systemId: string, name: string, secrets: boolean): 
       secrets: secrets
         ? [
             { rule: 'text.secret.password-assignment', kind: 'password', key: 'service.postfix.relay_password' },
-            { rule: 'text.secret.generic-api-key', kind: 'token', key: 'env.MAILGUN_KEY' },
-            { rule: 'text.secret.private-key', kind: 'private_key', key: null },
+            { rule: 'text.secret.generic-api-key', kind: 'api-key', key: 'env.MAILGUN_KEY' },
+            { rule: 'text.secret.private-key', kind: 'private-key', key: null },
           ]
         : [],
       truncated_values: secrets ? 2 : 0,

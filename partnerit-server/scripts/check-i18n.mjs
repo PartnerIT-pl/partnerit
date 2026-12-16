@@ -5,10 +5,13 @@
 //   3. every key the pages name literally exists (`t('a.b')`, `label: 'a.b'`), and so does at least one key under
 //      every prefix the pages build a key from (`t(`a.${x}`)`, `label('a', x)`, `group="a"`);
 //   4. every key of the catalogues is used by a page or by the server (`tServer`), so that removed interface text
-//      does not stay behind untranslated and unread.
+//      does not stay behind untranslated and unread;
+//   5. every route of an incident and every kind of secret that the application writes has a name, the same words as in
+//      the window, and the filters offer every route. This part reads partnerit-app and is left out, with a line that
+//      says so, where only the server's directory exists (the container image's build).
 //
 // Run with `npm run check:i18n`.
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -74,8 +77,31 @@ for (const key of en.keys()) {
   failures.push(`"${key}" is in the catalogues and is not used by any page`)
 }
 
+const windowUi = new URL('../../partnerit-app/ui/', import.meta.url)
+let names = 'the names of routes and kinds of secret not compared: no partnerit-app here'
+if (existsSync(windowUi)) {
+  const { incidentRoutes, secretKinds } = await import(new URL('scripts/secret-names.mjs', windowUi))
+  const routes = incidentRoutes()
+  const kinds = secretKinds()
+  const offered = /INCIDENT_ROUTES = \[([^\]]*)\]/.exec(readFileSync(join(base, 'app/utils/kinds.ts'), 'utf8'))?.[1] ?? ''
+  for (const route of routes) if (!offered.includes(`'${route}'`)) failures.push(`the route "${route}" is not in INCIDENT_ROUTES (app/utils/kinds.ts)`)
+  for (const [language, own] of [['en', en], ['pl', pl]]) {
+    const theirs = new Map(flatten(JSON.parse(readFileSync(new URL(`src/locales/${language}.json`, windowUi), 'utf8'))))
+    // The window writes a route inside a sentence, the server at the start of a cell.
+    const same = (a, b) => a?.toLowerCase() === b?.toLowerCase()
+    for (const [group, windowGroup, list] of [['route', 'audit.route', routes], ['secretType', 'registry.report.secrets.kinds', kinds]]) {
+      for (const value of list) {
+        const [here, there] = [own.get(`${group}.${value}`), theirs.get(`${windowGroup}.${value}`)]
+        if (!here) failures.push(`"${group}.${value}" is written by the application and has no name in ${language}.json`)
+        else if (!same(here, there)) failures.push(`"${group}.${value}" is "${here}" in ${language}.json and "${there}" in the window (${windowGroup})`)
+      }
+    }
+  }
+  names = `${routes.length} routes and ${kinds.length} kinds of secret named as in the window`
+}
+
 if (failures.length > 0) {
   for (const line of failures) console.error(`FAIL: ${line}`)
   process.exit(1)
 }
-console.log(`i18n OK: ${en.size} keys in both catalogues, the same placeholders, every key used and every used key present`)
+console.log(`i18n OK: ${en.size} keys in both catalogues, the same placeholders, every key used and every used key present; ${names}`)
