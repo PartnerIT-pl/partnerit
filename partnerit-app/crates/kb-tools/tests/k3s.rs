@@ -118,6 +118,82 @@ spec:
   versions: [{name: v1alpha1, served: true, storage: true, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]
 ---
 apiVersion: v1
+kind: Namespace
+metadata: {name: argocd}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: apps}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: kustomizations.kustomize.toolkit.fluxcd.io}
+spec:
+  group: kustomize.toolkit.fluxcd.io
+  names: {kind: Kustomization, plural: kustomizations, singular: kustomization}
+  scope: Namespaced
+  versions: [{name: v1, served: true, storage: true, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: gitrepositories.source.toolkit.fluxcd.io}
+spec:
+  group: source.toolkit.fluxcd.io
+  names: {kind: GitRepository, plural: gitrepositories, singular: gitrepository}
+  scope: Namespaced
+  versions: [{name: v1, served: true, storage: true, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: httproutes.gateway.networking.k8s.io, annotations: {"api-approved.kubernetes.io": "unapproved, test only"}}
+spec:
+  group: gateway.networking.k8s.io
+  names: {kind: HTTPRoute, plural: httproutes, singular: httproute}
+  scope: Namespaced
+  versions: [{name: v1, served: true, storage: true, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: fast
+  annotations: {"storageclass.kubernetes.io/is-default-class": "true"}
+provisioner: example.test/fast
+allowVolumeExpansion: true
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: archive
+  annotations: {"storageclass.kubernetes.io/is-default-class": "false\nStorageClass   evil   x   true"}
+provisioner: kubernetes.io/no-provisioner
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: nginx
+  annotations: {"ingressclass.kubernetes.io/is-default-class": "true"}
+spec: {controller: k8s.io/ingress-nginx}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: web, namespace: shop}
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: shop.example.test
+      http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}, {path: /api, pathType: Prefix, backend: {service: {name: api, port: {number: 80}}}}]}
+    - host: "*.shop.example.test"
+      http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: legacy, namespace: shop, annotations: {"kubernetes.io/ingress.class": nginx}}
+spec:
+  rules:
+    - host: old.example.test
+      http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}]}
+---
+apiVersion: v1
 kind: ServiceAccount
 metadata: {name: collector, namespace: shop}
 ---
@@ -140,6 +216,34 @@ kind: RoleBinding
 metadata: {name: viewer, namespace: shop}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
 subjects: [{kind: ServiceAccount, name: viewer, namespace: shop}]
+"#;
+
+/// Objects of the kinds that the custom resource definitions above give, applied when those exist.
+const LATER: &str = r#"
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: shop, namespace: argocd}
+spec:
+  source: {repoURL: "https://ci-user:FAKE-PASSWORD@git.example.test/shop/deploy.git?ref=main#frag", path: envs/prod, targetRevision: main}
+  syncPolicy: {automated: {selfHeal: true, prune: true}}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: shop, namespace: apps}
+spec: {path: ./apps/shop, sourceRef: {kind: GitRepository, name: infra}, suspend: true}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: infra, namespace: apps}
+spec: {url: "ssh://git@git.example.test/infra/fleet.git"}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: r1, namespace: shop}
+spec:
+  parentRefs: [{name: gw}]
+  hostnames: [api.shop.example.test]
+  rules: [{backendRefs: [{name: api, port: 80}]}]
 "#;
 
 /// A container with the objects above, and `<dir>/kubectl`; `None` after a message.
@@ -171,6 +275,9 @@ fn start(dir: &Path) -> Option<Container> {
         std::thread::sleep(Duration::from_secs(1));
     }
     c.admin(&["apply", "-f", &format!("{d}/objects.yaml")]).unwrap();
+    c.admin(&["wait", "--for=condition=established", "crd", "--all", "--timeout=60s"]).unwrap();
+    std::fs::write(dir.join("later.yaml"), LATER).unwrap();
+    c.admin(&["apply", "-f", &format!("{d}/later.yaml")]).unwrap();
     let wrapper = dir.join("kubectl");
     std::fs::write(&wrapper, format!("#!/bin/sh\nexec docker exec -e KUBERC=\"$KUBERC\" {name} kubectl \"$@\"\n")).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -268,6 +375,28 @@ async fn a_cluster_is_linked_and_collected_without_changing_it() {
     has("ns[shop].workload[deploy/web].owner", "argocd:shop");
     has("ns[shop].workload_count", "2");
     has("ns[shop-jobs].workload[cronjob/report].owner", "flux:apps/shop");
+    // K4, K7 and K8. An annotation that tries to be another storage class is no default and no class of its own.
+    has("k8s.storageclass[fast]", "example.test/fast, default, expandable");
+    has("k8s.storageclass[archive]", "kubernetes.io/no-provisioner");
+    has("k8s.ingressclass[nginx].controller", "k8s.io/ingress-nginx");
+    has("k8s.ingressclass[nginx].default", "yes");
+    has("ns[shop].gitops[argocd:shop]", "https://git.example.test/shop/deploy.git");
+    has("ns[shop].gitops[argocd:shop].path", "envs/prod");
+    has("ns[shop].gitops[argocd:shop].automated", "yes");
+    has("ns[shop].gitops[argocd:shop].self_heal", "yes");
+    has("ns[shop-jobs].gitops[flux:apps/shop]", "ssh://git.example.test/infra/fleet.git");
+    has("ns[shop-jobs].gitops[flux:apps/shop].path", "./apps/shop");
+    has("ns[shop-jobs].gitops[flux:apps/shop].suspended", "yes");
+    has("ns[shop].host[shop.example.test]", "api, web");
+    has("ns[shop].host[shop.example.test].via", "ingress/web");
+    has("ns[shop].host[shop.example.test].class", "nginx");
+    has("ns[shop].host[*.shop.example.test]", "web");
+    has("ns[shop].host[old.example.test].class", "nginx");
+    has("ns[shop].host[api.shop.example.test]", "api");
+    has("ns[shop].host[api.shop.example.test].via", "httproute/r1");
+    has("ns[shop].host[api.shop.example.test].class", "gw");
+    has("ns[shop].host_count", "4");
+    assert!(all.iter().all(|(k, _)| !k.contains("evil")), "{all:?}");
     assert_eq!(rights("demo-collector").as_deref(), Some("cluster-admin"));
 
     let r = collect("demo-viewer").await;
@@ -291,7 +420,7 @@ async fn a_cluster_is_linked_and_collected_without_changing_it() {
         }
     }
     assert!(kept.contains("kb_local_command") && kept.contains("registry.example.test/web:1.2"));
-    for never in ["FAKE-", "BEGIN CERTIFICATE", "sha256:0000", "kube-node-lease", "evil", &ca, &tokens[0], &tokens[1]] {
+    for never in ["FAKE-", "ci-user", "frag", "BEGIN CERTIFICATE", "sha256:0000", "kube-node-lease", "evil", &ca, &tokens[0], &tokens[1]] {
         assert!(!kept.contains(never), "{} is kept", &never[..never.len().min(30)]);
     }
 

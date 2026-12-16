@@ -43,6 +43,7 @@ case "$*" in
   "auth can-i"*) echo no; exit 1 ;;
   api-resources*) printf 'applications   app   argoproj.io/v1alpha1   true   Application\npods   po   v1   true   Pod\n' ;;
   "get namespaces"*) [ -f "$C/closed" ] && forbidden; printf 'namespace/shop\nnamespace/mail\nnamespace/private-other\n' ;;
+  "get storageclasses"*|"get ingressclasses"*|"get ingresses"*) echo "end 0" ;;
   "get deployments.apps"*) ns=$4; n=0
     for w in $(cat "$C/$ns" 2>/dev/null); do printf '"Deployment"\t"%s"\t"c",\t"registry.example.test/%s:1",\t%s\t\t\t\t\t\t%s\n' "$w" "$w" "$(cat "$C/argo-$w" 2>/dev/null)" "$(cat "$C/helm-$w" 2>/dev/null)"; n=$((n+1)); done; echo "end $n" ;;
   *) echo "error: unknown command" >&2; exit 1 ;;

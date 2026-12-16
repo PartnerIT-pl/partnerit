@@ -251,7 +251,7 @@ async fn a_collection_reads_the_namespaces_of_the_systems() {
     assert_eq!(w.context("prod").unwrap().rights.as_deref(), Some("mail: edit, no secrets; shop: edit, no secrets; cluster: none"));
     let mut k = keys();
     k.sort();
-    assert_eq!(k, ["ns[mail].exists", "ns[mail].workload[deploy/imap]", "ns[mail].workload_count", "ns[shop].exists", "ns[shop].workload[deploy/api]", "ns[shop].workload[deploy/web]", "ns[shop].workload_count"]);
+    assert_eq!(k, ["ns[mail].exists", "ns[mail].host_count", "ns[mail].workload[deploy/imap]", "ns[mail].workload_count", "ns[shop].exists", "ns[shop].host_count", "ns[shop].workload[deploy/api]", "ns[shop].workload[deploy/web]", "ns[shop].workload_count"]);
     let r = collect(None, false).await;
     assert!(r.outcome == "nothing_to_run" && r.commands.iter().all(|c| !c.command.contains(" list")), "{r:?}");
 

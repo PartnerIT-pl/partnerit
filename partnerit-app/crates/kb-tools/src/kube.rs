@@ -208,7 +208,8 @@ fn trouble_of(o: &LocalOutput, first: bool) -> Option<Trouble> {
         Trouble::Failed(short(line))
     } else if line.contains("(Forbidden)") {
         Trouble::NotReadable
-    } else if line.contains("(NotFound)") {
+    } else if line.contains("(NotFound)") || line.contains("the server doesn't have a resource type") {
+        // A kind that the cluster does not have (no Argo CD, no Flux, no Gateway API) is no more an error than an object that is not there.
         Trouble::NotFound
     } else if has(&["x509", "tls:"]) {
         Trouble::Failed(short(line))

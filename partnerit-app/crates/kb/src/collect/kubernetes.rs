@@ -50,10 +50,13 @@ pub const K8S_CONFIG: &str = "k8s.config";
 pub const K8S_IDENTITY: &str = "k8s.identity";
 pub const K8S_RIGHTS: &str = "k8s.rights";
 pub const K8S_API: &str = "k8s.api";
+pub const K8S_CLASSES: &str = "k8s.classes";
 pub const K8S_NAMESPACES: &str = "k8s.namespaces";
 pub const K8S_WORKLOADS: &str = "k8s.workloads";
+pub const K8S_GITOPS: &str = "k8s.gitops";
+pub const K8S_ENTRY: &str = "k8s.entry";
 
-const CLUSTER: [ClusterCollector; 6] = [
+const CLUSTER: [ClusterCollector; 9] = [
     ClusterCollector {
         id: K8S_CONFIG,
         purpose: "Names and server addresses of the contexts in the kubeconfig files; no credential and no contact with a cluster",
@@ -84,6 +87,13 @@ const CLUSTER: [ClusterCollector; 6] = [
         max_output_bytes: 128 * 1024,
     },
     ClusterCollector {
+        id: K8S_CLASSES,
+        purpose: "Storage classes and ingress classes of the cluster: which provisioner and controller serve volumes and ingresses",
+        command: "kubectl --context <context> get storageclasses.storage.k8s.io; get ingressclasses.networking.k8s.io -o go-template=<names, provisioners, controllers>",
+        timeout_secs: 10,
+        max_output_bytes: 32 * 1024,
+    },
+    ClusterCollector {
         id: K8S_NAMESPACES,
         purpose: "The number of namespaces, and whether the namespaces of the systems exist",
         command: "kubectl --context <context> get namespaces -o name",
@@ -96,6 +106,20 @@ const CLUSTER: [ClusterCollector; 6] = [
         command: "kubectl --context <context> get deployments.apps,statefulsets.apps,daemonsets.apps,cronjobs.batch -n <namespace> -o go-template=<names, images, owners>",
         timeout_secs: 15,
         max_output_bytes: 128 * 1024,
+    },
+    ClusterCollector {
+        id: K8S_GITOPS,
+        purpose: "The Argo CD applications and Flux kustomizations that own the workloads: repository, path and whether manual changes are reverted",
+        command: "kubectl --context <context> get applications.argoproj.io <name> -n <namespace>; get kustomizations.kustomize.toolkit.fluxcd.io <name> -n <namespace>; get gitrepositories.source.toolkit.fluxcd.io <name> -n <namespace> -o go-template=<names, repository, path>",
+        timeout_secs: 10,
+        max_output_bytes: 16 * 1024,
+    },
+    ClusterCollector {
+        id: K8S_ENTRY,
+        purpose: "Host names of the ingresses and HTTP routes in the namespaces of the systems: the class and the services behind them",
+        command: "kubectl --context <context> get ingresses.networking.k8s.io, httproutes.gateway.networking.k8s.io -n <namespace> -o go-template=<hosts, classes, services>",
+        timeout_secs: 10,
+        max_output_bytes: 64 * 1024,
     },
 ];
 
@@ -190,7 +214,68 @@ impl Reach<'_> {
     pub fn workloads(&self, namespace: &str) -> Vec<String> {
         self.get(&["get", "deployments.apps,statefulsets.apps,daemonsets.apps,cronjobs.batch", "-n", namespace, "--chunk-size=100", "-o", &format!("go-template={}", workload_template())])
     }
+
+    /// K4. Go templates as for [`Reach::workloads`]: a name or an annotation with a line break forges no row.
+    pub fn storage_classes(&self) -> Vec<String> {
+        self.get(&["get", "storageclasses.storage.k8s.io", "-o", &format!("go-template={STORAGE_TEMPLATE}")])
+    }
+
+    pub fn ingress_classes(&self) -> Vec<String> {
+        self.get(&["get", "ingressclasses.networking.k8s.io", "-o", &format!("go-template={INGRESS_CLASS_TEMPLATE}")])
+    }
+
+    /// K7: one Argo CD application, named by the mark of a workload.
+    pub fn application(&self, namespace: &str, name: &str) -> Vec<String> {
+        self.get(&["get", "applications.argoproj.io", name, "-n", namespace, "-o", &format!("go-template={APPLICATION_TEMPLATE}")])
+    }
+
+    /// K7: one Flux kustomization.
+    pub fn kustomization(&self, namespace: &str, name: &str) -> Vec<String> {
+        self.get(&["get", "kustomizations.kustomize.toolkit.fluxcd.io", name, "-n", namespace, "-o", &format!("go-template={KUSTOMIZATION_TEMPLATE}")])
+    }
+
+    /// K7: the repository a Flux kustomization takes its files from; `None` for a kind of source without an address that is
+    /// kept (a bucket).
+    pub fn flux_source(&self, kind: &str, namespace: &str, name: &str) -> Option<Vec<String>> {
+        let resource = match kind {
+            "GitRepository" => "gitrepositories.source.toolkit.fluxcd.io",
+            "OCIRepository" => "ocirepositories.source.toolkit.fluxcd.io",
+            _ => return None,
+        };
+        Some(self.get(&["get", resource, name, "-n", namespace, "-o", &format!("go-template={SOURCE_TEMPLATE}")]))
+    }
+
+    /// K8.
+    pub fn ingresses(&self, namespace: &str) -> Vec<String> {
+        self.get(&["get", "ingresses.networking.k8s.io", "-n", namespace, "-o", &format!("go-template={INGRESS_TEMPLATE}")])
+    }
+
+    pub fn http_routes(&self, namespace: &str) -> Vec<String> {
+        self.get(&["get", "httproutes.gateway.networking.k8s.io", "-n", namespace, "-o", &format!("go-template={ROUTE_TEMPLATE}")])
+    }
 }
+
+/// Most classes, ingresses and routes read of one cluster or namespace.
+pub const MAX_CLASSES: usize = 100;
+pub const MAX_INGRESSES: usize = 200;
+/// Most GitOps objects read of one cluster in one run (design: 10).
+pub const MAX_GITOPS: usize = 10;
+/// Most hosts kept of one namespace.
+const MAX_HOSTS: usize = 100;
+
+// Every value is printed with `%q`, on one line; `end <n>` after the rows proves that the list was not cut.
+const STORAGE_TEMPLATE: &str = r#"{{range $i, $o := .items}}{{if lt $i 100}}{{printf "%q\t%q\t" .metadata.name .provisioner}}{{with .metadata.annotations}}{{with index . "storageclass.kubernetes.io/is-default-class"}}{{printf "%q" .}}{{end}}{{end}}{{"\t"}}{{with .allowVolumeExpansion}}yes{{end}}{{"\n"}}{{end}}{{end}}end {{len .items}}{{"\n"}}"#;
+const INGRESS_CLASS_TEMPLATE: &str = r#"{{range $i, $o := .items}}{{if lt $i 100}}{{printf "%q\t%q\t" .metadata.name .spec.controller}}{{with .metadata.annotations}}{{with index . "ingressclass.kubernetes.io/is-default-class"}}{{printf "%q" .}}{{end}}{{end}}{{"\n"}}{{end}}{{end}}end {{len .items}}{{"\n"}}"#;
+// The application, its first source (`spec.source`, or the first of `spec.sources`), and the two switches of its automatic sync:
+// `auto` when `automated` is there even if it is empty, `yes` when it heals by itself.
+const APPLICATION_TEMPLATE: &str = r#"{{$s := .spec.source}}{{if not $s}}{{with .spec.sources}}{{$s = index . 0}}{{end}}{{end}}{{printf "%q\t" .metadata.name}}{{with $s}}{{with .repoURL}}{{printf "%q" .}}{{end}}{{"\t"}}{{with .path}}{{printf "%q" .}}{{end}}{{else}}{{"\t"}}{{end}}{{"\t"}}{{with .spec.syncPolicy}}{{range $k, $v := .}}{{if eq $k "automated"}}auto{{end}}{{end}}{{end}}{{"\t"}}{{with .spec.syncPolicy}}{{with .automated}}{{if .selfHeal}}yes{{end}}{{end}}{{end}}{{"\n"}}"#;
+const KUSTOMIZATION_TEMPLATE: &str = r#"{{printf "%q\t" .metadata.name}}{{with .spec.path}}{{printf "%q" .}}{{end}}{{"\t"}}{{with .spec.sourceRef}}{{with .kind}}{{printf "%q" .}}{{end}}{{"\t"}}{{with .name}}{{printf "%q" .}}{{end}}{{"\t"}}{{with .namespace}}{{printf "%q" .}}{{end}}{{else}}{{"\t\t"}}{{end}}{{"\t"}}{{with .spec.suspend}}yes{{end}}{{"\n"}}"#;
+const SOURCE_TEMPLATE: &str = r#"{{with .spec.url}}{{printf "%q" .}}{{end}}{{"\n"}}"#;
+// One row for each rule of each ingress: the ingress, the host, its class (`ingressClassName`, else the older annotation) and
+// the services behind the paths.
+const INGRESS_TEMPLATE: &str = r#"{{range $i, $o := .items}}{{if lt $i 200}}{{$ing := .}}{{range .spec.rules}}{{printf "%q\t" $ing.metadata.name}}{{with .host}}{{printf "%q" .}}{{end}}{{"\t"}}{{with $ing.spec.ingressClassName}}{{printf "%q" .}}{{else}}{{with $ing.metadata.annotations}}{{with index . "kubernetes.io/ingress.class"}}{{printf "%q" .}}{{end}}{{end}}{{end}}{{"\t"}}{{with .http}}{{range .paths}}{{with .backend.service}}{{printf "%q," .name}}{{end}}{{end}}{{end}}{{"\n"}}{{end}}{{end}}{{end}}end {{len .items}}{{"\n"}}"#;
+// One row for each route: the route, its gateways, its host names and the services behind its rules.
+const ROUTE_TEMPLATE: &str = r#"{{range $i, $o := .items}}{{if lt $i 200}}{{printf "%q\t" .metadata.name}}{{range .spec.parentRefs}}{{printf "%q," .name}}{{end}}{{"\t"}}{{range .spec.hostnames}}{{printf "%q," .}}{{end}}{{"\t"}}{{range .spec.rules}}{{range .backendRefs}}{{printf "%q," .name}}{{end}}{{end}}{{"\n"}}{{end}}{{end}}end {{len .items}}{{"\n"}}"#;
 
 /// The marks of ownership the workload template prints, in the order of its columns: annotation or label, and the name.
 const MARKS: [(&str, &str); 7] = [
@@ -558,6 +643,344 @@ fn workload(line: &str, namespace: &str, argocd: bool, out: &mut Out) -> bool {
         out.unsure(owner, Value::text(format!("argocd:{app}")));
     }
     true
+}
+
+// ---- K4
+
+/// The `end <n>` line after the rows of a list.
+fn end_mark(text: &str) -> Option<usize> {
+    text.lines().find_map(|l| l.strip_prefix("end ")?.trim().parse().ok())
+}
+
+/// The rows of a list (every line but `end <n>`), as their cells.
+fn rows(text: &str) -> impl Iterator<Item = Vec<&str>> {
+    text.lines().filter(|l| !l.is_empty() && !l.starts_with("end ")).map(|l| l.split('\t').collect())
+}
+
+/// A list that has been read as far as `end <n>` says, and no further than `max` of its objects.
+fn list_complete(text: &str, max: usize, out: &mut Out) {
+    match end_mark(text) {
+        None => out.incomplete("the end of the list is missing"),
+        Some(n) if n > max => out.incomplete(format!("only the first {max} of {n} objects were read")),
+        Some(_) => {}
+    }
+}
+
+/// A provisioner or a controller: `ebs.csi.aws.com`, `rancher.io/local-path`, `k8s.io/ingress-nginx`.
+fn driver(s: &str) -> bool {
+    word(s, b"._/-", MAX_LIST_ITEM_BYTES)
+}
+
+/// `k8s.storageclass[<name>]`: the provisioner, then `default` and `expandable` where they apply.
+pub fn parse_storage_classes(output: &str, exit_code: Option<i32>) -> ParseResult {
+    let mut out = start(K8S_CLASSES, output, exit_code);
+    for cells in rows(output) {
+        let [name, provisioner, default, expandable] = cells[..] else {
+            out.unparsed("storage class", "a row has another form; it was left out");
+            continue;
+        };
+        let (Some(name), Some(provisioner)) = (unquoted(name).filter(|n| object_name(n)), unquoted(provisioner).filter(|p| driver(p))) else {
+            out.unparsed("storage class", "a name or a provisioner has a form that is not expected; it was left out");
+            continue;
+        };
+        let mut text = provisioner.to_string();
+        if unquoted(default) == Some("true") {
+            text.push_str(", default");
+        }
+        if expandable == "yes" {
+            text.push_str(", expandable");
+        }
+        out.read(format!("k8s.storageclass[{name}]"), Value::text(text));
+    }
+    list_complete(output, MAX_CLASSES, &mut out);
+    finish(K8S_CLASSES, out, Vec::new())
+}
+
+/// `k8s.ingressclass[<name>].controller`, and `.default` for the class that serves an ingress without a class.
+pub fn parse_ingress_classes(output: &str, exit_code: Option<i32>) -> ParseResult {
+    let mut out = start(K8S_CLASSES, output, exit_code);
+    for cells in rows(output) {
+        let [name, controller, default] = cells[..] else {
+            out.unparsed("ingress class", "a row has another form; it was left out");
+            continue;
+        };
+        let (Some(name), Some(controller)) = (unquoted(name).filter(|n| object_name(n)), unquoted(controller).filter(|c| driver(c))) else {
+            out.unparsed("ingress class", "a name or a controller has a form that is not expected; it was left out");
+            continue;
+        };
+        out.read(format!("k8s.ingressclass[{name}].controller"), Value::text(controller));
+        if unquoted(default) == Some("true") {
+            out.read(format!("k8s.ingressclass[{name}].default"), Value::Bool(true));
+        }
+    }
+    list_complete(output, MAX_CLASSES, &mut out);
+    finish(K8S_CLASSES, out, Vec::new())
+}
+
+// ---- K7
+
+/// Which tool owns a workload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitopsTool {
+    Argo,
+    Flux,
+}
+
+/// An Argo CD application or a Flux kustomization that some workload names as its owner (`ns[..].workload[..].owner`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitopsTarget {
+    /// The owner as the workload fact says it: `argocd:shop`, `flux:apps/shop`. It stands in the key of the fact.
+    pub label: String,
+    pub tool: GitopsTool,
+    /// The namespace the object lives in. Argo CD's is not in a workload's mark (it is the application's own): `argocd`,
+    /// the default of an installation, unless the mark has the form `<namespace>_<name>` [assumption: that is how Argo CD
+    /// writes an application of another namespace].
+    pub namespace: String,
+    pub name: String,
+    /// The namespaces of the systems with a workload that it owns.
+    pub used_in: Vec<String>,
+}
+
+/// The objects named by the owners of the workloads, at most [`MAX_GITOPS`], and how many were left out. `owners`:
+/// (namespace of the workload, the owner fact's value). Helm releases, and a Flux release of Helm, name no object here.
+pub fn gitops_targets(owners: &[(String, String)]) -> (Vec<GitopsTarget>, usize) {
+    let mut found: std::collections::BTreeMap<String, GitopsTarget> = Default::default();
+    for (ns, owner) in owners {
+        let Some((tool, rest)) = owner.split_once(':') else { continue };
+        let (tool, namespace, name) = match tool {
+            "argocd" => match rest.split_once('_') {
+                Some((n, a)) if object_name(n) && object_name(a) => (GitopsTool::Argo, n, a),
+                _ if object_name(rest) => (GitopsTool::Argo, "argocd", rest),
+                _ => continue,
+            },
+            "flux" => match rest.split_once('/') {
+                Some((n, k)) if object_name(n) && object_name(k) => (GitopsTool::Flux, n, k),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let t = found.entry(owner.clone()).or_insert_with(|| GitopsTarget { label: owner.clone(), tool, namespace: namespace.into(), name: name.into(), used_in: Vec::new() });
+        if !t.used_in.contains(ns) {
+            t.used_in.push(ns.clone());
+        }
+    }
+    let total = found.len();
+    (found.into_values().take(MAX_GITOPS).collect(), total.saturating_sub(MAX_GITOPS))
+}
+
+/// What the cluster says about one object.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitopsObject {
+    pub repository: Option<String>,
+    pub path: Option<String>,
+    /// Argo CD: the application syncs by itself (`automated` is set).
+    pub automated: Option<bool>,
+    /// Argo CD: manual changes are reverted (`selfHeal`).
+    pub self_heal: Option<bool>,
+    /// Flux: the kustomization does not reconcile at the moment.
+    pub suspended: Option<bool>,
+    /// Flux: where the files come from, to be read next (`kind`, `namespace`, `name`).
+    pub source: Option<(String, String, String)>,
+}
+
+/// The address of a repository without user information, query and fragment. `https://user:pw@git.example.test/a/b.git?x=1`
+/// becomes `https://git.example.test/a/b.git`, `git@git.example.test:a/b.git` becomes `git.example.test:a/b.git`. `None` for
+/// what is no address or still looks like a secret.
+pub fn repository_url(s: &str) -> Option<String> {
+    let s = s.trim();
+    if s.is_empty() || s.len() > 300 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let s = s.split(['?', '#']).next().unwrap_or("");
+    let shown = match s.split_once("://") {
+        Some((scheme, rest)) => {
+            if !["https", "http", "ssh", "git", "oci"].contains(&scheme) {
+                return None;
+            }
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            format!("{scheme}://{}{}{path}", authority.rsplit_once('@').map_or(authority, |(_, h)| h), if path.is_empty() { "" } else { "/" })
+        }
+        // `git@host:path`
+        None => {
+            let rest = s.rsplit_once('@').map_or(s, |(_, r)| r);
+            let (host, path) = rest.split_once(':')?;
+            if !word(path, b"._~/%+-", 250) || !word(host, b".-_", 253) {
+                return None;
+            }
+            rest.to_string()
+        }
+    };
+    let host_ok = shown.split_once("://").map_or(true, |(_, r)| r.split('/').next().is_some_and(|h| !h.is_empty() && !h.contains('@')));
+    (host_ok && shown.len() <= 300 && partnerit_secrets::scan(&shown).is_empty()).then_some(shown)
+}
+
+fn path_text(s: &str) -> Option<String> {
+    let t = unquoted(s)?;
+    (!t.is_empty() && t.len() <= 200 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._~+%-=@".contains(&b))).then(|| t.to_string())
+}
+
+/// The row of [`Reach::application`]; `None` when it is not the object that was asked for.
+pub fn parse_application(output: &str, name: &str) -> Option<GitopsObject> {
+    let line = output.lines().next()?;
+    let [n, repo, path, auto, heal] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
+    (unquoted(n) == Some(name)).then(|| GitopsObject { repository: unquoted(repo).and_then(repository_url), path: path_text(path), automated: Some(auto == "auto"), self_heal: Some(heal == "yes"), ..GitopsObject::default() })
+}
+
+/// The row of [`Reach::kustomization`].
+pub fn parse_kustomization(output: &str, name: &str, namespace: &str) -> Option<GitopsObject> {
+    let line = output.lines().next()?;
+    let [n, path, kind, source, source_ns, suspended] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
+    if unquoted(n) != Some(name) {
+        return None;
+    }
+    let source = match (unquoted(kind), unquoted(source).filter(|s| object_name(s))) {
+        (Some(k), Some(s)) if word(k, b"", 40) => Some((k.to_string(), unquoted(source_ns).filter(|n| object_name(n)).unwrap_or(namespace).to_string(), s.to_string())),
+        _ => None,
+    };
+    Some(GitopsObject { path: path_text(path), suspended: Some(suspended == "yes"), source, ..GitopsObject::default() })
+}
+
+/// The address in the output of [`Reach::flux_source`].
+pub fn parse_source(output: &str) -> Option<String> {
+    unquoted(output.lines().next()?).and_then(repository_url)
+}
+
+/// An object that was read, or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitopsRead {
+    pub target: GitopsTarget,
+    /// `None`: it was not read (missing, not allowed, or the cluster did not answer); its facts stay as they were.
+    pub object: Option<GitopsObject>,
+}
+
+/// `ns[<ns>].gitops[<owner>]` (the repository, or `unknown`), `.path`, `.automated` and `.self_heal` of Argo CD, `.suspended` of
+/// Flux, in each namespace that has a workload the object owns. `complete`: every object was read.
+pub fn gitops_result(reads: &[GitopsRead], complete: bool, secrets: Vec<SecretHit>) -> ParseResult {
+    let mut out = Out::default();
+    for r in reads {
+        let Some(o) = &r.object else { continue };
+        for ns in &r.target.used_in {
+            let key = format!("ns[{ns}].gitops[{}]", r.target.label);
+            if key.len() + ".self_heal".len() > MAX_KEY_BYTES {
+                out.unparsed("gitops", "a name is too long; it was left out");
+                continue;
+            }
+            out.read(key.clone(), Value::text(o.repository.clone().unwrap_or_else(|| "unknown".into())));
+            if let Some(p) = &o.path {
+                out.read(format!("{key}.path"), Value::text(p.clone()));
+            }
+            for (field, v) in [("automated", o.automated), ("self_heal", o.self_heal), ("suspended", o.suspended)] {
+                if let Some(v) = v {
+                    out.read(format!("{key}.{field}"), Value::Bool(v));
+                }
+            }
+        }
+    }
+    if !complete {
+        out.incomplete("some objects were not read");
+    }
+    finish(K8S_GITOPS, out, secrets)
+}
+
+// ---- K8
+
+/// A host name, also `*.example.test`.
+fn host_name(s: &str) -> bool {
+    object_name(s.strip_prefix("*.").unwrap_or(s))
+}
+
+#[derive(Default)]
+struct Entry {
+    via: String,
+    class: Option<String>,
+    services: BTreeSet<String>,
+}
+
+/// The `"a","b",` of a cell.
+fn quoted_list<'a>(cell: &'a str) -> impl Iterator<Item = &'a str> {
+    cell.split_terminator(',').filter_map(unquoted)
+}
+
+/// What a command for [`parse_entries`] gave.
+#[derive(Debug, Clone, Copy)]
+pub enum Source<'a> {
+    /// The output and the exit code.
+    Output(&'a str, Option<i32>),
+    /// The cluster has no such kind of object.
+    Absent,
+    /// The command did not give an answer (not allowed, or the cluster did not answer).
+    Unread,
+}
+
+/// `ns[<ns>].host[<host>]` (the services behind it), `.via` (`ingress/<name>` or `httproute/<name>`) and `.class` (the ingress class
+/// or the gateway), and `ns[<ns>].host_count`, from the output of [`Reach::ingresses`] and [`Reach::http_routes`] of one namespace.
+pub fn parse_entries(ingresses: Source, routes: Source, namespace: &str) -> ParseResult {
+    let mut out = Out::default();
+    let mut secrets = Vec::new();
+    let mut hosts: std::collections::BTreeMap<String, Entry> = Default::default();
+    for (source, is_route) in [(ingresses, false), (routes, true)] {
+        let (output, exit_code) = match source {
+            Source::Absent => continue,
+            Source::Unread => {
+                out.incomplete(if is_route { "the HTTP routes could not be read" } else { "the ingresses could not be read" });
+                continue;
+            }
+            Source::Output(o, e) => (o, e),
+        };
+        let (text, hits) = redacted(output);
+        secrets.extend(hits);
+        if cluster_collector(K8S_ENTRY).is_some_and(|c| output.len() >= c.max_output_bytes) {
+            out.incomplete("the output reached its bound and was probably cut");
+        }
+        if let Some(code) = exit_code.filter(|c| *c != 0) {
+            out.incomplete(format!("the command ended with exit code {code}"));
+        }
+        for cells in rows(&text) {
+            let Some((name, host_cells, class, services)) = (match (&cells[..], is_route) {
+                ([name, class, hosts, services], true) => unquoted(name).map(|n| (n, hosts.to_string(), quoted_list(class).next().map(str::to_string), *services)),
+                ([name, host, class, services], false) => unquoted(name).map(|n| (n, host.to_string(), unquoted(class).map(str::to_string), *services)),
+                _ => None,
+            }) else {
+                out.unparsed("entry", "a row has another form; it was left out");
+                continue;
+            };
+            if !object_name(name) {
+                out.unparsed("entry", "a name has a form that is not expected; it was left out");
+                continue;
+            }
+            let list: Vec<&str> = if is_route { quoted_list(&host_cells).collect() } else { unquoted(&host_cells).into_iter().collect() };
+            for host in list.into_iter().filter(|h| host_name(h)) {
+                if hosts.len() >= MAX_HOSTS && !hosts.contains_key(host) {
+                    out.incomplete(format!("only {MAX_HOSTS} host names are kept"));
+                    continue;
+                }
+                let e = hosts.entry(host.to_string()).or_insert_with(|| Entry { via: format!("{}/{name}", if is_route { "httproute" } else { "ingress" }), class: class.clone().filter(|c| object_name(c)), ..Entry::default() });
+                e.services.extend(quoted_list(services).filter(|s| object_name(s)).map(str::to_string));
+            }
+        }
+        match end_mark(&text) {
+            None => out.incomplete("the end of the list is missing"),
+            Some(n) if n > MAX_INGRESSES => out.incomplete(format!("only the first {MAX_INGRESSES} of {n} objects were read")),
+            Some(_) => {}
+        }
+    }
+    for (host, e) in &hosts {
+        let key = format!("ns[{namespace}].host[{host}]");
+        if key.len() + ".class".len() > MAX_KEY_BYTES {
+            out.unparsed("entry", "a host name is too long; it was left out");
+            continue;
+        }
+        out.read(key.clone(), if e.services.is_empty() { Value::text("no service") } else { Value::List(e.services.iter().take(16).cloned().collect()) });
+        out.read(format!("{key}.via"), Value::text(e.via.clone()));
+        if let Some(c) = &e.class {
+            out.read(format!("{key}.class"), Value::text(c.clone()));
+        }
+    }
+    // A count of what was read, so a namespace that was added since has no count yet.
+    if out.incomplete.is_none() {
+        out.read(format!("ns[{namespace}].host_count"), Value::Int(hosts.len() as i64));
+    }
+    finish(K8S_ENTRY, out, secrets)
 }
 
 // ---- shared

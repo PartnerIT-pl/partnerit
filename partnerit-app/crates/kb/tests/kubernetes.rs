@@ -22,6 +22,14 @@ fn every_command() -> Vec<Vec<String>> {
         REACH.api_resources(),
         REACH.namespaces(),
         REACH.workloads("shop"),
+        REACH.storage_classes(),
+        REACH.ingress_classes(),
+        REACH.application("argocd", "shop"),
+        REACH.kustomization("apps", "shop"),
+        REACH.flux_source("GitRepository", "apps", "infra").unwrap(),
+        REACH.flux_source("OCIRepository", "apps", "infra").unwrap(),
+        REACH.ingresses("shop"),
+        REACH.http_routes("shop"),
     ]
 }
 
@@ -202,4 +210,127 @@ fn a_run_takes_away_only_what_it_looked_at() {
     assert!(has(&kb, "ns[mail].workload[deploy/imap]") && has(&kb, "ns[shop].workload[deploy/api]") && !has(&kb, "ns[shop].workload[deploy/web]"));
     let command = kb.facts(HOST_A)[0].command.clone();
     assert!(command.contains("-n <namespace>"), "the stored command names no namespace: {command}");
+}
+
+// ---- K4, K7, K8: what the templates print on k3s 1.37.3 (names replaced), and what the parsers make of it
+
+const STORAGE: &str = concat!("\"archive\"\t\"kubernetes.io/no-provisioner\"\t\"false\\nStorageClass   evil   x   true\"\t\n", "\"fast\"\t\"example.test/fast\"\t\"true\"\tyes\n", "end 2\n");
+const INGRESS_CLASSES: &str = "\"nginx\"\t\"k8s.io/ingress-nginx\"\t\"true\"\n\"other\"\t\"example.test/other\"\t\nend 2\n";
+
+#[test]
+fn classes_are_provisioners_and_controllers() {
+    let r = k8s::parse_storage_classes(STORAGE, Some(0));
+    assert!(r.complete, "{:?}", r.unparsed);
+    assert_eq!(keys(&r), ["k8s.storageclass[archive]", "k8s.storageclass[fast]"]);
+    assert_eq!(value(&r, "k8s.storageclass[fast]"), Some(&Value::text("example.test/fast, default, expandable")));
+    assert_eq!(value(&r, "k8s.storageclass[archive]"), Some(&Value::text("kubernetes.io/no-provisioner")), "an annotation with a line break is no default");
+    assert!(!format!("{r:?}").contains("evil"));
+    let c = k8s::parse_ingress_classes(INGRESS_CLASSES, Some(0));
+    assert!(c.complete);
+    assert_eq!(keys(&c), ["k8s.ingressclass[nginx].controller", "k8s.ingressclass[nginx].default", "k8s.ingressclass[other].controller"]);
+    // A cluster without classes is an ordinary one; half a list, a refused list and a row of another form are not.
+    assert!(k8s::parse_storage_classes("end 0\n", Some(0)).complete);
+    assert!(!k8s::parse_storage_classes("", Some(1)).complete);
+    assert!(!k8s::parse_storage_classes(STORAGE.strip_suffix("end 2\n").unwrap(), Some(0)).complete);
+    assert!(!k8s::parse_storage_classes(&STORAGE.replace("end 2", "end 900"), Some(0)).complete);
+    let odd = k8s::parse_storage_classes("\"Evil Name\"\t\"p\"\t\t\nend 1\n", Some(0));
+    assert!(odd.facts.is_empty() && !odd.unparsed.is_empty());
+}
+
+#[test]
+fn the_owners_name_the_objects_to_read() {
+    let owners: Vec<(String, String)> = [("shop", "argocd:shop"), ("shop-jobs", "argocd:shop"), ("shop", "flux:apps/shop"), ("shop", "helm:cache"), ("shop", "flux-helm:apps/rel"), ("shop", "argocd:team_billing"), ("shop", "argocd:Bad Name"), ("shop", "flux:no-slash")]
+        .into_iter()
+        .map(|(n, o)| (n.to_string(), o.to_string()))
+        .collect();
+    let (targets, left_out) = k8s::gitops_targets(&owners);
+    assert_eq!(left_out, 0);
+    let t = |label: &str| targets.iter().find(|t| t.label == label).map(|t| (t.namespace.as_str(), t.name.as_str(), t.used_in.clone()));
+    assert_eq!(t("argocd:shop"), Some(("argocd", "shop", vec!["shop".into(), "shop-jobs".into()])));
+    assert_eq!(t("flux:apps/shop"), Some(("apps", "shop", vec!["shop".into()])));
+    assert_eq!(t("argocd:team_billing"), Some(("team", "billing", vec!["shop".into()])));
+    assert_eq!(targets.len(), 3, "Helm releases name no object, and a name of another form is not read");
+    let many: Vec<(String, String)> = (0..25).map(|i| ("shop".to_string(), format!("argocd:app{i:02}"))).collect();
+    let (targets, left_out) = k8s::gitops_targets(&many);
+    assert_eq!((targets.len(), left_out), (k8s::MAX_GITOPS, 15));
+}
+
+#[test]
+fn repositories_lose_what_is_not_an_address() {
+    for (from, to) in [
+        ("https://ci-user:FAKE-PASSWORD@git.example.test/shop/deploy.git?ref=main#frag", Some("https://git.example.test/shop/deploy.git")),
+        ("ssh://git@git.example.test:2222/infra/fleet.git", Some("ssh://git.example.test:2222/infra/fleet.git")),
+        ("git@git.example.test:shop/deploy.git", Some("git.example.test:shop/deploy.git")),
+        ("oci://registry.example.test/charts/shop", Some("oci://registry.example.test/charts/shop")),
+        ("https://git.example.test", Some("https://git.example.test")),
+        ("file:///etc/passwd", None),
+        ("javascript:alert(1)", None),
+        ("two words", None),
+        ("", None),
+    ] {
+        assert_eq!(k8s::repository_url(from).as_deref(), to, "{from}");
+    }
+    let token = fake_token();
+    assert_eq!(k8s::repository_url(&format!("https://git.example.test/{token}")), None, "what looks like a secret is not kept");
+}
+
+#[test]
+fn an_argo_application_and_a_flux_kustomization() {
+    let app = "\"shop\"\t\"https://ci-user:FAKE-PASSWORD@git.example.test/shop/deploy.git?ref=main\"\t\"envs/prod\"\tauto\tyes\n";
+    let o = k8s::parse_application(app, "shop").unwrap();
+    assert_eq!((o.repository.as_deref(), o.path.as_deref(), o.automated, o.self_heal), (Some("https://git.example.test/shop/deploy.git"), Some("envs/prod"), Some(true), Some(true)));
+    assert!(k8s::parse_application(app, "other").is_none(), "another object than the one asked for");
+    let manual = k8s::parse_application("\"shop\"\t\t\t\t\n", "shop").unwrap();
+    assert_eq!((manual.repository, manual.path, manual.automated, manual.self_heal), (None, None, Some(false), Some(false)));
+    assert!(k8s::parse_application("not a row", "shop").is_none());
+
+    let kz = "\"shop\"\t\"./apps/shop\"\t\"GitRepository\"\t\"infra\"\t\t\n";
+    let o = k8s::parse_kustomization(kz, "shop", "apps").unwrap();
+    assert_eq!((o.path.as_deref(), o.suspended, o.source.clone()), (Some("./apps/shop"), Some(false), Some(("GitRepository".into(), "apps".into(), "infra".into()))));
+    assert_eq!(k8s::parse_kustomization("\"shop\"\t\t\t\t\t\"yes\"\n".replace("\"yes\"", "yes").as_str(), "shop", "apps").unwrap().suspended, Some(true));
+    assert_eq!(k8s::parse_source("\"ssh://git@git.example.test/infra/fleet.git\"\n").as_deref(), Some("ssh://git.example.test/infra/fleet.git"));
+    assert_eq!(k8s::parse_source("\n"), None);
+
+    // The facts: in each namespace that has a workload of the object. An object that was not read adds none.
+    let (targets, _) = k8s::gitops_targets(&[("shop".into(), "argocd:shop".into()), ("jobs".into(), "flux:apps/shop".into())]);
+    let reads: Vec<k8s::GitopsRead> = targets.into_iter().map(|target| k8s::GitopsRead { object: if target.label.starts_with("flux") { None } else { k8s::parse_application(app, "shop") }, target }).collect();
+    let r = k8s::gitops_result(&reads, false, vec![]);
+    assert!(!r.complete);
+    assert_eq!(keys(&r), ["ns[shop].gitops[argocd:shop]", "ns[shop].gitops[argocd:shop].path", "ns[shop].gitops[argocd:shop].automated", "ns[shop].gitops[argocd:shop].self_heal"]);
+    assert!(!format!("{r:?}").contains("FAKE-PASSWORD"));
+}
+
+/// The rows of two ingresses, one of them with a host of its own and a service that is named like a row: the cells are quoted.
+const INGRESSES: &str = concat!(
+    "\"web\"\t\"shop.example.test\"\t\"nginx\"\t\"web\",\"api\",\n",
+    "\"web\"\t\"*.shop.example.test\"\t\"nginx\"\t\"web\",\n",
+    "\"legacy\"\t\"old.example.test\"\t\"nginx\"\t\"web\",\n",
+    "\"tcp\"\t\"\"\t\t\n",
+    "end 3\n"
+);
+const ROUTES: &str = "\"r1\"\t\"gw\",\t\"api.shop.example.test\",\t\"api\",\n\"r2\"\t\t\"shop.example.test\",\t\"other\",\nend 2\n";
+
+#[test]
+fn hosts_come_from_ingresses_and_routes() {
+    use k8s::Source::{Absent, Output, Unread};
+    let r = k8s::parse_entries(Output(INGRESSES, Some(0)), Output(ROUTES, Some(0)), "shop");
+    assert!(r.complete, "{:?}", r.unparsed);
+    let host = |h: &str| format!("ns[shop].host[{h}]");
+    assert_eq!(value(&r, &host("shop.example.test")), Some(&Value::List(vec!["api".into(), "other".into(), "web".into()])), "the ingress wins the host, and the route adds its service");
+    assert_eq!(value(&r, &(host("shop.example.test") + ".via")), Some(&Value::text("ingress/web")));
+    assert_eq!(value(&r, &(host("shop.example.test") + ".class")), Some(&Value::text("nginx")));
+    assert_eq!(value(&r, &host("api.shop.example.test")), Some(&Value::List(vec!["api".into()])));
+    assert_eq!(value(&r, &(host("api.shop.example.test") + ".via")), Some(&Value::text("httproute/r1")));
+    assert_eq!(value(&r, &(host("api.shop.example.test") + ".class")), Some(&Value::text("gw")));
+    assert_eq!(value(&r, "ns[shop].host_count"), Some(&Value::Int(4)), "a rule without a host has no name");
+    // No Gateway API is an ordinary cluster; a list that could not be read leaves no count, and nothing is marked gone.
+    let plain = k8s::parse_entries(Output(INGRESSES, Some(0)), Absent, "shop");
+    assert!(plain.complete && value(&plain, "ns[shop].host[api.shop.example.test]").is_none());
+    for r in [k8s::parse_entries(Output(INGRESSES, Some(0)), Unread, "shop"), k8s::parse_entries(Unread, Absent, "shop"), k8s::parse_entries(Output(INGRESSES, Some(1)), Absent, "shop"), k8s::parse_entries(Output(INGRESSES.strip_suffix("end 3\n").unwrap(), Some(0)), Absent, "shop")] {
+        assert!(!r.complete && value(&r, "ns[shop].host_count").is_none());
+    }
+    let empty = k8s::parse_entries(Output("end 0\n", Some(0)), Absent, "shop");
+    assert!(empty.complete && keys(&empty) == ["ns[shop].host_count"]);
+    let odd = k8s::parse_entries(Output("\"web\"\t\"Evil Host\"\t\t\nend 1\n", Some(0)), Absent, "shop");
+    assert!(odd.facts.iter().all(|f| !f.key.contains("Evil")));
 }

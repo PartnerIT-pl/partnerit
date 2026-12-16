@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use partnerit_audit::{Context, Event};
-use partnerit_kb::{kubernetes as k8s, BindingInput, ParseResult, RunOutcome, Versions};
+use partnerit_kb::{kubernetes as k8s, BindingInput, ParseResult, RunOutcome, Value, Versions};
 use partnerit_systems::{Adder, AmbiguityReason, ClusterAddition, ClusterEvidence, ClusterObservation, Host, Provider, RecordKind};
 use serde::Serialize;
 use serde_json::json;
@@ -540,6 +540,8 @@ impl KnowledgeLayer {
         let facts: BTreeSet<String> = self.kb.facts(&cluster.id).into_iter().map(|f| f.key).collect();
         let rights = self.linked_contexts_of(cluster).into_iter().find(|l| l.config == c.config && l.context == c.context.name).and_then(|l| l.rights);
         let mut notes: Vec<String> = Vec::new();
+        // The GitOps objects are the ones the workloads name as their owners, so they are read again with the workloads.
+        let mut workloads_read = false;
 
         for def in partnerit_kb::cluster_collectors().iter().filter(|d| !matches!(d.id, k8s::K8S_CONFIG | k8s::K8S_IDENTITY)) {
             if req.collectors.as_ref().is_some_and(|l| !l.iter().any(|x| x == def.id)) {
@@ -554,6 +556,8 @@ impl KnowledgeLayer {
             let known = match def.id {
                 k8s::K8S_RIGHTS => rights.as_ref().is_some_and(|r| r == "cluster-admin" || wanted.iter().all(|n| part(r, n).is_some())),
                 k8s::K8S_WORKLOADS => wanted.iter().all(|n| facts.contains(&format!("ns[{n}].workload_count"))),
+                k8s::K8S_ENTRY => wanted.iter().all(|n| facts.contains(&format!("ns[{n}].host_count"))),
+                k8s::K8S_GITOPS => !workloads_read,
                 k8s::K8S_NAMESPACES => wanted.iter().all(|n| facts.contains(&format!("ns[{n}].exists"))),
                 _ => true,
             };
@@ -590,6 +594,10 @@ impl KnowledgeLayer {
                     }
                     a => fail(&mut entry, a.and_then(|a| a.trouble).as_ref()),
                 },
+                k8s::K8S_CLASSES => self.read_classes(run, &reach, cluster, &mut entry).await,
+                k8s::K8S_GITOPS | k8s::K8S_ENTRY if wanted.is_empty() => entry = CollectorReport::new(def.id, Status::Skipped, Some("no system of this cluster names its namespaces".into())),
+                k8s::K8S_GITOPS => self.read_gitops(run, &reach, cluster, &wanted, &all, whole, &mut entry).await,
+                k8s::K8S_ENTRY => self.read_entries(run, &reach, cluster, &wanted, &all, whole, &mut entry).await,
                 _ => {
                     if no_scope {
                         notes.push("Workloads are read only in the namespaces of a system: name the system's namespaces first.".into());
@@ -628,6 +636,7 @@ impl KnowledgeLayer {
                 }
             }
             entry.seconds = seconds(t0);
+            workloads_read |= def.id == k8s::K8S_WORKLOADS && entry.status == Status::Run;
             report.collectors.push(entry);
         }
         let count = |s: Status| report.collectors.iter().filter(|c| c.status == s).count();
@@ -649,6 +658,129 @@ impl KnowledgeLayer {
         for n in notes {
             report.message.push(' ');
             report.message.push_str(&n);
+        }
+    }
+
+    /// K4: the storage classes and the ingress classes, two commands of which one may be closed to the account.
+    async fn read_classes(&self, run: &mut Run<'_>, reach: &k8s::Reach<'_>, cluster: &Host, entry: &mut CollectorReport) {
+        let mut parsed = ParseResult { collector: k8s::K8S_CLASSES.into(), complete: true, facts: vec![], unparsed: vec![], secrets: vec![] };
+        let (mut storage, mut ingress) = (false, false);
+        let mut trouble = None;
+        for (args, is_storage) in [(reach.storage_classes(), true), (reach.ingress_classes(), false)] {
+            let Some(a) = run.ask(self, k8s::K8S_CLASSES, args).await else { break };
+            if a.trouble.is_some() {
+                trouble = trouble.or(a.trouble);
+                continue;
+            }
+            let one = if is_storage { k8s::parse_storage_classes(&a.out.stdout, a.out.exit_code) } else { k8s::parse_ingress_classes(&a.out.stdout, a.out.exit_code) };
+            *(if is_storage { &mut storage } else { &mut ingress }) = one.complete;
+            parsed.facts.extend(one.facts);
+            parsed.unparsed.extend(one.unparsed);
+        }
+        if !storage && !ingress {
+            return fail(entry, trouble.as_ref().or(run.stopped.as_ref()));
+        }
+        parsed.complete = storage && ingress;
+        self.file(run.by, cluster, &parsed, Some(0), &|k| (storage && k.starts_with("k8s.storageclass[")) || (ingress && k.starts_with("k8s.ingressclass[")), entry);
+        if let (None, Some(t)) = (&entry.reason, &trouble) {
+            entry.reason = Some(match t {
+                Trouble::NotReadable => "not_readable: the account of this context may not read one kind of class".into(),
+                t => t.message(),
+            });
+        }
+    }
+
+    /// K7: the Argo CD applications and Flux kustomizations that the workloads of the namespaces name as their owners.
+    #[allow(clippy::too_many_arguments)]
+    async fn read_gitops(&self, run: &mut Run<'_>, reach: &k8s::Reach<'_>, cluster: &Host, wanted: &[String], all: &[String], whole: bool, entry: &mut CollectorReport) {
+        let owners: Vec<(String, String)> = self
+            .kb
+            .facts(&cluster.id)
+            .into_iter()
+            .filter(|f| f.key.contains(".workload[") && f.key.ends_with(".owner"))
+            .filter_map(|f| match (namespace(&f.key), f.value) {
+                (Some(ns), Value::Text(owner)) if wanted.iter().any(|w| w == ns) => Some((ns.to_string(), owner)),
+                _ => None,
+            })
+            .collect();
+        let (targets, left_out) = k8s::gitops_targets(&owners);
+        let mut reads = Vec::new();
+        let mut trouble = None;
+        for target in targets {
+            let object = self.read_gitops_object(run, reach, &target, &mut trouble).await;
+            reads.push(k8s::GitopsRead { target, object });
+        }
+        let read_all = left_out == 0 && reads.iter().all(|r| r.object.is_some());
+        let parsed = k8s::gitops_result(&reads, read_all, Vec::new());
+        // A namespace is covered when every object that an owner of it names was read; an application that is not found keeps
+        // what is known of it.
+        let ok: Vec<String> = if left_out > 0 { Vec::new() } else { wanted.iter().filter(|n| reads.iter().filter(|r| r.target.used_in.contains(n)).all(|r| r.object.is_some())).cloned().collect() };
+        let covers = |k: &str| namespace(k).is_some_and(|n| ok.iter().any(|r| r == n) || (!whole && !all.iter().any(|a| a == n)));
+        self.file(run.by, cluster, &parsed, Some(0), &covers, entry);
+        if let (None, Some(t)) = (&entry.reason, &trouble) {
+            entry.reason = Some(t.message());
+        }
+        if left_out > 0 && entry.reason.is_none() {
+            entry.reason = Some(format!("only the first {} of {} objects were read", k8s::MAX_GITOPS, k8s::MAX_GITOPS + left_out));
+        }
+    }
+
+    /// One object of K7. `None`: it was not read; `trouble` keeps the first reason that is not "it is not there".
+    async fn read_gitops_object(&self, run: &mut Run<'_>, reach: &k8s::Reach<'_>, t: &k8s::GitopsTarget, trouble: &mut Option<Trouble>) -> Option<k8s::GitopsObject> {
+        let flux = t.tool == k8s::GitopsTool::Flux;
+        let args = if flux { reach.kustomization(&t.namespace, &t.name) } else { reach.application(&t.namespace, &t.name) };
+        let a = run.ask(self, k8s::K8S_GITOPS, args).await?;
+        let text = match a.text() {
+            Ok(text) => text,
+            Err(Trouble::NotFound) => return None,
+            Err(e) => {
+                trouble.get_or_insert(e);
+                return None;
+            }
+        };
+        if !flux {
+            return k8s::parse_application(&text, &t.name);
+        }
+        let mut object = k8s::parse_kustomization(&text, &t.name, &t.namespace)?;
+        if let Some(args) = object.source.as_ref().and_then(|(kind, ns, name)| reach.flux_source(kind, ns, name)) {
+            // A repository that cannot be read leaves the address out, not the kustomization.
+            if let Some(Ok(text)) = run.ask(self, k8s::K8S_GITOPS, args).await.map(Answer::text) {
+                object.repository = k8s::parse_source(&text);
+            }
+        }
+        Some(object)
+    }
+
+    /// K8: the hosts of the ingresses and, when the cluster has the Gateway API, of the HTTP routes.
+    #[allow(clippy::too_many_arguments)]
+    async fn read_entries(&self, run: &mut Run<'_>, reach: &k8s::Reach<'_>, cluster: &Host, wanted: &[String], all: &[String], whole: bool, entry: &mut CollectorReport) {
+        let gateway = self.kb.facts(&cluster.id).iter().any(|f| f.key == "k8s.api[gateway.networking.k8s.io].kinds" && matches!(&f.value, Value::List(l) if l.iter().any(|k| k == "httproutes")));
+        let mut parsed = ParseResult { collector: k8s::K8S_ENTRY.into(), complete: true, facts: vec![], unparsed: vec![], secrets: vec![] };
+        let (mut read, mut troubles) = (Vec::new(), Vec::new());
+        for ns in wanted {
+            let Some(ingresses) = run.ask(self, k8s::K8S_ENTRY, reach.ingresses(ns)).await else { break };
+            let ingresses = Some(ingresses);
+            let routes = if gateway { run.ask(self, k8s::K8S_ENTRY, reach.http_routes(ns)).await } else { None };
+            let one = k8s::parse_entries(source(&ingresses), if gateway { source(&routes) } else { k8s::Source::Absent }, ns);
+            if one.facts.is_empty() {
+                troubles.extend(ingresses.as_ref().and_then(|a| a.trouble.clone()).into_iter().chain(routes.as_ref().and_then(|r| r.trouble.clone())));
+            }
+            if one.complete {
+                read.push(ns.clone());
+            }
+            parsed.facts.extend(one.facts);
+            parsed.unparsed.extend(one.unparsed);
+            parsed.secrets.extend(one.secrets);
+        }
+        parsed.complete = read.len() == all.len();
+        let covers = |k: &str| namespace(k).is_some_and(|n| read.iter().any(|r| r == n) || (!whole && !all.iter().any(|a| a == n)));
+        if parsed.facts.is_empty() && read.is_empty() {
+            return fail(entry, troubles.first().or(run.stopped.as_ref()));
+        }
+        self.file(run.by, cluster, &parsed, Some(0), &covers, entry);
+        entry.complete = Some(read.len() == wanted.len());
+        if read.len() < wanted.len() {
+            entry.reason = Some(format!("{} of {} namespaces were read completely", read.len(), wanted.len()));
         }
     }
 
@@ -696,7 +828,7 @@ impl KnowledgeLayer {
     }
 
     /// Stores what a collector read, with an incident for each secret the output held.
-    fn file(&self, by: Asker<'_>, cluster: &Host, parsed: &ParseResult, exit: Option<i32>, covered: &dyn Fn(&str) -> bool, entry: &mut CollectorReport) {
+    pub(crate) fn file(&self, by: Asker<'_>, cluster: &Host, parsed: &ParseResult, exit: Option<i32>, covered: &dyn Fn(&str) -> bool, entry: &mut CollectorReport) {
         let (conversation, call) = Self::asked_by(by);
         match self.kb.record_covering(&cluster.id, parsed, exit, None, covered) {
             Ok(RunOutcome { complete, added, superseded, unchanged, gone, secrets, unparsed, .. }) => {
@@ -726,6 +858,13 @@ impl KnowledgeLayer {
             "commands": r.commands.len(), "seconds": r.seconds, "by": by.name(), "call_id": call,
         });
         let _ = self.audit.append(&ctx, Event::Unknown { kind: "kb_collected".into(), data });
+    }
+}
+
+fn source(a: &Option<Answer>) -> k8s::Source<'_> {
+    match a {
+        Some(a) if a.trouble.is_none() => k8s::Source::Output(&a.out.stdout, a.out.exit_code),
+        _ => k8s::Source::Unread,
     }
 }
 
