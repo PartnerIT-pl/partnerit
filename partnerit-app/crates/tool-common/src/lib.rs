@@ -18,5 +18,6 @@
 //! `job_log`).
 
 pub mod lease;
+pub mod attempt;
 pub mod person;
 pub mod shield;

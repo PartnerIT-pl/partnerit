@@ -292,8 +292,9 @@ mod tests {
             let _ = tx.send(v);
         })
         .unwrap());
+        let hold = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let page = {
-            let layer = Arc::downgrade(&layer);
+            let (layer, hold) = (Arc::downgrade(&layer), hold.clone());
             tokio::spawn(async move {
                 let mut answered = Vec::new();
                 while let Some(v) = rx.recv().await {
@@ -302,6 +303,9 @@ mod tests {
                         continue;
                     }
                     answered.push(q.id);
+                    if hold.load(std::sync::atomic::Ordering::SeqCst) {
+                        continue;
+                    }
                     let Some(layer) = layer.upgrade() else { return };
                     let r = if q.kind == "password" {
                         layer.prompts.answer(q.id, RdpChoice::Text, Some(serde_json::from_value(json!(PASSWORD)).unwrap()))
@@ -314,6 +318,22 @@ mod tests {
         };
         let mgr = &layer.mgr;
         let (a, b) = (ConversationId::native("test-window-conversation-a").unwrap(), ConversationId::native("test-window-conversation-b").unwrap());
+
+        // 0. Cancelled while a question is open: the question goes, no session and no drive directory is left.
+        let attempt = partnerit_tool_common::attempt::Attempt::new(|_| {});
+        let stop = async {
+            while layer.prompts.view().questions.is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(attempt.session().as_deref(), Some(layer.prompts.view().questions[0].session.as_str()), "the question belongs to the attempt");
+            assert!(attempt.cancel());
+        };
+        let open = partnerit_rdp_tools::PersonOpen { host: "127.0.0.1".into(), port: Some(i64::from(container.port)), account: "tester".into(), by: "user-test".into(), attempt: attempt.clone(), ..Default::default() };
+        let (r, ()) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(mgr.open_person(open), stop) }).await.expect("the cancel ends the command");
+        assert_eq!(r.unwrap_err().kind, "cancelled");
+        assert!(mgr.list().is_empty() && layer.prompts.view().questions.is_empty());
+        assert!(std::fs::read_to_string(&audit_path).unwrap().contains("rdp_connect_failed"));
+        hold.store(false, std::sync::atomic::Ordering::SeqCst);
 
         // 1. The person opens it; the expected certificate is not this server's: a warning, not a refusal.
         let o = mgr

@@ -12,6 +12,8 @@
 //   connect=<host>         the connection dialog of the host (web01, db01, bare, mail01); connectway=<protocol>:<id> an
 //                          entry chosen (web:proxmox, vnc:console, rdp:main); connectcore=wss another core chosen (with
 //                          cores=many); connecterr=1 the connection is refused (person_session_open)
+//   connectwait=ask|slow   an open command with an `attempt` (connect-attempt.ts) asks a question and waits for its
+//                          answer, or waits until it is cancelled
 //   picker=1               the picker "Connect to a host"; pickq=<text> typed into it
 //   accessdialog=add|edit  the access-entry dialog of the host shown (kbsel); accessproto=rdp|vnc|web the protocol
 //                          chosen; accesserr=secret|invalid: saved and refused as a secret, or sent with a bad port
@@ -233,7 +235,68 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
   const setRow = (kind: string, name: string, change: Partial<SessionRow>) => rows.set(rows.get().map((s) => (s.kind === kind && s.name === name ? inCustody({ ...s, ...change }) : s)))
   let opened = 0
 
+  // ---- an attempt that takes its time (connectwait): its question, its answer and its cancel, as the core sends them
+  const QUEUES = {
+    ssh: { event: 'ssh-prompts', answer: 'prompt_answer' },
+    rdp: { event: 'rdp-prompts', answer: 'rdp_prompt_answer' },
+    vnc: { event: 'vnc-prompts', answer: 'vnc_prompt_answer' },
+    web: { event: 'web-prompts', answer: 'web_prompt_answer' },
+  }
+  type Waiting = { attempt: string; kind: keyof typeof QUEUES; session: string; done: () => void; stop: () => void }
+  let waiting: Waiting | null = null
+  const ASKED = 900
+  const ask = (w: Waiting, on: boolean) => {
+    const base = { id: ASKED, session: w.session, opened_by: 'user', target: '192.0.2.60', purpose: `${w.kind.toUpperCase()} 192.0.2.60` }
+    const question = {
+      ssh: { ...base, kind: 'password', text: "operator@192.0.2.60's password: ", conversation: null, fingerprint: null, yes_no: false, host_key: false },
+      rdp: { ...base, kind: 'password', fingerprint: 'SHA256:00fake00', known_fingerprint: null, server_name: 'WIN-NEW', account: 'operator', domain: null },
+      vnc: { ...base, kind: 'password' },
+      web: { ...base, kind: 'certificate', origin: 'https://192.0.2.60', url: 'https://192.0.2.60/', error: 'ERR_CERT_AUTHORITY_INVALID' },
+    }[w.kind]
+    void emit(QUEUES[w.kind].event, { questions: on ? [question] : [], notices: [] })
+  }
+  /** `value` at once, or when the question is answered. An SSH or web command answers at once and its row goes on connecting. */
+  function attempted<T>(kind: Waiting['kind'], session: string, args: Record<string, unknown>, value: T): { value: unknown } {
+    if (!args.attempt) return { value }
+    const attempt = String(args.attempt)
+    void emit('user-open-attempt', { attempt, protocol: kind, session })
+    if (!q.get('connectwait')) return { value }
+    const early = kind === 'ssh' || kind === 'web'
+    const loggedIn = (yes: boolean) => rows.set(rows.get().map((s) => (s.kind === kind && s.name === session && s.person ? { ...s, person: { ...s.person, logged_in: yes } } : s)))
+    const without = () => rows.set(rows.get().filter((s) => !(s.kind === kind && s.name === session)))
+    const later = new Promise<T>((resolve, reject) => {
+      const row = rows.get().find((s) => s.kind === kind && s.name === session)
+      if (!early) without()
+      waiting = {
+        attempt, kind, session,
+        done: () => {
+          if (!early && row) rows.set([...rows.get(), row])
+          loggedIn(true)
+          resolve(value)
+        },
+        stop: () => {
+          without()
+          reject({ code: `user_${kind}_open_failed`, data: { kind: 'cancelled', detail: 'The connection was cancelled.' } })
+        },
+      }
+    })
+    if (early) {
+      loggedIn(false)
+      later.catch(() => {})
+    }
+    if (q.get('connectwait') === 'ask') ask(waiting!, true)
+    return { value: early ? value : later }
+  }
+
   function handle(cmd: string, args: Record<string, unknown>): { value: unknown } | undefined {
+    if (waiting && cmd === QUEUES[waiting.kind].answer && args.id === ASKED) {
+      const w = waiting
+      waiting = null
+      ask(w, false)
+      if (args.choice === 'cancel' || args.choice === 'reject') w.stop()
+      else w.done()
+      return { value: null }
+    }
     const hostId = String(args.hostId ?? '')
     switch (cmd) {
       case 'host_access':
@@ -311,7 +374,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         if (q.get('connecterr') === '1') fail('person_session_open')
         const name = `user-${String((args.address as string) ?? 'host').split('.')[0]}${opened++ ? `-${opened}` : ''}`
         rows.set([...rows.get(), { ...personRows()[0], name, target: `${args.account ?? 'operator'}@${args.address}:${args.port}`, account: String(args.account ?? 'operator'), person: person('yours', null, null, (args.hostId as string) ?? null) }])
-        return { value: { session: name, terminal: `term-person-${opened}` } }
+        return attempted('ssh', name, args, { session: name, terminal: `term-person-${opened}` })
       }
       case 'user_rdp_open':
       case 'user_vnc_open':
@@ -320,10 +383,24 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         const kind = cmd.slice(5, 8) as 'rdp' | 'vnc' | 'web'
         const name = `user-web01-${kind}${opened++ ? `-${opened}` : ''}`
         rows.set([...rows.get(), inCustody({ ...personRows()[kind === 'web' ? 2 : 1], kind, name, person: person('yours', null, null, (args.hostId as string) ?? null), holder: null })])
-        if (kind === 'web') return { value: { session: name, url: 'https://web01.example.test:8006/', placement: 'core', external: true } }
-        if (kind === 'rdp') return { value: { session: name, target: 'web01.example.test:3389', serverName: 'WEB01', width: 1280, height: 800, certificateFingerprint: null, hostDiffers: false, notes: [] } }
+        if (kind === 'web') return attempted(kind, name, args, { session: name, url: 'https://web01.example.test:8006/', placement: 'core', external: true })
+        if (kind === 'rdp') return attempted(kind, name, args, { session: name, target: 'web01.example.test:3389', serverName: 'WEB01', width: 1280, height: 800, certificateFingerprint: null, hostDiffers: false, notes: [] })
         const tunnelled = Boolean(args.via)
-        return { value: { session: name, target: 'web01.example.test:5901', route: tunnelled ? `ssh tunnel through ${String(args.via)}` : 'direct (not encrypted)', encrypted: tunnelled, serverName: 'build', width: 1280, height: 800, security: 'vnc', notes: [] } }
+        return attempted(kind, name, args, { session: name, target: 'web01.example.test:5901', route: tunnelled ? `ssh tunnel through ${String(args.via)}` : 'direct (not encrypted)', encrypted: tunnelled, serverName: 'build', width: 1280, height: 800, security: 'vnc', notes: [] })
+      }
+      case 'user_open_cancel': {
+        const w = waiting
+        if (!w || w.attempt !== args.attempt) return { value: { state: 'finished' } }
+        waiting = null
+        return {
+          value: new Promise((res) =>
+            setTimeout(() => {
+              ask(w, false)
+              w.stop()
+              res({ state: 'cancelled' })
+            }, 400),
+          ),
+        }
       }
       case 'web_open_external':
         return { value: { url: 'https://web01.example.test:8006/' } }

@@ -297,6 +297,8 @@ mod tests {
         told: Arc<Mutex<Vec<String>>>,
         asked: Arc<Mutex<Vec<(&'static str, Option<String>, String)>>>,
         cancel: Arc<AtomicBool>,
+        /// The page shows the question and nobody answers.
+        hold: Arc<AtomicBool>,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -312,8 +314,9 @@ mod tests {
         };
         let asked = Arc::new(Mutex::new(Vec::new()));
         let cancel = Arc::new(AtomicBool::new(false));
+        let hold = Arc::new(AtomicBool::new(false));
         let task = {
-            let (layer, asked, cancel) = (Arc::downgrade(&layer), asked.clone(), cancel.clone());
+            let (layer, asked, cancel, hold) = (Arc::downgrade(&layer), asked.clone(), cancel.clone(), hold.clone());
             tokio::spawn(async move {
                 let mut answered = Vec::new();
                 while let Some(v) = rx.recv().await {
@@ -323,6 +326,9 @@ mod tests {
                     }
                     answered.push(q.id);
                     asked.lock().unwrap().push((q.kind, q.via.clone(), q.target.clone()));
+                    if hold.load(Ordering::SeqCst) {
+                        continue;
+                    }
                     let Some(layer) = layer.upgrade() else { return };
                     let r = if cancel.load(Ordering::SeqCst) {
                         layer.prompts.answer(q.id, VncChoice::Cancel, None)
@@ -333,7 +339,7 @@ mod tests {
                 }
             })
         };
-        (layer, Page { told, asked, cancel, task })
+        (layer, Page { told, asked, cancel, hold, task })
     }
 
     async fn nothing_left(layer: &VncLayer) {
@@ -663,6 +669,22 @@ mod tests {
         let (a, b) = (ConversationId::native("test-window-conversation-a").unwrap(), ConversationId::native("test-window-conversation-b").unwrap());
         let mgr = &layer.mgr;
 
+        // 0. Cancelled while the password is asked: the question goes, no session and no task is left.
+        page.hold.store(true, Ordering::SeqCst);
+        let attempt = partnerit_tool_common::attempt::Attempt::new(|_| {});
+        let open = |attempt| partnerit_vnc_tools::PersonOpen { host: Some("127.0.0.1".into()), port: Some(i64::from(auth)), by: "user-test".into(), attempt, ..Default::default() };
+        let stop = async {
+            while layer.prompts.view().questions.is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(attempt.session().as_deref(), Some(layer.prompts.view().questions[0].session.as_str()), "the question belongs to the attempt");
+            assert!(attempt.cancel());
+        };
+        let (r, ()) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(mgr.open_person(open(attempt.clone())), stop) }).await.expect("the cancel ends the command");
+        assert_eq!(r.unwrap_err().kind, "cancelled");
+        nothing_left(&layer).await;
+        page.hold.store(false, Ordering::SeqCst);
+
         // 1. The person opens it: no lease, the person's custody, the view starts in the person's control.
         let o = mgr
             .open_person(partnerit_vnc_tools::PersonOpen { host: Some("127.0.0.1".into()), port: Some(i64::from(auth)), by: "user-test".into(), ..Default::default() })
@@ -689,7 +711,7 @@ mod tests {
         assert_eq!(f.kind, "person_session_open", "no agent connection to the person's desktop: {}", f.message);
         let listed = mgr.sessions(&a);
         assert_eq!(listed["sessions"][0], json!({"session": name, "owner": "person", "target": format!("127.0.0.1:{auth}"), "host": "127.0.0.1", "state": "HELD_BY_PERSON", "request": "session_request"}));
-        assert_eq!(page.asked.lock().unwrap().len(), 1, "the refused connect asked nothing");
+        assert_eq!(page.asked.lock().unwrap().len(), 2, "the refused connect asked nothing");
 
         // 3. The hand-over answers a request; the person's input stops; the delegate works and cannot disconnect.
         assert!(matches!(PersonSessions::hand_over(&**mgr, &name, &a, 0).await, Err(HandOverError::Custody(_))), "no hand-over without a request");

@@ -325,6 +325,8 @@ pub struct Services {
     starting: AtomicBool,
     /// The state last sent to the page, so that the event goes out only when it changes.
     last_status: Mutex<Option<ToolsStatus>>,
+    /// The connects the person started from the window (`attempts.rs`), to cancel them.
+    attempts: crate::attempts::Attempts,
     /// Whether a window is attached, and the steps refused because none was (`crate::operator`). For the life of the
     /// process: the list waits for the window that attaches next.
     operator: Arc<Operator>,
@@ -444,6 +446,7 @@ impl Services {
             failure: Mutex::new(None),
             starting: AtomicBool::new(false),
             last_status: Mutex::new(None),
+            attempts: Default::default(),
             link: Arc::new(crate::display::CurrentLink::default()),
             display_enabled: AtomicBool::new(true),
             web_local: AtomicBool::new(false),
@@ -720,6 +723,10 @@ impl Services {
     /// The person's side, for the events of the commands in other modules.
     pub fn ui(&self) -> &Arc<dyn UiPort> {
         &self.ui
+    }
+
+    pub(crate) fn attempts(&self) -> &crate::attempts::Attempts {
+        &self.attempts
     }
 
     /// Who the user is in the audit records of their own actions (the sessions panel's pause, resume, disconnect).
@@ -1444,7 +1451,7 @@ pub(crate) fn announce_recorded(services: &Weak<Services>, host: partnerit_syste
 }
 
 /// The core as the registry's hosts name it.
-fn core_ref(core: &CoreContext) -> partnerit_systems::CoreRef {
+pub(crate) fn core_ref(core: &CoreContext) -> partnerit_systems::CoreRef {
     partnerit_systems::CoreRef { instance: core.instance.clone(), host: core.host.clone(), account: core.account.clone() }
 }
 

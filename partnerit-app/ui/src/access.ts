@@ -416,9 +416,51 @@ export function resetAccess(): void {
   store.clear()
   autoAsked.clear()
   connectUi.connect = null
+  connectUi.address = null
   connectUi.entry = null
   connectUi.ask = null
   connectUi.picker = false
+}
+
+/** An address the person typed to connect to, taken apart. */
+export interface TypedAddress {
+  /** A host name or an IP address, without brackets. */
+  address: string
+  port: number | null
+  account: string | null
+  /** The whole address when it is a web page's (`http://` or `https://`). */
+  url: string | null
+  /** What the text itself says about the protocol: a URL's scheme or a well-known port; null: the person chooses. */
+  protocol: 'ssh' | 'rdp' | 'vnc' | 'web' | null
+}
+
+/**
+ * `web01.example.test`, `admin@10.0.5.7:2222`, `[2001:db8::5]:22`, `2001:db8::5`, `https://panel.example.test:8443/`;
+ * also `ssh://`, `rdp://` and `vnc://` before an address. Null when the text is no address (a space in it, a port out of
+ * range, a name that starts with a hyphen): the core checks again.
+ */
+export function typedAddress(text: string): TypedAddress | null {
+  let t = text.trim()
+  if (!t || /\s/.test(t)) return null
+  if (/^https?:\/\//i.test(t)) {
+    try {
+      const u = new URL(t)
+      return u.hostname ? { address: u.hostname.replace(/^\[|\]$/g, ''), port: u.port ? Number(u.port) : null, account: null, url: t, protocol: 'web' } : null
+    } catch {
+      return null
+    }
+  }
+  const scheme = t.match(/^(ssh|rdp|vnc):\/\//i)
+  if (scheme) t = t.slice(scheme[0].length).replace(/\/$/, '')
+  const at = t.lastIndexOf('@')
+  const account = at > 0 ? t.slice(0, at) : null
+  const rest = t.slice(at + 1)
+  const m = rest.match(/^\[([0-9a-f:.]+)\](?::(\d+))?$/i) ?? rest.match(/^([0-9a-f]*:[0-9a-f:.]*:[0-9a-f:.]*)$/i) ?? rest.match(/^([a-z0-9_][a-z0-9_.-]*)(?::(\d+))?$/i)
+  if (!m) return null
+  const port = m[2] === undefined ? null : Number(m[2])
+  if (port !== null && (port < 1 || port > 65535)) return null
+  const known = port === 22 ? 'ssh' : port === 3389 ? 'rdp' : port !== null && port >= 5900 && port <= 5999 ? 'vnc' : null
+  return { address: m[1], port, account, url: null, protocol: (scheme?.[1].toLowerCase() as 'ssh' | 'rdp' | 'vnc' | undefined) ?? known }
 }
 
 // ---- the dialogs of the ways in (mounted once, in the workspace: TerminalWorkspace.vue)
@@ -426,6 +468,8 @@ export function resetAccess(): void {
 export const connectUi = reactive({
   /** The connection dialog: the host and, from a row of the ways in, the entry chosen (`<protocol>:<id>`). */
   connect: null as { hostId: string; entry: string | null; key: number } | null,
+  /** The connection to an address no host of the list has (owner's decision of 2026-12-15, point 6): what was typed. */
+  address: null as { typed: TypedAddress; key: number } | null,
   /** The access-entry dialog: a new entry (with a protocol chosen or not) or an existing one to edit. */
   entry: null as { hostId: string; protocol: Protocol | null; edit: AccessEntry | null; key: number } | null,
   /** "Ask an agent to find it". */
@@ -437,6 +481,9 @@ let dialogKey = 0
 
 export function openConnect(hostId: string, entry: string | null = null): void {
   connectUi.connect = { hostId, entry, key: ++dialogKey }
+}
+export function openConnectAddress(typed: TypedAddress): void {
+  connectUi.address = { typed, key: ++dialogKey }
 }
 export function openEntryDialog(hostId: string, protocol: Protocol | null, edit: AccessEntry | null = null): void {
   connectUi.entry = { hostId, protocol, edit, key: ++dialogKey }

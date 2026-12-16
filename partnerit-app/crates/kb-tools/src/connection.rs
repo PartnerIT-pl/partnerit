@@ -56,6 +56,11 @@ impl KnowledgeLayer {
         self.kb.record_connection(&host.id, &input, None)
     }
 
+    /// How the named session of an attached source came in, when it is connected.
+    pub fn connection_of(&self, protocol: &str, session: &str) -> Option<Connection> {
+        self.sources().into_iter().find(|s| s.protocol() == protocol)?.connection(session)
+    }
+
     /// Records the connection of the named session of `protocol`, when its host is the registry's and it is logged
     /// in. A failure is logged and never reaches the caller: the login succeeded.
     pub fn record_session_connection(&self, protocol: &str, session: &str) {

@@ -21,6 +21,7 @@
 
 use super::*;
 use partnerit_lease::CustodyError;
+use partnerit_tool_common::attempt::Attempt;
 use partnerit_tool_common::person::{HandOverError, HandOverFuture, HandedOver, PersonSession, PersonSessions};
 
 /// What [`RdpManager::open_person`] needs. No password: it is asked in the window, as for an agent's connect.
@@ -39,6 +40,9 @@ pub struct PersonOpen {
     /// The certificate fingerprints the server is expected to have (`SHA256:<lower-case hex>`, the registry's form). A
     /// login with another certificate is a warning for the person, never a refusal.
     pub expect: Vec<String>,
+    /// Learns the session's name before anything is asked; the person's cancel of it stops the connection wherever it
+    /// is, and nothing is left then.
+    pub attempt: Attempt,
 }
 
 /// A person session that is connected.
@@ -98,6 +102,11 @@ fn registry_fingerprint(hex: &str) -> String {
     format!("SHA256:{}", hex.to_ascii_lowercase())
 }
 
+/// The person stopped the attempt before it connected or while the desktop was being drawn.
+fn cancelled(target: &Target) -> Fail {
+    Fail::new(code::BUSY, "cancelled", format!("The connection to {} was cancelled.", target.label()))
+}
+
 impl RdpManager {
     /// Opens the person's own RDP session (see the module). Returns when the connection is up (the person answers the
     /// certificate question and the password in the window meanwhile) and the desktop reported ready or the wait ran
@@ -105,7 +114,11 @@ impl RdpManager {
     /// `no_operator_window`, ...); nothing is left then.
     pub async fn open_person(&self, o: PersonOpen) -> Result<PersonOpened, Fail> {
         let target = Self::checked_target(&o.host, o.port, &o.account, o.domain.as_deref())?;
-        let _one = self.connect_lock.lock().await;
+        let _one = tokio::select! {
+            biased;
+            _ = o.attempt.cancelled() => return Err(cancelled(&target)),
+            one = self.connect_lock.lock() => one,
+        };
         let base = name_base(&target, o.label.as_deref());
         let mut name = base.clone();
         let mut i = 2;
@@ -124,7 +137,8 @@ impl RdpManager {
             opened["host_id"] = json!(h);
         }
         record(&self.audit, &ctx, "rdp_connect", opened);
-        let (session, dir) = self.client_connect(&ctx, &target, &o.account, o.domain.as_deref()).await?;
+        o.attempt.named(&name);
+        let (session, dir) = self.client_connect(&ctx, &target, &o.account, o.domain.as_deref(), &o.attempt).await?;
         let info = session.info();
         let hex = info.fingerprint.hex();
         let host_differs = !o.expect.is_empty() && !o.expect.iter().any(|e| e.eq_ignore_ascii_case(&registry_fingerprint(&hex)));
@@ -134,7 +148,16 @@ impl RdpManager {
         let _ = self.book.leases().hold_for_person(&s.id(), &o.by);
         drop(_one);
         let mut notes = Vec::new();
-        if let Err(e) = session.wait_ready(self.settings.ready_wait).await {
+        let ready = tokio::select! {
+            biased;
+            _ = o.attempt.cancelled() => Ok(None),
+            r = session.wait_ready(self.settings.ready_wait) => r.map(Some),
+        };
+        if !o.attempt.settle(true) {
+            self.disconnect_by_user(&s.name(), &o.by).await;
+            return Err(cancelled(&target));
+        }
+        if let Err(e) = ready {
             notes.push(format!("The desktop did not report ready within {} s ({}).", self.settings.ready_wait.as_secs(), e.message()));
         }
         if let Some(n) = session.logon_notice() {

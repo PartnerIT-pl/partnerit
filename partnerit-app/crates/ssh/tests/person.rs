@@ -56,7 +56,7 @@ async fn a_person_session_is_held_by_the_person_and_handed_over_only_on_request(
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);
     script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
     let o = m
-        .open_person(PersonOpen { target: target(), by: "partnerit-test-user".into(), host_id: None, label: None, expect: vec!["SHA256:fakeNotTheKey".into()], cols: 100, rows: 30 })
+        .open_person(PersonOpen { target: target(), by: "partnerit-test-user".into(), host_id: None, label: None, expect: vec!["SHA256:fakeNotTheKey".into()], cols: 100, rows: 30, attempt: Default::default() })
         .await
         .unwrap();
     let (name, id) = (o.session.clone(), o.id);

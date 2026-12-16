@@ -18,6 +18,7 @@
 //! - Exit codes are the RDP tools' (`partnerit_desktop_tools::code`): 2 no session, 3 usage, 4 busy or paused, 5 time limit,
 //!   6 blocked, 10 held by another conversation.
 
+use partnerit_tool_common::attempt::Attempt;
 use crate::keys;
 use crate::tunnel::{Tunnel, TunnelEnd, Tunnels};
 use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
@@ -599,7 +600,7 @@ impl VncManager {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let ctx = Arc::new(DesktopCtx::new(transport(), id, &name, self.settings.user_id.clone(), &base_host));
         ctx.set_actor(who);
-        let c = self.client_connect(&ctx, &target, via.as_ref(), account, Some(who), json!({})).await?;
+        let c = self.client_connect(&ctx, &target, via.as_ref(), account, Some(who), &Attempt::default(), json!({})).await?;
         let session = c.session.clone();
         let s = self.add_session(ctx, &target, c.session, c.tunnel.clone(), None);
         self.record_connected(&s, &c.connect_to, json!({}));
@@ -625,12 +626,12 @@ impl VncManager {
 
     /// The connection itself, for the agent's connect (`who`) and the person's (`None`): the tunnel of `via` (opened in
     /// that name), then the VNC client with the password question in the window. Records `vnc_connect` (with `extra`)
-    /// and, on failure, `vnc_connect_failed`; nothing is left then.
+    /// and, on failure or when the person cancels `attempt`, `vnc_connect_failed`; nothing is left then.
     ///
     /// The owner's decision 5 of 2026-12-15 replaces the earlier "loopback or SSH tunnel only" rule: a direct connection
     /// to any address is allowed, always opened by this core (the window never connects to VNC itself), for agents and
     /// the person alike. VNC is not encrypted, and the result's facts, the record and the tool's description say so.
-    async fn client_connect(&self, ctx: &Arc<DesktopCtx>, target: &Target, via: Option<&Via>, account: Option<&str>, who: Option<&ConversationId>, extra: Value) -> Result<Connected, Fail> {
+    async fn client_connect(&self, ctx: &Arc<DesktopCtx>, target: &Target, via: Option<&Via>, account: Option<&str>, who: Option<&ConversationId>, attempt: &Attempt, extra: Value) -> Result<Connected, Fail> {
         let tunnels = match via {
             None => None,
             Some(_) => match self.tunnels.get() {
@@ -653,7 +654,7 @@ impl VncManager {
             (Some(v), Some(t)) => {
                 let opened = match who {
                     Some(who) => t.open(who, &v.target, v.port, &target.host, target.port, &name).await,
-                    None => t.open_for_person(&v.target, v.port, &target.host, target.port, &name).await,
+                    None => t.open_for_person(&v.target, v.port, &target.host, target.port, &name, attempt).await,
                 };
                 match opened {
                     Ok(t) => Some(Arc::from(t)),
@@ -693,12 +694,20 @@ impl VncManager {
             account: account.map(str::to_string),
             via: tunnel.as_ref().map(|t| t.ssh_target()),
         };
-        let connected = match &tunnel_end {
-            #[cfg(unix)]
-            Some(TunnelEnd::Unix(socket)) => self.vnc.connect_unix(socket, &connect_to, &options, &creds).await,
-            #[cfg(not(unix))]
-            Some(TunnelEnd::Unix(_)) => Err(ConnectError::Unreachable("a Unix socket tunnel on a system without Unix sockets".into())),
-            _ => self.vnc.connect(&connect_to, &options, &creds).await,
+        // The connection is a part of this future: dropping it closes the socket and its open question.
+        let connecting = async {
+            match &tunnel_end {
+                #[cfg(unix)]
+                Some(TunnelEnd::Unix(socket)) => self.vnc.connect_unix(socket, &connect_to, &options, &creds).await,
+                #[cfg(not(unix))]
+                Some(TunnelEnd::Unix(_)) => Err(ConnectError::Unreachable("a Unix socket tunnel on a system without Unix sockets".into())),
+                _ => self.vnc.connect(&connect_to, &options, &creds).await,
+            }
+        };
+        let connected = tokio::select! {
+            biased;
+            _ = attempt.cancelled() => Err(ConnectError::Cancelled),
+            r = connecting => r,
         };
         match connected {
             Ok(session) => Ok(Connected { session, tunnel, connect_to }),

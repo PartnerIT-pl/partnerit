@@ -13,6 +13,9 @@
 //     then the existing web view on `session`
 //   - `web_open_external {hostId?, entry?, url?}` → `{url}` (refused by a core that is not this computer's; the core
 //     records it), then the window's own `open_in_system_browser {url}`, which hands the address to the person's browser
+//   - the four open commands also take `attempt`, the page's identifier of the attempt, and `user_open_cancel {attempt}` →
+//     `{state: cancelled|finished|unknown}` stops it (job-7qhx.29); the event `user-open-attempt` `{attempt, protocol,
+//     session}` names its session before anything is asked (connect-attempt.ts)
 //   - `session_take_back {kind, name}`
 //   - `sessions_prompts_pending` / `sessions_prompt_answer {id, choice: "grant"|"refuse", shareLines?}` → `null` at once,
 //     the event `sessions-prompts` `{questions}` with the whole queue after every change, and the event
@@ -41,6 +44,8 @@ export type PersonKind = 'ssh' | 'rdp' | 'vnc' | 'web'
 const on = (core: string | null) => (core ? { coreId: core } : {})
 
 export interface SshOpen {
+  /** The attempt's identifier (connect-attempt.ts), to show it and to cancel it. */
+  attempt?: string
   address: string
   port: number
   account: string | null
@@ -51,6 +56,8 @@ export interface SshOpen {
   label?: string
 }
 export interface RdpOpen {
+  /** The attempt's identifier (connect-attempt.ts), to show it and to cancel it. */
+  attempt?: string
   hostId?: string
   entry?: string
   address?: string
@@ -71,6 +78,8 @@ export interface RdpOpened {
   notes: string[]
 }
 export interface VncOpen {
+  /** The attempt's identifier (connect-attempt.ts), to show it and to cancel it. */
+  attempt?: string
   hostId?: string
   entry?: string
   address?: string
@@ -94,6 +103,8 @@ export interface VncOpened {
   notes: string[]
 }
 export interface WebOpen {
+  /** The attempt's identifier (connect-attempt.ts), to show it and to cancel it. */
+  attempt?: string
   /** The registry host and its web access entry (only through the core whose registry it is), or a bare address. */
   hostId?: string
   entry?: string
@@ -114,6 +125,7 @@ export const personApi = {
   rdpOpen: (a: RdpOpen, core: string | null) => invoke<RdpOpened>('user_rdp_open', { ...a, ...on(core) }),
   vncOpen: (a: VncOpen, core: string | null) => invoke<VncOpened>('user_vnc_open', { ...a, ...on(core) }),
   webOpen: (a: WebOpen, core: string | null) => invoke<WebOpened>('user_web_open', { ...a, ...on(core) }),
+  openCancel: (attempt: string, core: string | null) => invoke<{ state: 'cancelled' | 'finished' | 'unknown' }>('user_open_cancel', { attempt, ...on(core) }),
   /** Only on this computer's core: the address for the person's own browser (the core records it). */
   webOpenExternal: (a: WebOpen, core: string | null) => invoke<{ url: string }>('web_open_external', { ...a, ...on(core) }),
   /** The window's own command: the address goes to the person's default browser (never forwarded to a core). */

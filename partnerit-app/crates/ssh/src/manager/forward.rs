@@ -35,6 +35,7 @@
 //! network ended the connection, or the forward failed): the terminal is removed and `ssh_forward_closed` is written
 //! with the reason, once.
 
+use partnerit_tool_common::attempt::Attempt;
 use super::{code, ssh_error_reason, Fail, SshManager, Target};
 use crate::askpass::AskpassLaunch;
 use crate::audit::{record, SessionCtx};
@@ -315,16 +316,16 @@ impl SshManager {
     /// `ssh` gave. `name` names it in the password window, the terminal's labels and the audit records; `who` is the
     /// conversation that asked.
     pub async fn open_forward(&self, who: &ConversationId, target: Target, remote_host: &str, remote_port: u16, name: &str) -> Result<Forward, Fail> {
-        self.open_forward_as(Some(who), target, remote_host, remote_port, name).await
+        self.open_forward_as(Some(who), target, remote_host, remote_port, name, &Attempt::default()).await
     }
 
     /// [`SshManager::open_forward`] in the person's name (the tunnel of the person's own VNC session, job-w646.5): its
-    /// records name no conversation, and its password window names none.
-    pub async fn open_forward_for_person(&self, target: Target, remote_host: &str, remote_port: u16, name: &str) -> Result<Forward, Fail> {
-        self.open_forward_as(None, target, remote_host, remote_port, name).await
+    /// records name no conversation, and its password window names none. The person's cancel of `attempt` ends `ssh`.
+    pub async fn open_forward_for_person(&self, target: Target, remote_host: &str, remote_port: u16, name: &str, attempt: &Attempt) -> Result<Forward, Fail> {
+        self.open_forward_as(None, target, remote_host, remote_port, name, attempt).await
     }
 
-    async fn open_forward_as(&self, who: Option<&ConversationId>, target: Target, remote_host: &str, remote_port: u16, name: &str) -> Result<Forward, Fail> {
+    async fn open_forward_as(&self, who: Option<&ConversationId>, target: Target, remote_host: &str, remote_port: u16, name: &str, attempt: &Attempt) -> Result<Forward, Fail> {
         let host_ok = Regex::new(r"^([A-Za-z0-9][A-Za-z0-9.-]*|[0-9A-Fa-f]*:[0-9A-Fa-f:]+)$").unwrap().is_match(remote_host);
         if !host_ok || remote_host.len() > 253 {
             return Err(Fail::usage(format!("bad remote host for the tunnel: '{}' (a DNS name or an IP address, as seen from the SSH host)", super::shown(remote_host))));
@@ -394,6 +395,7 @@ impl SshManager {
             tokio::select! {
                 _ = term.wait_screen(Duration::from_millis(200), |m| matches!(m.status(), ModelStatus::Closed(_)).then_some(())) => {}
                 _ = cancelled.wait_for(|c| *c) => break Out::Cancelled,
+                _ = attempt.cancelled() => break Out::Cancelled,
             }
         };
         if !matches!(out, Out::Ready) {
@@ -412,7 +414,7 @@ impl SshManager {
             let reason = if reason == "ssh_ended" && lines.iter().any(|l| l.contains("forwarding failed") || l.contains("cannot listen")) { "forward_failed" } else { reason };
             record(&self.audit, &ctx, "ssh_forward_failed", json!({"target": target.destination(), "port": target.port, "remote": remote, "reason": reason, "last_line": shown.last()}));
             let why = match reason {
-                "cancelled_by_user" => "the user cancelled the password window; ssh was ended".to_string(),
+                "cancelled_by_user" => "the user cancelled it; ssh was ended".to_string(),
                 "timed_out" => format!("the tunnel was not ready within {} s (the user may not have answered the password window); ssh was ended", wait.as_secs()),
                 "host_key_changed" => "the server's host key CHANGED since the last connection (possible man-in-the-middle, or a reinstalled server). Tell the user; only they can decide and fix known_hosts".to_string(),
                 "host_key_not_accepted" => "the host key was not accepted".to_string(),

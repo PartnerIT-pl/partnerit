@@ -704,7 +704,8 @@ running in a tab on any linked core, as if you typed it and pressed Enter; or it
 (the CLI and directory last chosen in Start agent) and sends the task when its prompt is ready. A question the CLI itself shows (such as folder trust) holds
 the task until you answer it.
 Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own session through the core you choose:
-only your keys reach it, and no agent can use it. An agent that needs it asks; you answer in the session's tab or the
+only your keys reach it, and no agent can use it. When that core does not know the host yet, it records it after a
+successful login; a failed one records nothing. An agent that needs the session asks; you answer in the session's tab or the
 Sessions panel, can share none or some of the last lines, and take the session back at any time. Status: your own SSH, RDP,
 VNC and web sessions and an agent's request for them pass the end-to-end tests against test containers, through the
 local core and through a jumphost core; the window's screens are checked in its preview, not yet in a window test.

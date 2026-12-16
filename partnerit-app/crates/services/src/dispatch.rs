@@ -64,6 +64,7 @@ pub const COMMANDS: &[&str] = &[
     "user_rdp_open",
     "user_vnc_open",
     "user_web_open",
+    "user_open_cancel",
     "web_open_external",
     "sessions_prompts_pending",
     "sessions_prompt_answer",
@@ -377,6 +378,7 @@ impl Commands {
             "user_rdp_open" => done(crate::desktop_person::user_rdp_open(s, args::<crate::desktop_person::UserRdpOpen>(raw)?).await),
             "user_vnc_open" => done(crate::desktop_person::user_vnc_open(s, args::<crate::desktop_person::UserVncOpen>(raw)?).await),
             "user_web_open" => done(crate::web_person::user_web_open(s, link, args::<crate::web_person::UserWebOpen>(raw)?).await),
+            "user_open_cancel" => done(crate::attempts::user_open_cancel(s, m, args::<crate::attempts::UserOpenCancel>(raw)?).await),
             "web_open_external" => done(crate::web_person::web_open_external(s, link, args::<crate::web_person::WebOpenExternal>(raw)?)),
             // The agents' requests for the person's sessions (`handover.rs`).
             "sessions_prompts_pending" => ok(handover::sessions_prompts_pending(s)),
@@ -977,9 +979,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 138);
+        assert_eq!(COMMANDS.len(), 139);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 138);
+        assert_eq!(unique.len(), 139);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

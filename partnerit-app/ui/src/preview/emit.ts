@@ -32,6 +32,7 @@ const CORE_EVENTS = new Set([
   'windows-session',
   'sessions-prompts',
   'session-handover-outcome',
+  'user-open-attempt',
 ])
 
 export function emit(event: string, payload?: unknown, core?: string): Promise<void> {

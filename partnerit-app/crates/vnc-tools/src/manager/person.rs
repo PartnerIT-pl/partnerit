@@ -20,6 +20,7 @@
 
 use super::*;
 use partnerit_lease::CustodyError;
+use partnerit_tool_common::attempt::Attempt;
 use partnerit_tool_common::person::{HandOverError, HandOverFuture, HandedOver, PersonSession, PersonSessions};
 
 /// What [`VncManager::open_person`] needs. No password: it is asked in the window, as for an agent's connect.
@@ -39,6 +40,9 @@ pub struct PersonOpen {
     pub host_id: Option<String>,
     /// The name part of `user-<label>-vnc-<port>`: the registry's machine name when the window knows it; else the host.
     pub label: Option<String>,
+    /// Learns the session's name before anything is asked; the person's cancel of it stops the connection wherever it
+    /// is, and nothing is left then.
+    pub attempt: Attempt,
 }
 
 /// A person session that is connected.
@@ -101,6 +105,11 @@ fn via_host(via: Option<&Via>) -> Option<String> {
     })
 }
 
+/// The person stopped the attempt before it connected or while the desktop was being drawn.
+fn cancelled(target: &Target) -> Fail {
+    Fail::new(code::BUSY, "cancelled", format!("The connection to {} was cancelled.", target.label()))
+}
+
 impl VncManager {
     /// Opens the person's own VNC session (see the module). Returns when the connection is up (the person answers the
     /// tunnel's SSH questions and the VNC password in the window meanwhile) and the desktop was painted or the wait
@@ -108,7 +117,11 @@ impl VncManager {
     pub async fn open_person(&self, o: PersonOpen) -> Result<PersonOpened, Fail> {
         let target = Self::checked_target(o.host.as_deref(), o.port, o.display, o.via.as_ref(), o.account.as_deref())?;
         let base_host = Self::base_host(&target, o.via.as_ref());
-        let _one = self.connect_lock.lock().await;
+        let _one = tokio::select! {
+            biased;
+            _ = o.attempt.cancelled() => return Err(cancelled(&target)),
+            one = self.connect_lock.lock() => one,
+        };
         let base = name_for(&base_host, target.port, o.label.as_deref());
         let mut name = base.clone();
         let mut i = 2;
@@ -126,7 +139,8 @@ impl VncManager {
         if let Some(h) = &o.host_id {
             extra["host_id"] = json!(h);
         }
-        let c = self.client_connect(&ctx, &target, o.via.as_ref(), o.account.as_deref(), None, extra.clone()).await?;
+        o.attempt.named(&name);
+        let c = self.client_connect(&ctx, &target, o.via.as_ref(), o.account.as_deref(), None, &o.attempt, extra.clone()).await?;
         let person = PersonState { by: o.by.clone(), host_id: o.host_id.clone(), via_host: via_host(o.via.as_ref()), input: tokio::sync::Mutex::new(()), handing_over: AtomicBool::new(false) };
         let session = c.session.clone();
         let s = self.add_session(ctx, &target, c.session, c.tunnel.clone(), Some(person));
@@ -135,7 +149,16 @@ impl VncManager {
         drop(_one);
         self.record_connected(&s, &c.connect_to, extra);
         let mut notes = Vec::new();
-        if let Err(e) = session.wait_ready(self.settings.ready_wait).await {
+        let ready = tokio::select! {
+            biased;
+            _ = o.attempt.cancelled() => Ok(None),
+            r = session.wait_ready(self.settings.ready_wait) => r.map(Some),
+        };
+        if !o.attempt.settle(true) {
+            self.disconnect_by_user(&s.name(), &o.by).await;
+            return Err(cancelled(&target));
+        }
+        if let Err(e) = ready {
             notes.push(format!("The desktop was not painted whole within {} s ({}).", self.settings.ready_wait.as_secs(), e.message()));
         }
         let info = session.info();

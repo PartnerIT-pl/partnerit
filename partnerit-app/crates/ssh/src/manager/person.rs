@@ -26,6 +26,7 @@ use super::*;
 use crate::audit::{event, record, record_by_user};
 use partnerit_lease::CustodyError;
 use partnerit_systems::Fingerprint;
+use partnerit_tool_common::attempt::Attempt;
 use partnerit_tool_common::person::{HandOverError, HandOverFuture, HandedOver, PersonSession, PersonSessions};
 use std::sync::Weak;
 
@@ -46,6 +47,9 @@ pub struct PersonOpen {
     /// The size of the window's tab.
     pub cols: u16,
     pub rows: u16,
+    /// Learns the session's name before `ssh` asks anything. The login is followed, and a cancel carried out, by the
+    /// caller: the session exists as soon as `ssh` runs, and ending it ends the attempt.
+    pub attempt: Attempt,
 }
 
 /// A person session that was started (the login goes on in the terminal and in the window's questions).
@@ -80,7 +84,10 @@ pub struct PersonInfo {
 /// in a task of its own and never types into the session.
 pub trait PersonHook: Send + Sync {
     /// The session logged in: its fingerprints are read ([`SshManager::person_fingerprints`]); no machine name is known.
-    fn logged_in(&self, session: &str);
+    /// `prompt_seen` is false when only the person's typing ended the wait for the login (their shell's prompt is not
+    /// recognised, or `ssh` still waits for an answer); it is called again with true when a prompt is seen later. What
+    /// needs a successful login (a new host in the registry) waits for true.
+    fn logged_in(&self, session: &str, prompt_seen: bool);
     /// The session was handed over: its host evidence, with the machine name the probe read, is set
     /// ([`SshManager::host_evidence`]), so the registry may observe it.
     fn handed_over(&self, session: &str);
@@ -215,6 +222,7 @@ impl SshManager {
             name = format!("{base}-{i}");
             i += 1;
         }
+        o.attempt.named(&name);
         let (cols, rows) = (o.cols.clamp(2, 1000), o.rows.clamp(1, 1000));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         // No actor: the records of the open name the person, no conversation (design 6.3).
@@ -280,18 +288,25 @@ impl SshManager {
         tokio::task::spawn_blocking(move || crate::evidence::read_fingerprints(&program, &options, &env, &destination, &host_name, port)).await.unwrap_or_default()
     }
 
+    /// Reads the fingerprints the session's host presented and compares them with the expected ones.
+    async fn read_person_fingerprints(&self, s: &SshSession, p: &PersonState) -> (Vec<String>, bool) {
+        let fingerprints = self.accepted_fingerprints(&s.target).await;
+        let differs = !p.expect.is_empty() && !fingerprints.is_empty() && !fingerprints.iter().any(|f| p.expect.iter().any(|e| *e == f.value));
+        p.host_differs.store(differs, Ordering::SeqCst);
+        let shown = fingerprints.iter().map(|f| f.to_string()).collect();
+        *p.fingerprints.lock().unwrap_or_else(|x| x.into_inner()) = Some(fingerprints);
+        (shown, differs)
+    }
+
     /// The login of a person session finished: the fingerprints are read and compared with the expected ones, the
     /// login is recorded and the hook is told. Once per session.
-    async fn person_logged_in(&self, s: &Arc<SshSession>) {
+    /// `prompt_seen` as in [`PersonHook::logged_in`].
+    async fn person_logged_in(&self, s: &Arc<SshSession>, prompt_seen: bool) {
         let Some(p) = &s.person else { return };
         if p.logged_in.swap(true, Ordering::SeqCst) {
             return;
         }
-        let fingerprints = self.accepted_fingerprints(&s.target).await;
-        let differs = !p.expect.is_empty() && !fingerprints.is_empty() && !fingerprints.iter().any(|f| p.expect.iter().any(|e| *e == f.value));
-        p.host_differs.store(differs, Ordering::SeqCst);
-        let shown: Vec<String> = fingerprints.iter().map(|f| f.to_string()).collect();
-        *p.fingerprints.lock().unwrap_or_else(|x| x.into_inner()) = Some(fingerprints);
+        let (shown, differs) = self.read_person_fingerprints(s, p).await;
         if s.phase() == Phase::Connecting {
             s.set_phase(Phase::Ready);
         }
@@ -302,7 +317,7 @@ impl SshManager {
         }
         record(&self.audit, &s.ctx, "ssh_connected", data);
         if let Some(h) = self.person_hook.get() {
-            h.logged_in(&s.name());
+            h.logged_in(&s.name(), prompt_seen);
         }
     }
 
@@ -511,7 +526,7 @@ impl SshManager {
             let why = if s.phase() == Phase::Connecting { "the login has not finished" } else { "a program is running (the terminal is not at a free shell prompt)" };
             return Err(HandOverError::NotReady(why.into()));
         }
-        self.person_logged_in(s).await;
+        self.person_logged_in(s, true).await;
         // The shell probe and `:` as the application's internal lines: this is where fish or tcsh is found.
         let before = s.term.baseline();
         s.term.forget_shell();
@@ -617,6 +632,7 @@ async fn watch(me: Weak<SshManager>, s: Arc<SshSession>, mut cancelled: tokio::s
         PasswordChange,
     }
     let typed_any = || s.person.as_ref().is_some_and(|p| p.input().typed_any);
+    let mut prompt_seen = true;
     let out = loop {
         let step = tokio::select! {
             r = s.term.wait_screen(Duration::from_millis(500), |m| match m.status() {
@@ -635,14 +651,17 @@ async fn watch(me: Weak<SshManager>, s: Arc<SshSession>, mut cancelled: tokio::s
         };
         match step {
             Some(o) => break o,
-            None if typed_any() => break Out::Ready,
+            None if typed_any() => {
+                prompt_seen = false;
+                break Out::Ready;
+            }
             None => {}
         }
     };
     {
         let Some(m) = me.upgrade() else { return };
         match out {
-            Out::Ready => m.person_logged_in(&s).await,
+            Out::Ready => m.person_logged_in(&s, prompt_seen).await,
             Out::Closed | Out::Cancelled | Out::PasswordChange => {
                 let was_cancel = matches!(out, Out::Cancelled) || *cancelled.borrow();
                 let changing = matches!(out, Out::PasswordChange);
@@ -667,7 +686,26 @@ async fn watch(me: Weak<SshManager>, s: Arc<SshSession>, mut cancelled: tokio::s
             }
         }
     }
-    s.term.wait_screen(Duration::from_secs(365 * 86_400), |m| matches!(m.status(), ModelStatus::Closed(_)).then_some(())).await;
+    const LONG: Duration = Duration::from_secs(365 * 86_400);
+    if !prompt_seen {
+        // Typing is no proof of a login (the person may type while the password is still asked): the first prompt is.
+        let seen = s.term.wait_screen(LONG, |m| match m.status() {
+            ModelStatus::Closed(_) => Some(false),
+            ModelStatus::Live if s.term.is_free_now(m) => Some(true),
+            _ => None,
+        });
+        if seen.await == Some(true) {
+            let Some(m) = me.upgrade() else { return };
+            // Read before the host key was accepted, they were empty.
+            if let Some(p) = &s.person {
+                m.read_person_fingerprints(&s, p).await;
+            }
+            if let Some(h) = m.person_hook.get() {
+                h.logged_in(&s.name(), true);
+            }
+        }
+    }
+    s.term.wait_screen(LONG, |m| matches!(m.status(), ModelStatus::Closed(_)).then_some(())).await;
     let Some(m) = me.upgrade() else { return };
     if m.by_id(s.id()).is_some() {
         // Without the screen's last line: it is the person's screen (design 6.3).

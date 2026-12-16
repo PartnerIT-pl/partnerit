@@ -28,6 +28,7 @@
 //! - Exit codes are the original's: 2 no session or no worker, 3 usage, 4 busy or paused, 5 time limit, 6 blocked,
 //!   10 held by another conversation ([`code`]).
 
+use partnerit_tool_common::attempt::Attempt;
 use crate::audit::{event, record, record_with, AuditObserver, RdpCtx};
 use crate::grid::{self, Region};
 use crate::guard::{self, Block};
@@ -641,7 +642,7 @@ impl RdpManager {
         let ctx = Arc::new(RdpCtx::new(Transport::Rdp, id, &name, self.settings.user_id.clone(), &target.host));
         ctx.set_actor(who);
         record(&self.audit, &ctx, "rdp_connect", json!({"target": target.label(), "account": account, "domain": domain}));
-        let (session, dir) = self.client_connect(&ctx, &target, account, domain).await?;
+        let (session, dir) = self.client_connect(&ctx, &target, account, domain, &Attempt::default()).await?;
         let s = self.add_session(ctx, &target, account, domain, session.clone(), dir, None);
         let t = self.lease(&s, who, Duration::from_secs(60))?;
         let mut notes = t.notes.clone();
@@ -696,8 +697,8 @@ impl RdpManager {
 
     /// The connection itself (the drive directory, the certificate question and the password in the window), for the
     /// agent's connect and the person's: the records name `ctx`'s actor (none for the person). On failure the drive
-    /// directory is removed and `rdp_connect_failed` recorded.
-    async fn client_connect(&self, ctx: &Arc<RdpCtx>, target: &Target, account: &str, domain: Option<&str>) -> Result<(Arc<Session>, PathBuf), Fail> {
+    /// directory is removed and `rdp_connect_failed` recorded, as when the person cancels `attempt`.
+    async fn client_connect(&self, ctx: &Arc<RdpCtx>, target: &Target, account: &str, domain: Option<&str>, attempt: &Attempt) -> Result<(Arc<Session>, PathBuf), Fail> {
         let dir = self.make_drive_dir(ctx.id).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The drive directory could not be created: {e}")))?;
         let mut options = self.settings.connect.clone();
         options.drive = Some(DriveOptions::new(dir.clone()));
@@ -714,7 +715,13 @@ impl RdpManager {
             domain: domain.map(str::to_string),
         };
         let trust = Trust { store: KnownHostsFile::new(&self.settings.known_hosts), responder: self.responder.clone(), audit: self.audit.clone(), ctx: ctx.clone(), purpose, no_operator: no_operator.clone() };
-        match self.rdp.connect(target, &options, &creds, &trust).await {
+        // The connection is a part of this future: dropping it closes the socket and its open question.
+        let connected = tokio::select! {
+            biased;
+            _ = attempt.cancelled() => Err(ConnectError::Cancelled),
+            r = self.rdp.connect(target, &options, &creds, &trust) => r,
+        };
+        match connected {
             Ok(s) => Ok((s, dir)),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);

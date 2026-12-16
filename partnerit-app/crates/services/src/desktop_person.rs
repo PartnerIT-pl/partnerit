@@ -10,7 +10,7 @@
 //!
 //! # `user_rdp_open`
 //!
-//! Arguments (camelCase): `{hostId?, entry?, address?, port?, account?, domain?, expectFingerprints?, label?}`.
+//! Arguments (camelCase): `{hostId?, entry?, address?, port?, account?, domain?, expectFingerprints?, label?, attempt?}`.
 //! - `hostId` + `entry`: the target comes from that `rdp` access entry of the host (its address, else the host's
 //!   newest recorded address; its port, else 3389; its account and domain); `address`, `port`, `account` and `domain`
 //!   given as well override the entry's.
@@ -20,6 +20,8 @@
 //!   certificate is a warning (`hostDiffers`), never a refusal.
 //! - `label`: the name part of `user-<label>`; default: the registry's machine name of `hostId`, else the address.
 //!
+//! - `attempt`: names the attempt for `user_open_cancel` (`attempts.rs`).
+//!
 //! The command returns when the desktop is connected (the person answers the questions meanwhile):
 //! `{session, target, serverName, width, height, certificateFingerprint, hostDiffers, notes}`; then the page opens the
 //! view with `rdp_view_open({name: session})`, which starts with `control: "user"`. Errors: `user_rdp_open_failed`
@@ -28,7 +30,7 @@
 //!
 //! # `user_vnc_open`
 //!
-//! Arguments: `{hostId?, entry?, address?, port?, display?, via?, account?, label?}`.
+//! Arguments: `{hostId?, entry?, address?, port?, display?, via?, account?, label?, attempt?}`.
 //! - `hostId` + `entry`: from that `vnc` access entry (address, else the host's newest recorded address; port or
 //!   display, else 5900; `via`); given fields override the entry's.
 //! - `via`: `account@host[:port]` of an SSH host to tunnel through (the entry's form); the VNC address is then as that
@@ -45,7 +47,9 @@
 //!
 //! After the connection, the knowledge layer records the session's way in (an access entry from the connection
 //! source) on the host it can tell from the session (the RDP certificate, a VNC tunnel's SSH host key), as after an
-//! agent's connect. Nothing is recorded for a host it cannot tell.
+//! agent's connect: a machine whose key or certificate nobody has is a new host. A VNC server that is not on the tunnel's
+//! SSH host has no key; without a `hostId` its host is the one at the typed address (`person_record.rs`). A failed or
+//! cancelled connection records nothing.
 
 use crate::error::ApiError;
 use crate::services::Services;
@@ -70,6 +74,7 @@ pub struct UserRdpOpen {
     #[serde(default)]
     pub expect_fingerprints: Vec<String>,
     pub label: Option<String>,
+    pub attempt: Option<String>,
 }
 
 /// The result of `user_rdp_open`.
@@ -100,6 +105,7 @@ pub struct UserVncOpen {
     pub via: Option<String>,
     pub account: Option<String>,
     pub label: Option<String>,
+    pub attempt: Option<String>,
 }
 
 /// The result of `user_vnc_open`.
@@ -185,7 +191,7 @@ fn rdp_open(a: &UserRdpOpen, host: Option<&Host>, entry: Option<&EntryTarget>, b
         a.expect_fingerprints.clone()
     };
     let label = given(&a.label).or_else(|| host.and_then(|h| h.shown_name().map(str::to_string)));
-    Ok(RdpPersonOpen { host: address, port, account, domain, by, host_id: host.map(|h| h.id.clone()), label, expect })
+    Ok(RdpPersonOpen { host: address, port, account, domain, by, host_id: host.map(|h| h.id.clone()), label, expect, attempt: Default::default() })
 }
 
 /// `account@host[:port]` as a tunnel's SSH end.
@@ -227,7 +233,7 @@ fn vnc_open(a: &UserVncOpen, host: Option<&Host>, entry: Option<&EntryTarget>, b
         },
     };
     let label = given(&a.label).or_else(|| host.and_then(|h| h.shown_name().map(str::to_string)));
-    Ok(VncPersonOpen { host: address, port, display, via, account: given(&a.account), by, host_id: host.map(|h| h.id.clone()), label })
+    Ok(VncPersonOpen { host: address, port, display, via, account: given(&a.account), by, host_id: host.map(|h| h.id.clone()), label, attempt: Default::default() })
 }
 
 /// The knowledge layer records the way in of a person session (see the module), off the command's task.
@@ -237,12 +243,29 @@ fn record_connection(services: &Arc<Services>, protocol: &'static str, session: 
     crate::rt::spawn_blocking(move || layer.record_session_connection(protocol, &session));
 }
 
+/// As [`record_connection`]; a VNC server the person `typed` the address of, and whose machine no key identifies, is
+/// recorded by that address. With a tunnel to the SSH host itself the address is a loopback one, and the tunnel's host key
+/// tells the machine.
+fn record_vnc(services: &Arc<Services>, session: &str, typed: Option<String>) {
+    let Some(typed) = typed.filter(|t| !partnerit_kb_tools::sources::is_loopback(t)) else { return record_connection(services, "vnc", session) };
+    let services = services.clone();
+    let session = session.to_string();
+    crate::rt::spawn_blocking(move || {
+        let Some(layer) = services.running().and_then(|r| r.knowledge.clone()) else { return };
+        let Some(way) = layer.connection_of("vnc", &session) else { return };
+        crate::person_record::record_by_address(&services, "vnc", &typed, &way);
+    });
+}
+
 /// `user_rdp_open`: see the module.
 pub async fn user_rdp_open(services: &Arc<Services>, a: UserRdpOpen) -> Result<UserRdpOpened, ApiError> {
     let r = services.require()?;
     let (host, entry) = host_and_entry(services, "user_rdp_open", "rdp", a.host_id.as_deref(), a.entry.as_deref())?;
-    let open = rdp_open(&a, host.as_ref(), entry.as_ref(), services.user_label())?;
-    let opened = r.rdp.mgr.open_person(open).await.map_err(|f| failed("user_rdp_open", f.kind, f.message))?;
+    let mut open = rdp_open(&a, host.as_ref(), entry.as_ref(), services.user_label())?;
+    let started = crate::attempts::begin(services, a.attempt.as_deref(), "rdp", "user_rdp_open_failed")?;
+    open.attempt = started.attempt.clone();
+    let opened = r.rdp.mgr.open_person(open).await.map_err(|f| crate::attempts::open_failed(&started, "user_rdp_open_failed", f.kind, &f.message))?;
+    started.keep(None);
     crate::sessions::emit(services.ui(), crate::sessions::rows_of(&r));
     record_connection(services, "rdp", &opened.session);
     Ok(UserRdpOpened {
@@ -261,10 +284,14 @@ pub async fn user_rdp_open(services: &Arc<Services>, a: UserRdpOpen) -> Result<U
 pub async fn user_vnc_open(services: &Arc<Services>, a: UserVncOpen) -> Result<UserVncOpened, ApiError> {
     let r = services.require()?;
     let (host, entry) = host_and_entry(services, "user_vnc_open", "vnc", a.host_id.as_deref(), a.entry.as_deref())?;
-    let open = vnc_open(&a, host.as_ref(), entry.as_ref(), services.user_label())?;
-    let opened = r.vnc.mgr.open_person(open).await.map_err(|f| failed("user_vnc_open", f.kind, f.message))?;
+    let mut open = vnc_open(&a, host.as_ref(), entry.as_ref(), services.user_label())?;
+    let started = crate::attempts::begin(services, a.attempt.as_deref(), "vnc", "user_vnc_open_failed")?;
+    open.attempt = started.attempt.clone();
+    let typed = open.host.clone().filter(|_| host.is_none());
+    let opened = r.vnc.mgr.open_person(open).await.map_err(|f| crate::attempts::open_failed(&started, "user_vnc_open_failed", f.kind, &f.message))?;
+    started.keep(None);
     crate::sessions::emit(services.ui(), crate::sessions::rows_of(&r));
-    record_connection(services, "vnc", &opened.session);
+    record_vnc(services, &opened.session, typed);
     Ok(UserVncOpened {
         session: opened.session,
         target: opened.target,

@@ -25,6 +25,7 @@
 
 use super::*;
 use partnerit_lease::CustodyError;
+use partnerit_tool_common::attempt::{Attempt, FailOnDrop};
 use partnerit_tool_common::person::{HandOverError, HandOverFuture, HandedOver, PersonSession, PersonSessions};
 
 /// How long the readiness check waits for the page to finish loading, or for an action on the session to end.
@@ -43,6 +44,9 @@ pub struct PersonOpen {
     pub entry: Option<String>,
     /// The name part of `user-web-<label>`; default: the URL's host.
     pub label: Option<String>,
+    /// Learns the session's name before anything is asked, and how the first load ended. The session exists while the
+    /// page loads, so a cancel is carried out by the caller, who ends it ([`WebManager::disconnect_by_user`]).
+    pub attempt: Attempt,
 }
 
 /// A person session that was started (the page loads on; the person answers its questions in the window).
@@ -133,19 +137,25 @@ impl WebManager {
             name = format!("{base}-{i}");
             i += 1;
         }
+        o.attempt.named(&name);
         let purpose = "the person's own session";
         let s = self.start_session(&name, &o.url, &origin, purpose, placement, Opener::Person(&o)).await?;
         drop(_one);
-        let (me, s2, url) = (self.me.clone(), s.clone(), o.url.clone());
+        let (me, s2, url, attempt) = (self.me.clone(), s.clone(), o.url.clone(), FailOnDrop(o.attempt.clone()));
         let wait = self.settings.question_timeout + self.settings.load_wait;
         s.spawn(async move {
+            // Ending the session aborts this task; the attempt has failed then.
+            let attempt = attempt;
             let Some(m) = me.upgrade() else { return };
             // Under the session's action lock: a hand-over waits for the first load.
             let Ok(_g) = m.action(&s2).await else { return };
             let tab = s2.current_tab();
             s2.ctx.note_send();
+            let mut opened = false;
             if let Ok(n) = s2.web.navigate(&tab, &url, wait).await {
                 s2.ctx.set_host(&s2.origin_of_tab(&n.tab));
+                // The server answered with a page, and its certificate is good or the person accepted it.
+                opened = n.loaded && n.error.is_none();
             }
             // The fields' state is hashed in the page, so the person's edits can be told at a hand-over.
             for t in s2.web.tabs() {
@@ -154,6 +164,7 @@ impl WebManager {
             if let Some(p) = &s2.person {
                 p.loaded.store(true, Ordering::SeqCst);
             }
+            attempt.0.settle(opened);
             m.bump();
         });
         Ok(PersonOpened { session: name, url: origin_and_path(&o.url), placement: placement.as_str() })
@@ -390,6 +401,7 @@ impl PersonSessions for WebManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use partnerit_tool_common::attempt::AttemptState;
     use partnerit_audit::{SystemClock, WriterConfig};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -467,9 +479,25 @@ mod tests {
         let m = WebManager::new(audit, Arc::new(Allow), settings);
         let (a, b) = (ConversationId::external("conversation-person-web-a").unwrap(), ConversationId::external("conversation-person-web-b").unwrap());
 
+        // 0. Cancelled while the page loads: ending the session ends the browser and the attempt; no session is left.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let attempt = Attempt::new(|_| {});
+        let never = format!("http://127.0.0.1:{}/", silent.local_addr().unwrap().port());
+        let o = m.open_person(PersonOpen { url: never, by: "user-test".into(), attempt: attempt.clone(), ..Default::default() }).await.unwrap();
+        assert_eq!((attempt.session().as_deref(), attempt.state()), (Some(o.session.as_str()), AttemptState::Running));
+        assert!(attempt.cancel() && m.disconnect_by_user(&o.session, "user-test").await);
+        assert!(m.list().iter().all(|i| i.state == "ENDED"));
+        // The same without a cancel (the person ended the session from the list): the attempt has failed, nobody waits.
+        let attempt = Attempt::new(|_| {});
+        let never = format!("http://127.0.0.1:{}/", silent.local_addr().unwrap().port());
+        let o = m.open_person(PersonOpen { url: never, by: "user-test".into(), attempt: attempt.clone(), ..Default::default() }).await.unwrap();
+        assert!(m.disconnect_by_user(&o.session, "user-test").await);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(10), attempt.ended()).await.unwrap(), AttemptState::Failed);
+
         // 1. The person opens the panel: the person's records, no conversation; the person has control.
+        let attempt = Attempt::new(|_| {});
         let o = m
-            .open_person(PersonOpen { url: url.clone(), by: "user-test".into(), host_id: Some("fakehost".into()), ..Default::default() })
+            .open_person(PersonOpen { url: url.clone(), by: "user-test".into(), host_id: Some("fakehost".into()), attempt: attempt.clone(), ..Default::default() })
             .await
             .unwrap_or_else(|f| panic!("open_person: {} {}", f.kind, f.message));
         let name = o.session.clone();
@@ -480,8 +508,9 @@ mod tests {
             assert!(Instant::now() < until, "the panel did not load");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        assert_eq!(attempt.ended().await, AttemptState::Succeeded);
         let rec = records(dir.path());
-        let opened = rec.iter().find(|r| r.0 == "web_opened").unwrap();
+        let opened = rec.iter().rfind(|r| r.0 == "web_opened").unwrap();
         assert_eq!((opened.1["opened_by"].as_str(), opened.1["host_id"].as_str(), opened.2.as_deref()), (Some("user"), Some("fakehost"), None));
         assert!(rec.iter().any(|r| r.0 == "web_origin_allowed" && r.1["by"] == "user" && r.2.is_none()));
         let i = info(&m, &name);

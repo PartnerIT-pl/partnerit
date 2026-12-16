@@ -3,18 +3,23 @@
 //!
 //! # `user_web_open`
 //!
-//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?}`.
+//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?, attempt?}`.
 //! - `hostId` + `entry`: the panel's address comes from that access entry of the host (`host_access`; protocol `web`,
 //!   its `url`). A `url` given as well overrides the entry's (the person edited it in the menu).
 //! - Without `entry`: `url` is required.
 //! - `label`: the name part of `user-web-<label>`; default: the registry's machine name of `hostId`, else the URL's
 //!   host.
 //!
+//! - `attempt`: names the attempt for `user_open_cancel` (`attempts.rs`). It lasts until the page is loaded.
+//!
 //! The session is a web session of this core (the window sends the command to the core the person chose, design 5),
 //! in the person's custody, with the person in control from the start; the browser runs where the core's setting
 //! `web_local` says. The panel's origin counts as an address the person typed: no question for it. What the person
 //! types into the page (a login form's password) goes from the window's view into the page only; nothing of it passes
 //! through these arguments or the audit log.
+//!
+//! Without a `hostId`, once the page is loaded, its certificate good or accepted by the person, the way in is recorded on
+//! the host at the typed address, which is recorded when nobody knew it (`person_record.rs`). A page that did not load and a cancelled attempt record nothing.
 //!
 //! The result is `{session, url, placement, external}`: the session's name (open its view with `web_view_open`; the
 //! row in `sessions` has `kind: "web"` and the `person` object), the page as origin and path, `core` or `local`, and
@@ -36,6 +41,7 @@ use crate::display::LinkPlace;
 use crate::error::ApiError;
 use crate::services::Services;
 use partnerit_web::{origin_and_path, origin_of};
+use partnerit_tool_common::attempt::AttemptState;
 use partnerit_web_tools::PersonOpen;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -50,6 +56,7 @@ pub struct UserWebOpen {
     pub entry: Option<String>,
     pub url: Option<String>,
     pub label: Option<String>,
+    pub attempt: Option<String>,
 }
 
 /// The result of `user_web_open`.
@@ -142,13 +149,35 @@ pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserW
     const CODE: &str = "user_web_open_failed";
     let panel = resolve(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref())?;
     let r = services.require()?;
+    let started = crate::attempts::begin(services, a.attempt.as_deref(), "web", CODE)?;
+    let attempt = started.attempt.clone();
+    let typed = panel.host_id.is_none().then(|| panel.url.clone());
     let label = a.label.clone().filter(|l| !l.trim().is_empty()).or(panel.label);
     let opened = r
         .web
         .mgr
-        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label })
+        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone() })
         .await
-        .map_err(|f| error(CODE, f.kind, f.message))?;
+        .map_err(|f| crate::attempts::open_failed(&started, CODE, f.kind, &f.message))?;
+    if attempt.is_cancelled() {
+        r.web.mgr.disconnect_by_user(&opened.session, &services.user_label()).await;
+        return Err(crate::attempts::cancelled(CODE));
+    }
+    started.keep(None);
+    if let Some(typed) = typed {
+        let (me, way) = (Arc::downgrade(services), partnerit_kb_tools::Connection { url: Some(opened.url.clone()), ..Default::default() });
+        crate::rt::spawn(async move {
+            if attempt.ended().await != AttemptState::Succeeded {
+                return;
+            }
+            let _ = crate::rt::spawn_blocking(move || {
+                if let Some(services) = me.upgrade() {
+                    crate::person_record::record_by_address(&services, "web", &typed, &way);
+                }
+            })
+            .await;
+        });
+    }
     crate::sessions::emit(services.ui(), crate::sessions::rows_of(&r));
     Ok(UserWebOpened { session: opened.session, url: opened.url, placement: opened.placement, external: local_window(services, link) })
 }

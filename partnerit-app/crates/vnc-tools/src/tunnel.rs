@@ -2,6 +2,7 @@
 //! `SshManager::open_forward` on Unix. The VNC tools do not start `ssh` themselves: the forward is started by the SSH
 //! layer exactly as `tmux_ssh_connect` starts `ssh` (a visible terminal, the password window, the host-key evidence).
 
+use partnerit_tool_common::attempt::Attempt;
 use partnerit_desktop_tools::Fail;
 use partnerit_identity::ConversationId;
 use std::fmt;
@@ -37,8 +38,8 @@ pub trait Tunnels: Send + Sync {
     fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
 
     /// [`Tunnels::open`] in the person's name (the tunnel of the person's own VNC session, job-w646.5): its records and
-    /// its password window name no conversation. Refused where the opener has no such variant.
-    fn open_for_person<'a>(&'a self, _ssh_target: &'a str, _ssh_port: Option<i64>, _remote_host: &'a str, _remote_port: u16, _name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
+    /// its password window name no conversation, and the person's cancel of `attempt` ends it. Refused where the opener has no such variant.
+    fn open_for_person<'a>(&'a self, _ssh_target: &'a str, _ssh_port: Option<i64>, _remote_host: &'a str, _remote_port: u16, _name: &'a str, _attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
         Box::pin(async { Err(Fail::new(partnerit_desktop_tools::code::NOT_AVAILABLE, "no_tunnel", "SSH tunnels in the person's name are not available here.")) })
     }
 }
@@ -89,10 +90,10 @@ mod ssh {
             })
         }
 
-        fn open_for_person<'a>(&'a self, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
+        fn open_for_person<'a>(&'a self, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>> {
             Box::pin(async move {
                 let target = Target::parse(ssh_target, ssh_port).map_err(fail)?;
-                let f = self.open_forward_for_person(target, remote_host, remote_port, name).await.map_err(fail)?;
+                let f = self.open_forward_for_person(target, remote_host, remote_port, name, attempt).await.map_err(fail)?;
                 Ok(Box::new(f) as Box<dyn Tunnel>)
             })
         }

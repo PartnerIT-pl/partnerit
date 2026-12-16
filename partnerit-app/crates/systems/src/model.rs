@@ -266,7 +266,7 @@ impl Host {
         confirmed(self.production.as_ref()) || system.is_some_and(|s| confirmed(self.production_in.get(s)))
     }
 
-    pub(crate) fn has_address(&self, address: &str) -> bool {
+    pub fn has_address(&self, address: &str) -> bool {
         self.addresses.iter().any(|a| a.address == address)
     }
 }

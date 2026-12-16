@@ -10,6 +10,7 @@
 pub mod access;
 pub mod access_probe;
 pub mod agents;
+pub mod attempts;
 pub mod audit_view;
 pub mod clipboard;
 pub mod core_identity;
@@ -28,6 +29,9 @@ pub mod kb_sources;
 pub mod kb_view;
 pub mod mode;
 pub mod operator;
+#[cfg(all(test, unix))]
+mod person_connect_tests;
+mod person_record;
 pub mod prompts;
 pub mod pty_host;
 pub mod rdp;

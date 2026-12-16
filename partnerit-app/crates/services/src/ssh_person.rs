@@ -4,7 +4,7 @@
 //! # `user_ssh_open`
 //!
 //! Arguments (camelCase, as the page writes them): `{hostId?, entry?, address?, port?, account?,
-//! expectFingerprints?, label?, cols, rows}`.
+//! expectFingerprints?, label?, attempt?, cols, rows}`.
 //! - `hostId` + `entry`: the target comes from that access entry of the host (`host_access`; protocol `ssh`): its
 //!   address (else the host's newest recorded address), port (else 22) and account; `address`, `port` and `account`
 //!   given as well override the entry's (the person edited them in the menu). Without an account anywhere the command
@@ -15,6 +15,8 @@
 //!   `hostId` of this core's registry gives that host's SSH fingerprints. A different key after login is a warning in
 //!   the row (`person.host_differs`), never a refusal.
 //! - `label`: the name part of `user-<label>`; default: the registry's machine name of `hostId`, else the address.
+//!
+//! - `attempt`: names the attempt for `user_open_cancel` (`attempts.rs`). It lasts until the shell's first prompt.
 //!
 //! The result is `{session, terminal, cols, rows}`: the session's name, the terminal's address for
 //! `terminal_subscribe` / `terminal_input` / `terminal_resize`, and its size. The login goes on in that terminal and
@@ -29,7 +31,11 @@
 //! the session's fingerprints (the host the person chose, else exactly one such host), the core's reach is recorded on
 //! it and the knowledge layer records the way in (an access entry with the address, port and account). Else, when an
 //! agent had added a host for exactly this address without a connection and no host has the key, this login is the
-//! record's first connection and gives it its fingerprints (`Registry::observe_added`); otherwise nothing is recorded. Deliberate difference from the design's "the address on that host (a narrow registry call)":
+//! record's first connection and gives it its fingerprints (`Registry::observe_added`). Else, when the person
+//! typed the address (no `hostId`) and no host has the key, the machine is new and is recorded with its key and address, as
+//! after an agent's connect (owner's decision of 2026-12-15, point 6): only once a prompt was seen, because the person's
+//! typing alone does not prove a login, and not when another host has this address with another key (a reinstalled
+//! machine or a different one: the person decides). A failed or cancelled login records nothing. Deliberate difference from the design's "the address on that host (a narrow registry call)":
 //! the registry has no call that adds only an address, and the access entry already records it; a new address on the
 //! host itself is recorded at the hand-over's full `observe`. At the hand-over the full record runs as after an
 //! agent's connect: the registry observes the host (a new one is announced) and the knowledge layer records the
@@ -41,7 +47,7 @@ use crate::services::Services;
 use crate::terminals::Term;
 use partnerit_kb_tools::{Connection, KnowledgeLayer};
 use partnerit_ssh::{PersonHook, PersonOpen, SshManager, Target};
-use partnerit_feed::partnerit_systems::{CoreRef, Fingerprint, Host, Registry};
+use partnerit_feed::partnerit_systems::{CoreRef, Evidence, Fingerprint, Host, Registry};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::{Arc, Weak};
@@ -59,6 +65,7 @@ pub struct UserSshOpen {
     #[serde(default)]
     pub expect_fingerprints: Vec<String>,
     pub label: Option<String>,
+    pub attempt: Option<String>,
     pub cols: u16,
     pub rows: u16,
 }
@@ -147,6 +154,13 @@ fn reached_host(registry: &Registry, chosen: Option<&str>, seen: &[Fingerprint])
     }
 }
 
+/// Whether the login shows a machine the registry does not know (see the module): no host has its key, and no identified
+/// host has its address.
+fn new_machine(registry: &Registry, evidence: &Evidence) -> bool {
+    !evidence.fingerprints.is_empty()
+        && !registry.hosts().iter().any(|h| shares_a_key(h, &evidence.fingerprints) || (h.is_host() && !h.awaits_identity() && h.has_address(&evidence.address)))
+}
+
 /// `user_ssh_open`: see the module.
 pub async fn user_ssh_open(services: &Arc<Services>, manager: &Manager, a: UserSshOpen) -> Result<UserSshOpened, ApiError> {
     let r = services.require()?;
@@ -168,11 +182,17 @@ pub async fn user_ssh_open(services: &Arc<Services>, manager: &Manager, a: UserS
         }
     };
     let (target, expect, label) = resolve(&a, host.as_ref(), entry.as_ref())?;
+    let started = crate::attempts::begin(services, a.attempt.as_deref(), "ssh", "user_ssh_open_failed")?;
     let opened = r
         .ssh
-        .open_person(PersonOpen { target, by: services.user_label(), host_id: host.as_ref().map(|h| h.id.clone()), label, expect, cols: a.cols, rows: a.rows })
+        .open_person(PersonOpen { target, by: services.user_label(), host_id: host.as_ref().map(|h| h.id.clone()), label, expect, cols: a.cols, rows: a.rows, attempt: started.attempt.clone() })
         .await
-        .map_err(|f| failed(f.kind, f.message))?;
+        .map_err(|f| crate::attempts::open_failed(&started, "user_ssh_open_failed", f.kind, &f.message))?;
+    if started.attempt.is_cancelled() {
+        let _ = r.ssh.disconnect_by_user(&opened.session, &services.user_label()).await;
+        return Err(crate::attempts::cancelled("user_ssh_open_failed"));
+    }
+    started.keep(Some(opened.id));
     // The terminal of the window, on the SSH layer's own attach (as `session_view`).
     let core = manager.core_now()?;
     if core.term(&opened.terminal).is_err() {
@@ -194,7 +214,11 @@ pub struct PersonRecorder {
 }
 
 impl PersonRecorder {
-    fn record_login(&self, session: &str) {
+    /// `prompt_seen` as in [`PersonHook::logged_in`]: only then is a machine that is not known recorded.
+    fn record_login(&self, session: &str, prompt_seen: bool) {
+        if prompt_seen && self.services.upgrade().is_some_and(|s| !s.attempts().ssh_logged_in(session)) {
+            return;
+        }
         let (Some(ssh), Some(systems)) = (self.ssh.upgrade(), self.systems.as_ref().and_then(Weak::upgrade)) else { return };
         let Some(info) = ssh.list().into_iter().find(|i| i.name == session) else { return };
         let Some(seen) = ssh.person_fingerprints(session) else { return };
@@ -204,12 +228,18 @@ impl PersonRecorder {
         let target = Target::parse(destination, port.parse().ok()).ok();
         let first = || {
             let t = target.as_ref()?;
-            let evidence = partnerit_feed::partnerit_systems::Evidence::new(&t.host, t.port, None, seen.clone());
+            let evidence = Evidence::new(&t.host, t.port, None, seen.clone());
             let host = systems.observe_added(&evidence).ok().flatten()?;
             crate::services::announce_recorded(&self.services, host.clone());
             Some(host)
         };
-        let Some(host) = reached_host(&systems, chosen.as_deref(), &seen).or_else(first) else { return };
+        let new = || {
+            let t = target.as_ref().filter(|_| prompt_seen && chosen.is_none())?;
+            let evidence = Evidence::new(&t.host, t.port, None, seen.clone());
+            let id = new_machine(&systems, &evidence).then(|| crate::services::observe_one(&self.services, &systems, &evidence, &self.core))??;
+            systems.host(&id)
+        };
+        let Some(host) = reached_host(&systems, chosen.as_deref(), &seen).or_else(first).or_else(new) else { return };
         crate::services::record_reach(&systems, &host, &self.core);
         let Some(layer) = self.knowledge.as_ref().and_then(Weak::upgrade) else { return };
         let Some(target) = target else { return };
@@ -232,9 +262,9 @@ impl PersonRecorder {
 }
 
 impl PersonHook for PersonRecorder {
-    fn logged_in(&self, session: &str) {
+    fn logged_in(&self, session: &str, prompt_seen: bool) {
         let (me, session) = (self.clone_weak(), session.to_string());
-        crate::rt::spawn_blocking(move || me.record_login(&session));
+        crate::rt::spawn_blocking(move || me.record_login(&session, prompt_seen));
     }
 
     fn handed_over(&self, session: &str) {
@@ -252,7 +282,7 @@ impl PersonRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use partnerit_feed::partnerit_systems::{Evidence, FingerprintKind, Observation};
+    use partnerit_feed::partnerit_systems::{FingerprintKind, Observation};
 
     fn fp(v: &str) -> Fingerprint {
         Fingerprint::new(FingerprintKind::SshHostKey, "SHA256", v).unwrap()
@@ -290,6 +320,19 @@ mod tests {
         let (t, expect, _) = resolve(&a, Some(&host), Some(&entry)).unwrap();
         assert_eq!((t.user.as_str(), t.port), ("root", 22));
         assert_eq!(expect, vec!["SHA256:fakeOther".to_string()]);
+    }
+
+    #[test]
+    fn a_machine_is_new_without_its_key_and_without_another_machine_at_the_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open(&dir.path().join("systems")).unwrap();
+        let at = |port: u16, f: Vec<Fingerprint>| Evidence::new("web01.example.test", port, None, f);
+        assert!(new_machine(&registry, &at(22, vec![fp("SHA256:fakeKeyA")])));
+        assert!(!new_machine(&registry, &at(22, vec![])), "nothing identifies it");
+        registry.observe(&at(22, vec![fp("SHA256:fakeKeyA")])).unwrap();
+        assert!(!new_machine(&registry, &at(2222, vec![fp("SHA256:fakeKeyA")])), "a known key");
+        assert!(!new_machine(&registry, &at(22, vec![fp("SHA256:fakeKeyB")])), "another key at a known address is the person's to decide");
+        assert!(new_machine(&registry, &at(2222, vec![fp("SHA256:fakeKeyB")])));
     }
 
     #[test]

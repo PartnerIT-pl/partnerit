@@ -37,6 +37,7 @@ import { initRegistry, resetRegistry } from './registry'
 import { initTools } from './tools'
 import { initLink } from './link'
 import { resetAccess } from './access'
+import { initConnectAttempts, resetConnectAttempts } from './connect-attempt'
 import { handover, initPersonSessions, questionKey, resetPersonSessions, type HandoverQuestion } from './person-sessions'
 import { holderWords, readinessWords } from './person-text'
 
@@ -79,6 +80,7 @@ onMounted(async () => {
     await initKb()
     // The person's own sessions: agents' requests for them and their returns (person-sessions.ts). A core without them
     // does not stop the window.
+    await initConnectAttempts().catch(() => {})
     await initPersonSessions(
       {
         asks: (agent, session) => t('person.toast.asks', { agent, session }),
@@ -125,6 +127,7 @@ watch(
       resetRegistry()
       resetAccess()
       resetPersonSessions()
+      resetConnectAttempts()
       void resetWorkspace()
     }
   },

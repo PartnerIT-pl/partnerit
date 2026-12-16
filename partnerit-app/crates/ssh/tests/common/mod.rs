@@ -169,6 +169,8 @@ pub enum Answer {
     Hang,
     /// Text typed after a pause (the human is slow).
     Late(Duration, &'static str),
+    /// Yes after a pause.
+    LateYes(Duration),
 }
 
 impl Script {
@@ -197,6 +199,10 @@ impl PromptResponder for Script {
                 Answer::No => PromptAnswer::No,
                 Answer::Cancel => PromptAnswer::Cancel,
                 Answer::Hang => std::future::pending().await,
+                Answer::LateYes(d) => {
+                    tokio::time::sleep(d).await;
+                    PromptAnswer::Yes
+                }
                 Answer::Late(d, t) => {
                     tokio::time::sleep(d).await;
                     PromptAnswer::Text(Secret::new(t))

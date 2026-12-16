@@ -16,7 +16,7 @@ use crate::collect::{collector, parse, ParseResult, SecretHit, Unparsed};
 use crate::error::{invalid, Error, Result};
 use crate::model::{
     check_area, check_uuid, cut, fact_slot, PERSON_AUTHOR_PREFIX, AgentFact, Catalog, Confidence, Fact, Gone, Note, NoteKind, Record, Run, Subject, Target, Value, is_channel_name,
-    MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS, MAX_TEXT_BYTES,
+    MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_TEXT_BYTES,
 };
 use crate::store::{self, Stage, AGENT_FACTS, CHANGES, DOCUMENT, FACTS, NOTES};
 
