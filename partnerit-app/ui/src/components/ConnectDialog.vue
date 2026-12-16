@@ -42,7 +42,7 @@ import {
 } from '../access'
 import { day, entrySource, protocolName } from '../access-text'
 import { asApiError, shownCore, type CoreRow } from '../api'
-import { useConnectRun } from '../connect-run'
+import { focusWithProblem, useConnectRun } from '../connect-run'
 import { coreLabel, cores } from '../cores'
 import { hostRow } from '../kb'
 import { kbErrorText } from '../kb-text'
@@ -231,7 +231,7 @@ async function connect(external = false): Promise<void> {
 
 /** The form is back after an attempt: the keyboard goes to the chosen way, where Enter connects again. */
 function returned(): void {
-  void nextTick(() => document.querySelector<HTMLElement>('[data-testid=connect-dialog] input[name=connect-way]:checked')?.focus())
+  void nextTick(() => focusWithProblem('[data-testid=connect-dialog] input[name=connect-way]:checked'))
 }
 
 /** Opens this dialog again as it is now. */

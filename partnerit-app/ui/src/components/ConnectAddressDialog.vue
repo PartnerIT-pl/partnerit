@@ -10,7 +10,7 @@ import { useI18n } from 'vue-i18n'
 import { addressText, checkCores, connectUi, DEFAULT_PORT, hostAt, openConnectAddress, PROTOCOLS, typedAddress, type ConnectDraft, type Protocol, type TypedAddress } from '../access'
 import { protocolName } from '../access-text'
 import { shownCore } from '../api'
-import { useConnectRun } from '../connect-run'
+import { focusWithProblem, useConnectRun } from '../connect-run'
 import { coreLabel } from '../cores'
 import { hostName } from '../registry'
 import { questionCovers } from '../ssh-questions'
@@ -104,7 +104,7 @@ async function connect(): Promise<void> {
 
 /** The form is back after an attempt: the keyboard goes to the address, the likeliest thing to correct. */
 function returned(): void {
-  void nextTick(() => document.querySelector<HTMLElement>('[data-testid=connect-address], [data-testid=connect-url-field]')?.focus())
+  void nextTick(() => focusWithProblem('[data-testid=connect-address], [data-testid=connect-url-field]'))
 }
 /** Opens this dialog again as it is now. */
 function back(): () => void {

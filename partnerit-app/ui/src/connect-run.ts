@@ -23,6 +23,14 @@ export type ConnectRequest = {
   core: string | null
 } & ({ kind: 'ssh'; open: SshOpen } | { kind: 'rdp'; open: RdpOpen } | { kind: 'vnc'; open: VncOpen } | { kind: 'web'; open: WebOpen })
 
+/** Gives the form's field the keyboard and, in a small window, scrolls so that the error above it can be read whole. */
+export function focusWithProblem(selector: string): void {
+  const field = document.querySelector<HTMLElement>(selector)
+  field?.focus({ preventScroll: true })
+  field?.scrollIntoView({ block: 'nearest' })
+  document.querySelector('[data-testid=connect-problem]')?.scrollIntoView({ block: 'nearest' })
+}
+
 /**
  * `close`: closes the dialog; `back`: opens it again with its present values; `returned`: the form is shown again after an
  * attempt (the dialog gives it the keyboard).

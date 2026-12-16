@@ -3907,6 +3907,9 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
     ok(!/nothing listens on that port\. Tell/.test(await evaluate(`document.querySelector('[data-testid=connect-problem]').textContent`)) && (await value('connect-account')) === 'demo', 'a failure is said in words with the form as typed', 'raw text')
 
+    const seen = await evaluate(`(() => { const r = (id) => document.querySelector('[data-testid=' + id + ']').getBoundingClientRect(); const box = document.querySelector('[data-testid=connect-dialog]').getBoundingClientRect(); const row = document.querySelector('[data-testid=connect-dialog] > .actions').getBoundingClientRect(); return r('connect-problem').top >= box.top && r('connect-address').bottom <= row.top })()`)
+    ok(seen, 'the failure and the field that has the keyboard are both in view', 'one is scrolled away')
+
     // SSH: the login is on its tab, with Cancel; the way back opens the form again.
     await open(`connectaddr=demo@192.0.2.60&connectwait=slow&connectgo=1${extra}`)
     await waitFor(`document.querySelector('[data-testid=person-opening]')`)
