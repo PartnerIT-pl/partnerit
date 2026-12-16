@@ -168,7 +168,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 
 - **Risky commands wait for you, with their measured impact.** A destructive command such as `rm -r`,
   `git reset --hard`, a migration, `kubectl delete` or `aws ec2 terminate-instances` is held, whether the agent sends
-  it to a server or runs it in its own shell.
+  it to a server or runs it in its own shell, also inside `sh -c '…'`, `xargs` or `timeout`.
   PartnerIT measures what it would touch without changing anything, for example "Files to delete: 1284, about
   312.0 MB". Only your Approve lets it run, and only once; no answer within 10 minutes refuses it.
 - **Secrets are redacted, and every step is recorded.** A secret in a tool's output is replaced with a marker before
@@ -240,6 +240,10 @@ like the core and its terminals. A launch without working guards is visible in t
   know an alias (except `k`), a function or a variable set elsewhere, a script file, text piped into a shell, what
   a manifest, patch or policy file contains, or another client of the same service (Terraform, k9s, a program with the
   provider's library, `docker run` of an image with the tool). `aws s3 rm` of one object is not held.
+- **A destructive command is recognised by its text, too.** The rules see through `sh -c`, `eval` of literal text,
+  `xargs`, `find -exec`, `timeout`, `sudo`, `env` and `$(…)`. They do not know `find -delete`, an alias, a script file,
+  text piped into a shell, or a command that another program starts (`make`, `docker exec`). When the line does not
+  tell the paths or the directory, the command is held without a measured impact.
 - **Secret detection reads text only.** A secret visible in an image reaches the model unchecked and is not recorded:
   that includes the screenshots of `tmux_rdp_screenshot`, `tmux_vnc_screenshot` and `tmux_display_screenshot`, a PDF
   page returned as a picture, and text drawn in a picture or canvas of a web page (`tmux_web_screenshot` is refused

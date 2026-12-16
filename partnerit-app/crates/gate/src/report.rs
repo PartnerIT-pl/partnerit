@@ -125,7 +125,7 @@ pub enum Outcome {
     // ---- general ----
     /// The directory of the command does not exist.
     DirectoryNotFound { label: String, dir: String },
-    /// `cd -`: unknown directory.
+    /// The directory is not told by the line: `cd -`, or `-` from `partnerit_classify::indirect`.
     CdDash { label: String },
     /// A command held only because it was forced, without a measurement rule.
     Forced,
@@ -391,7 +391,7 @@ impl Note {
             Note::ListerFailed { command } => format!("Could not list migrations ({command} returned an error)."),
             Note::FromLister { command } => format!("From {command}."),
             Note::DirectoryNotFound { dir } => format!("Directory {dir} not found, so the effect cannot be measured."),
-            Note::CdDash => "`cd -` depends on the shell history on the server; it cannot be measured.".into(),
+            Note::CdDash => "The command line does not tell the directory this runs in, so the effect cannot be measured.".into(),
             Note::TimedOut { seconds } => format!("The measurement was stopped after {seconds} s (limit); the result may be incomplete."),
             Note::TooManyFragments => "The first fragments of the command are measured; read this one yourself.".into(),
             Note::MeasurementFailed { reason } => format!("Measurement failed: {reason}"),

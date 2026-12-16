@@ -7,6 +7,7 @@
 //! person decides anyway.
 
 use partnerit_classify::cloud::CloudRisk;
+use partnerit_classify::indirect::PLACEHOLDER;
 use partnerit_classify::posix::{MigrationTool, PosixRisk};
 use partnerit_classify::powershell::PsRisk;
 use partnerit_classify::shell::is_js_space;
@@ -203,6 +204,10 @@ impl Ctx<'_> {
 /// executor resolves it, and a probe (`true`) checks it first, so a missing directory is reported
 /// before the other checks, as in the original.
 async fn measure_local(risk: &PosixRisk, exec: &dyn PosixExecutor, limits: &Limits) -> Body {
+    // Deliberate difference: the original looked for a directory named `-` and reported it as missing.
+    if risk.dir() == Some("-") {
+        return Body::new(Outcome::CdDash { label: risk.label() }, vec![Note::CdDash]);
+    }
     let mut ctx = Ctx { exec, dir: risk.dir().map(String::from), limits, server: None, timed_out_after: None };
     if let Some(dir) = risk.dir() {
         match ctx.exec(&["true"], GIT_SHORT_TIMEOUT).await {
@@ -276,7 +281,7 @@ async fn measure_rm(risk: &PosixRisk, targets: &[String], ctx: &mut Ctx<'_>) -> 
     if targets.is_empty() {
         return Ok(Some(Body::new(Outcome::RemoveNoPaths, vec![Note::NoPaths])));
     }
-    let dynamic: Vec<String> = targets.iter().filter(|t| t.contains('$') || t.contains('`')).cloned().collect();
+    let dynamic: Vec<String> = targets.iter().filter(|t| t.contains('$') || t.contains('`') || t.contains(PLACEHOLDER)).cloned().collect();
     if !dynamic.is_empty() {
         return Ok(Some(Body::new(Outcome::RemoveDynamicPath { label: risk.label() }, vec![Note::DynamicPath { paths: dynamic }])));
     }

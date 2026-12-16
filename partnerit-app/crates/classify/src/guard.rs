@@ -12,6 +12,7 @@ use partnerit_patterns::{gui, posix, powershell, RuleId};
 
 use crate::cloud::cloud_risks;
 use crate::detect::Dialect;
+use crate::indirect::indirect_risks;
 use crate::posix::{classify_line, PosixRisk};
 use crate::powershell::{ps_classify, PsRisk};
 use crate::shell::{segments, shell_scan};
@@ -195,12 +196,14 @@ pub fn assess_typed_text(text: &str) -> TypedText {
 }
 
 fn classify_line_code(text: &str) -> Vec<PosixRisk> {
-    with_cloud(crate::posix::classify_segments(&segments(&shell_scan(text, false))), text, Dialect::Posix)
+    with_ports_own(crate::posix::classify_segments(&segments(&shell_scan(text, false))), text, Dialect::Posix)
 }
 
-/// Deliberate difference: the original knows no cluster or cloud command ([`crate::cloud`]); they are added after the
-/// risks it finds.
-fn with_cloud(mut risks: Vec<PosixRisk>, text: &str, dialect: Dialect) -> Vec<PosixRisk> {
+/// Deliberate differences, added after the risks the original finds: a risk in a command that another one carries
+/// ([`crate::indirect`]), and the cluster and cloud commands ([`crate::cloud`]), which the original does not know.
+fn with_ports_own(mut risks: Vec<PosixRisk>, text: &str, dialect: Dialect) -> Vec<PosixRisk> {
+    let carried = indirect_risks(text, &risks);
+    risks.extend(carried);
     risks.extend(cloud_risks(text, dialect).into_iter().map(PosixRisk::Cloud));
     risks
 }
@@ -213,7 +216,7 @@ pub fn assess_local(command: &str) -> Vec<PosixRisk> {
 /// [`assess_local`] for the shells of `dialect`. Only the cloud commands are also read as PowerShell and `cmd`; the
 /// original's risks are those of a POSIX line on every system.
 pub fn assess_local_in(command: &str, dialect: Dialect) -> Vec<PosixRisk> {
-    with_cloud(classify_line(command), command, dialect)
+    with_ports_own(classify_line(command), command, dialect)
 }
 
 #[cfg(test)]

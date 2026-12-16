@@ -17,6 +17,7 @@ pub mod browser;
 pub mod cloud;
 pub mod detect;
 pub mod guard;
+pub mod indirect;
 pub mod posix;
 pub mod powershell;
 pub mod shell;

@@ -101,3 +101,17 @@ fn the_window_has_a_text_for_every_name() {
         assert_eq!(keys("/approvals/note/cloud_warning"), warnings, "{lang}");
     }
 }
+
+/// A carried command whose paths or directory the line does not tell (job-jg3u) is not measured as something else.
+#[tokio::test]
+async fn unknown_paths_and_directories_are_not_measured() {
+    for (line, want) in [
+        ("sh -c 'cd /srv && rm -rf x'", Note::CdDash),
+        ("sh -c 'cd /srv && git clean -fd'", Note::CdDash),
+        ("ls | xargs rm -rf", Note::DynamicPath { paths: vec!["{}".into()] }),
+    ] {
+        let report = measure_all(&[HoldItem::Local { command: line.into(), risks: assess_local(line) }], &NothingRuns, &Limits::default()).await;
+        assert_eq!(report.sections.len(), 1, "{line}");
+        assert_eq!(report.sections[0].notes, [want], "{line}");
+    }
+}

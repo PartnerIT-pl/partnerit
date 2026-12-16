@@ -1,0 +1,178 @@
+//! Risks of [`crate::posix`] in commands that another command carries: `sh -c 'rm -rf x'`, `xargs rm -rf`,
+//! `timeout 60 rm -rf x`, `find … -exec rm -rf {} +`, `eval`, `"$(…)"` (job-jg3u).
+//!
+//! Deliberate difference: blast-radius reads only the command word of each simple command and lists `bash -c`, `eval`
+//! and `xargs rm` among its limits. An agent writes these forms in ordinary work, so here they are held like the plain
+//! command. The ported classifier stays as it was; [`crate::guard`] adds what this module finds. The scanner is the one
+//! of the local hook ([`crate::detect`]).
+//!
+//! What the text does not tell is marked, so that the gate does not measure the wrong thing and report "nothing would
+//! be removed": a directory changed somewhere in the line gives the directory `-` (unknown), and paths that `xargs` or
+//! `find` put in give the target [`PLACEHOLDER`].
+//!
+//! Limits: `find -delete`, script files, text piped into a shell, aliases, and commands of other programs (`ssh` from
+//! inside a session, `docker exec`, `make`).
+
+use std::cell::RefCell;
+
+use crate::detect::{detect_in, Dialect};
+use crate::posix::{classify_segments, PosixRisk};
+use crate::shell::{Segment, Word};
+
+/// The target that stands for paths known only when the command runs.
+pub const PLACEHOLDER: &str = "{}";
+
+#[derive(Default)]
+struct State {
+    /// The line changes its directory somewhere.
+    moved: bool,
+    /// The words of the last `xargs` and its replacement text (`-I %`).
+    xargs: Option<(Vec<String>, Option<String>)>,
+    found: Vec<PosixRisk>,
+}
+
+/// The risks in `line` that are not among `direct`, the risks the ported classifier found in it.
+pub(crate) fn indirect_risks(line: &str, direct: &[PosixRisk]) -> Vec<PosixRisk> {
+    let state = RefCell::new(State::default());
+    detect_in(line, Dialect::Posix, &|words| {
+        let mut state = state.borrow_mut();
+        let name = words.first().map(|w| w.rsplit('/').next().unwrap_or(w)).unwrap_or("");
+        match name {
+            "cd" | "pushd" | "popd" | "su" => state.moved = true,
+            "env" => state.moved |= words.iter().any(|w| w.starts_with("-C") || w.starts_with("--chdir")),
+            "sudo" => state.moved |= words.iter().any(|w| matches!(*w, "-i" | "--login" | "-D") || w.starts_with("--chdir")),
+            "find" => state.moved |= words.contains(&"-execdir"),
+            "xargs" => state.xargs = Some((words.iter().map(|w| w.to_string()).collect(), replacement(words))),
+            _ => {}
+        }
+        let segment = Segment { words: words.iter().map(|w| Word::plain(w)).collect(), sep: None };
+        let mut risk = classify_segments(&[segment]).into_iter().next()?;
+        let label = risk.label();
+        if let PosixRisk::Remove { targets, .. } = &mut risk {
+            if let Some((carrier, replace)) = &state.xargs {
+                match replace {
+                    Some(text) => targets.iter_mut().filter(|t| t.contains(text.as_str())).for_each(|t| *t = t.replace(text.as_str(), PLACEHOLDER)),
+                    // `xargs rm -rf build`: the paths it reads come after the ones written here.
+                    None if carrier.len() > words.len() && carrier.ends_with(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>()) => targets.push(PLACEHOLDER.into()),
+                    None => {}
+                }
+            }
+        }
+        state.found.push(risk);
+        Some(label)
+    });
+    let State { moved, found, .. } = state.into_inner();
+    let mut known: Vec<PosixRisk> = direct.iter().cloned().map(|r| in_dir(r, None)).collect();
+    let mut out = Vec::new();
+    for risk in found {
+        // The scanner also sees the plain commands; each of those answers for one found here.
+        if let Some(i) = known.iter().position(|k| *k == in_dir(risk.clone(), None)) {
+            known.remove(i);
+            continue;
+        }
+        let absolute = matches!(&risk, PosixRisk::Remove { targets, .. } if targets.iter().all(|t| t.starts_with('/')));
+        out.push(if moved && !absolute { in_dir(risk, Some("-".into())) } else { risk });
+    }
+    out
+}
+
+/// The text `xargs` replaces: `-I %`, `-I%`, `-i` and `--replace` (`{}`), `--replace=%`.
+fn replacement(words: &[&str]) -> Option<String> {
+    let mut i = 1;
+    while let Some(w) = words.get(i).filter(|w| w.starts_with('-')) {
+        if let Some(text) = w.strip_prefix("-I") {
+            return if text.is_empty() { words.get(i + 1).map(|w| w.to_string()) } else { Some(text.into()) };
+        }
+        if let Some(text) = w.strip_prefix("--replace=").or_else(|| w.strip_prefix("-i")) {
+            return Some(if text.is_empty() { PLACEHOLDER.into() } else { text.into() });
+        }
+        if *w == "--replace" {
+            return Some(PLACEHOLDER.into());
+        }
+        // `-n 1`, `-P 4`, `-d '\n'`: the value is the next word.
+        i += if matches!(*w, "-n" | "-P" | "-L" | "-s" | "-d" | "-E" | "-a") { 2 } else { 1 };
+    }
+    None
+}
+
+fn in_dir(mut risk: PosixRisk, to: Option<String>) -> PosixRisk {
+    match &mut risk {
+        PosixRisk::Remove { dir, .. }
+        | PosixRisk::Migrate { dir, .. }
+        | PosixRisk::GitPushForce { dir, .. }
+        | PosixRisk::GitClean { dir, .. }
+        | PosixRisk::GitResetHard { dir, .. }
+        | PosixRisk::GitCheckoutAll { dir, .. } => *dir = to,
+        PosixRisk::Cloud(_) => {}
+    }
+    risk
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::guard::assess_local;
+    use crate::posix::{classify_line, PosixRisk};
+
+    /// `label targets @dir` of each risk.
+    fn risks(line: &str) -> Vec<String> {
+        assess_local(line)
+            .iter()
+            .map(|r| {
+                let targets = if let PosixRisk::Remove { targets, .. } = r { targets.join(" ") } else { String::new() };
+                format!("{} {targets}@{}", r.label(), r.dir().unwrap_or(""))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn carried_commands_are_held() {
+        for (line, want) in [
+            ("sh -c 'rm -rf /data'", "rm -rf /data@"),
+            ("bash -lc \"rm -rf build\"", "rm -rf build@"),
+            ("sudo sh -c 'ls; rm -rf /data'", "rm -rf /data@"),
+            ("timeout 60 rm -rf build", "rm -rf build@"),
+            ("eval 'rm -rf build'", "rm -rf build@"),
+            ("echo \"$(rm -rf build)\"", "rm -rf build@"),
+            ("sh -c 'git reset --hard'", "git reset --hard @"),
+            ("if true; then sh -c 'rm -rf a'; fi", "rm -rf a@"),
+            // Paths that come from elsewhere.
+            ("echo x | xargs rm -rf", "rm -rf {}@"),
+            ("ls | xargs -0 -n 1 rm -rf build", "rm -rf build {}@"),
+            ("ls | xargs -I % rm -rf out/%", "rm -rf out/{}@"),
+            ("ls | xargs -I% sh -c 'rm -rf %'", "rm -rf {}@"),
+            ("find . -name build -exec rm -rf {} +", "rm -rf {}@"),
+            // The directory is not told.
+            ("cd /srv && timeout 9 rm -rf x", "rm -rf x@-"),
+            ("sh -c 'cd /srv && rm -rf x'", "rm -rf x@-"),
+            ("cd /srv && sh -c 'rm -rf /data'", "rm -rf /data@"),
+            ("env -C /srv rm -rf x", "rm -rf x@-"),
+        ] {
+            assert_eq!(risks(line), [want], "{line}");
+        }
+    }
+
+    #[test]
+    fn a_plain_command_is_held_once_and_keeps_its_directory() {
+        for line in ["rm -rf x", "sudo -u www rm -rf x", "cd sub && rm -rf x", "nice -n 5 rm -r x", "cd a; rm -rf x; (cd b && rm -rf x)", "bash <<EOF\nrm -rf x\nEOF", "python manage.py migrate"] {
+            assert_eq!(assess_local(line), classify_line(line), "{line}");
+        }
+        assert_eq!(risks("rm -rf x; sh -c 'cd /y; rm -rf x'"), ["rm -rf x@", "rm -rf x@-"], "the second one is another directory");
+    }
+
+    #[test]
+    fn harmless_lines_stay_harmless() {
+        for line in [
+            "sh -c 'ls -la'",
+            "echo \"sh -c 'rm -rf x'\"",
+            "grep -r \"xargs rm -rf\" .",
+            "git commit -m \"sh -c 'rm -rf x' is held\"",
+            "ls | xargs rm -i",
+            "find . -exec ls {} +",
+            "cat <<'EOF'\nsh -c 'rm -rf x'\nEOF",
+            "# sh -c 'rm -rf x'",
+            "sh -c 'bin/rails db:migrate:status'",
+        ] {
+            assert_eq!(risks(line), Vec::<String>::new(), "{line}");
+        }
+    }
+}
