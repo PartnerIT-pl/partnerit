@@ -17,7 +17,7 @@ where the team signs in and a manager reads the audit, the incidents, the issues
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-agent-approval-dark.png">
-  <img alt="The window with a Claude Code tab and the approvals panel: a held rm -rf on web-01.example.test with its measured impact, 1284 files to delete, and the buttons Refuse and Approve" src="branding/screenshot-agent-approval-light.png" width="720">
+  <img alt="The window with a Claude Code tab and the Approvals panel: a held rm -rf of Claude Code on web-01.example.test, with the time left until it is refused, its measured impact, 1284 files to delete, and the buttons Refuse and Approve" src="branding/screenshot-agent-approval-light.png" width="720">
 </picture>
 
 ## Install
@@ -578,7 +578,7 @@ refused and told to ask you.
 **Clusters and accounts in the Systems view.** A cluster or an AWS account stands in the list like a host, with its own icon,
 and on the page of every system it belongs to, with the part that belongs there, "Production", and the state of its login.
 "Link a cluster or an account…" at the end of the list offers the contexts and profiles of this core that are not linked
-yet, and names the files that could not be read; "Add…" on a system's page also offers what is linked already. The page of
+yet, and names the files that could not be read; "Add a cluster or account…" on a system's page also offers what is linked already. The page of
 a cluster or an account has:
 
 - the contexts or profiles that lead to it, with the state of each login at the last check. An expired login shows the
@@ -718,7 +718,7 @@ account and NLA; not tested: Windows Server, domain accounts (Kerberos).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-rdp-dark.png">
-  <img alt="The window with the Windows 11 desktop of the RDP session ai-192-168-122-232 in a tab, view only: the bar says the agents have control, with the button Take control. The Sessions panel shows the session's card: desktop 1280 × 800, account User, the badge Agents have control, held by the window self-test, and the buttons View desktop, Audit, Take control and Disconnect" src="branding/screenshot-rdp-light.png" width="720">
+  <img alt="The window with the Windows desktop of the RDP session ai-win-app01 in a tab, view only: the bar says the agents have control, with the button Take control. The Sessions panel lists the sessions, each with its host, its account and who has control; WIN-APP01 is in control of Claude Code and has the buttons Show and Take control, and db-01.example.test, which you control, has Show and Give back control" src="branding/screenshot-rdp-light.png" width="720">
 </picture>
 
 **VNC** (on `vnc-rs`): VNC authentication or none. VNC is not encrypted. PartnerIT connects from the core directly to
@@ -744,7 +744,7 @@ workstation is not tested yet.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-browser-dark.png">
-  <img alt="A browser tab of the window, view only while the agents drive it: the users page of a demo admin console at admin.example.test lists four operator accounts, with the button Take control above it" src="branding/screenshot-browser-light.png" width="720">
+  <img alt="A browser tab of the window, view only while the agents drive it: the users page of a demo admin console at admin.example.test lists four operator accounts; above it the address of the page and the button Take control" src="branding/screenshot-browser-light.png" width="720">
 </picture>
 
 **The local-browser mode** (off by default; "Open web pages on this computer", unfolded under each remote
@@ -826,7 +826,7 @@ shown marked "not stored" and is gone at the next reading; the first time a host
 default ports once and offers what answered (a host name is looked up as `ssh` would, so an alias of your `~/.ssh/config` works); when
 it has nothing to add it says why: what answered is already listed, the name does not resolve from that core, the host
 has no address, or nothing answered. Check, editing and retiring a way in are in the menu of its row; the probe can be repeated from the menu of the list.
-**Add…** records a way in yourself (no password field: the window asks for the
+**Add a way in…** records one yourself (no password field: the window asks for the
 password when it connects); added from the Connect dialog, it is chosen there at once. "Ask an agent to find it" sends a prepared task, which you can edit first, to an agent
 running in a tab on any linked core, as if you typed it and pressed Enter; or it starts a new agent on the core in use
 (the CLI and directory last chosen in Start agent) and sends the task when its prompt is ready. A question the CLI itself shows (such as folder trust) holds
