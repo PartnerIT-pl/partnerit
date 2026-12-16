@@ -75,8 +75,8 @@ fn redaction_speed_on_log_text() {
     }
 }
 
-/// What the decoded copies cost (release build only, printed): ordinary output has nothing to decode, JSON in JSON strings
-/// is scanned twice.
+/// What decoding costs (release build only, printed): ordinary output and certificates have nothing to decode, JSON in JSON
+/// strings is scanned twice.
 #[test]
 fn decoding_speed() {
     if cfg!(debug_assertions) {
@@ -84,7 +84,11 @@ fn decoding_speed() {
     }
     let log = log_text(8 << 20);
     let json = format!("{{\"log\":{}}}\n", serde_json::to_string(&log).unwrap());
-    for (name, text) in [("plain", log.into_bytes()), ("in a JSON string", json.into_bytes())] {
+    let line = "MIIFazCCA1OgAwIBAgIUFaKe0ExAmPlE1q7W9z2XFaKe0ExAmPlE1q7W9z2XFaKe";
+    let certificate = format!("-----BEGIN CERTIFICATE-----\n{}-----END CERTIFICATE-----\n", format!("{line}\n").repeat(24));
+    let certificates = format!("    client-certificate-data: {}\n{certificate}", line.repeat(30)).repeat(2000);
+    let texts = [("plain", log.into_bytes()), ("in a JSON string", json.into_bytes()), ("certificates", certificates.into_bytes())];
+    for (name, text) in texts {
         partnerit_secrets::scan_bytes(&text[..1 << 20]);
         let t = Instant::now();
         let hits = partnerit_secrets::scan_bytes(&text).len();

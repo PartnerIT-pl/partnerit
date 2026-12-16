@@ -27,18 +27,26 @@ pub struct CommandSecret {
 }
 
 /// The first secret in `command`: the driver rules first (so a command the driver refuses reports the same rule as
-/// before), then this crate's text rules.
+/// before), then this crate's text rules, then the driver rules on what the command decodes from base64 (the text rules
+/// look there themselves).
 pub fn command_secret(command: &str, shell: CommandShell) -> Option<CommandSecret> {
-    let driver = match shell {
+    let driver = |command: &str, shell| match shell {
         CommandShell::Posix => partnerit_patterns::posix::secret_hit(command),
         CommandShell::PowerShell => partnerit_patterns::powershell::secret_hit(command),
     };
-    if let Some(rule) = driver {
-        return Some(CommandSecret { rule: rule.as_str().to_string(), kind: "credential".to_string(), range: None });
+    let credential = |rule: partnerit_patterns::RuleId, range| CommandSecret { rule: rule.as_str().to_string(), kind: "credential".to_string(), range };
+    if let Some(rule) = driver(command, shell) {
+        return Some(credential(rule, None));
     }
-    crate::scan(command).into_iter().next().map(|h| CommandSecret {
+    let text = crate::scan(command).into_iter().next().map(|h| CommandSecret {
         rule: h.rule().id().to_string(),
         kind: h.rule().kind().to_string(),
         range: Some(h.range()),
+    });
+    text.or_else(|| {
+        crate::detect::decoded_arguments(command).into_iter().find_map(|a| {
+            let shell = if a.powershell { CommandShell::PowerShell } else { shell };
+            Some(credential(driver(std::str::from_utf8(&a.content).ok()?, shell)?, Some(a.range)))
+        })
     })
 }

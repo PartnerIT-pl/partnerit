@@ -54,7 +54,8 @@ pub(crate) struct Compiled {
 
 pub(crate) struct Engine {
     pub rules: Vec<Compiled>,
-    /// All triggers; pattern id → (rule index, is block).
+    /// All triggers; pattern id → (rule index, is block). Behind them `decode::BASE64_CONTEXTS`, so that looking for those
+    /// costs no pass of its own.
     ac: AhoCorasick,
     ac_rules: Vec<(usize, bool)>,
     /// Block triggers only (for the stream's hold detection).
@@ -119,6 +120,7 @@ impl Engine {
                 }
             }
         }
+        pats.extend(decode::BASE64_CONTEXTS);
         let block_trigger_max = block_pats.iter().map(|p| p.len()).max().unwrap_or(1);
         Engine {
             rules,
@@ -152,6 +154,11 @@ impl Engine {
 
     /// Scans `text`. `prefilter: false` runs every line rule on every line (for the tests that check the triggers).
     pub(crate) fn scan(&self, text: &[u8], prefilter: bool) -> Vec<Hit> {
+        self.scan_with_contexts(text, prefilter, &mut Vec::new())
+    }
+
+    /// [`Self::scan`], which also appends where `decode::BASE64_CONTEXTS` stand, as `decode::base64` takes them.
+    fn scan_with_contexts(&self, text: &[u8], prefilter: bool, contexts: &mut Vec<(usize, usize)>) -> Vec<Hit> {
         let mut out = Vec::new();
         let n = self.rules.len();
         let mut last_line: Vec<usize> = vec![usize::MAX; n];
@@ -160,8 +167,11 @@ impl Engine {
         // Current line bounds, cached across trigger matches (they come in order of their end).
         let mut cur = (usize::MAX, 0usize);
         for m in self.ac.find_overlapping_iter(text) {
-            let (rule, is_block) = self.ac_rules[m.pattern().as_usize()];
             let p = m.start();
+            let Some(&(rule, is_block)) = self.ac_rules.get(m.pattern().as_usize()) else {
+                contexts.push((m.pattern().as_usize() - self.ac_rules.len(), p));
+                continue;
+            };
             if is_block {
                 if last_block[rule] != p && self.block_may_start(rule, text, p) {
                     last_block[rule] = p;
@@ -335,14 +345,28 @@ pub(crate) fn whole(text: &[u8]) -> Vec<Hit> {
     }
 }
 
-/// The secrets of a text in one character set: as it stands ([`plain`]) and in its copy without escapes.
+/// The secrets of a text in one character set: as it stands ([`plain`]), in its copy without escapes, and in what it
+/// holds in base64.
 fn readable(text: &[u8]) -> Vec<Hit> {
-    let markers = markers(text);
-    let own = plain(text, &markers);
-    match decode::escapes(text) {
-        Some(copy) => join(own, through(text, &copy, plain(&copy.text, &self::markers(&copy.text)))),
-        None => own,
+    let mut contexts = Vec::new();
+    let own = plain(text, &mut contexts);
+    let mut decoded = match decode::escapes(text) {
+        Some(copy) => through(text, &copy, plain(&copy.text, &mut Vec::new())),
+        None => Vec::new(),
+    };
+    let strings = decode::base64(text, &contexts);
+    if !strings.is_empty() {
+        let copy = decode::joined(&strings, text.len());
+        decoded.extend(through(text, &copy, plain(&copy.text, &mut Vec::new())));
     }
+    join(own, decoded)
+}
+
+/// The strings in base64 that `command` decodes, for the command rules of `command.rs`.
+pub(crate) fn decoded_arguments(command: &str) -> Vec<decode::Base64> {
+    let mut contexts = Vec::new();
+    engine().scan_with_contexts(command.as_bytes(), true, &mut contexts);
+    decode::base64(command.as_bytes(), &contexts)
 }
 
 /// The hits of a decoded copy as hits of the original `text`, without those that overlap one of our markers in it.
@@ -375,16 +399,17 @@ fn join(own: Vec<Hit>, decoded: Vec<Hit>) -> Vec<Hit> {
     out.into_iter().map(|(_, h)| h).collect()
 }
 
-/// Our own rules and the Kingfisher catalog on a text as it stands. `markers`: our own markers in it.
+/// Our own rules and the Kingfisher catalog on a text as it stands. Appends to `contexts` as `Engine::scan_with_contexts`.
 ///
 /// Where a catalog finding overlaps one of ours, ours stays as it is and the catalog's is dropped: our rules know
 /// placeholders and the text around a value, and the identifiers and markers people know do not change. Overlapping
 /// catalog findings become one hit, named by the rule the catalog ranks first.
-fn plain(text: &[u8], markers: &[Range<usize>]) -> Vec<Hit> {
-    let mut own = engine().scan(text, true);
-    let mut found = crate::catalog::catalog().hits(text, markers);
+fn plain(text: &[u8], contexts: &mut Vec<(usize, usize)>) -> Vec<Hit> {
+    let mut own = engine().scan_with_contexts(text, true, contexts);
+    let markers = markers(text);
+    let mut found = crate::catalog::catalog().hits(text, &markers);
     if !found.is_empty() {
-        drop_overlaps(&mut found, markers);
+        drop_overlaps(&mut found, &markers);
         drop_overlaps(&mut found, &own.iter().map(Hit::range).collect::<Vec<_>>());
         own.extend(merge(found));
         own.sort_by_key(|h| h.range.start);
@@ -392,8 +417,8 @@ fn plain(text: &[u8], markers: &[Range<usize>]) -> Vec<Hit> {
     own
 }
 
-/// Scans `text` for secrets, with our own rules and the Kingfisher catalog, also in escaped form and in UTF-16. The hits are
-/// sorted, do not overlap, and carry no text.
+/// Scans `text` for secrets, with our own rules and the Kingfisher catalog, also in escaped form, in UTF-16
+/// and in base64 that the text names as such. The hits are sorted, do not overlap, and carry no text.
 pub fn scan(text: &str) -> Vec<Hit> {
     whole(text.as_bytes())
 }

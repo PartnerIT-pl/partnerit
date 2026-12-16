@@ -500,12 +500,14 @@ as a notification and a count on Approvals; the panel never opens by itself, and
 **Secrets.** `partnerit-secrets` has 56 rules for keys, tokens, passwords in configuration, URLs and command lines,
 Kubernetes `Secret` objects, Cisco and Juniper configurations, SNMP communities, SQL account statements, Redis and
 PowerShell. Next to them run 505 rules of the [Kingfisher](https://github.com/mongodb/kingfisher) catalog, which know the
-token and key formats of single providers (cloud, CI, payment, chat and AI services); where both find the same value, our own rule names it.
-Nothing is sent anywhere to check a finding. `catalog-exclusions.tsv` in that crate lists the catalog's rules that do not
-run, with the reasons (noise, duplicates, identifiers that are not secret, rules about file names). The detection writes
-incidents that never hold the secret. Example credentials from the providers' own documentation (AWS `…EXAMPLE`, the
-Azure emulators' keys) are not reported. Everything the SSH tools return is
-redacted; the agents' reads of credential files (private keys, `.env`, cloud credentials, `.netrc`, `.pgpass`, kube
+token and key formats of single providers (cloud, CI, payment, chat and AI services); where both find the same value,
+our own rule names it. Nothing is sent anywhere to check a finding. `catalog-exclusions.tsv` in that crate lists the
+catalog's rules that do not run, with the reasons (noise, duplicates, identifiers that are not secret, rules about file
+names). A secret written with escapes is found too (`\u0026`, `\/`, HTML entities, a JSON or YAML document inside a JSON
+string), and so is one in UTF-16 text, which Windows PowerShell writes to files. Base64 is decoded only where the text
+names it: `base64 -d`, `FromBase64String`, `-EncodedCommand`, and key and registry fields of Kubernetes secrets. The
+detection writes incidents that never hold the secret. Example credentials from the providers' own documentation (AWS
+`…EXAMPLE`, the Azure emulators' keys) are not reported. Everything the SSH tools return is redacted; the agents' reads of credential files (private keys, `.env`, cloud credentials, `.netrc`, `.pgpass`, kube
 configs) are denied; their own tools' output is redacted (verified for Claude Code `Read` and Copilot CLI `view`;
 other Copilot CLI tools are only detected). A Claude Code prompt with a secret is blocked, a Copilot CLI one only
 detected. A tool output over 4 MiB is withheld from the model. The visible terminal shows output unredacted.

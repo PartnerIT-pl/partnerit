@@ -33,10 +33,28 @@
 //!
 //! This is the character set of the text, not an encoding inside it, so it comes first: a JSON file in UTF-16 is
 //! converted, and the result is searched like any other text, escapes included.
+//!
+//! # Base64 ([`base64`])
+//!
+//! Only where the text says that a string is base64 ([`BASE64_CONTEXTS`]); certificates, hashes and images fill the output
+//! of an administrator's commands, so nothing is tried on suspicion:
+//! - what a command decodes: `… | base64 -d`, `base64 -d <<< …`, `FromBase64String('…')`, PowerShell's `-EncodedCommand`
+//!   (a here-document is not read);
+//! - fields that Kubernetes encodes and whose names no other rule knows: `.dockerconfigjson`, `.dockercfg`, `tls.key`,
+//!   `ca.key`, `ssh-privatekey`. In an object that says `kind: Secret` its own rule hides them; the output of `kubectl get
+//!   secret -o jsonpath='{.data}'` does not say so.
+//!
+//! A hit inside hides the whole string. One level: what is inside is read as it stands or as UTF-16, not decoded again.
+//!
+//! Values that a generic rule hides already (`token: Z2hw…`) are not decoded: they are hidden whole either way, and a
+//! better name for them would change the identifier of a hit in the text itself. The same holds for `auth` in Docker's
+//! `config.json` and `data` of a `Secret`.
 
 use std::ops::Range;
 
 use zeroize::Zeroizing;
+
+use crate::validate::base64url_decode;
 
 /// A decoded copy of a text. Zeroed on drop: it may hold a secret in plain form.
 pub(crate) struct Decoded {
@@ -126,6 +144,139 @@ pub(crate) fn escapes(text: &[u8]) -> Option<Decoded> {
     }
     out.push(&text[copied..], copied, 1);
     Some(out)
+}
+
+/// What stands before or behind a string in base64. [`base64`] reads on from there.
+pub(crate) const BASE64_CONTEXTS: &[&str] = &[
+    "base64 -", "frombase64string", "-enc", "-ec", "-e ", "-e\"", "-e'", ".dockerconfigjson", ".dockercfg", "tls.key", "ca.key", "ssh-privatekey",
+];
+/// The longest string that is decoded, and the shortest: no rule finds anything in less than six bytes.
+const BASE64: std::ops::RangeInclusive<usize> = 8..=64 << 10;
+/// How far before a shortened `-e` the name of PowerShell may stand.
+const COMMAND: usize = 256;
+
+/// A string in base64, decoded.
+pub(crate) struct Base64 {
+    /// The whole string in the text.
+    pub range: Range<usize>,
+    pub content: Zeroizing<Vec<u8>>,
+    /// The argument of `-EncodedCommand`.
+    pub powershell: bool,
+}
+
+/// The strings in base64 that belong to the words at `contexts`: (which of [`BASE64_CONTEXTS`], where it starts), in order.
+pub(crate) fn base64(text: &[u8], contexts: &[(usize, usize)]) -> Vec<Base64> {
+    let mut out: Vec<Base64> = Vec::new();
+    for &(which, at) in contexts {
+        let word = BASE64_CONTEXTS[which];
+        let powershell = word.starts_with("-e");
+        let behind = at + word.len();
+        let range = match word {
+            "base64 -" => decoded_by_command(text, at),
+            "frombase64string" => string_at(text, skip(text, behind, b" (\\\"'")),
+            _ if powershell => encoded_command(text, at),
+            _ => {
+                let value = skip(text, behind, b" :=\\\"'");
+                text[behind..value].iter().any(|c| matches!(c, b':' | b'=')).then(|| string_at(text, value)).flatten()
+            }
+        };
+        let Some(range) = range.filter(|r| BASE64.contains(&r.len())) else { continue };
+        if let Some(content) = base64url_decode(&text[range.clone()]) {
+            let content = Zeroizing::new(content);
+            let content = utf16(&content).map_or(content, |copy| copy.text);
+            out.push(Base64 { range, content, powershell });
+        }
+    }
+    out
+}
+
+/// All `strings` in one copy, so that a text with thousands of them is still scanned once. The line between two of them ends
+/// every rule that spans lines (a key, an object of Kubernetes, an entry of `.netrc`).
+pub(crate) fn joined(strings: &[Base64], original: usize) -> Decoded {
+    const BETWEEN: &[u8] = b"\n---\n";
+    let size = strings.iter().map(|s| s.content.len() + BETWEEN.len()).sum();
+    let mut out = Decoded { text: Zeroizing::new(Vec::with_capacity(size)), pieces: Vec::new(), original };
+    for s in strings {
+        out.push(&s.content, s.range.start, 0);
+        out.push(BETWEEN, s.range.end, 0);
+    }
+    out
+}
+
+/// Behind the bytes of `set` at `at`; there are never many of them.
+fn skip(text: &[u8], at: usize, set: &[u8]) -> usize {
+    at + text[at..].iter().take(16).take_while(|c| set.contains(c)).count()
+}
+
+fn base64_digit(c: &u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'-' | b'_')
+}
+
+/// The string in base64 at `at`. `=` only at its end, so that strings of two contexts never overlap for long.
+fn string_at(text: &[u8], at: usize) -> Option<Range<usize>> {
+    let digits = text[at..].iter().take(BASE64.end() + 1).take_while(|c| base64_digit(c)).count();
+    let padding = text[at + digits..].iter().take(2).take_while(|c| **c == b'=').count();
+    (digits > 0).then(|| at..at + digits + padding)
+}
+
+/// `-EncodedCommand`, or a shorter form as PowerShell accepts it, and its argument. `-e` and `-ec` are options of many programs,
+/// so there PowerShell has to stand before them.
+fn encoded_command(text: &[u8], at: usize) -> Option<Range<usize>> {
+    // `bash-encoded` is no option.
+    if text[..at].last().is_some_and(u8::is_ascii_alphanumeric) {
+        return None;
+    }
+    let option = &text[at + 1..];
+    let option = &option[..option.iter().take(15).take_while(|c| c.is_ascii_alphabetic()).count()];
+    let full = b"encodedcommand";
+    if !(option.eq_ignore_ascii_case(b"ec") || full.get(..option.len()).is_some_and(|f| option.eq_ignore_ascii_case(f))) {
+        return None;
+    }
+    if option.len() < 3 {
+        let before = text[at.saturating_sub(COMMAND)..at].to_ascii_lowercase();
+        let line = memchr::memrchr(b'\n', &before).map_or(0, |n| n + 1);
+        if ![&b"powershell"[..], b"pwsh"].iter().any(|p| memchr::memmem::find(&before[line..], p).is_some()) {
+            return None;
+        }
+    }
+    let behind = at + 1 + option.len();
+    let value = skip(text, behind, b" :,\\\"'");
+    (value > behind).then(|| string_at(text, value)).flatten()
+}
+
+/// What `base64 -d` at `at` decodes: the string piped into it, or the one behind `<<<`.
+fn decoded_by_command(text: &[u8], at: usize) -> Option<Range<usize>> {
+    let mut next = at + "base64".len();
+    let mut decodes = false;
+    // A bound, because the words behind one `base64 -` can be the next ones.
+    for _ in 0..8 {
+        next = skip(text, next, b" ");
+        let word = text[next..].iter().take(32).take_while(|c| c.is_ascii_alphanumeric() || **c == b'-').count();
+        let word = &text[next..next + word];
+        match word {
+            [b'-', b'-', long @ ..] => decodes |= long.starts_with(b"d"),
+            [b'-', short @ ..] => decodes |= short.iter().any(|c| matches!(c, b'd' | b'D')),
+            // The operand of `-w 0`.
+            [b'0'..=b'9', ..] => {}
+            _ => break,
+        }
+        next += word.len();
+    }
+    if !decodes {
+        return None;
+    }
+    if text[next..].starts_with(b"<<<") {
+        return string_at(text, skip(text, next + 3, b" \\\"'"));
+    }
+    // Back over the rest of the command's name (`/usr/bin/`, `openssl `) to the pipe, then over the quote.
+    let name = text[..at].iter().rev().take(64).take_while(|c| c.is_ascii_alphanumeric() || b" /_.-".contains(c)).count();
+    let before = text[..at - name].strip_suffix(b"|")?;
+    let end = before.len() - before.iter().rev().take(16).take_while(|c| b" \\\"'".contains(c)).count();
+    // The line break of `printf 'x\n'`.
+    let before = before[..end].strip_suffix(b"\\n").unwrap_or(&before[..end]);
+    let padding = before.iter().rev().take(2).take_while(|c| **c == b'=').count();
+    let digits = before[..before.len() - padding].iter().rev().take(BASE64.end() + 1).take_while(|c| base64_digit(c)).count();
+    (digits > 0).then(|| before.len() - padding - digits..before.len())
 }
 
 /// So many ASCII characters in a row, each followed by a NUL, start a stretch of UTF-16.
