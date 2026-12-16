@@ -1,0 +1,289 @@
+{
+  "about": "Cases for reading the tree of workspaces. Used by partnerit-app/crates/systems/tests/workspaces.rs and by the server's test of server/lib/workspaces.ts. parent: of every live workspace, the live workspace directly above it (null: the top level). effective: what a stored identifier means now (null: no workspace). within: whether something stored with id is in scope. The identifiers are short here and UUIDs in the application; both compare byte by byte.",
+  "cases": [
+    {
+      "name": "a plain tree",
+      "workspaces": [
+        {"id": "a", "parent": null, "parent_at": "2026-12-16T10:00:01.000Z"},
+        {"id": "b", "parent": "a", "parent_at": "2026-12-16T10:00:02.000Z"},
+        {"id": "c", "parent": "b", "parent_at": "2026-12-16T10:00:03.000Z"},
+        {"id": "z", "parent": null, "parent_at": "2026-12-16T10:00:04.000Z"}
+      ],
+      "deleted": [],
+      "parent": {"a": null, "b": "a", "c": "b", "z": null},
+      "effective": {"a": "a", "b": "b", "c": "c", "z": "z"},
+      "within": [
+        {"id": "c", "scope": "a", "within": true},
+        {"id": "b", "scope": "a", "within": true},
+        {"id": "a", "scope": "a", "within": true},
+        {"id": "a", "scope": "b", "within": false},
+        {"id": "z", "scope": "a", "within": false}
+      ]
+    },
+    {
+      "name": "the order of the lists does not matter",
+      "workspaces": [
+        {"id": "c", "parent": "b", "parent_at": "2026-12-16T10:00:03.000Z"},
+        {"id": "b", "parent": "a", "parent_at": "2026-12-16T10:00:02.000Z"},
+        {"id": "a", "parent": null, "parent_at": "2026-12-16T10:00:01.000Z"}
+      ],
+      "deleted": [],
+      "parent": {"a": null, "b": "a", "c": "b"},
+      "effective": {"c": "c"},
+      "within": [
+        {"id": "c", "scope": "a", "within": true}
+      ]
+    },
+    {
+      "name": "the content of a deleted workspace is one level up",
+      "workspaces": [
+        {"id": "a", "parent": null, "parent_at": "2026-12-16T10:00:01.000Z"},
+        {"id": "c", "parent": "b", "parent_at": "2026-12-16T10:00:03.000Z"}
+      ],
+      "deleted": [
+        {"id": "b", "moved_to": "a", "deleted_at": "2026-12-16T10:00:04.000Z"}
+      ],
+      "parent": {"a": null, "c": "a"},
+      "effective": {"b": "a", "c": "c"},
+      "within": [
+        {"id": "b", "scope": "a", "within": true},
+        {"id": "c", "scope": "a", "within": true},
+        {"id": "a", "scope": "b", "within": false}
+      ]
+    },
+    {
+      "name": "a deleted workspace keeps its content for an agent that runs in it",
+      "workspaces": [
+        {"id": "a", "parent": null, "parent_at": "2026-12-16T10:00:01.000Z"},
+        {"id": "c", "parent": "b", "parent_at": "2026-12-16T10:00:03.000Z"},
+        {"id": "z", "parent": null, "parent_at": "2026-12-16T10:00:02.000Z"}
+      ],
+      "deleted": [
+        {"id": "b", "moved_to": "a", "deleted_at": "2026-12-16T10:00:04.000Z"}
+      ],
+      "parent": {"a": null, "c": "a", "z": null},
+      "effective": {"b": "a"},
+      "within": [
+        {"id": "b", "scope": "b", "within": true},
+        {"id": "c", "scope": "b", "within": true},
+        {"id": "a", "scope": "b", "within": false},
+        {"id": "z", "scope": "b", "within": false}
+      ]
+    },
+    {
+      "name": "two deletions, one above the other",
+      "workspaces": [
+        {"id": "a", "parent": null, "parent_at": "2026-12-16T10:00:01.000Z"},
+        {"id": "d", "parent": "c", "parent_at": "2026-12-16T10:00:04.000Z"}
+      ],
+      "deleted": [
+        {"id": "c", "moved_to": "b", "deleted_at": "2026-12-16T10:00:05.000Z"},
+        {"id": "b", "moved_to": "a", "deleted_at": "2026-12-16T10:00:06.000Z"}
+      ],
+      "parent": {"a": null, "d": "a"},
+      "effective": {"b": "a", "c": "a", "d": "d"},
+      "within": [
+        {"id": "c", "scope": "a", "within": true},
+        {"id": "d", "scope": "c", "within": true},
+        {"id": "d", "scope": "b", "within": true},
+        {"id": "b", "scope": "c", "within": false}
+      ]
+    },
+    {
+      "name": "a deletion at the top level leaves no workspace",
+      "workspaces": [
+        {"id": "b", "parent": "a", "parent_at": "2026-12-16T10:00:02.000Z"}
+      ],
+      "deleted": [
+        {"id": "a", "moved_to": null, "deleted_at": "2026-12-16T10:00:03.000Z"}
+      ],
+      "parent": {"b": null},
+      "effective": {"a": null, "b": "b"},
+      "within": [
+        {"id": "a", "scope": "a", "within": true},
+        {"id": "b", "scope": "a", "within": true},
+        {"id": "a", "scope": "b", "within": false}
+      ]
+    },
+    {
+      "name": "a tombstone wins over a workspace with its identifier, also one moved later",
+      "workspaces": [
+        {"id": "a", "parent": null, "parent_at": "2026-12-16T10:00:01.000Z"},
+        {"id": "z", "parent": null, "parent_at": "2026-12-16T10:00:01.000Z"},
+        {"id": "b", "parent": "z", "parent_at": "2026-12-16T10:00:09.000Z"}
+      ],
+      "deleted": [
+        {"id": "b", "moved_to": "a", "deleted_at": "2026-12-16T10:00:03.000Z"}
+      ],
+      "parent": {"a": null, "z": null},
+      "effective": {"b": "a"},
+      "within": [
+        {"id": "b", "scope": "a", "within": true},
+        {"id": "b", "scope": "z", "within": false}
+      ]
+    },
+    {
+      "name": "a workspace moved into one that was deleted elsewhere is one level up",
+      "workspaces": [
+        {"id": "a", "parent": null, "parent_at": "2026-12-16T10:00:01.000Z"},
+        {"id": "z", "parent": "b", "parent_at": "2026-12-16T10:00:08.000Z"}
+      ],
+      "deleted": [
+        {"id": "b", "moved_to": "a", "deleted_at": "2026-12-16T10:00:03.000Z"}
+      ],
+      "parent": {"a": null, "z": "a"},
+      "effective": {"z": "z", "b": "a"},
+      "within": [
+        {"id": "z", "scope": "a", "within": true},
+        {"id": "z", "scope": "b", "within": true}
+      ]
+    },
+    {
+      "name": "two concurrent moves make a cycle: the later one is ignored",
+      "workspaces": [
+        {"id": "a", "parent": "b", "parent_at": "2026-12-16T10:00:05.000Z"},
+        {"id": "b", "parent": "a", "parent_at": "2026-12-16T10:00:04.000Z"}
+      ],
+      "deleted": [],
+      "parent": {"a": null, "b": "a"},
+      "effective": {"a": "a", "b": "b"},
+      "within": [
+        {"id": "b", "scope": "a", "within": true},
+        {"id": "a", "scope": "b", "within": false}
+      ]
+    },
+    {
+      "name": "the same cycle with the times exchanged",
+      "workspaces": [
+        {"id": "a", "parent": "b", "parent_at": "2026-12-16T10:00:04.000Z"},
+        {"id": "b", "parent": "a", "parent_at": "2026-12-16T10:00:05.000Z"}
+      ],
+      "deleted": [],
+      "parent": {"a": "b", "b": null},
+      "effective": {"a": "a", "b": "b"},
+      "within": [
+        {"id": "a", "scope": "b", "within": true},
+        {"id": "b", "scope": "a", "within": false}
+      ]
+    },
+    {
+      "name": "a cycle at one time: the greater identifier is ignored",
+      "workspaces": [
+        {"id": "b", "parent": "a", "parent_at": "2026-12-16T10:00:05.000Z"},
+        {"id": "a", "parent": "b", "parent_at": "2026-12-16T10:00:05.000Z"}
+      ],
+      "deleted": [],
+      "parent": {"a": "b", "b": null},
+      "effective": {},
+      "within": [
+        {"id": "a", "scope": "b", "within": true},
+        {"id": "b", "scope": "a", "within": false}
+      ]
+    },
+    {
+      "name": "a cycle of three: the latest edge is ignored and the rest stays",
+      "workspaces": [
+        {"id": "a", "parent": "c", "parent_at": "2026-12-16T10:00:07.000Z"},
+        {"id": "b", "parent": "a", "parent_at": "2026-12-16T10:00:05.000Z"},
+        {"id": "c", "parent": "b", "parent_at": "2026-12-16T10:00:06.000Z"},
+        {"id": "d", "parent": "a", "parent_at": "2026-12-16T10:00:01.000Z"}
+      ],
+      "deleted": [],
+      "parent": {"a": null, "b": "a", "c": "b", "d": "a"},
+      "effective": {"a": "a", "c": "c"},
+      "within": [
+        {"id": "c", "scope": "a", "within": true},
+        {"id": "d", "scope": "a", "within": true},
+        {"id": "a", "scope": "c", "within": false}
+      ]
+    },
+    {
+      "name": "a cycle through a deleted workspace: the latest edge is ignored",
+      "workspaces": [
+        {"id": "a", "parent": "b", "parent_at": "2026-12-16T10:00:06.000Z"},
+        {"id": "c", "parent": "b", "parent_at": "2026-12-16T10:00:01.000Z"}
+      ],
+      "deleted": [
+        {"id": "b", "moved_to": "a", "deleted_at": "2026-12-16T10:00:05.000Z"}
+      ],
+      "parent": {"a": null, "c": "a"},
+      "effective": {"b": "a"},
+      "within": [
+        {"id": "b", "scope": "a", "within": true},
+        {"id": "c", "scope": "a", "within": true},
+        {"id": "a", "scope": "b", "within": false}
+      ]
+    },
+    {
+      "name": "a cycle that the deletion closes: its content has no workspace",
+      "workspaces": [
+        {"id": "a", "parent": "b", "parent_at": "2026-12-16T10:00:05.000Z"},
+        {"id": "c", "parent": "b", "parent_at": "2026-12-16T10:00:01.000Z"}
+      ],
+      "deleted": [
+        {"id": "b", "moved_to": "a", "deleted_at": "2026-12-16T10:00:06.000Z"}
+      ],
+      "parent": {"a": null, "c": null},
+      "effective": {"b": null, "a": "a"},
+      "within": [
+        {"id": "b", "scope": "a", "within": false},
+        {"id": "a", "scope": "b", "within": true},
+        {"id": "c", "scope": "a", "within": false}
+      ]
+    },
+    {
+      "name": "a workspace that is its own parent",
+      "workspaces": [
+        {"id": "a", "parent": "a", "parent_at": "2026-12-16T10:00:01.000Z"}
+      ],
+      "deleted": [],
+      "parent": {"a": null},
+      "effective": {"a": "a"},
+      "within": [
+        {"id": "a", "scope": "a", "within": true}
+      ]
+    },
+    {
+      "name": "an identifier whose creation has not arrived is in no workspace",
+      "workspaces": [
+        {"id": "a", "parent": null, "parent_at": "2026-12-16T10:00:01.000Z"}
+      ],
+      "deleted": [],
+      "parent": {"a": null},
+      "effective": {"x": null},
+      "within": [
+        {"id": "x", "scope": "a", "within": false},
+        {"id": "x", "scope": "x", "within": false},
+        {"id": "a", "scope": "x", "within": false}
+      ]
+    },
+    {
+      "name": "a parent whose creation has not arrived",
+      "workspaces": [
+        {"id": "b", "parent": "x", "parent_at": "2026-12-16T10:00:01.000Z"},
+        {"id": "c", "parent": "b", "parent_at": "2026-12-16T10:00:02.000Z"}
+      ],
+      "deleted": [],
+      "parent": {"b": null, "c": "b"},
+      "effective": {"b": "b", "c": "c"},
+      "within": [
+        {"id": "b", "scope": "x", "within": false},
+        {"id": "c", "scope": "x", "within": false},
+        {"id": "c", "scope": "b", "within": true}
+      ]
+    },
+    {
+      "name": "a deletion into an unknown workspace",
+      "workspaces": [],
+      "deleted": [
+        {"id": "b", "moved_to": "x", "deleted_at": "2026-12-16T10:00:01.000Z"}
+      ],
+      "parent": {},
+      "effective": {"b": null},
+      "within": [
+        {"id": "b", "scope": "b", "within": true},
+        {"id": "b", "scope": "x", "within": false}
+      ]
+    }
+  ]
+}

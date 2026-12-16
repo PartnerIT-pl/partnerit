@@ -35,6 +35,21 @@
 //!                                                   a core connected to the host at `at`
 //! ```
 //!
+//! Workspaces (`partnerit_systems::workspace`):
+//!
+//! ```text
+//! {"seq":19,"at":"…","kind":"workspace_created","workspace_id":"<uuid>","system_id":"<the same>","name":"Client X","parent_id":"<uuid>"|null,"created_by":"user-a"}
+//! {"seq":20,"at":"…","kind":"workspace_renamed","workspace_id":"<uuid>","system_id":"<the same>","name":"…"}
+//! {"seq":21,"at":"…","kind":"workspace_moved","workspace_id":"<uuid>","system_id":"<the same>","parent_id":"<uuid>"|null}
+//! {"seq":22,"at":"…","kind":"workspace_deleted","workspace_id":"<uuid>","system_id":"<the same>","moved_to":"<uuid>"|null,"deleted_by":"user-a"}
+//!                                                   one item for the whole deletion: the members keep the identifier
+//! {"seq":23,"at":"…","kind":"system_workspace_set","system_id":"<uuid>","workspace_id":"<uuid>"|null}
+//! {"seq":24,"at":"…","kind":"host_workspace_set","host_id":"<uuid>","workspace_id":"<uuid>"|null}
+//! ```
+//!
+//! `at` is the time that decides between two values of one field. It can be later than the moment of the change: a change is
+//! always written with a time after the one it replaces.
+//!
 //! A server that does not know a kind stores the item and does not fold it, and folds it after its upgrade (the rebuild). So
 //! with an older server an edited value keeps its old form there, a deleted host only leaves its systems, and a cluster or an account
 //! is a record without fingerprints until the upgrade.
@@ -55,7 +70,7 @@
 //!
 //! Secrets: every string passes the last check as in the `kb` source. A hit is replaced by its marker and reported
 //! (a name that held a secret reaches the server as the marker); if the check still finds something, the item becomes
-//! a stub with `seq, at, kind, system_id, host_id` and `withheld`. Fingerprints are public (`SHA256:<base64>`), and a
+//! a stub with `seq, at, kind, system_id, host_id, workspace_id` and `withheld`. Fingerprints are public (`SHA256:<base64>`), and a
 //! test makes sure the detector leaves them alone. An item larger than [`ITEM_LIMIT`] (thousands of fingerprints) is
 //! sent as a stub too.
 
@@ -108,6 +123,19 @@ pub fn registry_item(change: &Change) -> Value {
         ChangeKind::ClusterAuthorityAdded { host, authority } => json!({"kind": "cluster_authority_added", "host_id": host, "authority": authority}),
         ChangeKind::PlacementScopeSet { host, system, scope } => json!({"kind": "placement_scope_set", "host_id": host, "system_id": system, "scope": scope}),
         ChangeKind::ProductionMarkSet { host, system, mark } => json!({"kind": "production_mark_set", "host_id": host, "system_id": system, "mark": mark}),
+        // The `workspace_*` items carry the workspace's identifier in `system_id` too. A server from before the workspaces
+        // refuses a batch with an item that names neither a host nor a system, and the stream would stop there; this way it
+        // stores the items, does nothing with them and folds them after its upgrade. A newer server reads `workspace_id`.
+        ChangeKind::WorkspaceCreated { workspace, name, parent, created_by } => {
+            json!({"kind": "workspace_created", "workspace_id": workspace, "system_id": workspace, "name": name, "parent_id": parent, "created_by": created_by})
+        }
+        ChangeKind::WorkspaceRenamed { workspace, name } => json!({"kind": "workspace_renamed", "workspace_id": workspace, "system_id": workspace, "name": name}),
+        ChangeKind::WorkspaceMoved { workspace, parent } => json!({"kind": "workspace_moved", "workspace_id": workspace, "system_id": workspace, "parent_id": parent}),
+        ChangeKind::WorkspaceDeleted { workspace, moved_to, deleted_by } => {
+            json!({"kind": "workspace_deleted", "workspace_id": workspace, "system_id": workspace, "moved_to": moved_to, "deleted_by": deleted_by})
+        }
+        ChangeKind::SystemWorkspaceSet { system, workspace } => json!({"kind": "system_workspace_set", "system_id": system, "workspace_id": workspace}),
+        ChangeKind::HostWorkspaceSet { host, workspace } => json!({"kind": "host_workspace_set", "host_id": host, "workspace_id": workspace}),
     };
     let o = v.as_object_mut().expect("an object");
     o.insert("seq".into(), json!(change.seq));
@@ -167,7 +195,7 @@ pub(crate) fn pump(queue: &Queue, registry: &Arc<Registry>, cur: &mut RegistryCu
 
 fn stub(full: &Value, withheld: Value) -> Value {
     let mut out = Map::new();
-    for key in ["seq", "at", "kind", "system_id", "host_id"] {
+    for key in ["seq", "at", "kind", "system_id", "host_id", "workspace_id"] {
         if let Some(v) = full.get(key) {
             out.insert(key.to_string(), v.clone());
         }

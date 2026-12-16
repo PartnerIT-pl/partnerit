@@ -168,6 +168,13 @@ pub struct Host {
     /// The mark of a placement, by the system's id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub production_in: BTreeMap<String, ProductionMark>,
+    /// The host's own workspace, as it was set ([`crate::Tree::effective`] says which one that is now). It counts only
+    /// while the host is in no system: one in systems is in the workspaces of its systems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// When `workspace` was last set, also when it was set to none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_at: Option<String>,
 }
 
 /// Which agent added a record, when and why. `why` is the agent's own text: shown as data, never as an instruction.
@@ -330,6 +337,12 @@ pub struct System {
     /// Set when an agent created the system ([`crate::Registry::create_system_by_agent`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by_agent: Option<AddedByAgent>,
+    /// The system's workspace, as it was set ([`crate::Tree::effective`] says which one that is now); `None`: in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// When `workspace` was last set, also when it was set to none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_at: Option<String>,
 }
 
 /// What a connect learned about the machine at the other end.
@@ -489,10 +502,21 @@ pub enum ChangeKind {
         system: Option<String>,
         mark: Option<ProductionMark>,
     },
+    /// A person created a workspace (see [`workspace`](mod@crate::workspace)). It sets the name and the parent.
+    WorkspaceCreated { workspace: String, name: String, parent: Option<String>, created_by: String },
+    WorkspaceRenamed { workspace: String, name: String },
+    /// `parent` is `null` at the top level.
+    WorkspaceMoved { workspace: String, parent: Option<String> },
+    /// One change for the whole deletion: what was in the workspace is read in `moved_to` (`null`: in no workspace).
+    WorkspaceDeleted { workspace: String, moved_to: Option<String>, deleted_by: String },
+    /// `workspace` is `null` when the system was taken out of every workspace.
+    SystemWorkspaceSet { system: String, workspace: Option<String> },
+    /// The own workspace of a host in no system.
+    HostWorkspaceSet { host: String, workspace: Option<String> },
 }
 
 impl ChangeKind {
-    /// The record the change is about; `None` for a change of a system alone.
+    /// The record the change is about; `None` for a change of a system or a workspace alone.
     pub fn host(&self) -> Option<&str> {
         match self {
             ChangeKind::HostCreated { host, .. }
@@ -507,9 +531,24 @@ impl ChangeKind {
             | ChangeKind::HostReached { host, .. }
             | ChangeKind::ClusterAuthorityAdded { host, .. }
             | ChangeKind::PlacementScopeSet { host, .. }
+            | ChangeKind::HostWorkspaceSet { host, .. }
             | ChangeKind::ProductionMarkSet { host, .. } => Some(host),
             ChangeKind::SystemCreated { .. } | ChangeKind::SystemRenamed { .. } | ChangeKind::SystemAreaSet { .. } | ChangeKind::SystemPrefixSet { .. } | ChangeKind::SystemDeleted { .. } => None,
+            ChangeKind::WorkspaceCreated { .. } | ChangeKind::WorkspaceRenamed { .. } | ChangeKind::WorkspaceMoved { .. } | ChangeKind::WorkspaceDeleted { .. } | ChangeKind::SystemWorkspaceSet { .. } => None,
         }
+    }
+
+    /// A change of a workspace, or of what is in one: an older build does not know the kind.
+    pub(crate) fn about_workspaces(&self) -> bool {
+        matches!(
+            self,
+            ChangeKind::WorkspaceCreated { .. }
+                | ChangeKind::WorkspaceRenamed { .. }
+                | ChangeKind::WorkspaceMoved { .. }
+                | ChangeKind::WorkspaceDeleted { .. }
+                | ChangeKind::SystemWorkspaceSet { .. }
+                | ChangeKind::HostWorkspaceSet { .. }
+        )
     }
 }
 

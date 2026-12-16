@@ -380,14 +380,14 @@ fn persistence_round_trip() {
 
 #[test]
 fn corrupt_and_newer_files_are_refused_and_left_alone() {
-    for (content, newer) in [("{ not json", false), ("{\"version\": 1, \"hosts\": 5}", false), ("{\"hosts\": []}", false), ("{\"version\": 6, \"hosts\": [], \"future\": true}", true)] {
+    for (content, newer) in [("{ not json", false), ("{\"version\": 1, \"hosts\": 5}", false), ("{\"hosts\": []}", false), ("{\"version\": 7, \"hosts\": [], \"future\": true}", true)] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         std::fs::write(&path, content).unwrap();
         let err = Registry::open(dir.path()).err().expect("refused");
         let shown = err.to_string();
         assert!(shown.contains(&path.display().to_string()), "{shown}");
-        assert_eq!(matches!(err, Error::NewerVersion { found: 6, .. }), newer, "{shown}");
+        assert_eq!(matches!(err, Error::NewerVersion { found: 7, .. }), newer, "{shown}");
         assert_eq!(matches!(err, Error::Corrupt { .. }), !newer, "{shown}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content, "never overwritten");
         // The lock was released with the failed open.

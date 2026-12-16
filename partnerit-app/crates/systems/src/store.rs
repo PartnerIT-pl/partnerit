@@ -18,7 +18,11 @@
 //! - 5: the change list holds what only a person's edits write: a changed area or prefix, a given name, a corrected address
 //!   or machine name of a host that awaits its identity, a deleted host. An older build cannot read these kinds, so it has
 //!   to refuse the file. Adding a system or a host by hand writes the old kinds (unless the host gets a name of the
-//!   person's) and keeps the old version.
+//!   person's) and keeps the old version;
+//! - 6: the registry holds, or held, a workspace: the lists `workspaces` and `deleted_workspaces`, the field `workspace` of a
+//!   system or a host, and the change kinds of them. An older build would drop the tree at its next write and show every
+//!   agent everything, so it has to refuse the file. The version follows the content and not only the change list, because
+//!   workspaces that came from the server are not in the list. Without any of this the file is as before.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -29,14 +33,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::model::{Change, ChangeKind, DeletedSystem, Host, System};
+use crate::workspace::{DeletedWorkspace, Workspace};
 
 /// The newest format version; this build reads it and every older one, and writes the oldest that holds the content
 /// ([`State::version_needed`]).
-pub const FORMAT_VERSION: u64 = 5;
+pub const FORMAT_VERSION: u64 = 6;
 /// What a registry of machines alone is written as.
 const HOSTS_ONLY_VERSION: u64 = 3;
 /// What a registry with clusters or accounts and without a person's edits is written as.
 const OTHER_KINDS_VERSION: u64 = 4;
+/// What a registry with a person's edits and without workspaces is written as.
+const PERSON_EDITS_VERSION: u64 = 5;
 pub const FILE_NAME: &str = "systems.json";
 const LOCK_NAME: &str = "systems.lock";
 const TEMP_NAME: &str = "systems.json.tmp";
@@ -52,14 +59,27 @@ pub(crate) struct State {
     /// The tombstones of deleted systems: kept for good, so that nothing brings a deleted system back.
     #[serde(default)]
     pub deleted_systems: Vec<DeletedSystem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<Workspace>,
+    /// Kept for good, as `deleted_systems`: what still names a deleted workspace is read through its tombstone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_workspaces: Vec<DeletedWorkspace>,
     /// Append-only.
     pub changes: Vec<Change>,
 }
 
 impl State {
     /// The oldest format version that holds this content. The change list is append-only, so a registry that once had a
-    /// cluster keeps version 4, and one a person once edited version 5.
+    /// cluster keeps version 4, one a person once edited version 5, and one that once had a workspace version 6.
     pub fn version_needed(&self) -> u64 {
+        let has_workspaces = !self.workspaces.is_empty()
+            || !self.deleted_workspaces.is_empty()
+            || self.systems.iter().any(|s| s.workspace_at.is_some())
+            || self.hosts.iter().any(|h| h.workspace_at.is_some())
+            || self.changes.iter().any(|c| c.kind.about_workspaces());
+        if has_workspaces {
+            return FORMAT_VERSION;
+        }
         let edited = self.changes.iter().any(|c| {
             matches!(
                 c.kind,
@@ -72,7 +92,7 @@ impl State {
             )
         });
         if edited {
-            return FORMAT_VERSION;
+            return PERSON_EDITS_VERSION;
         }
         let host_only = self.changes.iter().all(|c| !matches!(&c.kind, ChangeKind::HostCreated { kind, .. } if !kind.is_host())) && self.hosts.iter().all(Host::is_host);
         if host_only {
@@ -83,7 +103,7 @@ impl State {
     }
 
     pub fn empty() -> Self {
-        Self { version: FORMAT_VERSION, hosts: Vec::new(), systems: Vec::new(), deleted_systems: Vec::new(), changes: Vec::new() }
+        Self { version: FORMAT_VERSION, hosts: Vec::new(), systems: Vec::new(), deleted_systems: Vec::new(), workspaces: Vec::new(), deleted_workspaces: Vec::new(), changes: Vec::new() }
     }
 }
 

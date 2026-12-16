@@ -65,6 +65,9 @@
 //! Everything above about matching is about machines: the functions for machines neither see nor change the other
 //! kinds, and refuse them with [`Error::WrongKind`] where one is named.
 //!
+//! The registry can be divided into [`workspace`](mod@crate::workspace)s. An agent started in one reads it only through a
+//! [`View`] ([`AgentRegistry`]).
+//!
 //! The file is written atomically (temporary file in the same directory, flush, rename; mode 0600 on Unix). A lock
 //! file (`systems.lock`, an operating-system file lock held while the [`Registry`] exists) refuses a second process
 //! with [`Error::Locked`]. A corrupt file or one with a newer format version gives an error naming the file, and is
@@ -78,6 +81,7 @@ mod error;
 mod model;
 mod person;
 mod store;
+pub mod workspace;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -95,6 +99,9 @@ pub use model::{
 };
 pub use person::{HostConflict, HostDeletion, HostEdit, HostEdited, PersonHostAddition, SystemEdit};
 pub use store::{FILE_NAME, FORMAT_VERSION};
+pub use workspace::{
+    resolve, validate_workspace_name, DeletedWorkspace, SystemWorkspace, Tree, Workspace, WorkspaceContent, WorkspaceDeletion, WorkspaceDownload, MAX_WORKSPACES, MAX_WORKSPACE_DEPTH,
+};
 
 use error::invalid;
 use model::{address_host, looks_like_secret, short_id, validate_why};
@@ -363,7 +370,7 @@ fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, area:
     if st.systems.iter().any(|s| s.prefix == prefix) {
         return Err(Error::DuplicatePrefix(prefix.to_string()));
     }
-    let s = System { id: new_uuid(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent };
+    let s = System { id: new_uuid(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent, workspace: None, workspace_at: None };
     push_change(
         st,
         now,
@@ -696,6 +703,7 @@ impl Registry {
     /// - fingerprints and addresses: the union (an address both had keeps the earlier first and the later last time);
     /// - the machine name: `keep`'s, or `absorb`'s when `keep` has none;
     /// - the name a person gave: likewise;
+    /// - the own workspace: likewise;
     /// - placements: `keep`'s, then the ones only `absorb` had, in its order;
     /// - `reachable_from`: per core instance the newest connection, as [`Registry::merge_reach`].
     ///
@@ -744,6 +752,9 @@ impl Registry {
                     st.hosts[k].systems.push(s.clone());
                     push_change(st, now, ChangeKind::HostAssigned { host: keep.to_string(), system: s.clone() });
                 }
+            }
+            if st.hosts[k].workspace.is_none() && gone.workspace.is_some() {
+                workspace::put_host(st, k, gone.workspace.clone(), now);
             }
             cluster::merge_into(st, k, &gone, &placed_before, now);
             for r in &gone.reachable_from {
@@ -934,7 +945,7 @@ impl Registry {
             if st.systems.iter().any(|s| s.prefix == prefix) {
                 return Err(Error::DuplicatePrefix(prefix.to_string()));
             }
-            let s = System { id: id.clone(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent: None };
+            let s = System { id: id.clone(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent: None, workspace: None, workspace_at: None };
             push_change(
                 st,
                 now,
@@ -980,6 +991,7 @@ impl Registry {
                     cluster::leave(&mut st.hosts[h], system);
                     let host = st.hosts[h].id.clone();
                     push_change(st, now, ChangeKind::HostUnassigned { host: host.clone(), system: system.to_string() });
+                    workspace::host_left(st, h, gone.workspace.clone(), now);
                     unassigned_hosts.push(host);
                 }
             }
@@ -1009,7 +1021,7 @@ impl Registry {
         })
     }
 
-    /// Takes a host out of one system (removes that pair only). A pair the host does not have changes nothing; the
+    /// Takes a host out of one system (removes that pair only). Out of its last one, it stays in that system's workspace. A pair the host does not have changes nothing; the
     /// system need not exist any more.
     pub fn unassign(&self, host: &str, system: &str) -> Result<()> {
         self.mutate(|st, now| {
@@ -1018,6 +1030,9 @@ impl Registry {
                 let s = st.hosts[h].systems.remove(i);
                 cluster::leave(&mut st.hosts[h], system);
                 push_change(st, now, ChangeKind::HostUnassigned { host: host.to_string(), system: s });
+                if let Ok(s) = system_index(st, system) {
+                    workspace::host_left(st, h, st.systems[s].workspace.clone(), now);
+                }
             }
             Ok(())
         })

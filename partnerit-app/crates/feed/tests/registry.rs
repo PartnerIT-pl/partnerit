@@ -122,6 +122,48 @@ fn what_a_person_edits_and_a_deleted_host_are_sent_and_the_server_takes_the_item
     assert_server_accepts(&queue, DEVICE);
 }
 
+/// Each `workspace_*` item carries the workspace's identifier in `system_id` too, so that a server from before the
+/// workspaces, whose index rule the feeder's check copies, takes the batch.
+#[test]
+fn workspaces_are_sent_and_an_older_server_takes_the_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry_with_history(dir.path());
+    let (feeder, queue) = feeder_for(dir.path(), &r, 1000);
+    feeder.pump_registry().unwrap();
+    let known = items(&queue, Stream::Registry).len();
+    let (system, host) = (r.systems().remove(0).id, r.hosts().remove(0).id);
+    let a = r.create_workspace("Client X", None, "user-b").unwrap().id;
+    let b = r.create_workspace("Production", Some(&a), "user-b").unwrap().id;
+    r.rename_workspace(&b, "Live").unwrap();
+    r.move_workspace(&b, None).unwrap();
+    r.set_system_workspace(&system, Some(&b)).unwrap();
+    r.set_system_workspace(&system, None).unwrap();
+    r.set_host_workspace(&host, Some(&a)).unwrap();
+    r.delete_workspace(&a, "user-b", None).unwrap();
+    let rep = feeder.pump_registry().unwrap();
+    assert!(rep.error.is_none() && rep.warnings.is_empty(), "{rep:?}");
+    let mut sent = items(&queue, Stream::Registry).split_off(known);
+    for p in &mut sent {
+        let o = p.as_object_mut().unwrap();
+        assert!(o.remove("seq").is_some() && o.remove("at").is_some());
+    }
+    use serde_json::json;
+    assert_eq!(
+        sent,
+        [
+            json!({"kind": "workspace_created", "workspace_id": a, "system_id": a, "name": "Client X", "parent_id": null, "created_by": "user-b"}),
+            json!({"kind": "workspace_created", "workspace_id": b, "system_id": b, "name": "Production", "parent_id": a, "created_by": "user-b"}),
+            json!({"kind": "workspace_renamed", "workspace_id": b, "system_id": b, "name": "Live"}),
+            json!({"kind": "workspace_moved", "workspace_id": b, "system_id": b, "parent_id": null}),
+            json!({"kind": "system_workspace_set", "system_id": system, "workspace_id": b}),
+            json!({"kind": "system_workspace_set", "system_id": system, "workspace_id": null}),
+            json!({"kind": "host_workspace_set", "host_id": host, "workspace_id": a}),
+            json!({"kind": "workspace_deleted", "workspace_id": a, "system_id": a, "moved_to": null, "deleted_by": "user-b"}),
+        ]
+    );
+    assert_server_accepts(&queue, DEVICE);
+}
+
 #[test]
 fn a_connection_of_a_core_is_sent_as_host_reached() {
     let dir = tempfile::tempdir().unwrap();

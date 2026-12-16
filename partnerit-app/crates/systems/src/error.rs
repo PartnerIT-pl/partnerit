@@ -22,6 +22,24 @@ pub enum Error {
     UnknownSystem(String),
     #[error("the system {0} was deleted and is not taken back")]
     DeletedSystem(String),
+    #[error("unknown workspace {0}")]
+    UnknownWorkspace(String),
+    #[error("there is already a workspace named {0:?} in the same place")]
+    WorkspaceNameTaken(String),
+    #[error("there can be at most {most} {what}")]
+    WorkspaceLimit { what: &'static str, most: usize },
+    #[error("the workspace {0} cannot be moved into itself or into a workspace below it")]
+    WorkspaceCycle(String),
+    /// Something came into the workspace or left it since the person looked.
+    #[error("the content of the workspace {0} has changed")]
+    WorkspaceChanged(String),
+    /// The own workspace of a host counts only while it is in no system.
+    #[error("the host {0} is in a system, so it is in the workspace of that system")]
+    HostFollowsSystems(String),
+    /// An agent's call reached a record outside its workspace. It carries no name and no identifier: the text may go to
+    /// the agent.
+    #[error("it belongs to another workspace")]
+    OutsideWorkspace,
     #[error("the registry file {} is corrupt: {reason}; the file was left untouched", path.display())]
     Corrupt { path: PathBuf, reason: String },
     #[error("the registry file {} has format version {found}, this build reads up to {supported}; the file was left untouched", path.display())]

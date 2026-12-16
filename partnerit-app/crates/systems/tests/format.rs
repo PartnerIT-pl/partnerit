@@ -46,7 +46,7 @@ fn version_1() -> serde_json::Value {
 
 #[test]
 fn a_version_1_file_is_read_without_loss_and_written_as_version_3_at_the_next_change() {
-    assert_eq!(FORMAT_VERSION, 5);
+    assert_eq!(FORMAT_VERSION, 6);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE_NAME);
     let original = serde_json::to_vec_pretty(&version_1()).unwrap();

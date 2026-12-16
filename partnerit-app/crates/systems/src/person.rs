@@ -35,7 +35,7 @@ use crate::model::{
     address_host, looks_like_secret, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByPerson, AddressRecord, ChangeKind, Evidence, Host, RecordKind, System, SystemAddition,
 };
 use crate::store::State;
-use crate::{cluster, create_host_in, create_system_in, host_index, index_of_kind, push_change, same_name, similar_system_name, system_index, written_down, Registry};
+use crate::{cluster, create_host_in, create_system_in, host_index, index_of_kind, push_change, same_name, similar_system_name, system_index, workspace, written_down, Registry};
 
 /// Hosts that may be the one a person writes down.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,10 +123,12 @@ fn set_systems(st: &mut State, i: usize, wanted: &[String], now: &str) -> Result
         system_index(st, s)?;
     }
     let host = st.hosts[i].id.clone();
+    let mut left = None;
     for s in st.hosts[i].systems.clone() {
         if !wanted.contains(&s) {
             st.hosts[i].systems.retain(|x| *x != s);
             cluster::leave(&mut st.hosts[i], &s);
+            left = system_index(st, &s).ok();
             push_change(st, now, ChangeKind::HostUnassigned { host: host.clone(), system: s });
         }
     }
@@ -135,6 +137,9 @@ fn set_systems(st: &mut State, i: usize, wanted: &[String], now: &str) -> Result
             st.hosts[i].systems.push(s.clone());
             push_change(st, now, ChangeKind::HostAssigned { host: host.clone(), system: s.clone() });
         }
+    }
+    if let Some(s) = left {
+        workspace::host_left(st, i, st.systems[s].workspace.clone(), now);
     }
     Ok(())
 }
