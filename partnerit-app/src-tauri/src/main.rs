@@ -32,6 +32,8 @@ mod terminals;
 mod sso;
 mod token_copy;
 mod views;
+#[cfg(any(test, not(target_os = "linux")))]
+mod window_fit;
 mod windows_session;
 
 use std::sync::Arc;
@@ -250,6 +252,10 @@ fn main() {
             let controller = app_state::Controller::new(app.handle().clone(), links, config_dir, work, iso == mode::Isolation::User);
             app.manage(controller.clone());
             controller.start();
+            #[cfg(not(target_os = "linux"))]
+            if let Some(window) = app.get_webview_window("main") {
+                window_fit::fit(&window);
+            }
             selftest::setup(app);
             Ok(())
         })
