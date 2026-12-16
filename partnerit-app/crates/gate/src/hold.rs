@@ -167,6 +167,9 @@ pub struct Status {
     pub state: State,
     /// An approved command has been run (redeemed).
     pub used: bool,
+    /// Approved, but not run within the hold limit after the approval: it can no longer be redeemed. (A hold nobody
+    /// decided in time is [`State::TimedOut`].)
+    pub expired: bool,
     pub command: String,
     pub conversation: String,
     pub session: Option<String>,
@@ -335,12 +338,18 @@ impl<C: Clock> Gate<C> {
         false
     }
 
+    /// The hold limit has passed since the approval.
+    fn approval_expired(&self, e: &Entry, now: u64) -> bool {
+        now.saturating_sub(e.decided_ms.unwrap_or(now)) > self.limit_ms
+    }
+
     fn snapshot(&self, id: &ApprovalId, e: &Entry, now: u64) -> Status {
         let remaining = if e.state == State::Pending { (e.created_ms + self.limit_ms).saturating_sub(now) } else { 0 };
         Status {
             id: id.clone(),
             state: e.state,
             used: e.used,
+            expired: e.state == State::Approved && !e.used && self.approval_expired(e, now),
             command: e.req.command.clone(),
             conversation: e.req.conversation.clone(),
             session: e.req.session.clone(),
@@ -536,7 +545,7 @@ impl<C: Clock> Gate<C> {
             Err(RedeemError::Mismatch(Binding::Session))
         } else if e.digest != digest {
             Err(RedeemError::Mismatch(Binding::Command))
-        } else if now.saturating_sub(e.decided_ms.unwrap_or(now)) > self.limit_ms {
+        } else if self.approval_expired(e, now) {
             Err(RedeemError::Expired)
         } else if consume {
             e.used = true;
@@ -578,6 +587,17 @@ impl<C: Clock> Gate<C> {
         let mut v: Vec<(u64, Status)> = inner.entries.iter().filter(|(_, e)| e.state == State::Pending).map(|(id, e)| (e.created_ms, self.snapshot(id, e, now))).collect();
         v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
         v.into_iter().map(|(_, s)| s).collect()
+    }
+
+    /// The approvals that no longer wait (decided, timed out or withdrawn), the latest first, at most `max`.
+    pub fn ended(&self, max: usize) -> Vec<Status> {
+        self.expire_due();
+        let now = self.clock.now_ms();
+        let inner = self.lock();
+        let mut v: Vec<(u64, u64, &ApprovalId, &Entry)> =
+            inner.entries.iter().filter(|(_, e)| e.state != State::Pending).map(|(id, e)| (e.decided_ms.unwrap_or(now), e.created_ms, id, e)).collect();
+        v.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+        v.into_iter().take(max).map(|(_, _, id, e)| self.snapshot(id, e, now)).collect()
     }
 
     /// Forgets decided approvals older than `keep` (counted from the decision).

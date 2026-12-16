@@ -7,7 +7,7 @@
 //!   `web-prompts`, `sessions-prompts`). The person's answer comes back through the services' answer functions (`prompt_answer`,
 //!   `rdp_prompt_answer`, ...), deserialised straight into their secret types; a typed value never travels in an event;
 //! - **approvals**: the pending holds of the approval gate (`approvals`); the decision comes back through
-//!   `approval_decide`.
+//!   `approval_decide`. How a hold ended is the event `approvals-ended` (`holds.rs`).
 //!
 //! Frames (terminal bytes and the pictures of RDP, VNC and web views) do not go through the port: each open stream has
 //! its own [`FrameSink`], so a slow view cannot hold back an event or a question.

@@ -548,7 +548,12 @@ pub struct Agents {
     /// the person handed to its conversation (design job-w646.1, 7.6). Set once by the services; weak, so the agents
     /// never keep a layer alive.
     persons: std::sync::OnceLock<Vec<std::sync::Weak<dyn partnerit_tool_common::person::PersonSessions>>>,
+    /// Told about the end of every launch, with who it was (`holds.rs`: its pending holds are cancelled). Set once.
+    conversation_end: std::sync::OnceLock<ConversationEnd>,
 }
+
+/// See [`Agents::on_conversation_end`].
+pub type ConversationEnd = Box<dyn Fn(&ConversationId, crate::sessions::HolderView) + Send + Sync>;
 
 impl Agents {
     /// `guard_wait` is [`GUARD_WAIT`] unless the self-test shortened it; `test_conversation` is set only by the self-test.
@@ -582,6 +587,7 @@ impl Agents {
             ended: Mutex::new(Vec::new()),
             displays: std::sync::OnceLock::new(),
             persons: std::sync::OnceLock::new(),
+            conversation_end: std::sync::OnceLock::new(),
         });
         // Launch directories an earlier run of the application left when it ended without removing them (a crash, a
         // kill): they hold launch credentials and Copilot CLI's session state with unredacted tool results (job-5d5.1).
@@ -624,6 +630,12 @@ impl Agents {
     /// The families of the person's own sessions, for the end of a launch (job-w646.3). Set once.
     pub fn set_person_sessions(&self, families: Vec<std::sync::Weak<dyn partnerit_tool_common::person::PersonSessions>>) {
         let _ = self.persons.set(families);
+    }
+
+    /// `told` runs once for every launch that ends, after its credentials stopped working (so it can make no new call),
+    /// with the launch as a session row names its holder. Set once; later calls are ignored.
+    pub fn on_conversation_end(&self, told: ConversationEnd) {
+        let _ = self.conversation_end.set(told);
     }
 
     /// Returns to the person every session they handed to `conversation`.
@@ -968,6 +980,10 @@ impl Agents {
         lock(&l.prepared).take();
         // The conversation has ended: the sessions the person handed it go back to the person.
         self.return_person_sessions(&l.conversation);
+        if let Some(told) = self.conversation_end.get() {
+            let who = crate::sessions::HolderView { kind: "agent", id: l.conversation.short().to_string(), cli: Some(l.cli.as_str()), terminal: Some(l.terminal.clone()) };
+            told(&l.conversation, who);
+        }
         // After the program: what it started in its display session ended with its terminal.
         self.end_display(&l.conversation).await;
     }

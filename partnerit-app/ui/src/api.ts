@@ -681,6 +681,11 @@ export interface HoldView {
   id: string
   command: string
   origin: HoldOrigin
+  /** The asking conversation's full identifier (as in `AgentView`); null when it is not known. */
+  conversation: string | null
+  /** Who asks: the conversation's CLI, short id and tab, as a session row names its holder (`holderWords`); null when the
+   * conversation is not known. */
+  asker: SessionHolder | null
   forced: boolean
   measuring: boolean
   summary: string
@@ -688,6 +693,35 @@ export interface HoldView {
   remaining_ms: number
   sections: HoldSection[]
 }
+
+/**
+ * A hold that no longer waits (`approvals-ended`, crates/services/src/holds.rs): the core keeps the latest 20 for an hour,
+ * until its services stop. It can no longer be approved.
+ */
+export interface EndedHoldView {
+  /** The core that held the command (set by the page, services.ts). */
+  core?: string
+  id: string
+  command: string
+  /** The session by its name, also when it has closed since. */
+  origin: HoldOrigin
+  conversation: string | null
+  /** As in `HoldView`, also when the agent has ended since. */
+  asker: SessionHolder | null
+  /** `withdrawn`: approved, but the session changed before the agent repeated the call, so it did not run. */
+  state: 'approved' | 'cancelled' | 'timed_out' | 'withdrawn'
+  /**
+   * Why, in the words of the audit records: `panel` (decided in a window), `no_answer` (nobody answered in time),
+   * `agent_ended`, `end_all` (the person ended everything on the core), `end_of_login`, `no_operator_window` (the window
+   * detached), `session_changed` (with `withdrawn`), `test_script` (test builds).
+   */
+  reason: 'panel' | 'no_answer' | 'agent_ended' | 'end_all' | 'end_of_login' | 'no_operator_window' | 'session_changed' | 'test_script'
+  /** Milliseconds since the epoch. */
+  ended_ms: number
+}
+
+/** `data` of the error `approval_ended`: a decision came too late, and this is how the hold had ended. */
+export type ApprovalEndedData = Pick<EndedHoldView, 'state' | 'reason' | 'ended_ms'>
 
 export type AgentCli = 'claude' | 'copilot' | 'codex' | 'opencode' | 'pi'
 
@@ -1364,6 +1398,8 @@ export const api = {
   promptAnswer: (id: number, choice: PromptChoice, value?: string, core?: string) => invoke<void>('prompt_answer', { id, choice, value, ...on(core) }),
   promptNoticeDismiss: (id: number, core?: string) => invoke<void>('prompt_notice_dismiss', { id, ...on(core) }),
   approvalsPending: (core?: string | null) => invoke<HoldView[]>('approvals_pending', on(core)),
+  approvalsEnded: (core?: string | null) => invoke<EndedHoldView[]>('approvals_ended', on(core)),
+  /** Errors: `approval_ended` with `ApprovalEndedData`, `approval_not_found` for a hold the core does not know. */
   approvalDecide: (id: string, decision: 'approve' | 'cancel', core?: string) => invoke<void>('approval_decide', { id, decision, ...on(core) }),
   agentStart: (request: AgentStartRequest) => invoke<AgentView>('agent_start', { request }),
   agentsList: (core?: string | null) => invoke<AgentView[]>('agents_list', on(core)),

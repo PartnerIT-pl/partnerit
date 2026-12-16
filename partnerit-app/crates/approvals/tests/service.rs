@@ -361,3 +361,81 @@ async fn without_a_window_a_call_is_refused_with_its_impact_and_a_detach_cancels
     assert_eq!((decision["data"]["decided_by"].as_str(), decision["data"]["via"].as_str()), (Some("application"), Some("no_operator_window")));
     fx.verify();
 }
+
+/// job-7qhx.15: what the window reads about a hold that no longer waits: state, reason and time, for every way it can
+/// end; a late decision changes neither the state nor the recorded source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_that_ended_says_how_why_and_when() {
+    let fx = Fx::new();
+    let (svc, panel) = fx.service(Duration::from_secs(600));
+    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let hold = |cmd: &str, conv: &str| svc.hold(&spec(cmd, conv, Some("ssh-1")), report(1)).unwrap().id;
+    let approved = hold("rm -rf a", "conv-a");
+    let cancelled = hold("rm -rf b", "conv-a");
+    let of_ended_agent = hold("rm -rf c", "conv-a");
+    let of_other = hold("rm -rf d", "conv-b");
+    assert!(panel.ended().is_empty() && panel.ended_of(&approved).is_none(), "a pending hold has not ended");
+    panel.decide(&approved, PanelDecision::Approve).unwrap();
+    panel.decide(&cancelled, PanelDecision::Cancel).unwrap();
+    assert_eq!(panel.cancel_pending_of("conv-a"), 1);
+    assert_eq!(panel.pending().iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [of_other.clone()], "another agent's hold goes on waiting");
+    // Too late: nothing changes, and the record keeps its source.
+    assert!(panel.decide(&of_ended_agent, PanelDecision::Approve).is_err());
+    assert_eq!(panel.cancel_all_pending(), 1);
+    let ended = |id| {
+        let e = panel.ended_of(id).unwrap();
+        assert!(e.ended_ms >= before, "{e:?}");
+        (e.status.state, e.reason)
+    };
+    assert_eq!(ended(&approved), (State::Approved, "panel"));
+    assert_eq!(ended(&cancelled), (State::Cancelled, "panel"));
+    assert_eq!(ended(&of_ended_agent), (State::Cancelled, "agent_ended"));
+    assert_eq!(ended(&of_other), (State::Cancelled, "end_of_login"));
+    assert!(svc.redeem(of_ended_agent.as_str(), &spec("rm -rf c", "conv-a", Some("ssh-1")).exact, "conv-a", Some("ssh-1")).is_err());
+    // The approved one is withdrawn because its session changed.
+    let exact = spec("rm -rf a", "conv-a", Some("ssh-1")).exact;
+    svc.redeem_checked(approved.as_str(), &exact, "conv-a", Some("ssh-1"), || async { false }).await.unwrap_err();
+    assert_eq!(ended(&approved), (State::Withdrawn, "session_changed"));
+    let by: Vec<(String, String)> = fx
+        .records()
+        .into_iter()
+        .filter(|r| r["kind"] == "approval_decision")
+        .map(|r| (r["data"]["decided_by"].as_str().unwrap().to_string(), r["data"]["via"].as_str().unwrap().to_string()))
+        .collect();
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(by, [s("user", "panel"), s("user", "panel"), s("application", "agent_ended"), s("application", "end_of_login")]);
+
+    // Bounded.
+    for i in 0..partnerit_approvals::MAX_ENDED + 3 {
+        let id = hold(&format!("rm -rf n{i}"), "conv-a");
+        panel.decide(&id, PanelDecision::Cancel).unwrap();
+    }
+    assert_eq!(panel.ended().len(), partnerit_approvals::MAX_ENDED);
+    fx.verify();
+}
+
+/// job-7qhx.15: nothing that expired can be approved or run, the window reads it as timed out, and a call repeated after
+/// its approval expired unused is held anew instead of finding the dead approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_hold_is_never_approved_and_an_expired_approval_is_not_found_again() {
+    let fx = Fx::new();
+    let limit = Duration::from_millis(400);
+    let (svc, panel) = fx.service(limit);
+    let s = spec("rm -rf build", "conv-a", Some("ssh-1"));
+    let st = svc.hold(&s, report(1)).unwrap();
+    tokio::time::sleep(limit + Duration::from_millis(50)).await;
+    assert_eq!(panel.decide(&st.id, PanelDecision::Approve), Err(partnerit_gate::hold::DecideError::AlreadyDecided(State::TimedOut)));
+    let e = panel.ended_of(&st.id).unwrap();
+    assert_eq!((e.status.state, e.reason), (State::TimedOut, "no_answer"));
+    assert!(svc.redeem(st.id.as_str(), &s.exact, "conv-a", Some("ssh-1")).is_err());
+    assert!(!fx.kinds().iter().any(|k| k == "approval_approved" || k == "approval_decision" || k == "approval_used"), "{:?}", fx.kinds());
+
+    let st = svc.hold(&s, report(1)).unwrap();
+    panel.decide(&st.id, PanelDecision::Approve).unwrap();
+    assert!(svc.existing(&s.exact, "conv-a", Some("ssh-1")).is_some());
+    tokio::time::sleep(limit + Duration::from_millis(50)).await;
+    assert!(svc.existing(&s.exact, "conv-a", Some("ssh-1")).is_none());
+    let w = svc.wait("conv-a", st.id.as_str(), Duration::ZERO).await.unwrap();
+    assert!(svc.text_for(&w).contains("the approval has expired"), "{}", svc.text_for(&w));
+    fx.verify();
+}

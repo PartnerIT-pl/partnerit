@@ -15,6 +15,8 @@ export function relayReasonText(t: T, te: Te, reason: unknown): string {
 
 /** `errors.<code>` with the error's data as named values; an unknown code falls back to a generic text. */
 export function errorText(t: T, te: Te, e: ApiError): string {
+  // A decision that came too late: how the hold ended is in `services.endedHolds` (and in `data`, ApprovalEndedData).
+  if (e.code === 'approval_ended' && !te('errors.approval_ended')) return t('errors.approval_not_found')
   const key = `errors.${e.code}`
   const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
   // The tools did not start: the reason's own code (`tools.short.<code>`), in words; the English detail stays in the

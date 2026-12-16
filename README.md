@@ -506,8 +506,9 @@ the cursor, and Tab from the bar above reaches the frame, which scrolls.
 
 **Approval gate.** A held command has its impact measured read-only, on the server in the same session or in the
 agent's working directory. Only your approval lets the repeated call through, once, for exactly that command,
-conversation and session; a session that changed since the measurement withdraws the approval. A held command shows
-as a notification and a count on Approvals; the panel never opens by itself, and the keyboard starts on Cancel.
+conversation and session; a session that changed since the measurement withdraws the approval. When the agent ends,
+its held commands are cancelled. A held command shows as a notification and a count on Approvals; the panel never opens
+by itself, and the keyboard starts on Cancel.
 
 **Clusters and clouds.** The gate also knows the dangerous commands of `kubectl` (and `oc`, `k3s kubectl`, `microk8s
 kubectl`, `minikube kubectl`), `helm`, `aws` and `eksctl`. Reading, dry runs and ordinary changes (`get`, `apply`,

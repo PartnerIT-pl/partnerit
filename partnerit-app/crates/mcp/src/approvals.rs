@@ -41,8 +41,8 @@ pub(crate) fn register(registry: &Registry, approvals: Arc<Approvals>) -> Result
             name: APPROVAL_WAIT_TOOL.into(),
             description: "Wait for the user's decision on a command the application is holding for approval. Give the \
                           approval id from the held result. Returns the state: pending (call again), approved (then \
-                          repeat the held call as the message says), cancelled or timed_out (the command will not run; \
-                          do not retry it in another form). Only the user decides, in the application's window; this \
+                          repeat the held call as the message says), cancelled, timed_out or expired (approved, but not run in \
+                          time; the command will not run; do not retry it in another form). Only the user decides, in the application's window; this \
                           tool cannot approve anything."
                 .into(),
             input_schema: json!({
@@ -85,7 +85,8 @@ fn wait_result(approvals: &Approvals, st: &Status) -> Value {
     };
     json!({
         "approval": st.id.as_str(),
-        "state": st.state,
+        // An approval not used in time is valid for nothing: the agent must not read "approved" and repeat the call.
+        "state": if st.expired { json!("expired") } else { json!(st.state) },
         "used": st.used,
         "message": message,
         "impact": st.summary,
@@ -203,5 +204,42 @@ mod tests {
         let steps = operator.refused_steps();
         assert_eq!((steps.len(), steps[0].kind.as_str(), steps[0].conversation.as_deref()), (1, "approval", Some("conv-a")));
         assert!(matches!(local_gate(&approvals, "conv-a", "ls -la", Dialect::Posix, None), LocalGate::Pass), "a harmless command needs nobody");
+    }
+
+    /// job-7qhx.15: after an expiry the agent is told that nothing ran, never to repeat the call as an approved one; a
+    /// repeated command is held anew.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn after_an_expiry_the_agent_is_not_told_that_the_command_is_approved() {
+        use partnerit_approvals::{ApprovalId, PanelDecision};
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(NoRedaction), Arc::new(SystemClock)).unwrap());
+        let mut cfg = Config::new(Arc::new(NoRedaction), None);
+        cfg.hold_limit = Duration::from_millis(400);
+        let (approvals, panel) = Approvals::new(audit, cfg);
+        let cwd = dir.path().to_str().unwrap();
+        let held = |approvals: &Arc<Approvals>| match local_gate(approvals, "conv-a", "git reset --hard", Dialect::Posix, Some(cwd)) {
+            LocalGate::Held { approval, .. } => approval,
+            other => panic!("{other:?}"),
+        };
+        let read = |id: String| {
+            let approvals = approvals.clone();
+            async move { wait_result(&approvals, &approvals.wait("conv-a", &id, Duration::ZERO).await.unwrap()) }
+        };
+        let first = held(&approvals);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let v = read(first.clone()).await;
+        assert_eq!(v["state"], "timed_out");
+        assert!(v["message"].as_str().unwrap().contains("did NOT run") && v["message"].as_str().unwrap().contains("Do not retry"), "{v}");
+
+        // Approved, but not repeated in time: the approval lets nothing through and is not offered again.
+        let second = held(&approvals);
+        assert_ne!(second, first);
+        panel.decide(&ApprovalId::from(second.as_str()), PanelDecision::Approve).unwrap();
+        assert_eq!(read(second.clone()).await["state"], "approved");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let v = read(second.clone()).await;
+        assert_eq!((v["state"].as_str(), v["used"].as_bool()), (Some("expired"), Some(false)));
+        assert!(v["message"].as_str().unwrap().contains("the approval has expired") && !v["message"].as_str().unwrap().contains("Run exactly"), "{v}");
+        assert_ne!(held(&approvals), second, "held anew");
     }
 }

@@ -47,6 +47,7 @@
 //   toast=hold|incident|sync|notice
 //   sync=up_to_date|sending|offline|halted|problem
 //   holds=0|1|2           how many commands are held (default 1 with panel=approvals or toast=hold)
+//   ended=1               five commands that no longer wait for approval, one of each way to end (`approvals_ended`)
 //   tabs=many             eight more terminals, to see the tab strip overflow
 //   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
 //   tab=last              the tab opened last is shown (with tabs=mixed: the view of ai-127-0-0-1-vnc-5902)
@@ -199,7 +200,7 @@ import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
 import App from '../App.vue'
 import { outcomeOf } from '../audit'
-import type { AgentCli, AgentEnded, AgentView, AppState, AuditFilter, CoreRow, HoldView, Incident, InstallOutcome, InstallPlan, InstallProbe, PromptsView, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
+import type { AgentCli, AgentEnded, AgentView, AppState, AuditFilter, CoreRow, EndedHoldView, HoldView, Incident, InstallOutcome, InstallPlan, InstallProbe, PromptsView, RdpInput, RdpQuestion, SessionRow, SshLinkQuestion, SyncView, ToolsStatus, VncQuestion, WebQuestion, WorkModeState } from '../api'
 import { services } from '../services'
 import { setShownCore, shownCore } from '../api'
 import { itemKey } from '../cores'
@@ -229,6 +230,16 @@ const screen = q.get('screen') ?? 'workspace'
 const dialog = q.get('dialog')
 const toast = q.get('toast')
 const empty = q.get('empty') === '1'
+let endedHolds: EndedHoldView[] = q.get('ended') === '1' ? F.endedHolds : []
+/** The hold `id` stops waiting: as in the core, the page gets its end before the list without it. */
+function endHold(id: unknown, state: EndedHoldView['state'], reason: EndedHoldView['reason']): void {
+  const h = holds.find((x) => x.id === id)
+  if (!h) throw { code: 'approval_not_found' }
+  endedHolds = [{ id: h.id, command: h.command, origin: h.origin, conversation: h.conversation, asker: h.asker, state, reason, ended_ms: Date.now() }, ...endedHolds].slice(0, 20)
+  holds = holds.filter((x) => x !== h)
+  void emit('approvals-ended', endedHolds, askCore ?? undefined)
+  void emit('approvals', holds, askCore ?? undefined)
+}
 let holds: HoldView[] =
   q.get('holds') === 'rdp'
     ? [F.holdRdp]
@@ -1190,9 +1201,14 @@ mockIPC(
       case 'approvals_pending':
         return asksHere(args) ? holds : []
       case 'approval_decide':
-        holds = holds.filter((h) => h.id !== args.id)
-        void emit('approvals', holds, askCore ?? undefined)
+        {
+          const late = endedHolds.find((h) => h.id === args.id)
+          if (late) throw { code: 'approval_ended', data: { state: late.state, reason: late.reason, ended_ms: late.ended_ms } }
+        }
+        endHold(args.id, args.decision === 'approve' ? 'approved' : 'cancelled', 'panel')
         return null
+      case 'approvals_ended':
+        return asksHere(args) ? endedHolds : []
       // A core that is not the active one (a command's `coreId`) has its own lists: none in the preview, except under
       // `askcore=wss`, where the WSS core has a launch of Claude Code of its own, not guarded, two sessions (the first
       // SSH session and the RDP desktop ai-win-app01, which the person controls there: its tab with coretabs=1) and the first display session.
@@ -1836,6 +1852,8 @@ async function scenario(): Promise<void> {
       holds = [{ ...F.hold, id: `hold-demo-${calls.length}` }, ...(n > 1 ? [{ ...F.hold2, id: `hold-demo-${calls.length}-b` }] : [])]
       void emit('approvals', holds, askCore ?? undefined)
     },
+    /** The oldest hold ends without a decision here: nobody answered, its agent ended, another window decided, ... */
+    endHold: (state: EndedHoldView['state'] = 'timed_out', reason: EndedHoldView['reason'] = 'no_answer') => endHold(holds[0]?.id, state, reason),
     ask: (kind: string, again = 0, asker: string | null = null) => {
       askAgain = again
       prompts = placed(F.prompts(kind), asker)

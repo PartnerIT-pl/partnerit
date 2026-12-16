@@ -44,6 +44,7 @@ pub const COMMANDS: &[&str] = &[
     "prompt_answer",
     "prompt_notice_dismiss",
     "approvals_pending",
+    "approvals_ended",
     "approval_decide",
     "tools_status",
     "tools_retry",
@@ -313,6 +314,7 @@ impl Commands {
                 ok(services::prompt_notice_dismiss(s, a.id))
             }
             "approvals_pending" => ok(services::approvals_pending(s)),
+            "approvals_ended" => ok(services::approvals_ended(s)),
             "approval_decide" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -857,9 +859,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 125);
+        assert_eq!(COMMANDS.len(), 126);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 125);
+        assert_eq!(unique.len(), 126);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

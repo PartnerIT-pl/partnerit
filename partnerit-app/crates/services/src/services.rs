@@ -59,6 +59,7 @@ use crate::agents::{Agents, ProcessId};
 use crate::pty_host::{Manager, Terminals};
 use crate::error::ApiError;
 use crate::gate::{refusal_for_agent, Gate};
+use crate::holds::{EndedHoldView, HoldViews, SessionLists};
 use crate::mode::{self, Isolation};
 use crate::prompts::{Choice, PromptsView, Typed, WindowPrompts};
 use crate::sync::{SyncParts, SyncRun, SyncView};
@@ -146,6 +147,8 @@ pub struct Running {
     server: Mutex<Option<ServerHandle>>,
     pub mcp_dir: PathBuf,
     panel: Arc<Panel>,
+    /// The held commands as the page sees them, pending and ended (`holds.rs`).
+    holds: Arc<HoldViews>,
     prompts: Arc<WindowPrompts>,
     askpass_dir: PathBuf,
     watcher: tokio::task::JoinHandle<()>,
@@ -821,7 +824,7 @@ impl Services {
                 self.publish_tools_status();
                 self.record_login(&running);
                 emit_prompts(&*self.ui, running.prompts.view());
-                emit_approvals(&*self.ui, &running.panel, &running.ssh, &running.rdp.mgr, &running.vnc.mgr, &running.web.mgr);
+                running.holds.emit(&*self.ui);
                 ui::questions(&*self.ui, QuestionQueue::Rdp, running.rdp.prompts.view());
                 ui::questions(&*self.ui, QuestionQueue::Vnc, running.vnc.prompts.view());
                 ui::questions(&*self.ui, QuestionQueue::Web, running.web.prompts.view());
@@ -1110,18 +1113,30 @@ impl Services {
             handover.set_asker(Arc::new(move |c| agents.upgrade().map(|a| crate::sessions::holder_view(&a, c))));
         }
 
+        // The held commands as the page sees them: each names its agent the same way (`holds.rs`, job-7qhx.15).
+        let holds = {
+            let (ssh, rdp, vnc, web) = (Arc::downgrade(&ssh), Arc::downgrade(&rdp), Arc::downgrade(&vnc), Arc::downgrade(&web));
+            let lists = move || SessionLists {
+                ssh: ssh.upgrade().map(|m| m.list()).unwrap_or_default(),
+                rdp: rdp.upgrade().map(|l| l.mgr.list()).unwrap_or_default(),
+                vnc: vnc.upgrade().map(|l| l.mgr.list()).unwrap_or_default(),
+                web: web.upgrade().map(|l| l.mgr.list()).unwrap_or_default(),
+            };
+            let agents = Arc::downgrade(&agents);
+            Arc::new(HoldViews::new(panel.clone(), Box::new(lists), Arc::new(move |c| agents.upgrade().map(|a| crate::sessions::holder_view(&a, c)))))
+        };
+        {
+            // The end of a launch cancels its pending holds: nobody is left to use a decision.
+            let holds = holds.clone();
+            agents.on_conversation_end(Box::new(move |conversation, asker| holds.agent_ended(conversation, asker)));
+        }
         let watcher = {
             let ui = self.ui.clone();
-            let panel = panel.clone();
-            let ssh = Arc::downgrade(&ssh);
-            let rdp = Arc::downgrade(&rdp);
-            let vnc = Arc::downgrade(&vnc);
-            let web = Arc::downgrade(&web);
+            let holds = holds.clone();
             let mut changes = panel.subscribe();
             rt::spawn(async move {
                 while changes.changed().await.is_ok() {
-                    let (Some(ssh), Some(rdp), Some(vnc), Some(web)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade(), web.upgrade()) else { return };
-                    emit_approvals(&*ui, &panel, &ssh, &rdp.mgr, &vnc.mgr, &web.mgr);
+                    holds.emit(&*ui);
                 }
             })
         };
@@ -1166,6 +1181,7 @@ impl Services {
             server: Mutex::new(Some(server)),
             mcp_dir,
             panel,
+            holds,
             prompts,
             askpass_dir,
             watcher,
@@ -1319,6 +1335,7 @@ impl Services {
             ui::questions(ui, QuestionQueue::Rdp, crate::rdp_prompts::RdpPromptsView::default());
             ui::questions(ui, QuestionQueue::Vnc, crate::vnc_prompts::VncPromptsView::default());
             ui::questions(ui, QuestionQueue::Web, crate::web_prompts::WebPromptsView::default());
+            ui::emit(ui, crate::holds::ENDED_EVENT, Vec::<EndedHoldView>::new());
             ui::approvals(ui, Vec::<HoldView>::new());
             ui::emit(ui, crate::agents::AGENTS_EVENT, Vec::<crate::agents::AgentView>::new());
             ui::emit(ui, crate::sessions::EVENT, Vec::<crate::sessions::SessionRow>::new());
@@ -1579,6 +1596,10 @@ pub struct HoldView {
     /// The command, redacted.
     pub command: String,
     pub origin: OriginView,
+    /// The asking conversation's full identifier; `None` when it is not known.
+    pub conversation: Option<String>,
+    /// Who the conversation is, as a session row names its holder; `None` when it is not known.
+    pub asker: Option<crate::sessions::HolderView>,
     pub forced: bool,
     pub measuring: bool,
     pub summary: String,
@@ -1587,6 +1608,7 @@ pub struct HoldView {
     pub sections: Vec<SectionView>,
 }
 
+/// The hold without who asks, which [`HoldViews`] adds.
 pub fn hold_view(
     s: &Status,
     origin: Option<partnerit_approvals::HoldOrigin>,
@@ -1630,6 +1652,8 @@ pub fn hold_view(
         id: s.id.as_str().to_string(),
         command: s.command.clone(),
         origin,
+        conversation: None,
+        asker: None,
         forced: s.forced,
         measuring: s.measuring,
         summary: s.summary.clone(),
@@ -1661,18 +1685,6 @@ pub fn hold_view(
     }
 }
 
-fn holds(panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager, vnc: &partnerit_vnc_tools::VncManager, web: &partnerit_web_tools::WebManager) -> Vec<HoldView> {
-    let sessions = ssh.list();
-    let rdp = rdp.list();
-    let vnc = vnc.list();
-    let web = web.list();
-    panel.pending().iter().map(|s| hold_view(s, panel.origin(&s.id), &sessions, &rdp, &vnc, &web)).collect()
-}
-
-fn emit_approvals(ui: &dyn UiPort, panel: &Panel, ssh: &SshManager, rdp: &partnerit_rdp_tools::RdpManager, vnc: &partnerit_vnc_tools::VncManager, web: &partnerit_web_tools::WebManager) {
-    ui::approvals(ui, holds(panel, ssh, rdp, vnc, web));
-}
-
 // ---- commands of the page
 
 /// The open questions of `ssh` and `su` (the page reads them once, then follows `ssh-prompts`).
@@ -1694,7 +1706,12 @@ pub fn prompt_notice_dismiss(services: &Arc<Services>, id: u64) {
 
 /// The pending holds (the page reads them once, then follows `approvals`).
 pub fn approvals_pending(services: &Arc<Services>) -> Vec<HoldView> {
-    services.running().map(|r| holds(&r.panel, &r.ssh, &r.rdp.mgr, &r.vnc.mgr, &r.web.mgr)).unwrap_or_default()
+    services.running().map(|r| r.holds.pending()).unwrap_or_default()
+}
+
+/// The holds that no longer wait, the latest first (the page reads them once, then follows `approvals-ended`).
+pub fn approvals_ended(services: &Arc<Services>) -> Vec<EndedHoldView> {
+    services.running().map(|r| r.holds.ended()).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -1704,14 +1721,22 @@ pub enum Decision {
     Cancel,
 }
 
-/// The user's decision on one hold: the approval id and the choice, nothing else.
+/// The user's decision on one hold: the approval id and the choice, nothing else. A decision that comes too late says
+/// how the hold ended (`approval_ended`, `holds.rs`); it changes nothing.
 pub fn approval_decide(services: &Arc<Services>, id: String, decision: Decision) -> Result<(), ApiError> {
     let r = services.require()?;
     let d = match decision {
         Decision::Approve => PanelDecision::Approve,
         Decision::Cancel => PanelDecision::Cancel,
     };
-    r.panel.decide(&ApprovalId::from(id.as_str()), d).map(|_| ()).map_err(|_| ApiError::new("approval_not_found"))
+    decide_hold(&r.panel, &ApprovalId::from(id.as_str()), d)
+}
+
+fn decide_hold(panel: &Panel, id: &ApprovalId, decision: PanelDecision) -> Result<(), ApiError> {
+    panel.decide(id, decision).map(|_| ()).map_err(|_| match panel.ended_of(id) {
+        Some(e) => ApiError::with("approval_ended", json!({ "state": e.status.state, "reason": e.reason, "ended_ms": e.ended_ms })),
+        None => ApiError::new("approval_not_found"),
+    })
 }
 
 #[cfg(test)]
@@ -1749,6 +1774,7 @@ mod tests {
             id: ApprovalId::from("ap-1-fake"),
             state: HoldState::Pending,
             used: false,
+            expired: false,
             command: "rm -rf /tmp/x".into(),
             conversation: "conv".into(),
             session: session.map(str::to_string),
@@ -1805,6 +1831,36 @@ mod tests {
         assert_eq!(gone.origin, OriginView::Ssh { session: "ssh-9".into(), target: None });
         let local = hold_view(&status(None), Some(partnerit_approvals::HoldOrigin { origin: "local shell".into(), cwd: Some("/w".into()) }), &[], &[], &[], &[]);
         assert_eq!(local.origin, OriginView::Local { directory: Some("/w".into()) });
+    }
+
+    #[tokio::test]
+    async fn a_late_decision_says_how_the_hold_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = open_audit(dir.path(), "dev-1", &test_core()).unwrap();
+        let mut cfg = ApprovalsConfig::new(Arc::new(partnerit_secrets::AuditRedactor), None);
+        cfg.hold_limit = Duration::from_millis(200);
+        let (svc, panel) = Approvals::new(Arc::new(audit), cfg);
+        let spec = partnerit_approvals::HoldSpec {
+            display: "rm -rf x".into(),
+            exact: "rm -rf x".into(),
+            conversation: "conv-fake-1".into(),
+            session: Some("ssh-1".into()),
+            origin: "ssh run".into(),
+            forced: false,
+            rule: None,
+            risks: Vec::new(),
+        };
+        let expired = svc.hold(&spec, Report::default()).unwrap().id;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let e = decide_hold(&panel, &expired, PanelDecision::Approve).unwrap_err();
+        assert_eq!((&*e.code, &e.data["state"], &e.data["reason"]), ("approval_ended", &json!("timed_out"), &json!("no_answer")));
+        assert!(e.data["ended_ms"].is_u64());
+
+        let elsewhere = svc.hold(&spec, Report::default()).unwrap().id;
+        decide_hold(&panel, &elsewhere, PanelDecision::Cancel).unwrap();
+        let e = decide_hold(&panel, &elsewhere, PanelDecision::Approve).unwrap_err();
+        assert_eq!((&*e.code, &e.data["state"], &e.data["reason"]), ("approval_ended", &json!("cancelled"), &json!("panel")));
+        assert_eq!(decide_hold(&panel, &ApprovalId::from("ap-9-none"), PanelDecision::Approve).unwrap_err().code, "approval_not_found");
     }
 
     #[test]

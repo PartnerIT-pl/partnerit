@@ -19,6 +19,7 @@ import type { DisplayView,
   CoreRow,
   CoresView,
   AuditRecord,
+  EndedHoldView,
   HoldView,
   Incident,
   PromptsView,
@@ -165,6 +166,8 @@ export const holdVnc: HoldView = {
   id: 'hold-demo-vnc',
   command: 'sudo systemctl restart demo-build-agent',
   origin: { kind: 'vnc', session: 'ai-build-01-vnc-5901', target: 'localhost:5901' },
+  conversation: 'conv-demo-0001',
+  asker: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' },
   forced: false,
   measuring: false,
   summary: '',
@@ -197,6 +200,8 @@ export const holdRdp: HoldView = {
   id: 'hold-demo-rdp',
   command: 'Remove-Item -Recurse -Force C:\\inetpub\\demo-app\\releases\\2026-11-*',
   origin: { kind: 'rdp', session: 'ai-win-app01', target: 'win-app01.example.test:3389' },
+  conversation: 'conv-demo-0002',
+  asker: { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' },
   forced: false,
   measuring: false,
   summary: '',
@@ -210,6 +215,8 @@ export const hold: HoldView = {
   id: 'hold-demo-1',
   command: 'rm -rf /srv/demo-app/releases/2026-11-*',
   origin: { kind: 'ssh', session: 'ssh-1', target: 'demo-admin@web-01.example.test:22' },
+  conversation: 'conv-demo-0001',
+  asker: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' },
   forced: false,
   measuring: false,
   summary: '',
@@ -226,6 +233,15 @@ export const hold: HoldView = {
     },
   ],
 }
+
+/** Holds that no longer wait (preview `ended=1`): one of each way to end, the latest first. The agent of the third has ended. */
+export const endedHolds: EndedHoldView[] = [
+  { id: 'ended-demo-1', command: hold.command, origin: hold.origin, conversation: hold.conversation, asker: hold.asker, state: 'timed_out', reason: 'no_answer', ended_ms: now - 3 * 60_000 },
+  { id: 'ended-demo-2', command: 'git push --force origin demo', origin: { kind: 'local', directory: '/home/fake-user/projects/demo-infra' }, conversation: 'conv-demo-0002', asker: { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' }, state: 'withdrawn', reason: 'session_changed', ended_ms: now - 9 * 60_000 },
+  { id: 'ended-demo-3', command: 'rm -rf build', origin: { kind: 'local', directory: '/home/fake-user/projects/demo-site' }, conversation: 'conv-demo-0009', asker: { kind: 'agent', id: 'conv-de9', cli: 'codex', terminal: 'term-closed' }, state: 'cancelled', reason: 'agent_ended', ended_ms: now - 14 * 60_000 },
+  { id: 'ended-demo-4', command: holdVnc.command, origin: holdVnc.origin, conversation: null, asker: null, state: 'cancelled', reason: 'panel', ended_ms: now - 21 * 60_000 },
+  { id: 'ended-demo-5', command: holdRdp.command, origin: holdRdp.origin, conversation: 'conv-b7e4', asker: { kind: 'other', id: 'conv-b7e', cli: null, terminal: null }, state: 'approved', reason: 'panel', ended_ms: now - 33 * 60_000 },
+]
 
 /** What the application answers in the standalone work mode: no synchronisation at all. */
 const syncDisabled: SyncView = { state: 'disabled', halt: null, pending: 0, streams: [], last_success_ms: null, problems: [], warnings: [] }
@@ -264,6 +280,8 @@ export const hold2: HoldView = {
   id: 'hold-demo-2',
   command: 'systemctl restart demo-db && rm -rf /var/tmp/demo-db-dump',
   origin: { kind: 'local', directory: '~/projects/demo-infra' },
+  conversation: 'conv-demo-0002',
+  asker: { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' },
   forced: false,
   measuring: false,
   summary: '',
@@ -615,6 +633,8 @@ export const holdWeb: HoldView = {
   id: 'hold-demo-web',
   command: 'click "Remove role" [ref=e42]',
   origin: { kind: 'web', session: WEB_NAME, origin: 'https://admin.example.test' },
+  conversation: 'conv-demo-0001',
+  asker: { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' },
   forced: false,
   measuring: false,
   summary: '',

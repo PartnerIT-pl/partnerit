@@ -324,3 +324,36 @@ async fn check_withdraw_and_the_configured_limit() {
     assert!(t.contains("no answer within 1 min 30 s") && !t.contains("10 minutes"), "{t}");
     assert_eq!(agent_text::limit_text(Duration::from_secs(600)), "10 minutes");
 }
+
+/// job-7qhx.15: an approval nobody used in time reads as expired, and the agent is not told to repeat the call; the list
+/// of what no longer waits is bounded and has the latest first.
+#[tokio::test]
+async fn an_unused_approval_expires_and_the_ended_list_is_bounded() {
+    let (g, clock, _) = gate();
+    for session in [Some("ai-web01".to_string()), None] {
+        let id = g.hold(HoldRequest { session: session.clone(), ..request("rm -rf build") }, "rm -rf build");
+        g.decide(&id, Decision::Proceed).unwrap();
+        clock.advance(LIMIT);
+        assert!(!g.status(&id).unwrap().expired, "at the limit it is still valid, as `redeem` says");
+        assert_eq!(g.check_redeem(&id, "rm -rf build", "conv-test-1", session.as_deref()), Ok(()));
+        clock.advance(Duration::from_millis(1));
+        let s = g.wait(&id, Duration::ZERO).await.unwrap();
+        assert!(s.expired && s.state == State::Approved && !s.used);
+        assert_eq!(g.redeem(&id, "rm -rf build", "conv-test-1", session.as_deref()), Err(RedeemError::Expired));
+        let t = agent_text::for_status(&s);
+        assert!(t.contains("did NOT run") && t.contains("the approval has expired") && t.contains("Do not retry"), "{t}");
+        assert!(!t.contains("Repeat the same call") && !t.contains("Run exactly"), "{t}");
+    }
+    assert_eq!(g.prune(Duration::ZERO), 2);
+
+    let a = g.hold(request("rm -rf a"), "rm -rf a");
+    let b = g.hold(request("rm -rf b"), "rm -rf b");
+    clock.advance(Duration::from_secs(1));
+    g.decide(&b, Decision::Cancel).unwrap();
+    let waits = g.hold(request("rm -rf c"), "rm -rf c");
+    clock.advance(LIMIT);
+    let ids = |max| g.ended(max).iter().map(|s| (s.id.clone(), s.state)).collect::<Vec<_>>();
+    assert_eq!(ids(10), [(a.clone(), State::TimedOut), (b, State::Cancelled)]);
+    assert_eq!(ids(1), [(a, State::TimedOut)]);
+    assert_eq!(g.status(&waits).unwrap().state, State::Pending);
+}

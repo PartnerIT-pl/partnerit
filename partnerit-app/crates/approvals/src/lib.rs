@@ -43,11 +43,18 @@
 //! |---|---|---|
 //! | `approval_requested` + `approval_hold` | a hold is registered | id, command (redacted), impact; origin, rule, risks, forced |
 //! | `approval_measured` | a background measurement finished | id, impact |
-//! | `approval_approved` / `approval_cancelled` + `approval_decision` | the user decided | id, impact; decided by `user`, via `panel` or `test_script` |
+//! | `approval_approved` / `approval_cancelled` + `approval_decision` | the user decided | id, impact; decided by `user`, via `panel`, `end_all` or `test_script`, or by `application`, via `end_of_login`, `no_operator_window` or `agent_ended` |
 //! | `approval_timed_out` | nobody decided within the limit | id, impact |
 //! | `approval_used` | an approved command was redeemed for running | id, command |
 //! | `approval_redeem_refused` | a call named an approval that is not valid for it | id, reason |
 //! | `operator_step_refused` | no window is attached, so a call is refused instead of held, or a pending hold is cancelled when the window detaches (decided by `application`, via `no_operator_window`) | kind `approval`, session, summary |
+//!
+//! # Holds that no longer wait
+//!
+//! A hold that was decided, timed out or was cancelled by the application stays readable for the window
+//! ([`Panel::ended`]): its state, why ([`EndedHold::reason`], the words of the audit records) and when. The list is in
+//! memory only: the latest [`MAX_ENDED`], each for at most [`KEEP_DECIDED`] (longer only when the hold limit is), until the
+//! services stop. The audit log is the lasting record.
 //!
 //! A secret never reaches a hold: the callers refuse a command with a secret before they hold anything, and every
 //! free-text field goes through the audit writer's redactor.
@@ -145,6 +152,9 @@ pub enum DecisionSource {
     /// The window detached while the hold was pending: nobody is there to decide, so the hold is cancelled at once
     /// (`decided_by: application`) instead of waiting for its time limit.
     NoOperatorWindow,
+    /// The agent whose call is held has ended, so nobody can use a decision any more: cancelled at once (`decided_by:
+    /// application`) instead of waiting for its time limit.
+    AgentEnded,
     /// The person chose "end all" on this core: every session ends, so its pending holds are cancelled (`decided_by:
     /// user`, the person's choice).
     EndAll,
@@ -159,6 +169,7 @@ impl DecisionSource {
             DecisionSource::Panel => "panel",
             DecisionSource::EndOfLogin => "end_of_login",
             DecisionSource::NoOperatorWindow => "no_operator_window",
+            DecisionSource::AgentEnded => "agent_ended",
             DecisionSource::EndAll => "end_all",
             #[cfg(feature = "test-driver")]
             DecisionSource::TestScript => "test_script",
@@ -249,6 +260,8 @@ struct Meta {
     via: Option<DecisionSource>,
     /// The agent's working directory of a local hold (shown in the panel).
     cwd: Option<PathBuf>,
+    /// When the hold stopped waiting (or its approval was withdrawn), in milliseconds since the epoch.
+    ended_ms: Option<u64>,
 }
 
 /// The agent-side handle of the service. See the crate documentation for what it cannot do.
@@ -258,6 +271,9 @@ pub struct Approvals {
     audit: Arc<Writer>,
     cfg: Config,
     meta: Mutex<HashMap<ApprovalId, Meta>>,
+    /// Serialises decisions: the source of a decision (`Meta::via`) is set, decided and recorded as one step, so a late
+    /// decision never renames the source of the one that counted.
+    deciding: Mutex<()>,
     /// Serialises the writing of queued events, so they reach the log in the order the gate produced them.
     flushing: Mutex<()>,
     /// Bumped after every flush that wrote something: the panel's notification.
@@ -271,7 +287,20 @@ pub struct Panel {
 }
 
 /// How long decided approvals are kept for `approval_wait` and the panel's history.
-const KEEP_DECIDED: Duration = Duration::from_secs(3600);
+pub const KEEP_DECIDED: Duration = Duration::from_secs(3600);
+/// How many holds that no longer wait [`Panel::ended`] gives at most.
+pub const MAX_ENDED: usize = 20;
+
+/// A hold that no longer waits ([`Panel::ended`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedHold {
+    pub status: Status,
+    /// Why, in the words of the audit records: the source of the decision ([`DecisionSource::as_str`]), `no_answer`
+    /// (timed out) or `session_changed` (approved, then withdrawn).
+    pub reason: &'static str,
+    /// Milliseconds since the epoch.
+    pub ended_ms: u64,
+}
 
 impl Approvals {
     /// The service and its only panel handle. When called inside a tokio runtime it starts the timer that times out
@@ -286,6 +315,7 @@ impl Approvals {
             audit,
             cfg,
             meta: Mutex::new(HashMap::new()),
+            deciding: Mutex::new(()),
             flushing: Mutex::new(()),
             changed: watch::Sender::new(0),
         });
@@ -306,10 +336,20 @@ impl Approvals {
                 tokio::time::sleep(tick).await;
                 let Some(svc) = weak.upgrade() else { return };
                 svc.gate.expire_due();
-                svc.gate.prune(KEEP_DECIDED.max(svc.cfg.hold_limit));
                 let _ = svc.flush();
+                svc.prune();
             }
         });
+    }
+
+    /// Forgets the holds decided longer ago than they are kept, with what the service remembers about them.
+    fn prune(&self) {
+        if self.gate.prune(KEEP_DECIDED.max(self.cfg.hold_limit)) > 0 {
+            // A hold enters the gate before its metadata is stored, so metadata without a hold is never a new one's.
+            self.meta.lock().unwrap_or_else(|p| p.into_inner()).retain(|id, _| self.gate.status(id).is_some());
+            // The list of ended holds became shorter.
+            self.changed.send_modify(|v| *v = v.wrapping_add(1));
+        }
     }
 
     pub fn limits(&self) -> &Limits {
@@ -348,6 +388,11 @@ impl Approvals {
         }
         let mut failed = None;
         for e in &events {
+            if matches!(e.kind, GateEventKind::Approved | GateEventKind::Cancelled | GateEventKind::TimedOut | GateEventKind::Withdrawn) {
+                if let Some(m) = self.meta.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&e.id) {
+                    m.ended_ms = Some(operator::now_ms());
+                }
+            }
             if let Err(err) = self.write_event(e) {
                 failed.get_or_insert(err);
             }
@@ -374,7 +419,7 @@ impl Approvals {
         match e.kind {
             GateEventKind::Requested => {
                 self.append(&ctx, Event::ApprovalRequested { approval_id: id.clone(), command: e.command.clone(), impact_summary: e.summary.clone() })?;
-                let m = meta.unwrap_or(Meta { origin: String::new(), forced: false, rule: None, risks: Vec::new(), via: None, cwd: None });
+                let m = meta.unwrap_or(Meta { origin: String::new(), forced: false, rule: None, risks: Vec::new(), via: None, cwd: None, ended_ms: None });
                 self.custom(&ctx, "approval_hold", json!({"approval_id": id, "origin": m.origin, "forced": m.forced, "rule": m.rule, "risks": m.risks}))
             }
             GateEventKind::Measured => self.custom(&ctx, "approval_measured", json!({"approval_id": id, "impact_summary": e.summary})),
@@ -386,7 +431,7 @@ impl Approvals {
                 };
                 self.append(&ctx, event)?;
                 let via = meta.and_then(|m| m.via);
-                let by = if matches!(via, Some(DecisionSource::EndOfLogin | DecisionSource::NoOperatorWindow)) { "application" } else { "user" };
+                let by = if matches!(via, Some(DecisionSource::EndOfLogin | DecisionSource::NoOperatorWindow | DecisionSource::AgentEnded)) { "application" } else { "user" };
                 let via = via.map(DecisionSource::as_str).unwrap_or("unknown");
                 self.custom(&ctx, "approval_decision", json!({"approval_id": id, "decision": decision, "decided_by": by, "via": via}))
             }
@@ -403,7 +448,7 @@ impl Approvals {
     }
 
     fn remember(&self, id: &ApprovalId, spec: &HoldSpec, cwd: Option<PathBuf>) {
-        let m = Meta { origin: spec.origin.clone(), forced: spec.forced, rule: spec.rule.clone(), risks: spec.risks.clone(), via: None, cwd };
+        let m = Meta { origin: spec.origin.clone(), forced: spec.forced, rule: spec.rule.clone(), risks: spec.risks.clone(), via: None, cwd, ended_ms: None };
         self.meta.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), m);
     }
 
@@ -489,9 +534,10 @@ impl Approvals {
     }
 
     /// The newest hold bound to exactly this text, conversation and session that is still pending or approved and not
-    /// used: a repeated call gets the hold that already waits for it instead of a second one.
+    /// used: a repeated call gets the hold that already waits for it instead of a second one. An approval that expired
+    /// unused is not one of them: no call can use it, so the repeated call is held anew.
     pub fn existing(&self, exact: &str, conversation: &str, session: Option<&str>) -> Option<Status> {
-        let found = self.gate.matching(exact, conversation, session).into_iter().find(|s| s.state == State::Pending || (s.state == State::Approved && !s.used));
+        let found = self.gate.matching(exact, conversation, session).into_iter().find(|s| s.state == State::Pending || (s.state == State::Approved && !s.used && !s.expired));
         let _ = self.flush();
         found
     }
@@ -638,9 +684,40 @@ impl Panel {
         self.svc.changed.subscribe()
     }
 
+    /// The holds that no longer wait, the latest first, at most [`MAX_ENDED`] (see the crate documentation).
+    pub fn ended(&self) -> Vec<EndedHold> {
+        let ended = self.svc.gate.ended(MAX_ENDED);
+        let _ = self.svc.flush();
+        ended.into_iter().filter_map(|s| self.ended_hold(s)).collect()
+    }
+
+    /// How the hold `id` ended; `None` when it is not known (any more) or still waits.
+    pub fn ended_of(&self, id: &ApprovalId) -> Option<EndedHold> {
+        let s = self.svc.gate.status(id);
+        let _ = self.svc.flush();
+        self.ended_hold(s?)
+    }
+
+    fn ended_hold(&self, status: Status) -> Option<EndedHold> {
+        let m = self.svc.meta_of(&status.id)?;
+        let reason = match status.state {
+            State::Pending => return None,
+            State::TimedOut => "no_answer",
+            State::Withdrawn => "session_changed",
+            State::Approved | State::Cancelled => m.via?.as_str(),
+        };
+        Some(EndedHold { reason, ended_ms: m.ended_ms?, status })
+    }
+
     /// The user's decision. Refused for an unknown id and for a hold that is no longer pending (decided or timed
-    /// out). The decision is recorded before this returns.
+    /// out; [`Panel::ended_of`] then says how it ended). The decision is recorded before this returns.
     pub fn decide(&self, id: &ApprovalId, decision: PanelDecision) -> Result<State, DecideError> {
+        let _one = self.svc.deciding.lock().unwrap_or_else(|p| p.into_inner());
+        let state = self.svc.gate.status(id).map(|s| s.state);
+        if state != Some(State::Pending) {
+            let _ = self.svc.flush();
+            return Err(state.map_or(DecideError::NotFound, DecideError::AlreadyDecided));
+        }
         if let Some(m) = self.svc.meta.lock().unwrap_or_else(|p| p.into_inner()).get_mut(id) {
             m.via = Some(self.source);
         }
@@ -667,13 +744,13 @@ impl Panel {
     /// The login ended: every pending hold is cancelled, recorded as decided by the application
     /// ([`DecisionSource::EndOfLogin`]), not by the user. Returns how many were cancelled. Added in work package 1.7c.
     pub fn cancel_all_pending(&self) -> usize {
-        self.cancel_pending_as(DecisionSource::EndOfLogin).len()
+        self.cancel_pending_as(DecisionSource::EndOfLogin, None).len()
     }
 
     /// The window detached: nobody can decide the pending holds, so each is cancelled at once, recorded as decided by
     /// the application ([`DecisionSource::NoOperatorWindow`]) and as a refused step. Returns how many.
     pub fn cancel_pending_without_window(&self) -> usize {
-        let cancelled = self.cancel_pending_as(DecisionSource::NoOperatorWindow);
+        let cancelled = self.cancel_pending_as(DecisionSource::NoOperatorWindow, None);
         for s in &cancelled {
             self.svc.cfg.operator.refuse("approval", s.session.as_deref(), Some(&s.conversation), &format!("{}: {}", s.command, s.summary));
         }
@@ -683,13 +760,20 @@ impl Panel {
     /// The person chose "end all" on this core: every pending hold is cancelled ([`DecisionSource::EndAll`]). Returns
     /// how many.
     pub fn cancel_all_pending_ended_all(&self) -> usize {
-        self.cancel_pending_as(DecisionSource::EndAll).len()
+        self.cancel_pending_as(DecisionSource::EndAll, None).len()
     }
 
-    /// Cancels every pending hold, recorded with `via`; returns the holds it cancelled.
-    fn cancel_pending_as(&self, via: DecisionSource) -> Vec<Status> {
+    /// The agent of `conversation` ended: its pending holds are cancelled, recorded as decided by the application
+    /// ([`DecisionSource::AgentEnded`]). Returns how many.
+    pub fn cancel_pending_of(&self, conversation: &str) -> usize {
+        self.cancel_pending_as(DecisionSource::AgentEnded, Some(conversation)).len()
+    }
+
+    /// Cancels every pending hold (of `conversation`, when given), recorded with `via`; returns the holds it cancelled.
+    fn cancel_pending_as(&self, via: DecisionSource, conversation: Option<&str>) -> Vec<Status> {
+        let _one = self.svc.deciding.lock().unwrap_or_else(|p| p.into_inner());
         let mut cancelled = Vec::new();
-        for s in self.svc.gate.pending() {
+        for s in self.svc.gate.pending().into_iter().filter(|s| conversation.is_none_or(|c| s.conversation == c)) {
             if let Some(m) = self.svc.meta.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&s.id) {
                 m.via = Some(via);
             }

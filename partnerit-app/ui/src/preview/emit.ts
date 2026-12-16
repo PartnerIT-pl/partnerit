@@ -10,6 +10,7 @@ const CORE_EVENTS = new Set([
   'vnc-prompts',
   'web-prompts',
   'approvals',
+  'approvals-ended',
   'agents',
   'agent_ended',
   'sessions',

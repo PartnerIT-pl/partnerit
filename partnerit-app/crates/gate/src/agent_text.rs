@@ -37,6 +37,8 @@ pub const DENIED: &str = "The approval gate held this command and did NOT run it
 pub const WHY_CANCELLED: &str = "the user pressed Cancel";
 /// `{limit}`: the configured hold limit (10 minutes by default).
 pub const WHY_TIMED_OUT: &str = "no answer within {limit}";
+/// Approved, but not run in time: the approval cannot be used any more. `{limit}` as above.
+pub const WHY_APPROVAL_EXPIRED: &str = "the user approved it, but it was not run within {limit} after that, so the approval has expired";
 /// The approval was withdrawn because the session changed after the hold (work package 1.7b).
 pub const WHY_SESSION_CHANGED: &str = "something was run in the session, or its working directory changed, after the approval was asked for, so the approval no longer describes what the command would do. To run it, send the call again without approval: it is held and measured anew";
 pub const WHY_INTERRUPTED: &str = "the turn was interrupted";
@@ -126,6 +128,7 @@ pub fn for_status(status: &Status) -> String {
     let servers = status.report.servers();
     match status.state {
         State::Pending => STILL_PENDING.replace("{id}", status.id.as_str()).replace("{remaining}", &duration_text(status.remaining)),
+        State::Approved if status.expired => denied(&servers, &WHY_APPROVAL_EXPIRED.replace("{limit}", &limit_text(status.limit)), &status.summary),
         State::Approved if status.session.is_none() => APPROVED_LOCAL.replace("{id}", status.id.as_str()),
         State::Approved => APPROVED.replace("{id}", status.id.as_str()).replace("{where}", &where_suffix(&servers)),
         State::Cancelled => denied(&servers, WHY_CANCELLED, &status.summary),

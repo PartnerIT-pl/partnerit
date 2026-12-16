@@ -274,6 +274,13 @@ fn without_a_window_every_step_that_needs_the_person_is_refused_at_once_and_list
 
         // The next window lists the refused steps, with no secret in them.
         let (_, window, _questions) = link(&socket, &key).await.unwrap();
+        // It also reads how the hold ended, and a decision on it now says so instead of approving it (job-7qhx.15).
+        let ended = call(&window, "approvals_ended", json!(null)).await;
+        assert_eq!((ended[0]["id"].as_str(), ended[0]["state"].as_str(), ended[0]["reason"].as_str()), (Some(approval.as_str()), Some("cancelled"), Some("no_operator_window")), "{ended}");
+        assert_eq!(ended[0]["asker"]["kind"], "selftest", "{ended}");
+        let args = serde_json::value::to_raw_value(&json!({"id": approval, "decision": "approve"})).unwrap();
+        let late = format!("{:?}", window.call("approval_decide", &args).await.unwrap_err());
+        assert!(late.contains("approval_ended") && late.contains("no_operator_window"), "{late}");
         let listed = call(&window, "core_refused_steps", json!(null)).await;
         assert_eq!(listed["operator_window"], "attached");
         let kinds: Vec<&str> = listed["steps"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap()).collect();
@@ -300,6 +307,77 @@ fn without_a_window_every_step_that_needs_the_person_is_refused_at_once_and_list
         assert!(kinds.iter().any(|k| k == "core_ended_all"), "{kinds:?}");
         window.close();
     });
+    core.stop();
+    drop(sshd);
+}
+
+/// job-7qhx.15: a command an agent's launch sends is held with the launch's CLI and tab; when the tab closes, the hold is
+/// cancelled with that reason and still names the agent and the session.
+#[cfg(unix)]
+#[test]
+fn a_held_command_names_its_agent_and_is_cancelled_when_the_agent_ends() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(sshd) = Sshd::start() else { return };
+    let home = tempfile::Builder::new().prefix("pc-home-").tempdir_in("/tmp").unwrap();
+    // A stand-in for Claude Code: it says it is logged in, and then only waits. It is the first `claude` on PATH.
+    let bin = home.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{\"loggedIn\":true}'; exit 0; fi\nexec sleep 600\n").unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    let core = Core::start(TestHooks { adjust_ssh: Some(isolate(home.path())), ..Default::default() });
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    rt::block_on(async {
+        let (_, window, mut questions) = link(&socket, &key).await.unwrap();
+        let window = Arc::new(window);
+        let answering = {
+            let window = window.clone();
+            rt::spawn(async move {
+                while let Some(q) = questions.recv().await {
+                    let QuestionEvent::Asked(q) = q else { continue };
+                    match q.kind.as_str() {
+                        "host_key" => window.answer(&q.id, "yes", None).unwrap(),
+                        "ssh_password" => window.answer(&q.id, "text", Some(&Secret::new(USER_PASSWORD))).unwrap(),
+                        "ssh_notice" => window.answer(&q.id, "dismiss", None).unwrap(),
+                        _ => {}
+                    }
+                }
+            })
+        };
+        let launch = call(&window, "agent_start", json!({"request": {"cli": "claude", "directory": home.path(), "cols": 80, "rows": 24}})).await;
+        let conversation = ConversationId::native(launch["conversation"].as_str().unwrap()).unwrap();
+        let host = core.program().services().running().unwrap().host.clone();
+        let tool = async |name: &str, args: Value| {
+            let (text, _) = host.call_tool_direct(&conversation, CliKind::Claude, name, args.as_object().cloned()).await;
+            serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "text": text }))
+        };
+        let r = tool("tmux_ssh_connect", json!({"target": "tester@127.0.0.1", "port": sshd.port})).await;
+        assert!(r.get("error").is_none(), "{r}");
+        let r = tool("tmux_ssh_run", json!({"command": "rm -rf /tmp/pit-agent"})).await;
+        assert_eq!(r["error"], "held_for_approval", "{r}");
+
+        let asker = json!({"kind": "agent", "id": conversation.short().to_string(), "cli": "claude", "terminal": launch["terminal"]});
+        let sessions = call(&window, "sessions_list", json!(null)).await;
+        assert_eq!(sessions[0]["holder"], asker, "the same form as the session row's holder: {sessions}");
+        let pending = call(&window, "approvals_pending", json!(null)).await;
+        assert_eq!((&pending[0]["id"], &pending[0]["asker"], &pending[0]["conversation"]), (&r["approval"], &asker, &launch["conversation"]), "{pending}");
+
+        call(&window, "terminal_close", json!({"id": launch["terminal"]})).await;
+        assert_eq!(call(&window, "agents_list", json!(null)).await, json!([]));
+        assert_eq!(call(&window, "approvals_pending", json!(null)).await, json!([]));
+        let ended = call(&window, "approvals_ended", json!(null)).await;
+        assert_eq!(ended.as_array().unwrap().len(), 1, "{ended}");
+        let e = &ended[0];
+        assert_eq!((&e["id"], &e["state"], &e["reason"]), (&r["approval"], &json!("cancelled"), &json!("agent_ended")), "{ended}");
+        assert_eq!((&e["asker"], &e["origin"]), (&asker, &pending[0]["origin"]), "{ended}");
+        window.close();
+        answering.abort();
+    });
+    let decisions = records(&core.data, "approval_decision");
+    assert_eq!((&decisions[0]["data"]["via"], &decisions[0]["data"]["decided_by"]), (&json!("agent_ended"), &json!("application")), "{decisions:?}");
     core.stop();
     drop(sshd);
 }

@@ -3,7 +3,7 @@
 // (`vnc-prompts`), the questions of web sessions (`web-prompts`: a new site, a certificate, a password or one-time code,
 // an HTTP login, the agent's request to the user) and the
 // commands held for the user's approval (the approval panel), and the agent launches with their guard state. Read once, then replaced by the `ssh-prompts` and
-// `approvals` events. No typed answer is ever kept here: the password field's value goes straight to Rust.
+// `approvals` events; what became of a held command that no longer waits comes with `approvals-ended`. No typed answer is ever kept here: the password field's value goes straight to Rust.
 //
 // Several cores (src-tauri/src/links.rs): the questions and the held commands are kept per core, since every linked core
 // may ask, and shown together, each with its `core`, so the answer goes to the core that asked. The other lists
@@ -19,12 +19,17 @@ import { cores, itemKey } from './cores'
 import { readTools } from './tools'
 import { app, isStandalone } from './state'
 import { isDesktopKind } from './session-control'
-import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
+import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type EndedHoldView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
 export interface Held {
   view: HoldView
   /** `performance.now()` when the view arrived: the time left counts down from here. */
   received: number
+}
+
+/** A hold that no longer waits, with the decision the person sent for it from this window, if any. */
+export interface EndedHold extends EndedHoldView {
+  decided: 'approve' | 'cancel' | null
 }
 
 /**
@@ -49,6 +54,8 @@ export const services = reactive({
   /** Whether an installed browser is found; null until the page asked (`web_status`). */
   webStatus: null as WebStatus | null,
   holds: [] as Held[],
+  /** The holds that no longer wait, the latest first within each core. A hold is here before it leaves `holds`. */
+  endedHolds: [] as EndedHold[],
   panelOpen: false,
   /** The agent launches of this login, by terminal. */
   agents: [] as AgentView[],
@@ -228,6 +235,7 @@ const asked = {
   vnc: new Map<string, VncQuestion[]>(),
   web: new Map<string, WebQuestion[]>(),
   holds: new Map<string, Held[]>(),
+  ended: new Map<string, EndedHoldView[]>(),
 }
 
 /** Every core's items in one list, each with its core. */
@@ -266,18 +274,51 @@ function setHolds(core: string, views: HoldView[]): void {
   services.holds = [...asked.holds.values()].flat()
 }
 
+/** The decisions sent from this window, by `itemKey(core, id)`, while their hold is in one of the two lists. */
+const decided = new Map<string, 'approve' | 'cancel'>()
+
+function showEndedHolds(): void {
+  services.endedHolds = merged(asked.ended).map((h) => ({ ...h, decided: decided.get(itemKey(h.core, h.id)) ?? null }))
+}
+
+function setEndedHolds(core: string, views: EndedHoldView[]): void {
+  asked.ended.set(core, views)
+  showEndedHolds()
+  const known = new Set([...services.endedHolds.map((h) => itemKey(h.core, h.id)), ...services.holds.map((h) => itemKey(h.view.core, h.view.id))])
+  for (const key of decided.keys()) if (!known.has(key)) decided.delete(key)
+}
+
+/**
+ * Sends the person's decision on a hold and remembers it. Answered while the link's question is open, the core gives no
+ * result of its own: `services.endedHolds` then says what became of the hold, and `cameTooLate` whether the decision
+ * counted. Rejects like `api.approvalDecide`.
+ */
+export async function decideHold(id: string, decision: 'approve' | 'cancel', core?: string): Promise<void> {
+  decided.set(itemKey(core, id), decision)
+  // The hold may have ended before the decision.
+  showEndedHolds()
+  await api.approvalDecide(id, decision, core)
+}
+
+/** The person decided in this window, but the hold had already ended in another way. */
+export function cameTooLate(h: EndedHold): boolean {
+  if (h.decided === 'approve') return h.state !== 'approved' && h.state !== 'withdrawn'
+  return h.decided === 'cancel' && h.state !== 'cancelled'
+}
+
 /** A core whose link is not up asks nothing: its questions and held commands leave the page. */
 function forgetCore(core: string): void {
   coreLists.agents.delete(core)
   coreLists.sessions.delete(core)
   coreLists.displays.delete(core)
   if (core === shownCore()) services.displays = []
-  if (!asked.prompts.has(core) && !asked.rdp.has(core) && !asked.vnc.has(core) && !asked.web.has(core) && !asked.holds.has(core)) return
+  if (!asked.prompts.has(core) && !asked.rdp.has(core) && !asked.vnc.has(core) && !asked.web.has(core) && !asked.holds.has(core) && !asked.ended.has(core)) return
   setPrompts(core, { questions: [], notices: [] })
   setRdp(core, [])
   setVnc(core, [])
   setWeb(core, [])
   setHolds(core, [])
+  setEndedHolds(core, [])
   for (const by of Object.values(asked)) by.delete(core)
 }
 
@@ -297,6 +338,7 @@ export async function initServices(): Promise<void> {
   await listenCore<VncPromptsView>('vnc-prompts', (view, core) => setVnc(core, view.questions))
   await listenCore<WebPromptsView>('web-prompts', (view, core) => setWeb(core, view.questions))
   await listenCore<HoldView[]>('approvals', (views, core) => setHolds(core, views))
+  await listenCore<EndedHoldView[]>('approvals-ended', (views, core) => setEndedHolds(core, views))
   await listenCore<AgentView[]>('agents', (views, core) => {
     setCoreAgents(core, views)
     if (core === shownCore()) setAgents(core, views)
@@ -357,6 +399,7 @@ async function readQueues(core: string): Promise<void> {
   setRdp(core, (await api.rdpPromptsPending(core)).questions)
   setVnc(core, (await api.vncPromptsPending(core)).questions)
   setWeb(core, (await api.webPromptsPending(core)).questions)
+  setEndedHolds(core, await api.approvalsEnded(core))
   setHolds(core, await api.approvalsPending(core))
   setCoreAgents(core, await api.agentsList(core))
   setCoreSessions(core, await api.sessionsList(core))
