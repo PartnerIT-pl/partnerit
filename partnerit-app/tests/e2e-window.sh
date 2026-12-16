@@ -50,7 +50,8 @@
 #
 # The incidents case (work package 5.5) runs the incidents inbox against the same kind of container, free: a command with a
 # fake secret (assembled at run time from parts) is refused and a command whose output holds another one is redacted; the
-# inbox lists both, a new one appears while the view is open, Confirm and Dismiss decide them with the user's name; a new
+# inbox lists both (the first, a value with a correct checksum, shows the sentence about a valid format under its rule;
+# the second, of unknown format, shows none), a new one appears while the view is open, Confirm and Dismiss decide them with the user's name; a new
 # process of the window (incidents-after) still has both, refuses a second decision, and after the logout refuses every
 # command of the inbox and of the synchronisation. Afterwards the script checks the store file (states, who decided, mode
 # 0600), the audit log (the decisions, the user) and that neither fake secret is in any file of the run.
@@ -686,7 +687,7 @@ PY
 # What the incidents cases left and recorded.
 check_incidents_case() {
   local stem="FaKe0ExAmPlE1q7W""9z2X" token2 private store file
-  token2="gh""p_IncFake0Xq7ZpL2mN8vB4cR6tY1wQ9eD5kS3"
+  token2="gh""p_IncFake0Xq7ZpL2mN8vB4cR6tY1wQ9eD5kS3Zm4T"
   private=$(core_run_dir)
   store=$(ls "$PARTNERIT_SELFTEST_DIR"/data/incidents/*.json 2>/dev/null | head -1)
   file=$(audit_file)
@@ -744,7 +745,7 @@ psql_q() { docker exec "$E2E_PG_CONTAINER" psql -U postgres -d partnerit_test -A
 
 # The server's database against the local audit log, after the window was restarted in the middle of the sending.
 check_sync_case() {
-  local stem="FaKe0ExAmPlE1q7W""9z2X" token2="gh""p_IncFake0Xq7ZpL2mN8vB4cR6tY1wQ9eD5kS3" file device lines last got sid
+  local stem="FaKe0ExAmPlE1q7W""9z2X" token2="gh""p_IncFake0Xq7ZpL2mN8vB4cR6tY1wQ9eD5kS3Zm4T" file device lines last got sid
   file=$(audit_file)
   device=$(basename "$file" .jsonl)
   lines=$(grep -c . "$file")

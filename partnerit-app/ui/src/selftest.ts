@@ -62,7 +62,8 @@
 //   incidents  start with the stored login; the incidents inbox against the local sshd container, free (no agent): through
 //            the test-only direct call a command with a fake secret (assembled here from parts) is refused and a command
 //            whose output holds another one is redacted; the inbox lists both with their rule and without any secret text
-//            (a second incident appears while the view is open), Confirm and Dismiss change their state with the user's
+//            (a second incident appears while the view is open), the first shows the sentence about a valid format (its
+//            value has a correct checksum, made here) and the second none (unknown format), Confirm and Dismiss change their state with the user's
 //            name, a second decision is refused
 //   incidents-after  a new process with the stored login: both incidents are still there with their states, a second
 //            decision is refused, and after the logout every command of the inbox and of the synchronisation is refused
@@ -1193,8 +1194,29 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     // Visibly fake tokens, assembled at run time so that the repository holds no secret-shaped literal. The second is
     // typed to the remote shell in pieces, so that only its output holds it whole.
     const stem = ['FaKe0ExAmPlE1q7W', '9z2X'].join('')
-    const token1 = ['gh', 'p_', stem, 'incidentCase0001'].join('')
-    const pieces = ['IncFake0Xq7', 'ZpL2mN8vB4', 'cR6tY1wQ9e', 'D5kS3']
+    // The first token has the checksum of a classic GitHub token (the last 6 characters are the CRC-32 of the 30 before
+    // them in base 62), computed here, so the window finds its format `valid`. The second has 40 characters instead
+    // of 36, so nothing can be said about its format (`unknown`).
+    const crc32 = (text: string) => {
+      let crc = 0xffffffff
+      for (const ch of text) {
+        crc ^= ch.charCodeAt(0)
+        for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1))
+      }
+      return (crc ^ 0xffffffff) >>> 0
+    }
+    const base62 = (n: number) => {
+      const digits = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+      let out = ''
+      do {
+        out = digits[n % 62] + out
+        n = Math.floor(n / 62)
+      } while (n > 0)
+      return out
+    }
+    const random1 = stem + 'incidentCa'
+    const token1 = ['gh', 'p_', random1, base62(crc32(random1)).padStart(6, '0')].join('')
+    const pieces = ['IncFake0Xq7', 'ZpL2mN8vB4', 'cR6tY1wQ9e', 'D5kS3Zm4T']
     const token2 = ['gh', 'p_', ...pieces].join('')
     const out: Record<string, unknown> = {}
     report.incidents = out
@@ -1234,9 +1256,15 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (!where.includes(tr('audit.route.command')) || !/ssh-[0-9a-f]{12}\b/.test(where)) throw new Error(`where reads "${where}"`)
       const reached = incidentCell(row, 'incident-reached')
       if (!/:/.test(reached) || incidentCell(row, 'incident-times') !== '1') throw new Error(`reached "${reached}", times "${incidentCell(row, 'incident-times')}"`)
+      // The value has a correct checksum: the sentence about its format is under the rule.
+      const hint = row.querySelector<HTMLElement>('[data-testid=incident-format]')
+      if (!hint || hint.dataset.format !== 'valid') throw new Error(`the format sentence is ${hint ? `of format "${hint.dataset.format}"` : 'missing'}`)
+      const sentence = (hint.textContent ?? '').replace(/\s+/g, ' ').trim()
+      const expected = `${tr('incidents.format.valid')} ${tr('incidents.formatNote.valid')}`.replace(/\s+/g, ' ').trim()
+      if (sentence !== expected) throw new Error(`the format sentence reads "${sentence}", the catalogue says "${expected}"`)
       noSecret('the inbox with one incident')
       out.first = { id: row.dataset.id, rule }
-      return `${rule}; ${who}; ${where}; ${reached}`
+      return `${rule}; ${who}; ${where}; ${reached}; format ${hint.dataset.format}`
     })
 
     await step('a second incident appears while the view is open (the output of a command holds a secret)', async () => {
@@ -1249,6 +1277,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const newest = rows[0]
       if (newest.dataset.id === (out.first as { id: string }).id) throw new Error('the new incident is not listed first')
       if (!incidentCell(newest, 'incident-where').includes(tr('audit.route.tool_result'))) throw new Error(`where reads "${incidentCell(newest, 'incident-where')}"`)
+      // Nothing can be said about the format of the second value: no sentence under its rule.
+      if (newest.querySelector('[data-testid=incident-format]')) throw new Error('the incident of a value of unknown format has a format sentence')
+      if (rows[1].querySelector('[data-testid=incident-format]')?.getAttribute('data-format') !== 'valid') throw new Error('the first incident lost its format sentence')
       await waitFor('two open incidents on the entry', () => entryCount() === '2')
       noSecret('the inbox with two incidents')
       out.second = { id: newest.dataset.id, rule: newest.dataset.rule }
