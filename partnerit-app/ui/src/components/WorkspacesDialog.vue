@@ -92,7 +92,8 @@ async function save(): Promise<void> {
     toTree(saved?.id ?? was?.id)
   } catch (e) {
     const error = asApiError(e)
-    if (error.code === 'workspace_name_taken') nameError.value = t('workspaces.errors.workspace_name_taken')
+    if (error.code === 'registry_invalid') nameError.value = t('workspaces.errors.registry_invalid')
+    else if (error.code === 'workspace_name_taken') nameError.value = t('workspaces.errors.workspace_name_taken')
     else if (error.code === 'workspace_cycle') parentError.value = t('workspaces.errors.workspace_cycle')
     else problem.value = workspaceErrorText(t, te, error)
     void reloadWorkspaces()

@@ -196,7 +196,7 @@ function tip(tab: AnyTab): string {
   if (end) return agentEndText(t, cliName(tab), end) + core + marks
   if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}${core}${local}`
   const a = started(tab) ? agentOf(tab.session.id, tab.session.core) : undefined
-  return (a ? t('agent.tabTip', { cli: cliName(tab), directory: a.current_directory }) : title(tab)) + core + local + marks
+  return (a ? t('agent.tabTip', { cli: cliName(tab), directory: a.current_directory }) : title(tab)) + (a?.workspace ? `\n${t('workspaces.inline', { names: workspaceOf(t, a.workspace) })}` : '') + core + local + marks
 }
 const tabOf = (el: HTMLElement) => stripTabs().find((x) => String(x.key) === el.dataset.key)
 

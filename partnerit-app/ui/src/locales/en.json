@@ -4370,7 +4370,9 @@
       "workspace_cycle": "A workspace cannot be inside itself. Choose another place.",
       "workspace_changed": "The content of the workspace has just changed. Look at the list again before you delete it.",
       "host_follows_systems": "This host follows its systems ({systems}). Move a system instead.",
-      "other": "The change was not made ({code})."
+      "other": "The change was not made ({code}).",
+      "depth": "Workspaces can be at most {n} levels deep. Choose a place higher up.",
+      "registry_invalid": "This name cannot be used. A name has at most 100 characters and no password or key in it."
     },
     "inline": "Workspace: {names}",
     "agent": {
@@ -4389,6 +4391,10 @@
       "web": "This site is on a host outside the agent's workspace. Your answer covers only the site in this session, not the host."
     },
     "askOutside": "Works in {names}, so it cannot see this host",
-    "deletedOne": "a deleted workspace"
+    "deletedOne": "a deleted workspace",
+    "audit": {
+      "moved": "{name}: from “{from}” to “{to}”",
+      "deleted": "{name}; its content moved to “{to}”"
+    }
   }
 }

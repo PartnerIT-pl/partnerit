@@ -98,6 +98,8 @@ export interface IssueQuery {
   priority?: number
   text?: string
   limit?: number
+  /** Only the databases of the systems in this workspace and those inside it. */
+  workspace?: string
 }
 
 export interface DepRef {

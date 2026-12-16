@@ -671,3 +671,10 @@
   display: block;
   overflow-wrap: anywhere;
 }
+
+/* In a small window the bar of the agent has no room for the workspace: the tab's tooltip and the question itself say it. */
+@media (max-width: 34em) {
+  .term-bar-workspace {
+    display: none;
+  }
+}

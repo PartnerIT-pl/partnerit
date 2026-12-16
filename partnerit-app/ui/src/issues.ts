@@ -119,6 +119,7 @@ function query(): IssueQuery {
   if (f.type) q.issueType = f.type
   if (f.priority) q.priority = Number(f.priority)
   if (f.text.trim()) q.text = f.text.trim()
+  if (chosen.value) q.workspace = chosen.value.id
   return q
 }
 
@@ -140,7 +141,8 @@ export async function reloadIssues(): Promise<void> {
       cut: answer.cut,
       // Narrowed by the core, an answer that fits is still a part of the whole: the filters stay with the core.
       byCore: answer.cut || narrowed(q),
-      databases: answer.databases,
+      // An answer for one workspace leaves out the databases outside it: their last numbers stay, for the line that counts them.
+      databases: q.workspace ? [...answer.databases, ...issues.databases.filter((d) => !answer.databases.some((x) => targetKey(x.db.target) === targetKey(d.db.target)))] : answer.databases,
       failed: answer.failed,
       revision: answer.revision,
       read: q.status === 'all' ? 'all' : 'open',
@@ -158,7 +160,7 @@ export async function reloadIssues(): Promise<void> {
   }
   if (issues.selected && issues.open) void loadIssue()
 }
-const narrowed = (q: IssueQuery) => Boolean(q.target || q.host || q.issueType || q.priority !== undefined || q.text)
+const narrowed = (q: IssueQuery) => Boolean(q.target || q.host || q.issueType || q.priority !== undefined || q.text || q.workspace)
 
 function soon(ms: number): void {
   clearTimeout(timer)
@@ -352,7 +354,7 @@ export async function initIssues(): Promise<void> {
     },
   )
   watch(
-    () => ({ ...issues.filter }),
+    () => ({ ...issues.filter, workspace: chosen.value?.id }),
     () => {
       if (issues.open && issues.byCore) soon(400)
     },

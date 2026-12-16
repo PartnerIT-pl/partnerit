@@ -4370,7 +4370,9 @@
       "workspace_cycle": "Obszar nie może być we własnym środku. Wybierz inne miejsce.",
       "workspace_changed": "Zawartość obszaru właśnie się zmieniła. Przejrzyj listę jeszcze raz, zanim go usuniesz.",
       "host_follows_systems": "Ten host należy do obszarów swoich systemów ({systems}). Przenieś system.",
-      "other": "Nie wprowadzono zmiany ({code})."
+      "other": "Nie wprowadzono zmiany ({code}).",
+      "depth": "Obszary mogą mieć najwyżej {n} poziomów. Wybierz miejsce wyżej.",
+      "registry_invalid": "Tej nazwy nie można użyć. Nazwa ma najwyżej 100 znaków i nie zawiera hasła ani klucza."
     },
     "inline": "Obszar roboczy: {names}",
     "agent": {
@@ -4389,6 +4391,10 @@
       "web": "Ta witryna działa na hoście spoza obszaru agenta. Odpowiedź dotyczy tylko witryny w tej sesji, nie hosta."
     },
     "askOutside": "Działa w obszarze {names}, więc nie widzi tego hosta",
-    "deletedOne": "usunięty obszar roboczy"
+    "deletedOne": "usunięty obszar roboczy",
+    "audit": {
+      "moved": "{name}: z „{from}” do „{to}”",
+      "deleted": "{name}; zawartość przeniesiona do „{to}”"
+    }
   }
 }

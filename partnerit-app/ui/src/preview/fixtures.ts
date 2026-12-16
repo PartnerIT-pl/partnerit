@@ -376,6 +376,7 @@ const AGENT_RECORDS: Record<number, { kind: string; data: Record<string, unknown
   159: { kind: 'agent_stopped', data: { cli: 'claude', guarded: true, ended_by: 'program_ended', reason: 'exited', exit_code: 3, signal: null } },
   157: { kind: 'agent_directory_changed', data: { cli: 'claude', directory: '/home/fake-user/projects/demo-infra', previous: '/home/fake-user/projects/demo-site' } },
   153: { kind: 'agent_launch_warnings', data: { cli: 'claude', warnings: LAUNCH_WARNINGS } },
+  156: { kind: 'system_workspace_changed', data: { name: 'Shop', before: null, before_name: null, after: 'ws-demo', after_name: 'Production' } },
   155: { kind: 'agent_stopped', data: { cli: 'claude', guarded: true, ended_by: 'tab_closed', reason: 'killed', exit_code: null, signal: 9 } },
 }
 
