@@ -1722,6 +1722,11 @@
   line-height: 0;
 }
 
+/* A menu of a tool is inside the toolbar's element but not in its lines: its text keeps its own height. */
+.toolbar .menu {
+  line-height: var(--leading);
+}
+
 .topbar[data-cramped='true'] .toolbar-group {
   display: inline;
 }

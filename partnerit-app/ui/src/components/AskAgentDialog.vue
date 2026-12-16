@@ -111,7 +111,7 @@ const close = () => (connectUi.ask = null)
           <span class="choice-text">
             <span>{{ agentName(t, a.cli, a.tab) }}</span>
             <span class="muted choice-detail">{{ a.directory }}</span>
-            <span v-if="a.workspace" class="choice-detail" :class="{ muted: sees(a) }" data-testid="ask-agent-workspace" :data-sees="sees(a)">{{ t(sees(a) ? 'workspaces.inline' : 'workspaces.askOutside', { names: workspaceOf(a.workspace) }) }}</span>
+            <span v-if="a.workspace" class="choice-detail" :class="{ muted: sees(a) }" data-testid="ask-agent-workspace" :data-sees="sees(a)">{{ t(sees(a) ? 'workspaces.inline' : 'workspaces.askOutside', { names: workspaceOf(t, a.workspace) }) }}</span>
           </span>
         </label>
         <label class="choice" data-testid="ask-agent-new">

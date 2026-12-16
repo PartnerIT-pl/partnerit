@@ -1094,13 +1094,13 @@
       "issue_dependency_added": "Dodano zależność",
       "issue_dependency_removed": "Usunięto zależność",
       "issue_given_to_agent": "Zadanie przekazane agentowi",
-      "workspace_created": "Dodanie obszaru roboczego",
-      "workspace_renamed": "Zmiana nazwy obszaru roboczego",
-      "workspace_moved": "Przeniesienie obszaru roboczego",
-      "workspace_deleted": "Usunięcie obszaru roboczego",
-      "system_workspace_changed": "Przeniesienie systemu do innego obszaru",
-      "host_workspace_changed": "Przeniesienie hosta do innego obszaru",
-      "agent_launch_workspace": "Uruchomienie agenta w obszarze roboczym",
+      "workspace_created": "Utworzono obszar roboczy",
+      "workspace_renamed": "Zmieniono nazwę obszaru roboczego",
+      "workspace_moved": "Przeniesiono obszar roboczy",
+      "workspace_deleted": "Usunięto obszar roboczy",
+      "system_workspace_changed": "Zmieniono obszar roboczy systemu",
+      "host_workspace_changed": "Zmieniono obszar roboczy hosta",
+      "agent_launch_workspace": "Agent uruchomiony w obszarze roboczym",
       "workspace_connect_requested": "Połączenie poza obszarem roboczym: pytanie do osoby",
       "workspace_connect_answered": "Połączenie poza obszarem roboczym: odpowiedź"
     },
@@ -4388,6 +4388,7 @@
       "handover": "Ten host jest poza obszarem agenta. Przekazanie sesji pozwala mu też korzystać z hosta, aż zakończy pracę, nawet gdy odbierzesz sesję.",
       "web": "Ta witryna działa na hoście spoza obszaru agenta. Odpowiedź dotyczy tylko witryny w tej sesji, nie hosta."
     },
-    "askOutside": "Działa w obszarze {names}, więc nie widzi tego hosta"
+    "askOutside": "Działa w obszarze {names}, więc nie widzi tego hosta",
+    "deletedOne": "usunięty obszar roboczy"
   }
 }

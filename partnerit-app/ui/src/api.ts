@@ -1384,8 +1384,9 @@ export interface AgentStartRequest {
   directory: string
   cols: number
   rows: number
-  /** The workspace the agent works in, for its whole life; absent: everywhere. Only to a core that has workspaces. */
-  workspace?: string
+  /** The workspace the agent works in, for its whole life; null: the person chose none. Left out, an agent started with an
+   *  issue works in the workspace of the issue's system. Only to a core that has workspaces. */
+  workspace?: string | null
   /** The issue the agent gets as its first task (issues-api.ts). */
   issue?: { target: { kind: 'system' | 'group' | 'general'; id: string | null }; id: string }
 }
@@ -1418,7 +1419,7 @@ export const api = {
   agentClis: () => invoke<AgentCliState[]>('agent_clis'),
   /** Where an empty working directory leads on the core (`core`, or the one in use): read-only, creates nothing. */
   agentDefaultDirectory: (core?: string | null, workspace?: string) => invoke<AgentDefaultDirectory>('agent_default_directory', { ...(workspace ? { workspace } : {}), ...on(core) }),
-  agentDirectoryCheck: (directory: string, core?: string | null) => invoke<AgentDirectoryCheck>('agent_directory_check', { directory, ...on(core) }),
+  agentDirectoryCheck: (directory: string, core?: string | null, workspace?: string) => invoke<AgentDirectoryCheck>('agent_directory_check', { directory, ...(workspace ? { workspace } : {}), ...on(core) }),
   /** The agent last started on the core, kept by the window (src-tauri/src/settings.rs). */
   agentChoice: (core: string) => invoke<AgentChoice | null>('agent_choice_get', { onCore: core }),
   agentChoiceSet: (core: string, cli: AgentCli, directory: string) => invoke<void>('agent_choice_set', { onCore: core, cli, directory }),

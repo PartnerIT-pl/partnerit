@@ -2,6 +2,7 @@
 // logged in under the core's account. Read when a view that shows them opens. The words say "on the core's computer",
 // which is this computer only for the local core: a CLI is installed and logged in where the core runs.
 import { computed, reactive, ref, watch } from 'vue'
+import { chosen } from './workspace-scope'
 import { api, type AgentCli, type AgentCliState, type AgentDirectoryCheck } from './api'
 import { codeParts, type CodePart } from './code-parts.ts'
 import { app } from './state'
@@ -64,7 +65,7 @@ export async function checkAgentChoice(): Promise<void> {
 export async function checkAgentDirectory(): Promise<void> {
   const core = app.state?.active_core ?? null
   const typed = agentChoice.directory.value.trim()
-  const found = await api.agentDirectoryCheck(typed, core).catch(() => null)
+  const found = await api.agentDirectoryCheck(typed, core, chosen.value?.id).catch(() => null)
   if (core === (app.state?.active_core ?? null)) agentMemory.checked = found && { ...found, typed }
 }
 
@@ -102,6 +103,9 @@ export async function readAgentDefaultDirectory(core: string | null, workspace?:
   // Another workspace was chosen meanwhile.
   if (mine === defaultAsked) Object.assign(agentDefault, { path: d?.path ?? null, exists: d?.exists ?? true, core })
 }
+
+// An empty directory is another folder in each workspace, and the start proposes the one the switch stands at.
+watch(() => chosen.value?.id, () => agentMemory.checked && void checkAgentDirectory())
 
 /**
  * OpenCode without a connected provider is launched anyway, on OpenCode's free models (the core's `launchable`; owner's

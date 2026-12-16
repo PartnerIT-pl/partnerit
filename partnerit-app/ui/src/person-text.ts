@@ -16,7 +16,7 @@ export function holderWords(t: T, h: SessionHolder | null | undefined, core: str
   const tab = agentTab(h, core)
   const id = h.id.slice(0, 8)
   const words = tab ? t('person.agentTab', { cli, tab: tab.number }) : h.cli ? t('audit.who.agent', { cli, id }) : t('audit.who.agentUnknown', { id })
-  return h.workspace ? `${words} (${workspaceOf(h.workspace)})` : words
+  return h.workspace ? `${words} (${workspaceOf(t, h.workspace)})` : words
 }
 
 /**

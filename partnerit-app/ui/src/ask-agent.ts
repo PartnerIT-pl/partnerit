@@ -169,7 +169,7 @@ export function sendToAgent(t: T, target: AskTarget, task: string, hostName: str
 export function startAndSend(t: T, task: string, hostName: string, inWorkspace = ''): Tab {
   const { cli, directory } = newAgentChoice()
   showView(null)
-  const tab = openAgentTab(cli, directory, undefined, inWorkspace ? { workspace: inWorkspace } : {})
+  const tab = openAgentTab(cli, directory, undefined, hasWorkspaces() ? { workspace: inWorkspace || null } : {})
   const agent = agentName(t, cli, tab)
   const ask: Ask = { t, text: oneLine(task), agent, host: hostName, sent: false }
   notify({

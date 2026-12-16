@@ -58,7 +58,12 @@ const note = computed(() => {
 // path is said under the field, never put into it: a typed path must exist and is not created.
 // An agent of a workspace has a folder of its own there.
 const issue = ui.agentIssue
+/** What the switch shows, until the person chooses here: the list may still be on its way when the dialog opens. */
+const picked = ref(false)
 const workspace = ref<string>(chosen.value?.id ?? '')
+watch(() => chosen.value?.id ?? '', (id) => !issue && !picked.value && (workspace.value = id))
+/** The proposal for an issue needs the registry: until it is read the start leaves the choice to the core (its rule is the same). */
+const proposed = ref(!issue)
 /** The workspaces that hold the whole database of the issue; null: none does, so only an agent without one reads it. */
 const issueIn = (id: string): boolean => {
   if (!issue || !id) return true
@@ -69,8 +74,11 @@ const issueIn = (id: string): boolean => {
 }
 if (issue && hasWorkspaces()) {
   const propose = () => {
-    if (workspace.value && issueIn(workspace.value)) return
-    workspace.value = (issue.target.kind === 'system' && systemRow(issue.target.id!)?.workspace) || ''
+    if (proposed.value) return
+    proposed.value = true
+    // The narrowest place where the issue can be read: the workspace of its system, also when the switch shows a wider one.
+    if (issue.target.kind === 'system') workspace.value = systemRow(issue.target.id!)?.workspace ?? ''
+    else if (!issueIn(workspace.value)) workspace.value = ''
   }
   // Read already where the person came from: a system's page or the list of issues.
   if (kb.systems.length) propose()
@@ -101,7 +109,8 @@ function start(): void {
   // The issue's view covers the terminals: the agent that got it is what the person wants to see now.
   if (issue) showView(null)
   openAgentTab(cli.value, directory.value.trim(), undefined, {
-    ...(hasWorkspaces() && workspace.value ? { workspace: workspace.value } : {}),
+    // null: the person chose none. Left out, the core would choose the workspace of the issue's system by itself.
+    ...(hasWorkspaces() && proposed.value ? { workspace: workspace.value || null } : {}),
     ...(issue ? { issue: { target: { ...issue.target }, id: issue.id } } : {}),
   })
   emit('close')
@@ -135,7 +144,7 @@ function start(): void {
       </p>
       <FormField v-if="hasWorkspaces()" id="agent-workspace" :label="t('workspaces.start.label')">
         <template #default="{ describedby }">
-          <WorkspaceSelect id="agent-workspace" v-model="workspace" :none="t('workspaces.start.none')" :describedby="[describedby, 'agent-workspace-note'].filter(Boolean).join(' ')" testid="agent-workspace" />
+          <WorkspaceSelect id="agent-workspace" v-model="workspace" @change="picked = proposed = true" :none="t('workspaces.start.none')" :describedby="[describedby, 'agent-workspace-note'].filter(Boolean).join(' ')" testid="agent-workspace" />
           <p id="agent-workspace-note" class="field-note" data-testid="agent-workspace-note">{{ meaning }}</p>
           <p v-if="unreadable" class="message" data-tone="warning" data-testid="agent-workspace-issue"><Icon name="alert" /><span>{{ t('workspaces.start.issueOutside') }}</span></p>
         </template>

@@ -517,7 +517,7 @@ async function handOver(): Promise<void> {
             <!-- A web row shows its origin in the page address below. -->
             <span v-if="s.kind !== 'web'" class="mono" data-testid="session-target">{{ s.target }}</span>
             <span v-if="s.kind !== 'tunnel' && s.kind !== 'web'" data-testid="session-system" :data-assigned="s.system_assigned" :data-count="s.systems.length">{{ systemText(s) }}</span>
-            <span v-if="s.workspaces?.length" data-testid="session-workspaces">{{ t('workspaces.inline', { names: s.workspaces.map(workspaceOf).join(', ') }) }}</span>
+            <span v-if="s.workspaces?.length" data-testid="session-workspaces">{{ t('workspaces.inline', { names: s.workspaces.map((w) => workspaceOf(t, w)).join(', ') }) }}</span>
             <span v-if="isRemoteDesktop(s)" data-testid="session-desktop-size">{{
               s.desktop ? t('rdp.row.desktop', { width: s.desktop.width, height: s.desktop.height }) : t(`sessions.kind.${s.kind}`)
             }}</span>

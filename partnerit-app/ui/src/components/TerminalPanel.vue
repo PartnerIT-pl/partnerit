@@ -120,7 +120,8 @@ function frameKey(e: KeyboardEvent): void {
   if (session.scrollByKey(e)) e.preventDefault()
 }
 /** The agent of this tab waits: it wants to connect outside its workspace. */
-const connectAsked = computed(() => (props.tab.agent ? connectAskOf(session.id, session.core) : undefined))
+// Like `agent`, read again when the session's state changes, because its terminal id is no reactive value.
+const connectAsked = computed(() => (props.tab.agent && session.state.status !== 'starting' ? connectAskOf(session.id, session.core) : undefined))
 const personAsked = computed(() => (personName.value ? questionFor('ssh', personName.value, session.core) : undefined))
 watchEffect(() => {
   if (props.tab.person && personSession.value) session.term.options.disableStdin = !personTypes(personSession.value)
@@ -231,7 +232,7 @@ watch(
         <Icon name="alert" />{{ t('agent.warnings.show', { n: warnings.length }) }}<Icon :name="warningsOpen ? 'chevronDown' : 'chevronRight'" />
       </button>
       <span v-if="agent.workspace" v-tip="t('workspaces.agent.tip')" class="muted term-bar-workspace" data-testid="agent-workspace-shown" :data-workspace="agent.workspace.id">
-        <Icon name="workspace" /><span class="visually-hidden">{{ t('workspaces.one') }} </span><span class="term-bar-workspace-name">{{ workspaceOf(agent.workspace) }}</span>
+        <Icon name="workspace" /><span class="visually-hidden">{{ t('workspaces.one') }} </span><span class="term-bar-workspace-name">{{ workspaceOf(t, agent.workspace) }}</span>
       </span>
       <span
         class="term-bar-end muted"

@@ -4388,6 +4388,7 @@
       "handover": "This host is outside the agent's workspace. Handing over the session also allows the agent to use the host until the agent ends, even after you take the session back.",
       "web": "This site is on a host outside the agent's workspace. Your answer covers only the site in this session, not the host."
     },
-    "askOutside": "Works in {names}, so it cannot see this host"
+    "askOutside": "Works in {names}, so it cannot see this host",
+    "deletedOne": "a deleted workspace"
   }
 }

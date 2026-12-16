@@ -1155,22 +1155,23 @@ const VIEWS = [
   ['ws-first', 'wsdialog=first'],
   ['ws-create', 'ws=tree&wsdialog=taken'],
   ['ws-edit', 'ws=tree&wsdialog=edit'],
-  ['ws-delete', 'ws=tree&wsdialog=delete'],
-  ['ws-delete-empty', 'ws=tree&wsdialog=delete-empty'],
+  ['ws-delete', 'view=kb&ws=tree&wsdialog=delete'],
+  ['ws-delete-empty', 'view=kb&ws=tree&wsdialog=delete-empty'],
   ['ws-move-system', 'view=kb&ws=tree&kbsel=shop&wsmove=system&wsto=internal'],
   ['ws-move-host', 'view=kb&ws=tree&kbsel=mail01&wsmove=host&wsto=none'],
   ['ws-audit', 'view=audit&ws=tree&wssel=prod'],
   ['ws-incidents', 'view=incidents&ws=tree&wssel=client'],
   ['ws-agent', 'tab=2&ws=tree'],
   ['ws-start', 'ws=tree&wssel=client&dialog=agent'],
-  ['ws-ask', 'tab=2&ws=tree&wsask=address&wsaskshow=1'],
+  ['ws-ask', 'tab=1&ws=tree&wsask=address&wsaskshow=1'],
   ['ws-ask-toast', 'tab=1&ws=tree&wsask=address'],
-  ['ws-ask-identity', 'tab=2&ws=tree&wsask=identity&wsaskshow=1'],
+  ['ws-ask-here', 'tab=2&ws=tree&wsask=address'],
+  ['ws-ask-identity', 'tab=1&ws=tree&wsask=identity&wsaskshow=1'],
   ['ws-ask-many', 'tab=1&ws=tree&wsask=many&panel=sessions'],
-  ['ws-ask-bare', 'tab=2&ws=tree&wsask=bare&wsaskshow=1'],
+  ['ws-ask-bare', 'tab=1&ws=tree&wsask=bare&wsaskshow=1'],
   ['ws-handover', 'tab=1&ws=tree&person=1&persontab=ssh&handover=answer&outside=1'],
   ['ws-web-origin', 'ws=tree&dialog=web-origin-agent&outside=1'],
-  ['ws-ask-agent', 'ws=tree&view=kb&kbsel=mail01&ask=web01'],
+  ['ws-ask-agent', 'ws=tree&view=kb&kbsel=mail01&ask=mail01'],
   ['ws-sessions', 'ws=tree&wssel=internal&panel=sessions'],
 ]
 const VARIANTS = [
@@ -4433,6 +4434,113 @@ async function keyChecks(mode, extra) {
     ok((await shown('handover')) && !(await shown('toast-handover')), 'and with the question already on its tab there is none', 'the question is asked twice')
     await open(`person=1&persontab=ssh&handover=1&view=audit${extra}`)
     ok(await shown('toast-handover'), 'but a view over the tab keeps the notification', 'no notification')
+  })
+  await group(mode, 'the issues', async (ok) => {
+    await open(`tab=1&ws=tree${extra}`)
+    await key('I', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=issues-count]')`)
+    await sleep(200)
+    ok((await active()) === 'issues-title', 'Ctrl+Shift+I opens the view, with the keyboard on its heading', await active())
+    await evaluate(`document.querySelector('[data-testid=issues-look-tree]').click()`)
+    await waitFor(`document.querySelector('[data-testid=issues-tree]')`)
+    ok((await evaluate(`document.querySelectorAll('[data-testid=issues-tree] [role=treeitem][tabindex="0"]').length`)) === 1 || (await evaluate(`Boolean(document.querySelector('[data-testid=issues-tree]').getAttribute('focusgroup'))`)), 'the tree is one tab stop', '')
+    const at = () => evaluate(`document.activeElement.dataset.issueKey ?? null`)
+    await evaluate(`document.querySelector('[data-testid=issues-tree] [role=treeitem][aria-expanded=true]').focus()`)
+    const parent = await at()
+    await key('ArrowRight')
+    const child = await at()
+    ok(child && child !== parent, 'ArrowRight goes from an open issue to the first inside it', child)
+    await key('ArrowLeft')
+    ok((await at()) === parent, 'ArrowLeft goes back to it', await at())
+    await key('ArrowLeft')
+    ok((await evaluate(`document.activeElement.getAttribute('aria-expanded')`)) === 'false', 'and folds it', '')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=issue-detail]')`)
+    await sleep(200)
+    ok((await at()) === parent, 'Enter shows the issue beside the list, and the keyboard stays in the list', await active())
+    await key('Escape')
+    await sleep(200)
+    ok((await at()) === parent, 'Escape closes the issue and returns to its row', await active())
+    await key('Escape')
+    await sleep(200)
+    ok(!(await shown('issues-view')), 'Escape again closes the view', 'still open')
+    // In a small window the issue takes the place of the list, so the keyboard goes with it.
+    await setup({ width: 800, height: 600 })
+    await open(`view=issues&ws=tree&issuelook=open${extra}`)
+    await waitFor(`document.querySelector('[data-testid=issue-row]')`)
+    await evaluate(`document.querySelector('[data-testid=issue-row]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok(await evaluate(`Boolean(document.activeElement.closest('[data-testid=issue-detail]'))`), 'where the issue replaces the list, the keyboard goes to the issue', await active())
+    await key('Escape')
+    await sleep(200)
+    ok(Boolean(await at()), 'and Escape returns to its row', await active())
+    await setup({})
+    // Closing needs its reason, and the dialog says so in place.
+    await open(`view=issues&ws=tree&issuesel=shop-12&issuedialog=close${extra}`)
+    await waitFor(`document.querySelector('[data-testid=issue-closing-ok]')`)
+    const before = await count('issue_close')
+    await evaluate(`document.querySelector('[data-testid=issue-closing-ok]').click()`)
+    await sleep(200)
+    ok((await count('issue_close')) === before && (await active()) === 'issue-close-reason-input', 'closing without a reason sends nothing and goes to the field', await active())
+    await page('Input.insertText', { text: 'Renewed for a year.' })
+    await key('Escape')
+    await sleep(200)
+    ok((await count('issue_close')) === before, 'Escape closes nothing', '')
+  })
+  await group(mode, 'workspaces: the switch and their dialog', async (ok) => {
+    await open(`tab=1${extra}`)
+    ok(!(await shown('workspace-switch')), 'without workspaces there is no switch', 'it is there')
+    await open(`tab=1&ws=tree${extra}`)
+    await waitFor(`document.querySelector('[data-testid=workspace-switch]')`)
+    await evaluate(`document.querySelector('[data-testid=workspace-switch]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok((await active()) === 'workspace-all', 'Enter opens the menu at the chosen entry', await active())
+    await key('ArrowDown')
+    await key('Enter')
+    await sleep(200)
+    ok((await active()) === 'workspace-switch' && (await evaluate(`document.querySelector('[data-testid=workspace-switch]').dataset.workspace !== 'all'`)), 'a choice narrows the window and returns to the switch', await active())
+    ok(await evaluate(`/Client Aurora/.test(document.querySelector('[data-testid=workspace-switch]').textContent)`), 'the switch has the name of the workspace', '')
+    await evaluate(`document.querySelector('[data-testid=audit-entry]').click()`)
+    await waitFor(`document.querySelector('[data-testid=workspace-line]')`)
+    ok(await evaluate(`/Client Aurora/.test(document.querySelector('[data-testid=workspace-line]').textContent)`), 'a narrowed view says to what', '')
+    await evaluate(`document.querySelector('[data-testid=workspace-show-all]').click()`)
+    await sleep(300)
+    ok(!(await shown('workspace-line')) && (await evaluate(`document.querySelector('[data-testid=workspace-switch]').dataset.workspace`)) === 'all', 'Show all widens every view', '')
+    ok(await evaluate(`document.activeElement !== document.body`), 'and the keyboard is not lost', await active())
+    await open(`ws=tree&wsdialog=manage${extra}`)
+    await waitFor(`document.querySelector('[data-testid=workspace-add]')`)
+    ok((await active()) === 'workspace-add', 'the dialog starts at Add workspace', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=workspace-form]')`)
+    await sleep(100)
+    ok((await active()) === 'workspace-form-name', 'which goes to the name', await active())
+    const made = await count('workspace_create')
+    await key('Enter')
+    await sleep(200)
+    ok((await count('workspace_create')) === made && (await shown('workspace-form-name-error')), 'a workspace without a name is not made, and the field says why', '')
+    await key('Escape')
+    await sleep(200)
+    ok((await evaluate(`document.querySelector('[data-testid=workspaces-dialog]')?.dataset.step`)) === 'tree', 'Escape goes one step back, to the list', '')
+    await open(`view=kb&ws=tree&wsdialog=delete${extra}`)
+    await waitFor(`document.querySelector('[data-testid=workspace-delete-cancel]')`)
+    ok((await active()) === 'workspace-delete-cancel', 'the question about deleting starts at Cancel', await active())
+  })
+  await group(mode, 'an agent outside its workspace', async (ok) => {
+    await open(`tab=1&ws=tree&wsask=address${extra}`)
+    ok((await shown('toast-connect-ask')) && !(await evaluate(`Boolean(document.activeElement.closest('[data-testid=connect-ask]'))`)), 'the question comes as a notification and does not take the keyboard', await active())
+    await evaluate(`document.querySelector('[data-testid=toast-connect-ask-answer]').click()`)
+    await sleep(500)
+    ok((await active()) === 'connect-ask-refuse', 'Answer goes to the question on the tab of the agent, to Refuse', await active())
+    ok(!(await shown('toast-connect-ask')), 'and the notification goes', 'still shown')
+    ok(await evaluate(`!document.querySelector('[data-testid=connect-ask] .btn-primary')`), 'neither answer is the advised one', 'a primary button')
+    await key('Enter')
+    await sleep(400)
+    ok(!(await shown('connect-ask')) && (await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'sessions_prompt_answer').at(-1))`)).includes('"refuse"'), 'Enter on Refuse refuses', '')
+    ok(await evaluate(`Boolean(document.activeElement.closest('.xterm'))`), 'and the keyboard is in the terminal of the agent', await active())
+    await open(`tab=1&ws=tree&wsask=many&panel=sessions${extra}`)
+    ok((await shown('session-connect-ask')) && (await evaluate(`document.querySelectorAll('[data-testid=connect-ask][data-place=panel] [data-testid=outside-host]').length`)) === 2, 'the sessions panel has the question with every host', '')
   })
   await group(mode, 'the compact window', async (ok) => {
     await setup({ width: 800, height: 600 })

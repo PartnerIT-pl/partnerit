@@ -188,7 +188,7 @@ const contents = (w: { systems: number; hosts: number }) => [w.systems ? t('work
         </div>
       </template>
 
-      <form v-else-if="step === 'form'" class="workspace-form" novalidate data-testid="workspace-form" :data-edit="Boolean(f.id) || undefined" @submit.prevent="save()">
+      <form v-else-if="step === 'form'" class="prompt-form workspace-form" novalidate data-testid="workspace-form" :data-edit="Boolean(f.id) || undefined" @submit.prevent="save()">
         <div class="modal-head">
           <Icon name="workspace" />
           <h2 id="workspaces-title">{{ f.id ? t('workspaces.form.editTitle', { name: rowById(f.id)?.name ?? '' }) : t('workspaces.manage.add') }}</h2>

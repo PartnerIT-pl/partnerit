@@ -145,7 +145,7 @@ const personAsks = (tab: AnyTab): HandoverQuestion | undefined => {
   return row ? questionFor(row.kind, row.name, row.core) : undefined
 }
 /** The tab's agent waits for an answer: it wants to connect outside its workspace. */
-const connectAsks = (tab: AnyTab) => (isDesktop(tab) || !tab.agent ? undefined : connectAskOf(tab.session.id, tab.session.core))
+const connectAsks = (tab: AnyTab) => (isDesktop(tab) || !tab.agent || tab.session.state.status === 'starting' ? undefined : connectAskOf(tab.session.id, tab.session.core))
 /** The tab's session is the person's, handed to an agent: "With agent" stays in sight until it comes back. */
 const personWith = (tab: AnyTab) => delegated(personOf(tab))
 /** The link to the tab's own core is down and being linked again: the tab shows its last picture. */

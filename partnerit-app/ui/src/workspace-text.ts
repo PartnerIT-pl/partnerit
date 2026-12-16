@@ -19,12 +19,13 @@ export function workspaceErrorText(t: T, te: (key: string) => boolean, e: ApiErr
 export const scopedAgents = (): AgentView[] => services.agents.filter((a) => !a.ended && a.workspace && (a.core ?? shownCore()) === shownCore())
 
 /** "Claude Code (Client Aurora / Production)". */
-export const agentInWorkspace = (t: T, a: AgentView): string => `${t(`agent.cli.${a.cli}`)} (${a.workspace ? workspaceOf(a.workspace) : t('workspaces.start.none')})`
+export const agentInWorkspace = (t: T, a: AgentView): string => `${t(`agent.cli.${a.cli}`)} (${a.workspace ? workspaceOf(t, a.workspace) : t('workspaces.start.none')})`
 
-/** A workspace that an agent or a question names: with its path when the list has it, else by the name it came with. */
-export const workspaceOf = (w: { id: string; name: string }): string => {
+/** A workspace that an agent or a session names: with its path when the list has it, else by the name it came with. The
+ *  core names the first live workspace above a deleted one; with none above, the name is empty. */
+export const workspaceOf = (t: T, w: { id: string; name: string }): string => {
   const row = rowById(w.id)
-  return row ? pathText(row) : w.name || workspacePath(w.id)
+  return row ? pathText(row) : w.name || t('workspaces.deletedOne')
 }
 
 /** Puts an item that was just added into the workspace the form had. The item stays when this fails, and the person is told. */
