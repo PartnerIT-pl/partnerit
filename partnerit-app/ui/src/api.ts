@@ -590,6 +590,9 @@ export interface CoreQuestion {
   payload: unknown
   /** The core of the question on the list of cores (the event's `core`; set by the page, cores.ts). */
   core?: string
+  /** When the core refuses by itself, on this page's clock (performance.now()); only for a question whose arrival the
+   *  page saw, since the question itself does not say when it was asked (set by the page, cores.ts). */
+  until?: number
 }
 
 export interface OpenRequest {

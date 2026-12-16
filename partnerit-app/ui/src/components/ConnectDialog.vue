@@ -71,7 +71,8 @@ const port = ref('')
 const domain = ref('')
 const problem = ref<string | null>(null)
 const busy = ref(false)
-const portInvalid = ref(false)
+/** What is wrong with a field, said under it once the person presses Connect; gone as they type. */
+const errors = ref<{ account?: string; port?: string }>({})
 
 onMounted(async () => {
   await loadWays(props.hostId, shown)
@@ -92,7 +93,7 @@ watch(
     account.value = e?.account ?? ''
     port.value = e ? String(e.port ?? (e.display !== null ? e.display : '')) : ''
     domain.value = e?.domain ?? ''
-    portInvalid.value = false
+    errors.value = {}
     problem.value = null
   },
   { immediate: true },
@@ -154,14 +155,26 @@ function readPort(): number | null {
   const max = portLabel.value === t('connect.field.display') ? 99 : 65535
   return Number.isInteger(n) && n >= (max === 99 ? 0 : 1) && n <= max ? n : NaN
 }
+/** What an empty port or display means: the display the entry names, else the protocol's own port. */
+const DEFAULT_PORT: Record<string, number> = { ssh: 22, rdp: 3389, vnc: 5900 }
+const portHint = computed(() => {
+  const e = entry.value
+  if (!e) return null
+  return e.protocol === 'vnc' && e.display !== null && e.port === null ? t('connect.field.displayEmpty', { n: e.display }) : t('connect.field.portEmpty', { port: DEFAULT_PORT[e.protocol] })
+})
 
 async function connect(external = false): Promise<void> {
   const e = entry.value
   if (!e || busy.value) return
   problem.value = null
   const p = readPort()
-  if (Number.isNaN(p)) {
-    portInvalid.value = true
+  // SSH and RDP need an account (the core refuses them without one): said here, before anything is tried.
+  errors.value = {
+    account: (e.protocol === 'ssh' || e.protocol === 'rdp') && !account.value.trim() ? t('connect.dialog.accountNeeded') : undefined,
+    port: e.protocol !== 'web' && Number.isNaN(p) ? t('connect.dialog.portInvalid') : undefined,
+  }
+  if (errors.value.account || errors.value.port) {
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('.connect-dialog [aria-invalid=true]')?.focus())
     return
   }
   const via = core.value
@@ -175,17 +188,17 @@ async function connect(external = false): Promise<void> {
     if (via) void rememberCore(props.hostId, via)
     const acc = account.value.trim() || null
     if (e.protocol === 'ssh') {
-      openPersonTerminal({ address, port: p ?? 22, account: acc, expectFingerprints: fingerprints, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined }, name.value, via)
+      openPersonTerminal({ address, port: p ?? DEFAULT_PORT.ssh, account: acc, expectFingerprints: fingerprints, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined }, name.value, via)
     } else if (e.protocol === 'rdp') {
       const r = await personApi.rdpOpen(
-        { address, port: p ?? 3389, account: acc, domain: domain.value.trim() || null, expectFingerprints: fingerprints, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined },
+        { address, port: p ?? DEFAULT_PORT.rdp, account: acc, domain: domain.value.trim() || null, expectFingerprints: fingerprints, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined },
         via,
       )
       openDesktopTab(r.session, 'rdp', via)
     } else if (e.protocol === 'vnc') {
       const byDisplay = e.display !== null && e.port === null
       const r = await personApi.vncOpen(
-        { address, ...(byDisplay ? { display: p ?? e.display! } : { port: p ?? 5900 }), via: e.via, account: acc, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined },
+        { address, ...(byDisplay ? { display: p ?? e.display! } : { port: p ?? DEFAULT_PORT.vnc }), via: e.via, account: acc, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined },
         via,
       )
       openDesktopTab(r.session, 'vnc', via)
@@ -258,7 +271,7 @@ function ask(): void {
 
 <template>
   <ModalDialog labelledby="connect-title" describedby="connect-hint" @cancel="close()" @dismissed="close()">
-    <form class="modal-body connect-dialog" data-testid="connect-dialog" :data-host="hostId" @submit.prevent="connect()">
+    <form class="modal-body connect-dialog" data-testid="connect-dialog" :data-host="hostId" novalidate @submit.prevent="connect()">
       <div class="modal-head">
         <Icon name="plug" />
         <h2 id="connect-title">{{ t('connect.dialog.title', { host: name }) }}</h2>
@@ -342,30 +355,29 @@ function ask(): void {
           <p class="connect-url"><span class="muted">{{ t('connect.field.url') }}</span> <code data-testid="connect-url">{{ entry.url }}</code></p>
           <p class="field-hint">{{ isLocal ? t('connect.dialog.webLocal') : t('connect.dialog.webCore') }}</p>
         </template>
-        <div v-else class="connect-grid">
-          <FormField v-if="entry.protocol !== 'vnc'" id="connect-account" :label="t('connect.field.account')" :hint="t('connect.dialog.accountHint')">
-            <template #default="{ describedby }">
-              <input class="input" id="connect-account" v-model="account" type="text" name="account" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" data-testid="connect-account" />
+        <div v-else class="field-row">
+          <FormField v-if="entry.protocol !== 'vnc'" id="connect-account" :label="t('connect.field.account')" :hint="t('connect.dialog.accountHint')" :error="errors.account" error-testid="connect-account-error">
+            <template #default="{ describedby, invalid }">
+              <input class="input" id="connect-account" v-model="account" type="text" name="account" required autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-account" @input="delete errors.account" />
             </template>
           </FormField>
-          <FormField v-if="entry.protocol === 'rdp'" id="connect-domain" :label="t('connect.field.domain')">
+          <FormField v-if="entry.protocol === 'rdp'" id="connect-domain" :label="t('connect.field.domain')" optional>
             <template #default="{ describedby }">
               <input class="input" id="connect-domain" v-model="domain" type="text" name="domain" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" data-testid="connect-domain" />
             </template>
           </FormField>
-          <FormField id="connect-port" :label="portLabel" :error="portInvalid ? t('connect.dialog.portInvalid') : null">
+          <FormField id="connect-port" :label="portLabel" optional :hint="portHint" :error="errors.port">
             <template #default="{ describedby, invalid }">
-              <input id="connect-port" v-model="port" type="text" inputmode="numeric" name="port" autocomplete="off" class="input connect-port" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-port" @input="portInvalid = false" />
+              <input id="connect-port" v-model="port" type="text" inputmode="numeric" name="port" autocomplete="off" class="input connect-port" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-port" @input="delete errors.port" />
             </template>
           </FormField>
         </div>
       </div>
 
       <!-- The core the connection goes through. -->
-      <div v-if="entry && choices.length > 1" class="field">
-        <label for="connect-core">{{ t('connect.dialog.core') }}</label>
+      <FormField v-if="entry && choices.length > 1" id="connect-core" v-slot="{ describedby }" :label="t('connect.dialog.core')" :hint="core === shown ? t('connect.dialog.coreHint') : t('connect.dialog.coreOtherHint')">
         <span class="select-wrap">
-        <select id="connect-core" v-model="core" name="core" class="input" data-testid="connect-core" aria-describedby="connect-core-hint">
+        <select id="connect-core" v-model="core" name="core" class="input" data-testid="connect-core" :aria-describedby="describedby">
           <optgroup v-if="reached.length" :label="t('connect.dialog.coresReached')">
             <option v-for="c in reached" :key="c.row.id" :value="c.row.id">{{ t('connect.dialog.coreUsed', { core: c.label, date: day(c.used) }) }}</option>
           </optgroup>
@@ -375,8 +387,7 @@ function ask(): void {
         </select>
           <Icon name="chevronDown" />
         </span>
-        <p id="connect-core-hint" class="field-hint">{{ core === shown ? t('connect.dialog.coreHint') : t('connect.dialog.coreOtherHint') }}</p>
-      </div>
+      </FormField>
       <p v-else-if="entry && choices.length === 1" class="connect-core-line muted" data-testid="connect-core-line"><Icon name="server" /><span>{{ t('connect.dialog.coreOnly', { core: choices[0].label }) }}</span></p>
 
       <p id="connect-hint" class="field-hint">{{ t('connect.dialog.hint') }}</p>

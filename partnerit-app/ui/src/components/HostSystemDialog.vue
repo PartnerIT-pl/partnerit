@@ -345,7 +345,7 @@ const rejected = computed(() => (report.value ? [...report.value.import.facts_re
                   />
                 </template>
               </FormField>
-              <div class="host-new-row">
+              <div class="field-row">
                 <FormField id="host-system-prefix" :label="t('registry.dialog.field.prefix')" :hint="t('registry.dialog.field.prefixHint')" :error="errors.prefix" error-testid="host-prefix-error">
                   <template #default="{ describedby, invalid }">
                     <input
@@ -367,7 +367,7 @@ const rejected = computed(() => (report.value ? [...report.value.import.facts_re
                     />
                   </template>
                 </FormField>
-                <FormField id="host-system-area" :label="t('registry.dialog.field.area')" :hint="t('registry.dialog.field.areaHint')" :error="errors.area" error-testid="host-area-error">
+                <FormField id="host-system-area" :label="t('registry.dialog.field.area')" optional :hint="t('registry.dialog.field.areaHint')" :error="errors.area" error-testid="host-area-error">
                   <template #default="{ describedby, invalid }">
                     <input
                       id="host-system-area"

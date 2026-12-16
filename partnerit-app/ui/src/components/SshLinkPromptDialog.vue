@@ -30,6 +30,7 @@ import { asApiError, linkApi, type SshLinkChoice, type SshLinkQuestion } from '.
 import { coreLabel, cores } from '../cores'
 import { answered, sshLink } from '../ssh-link'
 import { errorText } from '../text'
+import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -170,8 +171,7 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
         </button>
       </div>
       <form v-else class="prompt-form" @submit.prevent="send(current.id, 'text')">
-        <div class="field">
-          <label for="ssh-link-prompt-field" data-testid="ssh-link-prompt-label">{{ fieldLabel(current) }}</label>
+        <FormField id="ssh-link-prompt-field" v-slot="{ describedby }" :label="fieldLabel(current)" label-testid="ssh-link-prompt-label" :note="t('prompt.neverStored')">
           <input
             id="ssh-link-prompt-field"
             ref="field"
@@ -184,11 +184,10 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
             autocorrect="off"
             spellcheck="false"
             autofocus
-            aria-describedby="ssh-link-prompt-never-stored"
+            :aria-describedby="describedby"
             :disabled="busy"
           />
-          <p id="ssh-link-prompt-never-stored" class="field-hint">{{ t('prompt.neverStored') }}</p>
-        </div>
+        </FormField>
         <div class="actions">
           <button type="button" class="btn" data-testid="ssh-link-prompt-cancel" :disabled="busy" @click="send(current.id, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="ssh-link-prompt-submit" :disabled="busy">{{ t('prompt.submit') }}</button>

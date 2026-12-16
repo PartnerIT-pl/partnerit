@@ -541,14 +541,6 @@
   }
 }
 
-/* Two short fields side by side while each keeps a readable width, one under the other otherwise. */
-.field-pair {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: var(--space-3) var(--space-4);
-  align-items: start;
-}
-
 /* The pairing code: one field, wide enough for the 19 characters of its four groups, spaced so the groups read
    apart (forms/sms-otp-form). It never falls below the size the WebView zooms at. The field's own font rule (.input
    inherits the font) would undo .mono, so the monospace face is set here: the width in ch counts its characters. */
@@ -3297,9 +3289,9 @@
   overflow-wrap: anywhere;
 }
 
-/* The decision stays in view while the rest of a long hold scrolls under it: the command at the top and Cancel at
+/* The decision stays in view while the rest of a long hold scrolls under it: the command at the top and Refuse at
    the bottom are seen together, also in a small window or at a large text size. */
-.hold-actions {
+.hold-decision {
   position: sticky;
   inset-block-end: 0;
   margin-block-end: calc(-1 * var(--space-3));
@@ -3310,6 +3302,63 @@
 
 .entry p {
   margin: 0;
+}
+
+.entry .hold-summary {
+  display: none;
+  margin-block-end: var(--space-1);
+  font-weight: var(--weight-strong);
+  overflow-wrap: anywhere;
+}
+
+/* A short panel (800 x 600 at 150 % text and more): the agent, the address, the start of the command, the impact and
+   the two buttons are in view together. What the panel's title and the order already say steps aside, the command
+   scrolls in a lower box of its own, and the impact's line stands above the buttons. */
+@media (max-height: 25em) {
+  .hold-mark,
+  .hold-what {
+    display: none;
+  }
+
+  #approvals-panel > .panel-head {
+    position: static;
+    padding-block: 0;
+  }
+
+  #approvals-panel > .panel-body {
+    gap: var(--space-2);
+    padding-block-start: var(--space-1);
+  }
+
+  .hold {
+    gap: var(--space-1);
+    padding-block-start: var(--space-1);
+  }
+
+  .hold > * {
+    order: 2;
+  }
+
+  .hold > :is(.hold-where, .command) {
+    order: 0;
+  }
+
+  .hold > .entry-line {
+    order: 1;
+  }
+
+  .hold > .command {
+    max-block-size: 5.5rem;
+    flex: none;
+  }
+
+  .hold > .hold-decision {
+    padding-block-start: var(--space-1);
+  }
+
+  .entry .hold-summary {
+    display: block;
+  }
 }
 
 /* ---- the sessions panel */
@@ -3834,8 +3883,8 @@
     scroll-padding-block-end: var(--space-2);
   }
 
-  /* The low panel above the notifications: no room is lost under Cancel and Approve, so they clear its heading. */
-  .shell[data-side] .hold-actions {
+  /* The low panel above the notifications: no room is lost under Refuse and Approve, so they clear its heading. */
+  .shell[data-side] .hold-decision {
     padding-block-end: var(--space-1);
   }
 }
@@ -3974,9 +4023,23 @@
   margin: 0;
 }
 
+/* The two answers stay in view while the question scrolls under them, so it is read from its start (the same as the
+   approval panel and the questions on a tab). */
 .handover-card > .actions {
+  position: sticky;
+  inset-block-end: calc(-1 * var(--space-3));
   flex-wrap: wrap;
   justify-content: flex-end;
+  margin-block-end: calc(-1 * var(--space-3));
+  padding-block: var(--space-2) var(--space-3);
+  background: var(--surface);
+}
+
+.handover-panel > .handover-card > .actions {
+  inset-block-end: 0;
+  margin-block-end: calc(-1 * var(--space-2));
+  padding-block-end: var(--space-2);
+  background: var(--surface-2);
 }
 
 @media (forced-colors: active) {

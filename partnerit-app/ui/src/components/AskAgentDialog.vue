@@ -14,6 +14,7 @@ import { hostRow } from '../kb'
 import { hostName } from '../registry'
 import { app } from '../state'
 import CliMark from './ui/CliMark.vue'
+import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -74,8 +75,15 @@ const close = () => (connectUi.ask = null)
       <!-- The task and the agents scroll by themselves in a small window at a large text size; the buttons stay in view. -->
       <ScrollArea :label="t('connect.ask.scroll')">
       <p id="ask-text">{{ t('connect.ask.text') }}</p>
-      <div class="field">
-        <label for="ask-task">{{ t('connect.ask.task') }}</label>
+      <FormField
+        id="ask-task"
+        v-slot="{ describedby, invalid }"
+        :label="t('connect.ask.task')"
+        :hint="t('connect.ask.taskHint')"
+        :error="empty && !task.trim() ? t('connect.ask.empty') : null"
+        error-testid="ask-task-error"
+        error-alert
+      >
         <textarea
           id="ask-task"
           ref="taskField"
@@ -84,13 +92,11 @@ const close = () => (connectUi.ask = null)
           name="task"
           rows="7"
           spellcheck="false"
-          :aria-invalid="empty && !task.trim() ? 'true' : undefined"
-          :aria-describedby="empty && !task.trim() ? 'ask-task-error ask-task-hint' : 'ask-task-hint'"
+          :aria-invalid="invalid"
+          :aria-describedby="describedby"
           data-testid="ask-task"
         ></textarea>
-        <p v-if="empty && !task.trim()" id="ask-task-error" class="field-error" role="alert" data-testid="ask-task-error"><Icon name="alert" />{{ t('connect.ask.empty') }}</p>
-        <p id="ask-task-hint" class="field-hint">{{ t('connect.ask.taskHint') }}</p>
-      </div>
+      </FormField>
       <fieldset class="choice-list">
         <legend>{{ t('connect.ask.to') }}</legend>
         <label v-for="(a, i) in agents" :key="a.tab.key" class="choice" data-testid="ask-agent" :data-tab="a.tab.key" :data-terminal="a.tab.session.id" :data-core="a.tab.session.core ?? ''">

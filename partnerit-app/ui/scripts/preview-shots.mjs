@@ -721,6 +721,8 @@ const VIEWS = [
   ['hold-ended-many', 'toast=ended-many&tab=1'],
   ['approvals-shell', 'panel=approvals&holds=shell'],
   ['approvals-other-tab', 'panel=approvals&tab=1'],
+  // The pictures of the README (branding/screenshot-agent-approval-*.png) are this view.
+  ['readme-agent-approval', 'panel=approvals&tab=2'],
   ['toast-incident', 'toast=incident'],
   ['toast-sync', 'toast=sync'],
   ['toast-notice', 'toast=notice'],
@@ -1026,7 +1028,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
+const CRAMPED = new Set(['approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
@@ -1576,8 +1578,9 @@ async function keyChecks(mode, extra) {
   })
 
   // A new hold: Enter never approves. First with the keyboard in the page (the hold only announces itself), then in
-  // the panel (Ctrl+Shift+A), where Cancel has the keyboard; with two holds, cancelling the first leaves the keyboard
-  // on the second one's Cancel.
+  // the panel (Ctrl+Shift+A), where Refuse has the keyboard; with two holds, refusing the first leaves the keyboard
+  // on the second one's Refuse. In a short panel (800 x 600, 200 % text) who asks, where, the start of the command, the
+  // impact and the buttons are in view together (job-7qhx.13).
   await group(mode, 'the approval panel', async (ok) => {
     await open(`tab=1${extra}`)
     await evaluate(`window.__preview.hold(2)`)
@@ -1589,15 +1592,15 @@ async function keyChecks(mode, extra) {
     await key('Enter')
     await key('A', CTRL | SHIFT)
     await waitFor(`document.activeElement?.dataset.testid === 'hold-cancel'`, 4000).catch(() => {})
-    ok((await active()) === 'hold-cancel', 'Ctrl+Shift+A opens the panel with Cancel focused', await active())
+    ok((await active()) === 'hold-cancel', 'Ctrl+Shift+A opens the panel with Refuse focused', await active())
     await key('Enter')
     await sleep(400)
-    ok((await evaluate(`document.querySelectorAll('[data-testid=hold]').length`)) === 1, 'Enter on Cancel cancels the first of two holds', 'not one hold left')
-    ok((await active()) === 'hold-cancel', 'the keyboard is then on Cancel of the next hold, not on Approve', await active())
+    ok((await evaluate(`document.querySelectorAll('[data-testid=hold]').length`)) === 1, 'Enter on Refuse refuses the first of two holds', 'not one hold left')
+    ok((await active()) === 'hold-cancel', 'the keyboard is then on Refuse of the next hold, not on Approve', await active())
     await key('Enter')
     await sleep(400)
     const decisions = await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'approval_decide').map((c) => c.args.decision))`)
-    ok(decisions === '["cancel","cancel"]', 'Enter pressed again never approves: both holds were cancelled', decisions)
+    ok(decisions === '["cancel","cancel"]', 'Enter pressed again never approves: both holds were refused', decisions)
     ok((await active()) === 'approvals-panel-title', 'with no hold left the keyboard is on the heading of the panel, not lost', await active())
     // A hold that arrives while the panel is open and the user types in a terminal does not take the keyboard.
     await evaluate(`document.querySelector('.xterm-helper-textarea').focus()`)
@@ -1608,6 +1611,23 @@ async function keyChecks(mode, extra) {
     await key('Enter')
     await sleep(200)
     ok((await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'approval_decide').length`)) === 2, 'and Enter typed in the terminal decides nothing', 'a decision was sent')
+    await setup({ width: 800, height: 600, scale: 2 })
+    for (const [lang, holds] of [['en', '1'], ['pl', '1'], ['en', 'web'], ['pl', 'web']]) {
+      await open(`panel=approvals&holds=${holds}&lang=${lang}${extra}`)
+      await waitFor(`document.activeElement?.dataset.testid === 'hold-cancel'`, 4000).catch(() => {})
+      const out = await evaluate(`(() => {
+        const panel = document.querySelector('[data-testid=approvals-panel]'), p = panel.getBoundingClientRect()
+        const box = (id) => document.querySelector('[data-testid=' + id + ']').getBoundingClientRect()
+        const decision = document.querySelector('.hold-decision').getBoundingClientRect(), command = box('hold-command')
+        const bad = []
+        for (const id of ['hold-agent', 'hold-origin']) if (box(id).top < p.top || box(id).bottom > decision.top) bad.push(id)
+        if (command.top + 24 > decision.top) bad.push('hold-command')
+        for (const id of ['hold-summary', 'hold-cancel', 'hold-approve']) if (!box(id).height || box(id).bottom > p.bottom + 1) bad.push(id)
+        return bad.join()
+      })()`)
+      ok(!out, `800 x 600 at 200 % (${lang}${holds === 'web' ? ', a web action' : ''}): the agent, the address, the command's start, the impact and the buttons are in view together`, out)
+    }
+    await setup({})
   })
 
   // A hold that ends by itself says so and stays; the person's own decision and the ends of before the start do not.
@@ -2173,7 +2193,7 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=vnc-prompt-field]') === document.activeElement`)
     ok(true, 'the password question opens with the password field focused')
     ok((await evaluate(`document.querySelectorAll('[data-testid=vnc-prompt] input').length`)) === 1 && (await evaluate(`document.querySelector('[data-testid=vnc-prompt-field]').type`)) === 'password', 'the masked password field is its only field', 'other fields')
-    ok(await evaluate(`document.querySelector('[data-testid=vnc-prompt-field]').getAttribute('aria-describedby').split(' ').includes('vnc-prompt-limit') && /8/.test(document.getElementById('vnc-prompt-limit').textContent)`), 'the 8-character rule is shown and linked to the field', 'not linked')
+    ok(await evaluate(`document.querySelector('[data-testid=vnc-prompt-field]').getAttribute('aria-describedby').split(' ').includes('vnc-prompt-field-hint') && /8/.test(document.querySelector('#vnc-prompt-field-hint [data-testid=vnc-prompt-limit]').textContent)`), 'the 8-character rule is shown and linked to the field', 'not linked')
     ok((await shown('vnc-prompt-direct')) && !(await shown('vnc-prompt-via')), 'a direct connection is warned about and names no tunnel', 'other')
     await key('Escape')
     await sleep(200)
@@ -2777,14 +2797,15 @@ async function keyChecks(mode, extra) {
     await open(`tab=1&dialog=core-question&questions=2${extra}`)
     await waitFor(`document.querySelector('[data-testid=core-question]')`)
     await sleep(200)
-    ok((await active()) === 'core-question-decline', 'a pairing question opens with the keyboard on Decline', await active())
+    ok((await active()) === 'core-question-decline', 'a pairing question opens with the keyboard on Refuse', await active())
+    ok(await evaluate(`!document.querySelector('[data-testid=core-question] .btn-primary')`), 'neither answer is the advised one', 'a primary button')
     ok(await shown('core-question-waiting'), 'and says that another question waits', 'not said')
     await key('Escape')
     await sleep(300)
-    ok((await calls('core_question_answer')) === JSON.stringify([{ id: 'q-pairing-1', choice: 'decline', coreId: 'local' }]), 'Escape declines it, once', await calls('core_question_answer'))
+    ok((await calls('core_question_answer')) === JSON.stringify([{ id: 'q-pairing-1', choice: 'decline', coreId: 'local' }]), 'Escape refuses it, once', await calls('core_question_answer'))
     await waitFor(`document.querySelector('[data-testid=core-question][data-id=q-pairing-2]')`)
     await sleep(200)
-    ok((await active()) === 'core-question-decline', 'the next question follows, again with the keyboard on Decline', await active())
+    ok((await active()) === 'core-question-decline', 'the next question follows, again with the keyboard on Refuse', await active())
     await key('Tab')
     await key('Enter')
     await sleep(300)
@@ -3173,6 +3194,40 @@ async function keyChecks(mode, extra) {
   })
 
   // The layouts that depend on the window: a compact window puts the side panel over the work area, in view.
+  // The rule of forms (ui/FormField.vue): the hint before the control, the error after it, "(optional)" on what may stay
+  // empty, and the controls of one row on one line also when only one of them has a hint or an error. The Connect dialog
+  // asks for the account itself, with the keyboard on the first wrong field.
+  await group(mode, 'the fields of a form', async (ok) => {
+    const row = () => evaluate(`(() => {
+      const tops = [...document.querySelectorAll('.field-row .input')].map((e) => ({ top: Math.round(e.getBoundingClientRect().top), left: Math.round(e.getBoundingClientRect().left) }))
+      const lines = [...new Set(tops.map((t) => t.top))]
+      return { fields: tops.length, columns: new Set(tops.map((t) => t.left)).size, lines: lines.length }
+    })()`)
+    await open(`connect=web01${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-fields] .field-row')`)
+    const order = await evaluate(`[...document.querySelector('[data-testid=connect-account]').closest('.field').children].map((e) => e.tagName + (e.className ? '.' + e.className.split(' ')[0] : '')).join()`)
+    ok(order === 'LABEL,P.field-hint,INPUT.input', 'a field is its label, its hint and then the control', order)
+    const r = await row()
+    ok(r.columns === 1 ? r.lines === r.fields : r.lines === Math.ceil(r.fields / r.columns), 'the controls of one row stand on one line', JSON.stringify(r))
+    const set = (id, v) => evaluate(`(() => { const f = document.querySelector('[data-testid=${id}]'); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await set('connect-account', '')
+    await set('connect-port', '99999')
+    await evaluate(`document.querySelector('[data-testid=connect-ok]').click()`)
+    await sleep(200)
+    ok((await active()) === 'connect-account' && (await shown('connect-account-error')), 'Connect without an account says so under the field and takes the keyboard there', await active())
+    ok(await evaluate(`document.querySelector('[data-testid=connect-port]').getAttribute('aria-invalid') === 'true'`), 'and marks the wrong port too', 'not marked')
+    const e = await row()
+    ok(e.columns === r.columns && e.lines === r.lines, 'the controls stay on one line with the errors shown', JSON.stringify(e))
+    ok(await evaluate(`!window.__preview.calls.some((c) => c.cmd === 'user_ssh_open')`), 'nothing was tried', 'a connection was tried')
+    await set('connect-account', 'demo')
+    ok(!(await shown('connect-account-error')), 'the error goes as the account is typed', 'still shown')
+    await open(`view=kb&kbsel=web01&accessdialog=add${extra}`)
+    await waitFor(`document.querySelector('[data-testid=access-entry-save]')`)
+    await evaluate(`document.querySelector('[data-testid=access-entry-save]').click()`)
+    await waitFor(`window.__preview.calls.some((c) => c.cmd === 'kb_access_set')`, 3000).catch(() => {})
+    const sent = await evaluate(`JSON.stringify(window.__preview.calls.find((c) => c.cmd === 'kb_access_set')?.args ?? null)`)
+    ok(/"port":22\b/.test(sent), 'an SSH way in without a port is recorded with 22, as its hint says', sent)
+  })
   await group(mode, 'the buttons of a dialog in the smallest window', async (ok) => {
     await setup({ width: 800, height: 600, scale: 2 })
     for (const query of ['connect=web01', 'view=kb&kbsel=web01&accessdialog=add&accesserr=invalid', 'dialog=rdp-password', 'dialog=agent']) {
@@ -3201,6 +3256,8 @@ async function keyChecks(mode, extra) {
     await evaluate(`document.querySelector('[data-testid=toast-handover-answer]').click()`)
     await sleep(400)
     ok((await shown('handover')) && !(await shown('toast-handover')), 'Answer shows the question and the notification goes', 'both or none')
+    ok((await shown('handover-time')) && (await evaluate(`/(5:00|4:[0-5][0-9])/.test(document.querySelector("[data-testid=handover-time]").textContent)`)), 'the question says how long it waits', await evaluate(`document.querySelector('[data-testid=handover-time]')?.textContent`))
+    ok(await evaluate(`!document.querySelector('[data-testid=handover] .btn-primary')`), 'neither answer is the advised one', 'a primary button')
     await open(`person=1&persontab=ssh&handover=1${extra}`)
     ok((await shown('handover')) && !(await shown('toast-handover')), 'and with the question already on its tab there is none', 'the question is asked twice')
     await open(`person=1&persontab=ssh&handover=1&view=audit${extra}`)

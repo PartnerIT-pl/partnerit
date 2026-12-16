@@ -24,7 +24,7 @@
 // keys and Enter, and "Done" gives control back, which is the agent's answer `done`; the page shows `select=b`. The user
 // then opens the page's alert, confirm and prompt from the keyboard and answers each in the strip above the page; the
 // page shows `confirm=true` and the prompt's answer. Last, the agent clicks Delete on the table page: the click is held,
-// the approval panel shows the session and the site, the element's picture and the action in words; Cancel sends
+// the approval panel shows the session and the site, the element's picture and the action in words; Refuse sends
 // nothing and the repeat with the approval id is refused; a second attempt, approved, runs once and the same approval is
 // refused again. Disconnect, confirmed, ends the session with its translated end, and the row leaves. The password is in
 // neither the page nor its data.
@@ -589,7 +589,7 @@ export async function webCase(k: WebKit): Promise<void> {
     const said = outcome?.textContent?.trim() ?? ''
     if (outcome?.dataset.kind !== 'unmeasured' || !said.includes(what) || said.includes('click_web_element')) throw new Error(`the impact reads "${said}" (${outcome?.dataset.kind}), expected "${what}"`)
     const cancel = hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')
-    await waitFor('Cancel to have the keyboard', () => document.activeElement === cancel, 3000)
+    await waitFor('Refuse to have the keyboard', () => document.activeElement === cancel, 3000)
     return `${origin}; picture ${img.naturalWidth}x${img.naturalHeight} "${img.alt}"; "${said}"`
   }
   const tableText = async () => plain(await ok('tmux_web_snapshot', {}))
@@ -608,14 +608,14 @@ export async function webCase(k: WebKit): Promise<void> {
     return `${heldId}: ${await checkWebHold(hold)}`
   })
 
-  await step('Cancel: nothing reaches the page, and the repeat with the approval id is refused', async () => {
+  await step('Refuse: nothing reaches the page, and the repeat with the approval id is refused', async () => {
     const id = heldId
     const hold = await waitFor('the hold', () => document.querySelector<HTMLElement>(`[data-testid=hold][data-id="${id}"]`), 5000)
     hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')!.click()
     await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count'), 10000)
     byId('approvals-close')!.click()
     const repeat = await call('tmux_web_click', { session: name, reference: deleteRef, approval: id })
-    if (!repeat.is_error) throw new Error(`the repeat after Cancel ran: ${repeat.text.slice(0, 300)}`)
+    if (!repeat.is_error) throw new Error(`the repeat after Refuse ran: ${repeat.text.slice(0, 300)}`)
     const text = await tableText()
     if (!text.includes('nothing deleted') || !text.includes('vm-001')) throw new Error(`the page changed: ${text.slice(0, 600)}`)
     return `${id} refused: ${String(json(repeat).error ?? repeat.text.slice(0, 80))}; "nothing deleted"`

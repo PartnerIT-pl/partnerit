@@ -533,7 +533,7 @@ const title = computed(() =>
 
     <!-- 2a. A core on a jumphost over the web: its address, the account and the pairing code. -->
     <template v-else-if="step === 'wss'">
-      <div class="field-pair">
+      <div class="field-row">
         <FormField id="core-host" :label="t('cores.register.wss.host')" :hint="t('cores.register.wss.hostHint')" :error="errors.host" error-testid="core-host-error">
           <template #default="{ describedby, invalid }">
             <input
@@ -576,11 +576,9 @@ const title = computed(() =>
           </template>
         </FormField>
       </div>
-      <div class="field">
-        <label for="core-code">{{ t('cores.register.code.label') }}</label>
-        <p id="core-code-hint" class="field-hint">
-          {{ t('cores.register.code.hintBefore') }} <code class="core-command">partnerit-core pair</code> {{ t('cores.register.code.hintAfter') }}
-        </p>
+      <FormField id="core-code" :label="t('cores.register.code.label')" :error="errors.code" error-testid="core-code-error">
+        <template #hint>{{ t('cores.register.code.hintBefore') }} <code class="core-command">partnerit-core pair</code> {{ t('cores.register.code.hintAfter') }}</template>
+        <template #default="{ describedby, invalid }">
         <input
           id="core-code"
           ref="codeField"
@@ -592,15 +590,15 @@ const title = computed(() =>
           autocorrect="off"
           spellcheck="false"
           placeholder="ABCD-EFGH-JKMN-PQRS"
-          :aria-describedby="errors.code ? 'core-code-error core-code-hint' : 'core-code-hint'"
-          :aria-invalid="errors.code ? true : undefined"
+          :aria-describedby="describedby"
+          :aria-invalid="invalid"
           data-testid="core-code"
           @input="onCodeInput"
           @blur="onCodeBlur"
         />
-        <p v-if="errors.code" id="core-code-error" class="field-error" data-testid="core-code-error"><Icon name="alert" /><span>{{ errors.code }}</span></p>
-      </div>
-      <FormField id="core-name" :label="t('cores.register.name')" :hint="t('cores.register.wss.nameHint')" :error="errors.name" error-testid="core-name-error">
+        </template>
+      </FormField>
+      <FormField id="core-name" :label="t('cores.register.name')" optional :hint="t('cores.register.wss.nameHint')" :error="errors.name" error-testid="core-name-error">
         <template #default="{ describedby, invalid }">
           <input
             id="core-name"
@@ -659,7 +657,7 @@ const title = computed(() =>
     <!-- 2c. A core on a Windows computer over RDP: the computer, the Windows account, the port; what linking does to the
          account's session is said before the form is sent. -->
     <template v-else-if="step === 'rdp'">
-      <div class="field-pair">
+      <div class="field-row">
         <FormField id="core-rdpHost" :label="t('cores.register.rdp.host')" :hint="t('cores.register.rdp.hostHint')" :error="errors.rdpHost" error-testid="core-rdp-host-error">
           <template #default="{ describedby, invalid }">
             <input
@@ -703,7 +701,7 @@ const title = computed(() =>
         </FormField>
       </div>
       <p class="message" data-tone="warning" data-testid="core-rdp-takeover"><Icon name="alert" /><span>{{ t('cores.register.rdp.takeover') }}</span></p>
-      <FormField id="core-rdpName" :label="t('cores.register.name')" :hint="t('cores.register.rdp.nameHint')" :error="errors.rdpName" error-testid="core-rdp-name-error">
+      <FormField id="core-rdpName" :label="t('cores.register.name')" optional :hint="t('cores.register.rdp.nameHint')" :error="errors.rdpName" error-testid="core-rdp-name-error">
         <template #default="{ describedby, invalid }">
           <input
             id="core-rdpName"
@@ -775,7 +773,7 @@ const title = computed(() =>
           />
         </template>
       </FormField>
-      <FormField id="core-options" :label="t('cores.register.ssh.options')" :hint="t('cores.register.ssh.optionsHint')" :error="errors.options" error-testid="core-options-error">
+      <FormField id="core-options" :label="t('cores.register.ssh.options')" optional :hint="t('cores.register.ssh.optionsHint')" :error="errors.options" error-testid="core-options-error">
         <template #default="{ describedby, invalid }">
           <textarea
             id="core-options"
@@ -795,7 +793,7 @@ const title = computed(() =>
           ></textarea>
         </template>
       </FormField>
-      <FormField id="core-sshName" :label="t('cores.register.name')" :hint="t('cores.register.ssh.nameHint')" :error="errors.sshName" error-testid="core-ssh-name-error">
+      <FormField id="core-sshName" :label="t('cores.register.name')" optional :hint="t('cores.register.ssh.nameHint')" :error="errors.sshName" error-testid="core-ssh-name-error">
         <template #default="{ describedby, invalid }">
           <input
             id="core-sshName"

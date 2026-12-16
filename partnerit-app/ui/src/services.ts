@@ -493,7 +493,5 @@ export async function readWebStatus(): Promise<void> {
   }
 }
 
-/** Milliseconds left before the hold is refused. */
-export function timeLeft(h: Held, now: number): number {
-  return Math.max(0, h.view.remaining_ms - (now - h.received))
-}
+/** When the hold is refused by itself, on this page's clock (performance.now()), for ui/TimeLeft.vue. */
+export const heldUntil = (h: Held): number => h.received + h.view.remaining_ms

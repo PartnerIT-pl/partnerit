@@ -33,6 +33,7 @@ import { sessionOf } from '../services'
 import { errorText } from '../text'
 import { coreTag, itemKey } from '../cores'
 import { lastAnswer, shortConversation, waitingQuestions } from '../ssh-questions'
+import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
@@ -195,8 +196,7 @@ defineExpose({ cancel: () => send('cancel'), first })
       </button>
     </div>
     <form v-else class="prompt-form" @submit.prevent="send('text')">
-      <div class="field">
-        <label :for="`${idBase}-field`" data-testid="prompt-label">{{ fieldLabel }}</label>
+      <FormField :id="`${idBase}-field`" v-slot="{ describedby }" :label="fieldLabel" label-testid="prompt-label" :note="answer ? t('cores.install.sudo.neverStored') : t('prompt.neverStored')">
         <input
           :id="`${idBase}-field`"
           ref="field"
@@ -209,11 +209,10 @@ defineExpose({ cancel: () => send('cancel'), first })
           autocorrect="off"
           spellcheck="false"
           autofocus
-          :aria-describedby="`${idBase}-never-stored`"
+          :aria-describedby="describedby"
           :disabled="busy"
         />
-        <p :id="`${idBase}-never-stored`" class="field-hint">{{ answer ? t('cores.install.sudo.neverStored') : t('prompt.neverStored') }}</p>
-      </div>
+      </FormField>
       <div class="actions">
         <button type="button" class="btn" data-testid="prompt-cancel" :disabled="busy" @click="send('cancel')">{{ t('prompt.cancel') }}</button>
         <button type="submit" class="btn btn-primary" data-testid="prompt-submit" :disabled="busy">{{ t('prompt.submit') }}</button>

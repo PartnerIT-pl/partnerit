@@ -231,7 +231,7 @@
       "no_address": "The way in has no address, and the host has none recorded. Add an address to the way in.",
       "no_entry": "This way in is no longer recorded for the host.",
       "usage": "The address, port or display cannot be used for VNC.",
-      "bad_via": "The SSH route must look like account@host or account@host:port.",
+      "bad_via": "The SSH route must look like account{'@'}host or account{'@'}host:port.",
       "no_tunnel": "The SSH tunnel to the desktop could not be opened."
     },
     "invalid_url": "This is not an address a browser can open.",
@@ -403,11 +403,11 @@
   },
   "approvals": {
     "entry": "Approvals",
-    "title": "Commands waiting for your approval",
+    "title": "Approvals",
     "close": "Close",
     "none": "No command is waiting for approval.",
     "approve": "Approve",
-    "cancel": "Cancel",
+    "cancel": "Refuse",
     "timeLeft": "Refused automatically in {time}",
     "measuring": "Measuring the impact…",
     "forced": "Held because it was forced, without a measurement rule.",
@@ -499,7 +499,7 @@
         "volume": "The data on the volume may be deleted with it."
       },
       "cloud_unmeasured": "Not measured: PartnerIT runs no command against a cluster or an account itself.",
-      "cloud_preview": "Not measured: PartnerIT runs no command against a cluster or an account itself. To look first, cancel and have the agent run: {preview}",
+      "cloud_preview": "Not measured: PartnerIT runs no command against a cluster or an account itself. To look first, refuse and have the agent run: {preview}",
       "cd_dash": "Not measured: the command does not say in which directory it runs.",
       "dynamic_path": "Only the shell that runs the command will know these paths: {paths}",
       "no_paths": "The command names no paths.",
@@ -507,7 +507,6 @@
     },
     "held": "Held",
     "what": "Command",
-    "where": "Where it runs",
     "impact": "Measured impact",
     "actionWeb": {
       "type_into_terminal": "text typed into the terminal session",
@@ -1177,7 +1176,8 @@
     }
   },
   "common": {
-    "loading": "Loading…"
+    "loading": "Loading…",
+    "optional": "(optional)"
   },
   "shell": {
     "tabs": "Terminals",
@@ -1302,7 +1302,7 @@
         "nameHint": "For people, for example “Shop” or “Billing”. Up to 100 characters.",
         "prefix": "Prefix",
         "prefixHint": "Starts the identifiers of the system's issues: 2 to 12 lower-case letters and digits, for example shop.",
-        "area": "Area (optional)",
+        "area": "Area",
         "areaHint": "Groups systems, for example retail: lower-case letters, digits, - and _.",
         "system": "System",
         "systemChoose": "Choose a system",
@@ -2178,7 +2178,7 @@
       "local": {
         "notFound": "No PartnerIT core was found on this computer. Install the partnerit-core package, then look again."
       },
-      "name": "Name (optional)",
+      "name": "Name",
       "wss": {
         "title": "Pair with a core over the web",
         "intro": "The window links the core through the PartnerIT front on the jumphost, and remembers the front's certificate when it pairs.",
@@ -2208,7 +2208,7 @@
         "destination": "Destination",
         "destinationHint": "As you give it to ssh: [account{'@'}]host, for example operator{'@'}jump.example.test",
         "destinationMissing": "Enter the destination.",
-        "options": "ssh options (optional)",
+        "options": "ssh options",
         "optionsHint": "One Key=Value per line, as in ssh_config, for example Port=2222",
         "nameHint": "Shown on the list of cores. Left empty: the destination.",
         "forwarding": "Forwarding",
@@ -2272,15 +2272,16 @@
     },
     "question": {
       "pairing": {
-        "title": "Let another window use this core?",
+        "title": "Let another window use the core “{core}”?",
         "text": "Another PartnerIT window has typed the pairing code of the core “{core}” and asks to be let in. If you confirm, it can link this core and work with it as you do.",
         "only": "Confirm only if you, or someone you trust, started this pairing just now.",
-        "timeout": "Without an answer, the core declines the pairing after two minutes.",
+        "timeout": "Without an answer, the core refuses the pairing after two minutes.",
         "confirm": "Confirm the pairing",
-        "decline": "Decline",
-        "textLocal": "Another PartnerIT window has typed the pairing code of the core on this computer and asks to be let in. If you confirm, it can link this core and work with it as you do."
+        "decline": "Refuse",
+        "textLocal": "Another PartnerIT window has typed the pairing code of the core on this computer and asks to be let in. If you confirm, it can link this core and work with it as you do.",
+        "titleLocal": "Let another window use the core on this computer?"
       },
-      "window": "Window",
+      "window": "Window identifier",
       "through": "Comes",
       "unnamed": "not named",
       "via": {
@@ -3044,7 +3045,9 @@
       "label": "Your label",
       "account": "Account name",
       "domain": "Domain",
-      "via": "Through SSH"
+      "via": "Through SSH",
+      "portEmpty": "Empty means {port}, the default.",
+      "displayEmpty": "Empty means display {n}, as recorded."
     },
     "list": {
       "title": "Ways in",
@@ -3111,7 +3114,8 @@
       "vncVia": "Through SSH {via}: the VNC traffic is encrypted.",
       "webLocal": "Opens in a tab of this window, through the local core.",
       "webCore": "Opens in a tab of this window, through the chosen core: the page sees that core's network.",
-      "openedExternally": "Opened in your browser: {url}"
+      "openedExternally": "Opened in your browser: {url}",
+      "accountNeeded": "Enter an account name."
     },
     "entry": {
       "addTitle": "Add a way into {host}",
@@ -3120,7 +3124,6 @@
       "protocol": "Protocol",
       "addressHint": "Leave it empty to use the host's own address, {address}.",
       "addressHintNone": "A host name or an IP address.",
-      "portHintVnc": "Or a display instead of a port: display 1 is port 5901.",
       "accountHint": "The account name only.",
       "urlHint": "The panel's whole address, with https://",
       "productHint": "What the panel is, for example Proxmox or iDRAC.",
@@ -3131,13 +3134,13 @@
       "urlInvalid": "Enter an address that starts with http:// or https://.",
       "urlNeeded": "Enter the panel's address.",
       "viaInvalid": "Write it as in the example: an account name, a host and, if needed, a port.",
-      "portOrDisplay": "Enter a port or a display.",
-      "portNeeded": "Enter a port.",
       "save": "Save",
       "add": "Add",
       "saved": "Saved: {protocol} for {host}.",
       "added": "Added: {protocol} for {host}.",
-      "viaPlaceholder": "account@host:22"
+      "viaPlaceholder": "account{'@'}host:22",
+      "addressNeeded": "Enter a host name or an IP address.",
+      "displayHint": "Instead of a port: display 1 is port 5901."
     },
     "picker": {
       "title": "Connect to a host",

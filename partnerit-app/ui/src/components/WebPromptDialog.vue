@@ -47,6 +47,7 @@ import { linkAsking } from '../ssh-link'
 import { sshQuestionInView } from '../ssh-questions'
 import { errorText, formatSize } from '../text'
 import { openDesktopTab } from '../workspace'
+import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import { coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -502,8 +503,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
         </button>
       </div>
       <form v-else class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
-        <div v-if="current.kind === 'auth'" class="field">
-          <label for="web-prompt-account" data-testid="web-prompt-account-label">{{ t('web.prompt.auth.account') }}</label>
+        <FormField v-if="current.kind === 'auth'" id="web-prompt-account" :label="t('web.prompt.auth.account')" label-testid="web-prompt-account-label">
           <input
             id="web-prompt-account"
             ref="account"
@@ -518,11 +518,14 @@ async function doInPage(q: WebQuestion): Promise<void> {
             autofocus
             :disabled="busy"
           />
-        </div>
-        <div class="field">
-          <label for="web-prompt-field" data-testid="web-prompt-label">{{
-            current.kind === 'auth' ? t('web.prompt.auth.password') : t(otp ? 'web.prompt.secret.fieldCode' : 'web.prompt.secret.field', { field: fieldName(current) })
-          }}</label>
+        </FormField>
+        <FormField
+          id="web-prompt-field"
+          v-slot="{ describedby }"
+          :label="current.kind === 'auth' ? t('web.prompt.auth.password') : t(otp ? 'web.prompt.secret.fieldCode' : 'web.prompt.secret.field', { field: fieldName(current) })"
+          label-testid="web-prompt-label"
+          :note="otp ? t('web.prompt.secret.neverStoredCode') : t('web.prompt.secret.neverStored')"
+        >
           <input
             id="web-prompt-field"
             ref="field"
@@ -537,11 +540,10 @@ async function doInPage(q: WebQuestion): Promise<void> {
             autocorrect="off"
             spellcheck="false"
             :autofocus="current.kind !== 'auth'"
-            aria-describedby="web-prompt-never-stored"
+            :aria-describedby="describedby"
             :disabled="busy"
           />
-          <p id="web-prompt-never-stored" class="field-hint">{{ otp ? t('web.prompt.secret.neverStoredCode') : t('web.prompt.secret.neverStored') }}</p>
-        </div>
+        </FormField>
         <div class="actions">
           <button type="button" class="btn" data-testid="web-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="web-prompt-submit" :disabled="busy">{{ current.kind === 'auth' ? t('web.prompt.auth.submit') : t('web.prompt.secret.submit') }}</button>

@@ -13,7 +13,7 @@
 //            refused (ticket_expired)
 //   ssh      start with the stored login; the tools against the local sshd container (PARTNERIT_SELFTEST_SSH_*), called
 //            through the test-only direct call: the password window (host key with the accept button, the password
-//            typed into the field, a cancelled password), `uptime`, `rm -rf` held in the approval panel (Cancel, then
+//            typed into the field, a cancelled password), `uptime`, `rm -rf` held in the approval panel (Refuse, then
 //            Approve), logout ends the SSH layer and refuses the tools, a second login brings them back
 //   login-cancel  a logged-out start whose login view nobody fills in: Log in shows the waiting state, Cancel closes the view
 //            with "the login was cancelled", and the form is usable again (job-8vg.40)
@@ -561,7 +561,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     if (!origin.includes(host)) throw new Error(`the origin reads "${origin}"`)
     if (!/\d+:\d\d/.test(hold.querySelector('[data-testid=hold-time]')?.textContent ?? '')) throw new Error('no time left is shown')
     const cancel = hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')
-    await waitFor('Cancel to have the keyboard', () => document.activeElement === cancel, 3000)
+    await waitFor('Refuse to have the keyboard', () => document.activeElement === cancel, 3000)
     return `${outcome.textContent?.trim()}; ${origin.trim()}`
   }
 
@@ -626,7 +626,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `${held}: ${await checkHold(hold, 7, targetHost(target))}`
     })
 
-    await step('Cancel: the directory stays and the repeat with the approval id is refused', async () => {
+    await step('Refuse: the directory stays and the repeat with the approval id is refused', async () => {
       const hold = await oneHold(false)
       hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')!.click()
       await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count'))

@@ -18,6 +18,9 @@ type Te = (key: string) => boolean
 /** `questions`: the cores' open questions for the page (CoreQuestionDialog.vue), oldest first, each with its `core`. */
 export const cores = reactive({ view: null as CoresView | null, questions: [] as CoreQuestion[] })
 
+/** How long a core waits for the answer about a pairing (`CONFIRMATION_TIME_LIMIT`, crates/link/src/pairing.rs). */
+const PAIRING_ANSWER_MS = 120_000
+
 /** Keeps a question of `core` unless the page has it (question ids are each core's own). */
 function addQuestion(q: CoreQuestion, core: string): void {
   if (!cores.questions.some((o) => o.id === q.id && o.core === core)) cores.questions.push({ ...q, core })
@@ -34,7 +37,7 @@ export async function initCores(): Promise<void> {
   await listen<CoresView>('cores-changed', (e) => {
     cores.view = e.payload
   })
-  await listenCore<CoreQuestion>('core-question', (q, core) => addQuestion(q, core))
+  await listenCore<CoreQuestion>('core-question', (q, core) => addQuestion(q.kind === 'pairing' ? { ...q, until: performance.now() + PAIRING_ANSWER_MS } : q, core))
   await listenCore<{ id: string }>('core-question-withdrawn', (w, core) => {
     cores.questions = cores.questions.filter((q) => !(q.id === w.id && q.core === core))
   })
@@ -66,7 +69,9 @@ export async function reloadCoreQuestions(core: string): Promise<void> {
   try {
     const open = (await coresApi.questionsOpen()).filter((q) => q.core === core)
     if (!linkUp(core)) return
-    cores.questions = [...cores.questions.filter((q) => q.core !== core), ...open.map((q) => ({ ...q.payload, core }))]
+    // A question the page already has keeps what it knows of it (when it ends).
+    const known = new Map(cores.questions.filter((q) => q.core === core).map((q) => [q.id, q]))
+    cores.questions = [...cores.questions.filter((q) => q.core !== core), ...open.map((q) => known.get(q.payload.id) ?? { ...q.payload, core })]
   } catch {
     // The link is down again: the next link reads them anew.
   }

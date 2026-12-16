@@ -5,8 +5,9 @@
 // by itself after two minutes without an answer.
 //
 // A native modal dialog (ui-components/dialog), one per question (keyed by its id), on every screen: a pairing can be
-// asked while the login screen is shown. Decline is the safe answer and has the keyboard; Escape declines too. The
-// dialog names the core, the other window and the way it came, as facts. A question the core withdraws (answered
+// asked while the login screen is shown. Refuse is the safe answer and has the keyboard; Escape refuses too. The two
+// buttons look the same: a question that gives access advises neither answer. The time left runs on as in the approval
+// panel. The dialog names the core, the other window and the way it came, as facts. A question the core withdraws (answered
 // elsewhere, timed out) closes the dialog. Other kinds are not shown: the page would not know their answers.
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -16,6 +17,7 @@ import { linkAsking } from '../ssh-link'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
+import TimeLeft from './ui/TimeLeft.vue'
 
 const { t, te } = useI18n()
 
@@ -75,8 +77,9 @@ function forget(answered: CoreQuestion): void {
     <div class="modal-body" data-testid="core-question" :data-kind="current.kind" :data-id="current.id">
       <div class="modal-head">
         <Icon name="key" />
-        <h2 id="core-question-title">{{ t('cores.question.pairing.title') }}</h2>
+        <h2 id="core-question-title">{{ namedText(t, 'cores.question.pairing.title', askingCore) }}</h2>
       </div>
+      <p v-if="current.until"><TimeLeft :until="current.until" testid="core-question-time" /></p>
       <!-- The text scrolls when the window is small or the text large; the answers stay in view under it. -->
       <ScrollArea :label="t('cores.question.scroll')">
       <div id="core-question-text" class="stack">
@@ -89,7 +92,7 @@ function forget(answered: CoreQuestion): void {
         <dt>{{ t('cores.question.through') }}</dt>
         <dd data-testid="core-question-transport">{{ transportWords }}</dd>
       </dl>
-      <p class="muted">{{ t('cores.question.pairing.timeout') }}</p>
+      <p v-if="!current.until" class="muted">{{ t('cores.question.pairing.timeout') }}</p>
       <p v-if="waiting > 0" class="muted" data-testid="core-question-waiting">{{ t('cores.question.waiting', { n: waiting }) }}</p>
       </ScrollArea>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="core-question-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
@@ -97,7 +100,7 @@ function forget(answered: CoreQuestion): void {
         <button ref="declineButton" type="button" class="btn" autofocus :disabled="sending === itemKey(current.core, current.id)" data-testid="core-question-decline" @click="answer(current, 'decline')">
           {{ t('cores.question.pairing.decline') }}
         </button>
-        <button type="button" class="btn btn-primary" :disabled="sending === itemKey(current.core, current.id)" data-testid="core-question-confirm" @click="answer(current, 'confirm')">
+        <button type="button" class="btn" :disabled="sending === itemKey(current.core, current.id)" data-testid="core-question-confirm" @click="answer(current, 'confirm')">
           {{ t('cores.question.pairing.confirm') }}
         </button>
       </div>

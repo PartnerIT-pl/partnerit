@@ -50,6 +50,16 @@ const int = (v: string, min: number, max: number): number | null => {
   return Number.isInteger(n) && n >= min && n <= max ? n : NaN
 }
 
+const DEFAULT_PORT: Record<Exclude<Protocol, 'web'>, number> = { ssh: 22, rdp: 3389, vnc: 5900 }
+/**
+ * What an empty port is recorded as: the protocol's own port, as the hint says. Nothing when a VNC display stands for
+ * it, or when an entry that never had a port is edited (it stays as it was).
+ */
+function emptyPort(p: Exclude<Protocol, 'web'>, display: number | null): number | undefined {
+  if ((p === 'vnc' && display !== null) || (editing && props.edit?.port == null)) return undefined
+  return DEFAULT_PORT[p]
+}
+
 /** Checks the fields the person committed, or all of them on Save; returns the fields to send. */
 function validate(all: boolean, only?: string): EntryFields | null {
   const e: Record<string, string | null> = { ...errors.value }
@@ -61,18 +71,15 @@ function validate(all: boolean, only?: string): EntryFields | null {
   if (want('display')) e.display = Number.isNaN(display) ? t('connect.entry.displayInvalid') : null
   if (want('url')) e.url = p === 'web' && f.value.url.trim() && !/^https?:\/\/[^\s/]+/i.test(f.value.url.trim()) ? t('connect.entry.urlInvalid') : null
   if (want('via')) e.via = p === 'vnc' && f.value.via.trim() && !/^[^@\s]+@[^\s:]+(:\d+)?$/.test(f.value.via.trim()) ? t('connect.entry.viaInvalid') : null
-  if (all && !editing) {
-    if (p === 'web' && !f.value.url.trim()) e.url = t('connect.entry.urlNeeded')
-    else if (p === 'vnc' && port === null && display === null) e.port = t('connect.entry.portOrDisplay')
-    else if (p !== 'web' && p !== 'vnc' && port === null) e.port = t('connect.entry.portNeeded')
-  }
+  if (all && p === 'web' && !f.value.url.trim()) e.url = t('connect.entry.urlNeeded')
+  if (want('address')) e.address = all && p !== 'web' && !editing && !own.value && !f.value.address.trim() ? t('connect.entry.addressNeeded') : null
   errors.value = e
   if (Object.values(e).some(Boolean)) return null
   const text = (v: string) => v.trim() || undefined
   const out: EntryFields = { label: text(f.value.label) }
   if (p === 'web') Object.assign(out, { url: text(f.value.url), product: text(f.value.product) })
   else {
-    Object.assign(out, { address: text(f.value.address), port: port ?? undefined, account: text(f.value.account) })
+    Object.assign(out, { address: text(f.value.address), port: port ?? emptyPort(p, display), account: text(f.value.account) })
     if (p === 'vnc') Object.assign(out, { display: display ?? undefined, via: text(f.value.via) })
     if (p === 'rdp') Object.assign(out, { domain: text(f.value.domain) })
   }
@@ -125,52 +132,52 @@ const blur = (k: string) => validate(false, k)
       </fieldset>
       <p v-else class="access-entry-fixed"><span class="muted">{{ t('connect.entry.protocol') }}</span> <strong>{{ protocolName(t, protocol) }}</strong></p>
 
-      <div class="connect-grid">
+      <div class="field-row">
         <template v-if="protocol === 'web'">
           <FormField id="access-url" :label="t('connect.field.url')" :hint="t('connect.entry.urlHint')" :error="errors.url">
             <template #default="{ describedby, invalid }">
-              <input class="input" id="access-url" v-model="f.url" type="url" name="url" autocomplete="off" spellcheck="false" placeholder="https://" :aria-describedby="describedby" :aria-invalid="invalid" :autofocus="editing" data-testid="access-entry-url" @blur="blur('url')" />
+              <input class="input" id="access-url" v-model="f.url" type="url" name="url" required autocomplete="off" spellcheck="false" placeholder="https://" :aria-describedby="describedby" :aria-invalid="invalid" :autofocus="editing" data-testid="access-entry-url" @blur="blur('url')" />
             </template>
           </FormField>
-          <FormField id="access-product" :label="t('connect.field.product')" :hint="t('connect.entry.productHint')">
+          <FormField id="access-product" :label="t('connect.field.product')" optional :hint="t('connect.entry.productHint')">
             <template #default="{ describedby }">
               <input class="input" id="access-product" v-model="f.product" type="text" name="product" autocomplete="off" :aria-describedby="describedby" data-testid="access-entry-product" />
             </template>
           </FormField>
         </template>
         <template v-else>
-          <FormField id="access-address" :label="t('connect.field.address')" :hint="own ? t('connect.entry.addressHint', { address: own }) : t('connect.entry.addressHintNone')">
-            <template #default="{ describedby }">
-              <input class="input" id="access-address" v-model="f.address" type="text" name="address" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :autofocus="editing" data-testid="access-entry-address" />
+          <FormField id="access-address" :label="t('connect.field.address')" :optional="Boolean(own) || editing" :hint="own ? t('connect.entry.addressHint', { address: own }) : t('connect.entry.addressHintNone')" :error="errors.address">
+            <template #default="{ describedby, invalid }">
+              <input class="input" id="access-address" v-model="f.address" type="text" name="address" autocomplete="off" autocapitalize="none" spellcheck="false" :required="!own && !editing" :aria-describedby="describedby" :aria-invalid="invalid" :autofocus="editing" data-testid="access-entry-address" @input="errors.address = null" />
             </template>
           </FormField>
-          <FormField id="access-port" :label="t('connect.field.port')" :hint="protocol === 'vnc' ? t('connect.entry.portHintVnc') : null" :error="errors.port">
+          <FormField id="access-port" :label="t('connect.field.port')" optional :hint="t('connect.field.portEmpty', { port: DEFAULT_PORT[protocol] })" :error="errors.port">
             <template #default="{ describedby, invalid }">
               <input id="access-port" v-model="f.port" type="text" inputmode="numeric" name="port" autocomplete="off" class="input connect-port" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="access-entry-port" @blur="blur('port')" />
             </template>
           </FormField>
-          <FormField v-if="protocol === 'vnc'" id="access-display" :label="t('connect.field.display')" :error="errors.display">
+          <FormField v-if="protocol === 'vnc'" id="access-display" :label="t('connect.field.display')" optional :hint="t('connect.entry.displayHint')" :error="errors.display">
             <template #default="{ describedby, invalid }">
               <input id="access-display" v-model="f.display" type="text" inputmode="numeric" name="display" autocomplete="off" class="input connect-port" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="access-entry-display" @blur="blur('display')" />
             </template>
           </FormField>
-          <FormField id="access-account" :label="t('connect.field.account')" :hint="t('connect.entry.accountHint')">
+          <FormField id="access-account" :label="t('connect.field.account')" optional :hint="t('connect.entry.accountHint')">
             <template #default="{ describedby }">
               <input class="input" id="access-account" v-model="f.account" type="text" name="account" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" data-testid="access-entry-account" />
             </template>
           </FormField>
-          <FormField v-if="protocol === 'rdp'" id="access-domain" :label="t('connect.field.domain')">
+          <FormField v-if="protocol === 'rdp'" id="access-domain" :label="t('connect.field.domain')" optional>
             <template #default="{ describedby }">
               <input class="input" id="access-domain" v-model="f.domain" type="text" name="domain" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" data-testid="access-entry-domain" />
             </template>
           </FormField>
-          <FormField v-if="protocol === 'vnc'" id="access-via" :label="t('connect.field.via')" :hint="t('connect.entry.viaHint')" :error="errors.via">
+          <FormField v-if="protocol === 'vnc'" id="access-via" :label="t('connect.field.via')" optional :hint="t('connect.entry.viaHint')" :error="errors.via">
             <template #default="{ describedby, invalid }">
               <input class="input" id="access-via" v-model="f.via" type="text" name="via" autocomplete="off" autocapitalize="none" spellcheck="false" :placeholder="t('connect.entry.viaPlaceholder')" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="access-entry-via" @blur="blur('via')" />
             </template>
           </FormField>
         </template>
-        <FormField id="access-label" :label="t('connect.field.label')" :hint="t('connect.entry.labelHint')">
+        <FormField id="access-label" :label="t('connect.field.label')" optional :hint="t('connect.entry.labelHint')">
           <template #default="{ describedby }">
             <input class="input" id="access-label" v-model="f.label" type="text" name="label" autocomplete="off" :aria-describedby="describedby" data-testid="access-entry-label" />
           </template>

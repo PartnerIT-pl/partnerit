@@ -1,18 +1,18 @@
 <script setup lang="ts">
 // The approval panel: the commands held for the user's decision, with where they came from, the measured impact and
-// the time left. Cancel is the default action and has the keyboard; only these two buttons decide. Both are plain
+// the time left. Refuse is the default action and has the keyboard; only these two buttons decide. Both are plain
 // buttons outside any form, so Enter on anything else never approves, and no shortcut or toast approves either. A new
 // hold does not open the panel by itself; it is announced (TerminalWorkspace.vue).
 // A hold from a web session names the session and the site, and shows a picture of the element the action is about
 // (HoldPicture.vue); its impact is said to be unmeasurable on a web page instead of a count.
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, type HoldView } from '../api'
 import { closeSide, showView } from '../panels'
 import { withKeys } from '../keyboard'
-import { decideHold, services, timeLeft } from '../services'
+import { decideHold, heldUntil, services } from '../services'
 import { coreTag, itemKey } from '../cores'
-import { errorText, formatTime, noteText, originParts, outcomeText } from '../text'
+import { errorText, noteText, originParts, outcomeText } from '../text'
 import { agentTab, holderWords } from '../person-text'
 import { lookedAt } from '../ssh-questions'
 import { activate, type Tab } from '../workspace'
@@ -21,23 +21,15 @@ import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import SidePanel from './ui/SidePanel.vue'
 import StatusBadge from './ui/StatusBadge.vue'
+import TimeLeft from './ui/TimeLeft.vue'
 
 const { t, te } = useI18n()
-const now = ref(performance.now())
 const problem = ref<string | null>(null)
-let timer: number | undefined
 
-/** Under a minute left: the time is shown as a warning (with its words and clock icon, not by colour alone). */
-const URGENT_MS = 60_000
 /** How long a decision that came too late waits for the core's word on how the hold ended. */
 const ENDED_WAIT_MS = 500
 
-onMounted(() => {
-  timer = window.setInterval(() => (now.value = performance.now()), 1000)
-})
-onBeforeUnmount(() => window.clearInterval(timer))
-
-// The first hold's Cancel button takes the keyboard when the panel opens. When the list changes while the panel is
+// The first hold's Refuse button takes the keyboard when the panel opens. When the list changes while the panel is
 // open, the keyboard moves to it only from inside the panel or from nowhere (the hold that had it was decided): a new
 // hold never takes the keyboard out of a terminal the user is typing in; it is announced instead. With no hold left,
 // the keyboard goes to the panel's heading rather than being lost.
@@ -59,9 +51,18 @@ watch(
     // The buttons of a hold stay in view by themselves (sticky), so the focus does not scroll the panel: the first
     // hold is shown from its top, where the command is.
     cancel.focus({ preventScroll: true })
-    if (opened) panel.scrollTop = 0
+    panel.scrollTop = 0
+    // In a short panel the heading scrolls with the list (views.css), and the hold starts at the panel's edge.
+    const head = panel.querySelector('.panel-head')
+    const first = panel.querySelector('.hold')
+    if (head && first && getComputedStyle(head).position === 'static') panel.scrollTop = first.getBoundingClientRect().top - panel.getBoundingClientRect().top
     // Unless the panel is too low for that (800 x 600 at 200 % text, above a notification): a focused button is whole.
-    if (cancel.getBoundingClientRect().bottom > panel.getBoundingClientRect().bottom) cancel.scrollIntoView({ block: 'nearest' })
+    // Measured two frames later: the notification of this very hold leaves as the panel opens, and its room with it.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (document.activeElement === cancel && cancel.getBoundingClientRect().bottom > panel.getBoundingClientRect().bottom) cancel.scrollIntoView({ block: 'nearest' })
+      }),
+    )
   },
   { immediate: true },
 )
@@ -79,6 +80,14 @@ function elementLabel(h: HoldView): string {
     if (note?.label) return String(note.label)
   }
   return ''
+}
+
+/** The impact in one line: the first measured part, and how many more parts there are. */
+function summary(h: HoldView): string {
+  if (h.measuring) return t('approvals.measuring')
+  const [first, ...rest] = h.sections
+  if (!first) return h.forced ? t('approvals.forced') : ''
+  return [outcomeText(t, first, isWeb(h)), rest.length ? t('approvals.more', { n: rest.length }) : ''].filter(Boolean).join(' ')
 }
 
 const ORIGIN_ICON = { rdp: 'monitor', vnc: 'monitor', web: 'globe', ssh: 'sessions', local: 'terminal', other: 'terminal' } as const
@@ -137,16 +146,11 @@ function showTab(tab: Tab): void {
       :aria-labelledby="`${domId(h.view)}-what`"
     >
       <div class="entry-line">
-        <StatusBadge tone="warning" icon="shield">{{ t('approvals.held') }}</StatusBadge>
-        <StatusBadge
-          :tone="timeLeft(h, now) < URGENT_MS ? 'danger' : 'neutral'"
-          icon="clock"
-          class="hold-time-badge"
-        ><span data-testid="hold-time">{{ t('approvals.timeLeft', { time: formatTime(timeLeft(h, now)) }) }}</span></StatusBadge>
+        <StatusBadge tone="warning" icon="shield" class="hold-mark">{{ t('approvals.held') }}</StatusBadge>
+        <TimeLeft :until="heldUntil(h)" testid="hold-time" />
       </div>
-      <p class="hold-label" :id="`${domId(h.view)}-what`">{{ t('approvals.what') }}</p>
-      <pre class="command" data-testid="hold-command" tabindex="0">{{ h.view.command }}</pre>
-      <p class="hold-label">{{ t('approvals.where') }}</p>
+      <!-- Who asks and where it runs, then the command: together they say what is about to happen, so they come first
+           and are in view when the panel opens, also at 800 x 600 and 200 % text. -->
       <div class="hold-where hold-agent-line">
         <Icon name="agent" />
         <span class="hold-agent" data-testid="hold-agent">{{ h.view.asker ? holderWords(t, h.view.asker, h.view.core) : t('approvals.agentUnknown') }}</span>
@@ -162,6 +166,8 @@ function showTab(tab: Tab): void {
       <p v-if="coreTag(t, h.view.core)" class="hold-where" data-testid="hold-core" :data-core="h.view.core">
         <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, h.view.core) }) }}</span>
       </p>
+      <p class="hold-label hold-what" :id="`${domId(h.view)}-what`">{{ t('approvals.what') }}</p>
+      <pre class="command" data-testid="hold-command" tabindex="0">{{ h.view.command }}</pre>
       <template v-if="isWeb(h.view)">
         <p class="hold-label">{{ t('approvals.element') }}</p>
         <HoldPicture :id="h.view.id" :core="h.view.core" :label="elementLabel(h.view)" />
@@ -179,6 +185,10 @@ function showTab(tab: Tab): void {
         </ul>
         <p v-for="(n, j) in s.notes" :key="j" class="muted" data-testid="hold-note">{{ noteText(t, n, isWeb(h.view)) }}</p>
       </section>
+      <!-- In a short panel the impact is below the fold while these buttons are not: its line then stands above them
+           too (views.css), so nobody approves without seeing it. The whole of it is read above, once. -->
+      <div class="hold-decision">
+      <p class="hold-summary" aria-hidden="true" data-testid="hold-summary">{{ summary(h.view) }}</p>
       <div class="actions hold-actions">
         <button type="button" class="btn" data-testid="hold-cancel" @click="decide(h.view.id, 'cancel', h.view.core)">
           <Icon name="x" />{{ t('approvals.cancel') }}
@@ -186,6 +196,7 @@ function showTab(tab: Tab): void {
         <button type="button" class="btn btn-danger" data-testid="hold-approve" @click="decide(h.view.id, 'approve', h.view.core)">
           <Icon name="check" />{{ t('approvals.approve') }}
         </button>
+      </div>
       </div>
     </article>
   </SidePanel>

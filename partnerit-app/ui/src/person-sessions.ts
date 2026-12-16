@@ -163,6 +163,8 @@ export interface HandoverQuestion {
   share_lines_max: number
   asked_at_ms: number
   expires_at_ms: number
+  /** When the core closes it unanswered, on this page's clock (performance.now()); set by the page (`setQuestions`). */
+  until?: number
 }
 
 /** How a question ended (`session-handover-outcome`): said once; `reason` (fixed English text) only for `not_ready`. */
@@ -195,9 +197,17 @@ let agentWords: (h: SessionHolder) => string = (h) => h.cli ?? h.id
 /** The questions seen lately, by key: the outcome event names only the conversation, the page words its agent. */
 const seenQuestions = new Map<string, HandoverQuestion>()
 
-function setQuestions(core: string, list: HandoverQuestion[]): void {
-  const before = new Set(handover.questions.filter((q) => q.core === core).map(questionKey))
-  const now = list.map((q) => ({ ...q, core }))
+/** `arrived`: the list came with an event, so a question new in it was asked just now. */
+function setQuestions(core: string, list: HandoverQuestion[], arrived = false): void {
+  const known = new Map(handover.questions.filter((q) => q.core === core).map((q) => [questionKey(q), q.until]))
+  const before = new Set(known.keys())
+  // The two times are the core's clock, which may differ from this computer's: what is left is counted from the
+  // question's arrival. Only a question found waiting (the page was reloaded) has to rely on both clocks.
+  const now = list.map((q) => {
+    const limit = q.expires_at_ms - q.asked_at_ms
+    const left = arrived ? limit : Math.min(limit, Math.max(0, q.expires_at_ms - Date.now()))
+    return { ...q, core, until: known.get(questionKey({ ...q, core })) ?? performance.now() + left }
+  })
   for (const q of now) seenQuestions.set(questionKey(q), q)
   handover.questions = [...handover.questions.filter((q) => q.core !== core), ...now]
   for (const key of before) if (!now.some((q) => questionKey(q) === key)) withdraw(`handover-${key}`)
@@ -282,7 +292,7 @@ export async function initPersonSessions(words: NonNullable<typeof texts> & { ag
   texts = words
   agentWords = words.agent
   show = showQuestion
-  await listenCore<{ questions: HandoverQuestion[] }>('sessions-prompts', (view, core) => setQuestions(core, view.questions ?? []))
+  await listenCore<{ questions: HandoverQuestion[] }>('sessions-prompts', (view, core) => setQuestions(core, view.questions ?? [], true))
   await listenCore<HandoverOutcome>('session-handover-outcome', (o, core) => announceOutcome(core, o))
   const read = async (core: string) => {
     try {

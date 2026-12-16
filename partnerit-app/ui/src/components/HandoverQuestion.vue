@@ -23,7 +23,9 @@ import { answerQuestion, handover, questionKey, type HandoverQuestion } from '..
 import { errorText } from '../text'
 import { focusActiveTerminal, workspace } from '../workspace'
 import { holderWords } from '../person-text'
+import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
+import TimeLeft from './ui/TimeLeft.vue'
 
 const props = defineProps<{ q: HandoverQuestion; place: 'tab' | 'panel' }>()
 const { t, te } = useI18n()
@@ -61,7 +63,12 @@ function takeFocus(): void {
       const el = refuse.value
       if (!el || !el.getClientRects().length) return
       handover.focusKey = null
-      el.focus()
+      // Without a scroll of its own: the row of buttons stays in view in the card, and the question is read from its
+      // start, not from where the button would pull it.
+      el.focus({ preventScroll: true })
+      const card = el.closest<HTMLElement>('.handover-card')
+      if (card) card.scrollTop = 0
+      if (props.place === 'panel') box.value?.scrollIntoView({ block: 'start' })
     }),
   )
 }
@@ -112,27 +119,31 @@ const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choi
     <div class="handover-card">
       <component :is="place === 'panel' ? 'h4' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="agent" /><span>{{ t('person.question.title', { agent, session: q.session }) }}</span></component>
       <p class="muted handover-where" data-testid="handover-where">{{ where }}</p>
+      <p v-if="q.until" class="handover-time"><TimeLeft :until="q.until" testid="handover-time" /></p>
       <div v-if="q.purpose" class="handover-purpose">
         <p class="handover-label">{{ t('person.question.purpose') }}</p>
         <blockquote class="handover-quote" data-testid="handover-purpose"><p>{{ q.purpose }}</p></blockquote>
       </div>
       <p :id="`${id}-gets`" class="handover-gets" data-testid="handover-gets">{{ gets }}</p>
-      <div v-if="q.share_lines_max > 0" class="field handover-share">
-        <label :for="`${id}-share`">{{ t('person.question.share') }}</label>
+      <FormField
+        v-if="q.share_lines_max > 0"
+        :id="`${id}-share`"
+        v-slot="{ describedby }"
+        :label="t('person.question.share')"
+        :hint="q.share_lines_asked ? t('person.question.shareAsked', { n: q.share_lines_asked }) : null"
+        :note="t('person.question.shareHint')"
+      >
         <span class="select-wrap">
-        <select :id="`${id}-share`" class="input" v-model.number="share" :aria-describedby="`${id}-share-hint`" data-testid="handover-share">
-          <option v-for="n in shareChoices" :key="n" :value="n">{{ n ? t('person.question.shareLines', { n }) : t('person.question.shareNone') }}</option>
-        </select>
+          <select :id="`${id}-share`" v-model.number="share" class="input" :aria-describedby="describedby" data-testid="handover-share">
+            <option v-for="n in shareChoices" :key="n" :value="n">{{ n ? t('person.question.shareLines', { n }) : t('person.question.shareNone') }}</option>
+          </select>
           <Icon name="chevronDown" />
         </span>
-        <p :id="`${id}-share-hint`" class="field-hint">
-          {{ q.share_lines_asked ? t('person.question.shareAsked', { n: q.share_lines_asked }) : '' }} {{ t('person.question.shareHint') }}
-        </p>
-      </div>
+      </FormField>
       <p v-if="problem" class="message" data-tone="warning" role="alert" data-testid="handover-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">
         <button ref="refuse" type="button" class="btn" :aria-disabled="sending" data-testid="handover-refuse" @click="answer('refuse')"><Icon name="x" />{{ t('person.question.refuse') }}</button>
-        <button type="button" class="btn btn-primary" :aria-disabled="sending" data-testid="handover-grant" @click="answer('grant')"><Icon name="agent" />{{ t('person.question.grant') }}</button>
+        <button type="button" class="btn" :aria-disabled="sending" data-testid="handover-grant" @click="answer('grant')"><Icon name="agent" />{{ t('person.question.grant') }}</button>
       </div>
     </div>
   </section>

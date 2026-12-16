@@ -26,6 +26,13 @@ const pl = new Set(flatten(load('pl.json')))
 for (const key of en) if (!pl.has(key)) fail(`key "${key}" is missing in pl.json`)
 for (const key of pl) if (!en.has(key)) fail(`key "${key}" is missing in en.json`)
 
+// vue-i18n reads a bare "@" as a link to another message and fails to draw the component that shows the text (the
+// dialog of a VNC way in did): in a text it is written {'@'}.
+const values = (obj, prefix = '') =>
+  Object.entries(obj).flatMap(([key, value]) => (value !== null && typeof value === 'object' ? values(value, `${prefix}${key}.`) : [[`${prefix}${key}`, value]]))
+for (const file of ['en.json', 'pl.json'])
+  for (const [key, text] of values(load(file))) if (text.replaceAll("{'@'}", '').includes('@')) fail(`${file}: "${key}" has an "@" that is not written {'@'}`)
+
 for (const route of incidentRoutes()) if (!en.has(`audit.route.${route}`)) fail(`the route "${route}" of an incident has no name (audit.route)`)
 for (const kind of auditKinds()) if (!en.has(`audit.kind.${kind}`)) fail(`the kind of audit record "${kind}" is written by the application and has no name (audit.kind)`)
 for (const kind of secretKinds()) if (!en.has(`registry.report.secrets.kinds.${kind}`)) fail(`the kind of secret "${kind}" has no name (registry.report.secrets.kinds)`)

@@ -115,6 +115,8 @@
   background: transparent;
 }
 
+/* Red marks only the press that destroys something or lets a held action through: Approve, and the confirming button of
+   a question. A button that opens such a question is an ordinary one, so a list of rows has no red in it. */
 .btn-danger {
   border-color: var(--danger);
   color: var(--danger);
@@ -1144,7 +1146,7 @@
   }
 }
 
-/* ---- form field (forms/forms): label above, hint and error below, error not by colour alone */
+/* ---- form field (ui/FormField.vue; forms/forms): label, hint, control, error, note, in this order */
 .field {
   display: flex;
   flex-direction: column;
@@ -1204,6 +1206,59 @@
   border-width: 2px;
 }
 
+.field-optional {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+/* Fields side by side while each keeps a readable width, one under the other otherwise. Each field takes five lines of
+   the row's grid (label, hint, control, error, note), so the controls stand on one line also when only one field has a
+   hint or an error. The lines have no gap of their own, or an empty one would leave a hole: each part brings its
+   distance. Without subgrid the fields stand one under another, which needs no lining up. */
+.field-row {
+  display: grid;
+  gap: var(--space-3);
+}
+
+@supports (grid-template-rows: subgrid) {
+  :root:not(.no-enhance) .field-row {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: 0 var(--space-4);
+    margin-block-end: calc(-1 * var(--space-3));
+  }
+
+  :root:not(.no-enhance) .field-row > .field {
+    display: grid;
+    grid-row: span 5;
+    grid-template-rows: subgrid;
+    gap: 0;
+    padding-block-end: var(--space-3);
+  }
+
+  :root:not(.no-enhance) .field-row > .field > * {
+    grid-row: 3;
+    margin-block-start: var(--space-1);
+  }
+
+  :root:not(.no-enhance) .field-row > .field > label {
+    grid-row: 1;
+    margin-block-start: 0;
+  }
+
+  :root:not(.no-enhance) .field-row > .field > .field-hint {
+    grid-row: 2;
+  }
+
+  :root:not(.no-enhance) .field-row > .field > .field-error {
+    grid-row: 4;
+  }
+
+  :root:not(.no-enhance) .field-row > .field > .field-note {
+    grid-row: 5;
+  }
+}
+
+.field-note,
 .field-hint {
   color: var(--text-muted);
   font-size: var(--text-sm);

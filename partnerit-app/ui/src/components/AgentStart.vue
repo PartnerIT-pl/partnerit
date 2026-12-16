@@ -78,8 +78,11 @@ function start(): void {
         <Icon :name="note.refused ? 'alert' : 'info'" />
         <span>{{ note.text }} <CodeText :parts="note.advice" /></span>
       </p>
-      <FormField id="agent-directory" :label="t('agent.start.directory')">
-        <template #default>
+      <FormField id="agent-directory" :label="t('agent.start.directory')" optional>
+        <template #hint>
+          <span data-testid="agent-directory-hint" :data-default="agentDefault.path && agentDefault.core === (app.state?.active_core ?? null) ? (agentDefault.exists ? 'exists' : 'missing') : 'unknown'"><CodeText :parts="directoryHint" /></span>
+        </template>
+        <template #default="{ describedby }">
           <input
             id="agent-directory"
             v-model="directory"
@@ -92,11 +95,8 @@ function start(): void {
             autocorrect="off"
             spellcheck="false"
             autofocus
-            aria-describedby="agent-directory-hint"
+            :aria-describedby="describedby"
           />
-          <p id="agent-directory-hint" class="field-hint" data-testid="agent-directory-hint" :data-default="agentDefault.path && agentDefault.core === (app.state?.active_core ?? null) ? (agentDefault.exists ? 'exists' : 'missing') : 'unknown'">
-            <CodeText :parts="directoryHint" />
-          </p>
         </template>
       </FormField>
       <p class="message" data-tone="info"><Icon name="shieldCheck" /><span>{{ t('agent.start.guardHelp') }}</span></p>

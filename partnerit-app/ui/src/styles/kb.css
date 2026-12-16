@@ -960,16 +960,6 @@
   margin: 0;
 }
 
-.host-new-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-}
-
-.host-new-row > .field {
-  flex: 1 1 12rem;
-}
-
 .host-candidate-hosts {
   display: flex;
   flex-direction: column;
@@ -1312,13 +1302,6 @@
   gap: var(--space-3);
   padding-block-start: var(--space-3);
   border-block-start: var(--border-width) solid var(--border);
-}
-
-/* The fields side by side while they fit, each at least as wide as its label needs; one under another when not. */
-.connect-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
-  gap: var(--space-3);
 }
 
 .connect-port {

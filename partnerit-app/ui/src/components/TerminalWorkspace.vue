@@ -338,7 +338,7 @@ watch(
       if (old.has(holdKey(h.view))) continue
       const title = t('toast.hold.title')
       // A new hold is announced assertively. The toast offers "Review", never "Approve": the decision is made in the
-      // panel, where Cancel has the keyboard.
+      // panel, where Refuse has the keyboard.
       if (side() === 'approvals') announce(title, 'assertive')
       else
         notify(

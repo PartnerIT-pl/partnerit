@@ -14,6 +14,7 @@ import type { HostRow } from '../kb-api'
 import { hostName } from '../registry'
 import { useRoving } from '../roving'
 import EmptyState from './ui/EmptyState.vue'
+import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -86,8 +87,8 @@ const close = () => (connectUi.picker = false)
         <Icon name="plug" />
         <h2 id="picker-title">{{ t('connect.picker.title') }}</h2>
       </div>
-      <search class="field">
-        <label for="picker-query">{{ t('connect.picker.label') }}</label>
+      <search>
+        <FormField id="picker-query" v-slot="{ describedby }" :label="t('connect.picker.label')" :hint="t('connect.picker.hint')">
         <input class="input"
           id="picker-query"
           ref="field"
@@ -99,12 +100,12 @@ const close = () => (connectUi.picker = false)
           spellcheck="false"
           enterkeyhint="go"
           autofocus
-          aria-describedby="picker-count picker-hint"
+          :aria-describedby="`picker-count ${describedby}`"
           :aria-controls="'picker-list'"
           data-testid="picker-query"
           @keydown="onFieldKey"
         />
-        <p id="picker-hint" class="field-hint">{{ t('connect.picker.hint') }}</p>
+        </FormField>
       </search>
       <p id="picker-count" class="muted picker-count" role="status" data-testid="picker-count">{{ kb.loaded ? t('connect.picker.count', { n: matches.length }) : '' }}</p>
       <LoadingState v-if="!kb.loaded" :label="t('common.loading')" :text="t('common.loading')" />

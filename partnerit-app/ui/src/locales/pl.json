@@ -231,7 +231,7 @@
       "no_address": "Droga dostępu nie ma adresu, a host nie ma zapisanego żadnego. Dodaj adres do drogi dostępu.",
       "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
       "usage": "Tego adresu, portu lub ekranu nie da się użyć do VNC.",
-      "bad_via": "Trasa SSH musi mieć postać konto@host albo konto@host:port.",
+      "bad_via": "Trasa SSH musi mieć postać konto{'@'}host albo konto{'@'}host:port.",
       "no_tunnel": "Nie udało się otworzyć tunelu SSH do pulpitu."
     },
     "invalid_url": "Tego adresu przeglądarka nie otworzy.",
@@ -403,11 +403,11 @@
   },
   "approvals": {
     "entry": "Zatwierdzenia",
-    "title": "Polecenia do zatwierdzenia",
+    "title": "Zatwierdzenia",
     "close": "Zamknij",
     "none": "Żadne polecenie nie czeka na zatwierdzenie.",
     "approve": "Zatwierdź",
-    "cancel": "Anuluj",
+    "cancel": "Odmów",
     "timeLeft": "Automatyczna odmowa za {time}",
     "measuring": "Trwa pomiar skutków…",
     "forced": "Wstrzymane, bo wymuszone, bez reguły pomiaru.",
@@ -499,7 +499,7 @@
         "volume": "Razem z wolumenem mogą zniknąć jego dane."
       },
       "cloud_unmeasured": "Bez pomiaru: PartnerIT sam nie uruchamia poleceń na klastrze ani na koncie.",
-      "cloud_preview": "Bez pomiaru: PartnerIT sam nie uruchamia poleceń na klastrze ani na koncie. Aby najpierw sprawdzić skutek, anuluj i poproś agenta o: {preview}",
+      "cloud_preview": "Bez pomiaru: PartnerIT sam nie uruchamia poleceń na klastrze ani na koncie. Aby najpierw sprawdzić skutek, odmów i poproś agenta o: {preview}",
       "cd_dash": "Bez pomiaru: z polecenia nie wynika, w którym katalogu się wykona.",
       "dynamic_path": "Te ścieżki pozna dopiero powłoka, która wykona polecenie: {paths}",
       "no_paths": "Polecenie nie podaje ścieżek.",
@@ -507,7 +507,6 @@
     },
     "held": "Wstrzymane",
     "what": "Polecenie",
-    "where": "Gdzie się wykona",
     "impact": "Zmierzone skutki",
     "actionWeb": {
       "type_into_terminal": "tekst wpisywany do sesji terminala",
@@ -1177,7 +1176,8 @@
     }
   },
   "common": {
-    "loading": "Wczytywanie…"
+    "loading": "Wczytywanie…",
+    "optional": "(opcjonalnie)"
   },
   "shell": {
     "tabs": "Terminale",
@@ -1302,7 +1302,7 @@
         "nameHint": "Dla ludzi, np. „Sklep” albo „Rozliczenia”. Do 100 znaków.",
         "prefix": "Prefiks",
         "prefixHint": "Początek identyfikatorów zgłoszeń systemu: od 2 do 12 małych liter i cyfr, np. sklep.",
-        "area": "Obszar (opcjonalnie)",
+        "area": "Obszar",
         "areaHint": "Grupuje systemy, np. handel: małe litery, cyfry, - i _.",
         "system": "System",
         "systemChoose": "Wybierz system",
@@ -2178,7 +2178,7 @@
       "local": {
         "notFound": "Na tym komputerze nie znaleziono rdzenia PartnerIT. Zainstaluj pakiet partnerit-core i poszukaj ponownie."
       },
-      "name": "Nazwa (opcjonalnie)",
+      "name": "Nazwa",
       "wss": {
         "title": "Parowanie z rdzeniem przez sieć",
         "intro": "Okno łączy się z rdzeniem przez bramę PartnerIT na jumphoście i przy parowaniu zapamiętuje jej certyfikat.",
@@ -2208,7 +2208,7 @@
         "destination": "Cel",
         "destinationHint": "Tak jak dla ssh: [konto{'@'}]host, na przykład operator{'@'}jump.example.test",
         "destinationMissing": "Podaj cel.",
-        "options": "Opcje ssh (opcjonalnie)",
+        "options": "Opcje ssh",
         "optionsHint": "Jedna para Klucz=Wartość w wierszu, jak w ssh_config, na przykład Port=2222",
         "nameHint": "Widoczna na liście rdzeni. Gdy pole jest puste: cel.",
         "forwarding": "Przekazywanie",
@@ -2272,15 +2272,16 @@
     },
     "question": {
       "pairing": {
-        "title": "Wpuścić inne okno do tego rdzenia?",
+        "title": "Wpuścić inne okno do rdzenia „{core}”?",
         "text": "Inne okno PartnerIT wpisało kod parowania rdzenia „{core}” i prosi o dostęp. Jeśli potwierdzisz, będzie mogło łączyć się z tym rdzeniem i pracować na nim tak jak Ty.",
         "only": "Potwierdź tylko wtedy, gdy to parowanie przed chwilą rozpoczął ktoś zaufany albo Ty.",
-        "timeout": "Bez odpowiedzi rdzeń odrzuci parowanie po dwóch minutach.",
+        "timeout": "Bez odpowiedzi rdzeń odmówi parowania po dwóch minutach.",
         "confirm": "Potwierdź parowanie",
-        "decline": "Odrzuć",
-        "textLocal": "Inne okno PartnerIT wpisało kod parowania rdzenia na tym komputerze i prosi o dostęp. Jeśli potwierdzisz, będzie mogło łączyć się z tym rdzeniem i pracować na nim tak jak Ty."
+        "decline": "Odmów",
+        "textLocal": "Inne okno PartnerIT wpisało kod parowania rdzenia na tym komputerze i prosi o dostęp. Jeśli potwierdzisz, będzie mogło łączyć się z tym rdzeniem i pracować na nim tak jak Ty.",
+        "titleLocal": "Wpuścić inne okno do rdzenia na tym komputerze?"
       },
-      "window": "Okno",
+      "window": "Identyfikator okna",
       "through": "Połączenie",
       "unnamed": "bez nazwy",
       "via": {
@@ -3044,7 +3045,9 @@
       "label": "Twoja nazwa",
       "account": "Nazwa konta",
       "domain": "Domena",
-      "via": "Przez SSH"
+      "via": "Przez SSH",
+      "portEmpty": "Puste pole oznacza port domyślny, {port}.",
+      "displayEmpty": "Puste pole oznacza zapisany ekran {n}."
     },
     "list": {
       "title": "Drogi dostępu",
@@ -3111,7 +3114,8 @@
       "vncVia": "Przez SSH {via}: ruch VNC jest szyfrowany.",
       "webLocal": "Otworzy się w karcie tego okna, przez lokalny rdzeń.",
       "webCore": "Otworzy się w karcie tego okna, przez wybrany rdzeń: strona widzi sieć tego rdzenia.",
-      "openedExternally": "Otwarto w Twojej przeglądarce: {url}"
+      "openedExternally": "Otwarto w Twojej przeglądarce: {url}",
+      "accountNeeded": "Wpisz nazwę konta."
     },
     "entry": {
       "addTitle": "Nowa droga dostępu do {host}",
@@ -3120,7 +3124,6 @@
       "protocol": "Protokół",
       "addressHint": "Zostaw puste, żeby użyć własnego adresu hosta: {address}.",
       "addressHintNone": "Nazwa hosta albo adres IP.",
-      "portHintVnc": "Albo zamiast portu numer ekranu: ekran 1 to port 5901.",
       "accountHint": "Sama nazwa konta.",
       "urlHint": "Pełny adres panelu, razem z https://",
       "productHint": "Co to za panel, na przykład Proxmox albo iDRAC.",
@@ -3131,13 +3134,13 @@
       "urlInvalid": "Wpisz adres zaczynający się od http:// albo https://.",
       "urlNeeded": "Wpisz adres panelu.",
       "viaInvalid": "Zapisz jak w przykładzie: nazwa konta, host i w razie potrzeby port.",
-      "portOrDisplay": "Wpisz port albo numer ekranu.",
-      "portNeeded": "Wpisz port.",
       "save": "Zapisz",
       "add": "Dodaj",
       "saved": "Zapisano: {protocol} dla {host}.",
       "added": "Dodano: {protocol} dla {host}.",
-      "viaPlaceholder": "konto@host:22"
+      "viaPlaceholder": "konto{'@'}host:22",
+      "addressNeeded": "Wpisz nazwę hosta albo adres IP.",
+      "displayHint": "Zamiast portu: ekran 1 to port 5901."
     },
     "picker": {
       "title": "Połącz z hostem",

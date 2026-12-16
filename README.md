@@ -17,7 +17,7 @@ where the team signs in and a manager reads the audit, the incidents, the issues
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-agent-approval-dark.png">
-  <img alt="The window with a Claude Code tab and the approvals panel: a held rm -rf on web-01.example.test with its measured impact, 1284 files to delete, and the buttons Cancel and Approve" src="branding/screenshot-agent-approval-light.png" width="720">
+  <img alt="The window with a Claude Code tab and the approvals panel: a held rm -rf on web-01.example.test with its measured impact, 1284 files to delete, and the buttons Refuse and Approve" src="branding/screenshot-agent-approval-light.png" width="720">
 </picture>
 
 ## Install
@@ -305,7 +305,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Work mode | "Standalone" (no login, no server) or "Multi-user (server)", chosen at the first start, changeable in Settings | works on Linux and Windows |
 | Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core in progress: Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, logged in, each pass a run on the Windows 11 test VM in print mode (MCP tool call and the guard's denial of `ssh -V` in the audit log); the guard reads commands there as PowerShell, `cmd` and Git Bash lines with Windows program names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`), checked with each CLI's hook on the VM without a model run |
 | `tmux_ssh_*` | SSH in a visible session that one conversation holds at a time, prompt detection, background jobs, `su` with a password question | works on Linux (Unix targets); a takeover of the lease by the user is not built |
-| Approval gate | holds a risky command, measures its impact read-only, Cancel or Approve | works on Linux for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools, which are in progress |
+| Approval gate | holds a risky command, measures its impact read-only, Refuse or Approve | works on Linux for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools, which are in progress |
 | Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
 | Audit view | what the agents and PartnerIT did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
 | Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, pausing the agents to take the keyboard | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
@@ -524,7 +524,7 @@ the cursor, and Tab from the bar above reaches the frame, which scrolls.
 agent's working directory. Only your approval lets the repeated call through, once, for exactly that command,
 conversation and session; a session that changed since the measurement withdraws the approval. When the agent ends,
 its held commands are cancelled. A held command shows as a notification and a count on Approvals; the panel never opens
-by itself, and the keyboard starts on Cancel. Both name the agent and the server. A hold that ends without your decision
+by itself, and the keyboard starts on Refuse. Both name the agent and the server. A hold that ends without your decision
 (nobody answered in time, the agent ended, the session changed, another window decided) or before your decision arrived
 leaves a notification with the command and the reason, which stays until you close it.
 

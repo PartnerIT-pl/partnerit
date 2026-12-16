@@ -21,6 +21,7 @@ import { services } from '../services'
 import { linkAsking } from '../ssh-link'
 import { sshQuestionInView } from '../ssh-questions'
 import { errorText } from '../text'
+import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import { coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -126,8 +127,10 @@ async function send(key: string, choice: VncChoice): Promise<void> {
         </dl>
       </ScrollArea>
       <form class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
-        <div class="field">
-          <label for="vnc-prompt-field" data-testid="vnc-prompt-label">{{ fieldLabel }}</label>
+        <FormField id="vnc-prompt-field" :label="fieldLabel" label-testid="vnc-prompt-label" :note="t('vnc.prompt.neverStored')">
+          <!-- How much of the password the server reads: said before it is typed. -->
+          <template #hint><span data-testid="vnc-prompt-limit">{{ apple ? t('vnc.prompt.limitFallback') : t('vnc.prompt.limit') }}</span></template>
+          <template #default="{ describedby }">
           <input
             id="vnc-prompt-field"
             ref="field"
@@ -140,14 +143,11 @@ async function send(key: string, choice: VncChoice): Promise<void> {
             autocorrect="off"
             spellcheck="false"
             autofocus
-            aria-describedby="vnc-prompt-limit vnc-prompt-never-stored"
+            :aria-describedby="describedby"
             :disabled="busy"
           />
-          <p id="vnc-prompt-limit" class="field-hint" data-testid="vnc-prompt-limit">
-            {{ apple ? t('vnc.prompt.limitFallback') : t('vnc.prompt.limit') }}
-          </p>
-          <p id="vnc-prompt-never-stored" class="field-hint">{{ t('vnc.prompt.neverStored') }}</p>
-        </div>
+          </template>
+        </FormField>
         <div class="actions">
           <button type="button" class="btn" data-testid="vnc-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="vnc-prompt-submit" :disabled="busy">{{ t('vnc.prompt.submit') }}</button>

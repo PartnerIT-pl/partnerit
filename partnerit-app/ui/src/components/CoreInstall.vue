@@ -54,6 +54,7 @@ import {
 import { coreErrorText } from '../cores'
 import { forgetRun, installRun, listenInstall, watchRun, type StepState } from '../core-install'
 import { pickOneFile } from '../dialogs'
+import FormField from './ui/FormField.vue'
 import LoadingState from './ui/LoadingState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import PasswordQuestion from './PasswordQuestion.vue'
@@ -775,8 +776,16 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
       <p v-if="choiceErrors.choice" id="core-install-choice-error" class="field-error" role="alert" data-testid="core-install-choice-missing">
         <Icon name="alert" /><span>{{ choiceErrors.choice }}</span>
       </p>
-      <div v-if="choice === 'elevated_login'" class="field install-admin">
-        <label for="core-install-admin">{{ t(transport === 'rdp' ? 'cores.install.question.adminWindows' : 'cores.install.question.admin', { host }) }}</label>
+      <FormField
+        v-if="choice === 'elevated_login'"
+        id="core-install-admin"
+        v-slot="{ describedby, invalid }"
+        class="install-admin"
+        :label="t(transport === 'rdp' ? 'cores.install.question.adminWindows' : 'cores.install.question.admin', { host })"
+        :hint="t(transport === 'rdp' ? 'cores.install.question.adminHintWindows' : 'cores.install.question.adminHint', { host })"
+        :error="choiceErrors.admin"
+        error-testid="core-install-admin-error"
+      >
         <input
           id="core-install-admin"
           ref="adminField"
@@ -788,14 +797,12 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
           autocapitalize="none"
           autocorrect="off"
           spellcheck="false"
-          :aria-invalid="choiceErrors.admin ? true : undefined"
-          :aria-describedby="choiceErrors.admin ? 'core-install-admin-error core-install-admin-hint' : 'core-install-admin-hint'"
+          :aria-invalid="invalid"
+          :aria-describedby="describedby"
           data-testid="core-install-admin"
           @input="delete choiceErrors.admin"
         />
-        <p v-if="choiceErrors.admin" id="core-install-admin-error" class="field-error" data-testid="core-install-admin-error"><Icon name="alert" /><span>{{ choiceErrors.admin }}</span></p>
-        <p id="core-install-admin-hint" class="field-hint">{{ t(transport === 'rdp' ? 'cores.install.question.adminHintWindows' : 'cores.install.question.adminHint', { host }) }}</p>
-      </div>
+      </FormField>
     </template>
 
     <!-- The plan: the facts, where the file comes from, the person's file, and the steps with their commands. -->

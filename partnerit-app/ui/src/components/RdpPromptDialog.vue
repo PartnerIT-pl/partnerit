@@ -31,6 +31,7 @@ import { services } from '../services'
 import { linkAsking } from '../ssh-link'
 import { sshQuestionInView } from '../ssh-questions'
 import { errorText } from '../text'
+import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import { coreLabel, coreRow, coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -188,8 +189,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
         <button type="button" class="btn btn-primary" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
       </div>
       <form v-else class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
-        <div class="field">
-          <label for="rdp-prompt-field" data-testid="rdp-prompt-label">{{ t('rdp.prompt.field', { account: account(current) }) }}</label>
+        <FormField id="rdp-prompt-field" v-slot="{ describedby }" :label="t('rdp.prompt.field', { account: account(current) })" label-testid="rdp-prompt-label" :note="t('rdp.prompt.neverStored')">
           <input
             id="rdp-prompt-field"
             ref="field"
@@ -202,11 +202,10 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
             autocorrect="off"
             spellcheck="false"
             autofocus
-            aria-describedby="rdp-prompt-never-stored"
+            :aria-describedby="describedby"
             :disabled="busy"
           />
-          <p id="rdp-prompt-never-stored" class="field-hint">{{ t('rdp.prompt.neverStored') }}</p>
-        </div>
+        </FormField>
         <div class="actions">
           <button type="button" class="btn" data-testid="rdp-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="rdp-prompt-submit" :disabled="busy">{{ t('rdp.prompt.submit') }}</button>
