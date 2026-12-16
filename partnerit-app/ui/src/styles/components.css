@@ -981,19 +981,23 @@
 
 /* ---- toasts (ui-components/persistent-toast-notifications) */
 .toasts {
-  position: fixed;
-  inset: auto var(--space-3) calc(var(--space-6) + var(--space-3)) auto;
+  position: absolute;
+  inset: auto var(--space-3) var(--space-3) auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   inline-size: min(24rem, calc(100% - 2 * var(--space-3)));
-  max-block-size: calc(100% - 6rem);
+  max-block-size: calc(100% - 2 * var(--space-3));
   margin: 0;
   padding: 0;
   border: 0;
   background: transparent;
   overflow: auto;
   z-index: 30;
+}
+
+.toasts > * {
+  flex: none;
 }
 
 .toasts:empty,

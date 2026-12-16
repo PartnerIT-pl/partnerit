@@ -397,7 +397,8 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         void emit('sessions-prompts', { questions: asked })
         // On its tab the person came from the notification (its Answer), as in handover=answer.
         if (tab === 'web') {
-          await until(() => el('[data-testid=toast-handover-answer]'))
+          // The question is on screen here, so its notification goes by itself.
+          await until(() => el('[data-testid=toast-handover-answer]') || el('[data-testid=handover]'))
           el<HTMLElement>('[data-testid=toast-handover-answer]')?.click()
         }
       }
@@ -411,7 +412,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     if (q.get('handover')) {
       asked.push(question)
       void emit('sessions-prompts', { questions: asked })
-      await until(() => el('[data-testid=toast-handover]'))
+      await until(() => el('[data-testid=toast-handover]') || el('[data-testid=handover]'))
       if (q.get('handover') === 'answer') el<HTMLElement>('[data-testid=toast-handover-answer]')?.click()
       if (q.get('handovererr')) {
         await until(() => el('[data-testid=handover-grant]'))

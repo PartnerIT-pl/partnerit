@@ -55,6 +55,8 @@ watch(
     // hold is shown from its top, where the command is.
     cancel.focus({ preventScroll: true })
     if (opened) panel.scrollTop = 0
+    // Unless the panel is too low for that (800 x 600 at 200 % text, above a notification): a focused button is whole.
+    if (cancel.getBoundingClientRect().bottom > panel.getBoundingClientRect().bottom) cancel.scrollIntoView({ block: 'nearest' })
   },
   { immediate: true },
 )

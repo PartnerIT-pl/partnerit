@@ -729,10 +729,10 @@ watch(
       <ApprovalPanel />
       <SessionsPanel />
       <SyncPanel v-if="syncShown()" />
+      <ToastRegion />
     </div>
 
     <StatusBar />
-    <ToastRegion />
     <AgentStart v-if="ui.agentStartOpen" @close="ui.agentStartOpen = false" />
     <ShortcutsDialog v-if="ui.shortcutsOpen" @close="ui.shortcutsOpen = false" />
     <!-- The direct connections (design direct-connect.md 15): one dialog at a time, each keyed so it opens fresh. -->

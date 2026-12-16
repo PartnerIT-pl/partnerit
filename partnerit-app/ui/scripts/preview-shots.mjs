@@ -352,7 +352,7 @@ const LINT = `(() => {
 // heading carries) lie inside the visible part of its box and nothing covers them, as the dialog opens and scrolled to
 // either end; the focused field is not behind the row; and where content is out of view below, the dialog says so. The
 // controls are found by what they are, not by the style that keeps them in view, so the check does not depend on the
-// solution.
+// solution. And no notification lies over a control of an open side panel.
 const DIALOG_LINT = `(async () => {
   const out = []
   const name = (e) => e.dataset?.testid || e.id || (e.textContent || '').trim().slice(0, 28) || e.tagName
@@ -409,6 +409,24 @@ const DIALOG_LINT = `(async () => {
       scroller.scrollTop = at
       await frame()
     }
+  }
+  const panel = [...document.querySelectorAll('.side-panel')].find(boxed)
+  if (panel && !modal) {
+    const toasts = [...document.querySelectorAll('.toasts')].filter(boxed).map((e) => e.getBoundingClientRect())
+    const clip = panel.getBoundingClientRect()
+    for (const c of panel.querySelectorAll('button, input, select, textarea, a[href], summary')) {
+      if (!boxed(c)) continue
+      const r = c.getBoundingClientRect()
+      const top = Math.max(r.top, clip.top), bottom = Math.min(r.bottom, clip.bottom)
+      if (bottom - top > 1 && toasts.some((t) => t.left < r.right - 1 && t.right > r.left + 1 && t.top < bottom - 1 && t.bottom > top + 1)) out.push('a notification covers ' + name(c) + ' of the side panel')
+    }
+    // The notification that came last is whole, with its buttons.
+    const region = document.querySelector('.toasts')?.getBoundingClientRect()
+    for (const b of [...document.querySelectorAll('.toast')].pop()?.querySelectorAll('button') ?? []) {
+      const r = b.getBoundingClientRect()
+      if (r.top < region.top - 1 || r.bottom > region.bottom + 1) out.push('the button of the latest notification is out of view: ' + name(b))
+    }
+    if (toasts.length && clip.height < 5 * parseFloat(getComputedStyle(document.documentElement).fontSize)) out.push('the notifications leave the side panel ' + Math.round(clip.height) + ' px')
   }
   return [...new Set(out)]
 })()`
@@ -757,6 +775,10 @@ const VIEWS = [
   ['dc-person-sessions', 'person=1&panel=sessions'],
   ['dc-host-differs', 'person=1&persontab=ssh&hostdiffers=1'],
   ['dc-handover-toast', 'person=1&handover=1'],
+  // Notifications with a side panel open: none lies over the panel's controls, also when there are several.
+  ['toast-panel-approvals', 'panel=approvals&person=1&handover=1'],
+  ['toast-panel-several', 'panel=approvals&person=1&handover=1&toast=sync&tab=1'],
+  ['toast-panel-sync', 'panel=sync&person=1&handover=1'],
   ['dc-handover-tab', 'person=1&persontab=ssh&handover=answer'],
   ['dc-handover-panel', 'person=1&handover=1&panel=sessions'],
   ['dc-handover-not-ready', 'person=1&persontab=ssh&handover=answer&handovererr=command_line'],
@@ -979,8 +1001,9 @@ const CRAMPED = new Set(['sessions-control-agents', 'sessions-control-own', 'ins
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
-// Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT).
-const DIALOG = /(^|&)(dialog|connect|ask|picker|hostdialog|report|kbdelete|accessdialog)=/
+// Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT), and so are the
+// notifications over an open side panel.
+const DIALOG = /(^|&)(dialog|connect|ask|picker|hostdialog|report|kbdelete|accessdialog)=|(^|&)panel=.*&handover=/
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -3080,6 +3103,39 @@ async function keyChecks(mode, extra) {
   })
 
   // The layouts that depend on the window: a compact window puts the side panel over the work area, in view.
+  await group(mode, 'the buttons of a dialog in the smallest window', async (ok) => {
+    await setup({ width: 800, height: 600, scale: 2 })
+    for (const query of ['connect=web01', 'view=kb&kbsel=web01&accessdialog=add&accesserr=invalid', 'dialog=rdp-password', 'dialog=agent']) {
+      await open(`${query}${extra}`)
+      const hidden = []
+      let stops = 0
+      for (; stops < 24; stops++) {
+        await key('Tab')
+        await sleep(60)
+        const at = await evaluate(`(() => {
+          const e = document.activeElement, d = e?.closest('dialog')
+          if (!d) return null
+          const row = [...d.querySelectorAll('.actions')].filter((a) => a.getClientRects().length && !a.closest('.connect-empty-actions')).pop().getBoundingClientRect()
+          const r = e.getBoundingClientRect(), b = d.getBoundingClientRect()
+          const behind = !e.closest('.actions') && r.bottom > row.top + 1
+          return (e.dataset.testid || e.id || e.name) + (behind || r.top < b.top - 1 || r.bottom > b.bottom + 1 ? '!' : '')
+        })()`)
+        if (at?.endsWith('!')) hidden.push(at.slice(0, -1))
+      }
+      ok(!hidden.length, `Tab through ${query.split('&').pop()} keeps every focused control clear of the buttons`, hidden.join(', '))
+    }
+  })
+  await group(mode, 'the notification of a hand-over question', async (ok) => {
+    await open(`person=1&handover=1${extra}`)
+    ok(await shown('toast-handover'), 'is shown while the question is out of view', 'no notification')
+    await evaluate(`document.querySelector('[data-testid=toast-handover-answer]').click()`)
+    await sleep(400)
+    ok((await shown('handover')) && !(await shown('toast-handover')), 'Answer shows the question and the notification goes', 'both or none')
+    await open(`person=1&persontab=ssh&handover=1${extra}`)
+    ok((await shown('handover')) && !(await shown('toast-handover')), 'and with the question already on its tab there is none', 'the question is asked twice')
+    await open(`person=1&persontab=ssh&handover=1&view=audit${extra}`)
+    ok(await shown('toast-handover'), 'but a view over the tab keeps the notification', 'no notification')
+  })
   await group(mode, 'the compact window', async (ok) => {
     await setup({ width: 800, height: 600 })
     await open(`tab=1${extra}`)

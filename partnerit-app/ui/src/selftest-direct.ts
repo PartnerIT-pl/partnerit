@@ -393,7 +393,15 @@ export async function directCase(k: DirectKit): Promise<void> {
     if (!byId('handover-purpose')?.textContent?.includes('Read the logs of the target')) throw new Error('the question does not quote the agent\'s purpose')
     if (!byId('handover-where')?.textContent?.includes(sessionOf.ssh) && !q.textContent?.includes(sessionOf.ssh)) throw new Error('the question does not name the session')
     await waitFor('the row to say it was asked', () => inRow('ssh', 'session-person')?.dataset.state === 'requested', 10000)
-    if (!byId('toast-handover')) throw new Error('no notification of the question')
+    // Said once: by a notification while the question is out of view (further down the panel, under a view), and by the
+    // question itself once its heading is on screen, when the notification goes (HandoverQuestion.vue).
+    const onScreen = () =>
+      [...document.querySelectorAll<HTMLElement>('[data-testid=handover] .handover-title')].some((h) => {
+        const r = h.getBoundingClientRect()
+        return r.width > 0 && Boolean(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('[data-testid=handover]'))
+      })
+    if (onScreen()) await waitFor('the notification to go, with the question on screen', () => !byId('toast-handover'), 5000)
+    else if (!byId('toast-handover')) throw new Error('no notification of a question that is out of view')
     return `"${byId('handover-gets')?.textContent?.trim()}"`
   })
 

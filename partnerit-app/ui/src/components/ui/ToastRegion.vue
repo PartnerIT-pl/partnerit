@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // The notifications region (ui-components/persistent-toast-notifications): one named region at the bottom end of the
 // window, above the status bar, for toasts and for the security-key notices of ssh. Nothing here takes the keyboard.
-// Deliberate difference from the guide: the region is a fixed element, not a `popover="manual"` in the top layer, so
-// it can never be painted over the password dialog (the guide also says to keep toasts away while a modal is open).
+// Deliberate difference from the guide: the region is an ordinary element of the work area, not a `popover="manual"` in
+// the top layer, so it can never be painted over the password dialog (the guide also says to keep toasts away while a
+// modal is open). It never lies over an open side panel either: beside it, or in a narrow window under it, where the
+// panel gives up the height of the region (views.css, `--toasts-size`).
 // The announcements go through the two live regions that App.vue keeps from the start (notify.ts).
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../../api'
 import { dismiss, pauseTimers, toasts } from '../../notify'
@@ -16,6 +18,39 @@ import Icon from './Icon.vue'
 
 const { t } = useI18n()
 const empty = computed(() => !toasts.length && !services.prompts.notices.length)
+
+const region = ref<HTMLElement | null>(null)
+let sizes: ResizeObserver | null = null
+
+/** The panel learns the region's height; a control of the panel that had the keyboard in view keeps both. */
+function measure(): void {
+  const shell = region.value?.closest<HTMLElement>('.shell')
+  if (!shell) return
+  const focus = document.activeElement
+  const panel = focus?.closest('.side-panel')
+  const below = (edge: 'top' | 'bottom') => focus!.getBoundingClientRect()[edge] > panel!.getBoundingClientRect().bottom
+  const seen = panel && !below('top')
+  shell.style.setProperty('--toasts-size', `${region.value!.offsetHeight}px`)
+  if (seen && below('bottom')) focus!.scrollIntoView({ block: 'nearest' })
+}
+
+onMounted(() => {
+  if (typeof ResizeObserver !== 'function') return
+  sizes = new ResizeObserver(measure)
+  sizes.observe(region.value!)
+})
+onBeforeUnmount(() => sizes?.disconnect())
+
+// Where the region scrolls, the notification that has just come is the one in view.
+watch(
+  () => [services.prompts.notices.length, toasts.length],
+  ([notices, others], [noticesBefore, othersBefore]) => {
+    const e = region.value
+    if (e && others > othersBefore) e.scrollTop = e.scrollHeight
+    else if (e && notices > noticesBefore) e.scrollTop = 0
+  },
+  { flush: 'post' },
+)
 
 function dismissNotice(id: number, core?: string): void {
   void api.promptNoticeDismiss(id, core).catch(() => {})
@@ -41,6 +76,7 @@ function onFocusOut(e: FocusEvent): void {
 
 <template>
   <section
+    ref="region"
     class="toasts"
     role="region"
     :aria-label="t('shell.notifications')"

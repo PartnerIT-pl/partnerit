@@ -17,9 +17,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreTag } from '../cores'
+import { withdraw } from '../notify'
+import { side, view } from '../panels'
 import { answerQuestion, handover, questionKey, type HandoverQuestion } from '../person-sessions'
 import { errorText } from '../text'
-import { focusActiveTerminal } from '../workspace'
+import { focusActiveTerminal, workspace } from '../workspace'
 import { holderWords } from '../person-text'
 import Icon from './ui/Icon.vue'
 
@@ -79,6 +81,28 @@ onBeforeUnmount(() => {
     row?.querySelector<HTMLElement>('button')?.focus()
   })
 })
+
+// Its notification goes once the question itself is on screen, as the notifications of held commands go when their
+// panel opens: the same question is not asked twice. On screen means that its heading is whole and nothing lies over it
+// (a full view, or the side panel of a small window), so a question further down the Sessions panel keeps its
+// notification until the person scrolls to it.
+let sight: IntersectionObserver | null = null
+function onScreen(): void {
+  const r = heading()?.getBoundingClientRect()
+  if (!r?.width) return
+  const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+  if (at && box.value?.contains(at)) withdraw(`handover-${key.value}`)
+}
+const heading = () => box.value?.querySelector('.handover-title')
+onMounted(() => {
+  if (typeof IntersectionObserver !== 'function') return
+  sight = new IntersectionObserver((seen) => {
+    if (seen.some((e) => e.isIntersecting)) onScreen()
+  }, { threshold: 0.99 })
+  sight.observe(heading()!)
+})
+onBeforeUnmount(() => sight?.disconnect())
+watch(() => [side(), view(), workspace.activeKey], () => requestAnimationFrame(onScreen), { flush: 'post' })
 
 const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choice, props.q.share_lines_max > 0 ? share.value : 0)
 </script>

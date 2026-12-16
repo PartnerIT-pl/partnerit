@@ -3745,10 +3745,77 @@
   }
 }
 
-/* Notifications keep clear of a docked side panel (when the window is wide enough to dock it). */
+/* Notifications never lie over an open side panel: its buttons answer a held command or a question of an agent. Beside a
+   docked panel they move to its start. */
 @media (min-width: 70.01em) {
   .shell[data-side] .toasts {
     inset-inline-end: calc(var(--side-panel-size) + var(--space-3));
+  }
+}
+
+/* In a compact window the panel lies over the work area: the notifications take the start side, which stays free. */
+@media (max-width: 70em) {
+  .shell[data-side] .toasts {
+    inset-inline: var(--space-3) auto;
+    inline-size: min(24rem, calc(100% - var(--side-panel-size) - 2 * var(--space-3)));
+  }
+}
+
+/* No room for a notification beside the panel (less than 18rem): the two share the panel's column. The notifications
+   are its foot and the panel ends above them (`--toasts-size` is their height, ToastRegion.vue). At the foot, not the
+   head: what the person is about to press does not move when a notification comes. The newest one is whole, with its
+   button; a text whose button leads to all of it keeps to one line. An earlier one above it is its title until the
+   newer one is closed or answered, so the panel keeps room for its own buttons. */
+@media (max-width: 45em) {
+  .shell[data-side] .toasts {
+    inset: auto 0 0 auto;
+    gap: 0;
+    inline-size: min(var(--side-panel-size), 100%);
+    max-block-size: 58%;
+    border-block-start: var(--border-width) solid var(--border-strong);
+    background: var(--surface);
+    overscroll-behavior: contain;
+  }
+
+  .shell[data-side] .toast {
+    padding: var(--space-2) var(--space-3);
+    border-block-width: 0;
+    border-inline-end-width: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .shell[data-side] .toast + .toast {
+    border-block-start-width: var(--border-width);
+    border-block-start-color: var(--border);
+  }
+
+  .shell[data-side] .toasts > .toast:not(:last-child) > :is(.toast-text, .actions) {
+    display: none;
+  }
+
+  .shell[data-side] .toast:has(> .actions) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+
+  .shell[data-side] .toast:has(> .actions) > .toast-title {
+    grid-column: 2 / 4;
+  }
+
+  .shell[data-side] .toast:has(> .actions) > .toast-text {
+    align-self: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .shell[data-side] .toast > .toast-text + .actions {
+    grid-column: 3 / 5;
+  }
+
+  .shell[data-side] .workarea > .side-panel {
+    inset-block-end: var(--toasts-size, 0);
+    scroll-padding-block-end: var(--space-2);
   }
 }
 
