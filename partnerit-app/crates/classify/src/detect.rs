@@ -299,9 +299,8 @@ pub(crate) fn substitution_spans(t: &[char], process: bool) -> Vec<Span> {
                 }
                 continue;
             }
-            // A here-string is no heredoc, but its second `<` starts one below, so the guards do not see a substitution in it.
-            // Corrected only for the reading of outputs (`process`): which commands are held is decided elsewhere.
-            '<' if process && t[i..].starts_with(&['<', '<', '<']) => {
+            // A here-string is no heredoc, but its second `<` would start one below and hide a substitution in it.
+            '<' if t[i..].starts_with(&['<', '<', '<']) => {
                 i += 3;
                 continue;
             }
@@ -908,6 +907,7 @@ mod tests {
     fn wrappers_and_lists() {
         assert_eq!(runs("timeout 60 ssh h"), ["ssh"]);
         assert_eq!(runs("echo h | xargs -n1 ssh"), ["ssh"]);
+        assert_eq!(runs("cat <<< \"$(ssh h id)\""), ["ssh"]);
         assert_eq!(runs("sudo -u root -- scp a h:b"), ["scp"]);
         assert_eq!(runs("nohup nice -n 5 sftp h &"), ["sftp"]);
         assert_eq!(runs("ls && { partnerit-core serve; }"), ["partnerit-core"]);

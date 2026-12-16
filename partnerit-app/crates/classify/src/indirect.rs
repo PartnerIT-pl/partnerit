@@ -133,6 +133,7 @@ mod tests {
             ("timeout 60 rm -rf build", "rm -rf build@"),
             ("eval 'rm -rf build'", "rm -rf build@"),
             ("echo \"$(rm -rf build)\"", "rm -rf build@"),
+            ("cat <<< \"$(rm -rf build)\"", "rm -rf build@"),
             ("sh -c 'git reset --hard'", "git reset --hard @"),
             ("if true; then sh -c 'rm -rf a'; fi", "rm -rf a@"),
             // Paths that come from elsewhere.
