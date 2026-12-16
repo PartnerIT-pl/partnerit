@@ -428,3 +428,53 @@ SHA512: 559d3d97d85730b1636f1ddb527b5ba36292d2a77e0f0a53058ee7955b8b27cb295cece8
 Description: PartnerIT — desktop application
  (none)
 
+Package: partnerit-core
+Architecture: amd64
+Version: 0.2.7
+Priority: optional
+Section: admin
+Maintainer: PartnerIT
+Installed-Size: 212916
+Depends: libc6
+Recommends: tigervnc-standalone-server, polkitd
+Filename: v0.2.7/partnerit-core_0.2.7_amd64.deb
+Size: 44940036
+SHA256: 6fe025d09560fa9dd786cab39a69c9fae3564bce95f8c86ae2e67b6d74e40a5e
+SHA512: 392ffe229b286f8ff6753dc4f0b99d131c445f7d7ab6f5e8dcd738b35cb978b3eb1802465123f6ef57478a9244c5299462dad40b0c4af028655ebf137d588382
+Description: The PartnerIT core: pseudo-terminals, the services (SSH, RDP, VNC, web, agents,
+ the approval gate, the audit log) and the link to a window, in one program
+ The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC
+ and web sessions, agents, the approval gate, the audit log) and serves the link
+ to a PartnerIT window. The PartnerIT window needs this package; install it
+ alone on a jump host, where windows start the core over SSH (partnerit-core
+ stdio). No service is enabled.
+
+Package: partnerit
+Architecture: amd64
+Version: 0.2.7
+Priority: optional
+Maintainer: partnerit
+Installed-Size: 44970
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+Recommends: partnerit-core (= 0.2.7)
+Filename: v0.2.7/partnerit_0.2.7_amd64.deb
+Size: 14444058
+SHA256: a04f90cfcca937a8af3700895a62c84c863d225c58e1d84fb02ce05acba4b4ce
+SHA512: 4d9780dbb56912dc39599d120a954fd7cd250d75af60fe2ddfce48714b82637ecf499098c091e6ee54208a1114aa7056e79dd497cd1848fa6b83c48d570d65ca
+Description: PartnerIT — desktop application
+ (none)
+
+Package: partnerit-release
+Architecture: all
+Version: 1.1
+Priority: optional
+Section: admin
+Maintainer: PartnerIT
+Filename: apt/partnerit-release_1.1_all.deb
+Size: 2232
+SHA256: d635e8237501fed71382514a5c68da072fd7666c0d79043d589ecedeba3d64f2
+SHA512: ccb036a3efe02d90894626f8f3992158307a5874f2f6272420ce9a2d7ecab715a5c16be77d654e9eeeacb16044b5bf91cacfbdd7c1385b7b5d6c66c3f5088c97
+Homepage: https://github.com/PartnerIT-pl/partnerit
+Description: PartnerIT package repository configuration
+ Configures the PartnerIT package repository, so that the system updater installs new versions of partnerit (the window) and partnerit-core.
+
