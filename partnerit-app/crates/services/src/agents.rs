@@ -497,7 +497,8 @@ fn keep_ended(kept: &mut Vec<AgentEnded>, ended: AgentEnded) {
 
 // ---- the launches
 
-/// Options only the self-test build sets (`selftest_agent_start`): a first prompt for the CLI and a model.
+/// A first prompt for the CLI and a model: set by the self-test build (`selftest_agent_start`) and, for the prompt, by
+/// `agent_start` with an issue.
 #[derive(Debug, Clone, Default)]
 pub struct Extra {
     pub prompt: Option<String>,
@@ -1052,6 +1053,9 @@ pub struct StartRequest {
     pub directory: String,
     pub cols: u16,
     pub rows: u16,
+    /// An issue to give to the agent as its first task (`issues.rs`): the core writes the first prompt from it.
+    #[serde(default)]
+    pub issue: Option<crate::issues::IssueRef>,
 }
 
 pub fn parse_cli(s: &str) -> Result<CliKind, ApiError> {
@@ -1079,7 +1083,16 @@ pub async fn start_with(
 
 /// Starts Claude Code, Copilot CLI or Codex CLI in a new terminal of the window, guarded by the application.
 pub async fn agent_start(services: &Arc<crate::services::Services>, manager: &Manager, gate: &Gate, request: StartRequest) -> Result<AgentView, ApiError> {
-    start_with(&services, &manager, &gate, request, Extra::default()).await
+    let Some(issue) = request.issue.clone() else {
+        return start_with(&services, &manager, &gate, request, Extra::default()).await;
+    };
+    // An issue given to the agent: its first prompt names the issue and says to claim it (job-37e2.1).
+    gate.may_start_work()?;
+    let task = crate::issues::agent_task_for(services, issue).await?;
+    let extra = Extra { prompt: Some(task.prompt.clone()), ..Extra::default() };
+    let view = start_with(&services, &manager, &gate, request, extra).await?;
+    crate::issues::agent_given(services, task, &view.conversation, view.cli);
+    Ok(view)
 }
 
 /// Which agent CLIs are installed on this core and whether each is logged in under the core's account (read anew on

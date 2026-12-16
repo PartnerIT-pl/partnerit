@@ -66,6 +66,8 @@ pub struct NewIssue {
     pub priority: Option<u8>,
     pub labels: Vec<String>,
     pub parent: Option<String>,
+    /// Do not take the labels of the parent (`bd create` copies them, `host:<id>` included).
+    pub no_inherit_labels: bool,
     pub assignee: Option<String>,
     pub acceptance: Option<String>,
     pub design: Option<String>,
@@ -77,6 +79,7 @@ pub struct IssueUpdate {
     pub title: Option<String>,
     pub description: Option<String>,
     pub status: Option<String>,
+    pub issue_type: Option<String>,
     pub priority: Option<u8>,
     pub assignee: Option<String>,
     pub add_labels: Vec<String>,

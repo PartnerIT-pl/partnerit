@@ -37,13 +37,16 @@ pub mod guard;
 mod issue;
 mod journal;
 mod locate;
+pub mod place;
+pub mod queue;
 mod target;
 pub mod tool;
 
 pub use conventions::ISSUE_CONVENTIONS;
-pub use db::{Beads, Config, Database, RunOutput};
+pub use db::{Beads, ChangeHook, Config, Database, RunOutput};
 pub use error::{Captured, Error, Result};
 pub use issue::{Filter, Issue, IssueUpdate, NewIssue};
 pub use journal::{FullExport, JournalBreak, JournalEvent, JournalPrune, JournalRead, Position};
+pub use queue::{Busy, WriteQueue};
 pub use locate::{host_triple, VerifiedBd};
 pub use target::{validate_prefix, Target};

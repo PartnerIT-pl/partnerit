@@ -671,6 +671,9 @@ impl Services {
                 return None;
             }
         };
+        // The window's issue panel is told after every write (the tool's, the person's, the synchronisation's): `issues.rs`.
+        let ui = self.ui().clone();
+        beads.set_change_hook(move |revision| crate::ui::emit(&*ui, crate::issues::EVENT, serde_json::json!({ "revision": revision })));
         // The feeder reads the journals of the same databases (a clone shares them).
         if let Err(e) = partnerit_beads::tool::register_tools(host.registry(), beads.clone(), systems.clone(), audit.clone(), user) {
             eprintln!("[PartnerIT] the bd tool is not offered: {e}");

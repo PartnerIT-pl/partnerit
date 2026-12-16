@@ -624,3 +624,30 @@ fn a_system_database_is_removed_with_its_prefix_record_and_the_prefix_is_free_ag
     fx.beads.database(Target::system("0a1b2c3d-0000-4000-8000-000000000003").unwrap(), "rm").unwrap();
     assert!(fx.beads.remove_system_database("not-a-uuid").is_err());
 }
+
+#[test]
+fn the_writes_are_counted_and_told_after_the_database_is_released() {
+    let Some(fx) = Fixture::new() else { return };
+    let db = fx.db_from_template(SYSTEM_A, "wc");
+    let told = std::sync::Arc::new(Mutex::new(Vec::new()));
+    // The hook reads the database it was told about: the write lock must be free by then.
+    let (probe, seen) = (db.clone(), told.clone());
+    fx.beads.set_change_hook(move |n| {
+        probe.list(&Filter::default()).unwrap();
+        seen.lock().unwrap().push(n);
+    });
+    let before = fx.beads.changes();
+    let a = db.create(&new_issue("counted")).unwrap();
+    db.list(&Filter::default()).unwrap();
+    assert_eq!(fx.beads.changes(), before + 1, "a read is not a change");
+    // A write that `bd` refuses is not a change either.
+    assert!(db.close("wc-doesnotexist", "x").is_err());
+    assert_eq!(fx.beads.changes(), before + 1);
+    db.note(&a.id, "a note").unwrap();
+    db.run(&argv(&["comment", "--", &a.id, "a comment"])).unwrap();
+    assert_eq!(fx.beads.changes(), before + 3);
+    assert_eq!(*told.lock().unwrap(), vec![before + 1, before + 2, before + 3]);
+    // A clone of the library shares the count and the hook.
+    let clone = fx.beads.clone();
+    assert_eq!(clone.changes(), before + 3);
+}

@@ -4,7 +4,10 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, RwLock,
+    },
     time::Duration,
 };
 
@@ -18,6 +21,7 @@ use crate::{
     guard,
     issue::{parse_issues, Filter, Issue, IssueUpdate, NewIssue},
     locate::VerifiedBd,
+    queue::WriteQueue,
     target::{validate_issue_id, validate_prefix, Target},
 };
 
@@ -64,7 +68,16 @@ struct Inner {
     states: Mutex<HashMap<Target, Arc<DbState>>>,
     /// Serialises creation of databases, so two systems cannot take the same prefix at the same moment.
     init_lock: Mutex<()>,
+    /// The write queue of the whole root (see [`crate::queue`]).
+    queue: WriteQueue,
+    /// Counts the successful writes of this process (`bd` commands that changed a database, deletions of a database).
+    changes: AtomicU64,
+    /// Told the new count after each of them.
+    on_change: RwLock<Option<ChangeHook>>,
 }
+
+/// What [`Beads::set_change_hook`] takes.
+pub type ChangeHook = Arc<dyn Fn(u64) + Send + Sync>;
 
 /// The set of databases below one data root.
 #[derive(Clone)]
@@ -80,13 +93,48 @@ impl Beads {
         exec::prepare_home(&home)?;
         let process = Process { bd, home, actor: config.actor, timeout: config.timeout };
         Ok(Self {
-            inner: Arc::new(Inner { root, process, states: Mutex::new(HashMap::new()), init_lock: Mutex::new(()) }),
+            inner: Arc::new(Inner {
+                root,
+                process,
+                states: Mutex::new(HashMap::new()),
+                init_lock: Mutex::new(()),
+                queue: WriteQueue::default(),
+                changes: AtomicU64::new(0),
+                on_change: RwLock::new(None),
+            }),
         })
     }
 
     /// The canonical data root.
     pub fn root(&self) -> &Path {
         &self.inner.root
+    }
+
+    /// The write queue of the root: the tool `bd` and the person's commands take their turn on it before they write, so
+    /// that one database has one writer at a time and the turns come in arrival order.
+    pub fn queue(&self) -> &WriteQueue {
+        &self.inner.queue
+    }
+
+    /// How many writes this process has made to the databases of the root (every handle and clone counts). A reader
+    /// that remembers it knows whether something changed since; it is not stored and starts at 0 with the process.
+    pub fn changes(&self) -> u64 {
+        self.inner.changes.load(Ordering::SeqCst)
+    }
+
+    /// `hook` is called with the new count after every write that succeeded, from the thread that wrote, after the
+    /// database was released. It must be quick (an event to the window) and must not write to the databases. Replaces
+    /// the earlier hook. The hook is shared by every clone of this value.
+    pub fn set_change_hook(&self, hook: impl Fn(u64) + Send + Sync + 'static) {
+        *self.inner.on_change.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(hook));
+    }
+
+    fn note_change(inner: &Inner) {
+        let n = inner.changes.fetch_add(1, Ordering::SeqCst) + 1;
+        let hook = inner.on_change.read().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(hook) = hook {
+            hook(n);
+        }
     }
 
     /// A handle for the database of `target` whose issue prefix is `prefix` (chosen by the user). Nothing is
@@ -149,6 +197,8 @@ impl Beads {
         }
         fs::remove_dir_all(&dir).map_err(|e| io_err(format!("cannot remove {}", dir.display()), e))?;
         self.inner.states.lock().expect("states lock").remove(&target);
+        drop(_turn);
+        Self::note_change(&self.inner);
         Ok(true)
     }
 
@@ -296,6 +346,9 @@ impl Database {
             validate_issue_id(parent)?;
             a.push(format!("--parent={parent}"));
         }
+        if new.no_inherit_labels {
+            a.push("--no-inherit-labels".into());
+        }
         self.typed_one("create", a, true)
     }
 
@@ -338,6 +391,7 @@ impl Database {
         opt(&mut a, "title", &change.title);
         opt(&mut a, "description", &change.description);
         opt(&mut a, "status", &change.status);
+        opt(&mut a, "type", &change.issue_type);
         opt(&mut a, "assignee", &change.assignee);
         opt(&mut a, "append-notes", &change.append_notes);
         if let Some(p) = change.priority {
@@ -431,9 +485,15 @@ impl Database {
 
     /// A write: waits for its turn, creates the database when this is the first write, runs.
     pub(crate) fn write(&self, args: &[String]) -> Result<RawOutput> {
-        let _turn = self.state.lock.write().expect("database lock");
-        self.ensure_initialized()?;
-        self.exec(args, false)
+        let raw = {
+            let _turn = self.state.lock.write().expect("database lock");
+            self.ensure_initialized()?;
+            self.exec(args, false)?
+        };
+        if raw.code == Some(0) {
+            Beads::note_change(&self.inner);
+        }
+        Ok(raw)
     }
 
     /// A read: shares the lock with other reads, never runs together with a write.

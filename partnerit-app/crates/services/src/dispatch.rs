@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, display, handover, inbox, kb_view, notes, rdp, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
+use crate::{access, access_probe, agents, audit_view, display, handover, inbox, issues, kb_view, notes, rdp, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -182,6 +182,17 @@ pub const COMMANDS: &[&str] = &[
     "incident_confirm",
     "incident_dismiss",
     "incident_reopen",
+    "issues_list",
+    "issues_counts",
+    "issues_revision",
+    "issue_show",
+    "issue_create",
+    "issue_update",
+    "issue_comment",
+    "issue_close",
+    "issue_reopen",
+    "issue_dep_add",
+    "issue_dep_remove",
 ];
 
 /// What the commands act on.
@@ -1029,6 +1040,21 @@ impl Commands {
                 let a: A = args(raw)?;
                 done(inbox::incident_reopen(s, &a.id, &a.decided_at))
             }
+            // ---- the issues of all systems
+            "issues_list" => done(issues::issues_list(s, args(raw)?).await),
+            "issues_counts" => done(issues::issues_counts(s).await),
+            "issues_revision" => done(issues::issues_revision(s).await),
+            "issue_show" => {
+                let a: issues::IssueRef = args(raw)?;
+                done(issues::issue_show(s, a.target, a.id).await)
+            }
+            "issue_create" => done(issues::issue_create(s, args(raw)?).await),
+            "issue_update" => done(issues::issue_update(s, args(raw)?).await),
+            "issue_comment" => done(issues::issue_comment(s, args(raw)?).await),
+            "issue_close" => done(issues::issue_close(s, args(raw)?).await),
+            "issue_reopen" => done(issues::issue_reopen(s, args(raw)?).await),
+            "issue_dep_add" => done(issues::issue_dep_add(s, args(raw)?).await),
+            "issue_dep_remove" => done(issues::issue_dep_remove(s, args(raw)?).await),
             _ => Err(ApiError::new("unknown_command")),
         }
     }
@@ -1069,9 +1095,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 150);
+        assert_eq!(COMMANDS.len(), 161);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 150);
+        assert_eq!(unique.len(), 161);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

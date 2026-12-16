@@ -53,22 +53,17 @@
 //!
 //! None to port: the PP practice runs `bd` in the shell. Here the shell is closed and every write passes this one door.
 
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use partnerit_audit::{Context, Event, Reach, Reached, SecretFormat, SecretRoute, Writer};
 use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
 use serde_json::{json, Map, Value};
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::{
     allow,
     db::{Beads, RunOutput},
     error::Error,
+    queue::Busy,
     target::Target,
 };
 
@@ -76,8 +71,8 @@ use crate::{
 pub const TOOL_NAME: &str = "bd";
 
 /// Most items in `args`, and most bytes of all items together.
-const MAX_ARGS: usize = 64;
-const MAX_ARGS_BYTES: usize = 64 * 1024;
+pub const MAX_ARGS: usize = 64;
+pub const MAX_ARGS_BYTES: usize = 64 * 1024;
 
 /// Tuning of the tool.
 #[derive(Debug, Clone)]
@@ -109,29 +104,11 @@ pub fn area_prefix(area: &str) -> String {
     p
 }
 
-/// One async lock per database directory: the write queue across conversations. `tokio`'s mutex is fair, so waiting
-/// writers get their turn in arrival order.
-#[derive(Default)]
-pub(crate) struct WriteQueue {
-    locks: Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
-}
-
-pub(crate) struct Busy;
-
-impl WriteQueue {
-    /// Waits for the turn on `dir`; the returned guard holds it.
-    pub(crate) async fn enter(&self, dir: &Path, wait: Duration) -> Result<OwnedMutexGuard<()>, Busy> {
-        let lock = self.locks.lock().unwrap_or_else(|p| p.into_inner()).entry(dir.to_path_buf()).or_default().clone();
-        tokio::time::timeout(wait, lock.lock_owned()).await.map_err(|_| Busy)
-    }
-}
-
 struct Tool {
     beads: Beads,
     systems: Arc<partnerit_systems::Registry>,
     audit: Arc<Writer>,
     user_id: Option<String>,
-    queue: WriteQueue,
     options: Options,
 }
 
@@ -158,7 +135,7 @@ pub fn register_tools_with(
     user_id: Option<String>,
     options: Options,
 ) -> Result<(), RegistryError> {
-    let tool = Arc::new(Tool { beads, systems, audit, user_id, queue: WriteQueue::default(), options });
+    let tool = Arc::new(Tool { beads, systems, audit, user_id, options });
     let handler: ToolHandler = Arc::new(move |ctx, args| {
         let tool = tool.clone();
         Box::pin(async move { tool.call(ctx, args).await })
@@ -363,7 +340,7 @@ impl Tool {
 
         // 5. Run: a write waits for its turn, a read does not.
         let output = if write {
-            let guard = self.queue.enter(db.dir(), self.options.write_wait).await.map_err(|Busy| {
+            let guard = self.beads.queue().enter(db.dir(), self.options.write_wait).await.map_err(|Busy| {
                 fail(
                     "busy",
                     format!(
@@ -425,14 +402,12 @@ impl Tool {
     /// An issue of a system (or of an area) is tied only to a host of that system (of a system of that area).
     fn check_place(&self, host: &partnerit_systems::Host, target: &Target) -> Result<(), ToolError> {
         let all = self.systems.systems();
-        let (shown, systems): (String, Vec<_>) = match target {
+        let shown = match target {
             Target::General => return Ok(()),
-            Target::System(id) => (
-                all.iter().find(|s| s.id == *id).map_or_else(|| "this system".into(), |s| format!("the system {}", s.prefix)),
-                all.iter().filter(|s| s.id == *id).collect(),
-            ),
-            Target::Area(area) => (format!("a system of the area {area}"), all.iter().filter(|s| s.area.as_deref() == Some(area.as_str())).collect()),
+            Target::System(id) => all.iter().find(|s| s.id == *id).map_or_else(|| "this system".into(), |s| format!("the system {}", s.prefix)),
+            Target::Area(area) => format!("a system of the area {area}"),
         };
+        let systems = crate::place::systems_of(&all, target);
         if systems.iter().any(|s| host.systems.contains(&s.id)) {
             return Ok(());
         }
@@ -770,34 +745,5 @@ mod tests {
             let p = area_prefix(a);
             crate::validate_prefix(&p).unwrap_or_else(|e| panic!("{a}: {p}: {e}"));
         }
-    }
-
-    #[tokio::test]
-    async fn writes_to_one_directory_run_in_arrival_order_and_a_long_wait_is_busy() {
-        let q = Arc::new(WriteQueue::default());
-        let dir = PathBuf::from("/x/db-a");
-        let first = q.enter(&dir, Duration::from_secs(1)).await.ok().unwrap();
-        // Another directory does not wait.
-        assert!(q.enter(Path::new("/x/db-b"), Duration::from_millis(50)).await.is_ok());
-        // The same directory: busy after the bound.
-        assert!(q.enter(&dir, Duration::from_millis(50)).await.is_err());
-        // Arrival order: waiters get the turn one by one in the order they came.
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let mut tasks = Vec::new();
-        for i in 0..5 {
-            let (q, dir, order) = (q.clone(), dir.clone(), order.clone());
-            tasks.push(tokio::spawn(async move {
-                let g = q.enter(&dir, Duration::from_secs(10)).await.ok().unwrap();
-                order.lock().unwrap().push(i);
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                drop(g);
-            }));
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        drop(first);
-        for t in tasks {
-            t.await.unwrap();
-        }
-        assert_eq!(*order.lock().unwrap(), vec![0, 1, 2, 3, 4]);
     }
 }
