@@ -3414,16 +3414,20 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+}
+
+.hold-cluster-name {
   min-inline-size: 0;
   font-weight: var(--weight-strong);
   overflow-wrap: anywhere;
 }
 
-.hold-doubt {
+.hold .hold-doubt {
   display: flex;
   gap: var(--space-1);
   align-items: flex-start;
-  font-weight: 400;
+  /* Under the cluster's name, not under its icon. */
+  margin-inline-start: calc(1em + var(--space-2));
 }
 
 .hold-doubt > .icon {
@@ -3505,6 +3509,21 @@
   }
 
   .hold > .entry-line {
+    order: 1;
+  }
+
+  /* A command for a cluster: the agent, the cluster and whether it is production, then the command. Where the command
+     would run and the doubt about the cluster's name come right after it: the buttons must not be in view without it. */
+  .hold > .hold-cluster {
+    display: contents;
+  }
+
+  .hold > .hold-cluster > .hold-where {
+    order: 0;
+  }
+
+  .hold > .hold-cluster > .hold-doubt,
+  .hold-on-cluster > .hold-from {
     order: 1;
   }
 

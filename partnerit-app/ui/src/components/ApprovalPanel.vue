@@ -154,6 +154,7 @@ function showTab(tab: Tab): void {
       v-for="h in services.holds"
       :key="itemKey(h.view.core, h.view.id)"
       class="entry hold"
+      :class="{ 'hold-on-cluster': clusters(h.view).length > 0 }"
       data-testid="hold"
       :data-id="h.view.id"
       :data-core="h.view.core"
@@ -170,7 +171,7 @@ function showTab(tab: Tab): void {
         <span class="hold-agent" data-testid="hold-agent">{{ h.view.asker ? holderWords(t, h.view.asker, h.view.core) : t('approvals.agentUnknown') }}</span>
         <button v-if="tabToShow(h.view)" type="button" class="btn btn-sm" data-testid="hold-agent-show" @click="showTab(tabToShow(h.view)!)">{{ t('prompt.toast.showTab') }}</button>
       </div>
-      <p class="hold-where">
+      <p class="hold-where hold-from">
         <Icon :name="ORIGIN_ICON[h.view.origin.kind]" />
         <span class="hold-origin" data-testid="hold-origin">
           <span>{{ originParts(t, h.view.origin).label }}</span>{{ ' ' }}<code v-if="originParts(t, h.view.origin).detail">{{ originParts(t, h.view.origin).detail }}</code>
@@ -178,12 +179,12 @@ function showTab(tab: Tab): void {
       </p>
       <!-- The cluster or the cloud account it acts on (job-iwj4.5): the name, its systems, production and any doubt about the
            name, in full strength: approving on the wrong cluster is the mistake this panel is for. -->
-      <div v-for="(c, i) in clusters(h.view)" :key="`c${i}`" class="hold-where" data-testid="hold-cluster" :data-known="c.known" :data-production="c.production || undefined">
-        <Icon :name="c.account ? 'cloud' : 'cluster'" />
-        <span class="hold-cluster">
-          <span><StatusBadge v-if="c.production" tone="warning" icon="alert" data-testid="hold-production">{{ t('targets.production.badge') }}</StatusBadge> {{ c.what }}</span>
-          <span v-if="c.doubt || !c.known" class="hold-doubt" data-testid="hold-cluster-doubt"><Icon name="alert" /><span>{{ c.doubt || t('approvals.cluster.unknownDo') }}</span></span>
-        </span>
+      <div v-for="(c, i) in clusters(h.view)" :key="`c${i}`" class="hold-cluster" data-testid="hold-cluster" :data-known="c.known" :data-production="c.production || undefined">
+        <p class="hold-where">
+          <Icon :name="c.account ? 'cloud' : 'cluster'" />
+          <span class="hold-cluster-name"><StatusBadge v-if="c.production" tone="warning" icon="alert" data-testid="hold-production">{{ t('targets.production.badge') }}</StatusBadge> {{ c.what }}</span>
+        </p>
+        <p v-if="c.doubt || !c.known" class="hold-doubt" data-testid="hold-cluster-doubt"><Icon name="alert" /><span>{{ c.doubt || t('approvals.cluster.unknownDo') }}</span></p>
       </div>
       <!-- The core that holds the command, when holds name their core (cores.ts `coreTag`): the decision goes there. -->
       <p v-if="coreTag(t, h.view.core)" class="hold-where" data-testid="hold-core" :data-core="h.view.core">

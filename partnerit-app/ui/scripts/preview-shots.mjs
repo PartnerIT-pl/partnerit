@@ -2152,7 +2152,7 @@ async function keyChecks(mode, extra) {
     await sleep(200)
     ok((await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'approval_decide').length`)) === 2, 'and Enter typed in the terminal decides nothing', 'a decision was sent')
     await setup({ width: 800, height: 600, scale: 2 })
-    for (const [lang, holds] of [['en', '1'], ['pl', '1'], ['en', 'web'], ['pl', 'web']]) {
+    for (const [lang, holds] of [['en', '1'], ['pl', '1'], ['en', 'web'], ['pl', 'web'], ['en', 'cluster'], ['pl', 'cluster'], ['en', 'clusters'], ['pl', 'clusters']]) {
       await open(`panel=approvals&holds=${holds}&lang=${lang}${extra}`)
       await waitFor(`document.activeElement?.dataset.testid === 'hold-cancel'`, 4000).catch(() => {})
       const out = await evaluate(`(() => {
@@ -2160,12 +2160,17 @@ async function keyChecks(mode, extra) {
         const box = (id) => document.querySelector('[data-testid=' + id + ']').getBoundingClientRect()
         const decision = document.querySelector('.hold-decision').getBoundingClientRect(), command = box('hold-command')
         const bad = []
-        for (const id of ['hold-agent', 'hold-origin']) if (box(id).top < p.top || box(id).bottom > decision.top) bad.push(id)
+        const cluster = document.querySelector('[data-testid=hold-cluster]')
+        // For a cluster its name and whether it is production stand before the command, the address of the core after it.
+        for (const id of cluster ? ['hold-agent', cluster.dataset.production ? 'hold-production' : 'hold-agent'] : ['hold-agent', 'hold-origin']) if (box(id).top < p.top || box(id).bottom > decision.top) bad.push(id)
+        for (const n of document.querySelectorAll('[data-testid=hold]:first-of-type .hold-cluster-name')) if (n.getBoundingClientRect().bottom > command.top) bad.push('the name of the cluster')
+        const doubt = document.querySelector('[data-testid=hold-cluster-doubt]')?.getBoundingClientRect()
+        if (doubt && doubt.top < command.bottom) bad.push('hold-cluster-doubt stands before the command')
         if (command.top + 24 > decision.top) bad.push('hold-command')
         for (const id of ['hold-summary', 'hold-cancel', 'hold-approve']) if (!box(id).height || box(id).bottom > p.bottom + 1) bad.push(id)
         return bad.join()
       })()`)
-      ok(!out, `800 x 600 at 200 % (${lang}${holds === 'web' ? ', a web action' : ''}): the agent, the address, the command's start, the impact and the buttons are in view together`, out)
+      ok(!out, `800 x 600 at 200 % (${lang}${{ 1: '', web: ', a web action', cluster: ', a cluster', clusters: ', two clusters' }[holds]}): the agent, the address, the command's start, the impact and the buttons are in view together`, out)
     }
     await setup({})
   })
