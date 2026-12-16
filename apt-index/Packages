@@ -449,6 +449,27 @@ Description: The PartnerIT core: pseudo-terminals, the services (SSH, RDP, VNC, 
  alone on a jump host, where windows start the core over SSH (partnerit-core
  stdio). No service is enabled.
 
+Package: partnerit-core
+Architecture: arm64
+Version: 0.2.7
+Priority: optional
+Section: admin
+Maintainer: PartnerIT
+Installed-Size: 195504
+Depends: libc6
+Recommends: tigervnc-standalone-server, polkitd
+Filename: v0.2.7/partnerit-core_0.2.7_arm64.deb
+Size: 38736612
+SHA256: 1bd0778293e3bbdd9bc922c60bd357c9429e6cd7b4a1f303b19c1673ebcd81ff
+SHA512: be8459467f0ac2b04d5c2ecdce0f7afd5e19914fbba6d4508d59f2fa25ef1e076c67f603d580f458ff796fe54c9fc57c034dc0c7f3c4271cf411039fc6c12d2f
+Description: The PartnerIT core: pseudo-terminals, the services (SSH, RDP, VNC, web, agents,
+ the approval gate, the audit log) and the link to a window, in one program
+ The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC
+ and web sessions, agents, the approval gate, the audit log) and serves the link
+ to a PartnerIT window. The PartnerIT window needs this package; install it
+ alone on a jump host, where windows start the core over SSH (partnerit-core
+ stdio). No service is enabled.
+
 Package: partnerit
 Architecture: amd64
 Version: 0.2.7
@@ -461,6 +482,21 @@ Filename: v0.2.7/partnerit_0.2.7_amd64.deb
 Size: 14444058
 SHA256: a04f90cfcca937a8af3700895a62c84c863d225c58e1d84fb02ce05acba4b4ce
 SHA512: 4d9780dbb56912dc39599d120a954fd7cd250d75af60fe2ddfce48714b82637ecf499098c091e6ee54208a1114aa7056e79dd497cd1848fa6b83c48d570d65ca
+Description: PartnerIT — desktop application
+ (none)
+
+Package: partnerit
+Architecture: arm64
+Version: 0.2.7
+Priority: optional
+Maintainer: partnerit
+Installed-Size: 41488
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+Recommends: partnerit-core (= 0.2.7)
+Filename: v0.2.7/partnerit_0.2.7_arm64.deb
+Size: 14500502
+SHA256: a20c08996de707cb0f7502d85e500dea5a13d26e106596fc1a19158c48d9eb7c
+SHA512: b60d8ae72741dc08d5484bdbf7e42a261fc5a853859ea81b0b7bea11428d6f5df1b598d5a3820535ffa57b350afc9e6f26c410b8128a7db117abbc99ea6e4187
 Description: PartnerIT — desktop application
  (none)
 
