@@ -255,7 +255,7 @@
 }
 
 /* ---- tabs (ui-components/tabs, the "smaller inactive tabs" overflow): one row that never wraps. Inactive tabs give up
-   width down to a minimum, the selected tab keeps its whole title, and past that the strip scrolls: the selected tab is
+   width down to a minimum, the selected tab keeps its whole title up to a cap, and past that the strip scrolls: the selected tab is
    scrolled into view, Ctrl+Page Up/Down walk the tabs and the wheel moves the strip, so its scrollbar is not drawn. */
 .tabstrip {
   display: flex;
@@ -353,15 +353,21 @@
   }
 }
 
-/* The selected tab is as wide as its content (it does not shrink with the others), but never wider than the strip: a
-   long title with a mark, at a large text size, ellipsizes its title rather than push the close button out of view. */
+/* The selected tab is as wide as its content (it does not shrink with the others), up to a cap: 20rem, and in a narrow
+   strip 70 % of it, so the other tabs stay reachable beside it whatever its session is called. Never less than 10rem
+   (the strip's floor, views.css), where its icon, mark and close button fit. Past the cap the title is cut, not they. */
 .tab[data-selected='true'] {
   flex-shrink: 0;
   min-inline-size: 0;
-  max-inline-size: 100%;
+  max-inline-size: min(20rem, max(10rem, 70%), 100%);
   border-color: var(--border);
   background: var(--term-bg);
   color: var(--text);
+}
+
+/* The words of its mark need room beside the title. */
+.tab[data-selected='true'][data-flagged='true'] {
+  max-inline-size: min(20rem, max(10rem, 85%), 100%);
 }
 
 /* The selected tab is marked by shape as well as colour: a bar on its top edge, drawn as a border so that forced
@@ -401,6 +407,28 @@
   min-inline-size: 0;
   overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* A long title of the selected tab is cut in its middle: sessions on one host or of one kind share the start of their
+   names ("user-web-…") and differ at the end. The other tabs, often too narrow for both parts, are cut at the end. */
+.tab[data-selected='true'] .tab-title:has(> .tab-title-end) {
+  display: flex;
+  white-space: pre;
+}
+
+.tab[data-selected='true'] .tab-title-start {
+  flex: 1 1000 auto;
+  min-inline-size: 3ch;
+  max-inline-size: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab[data-selected='true'] .tab-title-end {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 

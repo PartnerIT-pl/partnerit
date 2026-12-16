@@ -50,6 +50,7 @@
 //   ended=1               five commands that no longer wait for approval, one of each way to end (`approvals_ended`)
 //   tabs=many             eight more terminals, to see the tab strip overflow
 //   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
+//   tabs=long             three tabs and one more with a long session name: longtab=web (default)|rdp|vnc|view|ssh
 //   tab=last              the tab opened last is shown (with tabs=mixed: the view of ai-127-0-0-1-vnc-5902)
 //   agentcli=codex|opencode|pi  the third tab (tab=3, Copilot CLI by default) is an agent of that CLI; the agenterror=
 //                         and agent= cases below that name the Copilot tab apply to it, and its incident (the
@@ -207,7 +208,7 @@ import { itemKey } from '../cores'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
 import { trackInputModality } from '../input-modality'
-import { openAgentTab, openDesktopTab, openSessionTab, workspace, activate } from '../workspace'
+import { openAgentTab, openDesktopTab, openPersonView, openSessionTab, workspace, activate } from '../workspace'
 import { openSide, showView, ui } from '../panels'
 import { downloadKey, files as fileStore, transferKey } from '../files'
 import DisplayWindow from '../components/DisplayWindow.vue'
@@ -1385,6 +1386,15 @@ async function workspaceScenario(): Promise<void> {
     openDesktopTab('ai-build-01-vnc-5901', 'vnc')
     openTab()
     openSessionTab('ai-127-0-0-1-vnc-5902')
+  }
+  if (q.get('tabs') === 'long') {
+    openTab()
+    openDesktopTab('user-web-storage-administration-panel-prod-01-8006', 'web')
+    const name = 'storage-administration-panel-prod-02-8006-2'
+    const kind = q.get('longtab') ?? 'web'
+    if (kind === 'view') openSessionTab(`ai-ssh-${name}`)
+    else if (kind === 'ssh') openPersonView(`user-${name}`, 'storage.example.test', shownCore())
+    else openDesktopTab(`user-${kind}-${name}`, kind as 'web' | 'rdp' | 'vnc')
   }
   await nextTick()
   const last = Math.max(...workspace.tabs.map((t) => t.key), ...workspace.desktops.map((t) => t.key))

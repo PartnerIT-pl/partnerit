@@ -83,6 +83,13 @@ const title = (tab: AnyTab) =>
         : tab.agent
           ? t(`agent.cli.${tab.agent}`)
           : t('terminal.tabTitle', { n: tab.number })
+/** A long title in two parts: the end is the last eight characters of the name with what the title adds in brackets. */
+function longTitle(tab: AnyTab): { start: string; end: string } | null {
+  const whole = title(tab)
+  if (whole.length <= 24) return null
+  const m = /^(.+?)(.{8}(?: \([^()]{1,16}\))?)$/u.exec(whole)
+  return m ? { start: m[1], end: m[2] } : null
+}
 const iconOf = (tab: AnyTab): IconName =>
   isDesktop(tab) ? (tab.kind === 'web' ? 'globe' : tab.kind === 'display' ? 'appWindow' : 'monitor') : tab.view ? 'eye' : tab.agent ? 'agent' : 'terminal'
 /** The CLI of an agent's tab, whose mark stands in place of the agent icon (cli-marks.ts); the name says it as text. */
@@ -521,7 +528,13 @@ watch(
           >
             <CliMark v-if="agentCliOf(tab)" :cli="agentCliOf(tab)!" />
             <Icon v-else :name="iconOf(tab)" />
-            <span class="tab-title" data-testid="tab-title">{{ title(tab) }}</span>
+            <!-- A long title comes in two parts, so the selected tab can cut its middle (components.css); assistive
+                 technology gets the whole name in one piece. -->
+            <template v-if="longTitle(tab)">
+              <span class="visually-hidden">{{ title(tab) }}</span>
+              <span class="tab-title" aria-hidden="true" data-testid="tab-title"><span class="tab-title-start">{{ longTitle(tab)!.start }}</span><span class="tab-title-end">{{ longTitle(tab)!.end }}</span></span>
+            </template>
+            <span v-else class="tab-title" data-testid="tab-title">{{ title(tab) }}</span>
             <!-- The tab's core, when tabs name their core (cores.ts `coreTag`): a quiet second part of the name. -->
             <!-- A web tab whose browser runs on this computer: a word, never colour alone. -->
             <span v-if="localBrowser(tab)" class="tab-local" :data-testid="`tab-local-${tab.key}`"><span class="visually-hidden">, {{ t('web.local.tabLabel') }}</span><span aria-hidden="true">{{ t('web.local.tab') }}</span></span>
