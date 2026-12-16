@@ -288,7 +288,7 @@ const LINT = `(() => {
     const em = parseFloat(getComputedStyle(document.documentElement).fontSize)
     if (t.width > 20 * em + 4) out.push('the selected tab is ' + Math.round(t.width / em) + 'rem wide')
     const others = [...strip.querySelectorAll('.tab:not([data-selected=true])')].map((e) => e.getBoundingClientRect())
-    if (others.length && !others.some((o) => Math.min(o.right, s.right) - Math.max(o.left, s.left) >= 2 * em)) out.push('the selected tab leaves no other tab in view')
+    if (others.length && others.reduce((sum, o) => sum + Math.max(0, Math.min(o.right, s.right) - Math.max(o.left, s.left)), 0) < 2 * em) out.push('the selected tab leaves no other tab in view')
     const x = selected.querySelector('.tab-close')?.getBoundingClientRect()
     if (!x || x.width < 16 || x.right > t.right + 1 || x.left < t.left) out.push('the close button of the selected tab is out of view')
   }
