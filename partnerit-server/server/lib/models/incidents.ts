@@ -2,7 +2,7 @@
 //
 // Items of the `incidents` stream (the application's crates/feed/src/incidents.rs):
 //   kind "incident"        the record: id, who{user,conversation}, where{system,host,session}, detected_at, route, rule,
-//                          secret_type, location{origin{kind,tool,...}}, reached{model,host,disk}, state{state:"open"}, occurrences
+//                          secret_type, location{origin{kind,tool,...}}, reached{model,host,disk}, state{state:"open"}, occurrences, format
 //   kind "incident_state"  a decision: incident_id, state{state:"confirmed"|"dismissed", by, at}
 // The newest state item wins, by number (numbers rise per device). The record never holds the secret; only identifiers,
 // the rule name and the places are read here, and a marker, a correlation key and a location offset are not kept.
@@ -12,6 +12,12 @@ import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
 export type IncidentRow = typeof incident.$inferInsert & { number: number; stateNumber: number }
 
 export const INCIDENT_STATES = ['open', 'confirmed', 'dismissed'] as const
+
+/** Whether the secret can be a real token, by its format alone (the application's crates/secrets/src/format.rs). A hint: it never changes the state. */
+export const SECRET_FORMATS = ['valid', 'invalid', 'expired', 'unknown'] as const
+
+/** Null when the item says nothing (older applications) or a value this version does not know. */
+const formatOf = (value: unknown): string | null => (SECRET_FORMATS as readonly unknown[]).includes(value) ? (value as string) : null
 
 function stateOf(value: unknown): { state: string; by: string | null; at: Date | null } {
   const raw = isRecord(value) ? value.state : value
@@ -60,6 +66,7 @@ export function foldIncident(previous: IncidentRow | undefined, item: ModelItem)
       reachModel: reach(p.reached, 'model'),
       reachHost: reach(p.reached, 'host'),
       reachDisk: reach(p.reached, 'disk'),
+      format: formatOf(p.format),
       rejectedRule: null,
     })
   }

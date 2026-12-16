@@ -4,10 +4,11 @@
 //! Fields (the plan's list): who (user, conversation), where (system, host, session), when, path ([`Route`]), rule
 //! and type, location (tool call or stream, line and byte offset of the marker in the *redacted* text, never an
 //! excerpt of the original), reach (model, host, disk; [`Reach::Unknown`] is a value), state (open, then confirmed or
-//! dismissed with who and when), and the correlation key ([`CorrelationKey`]: the context's keyed hash, which groups
+//! dismissed with who and when), format ([`SecretFormat`]: whether the value can be a real token), and the correlation key
+//! ([`CorrelationKey`]: the context's keyed hash, which groups
 //! the same secret within one redaction context and cannot be reversed or compared across contexts or devices).
 
-use partnerit_audit::{ConversationId, Reach, Reached, SecretRoute};
+use partnerit_audit::{ConversationId, Reach, Reached, SecretFormat, SecretRoute};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -150,6 +151,10 @@ pub struct Incident {
     /// secret printed a hundred times is one incident, not a hundred; records without it read as 1.
     #[serde(default = "one")]
     pub occurrences: u32,
+    /// Whether the value can be a real token of its type, by its format alone, when it was detected. Only a hint for the
+    /// person who decides: it never changes the state. Records without it read as [`SecretFormat::Unknown`].
+    #[serde(default)]
+    pub format: SecretFormat,
 }
 
 fn one() -> u32 {
@@ -189,6 +194,7 @@ impl Incident {
             state: State::Open,
             correlation: Some(hit.correlation.clone()),
             occurrences: 1,
+            format: hit.format,
         }
     }
 
@@ -209,6 +215,7 @@ impl Incident {
             state: State::Open,
             correlation,
             occurrences: 1,
+            format: secret.format,
         }
     }
 
@@ -240,6 +247,7 @@ impl Incident {
             position: self.location.offset.unwrap_or(0),
             length: 0,
             reached: self.reached,
+            format: Some(self.format),
         }
     }
 }

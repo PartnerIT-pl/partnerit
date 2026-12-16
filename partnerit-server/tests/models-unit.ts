@@ -92,6 +92,12 @@ check(foldIncident(undefined, item('incidents', 6, 'incident_state', 'inc-fake-3
 check(foldIncident(undefined, item('incidents', 7, 'incident', null, null, { rejectedRule: 'jwt_value' })) === null, 'a refused item whose identifier was dropped stores nothing')
 const oldShape = foldIncident(undefined, item('incidents', 8, null, 'inc-fake-4', { incident_id: 'inc-fake-4', state: 'open' }))
 check(oldShape?.state === 'open' && oldShape.rule === null, 'a payload with a plain-text state is read')
+const formatOf = (value: unknown) => foldIncident(undefined, item('incidents', 10, 'incident', 'inc-fake-5', record({ format: value })))?.format
+check(['valid', 'invalid', 'expired', 'unknown'].every((f) => formatOf(f) === f), 'the format of the secret is kept')
+check(opened?.format === null && formatOf('a value of a later version') === null && formatOf({ valid: true }) === null, 'an incident without a format, or with one this version does not know, has null')
+const judged = foldIncident(undefined, item('incidents', 11, 'incident', 'inc-fake-6', record({ format: 'invalid' })))
+const judgedLater = foldIncident(judged ?? undefined, item('incidents', 12, 'incident_state', 'inc-fake-6', { incident_id: 'inc-fake-6', state: { state: 'confirmed', by: 'user-fake-2', at: '2026-12-01T09:30:00.000Z' } }))
+check(judged?.state === 'open' && judgedLater?.state === 'confirmed' && judgedLater.format === 'invalid', 'the format does not change the state, and a decision keeps it')
 
 // ---- audit ----
 const audit = (number: number, payload: Record<string, unknown>, extra: Partial<ModelItem> = {}) => foldAudit(item('audit', number, null, null, payload, extra))

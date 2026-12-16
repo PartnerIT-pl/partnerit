@@ -21,7 +21,7 @@ use partnerit_audit::{ConversationId, Context, Event, Reach, Reached, SystemCloc
 use partnerit_beads::{Beads, Config as BeadsConfig, NewIssue, Target, VerifiedBd};
 use partnerit_feed::{AuditSource, Feeder, QueueSink, Source, Sources};
 use partnerit_kb::{CollectorRun, Kb, NoteInput, NoteKind, Platform};
-use partnerit_secrets::{AuditRedactor, AuditSink, Incident, IncidentSink, Location, Origin, Route, State, Where, Who};
+use partnerit_secrets::{AuditRedactor, AuditSink, Incident, IncidentSink, Location, Origin, Route, SecretFormat, State, Where, Who};
 use partnerit_sync::{Config, Event as UploadEvent, HttpTransport, Queue, RunEnd, Stream, TokenSource, Uploader};
 
 const SYSTEM: &str = "0a1b2c3d-0000-4000-8000-000000000001";
@@ -83,6 +83,7 @@ fn incident(id: &str) -> Incident {
         state: State::Open,
         correlation: None,
         occurrences: 1,
+        format: SecretFormat::Invalid,
     }
 }
 

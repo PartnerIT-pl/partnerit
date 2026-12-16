@@ -48,7 +48,7 @@ use std::{
     time::Duration,
 };
 
-use partnerit_audit::{Context, Event, Reach, Reached, SecretRoute, Writer};
+use partnerit_audit::{Context, Event, Reach, Reached, SecretFormat, SecretRoute, Writer};
 use partnerit_mcp::{ArgSummary, CallContext, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
 use serde_json::{json, Map, Value};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -252,12 +252,12 @@ fn option_of(argv: &[String], i: usize) -> Option<String> {
 }
 
 /// Scans every string of the call. Returns, for each hit, where it was and the rule, in order.
-fn scan_call(call: &Call<'_>) -> Vec<(Where, &'static str, usize, usize)> {
+fn scan_call(call: &Call<'_>) -> Vec<(Where, &'static str, usize, usize, SecretFormat)> {
     let mut out = Vec::new();
     let mut scan = |field: String, shown: String, text: &str| {
         for hit in partnerit_secrets::scan(text) {
             let range = hit.range();
-            out.push((Where { field: field.clone(), shown: shown.clone() }, hit.rule().id(), range.start, range.len()));
+            out.push((Where { field: field.clone(), shown: shown.clone() }, hit.rule().id(), range.start, range.len(), hit.format(text.as_bytes())));
         }
     };
     scan("system".into(), "`system`".into(), call.system);
@@ -290,7 +290,7 @@ impl Tool {
         let hits = scan_call(&call);
         if let Some((first, rule, ..)) = hits.first() {
             let audit_ctx = self.context(&ctx);
-            for (w, rule, position, length) in &hits {
+            for (w, rule, position, length, format) in &hits {
                 // The rule and the place only (the same route as a secret in an SSH command).
                 let _ = self.audit.append(
                     &audit_ctx,
@@ -301,6 +301,7 @@ impl Tool {
                         position: *position as u64,
                         length: *length as u64,
                         reached: Reached { model: Reach::Yes, host: Reach::No, disk: Reach::No },
+                        format: Some(*format),
                     },
                 );
             }

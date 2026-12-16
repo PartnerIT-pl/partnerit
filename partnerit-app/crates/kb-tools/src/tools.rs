@@ -210,7 +210,7 @@ impl KnowledgeLayer {
         let rule = hit.rule();
         let user = self.ssh().and_then(|m| m.settings().user_id.clone());
         self.incidents.record(Incident::from_command(
-            &CommandSecret { rule: rule.id().to_string(), kind: rule.kind().to_string(), range: None },
+            &CommandSecret { rule: rule.id().to_string(), kind: rule.kind().to_string(), range: None, format: hit.format(text.as_bytes()) },
             None,
             Occurrence {
                 id: incident_id(),

@@ -6,6 +6,8 @@
 
 use std::ops::Range;
 
+use crate::format::SecretFormat;
+
 /// The shell a command is written for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandShell {
@@ -24,6 +26,8 @@ pub struct CommandSecret {
     pub kind: String,
     /// Byte range of the value, when the rule knows it (the `partnerit-patterns` rules return only an identifier).
     pub range: Option<Range<usize>>,
+    /// Whether the value can be a real token of its type; [`SecretFormat::Unknown`] without a range.
+    pub format: SecretFormat,
 }
 
 /// The first secret in `command`: the driver rules first (so a command the driver refuses reports the same rule as
@@ -34,7 +38,7 @@ pub fn command_secret(command: &str, shell: CommandShell) -> Option<CommandSecre
         CommandShell::Posix => partnerit_patterns::posix::secret_hit(command),
         CommandShell::PowerShell => partnerit_patterns::powershell::secret_hit(command),
     };
-    let credential = |rule: partnerit_patterns::RuleId, range| CommandSecret { rule: rule.as_str().to_string(), kind: "credential".to_string(), range };
+    let credential = |rule: partnerit_patterns::RuleId, range| CommandSecret { rule: rule.as_str().to_string(), kind: "credential".to_string(), range, format: SecretFormat::Unknown };
     if let Some(rule) = driver(command, shell) {
         return Some(credential(rule, None));
     }
@@ -42,6 +46,7 @@ pub fn command_secret(command: &str, shell: CommandShell) -> Option<CommandSecre
         rule: h.rule().id().to_string(),
         kind: h.rule().kind().to_string(),
         range: Some(h.range()),
+        format: h.format(command.as_bytes()),
     });
     text.or_else(|| {
         crate::detect::decoded_arguments(command).into_iter().find_map(|a| {

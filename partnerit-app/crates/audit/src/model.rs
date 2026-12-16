@@ -112,6 +112,22 @@ pub enum Reach {
     Unknown,
 }
 
+/// What an offline check of a detected secret's format says. It judges the string alone: nobody is asked whether the
+/// credential works, so `valid` does not mean that it does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretFormat {
+    /// A checksum or an unambiguous structure agrees.
+    Valid,
+    /// A checksum or the structure is contradicted.
+    Invalid,
+    /// A well-formed JSON Web Token whose `exp` had passed when it was detected.
+    Expired,
+    /// No check for this type, or the value is not complete.
+    #[default]
+    Unknown,
+}
+
 /// Where a detected secret ended up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reached {
@@ -265,6 +281,9 @@ pub enum Event {
         length: u64,
         /// Where it ended up.
         reached: Reached,
+        /// Whether it can be a real token of its type. Absent in records of versions that did not check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<SecretFormat>,
     },
     /// The writer found a damaged tail when it opened the log and left it in place. The bytes
     /// `[offset, offset + length)` of the file are the fragment; `sha256` is their digest.

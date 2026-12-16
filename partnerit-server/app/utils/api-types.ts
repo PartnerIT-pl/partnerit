@@ -56,6 +56,11 @@ export interface IncidentRow {
   origin: { kind: string | null; tool: string | null } | null
   occurrences: number | null
   reached: { model: string | null; host: string | null; disk: string | null } | null
+  /**
+   * The application's offline check of the secret's format when it was detected: can the string be a real token?
+   * `valid` does not mean that the credential works. Null for incidents of versions without the check.
+   */
+  format: 'valid' | 'invalid' | 'expired' | 'unknown' | null
   decided_by: string | null
   decided_at: string | null
 }

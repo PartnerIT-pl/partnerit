@@ -7,7 +7,8 @@ import { listIncidents } from '../../../lib/manager/incidents'
 //   page (from 1), limit (1 to 200; default 50). Unknown parameters and bad values: 400.
 // Answer: {"v":1, "items":[{device:{id,name}, incident_id, uploaded_by:{id,name}, state, rejected_rule, detected_at,
 //   received_at, route, rule, secret_type, user, conversation, system, system_name, host, host_name, session, origin:{kind,tool}, occurrences,
-//   reached:{model,host,disk}, decided_by, decided_at}], "page", "limit", "total", "sort", "order"}.
+//   reached:{model,host,disk}, format, decided_by, decided_at}], "page", "limit", "total", "sort", "order"}.
+//   `format` is the application's offline check of the secret's format (valid, invalid, expired, unknown; null from versions without it).
 //   `state` is `rejected` for an incident item the intake refused (then `rejected_rule` names the rule and the other fields
 //   are empty). An incident holds no secret and no part of it; `user`, `system` and `host` are the application's own references; `system_name` and
 //   `host_name` are the registry's names for them (null when unknown or when the caller may not read them: an operator reads the

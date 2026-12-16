@@ -32,7 +32,7 @@ use partnerit_desktop_tools::{code, now_ms, shown, valid_session_name, Fail};
 use partnerit_gate::report::{Note, Outcome, Report, Section, UnmeasuredAction};
 use partnerit_identity::ConversationId;
 use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
-use partnerit_secrets::IncidentSink;
+use partnerit_secrets::{IncidentSink, SecretFormat};
 use partnerit_web::{
     origin_and_path, origin_of, ElementInfo, KeyPress, LaunchOptions, Navigated, OptionChoice, SessionEvent, SessionOptions, SweepReport, UserInput,
     WebError, WebSession,
@@ -1427,7 +1427,7 @@ impl WebManager {
     // ---- the approval gate
 
     fn refuse_secret(&self, s: &Session, who: &ConversationId, call: &GateCall<'_>, rule: &str) -> Fail {
-        let secret = guard::text_secret(call.text).filter(|c| c.rule == rule).unwrap_or(partnerit_secrets::CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None });
+        let secret = guard::text_secret(call.text).filter(|c| c.rule == rule).unwrap_or(partnerit_secrets::CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None, format: SecretFormat::Unknown });
         self.incidents.record(guard::text_incident(&s.ctx, &secret, call.text, call.field, &format!("tmux_web_{}", call.tool)));
         record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "web_input_blocked", json!({"tool": call.tool, "category": "secret", "rule": rule}));
         Fail::new(

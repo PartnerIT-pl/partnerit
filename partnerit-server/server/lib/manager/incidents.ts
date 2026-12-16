@@ -37,6 +37,7 @@ function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Await
     origin: { kind: row.originKind, tool: row.tool },
     occurrences: row.occurrences,
     reached: { model: row.reachModel, host: row.reachHost, disk: row.reachDisk },
+    format: row.format,
     decided_by: row.decidedBy,
     decided_at: iso(row.decidedAt),
   }

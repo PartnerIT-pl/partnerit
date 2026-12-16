@@ -254,7 +254,7 @@ impl Kb {
             if !r.hits.is_empty() {
                 key = r.text;
                 cut(&mut key, MAX_KEY_BYTES);
-                report.secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()) }));
+                report.secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()), format: h.format }));
             }
             if key.is_empty() {
                 reject(&mut report.facts_rejected, &id, "the key is empty");
@@ -265,7 +265,7 @@ impl Kb {
                 let r = ctx.redact(s);
                 if !r.hits.is_empty() {
                     *s = r.text;
-                    report.secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()) }));
+                    report.secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()), format: h.format }));
                 }
             }
             if value.bound() {
@@ -275,7 +275,7 @@ impl Kb {
             let r = ctx.redact(&command);
             if !r.hits.is_empty() {
                 command = r.text;
-                report.secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()) }));
+                report.secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()), format: h.format }));
             }
             let remote_host = f.remote_host.as_deref().and_then(|h| check_uuid("host identifier", h).ok());
             let supersedes = match current.get(&key) {

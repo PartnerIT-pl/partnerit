@@ -1,19 +1,21 @@
 //! The checksum of an 84-character Azure key (Microsoft's "common annotated security key", short legacy form), for the
-//! one catalog rule that asks for it: without it any 84 characters after the key name would count.
+//! one catalog rule that asks for it: without it any 84 characters after the key name would count. `format.rs` uses it too.
 //!
 //! Ported from `microsoft_cask.rs` of Kingfisher (Apache-2.0), which follows Microsoft Security Utilities (MIT).
 
 use crate::validate::base64url_decode;
 
 const BODY: usize = 80;
+/// Length of a key with a checksum.
+pub(crate) const AZURE_KEY: usize = BODY + 4;
 const DECODED_BODY: usize = 60;
 
-pub(super) fn azure(value: &[u8]) -> bool {
+pub(crate) fn azure(value: &[u8]) -> bool {
     // The rule also takes the older 32-digit keys, which have no checksum.
     if value.len() == 32 {
         return true;
     }
-    if value.len() != BODY + 4 {
+    if value.len() != AZURE_KEY {
         return false;
     }
     let (body, seen) = value.split_at(BODY);
@@ -50,7 +52,8 @@ fn mix(low: u32, high: u32) -> (u32, u32) {
     (low, high.rotate_left(19))
 }
 
-fn base62(mut n: u32) -> Vec<u8> {
+/// In base 62 with the digits 0-9, A-Z, a-z, without zeros in front.
+pub(crate) fn base62(mut n: u32) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
         out.push(b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[(n % 62) as usize]);
@@ -64,11 +67,11 @@ fn base62(mut n: u32) -> Vec<u8> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A key with a valid checksum, made here: the source must not hold a string that looks like a live key.
-    pub(in crate::catalog) fn key_with_checksum(fill: u8) -> String {
+    pub(crate) fn key_with_checksum(fill: u8) -> String {
         let body: String = (0..BODY).map(|i| char::from(b'a' + ((i as u8).wrapping_mul(7).wrapping_add(fill)) % 26)).collect();
         let digest = marvin32(&base64url_decode(body.as_bytes()).unwrap()).to_le_bytes();
         let digits = base62(u32::from_be_bytes(digest));

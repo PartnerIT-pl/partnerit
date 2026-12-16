@@ -15,6 +15,7 @@ use regex::bytes::Regex;
 
 use crate::catalog::whole_characters;
 use crate::decode::{self, Decoded};
+use crate::format::{self, SecretFormat};
 use crate::placeholder::is_placeholder;
 use crate::rules::{Shape, RULES};
 use crate::validate;
@@ -25,9 +26,15 @@ use crate::validate;
 pub struct Hit {
     pub(crate) rule: u16,
     pub(crate) range: Range<usize>,
+    /// What the decoded copy it was found in says about its format; `Unknown` for a hit in the text itself.
+    decoded: SecretFormat,
 }
 
 impl Hit {
+    pub(crate) fn new(rule: u16, range: Range<usize>) -> Hit {
+        Hit { rule, range, decoded: SecretFormat::Unknown }
+    }
+
     /// The rule that found it.
     pub fn rule(&self) -> &'static crate::Rule {
         // A catalog rule is numbered behind our own table, so `merge` prefers ours by the number alone.
@@ -37,6 +44,11 @@ impl Hit {
     /// Byte range of the secret in the scanned text.
     pub fn range(&self) -> Range<usize> {
         self.range.clone()
+    }
+
+    /// Whether the value can be a real token of its type (`format.rs`). `text` is the text that was scanned.
+    pub fn format(&self, text: &[u8]) -> SecretFormat {
+        format::stronger(format::check(text, &self.range), self.decoded)
     }
 
     /// The bytes of the secret. Crate-internal on purpose: only the redactor reads them, to compute the keyed hash.
@@ -246,7 +258,7 @@ impl Engine {
         let (s, e) = (m.start(), m.end());
         let mut hits = Vec::new();
         self.accept_range(rule, hay, s, e, key, &mut hits);
-        out.extend(hits.into_iter().map(|h| Hit { rule: h.rule, range: h.range.start + base..h.range.end + base }));
+        out.extend(hits.into_iter().map(|h| Hit::new(h.rule, h.range.start + base..h.range.end + base)));
     }
 
     fn accept_range(&self, rule: usize, text: &[u8], mut s: usize, mut e: usize, key: Option<&[u8]>, out: &mut Vec<Hit>) {
@@ -264,7 +276,7 @@ impl Engine {
         if v.len() < r.min_len || is_placeholder(v) || !validate::passes(r.check, v, key) {
             return;
         }
-        out.push(Hit { rule: rule as u16, range: s..e });
+        out.push(Hit::new(rule as u16, s..e));
     }
 }
 
@@ -371,7 +383,8 @@ pub(crate) fn decoded_arguments(command: &str) -> Vec<decode::Base64> {
 
 /// The hits of a decoded copy as hits of the original `text`, without those that overlap one of our markers in it.
 fn through(text: &[u8], copy: &Decoded, hits: Vec<Hit>) -> Vec<Hit> {
-    let back = |h: Hit| Hit { rule: h.rule, range: whole_characters(text, copy.original(&h.range)) };
+    // The format is checked here, where the value stands decoded.
+    let back = |h: Hit| Hit { decoded: h.format(&copy.text), range: whole_characters(text, copy.original(&h.range)), rule: h.rule };
     let mut hits: Vec<Hit> = hits.into_iter().map(back).collect();
     drop_marker_overlaps(text, &mut hits);
     hits
@@ -391,6 +404,7 @@ fn join(own: Vec<Hit>, decoded: Vec<Hit>) -> Vec<Hit> {
         match out.last_mut() {
             Some((d, last)) if h.range.start < last.range.end => {
                 last.range.end = last.range.end.max(h.range.end);
+                last.decoded = format::stronger(last.decoded, h.decoded);
                 (*d, last.rule) = (*d, last.rule).min((decoded, h.rule));
             }
             _ => out.push((decoded, h)),

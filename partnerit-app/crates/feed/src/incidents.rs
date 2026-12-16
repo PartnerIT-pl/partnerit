@@ -4,7 +4,7 @@
 //! Items:
 //!
 //! - `kind: "incident"`: the incident record as it is (`id, who, where, detected_at, route, rule, secret_type, marker,
-//!   location, reached, state, correlation, occurrences`) with `v` and `incident_id` (the server's index needs that
+//!   location, reached, state, correlation, occurrences, format`) with `v` and `incident_id` (the server's index needs that
 //!   name; it is the same as `id`) added. The record never holds the secret, a part of it or its length.
 //! - `kind: "incident_state"`: a person's decision, from [`QueueSink::record_state`]: `incident_id` and `state`
 //!   (`{"state":"confirmed"|"dismissed","by":…,"at":…}`). The newest item of an incident is its state.

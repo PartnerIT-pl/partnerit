@@ -38,6 +38,8 @@ export const incident = pgTable(
     reachModel: text('reach_model'),
     reachHost: text('reach_host'),
     reachDisk: text('reach_disk'),
+    /** The application's offline check of the secret's format: `valid`, `invalid`, `expired` or `unknown`; null from versions without it. */
+    format: text('format'),
     /** `open`, `confirmed` or `dismissed`. */
     state: text('state').notNull().default('open'),
     decidedBy: text('decided_by'),

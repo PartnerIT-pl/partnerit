@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use common::*;
 use partnerit_audit::{ConversationId, Reach, Reached};
 use partnerit_feed::QueueSink;
-use partnerit_secrets::{Incident, IncidentSink, Location, Origin, Route, State, Where, Who};
+use partnerit_secrets::{Incident, IncidentSink, Location, Origin, Route, SecretFormat, State, Where, Who};
 use partnerit_sync::Stream;
 
 #[derive(Default)]
@@ -34,6 +34,7 @@ fn incident(id: &str) -> Incident {
         state: State::Open,
         correlation: None,
         occurrences: 2,
+        format: SecretFormat::Valid,
     }
 }
 
@@ -48,6 +49,7 @@ fn an_incident_is_enqueued_and_then_forwarded() {
     assert_eq!(*inner.0.lock().unwrap(), ["inc-fake-1", "inc-fake-2"]);
     let all = items(&queue, Stream::Incidents);
     assert_eq!(all.len(), 2);
+    assert_eq!(all[0]["format"], "valid");
     let first = &all[0];
     assert_eq!(first["kind"], "incident");
     assert_eq!(first["incident_id"], "inc-fake-1");

@@ -506,8 +506,12 @@ catalog's rules that do not run, with the reasons (noise, duplicates, identifier
 names). A secret written with escapes is found too (`\u0026`, `\/`, HTML entities, a JSON or YAML document inside a JSON
 string), and so is one in UTF-16 text, which Windows PowerShell writes to files. Base64 is decoded only where the text
 names it: `base64 -d`, `FromBase64String`, `-EncodedCommand`, and key and registry fields of Kubernetes secrets. The
-detection writes incidents that never hold the secret. Example credentials from the providers' own documentation (AWS
-`…EXAMPLE`, the Azure emulators' keys) are not reported. Everything the SSH tools return is redacted; the agents' reads of credential files (private keys, `.env`, cloud credentials, `.netrc`, `.pgpass`, kube
+detection writes incidents that never hold the secret. An incident also records what the format alone says, checked
+offline (`valid`, `invalid`, `expired` or `unknown`): the checksum of classic GitHub and npm tokens and of newer Azure
+keys, the structure of JSON Web Tokens with their expiry and of PyPI tokens, the alphabet of AWS key ids. It is a hint
+that hides and dismisses nothing, and `valid` does not mean that the credential works. Example credentials from the
+providers' own documentation (AWS `…EXAMPLE`, the Azure emulators' keys) are not reported. Everything the SSH tools
+return is redacted; the agents' reads of credential files (private keys, `.env`, cloud credentials, `.netrc`, `.pgpass`, kube
 configs) are denied; their own tools' output is redacted (verified for Claude Code `Read` and Copilot CLI `view`;
 other Copilot CLI tools are only detected). A Claude Code prompt with a secret is blocked, a Copilot CLI one only
 detected. A tool output over 4 MiB is withheld from the model. The visible terminal shows output unredacted.

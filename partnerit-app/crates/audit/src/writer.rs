@@ -191,6 +191,7 @@ impl Writer {
                 // The text was replaced before it was hashed or written, so it did not reach the disk through this
                 // log; the writer cannot know about the model or the host.
                 reached: Reached { model: Reach::Unknown, host: Reach::Unknown, disk: Reach::No },
+                format: hit.format,
             });
         }
         let mut inner = self.lock()?;

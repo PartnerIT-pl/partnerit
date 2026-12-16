@@ -31,7 +31,7 @@ pub use windows::{SSH_HOST_KEYS_KEY, SSH_HOST_KEYS_COLLECTOR};
 
 use std::sync::OnceLock;
 
-use partnerit_secrets::RedactionContext;
+use partnerit_secrets::{RedactionContext, SecretFormat};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Confidence, Value};
@@ -144,6 +144,9 @@ pub struct SecretHit {
     pub kind: String,
     /// The fact whose value carried it, when the secret landed in one.
     pub key: Option<String>,
+    /// Whether the value can be a real token of its type.
+    #[serde(default)]
+    pub format: SecretFormat,
 }
 
 /// What [`parse`] gives.
@@ -275,7 +278,7 @@ pub fn parse(collector_id: &str, output: &str, exit_code: Option<i32>) -> ParseR
     for hit in &redaction.hits {
         let marker = hit.marker();
         let key = out.facts.iter().find(|f| value_contains(&f.value, &marker)).map(|f| f.key.clone());
-        secrets.push(SecretHit { rule: hit.rule.id().to_string(), kind: hit.rule.kind().to_string(), key });
+        secrets.push(SecretHit { rule: hit.rule.id().to_string(), kind: hit.rule.kind().to_string(), key, format: hit.format });
     }
     ParseResult { collector: c.id.to_string(), complete: out.incomplete.is_none(), facts: out.facts, unparsed: out.unparsed, secrets }
 }

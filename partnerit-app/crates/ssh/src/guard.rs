@@ -28,7 +28,7 @@
 
 use partnerit_audit::{Context, Event, Reach, Reached, Writer};
 use partnerit_classify::guard::{assess_posix, assess_typed_text, Assessment, Context as GuardContext, Refusal};
-use partnerit_secrets::{command_secret, incident_id, CommandSecret, CommandShell, Incident, Occurrence, Route};
+use partnerit_secrets::{command_secret, incident_id, CommandSecret, CommandShell, Incident, Occurrence, Route, SecretFormat};
 use partnerit_term_proto::{PreSendCheck, SendKind, SendRequest};
 use serde_json::json;
 use std::sync::Arc;
@@ -168,7 +168,7 @@ pub(crate) const COMMAND_REACH: Reached = Reached { model: Reach::Yes, host: Rea
 /// rules give one, becomes the correlation key in the session's context; the text itself is not kept.
 pub(crate) fn command_incident(ctx: &SessionCtx, rule: &str, text: &str, field: &str, tool: &str) -> Incident {
     let found = command_secret(text, CommandShell::Posix).filter(|c| c.rule == rule);
-    let secret = found.unwrap_or_else(|| CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None });
+    let secret = found.unwrap_or_else(|| CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None, format: SecretFormat::Unknown });
     let correlation = secret.range.clone().and_then(|r| ctx.correlation_of(text, r));
     let (who, where_) = ctx.incident_parties(None);
     Incident::from_command(

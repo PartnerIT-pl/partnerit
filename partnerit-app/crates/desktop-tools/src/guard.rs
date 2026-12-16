@@ -12,7 +12,7 @@ use crate::ctx::{DesktopCtx, Transport};
 use crate::shield::origin;
 use partnerit_audit::{Reach, Reached};
 use partnerit_classify::guard::{assess_powershell, assess_typed_text, keys_guard, label_guard, Assessment, Refusal};
-use partnerit_secrets::{command_secret, incident_id, CommandSecret, CommandShell, Incident, Occurrence, Route};
+use partnerit_secrets::{command_secret, incident_id, CommandSecret, CommandShell, Incident, Occurrence, Route, SecretFormat};
 use serde_json::{json, Map, Value};
 
 /// The shells of the RDP tools: PowerShell (Windows).
@@ -164,7 +164,7 @@ pub const COMMAND_REACH: Reached = Reached { model: Reach::Yes, host: Reach::No,
 /// The incident of a refused text (`field`: `command`, `text`, `keys`, `label`, `content`).
 pub fn command_incident(ctx: &DesktopCtx, rule: &str, text: &str, field: &str, tool: &str, shells: &[CommandShell]) -> Incident {
     let found = shells.iter().find_map(|s| command_secret(text, *s).filter(|c| c.rule == rule));
-    let secret = found.unwrap_or_else(|| CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None });
+    let secret = found.unwrap_or_else(|| CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None, format: SecretFormat::Unknown });
     let correlation = secret.range.clone().and_then(|r| ctx.correlation_of(text, r));
     let (who, where_) = ctx.incident_parties(None);
     Incident::from_command(

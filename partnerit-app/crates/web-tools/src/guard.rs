@@ -33,7 +33,7 @@ pub fn text_secret(text: &str) -> Option<CommandSecret> {
             return Some(c);
         }
     }
-    partnerit_secrets::scan(text).first().map(|h| CommandSecret { rule: h.rule().id().to_string(), kind: h.rule().kind().to_string(), range: Some(h.range()) })
+    partnerit_secrets::scan(text).first().map(|h| CommandSecret { rule: h.rule().id().to_string(), kind: h.rule().kind().to_string(), range: Some(h.range()), format: h.format(text.as_bytes()) })
 }
 
 /// Typed text: refused for a secret, held when a shell would run it destructively.

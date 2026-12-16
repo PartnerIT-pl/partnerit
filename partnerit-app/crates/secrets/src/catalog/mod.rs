@@ -28,7 +28,7 @@
 //! done here: decoding of base64 and UTF-16, the rules that need a file path, the column part of a window between two
 //! rules. The context a filter sees is bounded ([`CONTEXT`]), so that one long line cannot make a scan quadratic.
 
-mod checksum;
+pub(crate) mod checksum;
 mod filter;
 mod literals;
 mod tokens;
@@ -576,7 +576,7 @@ impl Catalog {
                 value = value.strip_prefix(b"$").unwrap_or(value);
             }
             if !is_placeholder(value) {
-                out.push(crate::Hit { rule: RULES.len() as u16 + f.rule, range });
+                out.push(crate::Hit::new(RULES.len() as u16 + f.rule, range));
             }
         }
         out

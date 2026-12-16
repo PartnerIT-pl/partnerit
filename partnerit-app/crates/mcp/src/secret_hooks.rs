@@ -33,7 +33,7 @@ use partnerit_audit::{Reach, Reached};
 use partnerit_identity::ConversationId;
 use partnerit_secrets::{
     credential_file, credential_file_in_command, incident_id, CommandSecret, CredentialFile, HitGroups, Incident, Occurrence, Origin,
-    RedactionContext, Route, Where, Who,
+    RedactionContext, Route, SecretFormat, Where, Who,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -131,7 +131,7 @@ impl SecretHooks {
             }
         }
         let Some((c, field)) = found else { return Outcome::default() };
-        let secret = CommandSecret { rule: c.rule.to_string(), kind: c.kind.to_string(), range: None };
+        let secret = CommandSecret { rule: c.rule.to_string(), kind: c.kind.to_string(), range: None, format: SecretFormat::Unknown };
         // Nothing was read: the secret reached nothing.
         let reached = Reached { model: Reach::No, host: Reach::No, disk: Reach::No };
         let i = Incident::from_command(&secret, None, occurrence(who, cli, "pre_tool", Some(field), reached));
@@ -141,7 +141,7 @@ impl SecretHooks {
     /// A shell command the local approval gate refused for a secret on its line (`partnerit_mcp::approvals`): the
     /// incident only (the gate made the decision).
     pub fn command_refused(&self, who: &Who, cli: CliKind, rule: &str) -> Incident {
-        let secret = CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None };
+        let secret = CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None, format: SecretFormat::Unknown };
         let reached = Reached { model: Reach::Yes, host: Reach::No, disk: Reach::No };
         Incident::from_command(&secret, None, occurrence(who, cli, "pre_tool", Some("command"), reached))
     }
@@ -209,7 +209,7 @@ impl SecretHooks {
             (true, _) => Reach::Unknown,
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
-        let secret = CommandSecret { rule: UNCHECKED_TOO_LARGE.to_string(), kind: UNCHECKED_KIND.to_string(), range: None };
+        let secret = CommandSecret { rule: UNCHECKED_TOO_LARGE.to_string(), kind: UNCHECKED_KIND.to_string(), range: None, format: SecretFormat::Unknown };
         Incident::from_command(&secret, None, occurrence(who, cli, event, Some("tool_output"), reached))
     }
 

@@ -507,6 +507,7 @@ impl KnowledgeLayer {
             state: State::Open,
             correlation: None,
             occurrences: 1,
+            format: s.format,
         }
     }
 

@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::detect::{whole, Hit};
+use crate::format::SecretFormat;
 use crate::Rule;
 
 /// The word in the marker `[REDACTED:<type>:<n>]`. The plan's table writes the marker with this word.
@@ -57,6 +58,8 @@ pub struct RedactedHit {
     pub number: u32,
     /// Keyed digest of the value.
     pub correlation: CorrelationKey,
+    /// Whether the value can be a real token of its type.
+    pub format: SecretFormat,
 }
 
 impl RedactedHit {
@@ -188,6 +191,7 @@ impl RedactionContext {
                 line,
                 number: n,
                 correlation,
+                format: h.format(text),
             });
             pos = h.range.end;
         }
@@ -273,7 +277,7 @@ impl partnerit_audit::Redactor for AuditRedactor {
             hits: r
                 .hits
                 .into_iter()
-                .map(|h| partnerit_audit::Hit { rule: h.rule.id().to_string(), position: h.original.start, length: h.original.len() })
+                .map(|h| partnerit_audit::Hit { rule: h.rule.id().to_string(), position: h.original.start, length: h.original.len(), format: Some(h.format) })
                 .collect(),
         }
     }

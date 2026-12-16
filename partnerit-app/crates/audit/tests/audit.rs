@@ -25,7 +25,7 @@ impl Redactor for FakeRedactor {
             let len = "FAKE-SECRET-".len() + n;
             out.push_str(&rest[..i]);
             out.push_str(&format!("[REDACTED:fake-secret:{}]", hits.len() + 1));
-            hits.push(Hit { rule: "fake-secret".into(), position: base + i, length: len });
+            hits.push(Hit { rule: "fake-secret".into(), position: base + i, length: len, format: None });
             rest = &rest[i + len..];
             base += i + len;
         }
@@ -382,13 +382,14 @@ fn no_secret_bytes_reach_the_file() {
     let secrets: Vec<_> = recs.iter().filter(|r| matches!(r.event, Event::SecretDetected { .. })).collect();
     assert_eq!(secrets.len(), 4);
     match &secrets[0].event {
-        Event::SecretDetected { rule, route, field, position, length, reached } => {
+        Event::SecretDetected { rule, route, field, position, length, reached, format } => {
             assert_eq!(rule, "fake-secret");
             assert_eq!(*route, SecretRoute::AuditField);
             assert_eq!(field.as_deref(), Some("arguments_summary"));
             assert_eq!(*length as usize, FAKE_TOKEN.len());
             assert_eq!(*position, "curl -H 'token: ".len() as u64);
             assert_eq!(reached.disk, Reach::No);
+            assert_eq!(*format, None);
         }
         e => panic!("{e:?}"),
     }
@@ -486,6 +487,7 @@ fn every_event_kind_round_trips() {
             position: 1,
             length: 2,
             reached: Reached { model: Reach::No, host: Reach::Unknown, disk: Reach::Yes },
+            format: Some(SecretFormat::Invalid),
         },
     ];
     for e in &events {
@@ -849,4 +851,32 @@ fn a_core_log_has_the_core_in_the_context_of_every_record() {
         let out = Command::new("node").arg(&script).arg(&path).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     }
+}
+
+/// A record without `format` is byte for byte what versions before the field wrote: both kinds share one chain.
+#[test]
+fn records_with_and_without_the_format_of_a_secret_verify_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.log");
+    let w = open(&path).unwrap();
+    let c = ctx("conv-a", "sess-1");
+    let formats = [None, Some(SecretFormat::Valid), Some(SecretFormat::Invalid), Some(SecretFormat::Expired), Some(SecretFormat::Unknown), None];
+    for format in formats {
+        let reached = Reached { model: Reach::No, host: Reach::No, disk: Reach::No };
+        w.append(&c, Event::SecretDetected { rule: "r".into(), route: SecretRoute::ToolResult, field: None, position: 0, length: 0, reached, format }).unwrap();
+    }
+    assert_eq!(verify(&path).unwrap().count, formats.len() as u64);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(!lines[0].contains("\"format\""), "{}", lines[0]);
+    assert!(lines[3].contains("\"format\":\"expired\""), "{}", lines[3]);
+    let read: Vec<_> = RecordReader::collect_records(&path, Filter::default())
+        .unwrap()
+        .into_iter()
+        .map(|r| match r.event {
+            Event::SecretDetected { format, .. } => format,
+            e => panic!("{e:?}"),
+        })
+        .collect();
+    assert_eq!(read, formats);
 }

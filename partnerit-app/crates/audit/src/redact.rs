@@ -2,6 +2,8 @@
 
 use time::{OffsetDateTime, UtcOffset};
 
+use crate::model::SecretFormat;
+
 /// One place where a redactor found a secret. Positions are byte offsets into the text the redactor received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -11,6 +13,8 @@ pub struct Hit {
     pub position: usize,
     /// Byte length of the match in the original text.
     pub length: usize,
+    /// Whether the match can be a real token of its type, when the redactor checks that.
+    pub format: Option<SecretFormat>,
 }
 
 /// Result of redacting one text.
