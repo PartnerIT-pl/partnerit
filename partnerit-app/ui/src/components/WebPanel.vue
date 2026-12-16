@@ -79,15 +79,15 @@ const asked = computed(() => askedInPage(props.tab.name, core))
 // (the window sends the rows after every change, also after the user's own navigation); until the first answer, and if
 // it fails, the row's tabs (origin and path only) stand in.
 const tabsRead = ref<WebTabs | null>(null)
+let lastRead = 0
 watch(
   () => row.value,
   async () => {
     if (!row.value) return
-    try {
-      tabsRead.value = await api.webTabs(props.tab.name, core)
-    } catch {
-      tabsRead.value = null
-    }
+    const mine = ++lastRead
+    const read = await api.webTabs(props.tab.name, core).catch(() => null)
+    // Reads can overlap and answer out of order: only the newest one counts.
+    if (mine === lastRead) tabsRead.value = read
   },
   { immediate: true },
 )

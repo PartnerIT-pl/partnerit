@@ -643,6 +643,9 @@ export async function webCase(k: WebKit): Promise<void> {
   })
 
   await step('Disconnect, confirmed, ends the session: the page says why in words and the row leaves', async () => {
+    // The approvals took the place of the sessions panel and were closed: the row is in view again only when it is opened.
+    if (!byId('sessions-panel')?.getClientRects().length) byId('sessions-entry')!.click()
+    await waitFor('the row in the sessions panel', () => row()?.getClientRects().length, 5000)
     pressInRowMenu(row(), 'session-disconnect')
     await waitFor('the confirmation', () => byId('confirm-disconnect'), 5000)
     const text = document.getElementById('disconnect-text')?.textContent?.trim()

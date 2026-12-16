@@ -425,6 +425,26 @@ async fn navigation_held_new_origin_asked_refusal_remembered() {
     h.finish().await;
 }
 
+/// The window reads the address again only when the session says that something changed. Two addresses with the same title
+/// differ in nothing but the address: each move between them must be reported with the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_new_address_is_reported_also_with_the_same_title() {
+    skip_without_browser!();
+    let h = H::new(Nav::AllowAll).await;
+    let reported = |end: &'static str| move |e: &SessionEvent| matches!(e, SessionEvent::TabChanged { url, .. } if url.ends_with(end)).then_some(());
+    h.open("/table").await;
+    for _ in 0..5 {
+        let m = h.mark();
+        h.open("/table?again").await;
+        h.wait_event(m, "the address opened", reported("/table?again")).await;
+        let m = h.mark();
+        let n = h.ws.back(&h.tab, WAIT).await.unwrap();
+        assert!(n.url.ends_with("/table") && n.title == "Virtual machines", "{n:?}");
+        h.wait_event(m, "the address before", reported("/table")).await;
+    }
+    h.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn redirect_hop_and_new_tab_are_held() {
     skip_without_browser!();

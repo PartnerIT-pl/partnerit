@@ -807,9 +807,16 @@ fn handle(ws: &WebSession, ev: Event) {
             st.edited.retain(|k| !(k.0 == s && k.1 == old));
             if !is_frame {
                 if let Some(t) = st.tabs.get_mut(&tab) {
-                    t.url = str_of(frame, "url").to_owned();
+                    let url = str_of(frame, "url").to_owned();
+                    let changed = t.ready && t.url != url;
+                    t.url = url;
                     t.baseline = None;
                     Inner::bump(&t.nav_seq);
+                    // Said here too: `Target.targetInfoChanged` that comes later finds this address already recorded, so
+                    // with an unchanged title it would report nothing and the window would keep the old address.
+                    if changed {
+                        inner.emit(SessionEvent::TabChanged { tab: tab.clone(), url: t.url.clone(), title: t.title.clone() });
+                    }
                 }
             }
         }

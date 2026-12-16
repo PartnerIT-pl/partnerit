@@ -1355,7 +1355,8 @@ if want display-window; then                    # job-4lj.58: the separate windo
   else pass "display-window: no Xvnc started during the run is left"; fi
 fi
 run_case revoke en_US.UTF-8 revoke_when_ready   # 4: revocation on the server while a terminal is open
-run_case seed en_US.UTF-8
+if want revoke && want agent-revoke; then RUN_FORCED=1 run_case seed en_US.UTF-8   # the revocation ended the stored login
+else run_case seed en_US.UTF-8; fi
 if want agent-revoke; then                      # job-8vg.49: the server revokes the login while a launch runs (the end-all route of the gate)
   wd="$WORK/agent-revoke-work"; mkdir -p "$wd/guarded"
   PARTNERIT_SELFTEST_CORE_PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case agent-revoke en_US.UTF-8 revoke_when_ready

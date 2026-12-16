@@ -2745,7 +2745,7 @@ Then report the exact output of step 2.`
     for (const [cli, name, command] of [['claude', 'Claude Code', 'claude'], ['copilot', 'GitHub Copilot CLI', 'copilot']] as const) {
       await step(`${name} is not installed: the tab says so and nothing is left`, async () => {
         if (cli === 'claude') await closeTab((await firstTabRunning()).key)
-        const tab = await startThroughForm(cli, workdir, cli === 'claude')
+        const tab = await startThroughForm(cli, workdir)
         const el = await waitFor('the error in the tab', () => document.querySelector(`[data-testid=panel-${tab.key}] [data-testid=terminal-error]`))
         const expected = tr('errors.agent_cli_missing', { name, command })
         if (el.textContent?.trim() !== expected) throw new Error(`the tab says "${el.textContent?.trim()}", expected "${expected}"`)
@@ -2766,7 +2766,7 @@ Then report the exact output of step 2.`
       await closeTab((await firstTabRunning()).key)
     })
     await step('closing the tab of a launch ends the program and its child processes (its bridge and a process in its group)', async () => {
-      const tab = await startThroughForm('claude', `${workdir}/guarded`, true)
+      const tab = await startThroughForm('claude', `${workdir}/guarded`)
       await agentRunning(tab)
       const pid = await waitFor('the stand-in pid', () => standInPid(tab))
       const bridge = await waitFor('the bridge pid', () => childPid(tab, 'bridge'))
