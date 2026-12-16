@@ -3,6 +3,7 @@
 #   - DNF: the metadata of every version, signed, is kept on the branch gh-pages and served by GitHub Pages
 #     (https://partnerit-pl.github.io/partnerit/rpm/<arch>/); the packages stay on the GitHub release and the metadata
 #     points at them. The branch also keeps partnerit-release.rpm and .deb and the public key.
+#     (GitHub's list of releases therefore shows an APT and two pacman repositories, but none for DNF.)
 #   - APT: the signed index (Packages, Release, InRelease, Release.gpg) is uploaded as the assets of the rolling GitHub
 #     release "apt" (a flat repository: apt resolves package paths against the index's own host, so the index must live
 #     on github.com next to the packages, not on Pages). A copy is kept on gh-pages as the state of the next run.
@@ -126,6 +127,11 @@ jobs:
               --notes "The APT index of PartnerIT (a flat repository: Packages, Release, InRelease, Release.gpg). It is replaced by every release; the packages are the assets of the version releases. Do not download from here by hand: install partnerit-release (see the README)."
           fi
           cd pages/apt-index
+          # partnerit-release is kept as published: its checksum is in the index, and a replaced asset is missing for a moment.
+          names="$(gh release view apt --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          for f in partnerit-release_*.deb; do
+            grep -qxF -- "$f" <<<"$names" || gh release upload apt --repo "$GITHUB_REPOSITORY" -- "$f"
+          done
           gh release upload apt --repo "$GITHUB_REPOSITORY" --clobber -- Packages Packages.xz
           gh release upload apt --repo "$GITHUB_REPOSITORY" --clobber -- Release Release.gpg InRelease
 

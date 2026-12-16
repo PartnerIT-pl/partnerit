@@ -12,6 +12,8 @@
 #         <pages>/apt-index/             APT index (Packages, Release, InRelease, Release.gpg) of every released version;
 #                                        the release workflow uploads these files to the GitHub release "apt"
 #         <pages>/partnerit-release.rpm, <pages>/partnerit-release.deb   configure the repositories on a user's system
+#         <pages>/rpm/noarch/            the same rpm under its full name, an entry of both DNF indexes
+#         <pages>/apt-index/partnerit-release_<v>_all.deb   the same deb, an entry of the APT index (uploaded with it)
 #         <pages>/partnerit.gpg.asc      the public key
 #       --allow-unsigned-rpms (tests only) accepts rpm files without the project's signature.
 #       Pre-release versions (v0.2.0-rc.1) are not added: users on the stable channel must not upgrade to them.
@@ -28,6 +30,11 @@
 #         on Pages cannot point at release assets. The whole index therefore lives on github.com too, as the assets of
 #         one rolling GitHub release (tag "apt"): a flat repository "URIs: <releases>/download/  Suites: apt/" whose
 #         Packages file names the debs as <tag>/<file> (the release assets, one level up from the index).
+#
+#   partnerit-release   is in both repositories itself, so that a system that has the repository receives a changed setting
+#         or key with its ordinary upgrade. No version release carries it, so its files lie next to the indexes: the rpm on
+#         Pages, the deb on the release "apt". They are built once per version of the package and then kept: a
+#         signature makes every build another file, and the checksum in the index must stay that of the published one.
 #
 # Environment:
 #   PARTNERIT_GPG_PRIVATE_KEY      the armored private signing key (a GitHub Actions secret); required, except for check-key
@@ -51,7 +58,8 @@ PAGES_URL="${PARTNERIT_PAGES_URL:-https://partnerit-pl.github.io/partnerit}"
 RELEASES_URL="${PARTNERIT_RELEASES_URL:-https://github.com/PartnerIT-pl/partnerit/releases/download}"
 APT_TAG="${PARTNERIT_APT_TAG:-apt}"
 RPM_ARCHES="x86_64 aarch64"
-# The version of the partnerit-release packages. Raise it when their content changes (the key, a URL, a repository setting such as metadata_expire).
+# The version of the partnerit-release packages. Raise it when their content changes (the key, a URL, a repository setting such as metadata_expire):
+# "update" refuses a changed content under a version that is already in the repositories.
 RELEASE_PKG_VERSION="1.1"
 ALLOW_UNSIGNED=0
 
@@ -141,9 +149,9 @@ check_rpm_signed() { # <rpm>
 }
 
 # ---------------------------------------------------------------- the partnerit-release packages
-build_release_packages() { # <dir>
-  local out="$1" top="$TMP/relpkg" stage="$TMP/relpkg/deb" desc
-  mkdir -p "$out" "$top"
+write_release_content() { # writes the files the packages install to $TMP/relpkg
+  local top="$TMP/relpkg"
+  mkdir -p "$top"
   gpg --batch --armor --export "$FPR" >"$top/partnerit.gpg.asc"
   gpg --batch --export "$FPR" >"$top/partnerit.gpg"
 
@@ -163,6 +171,12 @@ URIs: $RELEASES_URL/
 Suites: $APT_TAG/
 Signed-By: /usr/share/keyrings/partnerit.gpg
 EOF
+}
+
+build_release_packages() { # <dir>
+  local out="$1" top="$TMP/relpkg" stage="$TMP/relpkg/deb" desc
+  mkdir -p "$out"
+  write_release_content
   desc="Configures the PartnerIT package repository, so that the system updater installs new versions of partnerit (the window) and partnerit-core."
 
   # RPM
@@ -210,9 +224,35 @@ EOF
   echo "  built partnerit-release.rpm and partnerit-release.deb"
 }
 
+# Puts the packages of RELEASE_PKG_VERSION into <pages>, where the indexes and the fixed download names find them. A version
+# that is there already is kept as it is.
+publish_release_packages() { # <pages>
+  local pages="$1" rpm="$1/rpm/noarch/partnerit-release-$RELEASE_PKG_VERSION-1.noarch.rpm" sum
+  local deb="$1/apt-index/partnerit-release_${RELEASE_PKG_VERSION}_all.deb" state="$1/partnerit-release.content"
+  write_release_content
+  sum="$RELEASE_PKG_VERSION $(cd "$TMP/relpkg" && cat partnerit.repo partnerit.sources partnerit.gpg | sha256sum | cut -d' ' -f1)"
+  if [ -f "$rpm" ] && [ -f "$deb" ]; then
+    [ "$(cat "$state" 2>/dev/null)" = "$sum" ] || die "the content of partnerit-release changed, but version $RELEASE_PKG_VERSION is already in the repositories: raise RELEASE_PKG_VERSION"
+    echo "  partnerit-release $RELEASE_PKG_VERSION is already in the repositories"
+  else
+    build_release_packages "$TMP/relout"
+    mkdir -p "${rpm%/*}" "${deb%/*}"
+    cp "$TMP/relout/partnerit-release.rpm" "$rpm"
+    cp "$TMP/relout/partnerit-release.deb" "$deb"
+    echo "$sum" >"$state"
+  fi
+  cp "$rpm" "$pages/partnerit-release.rpm"
+  cp "$deb" "$pages/partnerit-release.deb"
+  cp "$TMP/relpkg/partnerit.gpg.asc" "$pages/partnerit.gpg.asc"
+}
+
 # ---------------------------------------------------------------- DNF repository
 update_rpm_repo() { # <version> <assets> <pages>
-  local version="$1" assets="$2" pages="$3" arch repo new merged list f n
+  local sources version="$1" assets="$2" pages="$3" arch repo new merged list f n release="$TMP/rpm-release"
+  mkdir -p "$release"
+  # partnerit-release (noarch) goes into the index of every architecture; its file is on Pages.
+  createrepo_c --quiet --no-database --general-compress-type gz --compress-type gz \
+    --baseurl "$PAGES_URL/rpm/noarch/" -o "$release" "$pages/rpm/noarch" || die "createrepo_c failed for partnerit-release"
   for arch in $RPM_ARCHES; do
     list="$TMP/rpmlist-$arch"
     ( cd "$assets" && ls -- *."$arch".rpm 2>/dev/null ) >"$list" || true
@@ -226,13 +266,11 @@ update_rpm_repo() { # <version> <assets> <pages>
     # from GitHub. gz keeps the metadata readable by the oldest dnf and yum still in use.
     createrepo_c --quiet --no-database --general-compress-type gz --compress-type gz \
       --baseurl "$RELEASES_URL/$version/" --pkglist "$list" -o "$new" "$assets" || die "createrepo_c failed for $arch"
-    if [ -d "$repo/repodata" ]; then
-      # The new repository first: for the same name, version and architecture its entry wins (a rerun). --all keeps the
-      # older versions, which are dropped by default.
-      mergerepo_c --all --no-database --compress-type gz -o "$merged" -r "$new" -r "$repo" || die "mergerepo_c failed for $arch"
-    else
-      cp -r "$new/repodata" "$merged/repodata"
-    fi
+    # The new repositories first: for the same name, version and architecture their entry wins (a rerun). --all keeps the
+    # older versions, which are dropped by default.
+    sources=(-r "$new" -r "$release")
+    [ ! -d "$repo/repodata" ] || sources+=(-r "$repo")
+    mergerepo_c --all --no-database --compress-type gz -o "$merged" "${sources[@]}" || die "mergerepo_c failed for $arch"
     rm -rf "$repo/repodata"; mkdir -p "$repo"
     cp -r "$merged/repodata" "$repo/repodata"
     gpg_sign --armor --detach-sign -o "$repo/repodata/repomd.xml.asc" "$repo/repodata/repomd.xml"
@@ -247,10 +285,12 @@ update_apt_index() { # <version> <assets> <pages>
   local version="$1" assets="$2" pages="$3" dir="$3/apt-index" stage="$TMP/apt-stage" work="$TMP/apt-work" n f
   n="$(find "$assets" -maxdepth 1 -name '*.deb' | wc -l)"
   [ "$n" -gt 0 ] || { echo "  apt: no .deb in the release"; return 0; }
-  rm -rf "$stage" "$work"; mkdir -p "$stage/$version" "$work" "$dir"
+  rm -rf "$stage" "$work"; mkdir -p "$stage/$version" "$stage/$APT_TAG" "$work" "$dir"
   for f in "$assets"/*.deb; do ln -s "$f" "$stage/$version/"; done
+  ln -s "$dir/partnerit-release_${RELEASE_PKG_VERSION}_all.deb" "$stage/$APT_TAG/"
   # The Filename of every stanza is <tag>/<file>, relative to the releases download URL, where the index also lives.
-  ( cd "$stage" && apt-ftparchive -o APT::FTPArchive::MD5=false -o APT::FTPArchive::SHA1=false packages "$version" ) >"$work/new" \
+  ( cd "$stage" && apt-ftparchive -o APT::FTPArchive::MD5=false -o APT::FTPArchive::SHA1=false packages "$version" &&
+    apt-ftparchive -o APT::FTPArchive::MD5=false -o APT::FTPArchive::SHA1=false packages "$APT_TAG" ) >"$work/new" \
     || die "apt-ftparchive packages failed"
   [ -s "$work/new" ] || die "apt-ftparchive made an empty Packages file"
   if [ -s "$dir/Packages" ]; then
@@ -272,7 +312,7 @@ update_apt_index() { # <version> <assets> <pages>
       -o APT::FTPArchive::MD5=false -o APT::FTPArchive::SHA1=false release . ) >"$work/Release" || die "apt-ftparchive release failed"
   gpg_sign --clearsign -o "$work/InRelease" "$work/Release"
   gpg_sign --armor --detach-sign -o "$work/Release.gpg" "$work/Release"
-  rm -f "$dir"/*
+  rm -f "$dir"/Packages "$dir"/Packages.xz "$dir"/Release "$dir"/InRelease "$dir"/Release.gpg
   cp "$work/Packages" "$work/Packages.xz" "$work/Release" "$work/InRelease" "$work/Release.gpg" "$dir/"
   echo "  apt: $n package(s) of $version added, index signed ($(grep -c '^Package: ' "$dir/Packages") stanza(s) in all)"
 }
@@ -311,9 +351,9 @@ case "$cmd" in
     case "$version" in *-*) echo "$version is a pre-release: the repositories are not updated"; exit 0 ;; esac
     load_key
     echo "== repositories for $version (key $FPR)"
+    publish_release_packages "$pages"
     update_rpm_repo "$version" "$assets" "$pages"
     update_apt_index "$version" "$assets" "$pages"
-    build_release_packages "$pages"
     : >"$pages/.nojekyll"
     echo "done" ;;
   "") usage_error "the command is missing" ;;

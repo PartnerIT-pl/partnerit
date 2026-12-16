@@ -2,27 +2,28 @@
 # End-to-end proof of the DNF and APT repositories (scripts/repos.sh) with real package managers in containers.
 #
 # What it does, with a throwaway GPG key ("PartnerIT Test Key <test@invalid>") generated in a temporary directory:
-#   1. Real assets of the public release v0.1.1 (downloaded read-only, cached in ~/.cache/partnerit-e2e-repos) are indexed
+#   1. Real assets of the public release v0.2.0 (downloaded read-only, cached in ~/.cache/partnerit-e2e-repos) are indexed
 #      with the real asset URLs. A Fedora container installs the release package and partnerit-core from the local index
-#      with repo_gpgcheck=1: dnf downloads the rpm from github.com and follows its redirect. (The real rpm files carry no
-#      signature, so package signatures are off in this step only.)
+#      with repo_gpgcheck=1: dnf downloads the rpm from github.com and follows its redirect. (The real rpm files of v0.2.0
+#      carry no signature, so package signatures are off in this step only.)
 #   2. The same debs are indexed for a local flat repository whose package URLs redirect to the real github.com assets:
 #      a Debian container installs partnerit-core through apt with the signature check on.
-#   3. Signed copies of the v0.1.1 rpm files are served locally: Fedora and Rocky install partnerit-core with
-#      gpgcheck=1 and repo_gpgcheck=1, Debian installs it with apt. A newer fake version v0.1.2 (a re-versioned copy of the
+#   3. Signed copies of the v0.2.0 rpm files are served locally: Fedora and Rocky install partnerit-core with
+#      gpgcheck=1 and repo_gpgcheck=1, Debian installs it with apt. A newer fake version v0.2.999 (a re-versioned copy of the
 #      core, signed with the test key, local only) is then added to the indexes; dnf upgrade and apt upgrade pick it up.
+#      The indexes carry partnerit-release too: an installed older one is upgraded, and its changed settings arrive.
 #   4. Negative checks: a missing key, a wrong key, a tampered index.
 # Containers are named partnerit-repos-* and removed at the end. Nothing leaves the machine except the download of the
-# public v0.1.1 files and of the distributions' own packages. Run it through the memory cap:
+# public v0.2.0 files and of the distributions' own packages. Run it through the memory cap:
 #   scripts/run-limited.sh bash scripts/e2e-repos.sh
 # Environment: PARTNERIT_E2E_KEEP=1 keeps the working directory, PARTNERIT_E2E_ROCKY=0 skips the Rocky container.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPOS="$ROOT/scripts/repos.sh"
-CACHE="${PARTNERIT_E2E_CACHE:-$HOME/.cache/partnerit-e2e-repos}/v0.1.1"
+CACHE="${PARTNERIT_E2E_CACHE:-$HOME/.cache/partnerit-e2e-repos}/v0.2.0"
 REAL_URL="https://github.com/PartnerIT-pl/partnerit/releases/download"
-FILES="partnerit-0.1.1-1.x86_64.rpm partnerit-core-0.1.1-1.x86_64.rpm partnerit_0.1.1_amd64.deb partnerit-core_0.1.1_amd64.deb"
+FILES="partnerit-0.2.0-1.x86_64.rpm partnerit-core-0.2.0-1.x86_64.rpm partnerit_0.2.0_amd64.deb partnerit-core_0.2.0_amd64.deb"
 PASS="test-passphrase-not-secret"
 W="$(mktemp -d "${TMPDIR:-/tmp}/partnerit-e2e-repos.XXXXXX")"
 NET=""
@@ -47,10 +48,10 @@ command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 command -v gpg >/dev/null || { echo "gpg is required on the host (to make the throwaway key)" >&2; exit 1; }
 
 # ---------------------------------------------------------------- the files and the throwaway key
-say "real v0.1.1 assets (cache: $CACHE)"
+say "real v0.2.0 assets (cache: $CACHE)"
 mkdir -p "$CACHE" "$W/real" "$W/pub"
 for f in $FILES; do
-  [ -s "$CACHE/$f" ] || curl -fsSL -o "$CACHE/$f" "$REAL_URL/v0.1.1/$f" || { echo "cannot download $f" >&2; exit 1; }
+  [ -s "$CACHE/$f" ] || curl -fsSL -o "$CACHE/$f" "$REAL_URL/v0.2.0/$f" || { echo "cannot download $f" >&2; exit 1; }
   cp "$CACHE/$f" "$W/real/"
 done
 ls -l "$W/real" | sed 's/^/  /'
@@ -66,16 +67,16 @@ unset GNUPGHOME
 gpg --batch --with-colons --show-keys "$W/pub/partnerit.gpg.asc" | awk -F: '/^uid/ {print "  " $10}'
 
 # ---------------------------------------------------------------- the web server
-# Serves $W/srv. /download/v0.1.1/ can redirect to the real github.com URL (a file named redirect-v0.1.1 in srv).
+# Serves $W/srv. /download/v0.2.0/ can redirect to the real github.com URL (a file named redirect-v0.2.0 in srv).
 cat >"$W/server.py" <<'EOF'
 import http.server, os, sys
 root, port, log = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 class H(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a, **k): super().__init__(*a, directory=root, **k)
     def do_GET(self):
-        marker = os.path.join(root, "redirect-v0.1.1")
-        if self.path.startswith("/download/v0.1.1/") and os.path.exists(marker):
-            target = "https://github.com/PartnerIT-pl/partnerit/releases/download/v0.1.1/" + self.path.rsplit("/", 1)[1]
+        marker = os.path.join(root, "redirect-v0.2.0")
+        if self.path.startswith("/download/v0.2.0/") and os.path.exists(marker):
+            target = "https://github.com/PartnerIT-pl/partnerit/releases/download/v0.2.0/" + self.path.rsplit("/", 1)[1]
             self.send_response(302); self.send_header("Location", target); self.end_headers(); return
         super().do_GET()
     def log_message(self, fmt, *a):
@@ -97,14 +98,14 @@ docker exec "$WEB" wget -qO- http://127.0.0.1:8080/ >/dev/null 2>&1 || { echo "t
 echo "  local server $BASE"
 
 # Points the server at a prepared set: pages tree, the release assets of each version, optional redirect.
-serve() { # <pages> <assets v0.1.1> [assets v0.1.2] [redirect]
+serve() { # <pages> <assets v0.2.0> [assets v0.2.999] [redirect]
   rm -rf "$W/srv"; mkdir -p "$W/srv/download"
   local p="$1"
   for x in rpm partnerit-release.rpm partnerit-release.deb partnerit.gpg.asc; do ln -s "$p/$x" "$W/srv/$x"; done
   ln -s "$p/apt-index" "$W/srv/download/apt"
-  ln -s "$2" "$W/srv/download/v0.1.1"
-  [ -z "${3:-}" ] || ln -s "$3" "$W/srv/download/v0.1.2"
-  [ -z "${4:-}" ] || : >"$W/srv/redirect-v0.1.1"
+  ln -s "$2" "$W/srv/download/v0.2.0"
+  [ -z "${3:-}" ] || ln -s "$3" "$W/srv/download/v0.2.999"
+  [ -z "${4:-}" ] || : >"$W/srv/redirect-v0.2.0"
   return 0
 }
 
@@ -132,15 +133,15 @@ expect_fail "no private key" "PARTNERIT_GPG_PRIVATE_KEY is not set" env PARTNERI
 expect_fail "public key file missing" "is missing" env PARTNERIT_GPG_PUBLIC_KEY_FILE="$W/none.asc" "$REPOS" check-key
 expect_fail "private key of another key pair" "is not the key committed" env PARTNERIT_GPG_PRIVATE_KEY="$OTHER" "$REPOS" check-key
 expect_fail "wrong passphrase" "cannot sign" env PARTNERIT_GPG_PASSPHRASE=wrong "$REPOS" check-key
-expect_fail "unsigned rpm in a release" "is not signed with the project key" "$REPOS" update v0.1.1 --assets "$W/real" --pages "$W/p0"
+expect_fail "unsigned rpm in a release" "is not signed with the project key" "$REPOS" update v0.2.0 --assets "$W/real" --pages "$W/p0"
 check "a pre-release is not added" bash -c "$REPOS update v0.2.0-rc.1 --assets $W/real --pages $W/p0 2>&1 | grep -q 'pre-release'"
 
 # ---------------------------------------------------------------- phase 1: dnf with the real asset URLs
-say "1. dnf, real v0.1.1 asset URLs (index served locally, packages from github.com)"
+say "1. dnf, real v0.2.0 asset URLs (index served locally, packages from github.com)"
 export PARTNERIT_PAGES_URL="$BASE"
 unset PARTNERIT_RELEASES_URL
 mkdir -p "$W/p1"
-"$REPOS" update v0.1.1 --assets "$W/real" --pages "$W/p1" --allow-unsigned-rpms || { echo "update failed" >&2; exit 1; }
+"$REPOS" update v0.2.0 --assets "$W/real" --pages "$W/p1" --allow-unsigned-rpms || { echo "update failed" >&2; exit 1; }
 echo "  xml:base in the index: $(zcat "$W/p1"/rpm/x86_64/repodata/*primary.xml.gz | grep -o 'xml:base="[^"]*" href="[^"]*"' | head -2 | tr '\n' ' ')"
 serve "$W/p1" "$W/real"
 start_container partnerit-repos-fedora-$$ fedora:latest
@@ -158,7 +159,7 @@ docker rm -fv $F >/dev/null
 say "2. apt, flat repository; package URLs redirect to the real github.com assets"
 export PARTNERIT_RELEASES_URL="$BASE/download"
 mkdir -p "$W/p2"
-"$REPOS" update v0.1.1 --assets "$W/real" --pages "$W/p2" --allow-unsigned-rpms || { echo "update failed" >&2; exit 1; }
+"$REPOS" update v0.2.0 --assets "$W/real" --pages "$W/p2" --allow-unsigned-rpms || { echo "update failed" >&2; exit 1; }
 serve "$W/p2" "$W/real" "" redirect
 : >"$W/server.log"
 start_container partnerit-repos-debian-$$ debian:stable-slim
@@ -167,7 +168,7 @@ dx $D "apt-get update -qq >/dev/null && apt-get install -y -qq curl ca-certifica
 echo "-- apt-get update; apt-get install partnerit-core:"
 dx $D "apt-get update 2>&1 | grep -i partnerit; apt-get install -y partnerit-core 2>&1 | grep -Ei 'partnerit|Get:|error|warn' | head"
 check "partnerit-core installed through apt, packages from github.com" dx $D "dpkg -s partnerit-core | grep -E '^(Status|Version)' && test -x /usr/bin/partnerit-core"
-check "the server redirected the deb to github.com" grep -q 'GET /download/v0.1.1/partnerit-core_0.1.1_amd64.deb' "$W/server.log"
+check "the server redirected the deb to github.com" grep -q 'GET /download/v0.2.0/partnerit-core_0.2.0_amd64.deb' "$W/server.log"
 docker rm -fv $D >/dev/null
 
 # ---------------------------------------------------------------- phase 3: signed, local, upgrade
@@ -176,34 +177,55 @@ export PARTNERIT_RELEASES_URL="$BASE/download"
 mkdir -p "$W/a1" "$W/p3"
 cp "$W"/real/* "$W/a1/"
 "$REPOS" sign-rpms "$W/a1"
-"$REPOS" update v0.1.1 --assets "$W/a1" --pages "$W/p3" || { echo "update failed" >&2; exit 1; }
+"$REPOS" update v0.2.0 --assets "$W/a1" --pages "$W/p3" || { echo "update failed" >&2; exit 1; }
 serve "$W/p3" "$W/a1"
 start_container partnerit-repos-fedora-$$ fedora:latest
 start_container partnerit-repos-debian-$$ debian:stable-slim
 [ "${PARTNERIT_E2E_ROCKY:-1}" = 0 ] || start_container partnerit-repos-rocky-$$ rockylinux:9
 dx $D "apt-get update -qq >/dev/null && apt-get install -y -qq curl ca-certificates >/dev/null 2>&1; curl -fsSLO $BASE/partnerit-release.deb && apt-get install -y ./partnerit-release.deb >/dev/null 2>&1 && apt-get update 2>&1 | grep -i partnerit; apt-get install -y partnerit-core 2>&1 | grep -E '^(Get|Setting up|Selecting)' | head -4"
-check "apt: partnerit-core 0.1.1 installed, signature checks on" dx $D "dpkg-query -W -f='\${Version}\n' partnerit-core | grep -x 0.1.1"
+check "apt: partnerit-core 0.2.0 installed, signature checks on" dx $D "dpkg-query -W -f='\${Version}\n' partnerit-core | grep -x 0.2.0"
 for R in fedora rocky; do
   C=partnerit-repos-$R-$$
   docker inspect "$C" >/dev/null 2>&1 || continue
   echo "-- $R: dnf install partnerit-release, then partnerit-core (gpgcheck=1, repo_gpgcheck=1)"
   dx $C "dnf install -y --nogpgcheck $BASE/partnerit-release.rpm >/dev/null 2>&1; grep -E 'gpgcheck|baseurl' /etc/yum.repos.d/partnerit.repo; dnf install -y partnerit-core 2>&1 | grep -Ei 'importing|key|partnerit-core|Complete|error' | head -12"
   dx $C "rpm -q --qf 'signature of the installed package: %{RSAHEADER:pgpsig}%{SIGPGP:pgpsig}\n' partnerit-core"
-  check "$R: partnerit-core 0.1.1 installed with signature checks on" dx $C "rpm -q partnerit-core | grep 0.1.1 && rpm -q --qf '%{RSAHEADER:pgpsig}%{SIGPGP:pgpsig}' partnerit-core | grep -q 'Key ID'"
+  check "$R: partnerit-core 0.2.0 installed with signature checks on" dx $C "rpm -q partnerit-core | grep 0.2.0 && rpm -q --qf '%{RSAHEADER:pgpsig}%{SIGPGP:pgpsig}' partnerit-core | grep -q 'Key ID'"
 done
 
-say "3b. publish a fake newer version v0.1.2 (re-versioned copy of the core, signed with the test key, local only)"
+# An older partnerit-release, as hosts have it from before the package was in the repositories: the same script with the
+# version and the metadata_expire line of 1.0.
+say "3a. hosts with an older partnerit-release receive the current one from the repository"
+RELV="$(sed -n 's/^RELEASE_PKG_VERSION="\(.*\)"$/\1/p' "$REPOS")"
+mkdir -p "$W/oldroot/scripts" "$W/oldroot/packaging" "$W/old"
+sed -e 's/^RELEASE_PKG_VERSION=.*/RELEASE_PKG_VERSION="1.0"/' -e '/^metadata_expire=/d' "$REPOS" >"$W/oldroot/scripts/repos.sh"
+chmod +x "$W/oldroot/scripts/repos.sh"
+"$W/oldroot/scripts/repos.sh" release-packages "$W/old" || { echo "cannot build the old partnerit-release" >&2; exit 1; }
+for x in rpm deb; do cp "$W/old/partnerit-release.$x" "$W/a1/old-release.$x"; done
+for R in fedora rocky; do
+  C=partnerit-repos-$R-$$
+  docker inspect "$C" >/dev/null 2>&1 || continue
+  dx $C "dnf remove -y --noautoremove partnerit-release >/dev/null 2>&1 || rpm -e partnerit-release; rpm -i --nosignature $BASE/download/v0.2.0/old-release.rpm"
+  check "$R: the old partnerit-release 1.0 is installed, without metadata_expire" dx $C "rpm -q partnerit-release | grep -- '-1.0-1' && ! grep metadata_expire /etc/yum.repos.d/partnerit.repo"
+  dx $C "dnf upgrade -y --refresh 2>&1 | grep -Ei 'partnerit|error|nothing' | head -12"
+  check "$R: dnf upgrade brought partnerit-release $RELV with metadata_expire" dx $C "rpm -q partnerit-release | grep -- '-$RELV-1' && grep -x metadata_expire=6h /etc/yum.repos.d/partnerit.repo"
+done
+dx $D "curl -fsSLO $BASE/download/v0.2.0/old-release.deb; dpkg -i old-release.deb 2>&1 | tail -1; apt-get update 2>&1 | grep -i partnerit; apt-get upgrade -y 2>&1 | grep -Ei 'partnerit|error' | head -8"
+check "apt: apt upgrade brought partnerit-release $RELV" dx $D "dpkg-query -W -f='\${Version}\n' partnerit-release | grep -x '$RELV'"
+rm -f "$W"/a1/old-release.*
+
+say "3b. publish a fake newer version v0.2.999 (re-versioned copy of the core, signed with the test key, local only)"
 mkdir -p "$W/a2" "$W/fake"
-cp "$W/real/partnerit-core_0.1.1_amd64.deb" "$W/fake/"
-cp "$W/real/partnerit-core-0.1.1-1.x86_64.rpm" "$W/fake/"
+cp "$W/real/partnerit-core_0.2.0_amd64.deb" "$W/fake/"
+cp "$W/real/partnerit-core-0.2.0-1.x86_64.rpm" "$W/fake/"
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$W/fake:/fake" -v "$W/a2:/out" partnerit-repos-tools:local bash -ec '
-  cd /tmp && rm -rf d && mkdir d && dpkg-deb -R /fake/partnerit-core_0.1.1_amd64.deb d
-  sed -i "s/^Version: .*/Version: 0.1.2/" d/DEBIAN/control
-  dpkg-deb --root-owner-group -Zxz -b d /out/partnerit-core_0.1.2_amd64.deb >/dev/null
-  mkdir -p root && dpkg-deb -x /fake/partnerit-core_0.1.1_amd64.deb root
+  cd /tmp && rm -rf d && mkdir d && dpkg-deb -R /fake/partnerit-core_0.2.0_amd64.deb d
+  sed -i "s/^Version: .*/Version: 0.2.999/" d/DEBIAN/control
+  dpkg-deb --root-owner-group -Zxz -b d /out/partnerit-core_0.2.999_amd64.deb >/dev/null
+  mkdir -p root && dpkg-deb -x /fake/partnerit-core_0.2.0_amd64.deb root
   cat >fake.spec <<SPEC
 Name: partnerit-core
-Version: 0.1.2
+Version: 0.2.999
 Release: 1
 Summary: fake newer partnerit-core for the repository test
 License: AGPL-3.0-only
@@ -220,27 +242,33 @@ SPEC
   # The second architecture is only metadata here (the same files relabelled): no container installs it.
   for a in x86_64 aarch64; do
     rpmbuild -bb --quiet --target $a --define "_topdir /tmp/rb" --define "_dbpath /tmp/rpmdb" fake.spec >/dev/null
-    cp /tmp/rb/RPMS/$a/partnerit-core-0.1.2-1.$a.rpm /out/
+    cp /tmp/rb/RPMS/$a/partnerit-core-0.2.999-1.$a.rpm /out/
   done
   sed -i "s/^Architecture: .*/Architecture: arm64/" d/DEBIAN/control
-  dpkg-deb --root-owner-group -Zxz -b d /out/partnerit-core_0.1.2_arm64.deb >/dev/null'
+  dpkg-deb --root-owner-group -Zxz -b d /out/partnerit-core_0.2.999_arm64.deb >/dev/null'
 ls "$W/a2" | sed 's/^/  /'
 "$REPOS" sign-rpms "$W/a2"
-"$REPOS" update v0.1.2 --assets "$W/a2" --pages "$W/p3" || { echo "update failed" >&2; exit 1; }
+sum_release() { cat "$W"/p3/rpm/noarch/*.rpm "$W"/p3/apt-index/*.deb | sha256sum; }
+before="$(sum_release)"
+"$REPOS" update v0.2.999 --assets "$W/a2" --pages "$W/p3" || { echo "update failed" >&2; exit 1; }
+check "a second release keeps the published partnerit-release files" test "$(sum_release)" = "$before"
+sed 's/^metadata_expire=6h/metadata_expire=5h/' "$REPOS" >"$W/oldroot/scripts/repos.sh"
+cp -r "$W/p3" "$W/p3c"
+expect_fail "a changed partnerit-release without a new version is refused" "raise RELEASE_PKG_VERSION" "$W/oldroot/scripts/repos.sh" update v0.2.999 --assets "$W/a2" --pages "$W/p3c"
 serve "$W/p3" "$W/a1" "$W/a2"
 for R in fedora rocky; do
   C=partnerit-repos-$R-$$
   docker inspect "$C" >/dev/null 2>&1 || continue
   echo "-- $R: dnf upgrade"
   dx $C "dnf upgrade -y --refresh 2>&1 | grep -Ei 'partnerit|error|nothing' | head -12"
-  check "$R: dnf upgrade moved partnerit-core to 0.1.2" dx $C "rpm -q partnerit-core | grep 0.1.2"
+  check "$R: dnf upgrade moved partnerit-core to 0.2.999" dx $C "rpm -q partnerit-core | grep 0.2.999"
 done
 echo "-- debian: apt-get update; apt-get upgrade"
 dx $D "apt-get update 2>&1 | grep -i partnerit; apt-get upgrade -y 2>&1 | grep -Ei 'partnerit|error' | head -8"
-check "apt: apt upgrade moved partnerit-core to 0.1.2" dx $D "dpkg-query -W -f='\${Version}\n' partnerit-core | grep -x 0.1.2"
-# 2 packages of v0.1.1 (window, core) + the fake core for amd64 and arm64; rpm: the same per architecture.
-check "apt index lists v0.1.1 and v0.1.2, both architectures (4 stanzas)" bash -c "test \$(grep -c '^Package: ' $W/p3/apt-index/Packages) = 4 && grep -q '^Architecture: arm64' $W/p3/apt-index/Packages && grep -q '^Architecture: amd64' $W/p3/apt-index/Packages"
-check "dnf x86_64 index lists v0.1.1 (2) and v0.1.2 (1)" bash -c "test \$(zcat $W/p3/rpm/x86_64/repodata/*primary.xml.gz | grep -c '<name>partnerit') = 3"
+check "apt: apt upgrade moved partnerit-core to 0.2.999" dx $D "dpkg-query -W -f='\${Version}\n' partnerit-core | grep -x 0.2.999"
+# 2 packages of v0.2.0 (window, core) + the fake core for amd64 and arm64 + partnerit-release; rpm: the same per architecture.
+check "apt index lists v0.2.0, v0.2.999 and partnerit-release once, both architectures (5 stanzas)" bash -c "test \$(grep -c '^Package: ' $W/p3/apt-index/Packages) = 5 && grep -q '^Architecture: arm64' $W/p3/apt-index/Packages && grep -q '^Architecture: amd64' $W/p3/apt-index/Packages"
+check "dnf x86_64 index lists v0.2.0 (2), v0.2.999 (1) and partnerit-release once" bash -c "test \$(zcat $W/p3/rpm/x86_64/repodata/*primary.xml.gz | grep -c '<name>partnerit') = 4"
 check "dnf aarch64 index exists, lists the aarch64 package and is signed" bash -c "zcat $W/p3/rpm/aarch64/repodata/*primary.xml.gz | grep -q '<arch>aarch64</arch>' && test -s $W/p3/rpm/aarch64/repodata/repomd.xml.asc"
 
 # ---------------------------------------------------------------- phase 4: tampering
