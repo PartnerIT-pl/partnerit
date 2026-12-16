@@ -32,6 +32,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError, type WebTabs } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
+import { pressInRowMenu } from './selftest-menu'
 
 interface CallResult {
   text: string
@@ -642,7 +643,7 @@ export async function webCase(k: WebKit): Promise<void> {
   })
 
   await step('Disconnect, confirmed, ends the session: the page says why in words and the row leaves', async () => {
-    ;(inRow('session-disconnect') as HTMLButtonElement).click()
+    pressInRowMenu(row(), 'session-disconnect')
     await waitFor('the confirmation', () => byId('confirm-disconnect'), 5000)
     const text = document.getElementById('disconnect-text')?.textContent?.trim()
     if (text !== tr('web.confirm.text')) throw new Error(`the confirmation reads "${text}"`)

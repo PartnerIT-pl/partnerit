@@ -19,6 +19,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
+import { pressInRowMenu } from './selftest-menu'
 
 interface CallResult {
   text: string
@@ -203,7 +204,7 @@ export async function vncCase(k: VncKit): Promise<void> {
   })
 
   await step('Disconnect, confirmed, ends the session: the desktop says why in words and the row leaves', async () => {
-    ;(inRow('session-disconnect') as HTMLButtonElement).click()
+    pressInRowMenu(row(), 'session-disconnect')
     await waitFor('the confirmation', () => byId('confirm-disconnect')?.dataset.kind === 'vnc', 5000)
     byId('confirm-ok')!.click()
     await waitFor('the desktop to say the session ended', () => byId('desktop-ended'), 15000)
@@ -260,7 +261,7 @@ export async function vncCase(k: VncKit): Promise<void> {
   })
 
   await step('Disconnect, confirmed, ends the tunnelled session and its tunnel', async () => {
-    ;(inRow('session-disconnect') as HTMLButtonElement).click()
+    pressInRowMenu(row(), 'session-disconnect')
     await waitFor('the confirmation', () => byId('confirm-disconnect')?.dataset.kind === 'vnc', 5000)
     const text = document.getElementById('disconnect-text')?.textContent?.trim()
     if (text !== tr('vnc.confirm.textTunnel')) throw new Error(`the confirmation reads "${text}"`)

@@ -709,7 +709,7 @@
     "account": "Account {account}",
     "state": {
       "READY": "Shell ready",
-      "BUSY": "Shell busy, not at a free prompt",
+      "BUSY": "Shell busy",
       "BLOCKED": "Shell blocked after an error",
       "CONNECTING": "Connecting"
     },
@@ -726,14 +726,14 @@
       "waiting": "Waiting: {agent}",
       "since": "since {time}",
       "take": "Take control",
-      "giveBack": "Give back control"
+      "giveBack": "Give back control",
+      "leftByAgent": "Agents wait"
     },
     "paused": "Agents paused",
     "holder": {
       "selftest": "window self-test ({id})",
       "other": "another conversation ({id})"
     },
-    "lease": "will be released after {time} of idle time",
     "jobs": "Background jobs",
     "jobSince": "since {time}",
     "last": {
@@ -785,6 +785,17 @@
       "left": "{agent} left this session to you. Do your part in it, then give control back.",
       "leftUnknown": "An agent left this session to you. Do your part in it, then give control back.",
       "asked": "{agent} asks you: “{message}” Do it in the page, then give control back."
+    },
+    "jobsCount": "Background jobs: {n}",
+    "leaseOf": "{agent} loses control after {time} without activity",
+    "details": {
+      "ssh": "Address and system",
+      "sshLast": "Address, system, last command",
+      "sshJobs": "Address, system, jobs, last command",
+      "desktop": "Address, system, screen size",
+      "desktopTunnel": "Address, system, screen size, tunnel",
+      "web": "Address, purpose, tabs",
+      "tunnel": "Address and ends of the tunnel"
     }
   },
   "audit": {
@@ -1319,7 +1330,8 @@
   },
   "common": {
     "loading": "Loading…",
-    "optional": "(optional)"
+    "optional": "(optional)",
+    "moreActions": "More actions for {of}"
   },
   "shell": {
     "tabs": "Terminals",

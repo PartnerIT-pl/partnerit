@@ -71,6 +71,7 @@ import EmptyState from './ui/EmptyState.vue'
 import CliMark from './ui/CliMark.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import RowMenu, { type RowAction } from './ui/RowMenu.vue'
 import SidePanel from './ui/SidePanel.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
@@ -207,6 +208,29 @@ function needText(s: SessionRow, c: SessionControl): string | null {
   if (c.why === 'pausedByAgent') return c.agent ? t('sessions.wait.left', { agent: holderText(s, c.agent) }) : t('sessions.wait.leftUnknown')
   return null
 }
+
+// ---- what is looked up: the row's closed part
+const unfolded = ref(new Set<string>())
+function onUnfold(s: SessionRow, e: Event): void {
+  if ((e.target as HTMLDetailsElement).open) unfolded.value.add(sessionKey(s))
+  else unfolded.value.delete(sessionKey(s))
+}
+/** The tunnel a row describes: its own, or the one its VNC session runs through. */
+const tunnelShown = (s: SessionRow) => (s.kind === 'tunnel' ? (s.tunnel ? s : undefined) : s.kind === 'vnc' && tunnelOf(s)?.tunnel ? tunnelOf(s) : undefined)
+/** The closed part's name says what is in it. */
+function detailsText(s: SessionRow): string {
+  if (s.kind === 'web') return t('sessions.details.web')
+  if (s.kind === 'tunnel') return t('sessions.details.tunnel')
+  if (isRemoteDesktop(s)) return t(tunnelShown(s) ? 'sessions.details.desktopTunnel' : 'sessions.details.desktop')
+  return t(s.jobs.length ? 'sessions.details.sshJobs' : s.last_command ? 'sessions.details.sshLast' : 'sessions.details.ssh')
+}
+
+/** The row's menu: Disconnect last and apart, because it ends something; it asks first. */
+const rowActions = (s: SessionRow, c: SessionControl): RowAction[] => [
+  { label: t('sessions.audit'), icon: 'list', testid: 'session-audit', run: () => showAudit({ session: s.name }) },
+  ...(isDesktopKind(s.kind) && c.who !== 'none' && canHand(s) ? [{ label: t('rdp.takeover.entry'), icon: 'agent', testid: 'session-takeover', dialog: true, run: () => startHanding(s) } as RowAction] : []),
+  { label: t('sessions.disconnect'), icon: 'power', testid: 'session-disconnect', dialog: true, apart: true, run: () => askDisconnect(s) },
+]
 
 /** A web session whose browser runs on this computer. */
 const localBrowser = (s: SessionRow) => s.kind === 'web' && s.web?.placement === 'local'
@@ -420,42 +444,27 @@ async function handOver(): Promise<void> {
         <Icon :name="KIND_ICON[s.kind]" class="session-kind" />
         <h4 :id="`${rowId(s)}-host`" class="session-host" data-testid="session-host">{{ s.host }}</h4>
         <span :id="`${rowId(s)}-kind`" class="visually-hidden">{{ t(`sessions.kind.${s.kind}`) }}</span>
-        <span class="muted mono" data-testid="session-name">{{ s.name }}</span>
       </div>
+      <p class="meta session-id">
+        <span class="mono" data-testid="session-name">{{ s.name }}</span>
+        <span v-if="s.account" data-testid="session-account">{{ t('sessions.account', { account: s.account }) }}</span>
+      </p>
       <HandoverQuestion v-if="questionFor(s.kind, s.name, s.core)" :key="`q:${s.core}:${s.kind}:${s.name}`" :q="questionFor(s.kind, s.name, s.core)!" place="panel" />
       <p v-if="needText(s, c)" class="message" data-tone="info" :data-testid="s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? 'session-asked' : 'session-need'"><Icon name="message" /><span>{{ needText(s, c) }}</span></p>
-      <p class="meta" data-testid="session-where">
-        <span v-if="isRemoteDesktop(s)" data-testid="session-desktop-size">{{
-          s.desktop ? t('rdp.row.desktop', { width: s.desktop.width, height: s.desktop.height }) : t(`sessions.kind.${s.kind}`)
-        }}</span>
-        <span v-if="s.kind === 'vnc'" data-testid="session-security" :data-security="s.vnc?.security ?? ''">{{ securityText(s) }}</span>
-        <span v-if="s.kind === 'web'">{{ t('sessions.kind.web') }}</span>
-        <span v-if="s.kind !== 'tunnel' && s.kind !== 'web'" data-testid="session-system" :data-assigned="s.system_assigned" :data-count="s.systems.length">{{ systemText(s) }}</span>
-        <span v-if="s.account" data-testid="session-account">{{ t('sessions.account', { account: s.account }) }}</span>
-        <!-- A web row shows its origin in the page address below. -->
-        <span v-if="s.kind !== 'web'" class="mono" data-testid="session-target">{{ s.target }}</span>
-      </p>
-      <!-- A web session's page: its title and address, what it was opened for, its tabs, a dialog that waits. -->
+      <!-- A web session's page: its title, where its browser runs when that is this computer, a dialog that waits. -->
       <template v-if="s.kind === 'web' && s.web">
-        <p class="session-page" data-testid="session-page">
-          <span class="session-page-title" data-testid="session-page-title">{{ s.web.title || t('web.tabs.untitled') }}</span>
-          <span class="mono muted session-page-url" data-testid="session-page-url">{{ s.web.url }}</span>
-        </p>
+        <p class="session-page-title" data-testid="session-page-title">{{ s.web.title || t('web.tabs.untitled') }}</p>
         <p v-if="localBrowser(s)" class="session-note session-placement" data-testid="session-placement" data-placement="local">
           <Icon name="monitor" /><span>{{ t('web.local.row') }}</span>
         </p>
         <p v-if="localBrowser(s) && s.state !== 'ENDED' && rowLinkDown(s)" class="message" data-tone="warning" data-testid="session-detached">
           <Icon name="alert" /><span>{{ t('web.local.detached') }}</span>
         </p>
-        <p class="meta">
-          <span v-if="s.web.purpose" data-testid="session-purpose">{{ t('web.row.purpose', { purpose: s.web.purpose }) }}</span>
-          <span data-testid="session-tabs" :data-count="s.web.tabs.length">{{ t('web.row.tabs', { n: s.web.tabs.length }) }}</span>
-        </p>
         <p v-if="s.web.dialog" class="message" data-tone="warning" data-testid="session-dialog" :data-kind="s.web.dialog.kind">
           <Icon name="message" /><span>{{ s.web.dialog.message ? t('web.row.dialog', { message: s.web.dialog.message }) : t('web.row.dialogEmpty') }}</span>
         </p>
       </template>
-      <!-- How a VNC session is protected: said in words, with an icon, and the stronger warning first. -->
+      <!-- A VNC session without protection: said in words, with an icon, the stronger warning first. -->
       <template v-if="s.kind === 'vnc' && s.vnc">
         <p v-if="s.vnc.security === 'None'" class="message" data-tone="danger" data-testid="session-warning" data-warning="no_password">
           <Icon name="alert" /><span>{{ t('vnc.row.noPassword', { target: s.target }) }}</span>
@@ -463,39 +472,9 @@ async function handOver(): Promise<void> {
         <p v-if="!s.vnc.tunnelled" class="message" data-tone="warning" data-testid="session-warning" data-warning="unencrypted">
           <Icon name="alert" /><span>{{ t('vnc.row.unencrypted') }}</span>
         </p>
-        <p v-else class="session-note session-protection" data-testid="session-protection">
-          <Icon name="lock" /><span>{{ t('vnc.row.tunnelled', { via: s.vnc.via ?? tunnelOf(s)?.target ?? '' }) }}</span>
-        </p>
       </template>
-      <!-- The SSH tunnel: inside its VNC row, or the row's own content while the VNC session is still being set up. -->
-      <div v-if="s.kind === 'tunnel' && s.tunnel" class="session-tunnel">
-        <Icon name="tunnel" /><div class="session-tunnel-text">
-          <span data-testid="session-tunnel-ends" :data-local="socketOf(s.tunnel) ? 'socket' : 'tcp'" :title="socketOf(s.tunnel) ?? undefined">{{ endsText(s.tunnel) }}</span>
-          <details v-if="socketOf(s.tunnel)" class="session-socket">
-            <summary>{{ t('vnc.tunnel.socketPath') }}</summary>
-            <code class="session-socket-path" data-testid="session-tunnel-socket"><template v-for="(part, i) in pathParts(socketOf(s.tunnel)!)" :key="i">{{ part }}<wbr /></template></code>
-          </details>
-        </div>
-      </div>
-      <section v-else-if="s.kind === 'vnc' && tunnelOf(s)?.tunnel" class="session-tunnel-part" data-testid="session-tunnel" :aria-labelledby="`${rowId(s)}-tunnel`">
-        <p :id="`${rowId(s)}-tunnel`" class="panel-section-title">{{ t('vnc.tunnel.title') }}</p>
-        <div class="session-tunnel">
-          <Icon name="tunnel" /><div class="session-tunnel-text">
-            <span class="mono" data-testid="session-tunnel-target">{{ tunnelOf(s)!.target }}</span>
-            <span
-              class="muted"
-              data-testid="session-tunnel-ends"
-              :data-local="socketOf(tunnelOf(s)!.tunnel!) ? 'socket' : 'tcp'"
-              :title="socketOf(tunnelOf(s)!.tunnel!) ?? undefined"
-            >{{ endsText(tunnelOf(s)!.tunnel!) }}</span>
-            <details v-if="socketOf(tunnelOf(s)!.tunnel!)" class="session-socket">
-              <summary>{{ t('vnc.tunnel.socketPath') }}</summary>
-              <code class="session-socket-path" data-testid="session-tunnel-socket"><template v-for="(part, i) in pathParts(socketOf(tunnelOf(s)!.tunnel!)!)" :key="i">{{ part }}<wbr /></template></code>
-            </details>
-          </div>
-        </div>
-      </section>
-      <!-- Who has control: one statement, the badge; beside it the shell's state, under it why. -->
+      <!-- Who has control: one statement, the badge; beside it the shell's state and the number of its background jobs,
+           under it why. What an agent left to the person is said at the top of the row. -->
       <div
         class="session-control"
         :data-testid="s.kind === 'tunnel' ? undefined : isPerson(s) ? 'session-person' : 'session-holder'"
@@ -507,50 +486,81 @@ async function handOver(): Promise<void> {
         <p class="entry-line">
           <StatusBadge :tone="badge(c).tone" :icon="badge(c).icon" data-testid="session-state" :data-state="s.state">{{ controlText(s, c) }}</StatusBadge>
           <span v-if="shellOf(s)" class="session-shell" data-testid="session-shell" :data-state="shellOf(s)"><Icon :name="SHELL_ICON[shellOf(s)!]" />{{ t(`sessions.state.${shellOf(s)}`) }}</span>
+          <span v-if="s.jobs.length" class="session-shell" data-testid="session-jobs-count">{{ t('sessions.jobsCount', { n: s.jobs.length }) }}</span>
         </p>
-        <p v-if="c.pausedSince !== null" class="session-why">
-          <span data-testid="session-paused">{{ c.why === 'pausedByAgent' ? t('sessions.control.pausedByAgent') : t('sessions.paused') }}</span>
-          <span class="muted">{{ t('sessions.control.since', { time: clock(c.pausedSince) }) }}</span>
+        <p v-if="c.pausedSince !== null || (isPerson(s) && personText(s, c))" class="session-why">
+          <span v-if="c.pausedSince !== null" data-testid="session-paused">{{ c.why === 'pausedByAgent' ? t('sessions.control.leftByAgent') : t('sessions.paused') }}</span>
+          <span v-if="c.pausedSince !== null" class="muted">{{ t('sessions.control.since', { time: clock(c.pausedSince) }) }}</span>
+          <span v-if="isPerson(s) && personText(s, c)">{{ personText(s, c) }}</span>
+          <span v-else-if="c.who === 'you' && c.agent && c.why !== 'pausedByAgent'">{{ t('sessions.control.waiting', { agent: holderText(s, c.agent) }) }}</span>
         </p>
-        <p v-if="isPerson(s) && personText(s, c)" class="session-why">{{ personText(s, c) }}</p>
-        <p v-else-if="c.who === 'you' && c.agent" class="session-why">{{ t('sessions.control.waiting', { agent: holderText(s, c.agent) }) }}</p>
-        <p v-if="c.agent && c.why !== 'requested' && s.lease_left_secs !== null" class="session-why muted" data-testid="session-lease">{{ t('sessions.lease', { time: leaseLeft(s) }) }}</p>
       </div>
       <p v-if="s.person?.host_differs" class="session-note" data-testid="session-host-differs"><Icon name="alert" /><span>{{ t('person.hostDiffers') }}</span></p>
-      <section v-if="s.jobs.length" class="job-bar" data-testid="session-jobs">
-        <p class="panel-section-title">{{ t('sessions.jobs') }}</p>
-        <p v-for="j in s.jobs" :key="j.id" class="job" data-testid="session-job" :data-id="j.id">
-          <code>{{ j.command }}</code>
-          <span class="muted">{{ t('sessions.jobSince', { time: clock(j.started_ms) }) }}</span>
-        </p>
-      </section>
-      <p v-if="s.last_command" class="last" data-testid="session-last" :data-state="s.last_command.state">
-        <span class="muted">{{ t('sessions.last.title') }}</span>
-        <code>{{ s.last_command.text }}</code>
-        <span class="muted">{{ clock(s.last_command.at_ms) }} · {{ lastResult(s) }}</span>
-      </p>
-      <div v-if="isDesktopKind(s.kind)" class="actions">
-        <button type="button" class="btn btn-sm" data-testid="session-desktop" @click="watchSession(s)">
-          <Icon :name="s.kind === 'web' ? 'globe' : 'monitor'" />{{ t('sessions.show') }}
+      <!-- What is looked up, not watched: closed, named after what is in it, and as the person left it when the row moves. -->
+      <details class="session-details" data-testid="session-details" :open="unfolded.has(sessionKey(s))" @toggle="onUnfold(s, $event)">
+        <summary>{{ detailsText(s) }}</summary>
+        <div class="session-details-body">
+          <p class="meta" data-testid="session-where">
+            <!-- A web row shows its origin in the page address below. -->
+            <span v-if="s.kind !== 'web'" class="mono" data-testid="session-target">{{ s.target }}</span>
+            <span v-if="s.kind !== 'tunnel' && s.kind !== 'web'" data-testid="session-system" :data-assigned="s.system_assigned" :data-count="s.systems.length">{{ systemText(s) }}</span>
+            <span v-if="isRemoteDesktop(s)" data-testid="session-desktop-size">{{
+              s.desktop ? t('rdp.row.desktop', { width: s.desktop.width, height: s.desktop.height }) : t(`sessions.kind.${s.kind}`)
+            }}</span>
+            <span v-if="s.kind === 'vnc'" data-testid="session-security" :data-security="s.vnc?.security ?? ''">{{ securityText(s) }}</span>
+          </p>
+          <template v-if="s.kind === 'web' && s.web">
+            <p class="mono session-page-url" data-testid="session-page-url">{{ s.web.url }}</p>
+            <p class="meta">
+              <span v-if="s.web.purpose" data-testid="session-purpose">{{ t('web.row.purpose', { purpose: s.web.purpose }) }}</span>
+              <span data-testid="session-tabs" :data-count="s.web.tabs.length">{{ t('web.row.tabs', { n: s.web.tabs.length }) }}</span>
+            </p>
+          </template>
+          <p v-if="s.kind === 'vnc' && s.vnc?.tunnelled" class="session-note session-protection" data-testid="session-protection">
+            <Icon name="lock" /><span>{{ t('vnc.row.tunnelled', { via: s.vnc.via ?? tunnelOf(s)?.target ?? '' }) }}</span>
+          </p>
+          <!-- The SSH tunnel: inside its VNC row, or the row's own content while the VNC session is still being set up. -->
+          <section v-if="tunnelShown(s)" class="session-tunnel-part" :data-testid="s.kind === 'vnc' ? 'session-tunnel' : undefined" :aria-labelledby="`${rowId(s)}-tunnel`">
+            <p :id="`${rowId(s)}-tunnel`" class="panel-section-title">{{ t('vnc.tunnel.title') }}</p>
+            <div class="session-tunnel">
+              <Icon name="tunnel" /><div class="session-tunnel-text">
+                <span v-if="s.kind === 'vnc'" class="mono" data-testid="session-tunnel-target">{{ tunnelShown(s)!.target }}</span>
+                <span class="muted" data-testid="session-tunnel-ends" :data-local="socketOf(tunnelShown(s)!.tunnel!) ? 'socket' : 'tcp'">{{ endsText(tunnelShown(s)!.tunnel!) }}</span>
+                <template v-if="socketOf(tunnelShown(s)!.tunnel!)">
+                  <span class="muted">{{ t('vnc.tunnel.socketPath') }}</span>
+                  <code class="session-socket-path" data-testid="session-tunnel-socket"><template v-for="(part, i) in pathParts(socketOf(tunnelShown(s)!.tunnel!)!)" :key="i">{{ part }}<wbr /></template></code>
+                </template>
+              </div>
+            </div>
+          </section>
+          <p v-if="c.agent && c.why !== 'requested' && s.lease_left_secs !== null" class="meta" data-testid="session-lease">{{ t('sessions.leaseOf', { agent: holderText(s, c.agent), time: leaseLeft(s) }) }}</p>
+          <section v-if="s.jobs.length" class="job-bar" data-testid="session-jobs">
+            <p class="panel-section-title">{{ t('sessions.jobs') }}</p>
+            <p v-for="j in s.jobs" :key="j.id" class="job" data-testid="session-job" :data-id="j.id">
+              <code>{{ j.command }}</code>
+              <span class="muted">{{ t('sessions.jobSince', { time: clock(j.started_ms) }) }}</span>
+            </p>
+          </section>
+          <p v-if="s.last_command" class="last" data-testid="session-last" :data-state="s.last_command.state">
+            <span class="muted">{{ t('sessions.last.title') }}</span>
+            <code>{{ s.last_command.text }}</code>
+            <span class="muted">{{ clock(s.last_command.at_ms) }} · {{ lastResult(s) }}</span>
+          </p>
+        </div>
+      </details>
+      <!-- Two actions: open it, change who has control. The others are in the row's menu. -->
+      <div v-if="s.kind !== 'tunnel'" class="session-actions">
+        <div class="actions">
+        <button type="button" class="btn btn-sm" :data-testid="isDesktopKind(s.kind) ? 'session-desktop' : isPerson(s) ? 'session-show' : 'session-watch'" @click="watchSession(s)">
+          <Icon :name="KIND_ICON[s.kind]" />{{ t('sessions.show') }}
         </button>
-        <button type="button" class="btn btn-sm" data-testid="session-audit" @click="showAudit({ session: s.name })"><Icon name="list" />{{ t('sessions.audit') }}</button>
         <button v-if="delegated(s)" type="button" class="btn btn-sm btn-primary" data-testid="session-take-back" @click="takeBack(s)"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
         <!-- One button whose words change, so the keyboard stays on it when the control changes hands. -->
         <button v-if="canControl(s, c)" type="button" class="btn btn-sm" :class="{ 'btn-primary': s.paused && !isPerson(s) }" :data-testid="s.paused ? 'session-resume' : 'session-pause'" @click="s.paused ? resume(s) : pause(s)">
           <Icon :name="s.paused ? 'play' : 'keyboard'" />{{ !s.paused ? t('sessions.control.take') : s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? t('web.ask.done') : t('sessions.control.giveBack') }}
         </button>
-        <button v-if="c.who !== 'none' && canHand(s)" type="button" class="btn btn-sm" data-testid="session-takeover" aria-haspopup="dialog" @click="startHanding(s)"><Icon name="agent" />{{ t('rdp.takeover.entry') }}</button>
-        <button type="button" class="btn btn-sm" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
-      </div>
-      <div v-else-if="s.kind === 'ssh'" class="actions">
-        <button v-if="isPerson(s)" type="button" class="btn btn-sm" data-testid="session-show" @click="watchSession(s)"><Icon name="terminal" />{{ t('sessions.show') }}</button>
-        <button v-else type="button" class="btn btn-sm" data-testid="session-watch" @click="watchSession(s)"><Icon name="eye" />{{ t('sessions.show') }}</button>
-        <button type="button" class="btn btn-sm" data-testid="session-audit" @click="showAudit({ session: s.name })"><Icon name="list" />{{ t('sessions.audit') }}</button>
-        <button v-if="delegated(s)" type="button" class="btn btn-sm btn-primary" data-testid="session-take-back" @click="takeBack(s)"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
-        <button v-if="canControl(s, c)" type="button" class="btn btn-sm" :class="{ 'btn-primary': s.paused && !isPerson(s) }" :data-testid="s.paused ? 'session-resume' : 'session-pause'" @click="s.paused ? resume(s) : pause(s)">
-          <Icon :name="s.paused ? 'play' : 'keyboard'" />{{ s.paused ? t('sessions.control.giveBack') : t('sessions.control.take') }}
-        </button>
-        <button type="button" class="btn btn-sm" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
+        </div>
+        <RowMenu :of="s.host" :actions="rowActions(s, c)" testid="session-menu" />
       </div>
     </article>
     </section>
@@ -588,11 +598,11 @@ async function handOver(): Promise<void> {
       </div>
       <p v-if="v.state === 'disconnected'" class="message" data-tone="warning" data-testid="display-row-disconnected"><Icon name="alert" /><span>{{ t('display.disconnected') }}</span></p>
       <p class="session-note" data-testid="display-row-place" :data-place="placeOf(v).place"><Icon :name="placeOf(v).icon" /><span>{{ placeOf(v).text }}</span></p>
-      <div class="actions">
-        <button type="button" class="btn btn-sm" data-testid="display-show" @click="showDisplayRow(v)"><Icon name="appWindow" />{{ t('sessions.show') }}</button>
-        <button v-if="v.owner === 'conversation' && v.conversation" type="button" class="btn btn-sm" data-testid="display-audit" @click="showAudit({ conversation: v.conversation })">
-          <Icon name="list" />{{ t('sessions.audit') }}
-        </button>
+      <div class="session-actions">
+        <div class="actions">
+          <button type="button" class="btn btn-sm" data-testid="display-show" @click="showDisplayRow(v)"><Icon name="appWindow" />{{ t('sessions.show') }}</button>
+        </div>
+        <RowMenu v-if="v.owner === 'conversation' && v.conversation" :of="displayLabel(t, v)" :actions="[{ label: t('sessions.audit'), icon: 'list', testid: 'display-audit', run: () => showAudit({ conversation: v.conversation! }) }]" testid="display-menu" />
       </div>
     </article>
 

@@ -937,6 +937,10 @@
   }
 }
 
+.menu-anchor {
+  display: inline-flex;
+}
+
 .menu-head {
   display: flex;
   flex-direction: column;

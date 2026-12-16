@@ -3284,7 +3284,7 @@
 .session-group {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 
 .session-list {
@@ -3423,13 +3423,12 @@
   font-size: var(--text-sm);
 }
 
-/* The path of the tunnel's local socket: closed, under the sentence that names it; the path is data, set as code and
-   selectable for copying. */
-.session-socket {
+/* What is looked up about a session: closed, under its state, named after what is in it. */
+.session-details {
   font-size: var(--text-sm);
 }
 
-.session-socket > summary {
+.session-details > summary {
   inline-size: fit-content;
   min-block-size: var(--target-size);
   align-content: center;
@@ -3437,6 +3436,37 @@
   cursor: pointer;
 }
 
+.session-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-block: var(--space-1) var(--space-2);
+}
+
+/* The lines that say what the session is and who has it stand close together; what waits keeps its distance. */
+.session {
+  gap: var(--space-1);
+  padding-block: var(--space-2);
+}
+
+.session > :is(.message, .handover-panel, .session-actions) {
+  margin-block: var(--space-1);
+}
+
+/* The row's menu stands at the end of the first line of actions, at the same place in every row, also where the
+   actions take two lines. */
+.session-actions {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.session-actions > .actions {
+  min-inline-size: 0;
+}
+
+/* The path of the tunnel's local socket is data, set as code and selectable for copying. */
 .session-socket-path {
   display: block;
   padding: var(--space-1) var(--space-2);

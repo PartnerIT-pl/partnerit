@@ -709,7 +709,7 @@
     "account": "Konto {account}",
     "state": {
       "READY": "Powłoka gotowa",
-      "BUSY": "Powłoka zajęta, nie czeka na polecenie",
+      "BUSY": "Powłoka zajęta",
       "BLOCKED": "Powłoka zablokowana po błędzie",
       "CONNECTING": "Łączenie"
     },
@@ -726,14 +726,14 @@
       "waiting": "Czeka: {agent}",
       "since": "od {time}",
       "take": "Przejmij kontrolę",
-      "giveBack": "Oddaj kontrolę"
+      "giveBack": "Oddaj kontrolę",
+      "leftByAgent": "Agenci czekają"
     },
     "paused": "Agenci wstrzymani",
     "holder": {
       "selftest": "autotest okna ({id})",
       "other": "inna rozmowa ({id})"
     },
-    "lease": "zwolni się po {time} bezczynności",
     "jobs": "Zadania w tle",
     "jobSince": "od {time}",
     "last": {
@@ -785,6 +785,17 @@
       "left": "{agent} zostawia tę sesję Tobie. Zrób w niej swoją część, a potem oddaj kontrolę.",
       "leftUnknown": "Agent zostawia tę sesję Tobie. Zrób w niej swoją część, a potem oddaj kontrolę.",
       "asked": "{agent} prosi Cię: „{message}” Zrób to na stronie, a potem oddaj kontrolę."
+    },
+    "jobsCount": "Zadania w tle: {n}",
+    "leaseOf": "{agent} straci kontrolę po {time} bezczynności",
+    "details": {
+      "ssh": "Adres i system",
+      "sshLast": "Adres, system, ostatnie polecenie",
+      "sshJobs": "Adres, system, zadania, ostatnie polecenie",
+      "desktop": "Adres, system, rozmiar ekranu",
+      "desktopTunnel": "Adres, system, rozmiar ekranu, tunel",
+      "web": "Adres, cel, karty",
+      "tunnel": "Adres i końce tunelu"
     }
   },
   "audit": {
@@ -1319,7 +1330,8 @@
   },
   "common": {
     "loading": "Wczytywanie…",
-    "optional": "(opcjonalnie)"
+    "optional": "(opcjonalnie)",
+    "moreActions": "Więcej czynności: {of}"
   },
   "shell": {
     "tabs": "Terminale",

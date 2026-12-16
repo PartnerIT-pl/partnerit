@@ -584,6 +584,8 @@ const VIEWS = [
   ['sessions', 'panel=sessions'],
   ['sessions-mixed-tabs', 'tab=1&tabs=mixed&panel=sessions'],
   // Every case of who has control, in a window tall enough for all its rows (TALL).
+  ['sessions-row-menu', 'panel=sessions&control=agents&rowmenu=held-busy'],
+  ['sessions-row-details', 'panel=sessions&control=agents&rowdetails=held-busy'],
   ['sessions-control-agents', 'panel=sessions&control=agents'],
   ['sessions-control-own', 'panel=sessions&control=own'],
   ['sessions-none', 'panel=sessions&empty=1'],
@@ -1047,7 +1049,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
+const CRAMPED = new Set(['approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
@@ -1098,7 +1100,7 @@ if (!args.includes('--no-shots')) {
       }
       // The tunnelled VNC row with the path of its tunnel's local socket unfolded.
       if (view === 'sessions-vnc-socket') {
-        await evaluate(`document.querySelector('[data-testid=session-row][data-kind=vnc] .session-socket')?.setAttribute('open', '')`)
+        await evaluate(`document.querySelector('[data-testid=session-row][data-kind=vnc]:has([data-testid=session-tunnel]) .session-details')?.setAttribute('open', '')`)
         await sleep(200)
       }
       // The cards of a small window: the list scrolled to the first hint.
@@ -1380,10 +1382,12 @@ async function keyChecks(mode, extra) {
     }
     // What has ended offers neither; the question before Disconnect names the server and who loses the session.
     await open(`panel=sessions&control=agents${extra}`)
-    const ended = await evaluate(`[...document.querySelectorAll('[data-testid=session-row][data-name=ended] .actions [data-testid]')].map((e) => e.dataset.testid).join(' ')`)
-    ok(!/session-(pause|resume|takeover)/.test(ended), 'an ended session offers no control and no hand-over', ended)
+    const ended = await evaluate(`[...document.querySelectorAll('[data-testid=session-row][data-name=ended] .session-actions [data-testid]')].map((e) => e.dataset.testid).join(' ')`)
+    ok(/session-disconnect/.test(ended) && !/session-(pause|resume|takeover)/.test(ended), 'an ended session offers no control and no hand-over', ended)
     ok((await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '1', 'one session that an agent left to the person: the Sessions button counts 1', await evaluate(`document.querySelector('[data-testid=sessions-entry]').getAttribute('aria-description')`))
-    await evaluate(`document.querySelector('[data-testid=session-row][data-name=held-busy] [data-testid=session-disconnect]').click()`)
+    await evaluate(`document.querySelector('[data-testid=session-row][data-name=held-busy] [data-testid=session-menu]').focus()`)
+    await key('ArrowUp')
+    await key('Enter')
     await waitFor(`document.querySelector('[data-testid=confirm-disconnect]')`)
     const asks = await evaluate(`document.getElementById('disconnect-title').textContent + ' | ' + document.getElementById('disconnect-which').textContent`)
     const host = await evaluate(`document.querySelector('[data-testid=session-row][data-name=held-busy] [data-testid=session-host]').textContent`)
@@ -1685,6 +1689,49 @@ async function keyChecks(mode, extra) {
     ok((await evaluate(`document.querySelector('[data-testid=sessions-waiting] [data-testid=session-need]').textContent`)).includes('Claude Code'), 'and the row says which agent left it', '')
     await open(`panel=sessions&empty=1${extra}`)
     ok(!(await shown('sessions-waiting')) && (await active()) !== 'sessions-waiting-title', 'with nothing open there is no group', '')
+  })
+
+  // The row's menu (ui/RowMenu.vue over ui/MenuButton.vue): the keyboard model every row menu and the list of tabs share.
+  await group(mode, 'the menu of a row', async (ok) => {
+    const row = `document.querySelector('[data-testid=session-row][data-name=held-busy]')`
+    const button = `${row}.querySelector('[data-testid=session-menu]')`
+    const expanded = () => evaluate(`${button}.getAttribute('aria-expanded')`)
+    const onButton = async () => (await evaluate(`document.activeElement === ${button}`)) && (await expanded()) === 'false'
+    await open(`panel=sessions&control=agents${extra}`)
+    await waitFor(row)
+    const offered = await evaluate(`[...${row}.querySelectorAll('.session-actions button:not([role=menuitem])')].map((b) => b.dataset.testid).join(' ')`)
+    ok(offered === 'session-watch session-pause session-menu', 'a row has two actions and its menu', offered)
+    const label = await evaluate(`${button}.getAttribute('aria-label')`)
+    ok(label === 'More actions for ' + (await evaluate(`${row}.querySelector('[data-testid=session-host]').textContent`)), 'the menu button names its row', label)
+    await evaluate(`${button}.focus()`)
+    await key('Enter')
+    ok((await active()) === 'session-audit' && (await expanded()) === 'true', 'Enter opens it on the first action', await active())
+    const boxes = `(() => { const m = document.activeElement.closest('.menu').getBoundingClientRect(), b = ${button}.getBoundingClientRect(); return { m, b } })()`
+    ok(await evaluate(`(() => { const { m, b } = ${boxes}; return m.left >= 0 && m.right <= innerWidth && m.top >= 0 && m.bottom <= innerHeight && (Math.abs(m.top - b.bottom) < 12 || Math.abs(b.top - m.bottom) < 12) && m.left < b.right && m.right > b.left })()`), 'at its button, inside the window', await evaluate(`JSON.stringify(${boxes})`))
+    for (const [k, wanted, what] of [['ArrowDown', 'session-disconnect', 'Arrow Down goes to the next'], ['ArrowDown', 'session-audit', 'and from the last round to the first'], ['End', 'session-disconnect', 'End goes to the last'], ['Home', 'session-audit', 'Home to the first'], ['D', 'session-disconnect', 'a letter goes to the action that starts with it']]) {
+      await key(k)
+      ok((await active()) === wanted, what, await active())
+    }
+    await key('Escape')
+    ok((await onButton()) && (await shown('sessions-panel')), 'Escape closes the menu, not the panel, and returns to the button', await active())
+    await key('ArrowUp')
+    ok((await active()) === 'session-disconnect', 'Arrow Up opens it on the last', await active())
+    await key('Tab')
+    await sleep(100)
+    ok((await expanded()) === 'false' && !(await onButton()) && !(await evaluate(`document.activeElement === document.body || Boolean(document.activeElement.closest('.menu'))`)), 'Tab closes it and goes on from the button', await active())
+    await evaluate(`${button}.click()`)
+    ok((await expanded()) === 'true', 'a click opens it', 'closed')
+    await evaluate(`${button}.click()`)
+    ok(await onButton(), 'and closes it', await active())
+    await key('ArrowUp')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=confirm-disconnect]')`)
+    await key('Escape')
+    await sleep(200)
+    ok(await onButton(), 'the dialog an action opened gives the keyboard back to the menu button', await active())
+    await evaluate(`${row}.querySelector('.session-details > summary').focus()`)
+    await key('Enter')
+    ok(await evaluate(`${row}.querySelector('[data-testid=session-where]').getClientRects().length > 0`), 'Enter unfolds what is looked up', 'closed')
   })
 
   // One statement about control per row (session-control.ts; the cases themselves are in check-session-control.mjs).
@@ -2541,10 +2588,10 @@ async function keyChecks(mode, extra) {
     // The tunnel's local end is a socket (job-kcy): the sentence names it without its long path, which is in a closed
     // disclosure that the keyboard opens.
     const socketPath = '/run/user/1000/partnerit/askpass/tunnel-1298517-1.sock'
-    ok(await evaluate(`(() => { const e = ${tunnelled}.querySelector('[data-testid=session-tunnel-ends]'); return e?.dataset.local === 'socket' && !e.textContent.includes('/run/') && e.title === '${socketPath}' })()`), 'the tunnel\'s socket is named in words, its path only in the tooltip and the disclosure', await evaluate(`${tunnelled}.querySelector('[data-testid=session-tunnel-ends]')?.textContent`))
-    await evaluate(`${tunnelled}.querySelector('.session-socket > summary').focus()`)
+    ok(await evaluate(`(() => { const e = ${tunnelled}.querySelector('[data-testid=session-tunnel-ends]'); return e?.dataset.local === 'socket' && !e.textContent.includes('/run/') })()`), 'the tunnel\'s socket is named in words, its path on a line of its own', await evaluate(`${tunnelled}.querySelector('[data-testid=session-tunnel-ends]')?.textContent`))
+    await evaluate(`${tunnelled}.querySelector('.session-details > summary').focus()`)
     await key('Enter')
-    ok(await evaluate(`(() => { const d = ${tunnelled}.querySelector('.session-socket'); const p = d?.querySelector('[data-testid=session-tunnel-socket]'); return d.open && p.textContent === '${socketPath}' && p.getBoundingClientRect().height > 0 })()`), 'Enter on the disclosure shows the socket\'s path', 'closed')
+    ok(await evaluate(`(() => { const d = ${tunnelled}.querySelector('.session-details'); const p = d?.querySelector('[data-testid=session-tunnel-socket]'); return d.open && p.textContent === '${socketPath}' && p.getBoundingClientRect().height > 0 })()`), 'Enter on the disclosure shows the socket\'s path', 'closed')
     await key('Enter')
     // The fixtures hold two SSH, two RDP, two VNC and one web session and two tunnels: seven without the tunnels.
     ok((await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '7', 'the Sessions count leaves the tunnels out', await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent`))
@@ -2558,7 +2605,9 @@ async function keyChecks(mode, extra) {
     await waitFor(`${tunnelled}.querySelector('[data-testid=session-pause]')`, 3000)
     ok((await count('vnc_session_resume')) === 1, 'Give back control calls the VNC command', `${await count('vnc_session_resume')}`)
 
-    await evaluate(`${tunnelled}.querySelector('[data-testid=session-disconnect]').focus()`)
+    await evaluate(`${tunnelled}.querySelector('[data-testid=session-menu]').focus()`)
+    await key('ArrowUp')
+    ok((await active()) === 'session-disconnect', 'Arrow Up on the row\'s menu button opens it on Disconnect', await active())
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=confirm-disconnect]')`)
     await sleep(100)
@@ -2566,7 +2615,8 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`document.querySelector('[data-testid=confirm-disconnect]').dataset.kind === 'vnc' && /SSH/.test(document.getElementById('disconnect-text').textContent)`), 'and says that the tunnel closes with the session', await evaluate(`document.getElementById('disconnect-text').textContent`))
     await key('Escape')
     await sleep(200)
-    ok((await count('vnc_session_disconnect')) === 0 && (await active()) === 'session-disconnect', 'Escape keeps the session and returns to Disconnect', `${await count('vnc_session_disconnect')} calls, ${await active()}`)
+    ok((await count('vnc_session_disconnect')) === 0 && (await active()) === 'session-menu', 'Escape keeps the session and returns to the row\'s menu button', `${await count('vnc_session_disconnect')} calls, ${await active()}`)
+    await key('ArrowUp')
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=confirm-ok]')`)
     await evaluate(`document.querySelector('[data-testid=confirm-ok]').focus()`)

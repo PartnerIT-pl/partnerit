@@ -687,8 +687,9 @@ any address, and says that the desktop and every key cross the network readable;
 SSH tunnel instead (`via`), which the agents are told to prefer. VeNCrypt and TLS servers are not supported.
 
 In the Sessions panel each desktop has **Show** (a tab where nothing you type is sent while the agents have
-control), **Take control** (Ctrl+Shift+D; the agents pause and your mouse and keyboard go to the session; Ctrl+Alt+End
-sends Ctrl+Alt+Del), **Give back control**, **Hand over** (to an agent) and **Disconnect**. Only what changed on the screen
+control) and **Take control** (Ctrl+Shift+D; the agents pause and your mouse and keyboard go to the session; Ctrl+Alt+End
+sends Ctrl+Alt+Del) or **Give back control**. The menu "…" of the row has the audit of the session, **Hand over** (to an
+agent) and **Disconnect**; its address, system and tunnel unfold under its state. Only what changed on the screen
 travels, and a slow link gets a coarser picture until it recovers. When Windows holds an agent's RDP logon because
 another account is signed in, the agent is told why and asks you first.
 

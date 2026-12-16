@@ -12,6 +12,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
+import { pressInRowMenu } from './selftest-menu'
 
 interface CallResult {
   text: string
@@ -182,7 +183,7 @@ export async function rdpCase(k: RdpKit): Promise<void> {
   })
 
   await step('Disconnect, confirmed, ends the session: the desktop says so and the row leaves', async () => {
-    ;(inRow('session-disconnect') as HTMLButtonElement).click()
+    pressInRowMenu(row(), 'session-disconnect')
     await waitFor('the confirmation', () => byId('confirm-disconnect')?.dataset.kind === 'rdp', 5000)
     byId('confirm-ok')!.click()
     await waitFor('the desktop to say the session ended', () => byId('desktop-ended'), 15000)

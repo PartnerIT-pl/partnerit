@@ -65,6 +65,7 @@ const PATHS = {
   // Connect: a plug, its two pins up and its cable down.
   plug: ['M9 3.5v4.5', 'M15 3.5v4.5', 'M6.5 8h11v3a5.5 5.5 0 0 1-11 0z', 'M12 16.5v4'],
   search: ['M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13z', 'M15.5 15.5L20 20'],
+  more: ['M5 11.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2', 'M12 11.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2', 'M19 11.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2'],
   message: ['M4 5h16v11H10l-4 3.5V16H4z'],
 } as const
 

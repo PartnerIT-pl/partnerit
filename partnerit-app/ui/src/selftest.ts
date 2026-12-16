@@ -129,6 +129,7 @@ import { tools } from './tools'
 import type { setupI18n } from './i18n'
 import type { TerminalSession } from './terminal-session'
 import { closeTab, openAgentTab, openTab, workspace, type Tab } from './workspace'
+import { pressInRowMenu } from './selftest-menu'
 import { rdpCase } from './selftest-rdp'
 import { vncCase } from './selftest-vnc'
 import { webCase } from './selftest-web'
@@ -909,12 +910,12 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     })
 
     await step('Disconnect asks first, then ends the session and leaves nothing', async () => {
-      rowButton('session-disconnect').click()
+      pressInRowMenu(row(), 'session-disconnect')
       const confirm = await waitFor('the confirmation', () => byId('confirm-disconnect'))
       byId('confirm-cancel')!.click()
       await waitFor('the confirmation to close', () => !byId('confirm-disconnect'))
       if (!row()) throw new Error('Cancel disconnected the session')
-      rowButton('session-disconnect').click()
+      pressInRowMenu(row(), 'session-disconnect')
       await waitFor('the confirmation again', () => byId('confirm-disconnect'))
       byId('confirm-ok')!.click()
       void confirm
@@ -1155,8 +1156,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         const p = byId('sessions-panel')
         return p && p.offsetParent !== null ? p : null
       })
-      const button = await waitFor('the row\'s Audit button', () => document.querySelector<HTMLButtonElement>('[data-testid=session-row] [data-testid=session-audit]'))
-      button.click()
+      const row = await waitFor('the session\'s row', () => document.querySelector<HTMLElement>('[data-testid=session-row]'))
+      pressInRowMenu(row, 'session-audit')
       await waitFor('the audit view', viewShown)
       if (byId('sessions-panel')!.offsetParent !== null) throw new Error('the sessions panel stayed open over the table')
       await waitFor('the session filter', () => (byId('audit-filter-session') as HTMLSelectElement).value === name)

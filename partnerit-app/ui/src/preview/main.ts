@@ -208,6 +208,7 @@
 //   link=core_link_stopped  with screen=core-failed: the core stopped
 //   takenby=window|transport|none  with link=core_link_taken_over: the core named only the other window, only how it
 //                         is linked, or neither (`?`); by default both
+import { pressInRowMenu } from '../selftest-menu'
 import { emit } from './emit'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { createApp, nextTick } from 'vue'
@@ -1613,8 +1614,20 @@ async function workspaceScenario(): Promise<void> {
   if (dialog === 'shortcuts') ui.shortcutsOpen = true
   if (dialog === 'disconnect') {
     openSide('sessions')
-    await until(() => document.querySelector('[data-testid=session-disconnect]'))
-    document.querySelector<HTMLButtonElement>('[data-testid=session-disconnect]')?.click()
+    await until(() => document.querySelector('[data-testid=session-menu]'))
+    pressInRowMenu(document.querySelector<HTMLElement>('[data-testid=session-row]'), 'session-disconnect')
+  }
+  // rowmenu=<name>: the menu of that session's row, open; rowdetails=<name>: its closed part, unfolded.
+  for (const [param, press] of [['rowmenu', '[data-testid=session-menu]'], ['rowdetails', 'summary']] as const) {
+    const name = q.get(param)
+    if (!name) continue
+    openSide('sessions')
+    const row = `[data-testid=session-row][data-name="${name}"]`
+    await until(() => document.querySelector(row))
+    await new Promise((r) => setTimeout(r, 200))
+    document.querySelector(`${row} ${press}`)?.scrollIntoView({ block: 'center' })
+    await new Promise((r) => setTimeout(r, 100))
+    document.querySelector<HTMLElement>(`${row} ${press}`)?.click()
   }
   if (q.get('menu') === 'account') {
     await until(() => document.getElementById('account-trigger'))
@@ -1668,8 +1681,8 @@ async function workspaceScenario(): Promise<void> {
         break
       }
     }
-    if (dialog === 'takeover' || dialog === 'takeover-vnc') row.querySelector<HTMLButtonElement>('[data-testid=session-takeover]')?.click()
-    if (dialog === 'disconnect-rdp' || dialog === 'disconnect-vnc' || dialog === 'disconnect-web') row.querySelector<HTMLButtonElement>('[data-testid=session-disconnect]')?.click()
+    if (dialog === 'takeover' || dialog === 'takeover-vnc') pressInRowMenu(row, 'session-takeover')
+    if (dialog === 'disconnect-rdp' || dialog === 'disconnect-vnc' || dialog === 'disconnect-web') pressInRowMenu(row, 'session-disconnect')
   }
   if (toolsParam && toolsParam in F.toolsFailures) {
     await until(() => document.querySelector('[data-testid=tools-failed]'))

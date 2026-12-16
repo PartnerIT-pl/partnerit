@@ -23,6 +23,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { asApiError } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
+import { pressInRowMenu } from './selftest-menu'
 
 interface CallResult {
   text: string
@@ -430,7 +431,7 @@ export async function directCase(k: DirectKit): Promise<void> {
   await step('Disconnect, confirmed, ends each of the four sessions', async () => {
     await openSessions()
     for (const kind of ['web', 'vnc', 'rdp', 'ssh']) {
-      ;(inRow(kind, 'session-disconnect') as HTMLButtonElement).click()
+      pressInRowMenu(sessionRow(kind), 'session-disconnect')
       await waitFor('the confirmation', () => byId('confirm-disconnect'), 5000)
       byId('confirm-ok')!.click()
       await waitFor(`the ${kind} row to leave`, () => !sessionRow(kind), 20000)
