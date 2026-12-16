@@ -75,5 +75,8 @@
   {"name": "a port forward that failed", "kind": "ssh_forward_failed", "data": {"reason": "fake reason"}, "outcome": "failed", "summary": "fake reason"},
   {"name": "tools that did not start", "kind": "tools_start_failed", "data": {"code": "fake_code", "detail": "fake detail"}, "outcome": "failed", "summary": ""},
   {"name": "a web page that crashed", "kind": "web_crashed", "data": {}, "outcome": "failed", "summary": ""},
+  {"name": "a command of the core that worked", "kind": "kb_local_command", "data": {"command": "kubectl --context fake get pods", "outcome": "ok"}, "outcome": "ok", "summary": "kubectl --context fake get pods"},
+  {"name": "a command of the core that the account may not run", "kind": "kb_local_command", "data": {"command": "kubectl --context fake get pods", "outcome": "not_readable"}, "outcome": null, "summary": "kubectl --context fake get pods"},
+  {"name": "a command of the core with an expired login", "kind": "kb_local_command", "data": {"command": "kubectl --context fake get pods", "outcome": "login_expired"}, "outcome": "failed", "summary": "kubectl --context fake get pods"},
   {"name": "a record of a kind that is not an answer has no outcome", "kind": "web_click", "data": {"tool": "tmux_web_click"}, "outcome": null, "summary": "tmux_web_click"}
 ]

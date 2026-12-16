@@ -101,6 +101,13 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
     case 'web_origin_allowed':
     case 'web_host_allowed':
       return 'ok'
+    // A command of the core for a cluster or an account: what the account may not read, or what is not there, is an
+    // ordinary answer and has no outcome.
+    case 'kb_local_command': {
+      const o = str(d.outcome)
+      if (!o || o === 'not_readable' || o === 'not_found') return null
+      return o === 'ok' ? 'ok' : 'failed'
+    }
     case 'approval_requested':
       return 'held'
     case 'approval_approved':

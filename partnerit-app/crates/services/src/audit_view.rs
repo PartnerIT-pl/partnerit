@@ -196,6 +196,13 @@ pub fn outcome_of(kind: &str, data: &Value) -> Option<&'static str> {
         // cancelled, timed out or no window was there to ask.
         "web_secret_cancelled" => Some(if str_field(data, "outcome") == Some("failed") { "failed" } else { "refused" }),
         "web_secret_provided" | "web_origin_allowed" | "web_host_allowed" => Some("ok"),
+        // A command of the core for a cluster or an account. What the account may not read, or what is not there, is an ordinary
+        // answer and has no outcome.
+        "kb_local_command" => match str_field(data, "outcome") {
+            Some("ok") => Some("ok"),
+            None | Some("not_readable" | "not_found") => None,
+            Some(_) => Some("failed"),
+        },
         "approval_requested" => Some("held"),
         "approval_approved" => Some("ok"),
         _ => None,
