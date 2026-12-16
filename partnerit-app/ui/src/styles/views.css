@@ -1926,10 +1926,12 @@
 }
 
 .core-others-down {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
   white-space: nowrap;
+}
+
+.core-others-down > .icon {
+  margin-inline-end: var(--space-1);
+  vertical-align: text-bottom;
 }
 
 .workarea > .side-panel {
@@ -2539,6 +2541,10 @@
   flex: 1 1 auto;
   min-inline-size: 0;
   font-size: var(--text-sm);
+}
+
+.web-nav > .btn {
+  flex: none;
 }
 
 /* Read-only while the agents drive: no field border, only the quiet surface, so it reads as a label of the page and

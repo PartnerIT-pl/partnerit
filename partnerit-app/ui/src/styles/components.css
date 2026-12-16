@@ -558,7 +558,10 @@
 }
 
 /* ---- side panel: docked to the main area's end; over the content when the main area is narrow */
+/* Positioned: the hidden labels of its rows belong to what scrolls here. Otherwise they lengthen the page, and opening
+   a row's menu shifts the whole window. */
 .side-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-block-size: 0;
