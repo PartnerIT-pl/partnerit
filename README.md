@@ -588,7 +588,7 @@ the SSO cache are never read; of the credentials file only the names of its sect
 `aws sts get-caller-identity` and `aws iam list-account-aliases` with that profile; a collection adds `aws eks list-clusters`,
 `aws eks describe-cluster` and `aws resourcegroupstaggingapi get-resources`. Every call is read-only and free of charge; it
 shows in CloudTrail as the profile's own. An expired SSO login is a state with the command for you to run: PartnerIT never
-starts `aws sso login`. Linking a profile and collecting an account are in progress (see the table above).
+starts `aws sso login`.
 
 An agent that needs an account links its profile with `kb_add_cloud_account` and says which regions and tags belong to which
 system (`kb_set_scope` with `account`, which only adds regions: a tag is given when the account is placed). It works like a
