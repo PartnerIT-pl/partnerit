@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The view of an RDP or VNC session's desktop in a tab (the sessions panel's "View desktop"). The desktop is the content; the
+// The view of an RDP or VNC session's desktop in a tab (the sessions panel's "Show"). The desktop is the content; the
 // panel around it stays quiet: one bar above it that says who has control and holds the actions, the desktop scaled
 // down to fit (never up: text stays sharp), and one line below with its size and the keys that matter.
 //
@@ -50,11 +50,14 @@ const personHeld = computed(() => heldByPerson(row.value))
 const personDelegated = computed(() => delegated(row.value))
 const personAgent = computed(() => holderWords(t, personDelegated.value ? row.value?.person?.delegate : row.value?.person?.request, desktop.core))
 const personAsked = computed(() => (props.tab.kind === 'display' ? undefined : questionFor(props.tab.kind, props.tab.name, desktop.core)))
+/** Amber only while agents wait for the person; the person's own session is an ordinary state (PersonBar.vue). */
+const barTone = computed(() => (control.value !== 'user' ? 'neutral' : !personHeld.value ? 'warning' : row.value?.person?.request ? 'info' : 'neutral'))
 async function takeBack(): Promise<void> {
   if (props.tab.kind === 'display') return
   state.problem = null
   try {
     await personApi.takeBack(props.tab.kind, props.tab.name, desktop.core)
+    desktop.focus()
   } catch (e) {
     state.problem = asApiError(e)
   }
@@ -137,7 +140,12 @@ async function take(): Promise<void> {
   await nextTick()
   if (!state.problem) desktop.focus()
 }
-const giveBack = () => giveBackControl(props.tab)
+/** The bar's button goes away with the control: the desktop keeps the keyboard, and Ctrl+F6 leaves it. */
+async function giveBack(): Promise<void> {
+  await giveBackControl(props.tab)
+  await nextTick()
+  if (!state.problem) desktop.focus()
+}
 
 /** Sends a combination and gives the keyboard back to the desktop, where the user goes on typing. */
 function sendCombo(name: string): void {
@@ -155,7 +163,7 @@ function sendCombo(name: string): void {
     :data-testid="`panel-${tab.key}`"
     :data-control="control"
   >
-    <div class="term-bar" :data-tone="control === 'user' ? 'warning' : 'neutral'" data-testid="desktop-bar" :data-control="control">
+    <div class="term-bar" :data-tone="barTone" data-testid="desktop-bar" :data-control="control">
       <template v-if="ended">
         <Icon name="power" />
         <span class="term-bar-text" data-testid="desktop-ended">{{ t('rdp.view.ended', { name: tab.name }) }}</span>
@@ -186,8 +194,8 @@ function sendCombo(name: string): void {
               @click="sendCombo(c.name)"
             >{{ c.label }}</button>
           </div>
-          <button v-if="!personHeld" v-tip="withKeys(t('rdp.control.giveBack'), 'desktopControl')" type="button" class="btn btn-sm" :class="{ 'btn-primary': !personDelegated }" data-testid="desktop-give-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
-            <Icon name="play" />{{ personDelegated ? t('person.bar.resume') : t('rdp.control.giveBack') }}
+          <button v-if="!personHeld" v-tip="withKeys(t('sessions.control.giveBack'), 'desktopControl')" type="button" class="btn btn-sm" :class="{ 'btn-primary': !personDelegated }" data-testid="desktop-give-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
+            <Icon name="play" />{{ t('sessions.control.giveBack') }}
           </button>
           <button v-if="personDelegated" type="button" class="btn btn-sm btn-primary" data-testid="person-take-back" @click="takeBack()"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
         </div>
@@ -199,8 +207,8 @@ function sendCombo(name: string): void {
           <template v-else><strong>{{ t('rdp.view.agentTitle') }}</strong> {{ t('rdp.view.agent', { name: tab.name }) }}</template>
         </span>
         <span class="term-bar-end desktop-actions">
-          <button v-tip="withKeys(personDelegated ? t('person.bar.pause') : t('rdp.control.take'), 'desktopControl')" type="button" class="btn btn-sm" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">
-            <Icon name="keyboard" />{{ personDelegated ? t('person.bar.pause') : t('rdp.control.take') }}
+          <button v-tip="withKeys(t('sessions.control.take'), 'desktopControl')" type="button" class="btn btn-sm" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">
+            <Icon name="keyboard" />{{ t('sessions.control.take') }}
           </button>
           <button v-if="personDelegated" type="button" class="btn btn-sm btn-primary" data-testid="person-take-back" @click="takeBack()"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
         </span>
@@ -215,6 +223,7 @@ function sendCombo(name: string): void {
     <div ref="stage" class="desktop-stage" data-testid="desktop-stage">
       <div
         class="desktop-frame"
+        :data-own="personHeld || undefined"
         :data-control="control"
         :data-ended="ended"
         :style="fit.width ? { inlineSize: `${fit.width}px`, blockSize: `${fit.height}px` } : undefined"
@@ -226,7 +235,7 @@ function sendCombo(name: string): void {
           :role="control === 'user' ? 'application' : 'img'"
           :aria-label="canvasLabel"
           :aria-describedby="`desktop-foot-${tab.key}`"
-          :aria-keyshortcuts="control === 'user' ? 'Control+Shift+D Control+Alt+End' : 'Control+Shift+D'"
+          :aria-keyshortcuts="personHeld ? 'Control+Alt+End' : control === 'user' ? 'Control+Shift+D Control+Alt+End' : 'Control+Shift+D'"
           :data-control="control"
           data-testid="desktop-canvas"
         ></canvas>
@@ -256,7 +265,7 @@ function sendCombo(name: string): void {
           ? t('rdp.view.sizeScaled', { width: state.width, height: state.height, percent })
           : t('rdp.view.size', { width: state.width, height: state.height })
       }}</span>
-      <span v-if="control === 'user'">{{ t('rdp.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
+      <span v-if="control === 'user'">{{ personHeld ? t('rdp.view.hintOwn', { leave: keysOf('nextRegion') }) : t('rdp.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
       <span v-else-if="control === 'agent'">{{ t('rdp.view.hintAgent', { take: keysOf('desktopControl') }) }}</span>
       <LinkState v-if="!ended" variant="foot" :core="desktop.core" />
     </p>

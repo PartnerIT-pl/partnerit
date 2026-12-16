@@ -1308,6 +1308,78 @@ async function keyChecks(mode, extra) {
     ok((await evaluate(`${PANEL}.querySelector('.term-host').tabIndex`)) === -1, 'a tab as large as the session: no tab stop and no hint', '')
   })
 
+  await group(mode, 'taking and giving back control by keyboard', async (ok) => {
+    const inTerm = () => evaluate(`document.activeElement.classList.contains('xterm-helper-textarea')`)
+    const calls = async () => `${await count('session_pause')} taken, ${await count('session_resume')} given back`
+    // The bar of an agent's SSH session: the pressed button goes away, the terminal has the keyboard.
+    await open(`tab=4${extra}`)
+    for (const [press, then] of [['view-hand-back', 'view-pause'], ['view-pause', 'view-hand-back']]) {
+      await evaluate(`document.querySelector('[data-testid=${press}]').focus()`)
+      await key('Enter')
+      await waitFor(`document.querySelector('[data-testid=${then}]')`)
+      ok(await inTerm(), `the bar: after ${press} the terminal has the keyboard`, await active())
+    }
+    let sent = await count('terminal_input')
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=view-pause]')`)
+    ok((await count('session_resume')) === 2 && (await inTerm()), 'the view of an agent\'s session: Ctrl+Shift+D gives control back', await calls())
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=view-hand-back]')`)
+    ok((await count('session_pause')) === 2 && (await count('terminal_input')) === sent, 'and takes it again, with nothing typed into the session', await calls())
+    // A shell, an agent's CLI and the person's own session: the key is the program's.
+    const passed = `(() => { window.__passed = null; document.querySelector('.term-panel:not([style*=none]) .xterm-helper-textarea').addEventListener('keydown', (e) => { if (e.code === 'KeyD') window.__passed = !e.defaultPrevented || 'prevented' }, { capture: true }) })()`
+    for (const [name, query] of [['a shell', 'tab=1'], ["an agent's CLI", 'tab=2'], ["the person's own session", 'person=1&persontab=ssh']]) {
+      await open(`${query}${extra}`)
+      await waitFor(`[...document.querySelectorAll('.term-panel')].some((e) => e.getClientRects().length)`)
+      await evaluate(`[...document.querySelectorAll('.term-panel')].find((e) => e.getClientRects().length).querySelector('.xterm-helper-textarea').focus()`)
+      await evaluate(passed.replace(`document.querySelector('.term-panel:not([style*=none]) .xterm-helper-textarea')`, 'document.activeElement'))
+      await key('D', CTRL | SHIFT)
+      await sleep(200)
+      ok((await evaluate('window.__passed')) === true && (await count('session_pause')) === 0, `${name}: Ctrl+Shift+D goes to the program`, `${await evaluate('window.__passed')}, ${await calls()}`)
+    }
+    // In the panel the button stays under the keyboard, with the opposite words.
+    for (const [kind, name] of [['agents', 'held-busy'], ['own', 'handed-web']]) {
+      await open(`panel=sessions&control=${kind}${extra}`)
+      const button = (id) => `[data-testid=session-row][data-name="${name}"] [data-testid=${id}]`
+      await waitFor(`document.querySelector('${button('session-pause')}')`)
+      await evaluate(`document.querySelector('${button('session-pause')}').focus()`)
+      await key('Enter')
+      await waitFor(`document.querySelector('${button('session-resume')}')`)
+      ok((await active()) === 'session-resume', `the panel, ${name}: after Take control the keyboard is on Give back control`, await active())
+      await key('Enter')
+      await waitFor(`document.querySelector('${button('session-pause')}')`)
+      ok((await active()) === 'session-pause', `the panel, ${name}: and after that on Take control`, await active())
+      await key('Escape')
+      ok(!(await shown('sessions-panel')), 'Escape still closes the panel', 'open')
+    }
+    // What has ended offers neither; the question before Disconnect names the server and who loses the session.
+    await open(`panel=sessions&control=agents${extra}`)
+    const ended = await evaluate(`[...document.querySelectorAll('[data-testid=session-row][data-name=ended] .actions [data-testid]')].map((e) => e.dataset.testid).join(' ')`)
+    ok(!/session-(pause|resume|takeover)/.test(ended), 'an ended session offers no control and no hand-over', ended)
+    ok((await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '1', 'one session that an agent left to the person: the Sessions button counts 1', await evaluate(`document.querySelector('[data-testid=sessions-entry]').getAttribute('aria-description')`))
+    await evaluate(`document.querySelector('[data-testid=session-row][data-name=held-busy] [data-testid=session-disconnect]').click()`)
+    await waitFor(`document.querySelector('[data-testid=confirm-disconnect]')`)
+    const asks = await evaluate(`document.getElementById('disconnect-title').textContent + ' | ' + document.getElementById('disconnect-which').textContent`)
+    const host = await evaluate(`document.querySelector('[data-testid=session-row][data-name=held-busy] [data-testid=session-host]').textContent`)
+    ok(asks.includes(host) && asks.includes('held-busy') && asks.includes('Claude Code, tab 2'), 'the question before Disconnect names the server, the session and its agent', asks)
+    // The person's own desktop: no amber, and no key that gives control to nobody.
+    await open(`panel=sessions&control=own${extra}`)
+    await waitFor(`document.querySelector('[data-testid=session-row][data-name=own-rdp]')`)
+    await evaluate(`document.querySelector('[data-testid=session-row][data-name=own-rdp] [data-testid=session-desktop]').click()`)
+    await waitFor(`document.querySelector('[data-testid=desktop-bar][data-control=user]')`)
+    const own = await evaluate(`document.querySelector('[data-testid=desktop-bar]').dataset.tone + ' | ' + document.querySelector('[data-testid=desktop-foot]').textContent`)
+    ok(own.startsWith('neutral') && !/Ctrl\+Shift\+D/.test(own), "the person's own desktop: a quiet bar, and no key that gives control to nobody", own)
+    // The person's own SSH session while an agent has it: now there is somebody to take the control from.
+    await open(`panel=sessions&control=own${extra}`)
+    await waitFor(`document.querySelector('[data-testid=session-row][data-name=handed]')`)
+    await evaluate(`document.querySelector('[data-testid=session-row][data-name=handed] [data-testid=session-show]').click()`)
+    await waitFor(`document.querySelector('[data-testid=person-pause]')?.getClientRects().length`)
+    await sleep(300)
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=person-resume]')`)
+    ok((await count('session_pause')) === 1 && (await inTerm()), "the person's own session that an agent has: Ctrl+Shift+D takes control", await calls())
+  })
+
   await group(mode, 'the tab strip', async (ok) => {
     await open(`tab=1${extra}`)
     await evaluate(`document.querySelector('[role=tab][aria-selected=true]').focus()`)

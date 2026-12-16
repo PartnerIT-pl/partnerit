@@ -2040,9 +2040,10 @@
   background: var(--term-bg);
 }
 
-/* While the user has control, a frame in the warning colour around the desktop: the agents are paused. An outline,
+/* While the user has control, a frame in the warning colour around the desktop: the agents are paused (the person's
+   own session has no agents, so no frame). An outline,
    so it stays under forced colours; the keyboard's ring sits outside it. */
-.desktop-frame[data-control='user'] {
+.desktop-frame[data-control='user']:not([data-own]) {
   outline: var(--mark-width) solid var(--warning);
 }
 

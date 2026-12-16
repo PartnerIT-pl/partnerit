@@ -7,6 +7,7 @@ import { api, asApiError, shownCore, type AgentCli, type OpenRequest } from './a
 import { DesktopSession } from './desktop-session'
 import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type ControlKind, type DesktopKind } from './services'
 import { TerminalSession } from './terminal-session'
+import { controlOf } from './session-control'
 import { delegated, heldByPerson, personApi, personRow, personTypes, type SshOpen } from './person-sessions'
 import { app } from './state'
 
@@ -24,8 +25,8 @@ export interface Tab {
 }
 
 /**
- * A tab that shows an RDP or VNC session's desktop (the sessions panel's "View desktop"), a web session's page ("Show
- * page", WebPanel.vue), or a display session (DisplayPanel.vue: opened by the place event of `display_open` and
+ * A tab that shows an RDP or VNC session's desktop (the sessions panel's "Show"), a web session's page
+ * (WebPanel.vue), or a display session (DisplayPanel.vue: opened by the place event of `display_open` and
  * `display_move`, display.ts). It is kept in its own list
  * beside the terminal tabs, so everything that works with terminals keeps its type; the two lists share the key counter
  * and the selection, and the tab strip shows them together in the order they were opened (by key).
@@ -155,15 +156,46 @@ export async function giveBackControl(tab: DesktopTab): Promise<void> {
   }
 }
 
-/** Whether the shown tab is a desktop whose session still runs (the control shortcut works there). */
+/**
+ * The name of the session whose control a terminal tab can take or give back, or null. Only two tabs show such a
+ * session: the view of an agent's SSH session (`view`), and the person's own session while an agent has it. The person's
+ * own terminal, a shell and an agent's CLI have none, so the shortcut's key goes to the program there.
+ */
+function controlledSession(tab: Tab | undefined): string | null {
+  const name = tab?.view ?? tab?.person?.name
+  if (!tab || !name || tab.session.state.status !== 'running' || elsewhere(tab.session.core)) return null
+  const row = sessionOf(name, 'ssh', tab.session.core)
+  return row && !heldByPerson(row) && controlOf(row).who !== 'none' ? name : null
+}
+
+/** The person takes (or gives back) the control of the SSH session a terminal tab shows; the terminal gets the keyboard. */
+export async function setTerminalControl(tab: Tab, take: boolean): Promise<void> {
+  const name = controlledSession(tab)
+  if (!name) return
+  tab.session.state.problem = null
+  try {
+    await (take ? api.sessionPause(name, tab.session.core) : api.sessionResume(name, tab.session.core))
+    if (workspace.activeKey === tab.key) tab.session.focus()
+  } catch (e) {
+    tab.session.state.problem = asApiError(e)
+  }
+}
+
+const activeTerminal = () => workspace.tabs.find((t) => t.key === workspace.activeKey)
+
+/** Whether the shown tab is a session whose control can change hands (the control shortcut works there). */
 export function desktopControllable(): boolean {
+  if (controlledSession(activeTerminal())) return true
   const tab = activeDesktop()
   // A person's session in the person's custody has nobody to give control to.
   return Boolean(tab && tab.desktop.state.status === 'running' && sessionOfTab(tab) && !heldByPerson(sessionOfTab(tab)))
 }
 
-/** Takes or gives back control of the desktop that is shown (the shortcut). */
+/** Takes or gives back control of the session that is shown (the shortcut). */
 export function toggleDesktopControl(): void {
+  const terminal = activeTerminal()
+  const name = controlledSession(terminal)
+  if (terminal && name) return void setTerminalControl(terminal, !sessionOf(name, 'ssh', terminal.session.core)?.paused)
   const tab = activeDesktop()
   if (!tab || !desktopControllable()) return
   // Either way the desktop keeps (or gets) the keyboard: typing goes on there once the user has control.
@@ -204,7 +236,7 @@ export function openAgentTab(
 }
 
 /**
- * A tab that shows an SSH session's terminal (the sessions panel's "Watch"). What is typed in it reaches the session
+ * A tab that shows an SSH session's terminal (the sessions panel's "Show"). What is typed in it reaches the session
  * only while the user has paused the session; closing the tab leaves the session as it is. One view per session: an
  * open one is shown again.
  */

@@ -2,7 +2,7 @@
 // checks the one statement a row makes (controlOf) and that the bar over the session agrees (userHasControl for a
 // desktop or a page, personTypes for the person's own session). Needs a Node that runs TypeScript files (22.18 or later).
 import { readFileSync } from 'node:fs'
-import { controlOf, isDesktopKind, personTypes, shellOf, userHasControl } from '../src/session-control.ts'
+import { controlOf, isDesktopKind, personTypes, shellOf, userHasControl, waitsForPerson } from '../src/session-control.ts'
 
 const KINDS = ['ssh', 'rdp', 'vnc', 'web']
 const AGENT = { kind: 'agent', id: 'conv-dem', cli: 'claude', terminal: 'term-agent-1' }
@@ -50,6 +50,9 @@ for (const kind of KINDS) {
   for (const [name, make, who, why, agent, paused] of [...CASES, ...(kind === 'rdp' || kind === 'vnc' ? AGENT_PAUSES : [])]) {
     const s = row(kind, make(kind))
     expect(`${kind}, ${name}`, controlOf(s), { who, why, agent, pausedSince: paused ? SINCE : null })
+    expect(`${kind}, ${name}: waits for the person`, waitsForPerson(s), why === 'requested' || why === 'pausedByAgent')
+    expect(`${kind}, ${name}, asked in the page`, waitsForPerson(s, true), true)
+    expect(`${kind}, ${name}, then ended: waits for nobody`, waitsForPerson({ ...s, state: kind === 'ssh' ? 'CLOSED' : 'ENDED' }, true), false)
     if (isDesktopKind(kind)) expect(`${kind}, ${name}: the bar over the session`, userHasControl(s), who === 'you')
     if (s.person) expect(`${kind}, ${name}: whose keys reach it`, personTypes(s), who === 'you')
     // An ended session has nobody in control, whatever it was before.

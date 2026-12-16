@@ -3,7 +3,7 @@
 // PARTNERIT_SELFTEST_RDP_TARGET/PORT/PASSWORD as `tester@127.0.0.1`, its port and the image's visibly fake password),
 // free (no agent): through the test-only direct call an agent connects; the page answers the certificate question
 // (Reject has the keyboard, Trust is clicked) and the password question (the account shown, the password typed into
-// the field and in nothing the page keeps); the sessions panel shows the RDP row; "View desktop" opens the desktop in a
+// the field and in nothing the page keeps); the sessions panel shows the RDP row; "Show" opens the desktop in a
 // tab, which draws and acknowledges the stream while the agents have control, and sends nothing the user types then
 // (Rust refuses it too); "Take control" gives the user the control (bar, tab mark, row), F7, F8 and F9 typed into the
 // desktop and a middle click are sent (the script reads the container's input log for them, and for the absence of
@@ -102,7 +102,7 @@ export async function rdpCase(k: RdpKit): Promise<void> {
     return `${name}: ${inRow('session-host')?.textContent?.trim()}, ${inRow('session-desktop-size')?.textContent?.trim()}`
   })
 
-  await step('View desktop opens the desktop in a tab: drawn, acknowledged, the agents have control', async () => {
+  await step('Show opens the desktop in a tab: drawn, acknowledged, the agents have control', async () => {
     ;(inRow('session-desktop') as HTMLButtonElement).click()
     const tab = await waitFor('the desktop tab', () => desktop(), 5000)
     await waitFor('rectangles drawn', () => tab.desktop.stats.rects > 0, 30000)

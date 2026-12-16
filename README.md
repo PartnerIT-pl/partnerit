@@ -163,7 +163,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-sessions-dark.png">
-    <img alt="The window with a shell tab and the Sessions panel: Claude Code is in control of web-01.example.test, whose shell is busy, with the background job tail -f /var/log/demo-app/access.log and its last command systemctl status demo-app; you have control of db-01.example.test and the agents are paused, with the button Hand back to the agent" src="branding/screenshot-sessions-light.png" width="720">
+    <img alt="The window with a shell tab and the Sessions panel: Claude Code is in control of web-01.example.test, whose shell is busy, with the background job tail -f /var/log/demo-app/access.log and its last command systemctl status demo-app; you have control of db-01.example.test and the agents are paused, with the button Give back control" src="branding/screenshot-sessions-light.png" width="720">
   </picture>
 
 - **Risky commands wait for you, with their measured impact.** A destructive command such as `rm -r`,
@@ -308,7 +308,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Approval gate | holds a risky command, measures its impact read-only, Refuse or Approve | works on Linux for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools, which are in progress |
 | Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to confirm or dismiss, a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
 | Audit view | what the agents and PartnerIT did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
-| Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, pausing the agents to take the keyboard | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
+| Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; the button in the top bar counts the sessions that wait for you, or all of them when none does | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC, directly or through an SSH tunnel | in progress: tested against TigerVNC only |
 | `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet |
@@ -517,7 +517,7 @@ on the tab of the session that caused it, over its terminal, and name who asks. 
 time (others get a twin session or wait); commands with secrets are refused before they are sent. The terminal
 protocol is tested on bash, zsh, dash, mksh, ksh93 and BusyBox ash; fish and tcsh are refused with a request to switch
 to bash. The view of a session keeps the session's size (220 columns by 50 rows): in a smaller tab it scrolls, with the arrow
-keys, Page Up and Down, Home and End while it is read-only; after Pause those keys go to the session, the view follows
+keys, Page Up and Down, Home and End while it is read-only; after **Take control** (Ctrl+Shift+D) those keys go to the session, the view follows
 the cursor, and Tab from the bar above reaches the frame, which scrolls.
 
 **Approval gate.** A held command has its impact measured read-only, on the server in the same session or in the
@@ -656,9 +656,9 @@ account and NLA; not tested: Windows Server, domain accounts (Kerberos).
 any address, and says that the desktop and every key cross the network readable; for a server that has SSH it opens an
 SSH tunnel instead (`via`), which the agents are told to prefer. VeNCrypt and TLS servers are not supported.
 
-In the Sessions panel each desktop has **View desktop** (a tab where nothing you type is sent while the agents have
+In the Sessions panel each desktop has **Show** (a tab where nothing you type is sent while the agents have
 control), **Take control** (Ctrl+Shift+D; the agents pause and your mouse and keyboard go to the session; Ctrl+Alt+End
-sends Ctrl+Alt+Del), **Give back control**, **Hand to an agent** and **Disconnect**. Only what changed on the screen
+sends Ctrl+Alt+Del), **Give back control**, **Hand over** (to an agent) and **Disconnect**. Only what changed on the screen
 travels, and a slow link gets a coarser picture until it recovers. When Windows holds an agent's RDP logon because
 another account is signed in, the agent is told why and asks you first.
 
@@ -667,7 +667,7 @@ removed when the session ends. Sites see the browser's ordinary user agent, not 
 sign-in pages give a headless browser no session cookie and then ask you to allow cookies. Every site new to a session, a certificate, a password, a one-time code and an HTTP
 login are questions in the window, and their answers never reach the agent. The agents read the page as text and
 click, type, select and answer dialogs; a click on Delete and the like waits for approval with a picture of the
-element; secrets on a page are redacted. "Show page" opens the page in a tab where you can take control. On a Windows
+element; secrets on a page are redacted. "Show" opens the page in a tab where you can take control. On a Windows
 core the browser starts too: checked with Edge on the Windows 11 test VM (open, read and close a test page through the
 core; the browser and its helpers end with the session or with the core). The local-browser mode on a Windows
 workstation is not tested yet.
@@ -791,7 +791,7 @@ keeps the core's `PATH`.
 | Ctrl+Shift+Y | Open or close the synchronisation (server mode only) |
 | Ctrl+Shift+K | Open or close the systems |
 | Ctrl+Shift+O | Connect to a host: the host shown or focused in the Systems view, or one you pick by typing |
-| Ctrl+Shift+D | In the tab of a remote desktop or web page: take control, or give it back to the agents |
+| Ctrl+Shift+D | In the tab of a session that agents use (SSH, remote desktop, web page): take control, or give it back to the agents. In your own terminals the key goes to the program |
 | Ctrl+Alt+End, Alt+Home, Alt+Page Up, Alt+Page Down | While you control a remote desktop: Ctrl+Alt+Del, the Start menu, switch programs |
 | Ctrl+F6, Ctrl+Shift+F6 | Next or previous part of the window |
 | F6, Shift+F6 | The same, when the keyboard is not in a terminal |

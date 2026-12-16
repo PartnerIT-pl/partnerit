@@ -23,7 +23,7 @@
 //     ends (job-w646.4, landed): the hand-over questions of `session_request`.
 // Every one of them has landed (job-w646.3 to .6); `open_in_system_browser` is a command of the window itself.
 //
-// Owner's decision 3: a hand-over always starts with an agent's request. The window offers no "Hand to an agent" for a
+// Owner's decision 3: a hand-over always starts with an agent's request. The window offers no "Hand over" for a
 // person session; the person answers a question, takes the session back, or ends it.
 //
 // The question is never a modal that opens by itself: it is a notification, a mark on the session's tab and on the

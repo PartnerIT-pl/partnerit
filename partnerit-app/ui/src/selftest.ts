@@ -48,9 +48,9 @@
 //   sessions start with the stored login; the sessions panel against the local sshd container, free (no agent): through
 //            the test-only direct call with two conversations: the panel shows the session with the first as holder and
 //            its last command, the second is refused ("held by another agent") and the panel still shows the first,
-//            a background job is in the job bar until it ends, Watch is read-only until the user pauses the agents,
+//            a background job is in the job bar until it ends, Show is read-only until the user takes control,
 //            keys typed while paused reach the session and keys typed otherwise do not, a paused session refuses the
-//            first conversation's commands and still answers `tmux_ssh_status`, "Hand back" lets it run again (with
+//            first conversation's commands and still answers `tmux_ssh_status`, "Give back control" lets it run again (with
 //            the note that the prompt was checked), Disconnect (confirmed) ends the session and leaves nothing
 //   audit    start with the stored login; the audit view against the local sshd container, free (no agent): through the
 //            test-only direct call a connect, a command, a destructive command held and cancelled, and a command with a
@@ -793,7 +793,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `${v.job} shown and gone`
     })
 
-    await step('Watch opens the session read-only and keys typed in the page do not reach it', async () => {
+    await step('Show opens the session read-only and keys typed in the page do not reach it', async () => {
       // The view is opened while a command of A is running (job-8vg.52): a late viewer must not break it.
       const running = callJson('tmux_ssh_run', { session: name, command: 'sleep 3; echo WATCHED_$((40+2))' })
       await sleep(800)
@@ -844,7 +844,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `0 -> ${down} -> ${up}; the prompt line is still "${after}"`
     })
 
-    await step('Pause marks the session and refuses A, while tmux_ssh_status still works', async () => {
+    await step('Take control marks the session and refuses A, while tmux_ssh_status still works', async () => {
       rowButton('session-pause').click()
       await waitFor('the paused mark', () => inRow('session-paused'))
       if (!row()!.classList.contains('paused')) throw new Error('the row is not marked as paused')
@@ -892,10 +892,10 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `"${line}"; the view stayed at ${at.x},${at.y}`
     })
 
-    await step('Hand back lets A run again, and the result says the prompt was checked', async () => {
+    await step('Give back control lets A run again, and the result says the prompt was checked', async () => {
       byId('view-hand-back')!.click()
       await waitFor('the pause to end', () => !inRow('session-paused') && byId('view-bar')?.dataset.writable === 'false')
-      if (!inRow('session-pause')) throw new Error('the row offers no Pause after the hand back')
+      if (!inRow('session-pause')) throw new Error('the row offers no Take control after it was given back')
       const user = await exists('/tmp/partnerit-sessions-user')
       if (!user.yes) throw new Error(`the file the user created is missing: ${JSON.stringify(user.v)}`)
       if (!String(user.v.notes ?? '').includes('the user had this session')) throw new Error(`no note after the hand back: ${JSON.stringify(user.v)}`)

@@ -55,6 +55,16 @@ export function controlOf(s: SessionRow): SessionControl {
   return agent ? say('agent', 'held', agent) : say('free', 'free')
 }
 
+/**
+ * The session waits for the person: an agent asks for it, an agent paused it and left it to them, or (`askedInPage`, a
+ * web session) its agent asked for something the person does in the page. A session the person took waits for nobody's
+ * answer, so it does not count. The top bar counts these (owner's decision 3 of 2026-12-16).
+ */
+export const waitsForPerson = (s: SessionRow, askedInPage = false): boolean => {
+  const { who, why } = controlOf(s)
+  return who !== 'none' && (why === 'requested' || why === 'pausedByAgent' || askedInPage)
+}
+
 /** What an SSH session's shell is doing, beside who has control; null for the other kinds and for an ended session. */
 export function shellOf(s: SessionRow): 'READY' | 'BUSY' | 'BLOCKED' | 'CONNECTING' | null {
   return s.kind === 'ssh' && (s.state === 'READY' || s.state === 'BUSY' || s.state === 'BLOCKED' || s.state === 'CONNECTING') ? s.state : null

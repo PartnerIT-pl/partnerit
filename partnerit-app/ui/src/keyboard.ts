@@ -48,8 +48,9 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'knowledge', keys: ['Ctrl', 'Shift', 'K'], match: ctrlShift('KeyK'), run: () => toggleView('kb') },
   { id: 'connect', keys: ['Ctrl', 'Shift', 'O'], match: ctrlShift('KeyO'), run: connectFromHere },
   { id: 'sync', keys: ['Ctrl', 'Shift', 'Y'], match: ctrlShift('KeyY'), run: () => toggleSide('sync'), available: syncShown },
-  // Only while a remote desktop is shown: otherwise the key goes to the terminal like any other. Also the way out of a
-  // desktop whose keys all go to the session.
+  // Only while a session that agents use is shown (a remote desktop, a page, the view of an SSH session): otherwise,
+  // also in the person's own terminal, the key goes to the terminal like any other. Also the way out of a desktop whose
+  // keys all go to the session.
   { id: 'desktopControl', keys: ['Ctrl', 'Shift', 'D'], match: ctrlShift('KeyD'), run: toggleDesktopControl, available: desktopControllable },
   { id: 'nextRegion', keys: ['Ctrl', 'F6'], match: (e) => e.key === 'F6' && !e.shiftKey && !e.altKey && !e.metaKey && (e.ctrlKey || !inTerminal()), run: () => moveRegion(1) },
   { id: 'previousRegion', keys: ['Ctrl', 'Shift', 'F6'], match: (e) => e.key === 'F6' && e.shiftKey && !e.altKey && !e.metaKey && (e.ctrlKey || !inTerminal()), run: () => moveRegion(-1) },

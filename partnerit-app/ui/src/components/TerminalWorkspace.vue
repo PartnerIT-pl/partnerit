@@ -16,7 +16,7 @@ import { activate, closeTab, isDesktop, openTab, stripTabs, tabCore, tabOfTermin
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { app } from '../state'
 import { audit } from '../audit'
-import { agentOf, displaySeen, endedCleanly, endedOf, forgetEnded, remoteSessions, services, sessionOf, syncShown, userHasControl } from '../services'
+import { agentOf, askedInPage, displaySeen, endedCleanly, endedOf, forgetEnded, remoteSessions, services, sessionOf, syncShown, userHasControl } from '../services'
 import { inbox } from '../inbox'
 import { agentEndText } from '../text'
 import { holdFrom, shortCommand, watchHoldEnds } from '../held-ends'
@@ -52,6 +52,7 @@ import { systemsCount } from '../registry'
 import KbView from './KbView.vue'
 import { askingOf } from '../ssh-questions'
 import { connectUi } from '../access'
+import { waitsForPerson } from '../session-control'
 import { delegated, handover, heldByPerson, personRow, questionFor, type HandoverQuestion } from '../person-sessions'
 import AccessEntryDialog from './AccessEntryDialog.vue'
 import AskAgentDialog from './AskAgentDialog.vue'
@@ -324,6 +325,14 @@ watch(() => strip.value.map((tab) => askingOf(tab)).join(), settleSoon)
 watch(() => strip.value.map((tab) => `${Boolean(personAsks(tab))}${personWith(tab)}`).join(), settleSoon)
 
 const holds = computed(() => services.holds.length)
+// The Sessions button counts the sessions that wait for the person (session-control.ts), and all of them, quietly, when
+// none does. An agent's question may come from a core whose sessions are not listed, so the questions are added by name.
+const waiting = computed(() => {
+  const key = (kind: string, name: string, core: string | null | undefined) => itemKey(core, `${kind}:${name}`)
+  const found = remoteSessions().filter((s) => waitsForPerson(s, s.kind === 'web' && Boolean(askedInPage(s.name, s.core ?? null))))
+  return new Set([...found.map((s) => key(s.kind, s.name, s.core)), ...handover.questions.map((q) => key(q.protocol, q.session, q.core))]).size
+})
+const sessionsTip = computed(() => (waiting.value ? t('sessions.waiting', { n: waiting.value, total: Math.max(waiting.value, remoteSessions().length) }) : t('sessions.entry')))
 /** The key of a hold's notification: hold ids are each core's own. */
 const holdKey = (h: { id: string; core?: string }) => `hold-${itemKey(h.core, h.id)}`
 
@@ -650,19 +659,19 @@ watch(
             <span v-if="holds" class="count" data-testid="approvals-count">{{ holds }}</span>
           </button>
           <button
-            v-tip="withKeys(t('sessions.entry'), 'sessions')"
+            v-tip="withKeys(sessionsTip, 'sessions')"
             type="button"
             class="btn tool"
-            :data-attention="handover.questions.length > 0"
+            :data-attention="waiting > 0"
             :aria-expanded="services.sessionsOpen"
             aria-controls="sessions-panel"
             aria-keyshortcuts="Control+Shift+S"
-            :aria-description="handover.questions.length ? t('person.question.waiting', { n: handover.questions.length }) : undefined"
+            :aria-description="waiting ? sessionsTip : undefined"
             data-testid="sessions-entry"
             @click="toggleSide('sessions')"
           >
-            <Icon :name="handover.questions.length ? 'message' : 'sessions'" /><span class="tool-label">{{ t('sessions.entry') }}</span>
-            <span v-if="remoteSessions().length" class="count" data-testid="sessions-count">{{ remoteSessions().length }}</span>
+            <Icon :name="waiting ? 'message' : 'sessions'" /><span class="tool-label">{{ t('sessions.entry') }}</span>
+            <span v-if="waiting || remoteSessions().length" class="count" data-testid="sessions-count">{{ waiting || remoteSessions().length }}</span>
           </button>
           <button
             v-tip="withKeys(t('audit.entry'), 'audit')"

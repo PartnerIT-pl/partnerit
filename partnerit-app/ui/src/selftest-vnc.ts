@@ -9,7 +9,7 @@
 //                                    the published SSH port of the tunnel container
 // Through the test-only direct call an agent connects directly: the VNC question says the connection is direct and
 // unencrypted and that only 8 characters count, the password is typed and kept nowhere; the sessions panel shows the
-// VNC row with its warning; "View desktop" opens the VNC desktop in a tab that draws while the agents have control and
+// VNC row with its warning; "Show" opens the VNC desktop in a tab that draws while the agents have control and
 // sends nothing typed then (Rust refuses it too); "Take control" gives the user the control, a click and typed text
 // reach the desktop's terminal (the script reads the file the typed command writes), Ctrl+Shift+D gives control back,
 // and Disconnect, confirmed, ends the session with its translated end. Then an agent connects through the tunnel: the
@@ -126,7 +126,7 @@ export async function vncCase(k: VncKit): Promise<void> {
     return `${name}: ${inRow('session-host')?.textContent?.trim()}, ${inRow('session-desktop-size')?.textContent?.trim()}`
   })
 
-  await step('View desktop opens the VNC desktop in a tab: drawn, acknowledged, the agents have control', async () => {
+  await step('Show opens the VNC desktop in a tab: drawn, acknowledged, the agents have control', async () => {
     ;(inRow('session-desktop') as HTMLButtonElement).click()
     const tab = await waitFor('the desktop tab', () => desktop(), 5000)
     await waitFor('rectangles drawn', () => tab.desktop.stats.rects > 0, 30000)

@@ -63,10 +63,13 @@ const personHeld = computed(() => heldByPerson(row.value))
 const personDelegated = computed(() => delegated(row.value))
 const personAgent = computed(() => holderWords(t, personDelegated.value ? row.value?.person?.delegate : row.value?.person?.request, desktop.core))
 const personAsked = computed(() => questionFor('web', props.tab.name, desktop.core))
+/** Amber only while agents wait for the person; the person's own session is an ordinary state (PersonBar.vue). */
+const barTone = computed(() => (control.value !== 'user' ? 'neutral' : !personHeld.value ? 'warning' : row.value?.person?.request ? 'info' : 'neutral'))
 async function takeBack(): Promise<void> {
   state.problem = null
   try {
     await personApi.takeBack('web', props.tab.name, desktop.core)
+    desktop.focus()
   } catch (e) {
     state.problem = asApiError(e)
   }
@@ -408,7 +411,12 @@ async function take(): Promise<void> {
   await nextTick()
   if (!state.problem) desktop.focus()
 }
-const giveBack = () => giveBackControl(props.tab)
+/** The bar's button goes away with the control: the desktop keeps the keyboard, and Ctrl+F6 leaves it. */
+async function giveBack(): Promise<void> {
+  await giveBackControl(props.tab)
+  await nextTick()
+  if (!state.problem) desktop.focus()
+}
 </script>
 
 <template>
@@ -421,7 +429,7 @@ const giveBack = () => giveBackControl(props.tab)
     :data-control="control"
   >
     <!-- Who has control: the same bar as a remote desktop's. -->
-    <div class="term-bar" :data-tone="control === 'user' ? 'warning' : 'neutral'" data-testid="desktop-bar" :data-control="control">
+    <div class="term-bar" :data-tone="barTone" data-testid="desktop-bar" :data-control="control">
       <template v-if="ended">
         <Icon name="power" />
         <span class="term-bar-text" data-testid="desktop-ended">{{ t('web.view.ended', { name: tab.name }) }}</span>
@@ -439,8 +447,8 @@ const giveBack = () => giveBackControl(props.tab)
           <template v-else><strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('web.view.userByAgent', { name: tab.name }) : t('web.view.user', { name: tab.name }) }}</template>
         </span>
         <span v-if="!personHeld" class="term-bar-end desktop-actions">
-          <button v-tip="withKeys(asked ? t('web.ask.done') : t('rdp.control.giveBack'), 'desktopControl')" type="button" class="btn btn-sm" :class="{ 'btn-primary': !personDelegated }" data-testid="desktop-give-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
-            <Icon name="play" />{{ asked ? t('web.ask.done') : personDelegated ? t('person.bar.resume') : t('rdp.control.giveBack') }}
+          <button v-tip="withKeys(asked ? t('web.ask.done') : t('sessions.control.giveBack'), 'desktopControl')" type="button" class="btn btn-sm" :class="{ 'btn-primary': !personDelegated }" data-testid="desktop-give-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
+            <Icon name="play" />{{ asked ? t('web.ask.done') : t('sessions.control.giveBack') }}
           </button>
           <button v-if="personDelegated" type="button" class="btn btn-sm btn-primary" data-testid="person-take-back" @click="takeBack()"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
         </span>
@@ -452,8 +460,8 @@ const giveBack = () => giveBackControl(props.tab)
           <template v-else><strong>{{ t('rdp.view.agentTitle') }}</strong> {{ t('web.view.agent', { name: tab.name }) }}</template>
         </span>
         <span class="term-bar-end desktop-actions">
-          <button v-tip="withKeys(personDelegated ? t('person.bar.pause') : t('rdp.control.take'), 'desktopControl')" type="button" class="btn btn-sm" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">
-            <Icon name="keyboard" />{{ personDelegated ? t('person.bar.pause') : t('rdp.control.take') }}
+          <button v-tip="withKeys(t('sessions.control.take'), 'desktopControl')" type="button" class="btn btn-sm" data-testid="desktop-take" aria-keyshortcuts="Control+Shift+D" @click="take()">
+            <Icon name="keyboard" />{{ t('sessions.control.take') }}
           </button>
           <button v-if="personDelegated" type="button" class="btn btn-sm btn-primary" data-testid="person-take-back" @click="takeBack()"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
         </span>
@@ -561,6 +569,7 @@ const giveBack = () => giveBackControl(props.tab)
     <div ref="stage" class="desktop-stage web-stage" data-testid="desktop-stage">
       <div
         class="desktop-frame"
+        :data-own="personHeld || undefined"
         :data-control="control"
         :data-ended="ended"
         :style="fit.width ? { inlineSize: `${fit.width}px`, blockSize: `${fit.height}px` } : undefined"
@@ -572,7 +581,7 @@ const giveBack = () => giveBackControl(props.tab)
           :role="control === 'user' ? 'application' : 'img'"
           :aria-label="canvasLabel"
           :aria-describedby="`desktop-foot-${tab.key}`"
-          aria-keyshortcuts="Control+Shift+D"
+          :aria-keyshortcuts="personHeld ? undefined : 'Control+Shift+D'"
           :data-control="control"
           data-testid="desktop-canvas"
         ></canvas>
@@ -629,7 +638,7 @@ const giveBack = () => giveBackControl(props.tab)
           ? t('rdp.view.sizeScaled', { width: state.width, height: state.height, percent })
           : t('rdp.view.size', { width: state.width, height: state.height })
       }}</span>
-      <span v-if="control === 'user'">{{ t('web.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
+      <span v-if="control === 'user'">{{ personHeld ? t('web.view.hintOwn', { leave: keysOf('nextRegion') }) : t('web.view.hintUser', { giveBack: keysOf('desktopControl'), leave: keysOf('nextRegion') }) }}</span>
       <span v-else-if="control === 'agent'">{{ t('rdp.view.hintAgent', { take: keysOf('desktopControl') }) }}</span>
       <LinkState v-if="!ended" variant="foot" :core="desktop.core" />
     </p>

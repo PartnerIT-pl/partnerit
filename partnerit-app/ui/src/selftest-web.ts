@@ -148,7 +148,7 @@ export async function webCase(k: WebKit): Promise<void> {
     return `${inRow('session-page-title')?.textContent?.trim()} · ${inRow('session-page-url')?.textContent?.trim()}`
   })
 
-  await step('Show page opens the page in a tab: drawn, acknowledged, the agents drive, the address is read-only', async () => {
+  await step('Show opens the page in a tab: drawn, acknowledged, the agents drive, the address is read-only', async () => {
     ;(inRow('session-desktop') as HTMLButtonElement).click()
     const tab = await waitFor('the page tab', () => page(), 5000)
     await waitFor('frames drawn', () => tab.desktop.stats.rects > 0, 30000)

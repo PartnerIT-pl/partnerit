@@ -5,11 +5,10 @@ import { api, asApiError } from '../api'
 import { cliAdvice } from '../agent-clis'
 import { refusalTexts, warningParts } from '../launch-texts.ts'
 import { agentOf, endedOf, sessionOf } from '../services'
-import { elsewhere } from '../workspace'
 import CoreElsewhere from './CoreElsewhere.vue'
 import { agentEndText, closeText, errorText } from '../text'
 import { withKeys } from '../keyboard'
-import { closeTab, type Tab } from '../workspace'
+import { closeTab, elsewhere, setTerminalControl, type Tab } from '../workspace'
 import CodeText from './ui/CodeText.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
@@ -58,11 +57,12 @@ const directoryTip = computed(() => {
 const ended = computed(() => (props.tab.agent && session.state.status !== 'starting' ? endedOf(session.id, session.core) : undefined))
 const endedText = computed(() => (ended.value ? agentEndText(t, t(`agent.cli.${ended.value.cli}`), ended.value) : ''))
 
-// The view of an SSH session (the sessions panel's "Watch"): read-only while agents may use the session, writable only
+// The view of an SSH session (the sessions panel's "Show"): read-only while agents may use the session, writable only
 // while the user has paused it. The keys are refused in Rust as well (`terminal_input`).
 const viewed = computed(() => (props.tab.view ? sessionOf(props.tab.view, 'ssh', session.core) : undefined))
 const paused = computed(() => Boolean(viewed.value?.paused))
-const problem = ref<string | null>(null)
+// What the core answered when the control could not change hands, also by the shortcut (workspace.ts).
+const problem = computed(() => (session.state.problem ? errorText(t, te, session.state.problem) : null))
 // The question of ssh that this tab's session caused, when it is the one shown (ssh-questions.ts): over the terminal.
 const asked = computed(() => (currentTab.value === props.tab ? currentQuestion.value : null))
 // An agent launch the core refused for its CLI: what to do on the core's computer, under the refusal. A refusal of the
@@ -119,28 +119,10 @@ const personAsked = computed(() => (personName.value ? questionFor('ssh', person
 watchEffect(() => {
   if (props.tab.person && personSession.value) session.term.options.disableStdin = !personTypes(personSession.value)
 })
-async function personAct(fn: () => Promise<void>): Promise<void> {
-  problem.value = null
-  try {
-    await fn()
-  } catch (e) {
-    problem.value = errorText(t, te, asApiError(e))
-  }
-}
-
-async function act(fn: () => Promise<void>): Promise<void> {
-  if (!props.tab.view) return
-  problem.value = null
-  try {
-    await fn()
-  } catch (e) {
-    problem.value = errorText(t, te, asApiError(e))
-  }
-}
-
-const handBack = () => act(() => api.sessionResume(props.tab.view!, session.core))
-// The same action as the sessions panel's "Pause agents", offered where the user is looking.
-const pause = () => act(() => api.sessionPause(props.tab.view!, session.core))
+// The same actions as in the sessions panel, offered where the user is looking; the terminal gets the keyboard after
+// both, as a remote desktop does (workspace.ts).
+const take = () => setTerminalControl(props.tab, true)
+const giveBack = () => setTerminalControl(props.tab, false)
 
 onMounted(() => {
   if (host.value) void session.start(host.value)
@@ -243,16 +225,16 @@ watch(
       <template v-else-if="paused">
         <Icon name="keyboard" />
         <span class="term-bar-text" data-testid="view-writable">{{ t('sessions.view.writable', { name: tab.view }) }}</span>
-        <button type="button" class="btn btn-sm btn-primary term-bar-end" data-testid="view-hand-back" @click="handBack()">
-          <Icon name="play" />{{ t('sessions.handBack') }}
+        <button type="button" v-tip="withKeys(t('sessions.control.giveBack'), 'desktopControl')" class="btn btn-sm btn-primary term-bar-end" data-testid="view-hand-back" aria-keyshortcuts="Control+Shift+D" @click="giveBack()">
+          <Icon name="play" />{{ t('sessions.control.giveBack') }}
         </button>
       </template>
       <template v-else>
         <Icon name="lock" />
         <span class="term-bar-text" data-testid="view-readonly">{{ t('sessions.view.readonly', { name: tab.view }) }}</span>
         <span v-if="scrolls" class="muted" data-testid="view-scrolls">{{ t('sessions.view.scrolls') }}</span>
-        <button type="button" class="btn btn-sm term-bar-end" data-testid="view-pause" @click="pause()">
-          <Icon name="pause" />{{ t('sessions.pause') }}
+        <button type="button" v-tip="withKeys(t('sessions.control.take'), 'desktopControl')" class="btn btn-sm term-bar-end" data-testid="view-pause" aria-keyshortcuts="Control+Shift+D" @click="take()">
+          <Icon name="keyboard" />{{ t('sessions.control.take') }}
         </button>
       </template>
     </div>
@@ -261,8 +243,9 @@ watch(
         v-if="personSession"
         :row="personSession"
         kind="ssh"
-        @pause="personAct(() => api.sessionPause(personSession!.name, session.core))"
-        @resume="personAct(() => api.sessionResume(personSession!.name, session.core))"
+        @pause="take()"
+        @resume="giveBack()"
+        @returned="session.focus()"
       />
       <p v-else-if="session.state.status !== 'error'" class="term-bar" data-tone="neutral" data-testid="person-opening">
         <Icon name="user" /><span class="term-bar-text">{{ t('person.bar.opening', { host: tab.person.host }) }}</span>

@@ -2,7 +2,7 @@
 // naming that session). The core sends with each question the SSH session's name, its own id and, when an agent's call
 // made `ssh` ask, the agent's `conversation`. The tab of the question is, in this order:
 //   1. the tab of the agent launch with that conversation (the agent list gives its terminal);
-//   2. the tab that shows that SSH session (the sessions panel's "Watch"), while the session exists.
+//   2. the tab that shows that SSH session (the sessions panel's "Show"), while the session exists.
 // Deliberately not the tab of the agent that merely holds the session: when the core does not know who caused the
 // question (no conversation), a guess could put a person's own question on an agent's tab.
 // With no such tab the question is shown as before: one dialog for the whole workspace (PasswordDialog.vue).

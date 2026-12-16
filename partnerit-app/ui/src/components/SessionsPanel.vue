@@ -5,13 +5,13 @@
 //
 // Rows are keyed by kind and name (an SSH and an RDP session may share a name, a VNC session and its tunnel always do),
 // and each kind calls its own commands:
-//   - SSH: Watch (a read-only terminal tab), Audit, Pause agents / Hand back, Disconnect;
-//   - RDP and VNC: View desktop (a desktop tab), Audit, Take control / Give back control, Hand to an agent (the lease
+//   - SSH: Show (a read-only terminal tab), Audit, Take control / Give back control, Disconnect;
+//   - RDP and VNC: Show (a desktop tab), Audit, Take control / Give back control, Hand over (the lease
 //     goes to one of the window's agents, also from another conversation: the click is the consent the original's
 //     takeover asked for), Disconnect. Disconnect asks first, for every kind.
 // A web row (`kind` web: an agent's browser session) shows the page: its title and address, what the agent opened it
 // for, how many tabs it has, a script dialog that waits for an answer and an agent's request the user is doing in the
-// page; its actions are those of a desktop, with "Show page" opening the page in a tab (WebPanel.vue). When no
+// page; its actions are those of a desktop, with "Show" opening the page in a tab (WebPanel.vue). When no
 // Chromium-family browser is installed, the panel says so at its top and names what to install (`web_status`, read
 // whenever the panel opens): the agents cannot open web pages until one is.
 // A web row whose browser runs on this computer (the opt-in local-browser mode, `web.placement` local) says so on a line
@@ -37,7 +37,7 @@
 // A person's own session (design direct-connect.md 6.4; owner's decisions 3 and 10): the person has control from the
 // start; "Requested by <agent>" while an agent's question is open (the question is in the row, under that line,
 // HandoverQuestion.vue), "Handed over by you" once an agent has it. Its actions: Show (its tab), Audit, Take back while
-// it is handed over (and the existing pause for a short intervention), Disconnect. There is no "Hand to an agent" for
+// it is handed over (and the existing pause for a short intervention), Disconnect. There is no "Hand over" for
 // it: a hand-over starts only with an agent's request.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -73,7 +73,7 @@ const problem = ref<string | null>(null)
 /** The session whose Disconnect waits for confirmation. */
 // The active core's name over its lists, when things name their core.
 const listCore = computed(() => coreTag(t, app.state?.active_core))
-const confirming = ref<{ name: string; kind: SessionRow['kind']; tunnelled: boolean; core: string | null } | null>(null)
+const confirming = ref<{ name: string; host: string; which: string; kind: SessionRow['kind']; tunnelled: boolean; core: string | null } | null>(null)
 /** The RDP or VNC session that is being handed to an agent, and the agent chosen. */
 const handing = ref<SessionRow | null>(null)
 const handTo = ref<string>('')
@@ -241,6 +241,8 @@ function placeOf(v: DisplayView): { icon: IconName; text: string; place: string 
 
 const showDisplayRow = (v: DisplayView) => act(() => showDisplay(t, v))
 
+/** Whether the control of a session can change hands: not once it ended, and not while the person holds their own. */
+const canControl = (s: SessionRow, c: SessionControl) => c.who !== 'none' && (!isPerson(s) || delegated(s))
 const pause = (s: SessionRow) => act(() => (isDesktopKind(s.kind) ? DESKTOP[s.kind].pause(s.name, s.core) : api.sessionPause(s.name, s.core)))
 const resume = (s: SessionRow) =>
   act(async () => {
@@ -250,8 +252,16 @@ const resume = (s: SessionRow) =>
     if (s.kind === 'web') await finishAskedInPage(s.name, s.core ?? null)
   })
 
+/** Which session a question is about, and who loses it: the row may be out of sight behind the dialog. */
+function whichText(s: SessionRow): string {
+  const c = controlOf(s)
+  const agent = c.why === 'requested' ? null : c.agent
+  const which = s.account ? t('sessions.confirm.which', { name: s.name, account: s.account }) : t('sessions.confirm.whichName', { name: s.name })
+  return `${which} ${agent ? t('sessions.confirm.usedBy', { agent: holderText(s, agent) }) : t('sessions.confirm.unused')}`
+}
+
 function askDisconnect(s: SessionRow): void {
-  confirming.value = { name: s.name, kind: s.kind, tunnelled: Boolean(s.vnc?.tunnelled), core: s.core ?? null }
+  confirming.value = { name: s.name, host: s.host || s.name, which: whichText(s), kind: s.kind, tunnelled: Boolean(s.vnc?.tunnelled), core: s.core ?? null }
 }
 
 async function disconnect(): Promise<void> {
@@ -447,24 +457,25 @@ async function handOver(): Promise<void> {
       </p>
       <div v-if="isDesktopKind(s.kind)" class="actions">
         <button type="button" class="btn btn-sm" data-testid="session-desktop" @click="watchSession(s)">
-          <Icon :name="s.kind === 'web' ? 'globe' : 'monitor'" />{{ s.kind === 'web' ? t('web.row.view') : t('rdp.row.view') }}
+          <Icon :name="s.kind === 'web' ? 'globe' : 'monitor'" />{{ t('sessions.show') }}
         </button>
         <button type="button" class="btn btn-sm" data-testid="session-audit" @click="showAudit({ session: s.name })"><Icon name="list" />{{ t('sessions.audit') }}</button>
         <button v-if="delegated(s)" type="button" class="btn btn-sm btn-primary" data-testid="session-take-back" @click="takeBack(s)"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
-        <button v-if="!s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="keyboard" />{{ t('rdp.control.take') }}</button>
-        <button v-else-if="s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" :class="{ 'btn-primary': !isPerson(s) }" data-testid="session-resume" @click="resume(s)">
-          <Icon name="play" />{{ s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? t('web.ask.done') : t('rdp.control.giveBack') }}
+        <!-- One button whose words change, so the keyboard stays on it when the control changes hands. -->
+        <button v-if="canControl(s, c)" type="button" class="btn btn-sm" :class="{ 'btn-primary': s.paused && !isPerson(s) }" :data-testid="s.paused ? 'session-resume' : 'session-pause'" @click="s.paused ? resume(s) : pause(s)">
+          <Icon :name="s.paused ? 'play' : 'keyboard'" />{{ !s.paused ? t('sessions.control.take') : s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? t('web.ask.done') : t('sessions.control.giveBack') }}
         </button>
-        <button v-if="canHand(s)" type="button" class="btn btn-sm" data-testid="session-takeover" aria-haspopup="dialog" @click="startHanding(s)"><Icon name="agent" />{{ t('rdp.takeover.entry') }}</button>
+        <button v-if="c.who !== 'none' && canHand(s)" type="button" class="btn btn-sm" data-testid="session-takeover" aria-haspopup="dialog" @click="startHanding(s)"><Icon name="agent" />{{ t('rdp.takeover.entry') }}</button>
         <button type="button" class="btn btn-sm" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
       </div>
       <div v-else-if="s.kind === 'ssh'" class="actions">
-        <button v-if="isPerson(s)" type="button" class="btn btn-sm" data-testid="session-show" @click="watchSession(s)"><Icon name="terminal" />{{ t('person.row.show') }}</button>
-        <button v-else type="button" class="btn btn-sm" data-testid="session-watch" @click="watchSession(s)"><Icon name="eye" />{{ t('sessions.watch') }}</button>
+        <button v-if="isPerson(s)" type="button" class="btn btn-sm" data-testid="session-show" @click="watchSession(s)"><Icon name="terminal" />{{ t('sessions.show') }}</button>
+        <button v-else type="button" class="btn btn-sm" data-testid="session-watch" @click="watchSession(s)"><Icon name="eye" />{{ t('sessions.show') }}</button>
         <button type="button" class="btn btn-sm" data-testid="session-audit" @click="showAudit({ session: s.name })"><Icon name="list" />{{ t('sessions.audit') }}</button>
         <button v-if="delegated(s)" type="button" class="btn btn-sm btn-primary" data-testid="session-take-back" @click="takeBack(s)"><Icon name="arrowLeft" />{{ t('person.takeBack') }}</button>
-        <button v-if="!s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" data-testid="session-pause" @click="pause(s)"><Icon name="pause" />{{ isPerson(s) ? t('person.bar.pause') : t('sessions.pause') }}</button>
-        <button v-else-if="s.paused && (!isPerson(s) || delegated(s))" type="button" class="btn btn-sm" :class="{ 'btn-primary': !isPerson(s) }" data-testid="session-resume" @click="resume(s)"><Icon name="play" />{{ isPerson(s) ? t('person.bar.resume') : t('sessions.handBack') }}</button>
+        <button v-if="canControl(s, c)" type="button" class="btn btn-sm" :class="{ 'btn-primary': s.paused && !isPerson(s) }" :data-testid="s.paused ? 'session-resume' : 'session-pause'" @click="s.paused ? resume(s) : pause(s)">
+          <Icon :name="s.paused ? 'play' : 'keyboard'" />{{ s.paused ? t('sessions.control.giveBack') : t('sessions.control.take') }}
+        </button>
         <button type="button" class="btn btn-sm" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
       </div>
     </article>
@@ -502,7 +513,7 @@ async function handOver(): Promise<void> {
       <p v-if="v.state === 'disconnected'" class="message" data-tone="warning" data-testid="display-row-disconnected"><Icon name="alert" /><span>{{ t('display.disconnected') }}</span></p>
       <p class="session-note" data-testid="display-row-place" :data-place="placeOf(v).place"><Icon :name="placeOf(v).icon" /><span>{{ placeOf(v).text }}</span></p>
       <div class="actions">
-        <button type="button" class="btn btn-sm" data-testid="display-show" @click="showDisplayRow(v)"><Icon name="appWindow" />{{ t('display.row.show') }}</button>
+        <button type="button" class="btn btn-sm" data-testid="display-show" @click="showDisplayRow(v)"><Icon name="appWindow" />{{ t('sessions.show') }}</button>
         <button v-if="v.owner === 'conversation' && v.conversation" type="button" class="btn btn-sm" data-testid="display-audit" @click="showAudit({ conversation: v.conversation })">
           <Icon name="list" />{{ t('sessions.audit') }}
         </button>
@@ -548,15 +559,16 @@ async function handOver(): Promise<void> {
       v-if="confirming"
       :key="`${confirming.kind}:${confirming.name}`"
       labelledby="disconnect-title"
-      describedby="disconnect-text"
+      describedby="disconnect-which disconnect-text"
       @cancel="confirming = null"
       @dismissed="confirming = null"
     >
       <div class="modal-body" data-testid="confirm-disconnect" :data-kind="confirming.kind">
         <div class="modal-head">
           <Icon name="power" />
-          <h2 id="disconnect-title">{{ t('sessions.confirm.title', { name: confirming.name }) }}</h2>
+          <h2 id="disconnect-title">{{ t('sessions.confirm.title', { host: confirming.host }) }}</h2>
         </div>
+        <p id="disconnect-which" data-testid="disconnect-which">{{ confirming.which }}</p>
         <p id="disconnect-text">{{ confirmText(confirming) }}</p>
         <div class="actions">
           <button type="button" class="btn" autofocus data-testid="confirm-cancel" @click="confirming = null">{{ t('sessions.confirm.cancel') }}</button>

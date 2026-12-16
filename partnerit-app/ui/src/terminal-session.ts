@@ -16,6 +16,8 @@ export interface SessionState {
   status: 'starting' | 'running' | 'ended' | 'error'
   close: CloseInfo | null
   error: ApiError | null
+  /** Why the control of the shown session could not be taken or given back (workspace.ts `setTerminalControl`). */
+  problem: ApiError | null
 }
 
 /** Counters the self-test reads. */
@@ -166,7 +168,7 @@ WATCHED.push(reducedMotion)
 export class TerminalSession {
   readonly term: Terminal
   readonly fit = new FitAddon()
-  readonly state: SessionState = reactive({ status: 'starting', close: null, error: null })
+  readonly state: SessionState = reactive({ status: 'starting', close: null, error: null, problem: null })
   readonly stats: StreamStats = { chunks: 0, bytes: 0, repaints: 0, lagged: 0 }
   /**
    * Whether the terminal is larger than its tab: one whose size is the session's (`fixedSize`) or is kept for now

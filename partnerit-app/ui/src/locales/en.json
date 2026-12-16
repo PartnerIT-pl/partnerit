@@ -96,7 +96,7 @@
     "agent_bridge_missing": "Agents cannot be started: partnerit-core, which connects them to PartnerIT (as partnerit-core mcp-bridge and partnerit-core hook-bridge), is not at {detail}. Install the partnerit-core package of the same version as this window.",
     "agent_start_failed": "The agent could not be started: {detail}",
     "session_failed": "The session action failed: {detail}",
-    "session_not_paused": "Keys reach this session only while you have paused the agents on it.",
+    "session_not_paused": "Your keys reach this session only while you have control of it. Take control first.",
     "audit_unreadable": "The audit log could not be read. {detail}",
     "incident_not_found": "This incident no longer exists.",
     "incident_decided": "This incident was already decided.",
@@ -199,7 +199,7 @@
       "bad_target": "The address, port or account name cannot be used for an SSH connection.",
       "no_entry": "This way in is no longer recorded for the host."
     },
-    "session_handed_over": "The session is handed to an agent, so your keys do not reach it. Pause the agent or take the session back first.",
+    "session_handed_over": "The session is handed to an agent, so your keys do not reach it. Take control or take the session back first.",
     "session_handing_over": "The session is being handed over to an agent right now; your keys did not reach it.",
     "session_ended": "The session has ended.",
     "not_ready": "The session could not be handed over now. Try again in a moment.",
@@ -239,7 +239,7 @@
     "url_has_userinfo": "The address holds an account name or password, so it is not handed to your browser.",
     "url_no_host": "The address names no host.",
     "open_failed": "Your browser could not be started. Open the address yourself.",
-    "not_paused": "The session is handed to an agent, so your keys reach it only while the agent is paused. Pause the agent, or take the session back.",
+    "not_paused": "The session is handed to an agent, so your keys reach it only while you have control. Take control, or take the session back.",
     "ssh_client_missing": "The OpenSSH client (ssh) was not found on the computer of the PartnerIT core, so the SSH connection could not be opened. Install the OpenSSH client, version 8.4 or later: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package.",
     "ssh_client_unsupported": "The ssh on the computer of the PartnerIT core is not an OpenSSH client 8.4 or later, which PartnerIT needs to pass ssh's password questions to you. Update the OpenSSH client: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package."
   },
@@ -700,14 +700,16 @@
       "handedOver": "Handed over by you",
       "handedTo": "Handed over by you to {agent}",
       "waiting": "Waiting: {agent}",
-      "since": "since {time}"
+      "since": "since {time}",
+      "take": "Take control",
+      "giveBack": "Give back control"
     },
     "paused": "Agents paused",
     "holder": {
       "selftest": "window self-test ({id})",
       "other": "another conversation ({id})"
     },
-    "lease": "released after {time} of idle time",
+    "lease": "will be released after {time} of idle time",
     "jobs": "Background jobs",
     "jobSince": "since {time}",
     "last": {
@@ -717,15 +719,16 @@
       "running": "still running",
       "sent": "sent"
     },
-    "watch": "Watch",
-    "pause": "Pause agents",
-    "handBack": "Hand back to the agent",
     "disconnect": "Disconnect",
     "confirm": {
-      "title": "Disconnect {name}?",
+      "title": "Disconnect {host}?",
       "text": "This ends the SSH connection. An agent that is using the session loses it. Background jobs on the server keep running.",
       "ok": "Disconnect",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "which": "Session {name}, account {account}.",
+      "whichName": "Session {name}.",
+      "usedBy": "{agent} is using it.",
+      "unused": "No agent is using it."
     },
     "agents": "Agents",
     "agentsNone": "No agent is running.",
@@ -733,8 +736,8 @@
     "agentUsed": "tools used: {tools}",
     "view": {
       "title": "{name} (view)",
-      "readonly": "Read-only: agents may be using {name}, so the keys you type are not sent. Pause the agents to take the keyboard.",
-      "writable": "You have the keyboard on {name}: the agents are paused. Hand it back when you are done.",
+      "readonly": "Read-only: agents may be using {name}, so the keys you type are not sent. Take control to type in it.",
+      "writable": "You have control of {name}: your keys reach it, and the agents wait until you give control back.",
       "scrolls": "The arrow keys scroll to the rest of the screen.",
       "frame": "The screen of {name}, larger than the tab: the arrow keys scroll it",
       "gone": "The session {name} has ended."
@@ -747,7 +750,9 @@
       "vnc": "VNC desktop",
       "tunnel": "SSH tunnel",
       "web": "Web page"
-    }
+    },
+    "show": "Show",
+    "waiting": "Sessions that wait for you: {n} of {total}"
   },
   "audit": {
     "entry": "Audit",
@@ -1214,7 +1219,7 @@
     "paste": "Paste into a terminal",
     "knowledge": "Open or close the systems",
     "connect": "Connect to a host",
-    "desktopControl": "Take or give back control of the remote desktop shown",
+    "desktopControl": "Take or give back control of the session shown",
     "remoteCtrlAltDel": "Ctrl+Alt+Del in a remote desktop you control",
     "remoteSwitch": "Switch programs in a remote desktop you control",
     "remoteStart": "Start menu in a remote desktop you control"
@@ -1722,17 +1727,14 @@
       "installPurpose": "Checking or installing partnerit-core"
     },
     "row": {
-      "desktop": "Desktop {width} × {height}",
-      "view": "View desktop"
+      "desktop": "Desktop {width} × {height}"
     },
     "control": {
-      "take": "Take control",
-      "giveBack": "Give back control",
       "lost": "{name}: the agents have control again. Your keys and pointer no longer reach this session."
     },
     "takeover": {
-      "entry": "Hand to an agent",
-      "title": "Hand {name} to an agent",
+      "entry": "Hand over",
+      "title": "Hand over {name} to an agent",
       "text": "The agent you choose gets the session. If another conversation holds it, that conversation's next action on it is refused.",
       "legend": "Agent",
       "ok": "Hand over",
@@ -1761,7 +1763,8 @@
       "size": "{width} × {height}",
       "sizeScaled": "{width} × {height}, scaled to {percent}%",
       "hintAgent": "{take} takes control.",
-      "hintUser": "Every key goes to the session. Ctrl+Alt+End sends Ctrl+Alt+Del. {giveBack} gives control back, {leave} leaves the desktop."
+      "hintUser": "Every key goes to the session. Ctrl+Alt+End sends Ctrl+Alt+Del. {giveBack} gives control back, {leave} leaves the desktop.",
+      "hintOwn": "Every key goes to the session. Ctrl+Alt+End sends Ctrl+Alt+Del. {leave} leaves the desktop."
     }
   },
   "vnc": {
@@ -1840,7 +1843,8 @@
       "ended": "The web session {name} has ended.",
       "canvasViewOnly": "Page of {name}, view only",
       "canvasControl": "Page of {name}: your keys and mouse go to the page",
-      "hintUser": "Every key goes to the page. {giveBack} gives control back, {leave} leaves the page."
+      "hintUser": "Every key goes to the page. {giveBack} gives control back, {leave} leaves the page.",
+      "hintOwn": "Every key goes to the page. {leave} leaves the page."
     },
     "ask": {
       "inPage": "The agent asks you:",
@@ -1981,7 +1985,6 @@
       "check": "Check again"
     },
     "row": {
-      "view": "Show page",
       "purpose": "For: {purpose}",
       "tabs": "Tabs: {n}",
       "dialog": "The page waits for an answer to a dialog: “{message}”",
@@ -2965,8 +2968,7 @@
       },
       "inTab": "Shown in a tab",
       "inWindow": "Shown in a separate window",
-      "notShown": "Not shown",
-      "show": "Show"
+      "notShown": "Not shown"
     }
   },
   "windowsSession": {
@@ -3221,18 +3223,14 @@
         "web": "You handed {name} over: the agent uses the page and you watch."
       },
       "paused": {
-        "ssh": "Paused: your keys reach the session now. Resume gives it back to the agent.",
-        "rdp": "Paused: you have control now. Resume gives it back to the agent.",
-        "vnc": "Paused: you have control now. Resume gives it back to the agent.",
-        "web": "Paused: you have control now. Resume gives it back to the agent."
+        "ssh": "You have control: your keys reach the session, and the agent waits until you give control back.",
+        "rdp": "You have control: the agent waits until you give control back.",
+        "vnc": "You have control: the agent waits until you give control back.",
+        "web": "You have control: the agent waits until you give control back."
       },
-      "pause": "Pause the agent",
-      "resume": "Resume the agent",
       "opening": "Opening your session to {host}…"
     },
-    "row": {
-      "show": "Show"
-    },
+    "row": {},
     "tab": {
       "asks": "Request",
       "asksTip": "An agent asks for this session",
@@ -3253,8 +3251,7 @@
       "shareAsked": "The agent asked for lines: {n}.",
       "shareHint": "Secrets in them are hidden.",
       "refuse": "Refuse",
-      "grant": "Hand it over",
-      "waiting": "Questions from agents: {n}",
+      "grant": "Hand over",
       "notReady": {
         "commandLine": "There was text on the command line. Clear it (Ctrl+U) or finish the command; the agent can then ask again.",
         "paused": "The session was paused.",

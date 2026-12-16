@@ -36,8 +36,8 @@
 # otherwise the script says why and runs it again. PARTNERIT_E2E_REUSE=any reuses a stale one anyway, with a WARNING line.
 #
 # The sessions case (work package 1.9) runs the sessions panel against the same kind of container, free (no agent, no
-# model call): two conversations through the test-only direct tool call, the panel's Watch, Pause, Hand back and
-# Disconnect, text typed in the view of the session. Afterwards the script checks the audit log (the pause, the resume,
+# model call): two conversations through the test-only direct tool call, the panel's Show, Take control, Give
+# back control and Disconnect, text typed in the view of the session. Afterwards the script checks the audit log (the pause, the resume,
 # the refused calls, the disconnect by the user) and the container (the file the user typed arrived, the files of the
 # refused or unpaused attempts did not; nothing is left).
 #

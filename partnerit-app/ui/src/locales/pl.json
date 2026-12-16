@@ -96,7 +96,7 @@
     "agent_bridge_missing": "Nie można uruchamiać agentów: partnerit-core, który łączy je z PartnerIT (jako partnerit-core mcp-bridge i partnerit-core hook-bridge), nie znajduje się w {detail}. Zainstaluj pakiet partnerit-core w tej samej wersji co to okno.",
     "agent_start_failed": "Nie udało się uruchomić agenta: {detail}",
     "session_failed": "Operacja na sesji się nie udała: {detail}",
-    "session_not_paused": "Klawisze trafiają do tej sesji tylko wtedy, gdy wstrzymasz na niej agentów.",
+    "session_not_paused": "Twoje klawisze trafiają do tej sesji tylko wtedy, gdy Ty nią sterujesz. Najpierw przejmij kontrolę.",
     "audit_unreadable": "Nie udało się odczytać dziennika. {detail}",
     "incident_not_found": "Ten incydent już nie istnieje.",
     "incident_decided": "Decyzja w tym incydencie już zapadła.",
@@ -104,7 +104,7 @@
     "work_mode_from_environment": "Tryb pracy ustawia zmienna środowiskowa PARTNERIT_WORK_MODE i nie można go tu zmienić.",
     "work_mode_invalid": "To nie jest tryb pracy. Wybierz samodzielny albo wielostanowiskowy.",
     "work_mode_env_invalid": "Zmienna środowiskowa PARTNERIT_WORK_MODE ma wartość, która nie jest trybem pracy (standalone albo server), więc została pominięta.",
-    "not_in_control": "Najpierw przejmij sterowanie stroną: do tego czasu sterują nią agenci.",
+    "not_in_control": "Najpierw przejmij kontrolę nad stroną: do tego czasu sterują nią agenci.",
     "bad_url": "To nie jest adres WWW. Wpisz adres zaczynający się od http:// albo https://.",
     "tools_failed": "Narzędzia aplikacji nie wystartowały ({reason}). Co zrobić, mówi komunikat u góry okna.",
     "login_request_invalid": "Rdzeń PartnerIT przygotował logowanie, które nie prowadzi do ustawionego serwera.",
@@ -130,7 +130,7 @@
     "session_failed_kind": {
       "view_not_open": "Widok tej sesji nie jest już otwarty, więc klawisze i ruchy myszy do niej nie dotarły. Otwórz widok ponownie.",
       "no_session": "Ta sesja już nie istnieje.",
-      "not_paused": "Najpierw przejmij sesję: sterują nią jeszcze agenci.",
+      "not_paused": "Najpierw przejmij kontrolę nad sesją: sterują nią jeszcze agenci.",
       "unsupported": "Odbieranie sesji tego rodzaju nie jest jeszcze możliwe.",
       "not_delegated": "Sesja nie jest przekazana agentowi, więc nie ma czego odbierać.",
       "custody": "Nie udało się odebrać sesji: {detail}"
@@ -199,7 +199,7 @@
       "bad_target": "Tego adresu, portu albo nazwy konta nie da się użyć do połączenia SSH.",
       "no_entry": "Tej drogi dostępu nie ma już w zapisie hosta."
     },
-    "session_handed_over": "Sesja jest przekazana agentowi, więc Twoje klawisze do niej nie trafiają. Najpierw wstrzymaj agenta albo odbierz sesję.",
+    "session_handed_over": "Sesja jest przekazana agentowi, więc Twoje klawisze do niej nie trafiają. Najpierw przejmij kontrolę albo odbierz sesję.",
     "session_handing_over": "Sesja jest właśnie przekazywana agentowi; Twoje klawisze do niej nie dotarły.",
     "session_ended": "Sesja się zakończyła.",
     "not_ready": "Nie udało się teraz przekazać sesji. Spróbuj za chwilę.",
@@ -239,7 +239,7 @@
     "url_has_userinfo": "Adres zawiera nazwę konta lub hasło, więc nie trafi do Twojej przeglądarki.",
     "url_no_host": "Adres nie wskazuje żadnego hosta.",
     "open_failed": "Nie udało się uruchomić przeglądarki. Otwórz adres samodzielnie.",
-    "not_paused": "Sesja jest przekazana agentowi, więc Twoje klawisze docierają do niej tylko wtedy, gdy agent jest wstrzymany. Wstrzymaj agenta albo odbierz sesję.",
+    "not_paused": "Sesja jest przekazana agentowi, więc Twoje klawisze docierają do niej tylko wtedy, gdy Ty nią sterujesz. Przejmij kontrolę albo odbierz sesję.",
     "ssh_client_missing": "Na komputerze rdzenia PartnerIT nie ma klienta OpenSSH (ssh), więc nie udało się otworzyć połączenia SSH. Zainstaluj klienta OpenSSH w wersji 8.4 lub nowszej: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji.",
     "ssh_client_unsupported": "ssh na komputerze rdzenia PartnerIT nie jest klientem OpenSSH w wersji 8.4 lub nowszej, a tylko taki pozwala PartnerIT przekazywać Ci pytania ssh o hasło. Zaktualizuj klienta OpenSSH: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji."
   },
@@ -700,14 +700,16 @@
       "handedOver": "Przekazana przez Ciebie",
       "handedTo": "Przekazana przez Ciebie: {agent}",
       "waiting": "Czeka: {agent}",
-      "since": "od {time}"
+      "since": "od {time}",
+      "take": "Przejmij kontrolę",
+      "giveBack": "Oddaj kontrolę"
     },
     "paused": "Agenci wstrzymani",
     "holder": {
       "selftest": "autotest okna ({id})",
       "other": "inna rozmowa ({id})"
     },
-    "lease": "zwolniona po {time} bezczynności",
+    "lease": "zwolni się po {time} bezczynności",
     "jobs": "Zadania w tle",
     "jobSince": "od {time}",
     "last": {
@@ -717,15 +719,16 @@
       "running": "jeszcze trwa",
       "sent": "wysłane"
     },
-    "watch": "Podgląd",
-    "pause": "Wstrzymaj agentów",
-    "handBack": "Oddaj agentowi",
     "disconnect": "Rozłącz",
     "confirm": {
-      "title": "Rozłączyć {name}?",
+      "title": "Rozłączyć {host}?",
       "text": "To kończy połączenie SSH. Agent, który używa tej sesji, ją traci. Zadania w tle na serwerze działają dalej.",
       "ok": "Rozłącz",
-      "cancel": "Anuluj"
+      "cancel": "Anuluj",
+      "which": "Sesja {name}, konto {account}.",
+      "whichName": "Sesja {name}.",
+      "usedBy": "Używa jej {agent}.",
+      "unused": "Nie używa jej żaden agent."
     },
     "agents": "Agenci",
     "agentsNone": "Żaden agent nie działa.",
@@ -733,8 +736,8 @@
     "agentUsed": "użyte narzędzia: {tools}",
     "view": {
       "title": "{name} (podgląd)",
-      "readonly": "Tylko do odczytu: agenci mogą używać {name}, więc to, co wpisujesz, nie jest wysyłane. Wstrzymaj agentów, żeby przejąć klawiaturę.",
-      "writable": "Masz klawiaturę na {name}: agenci są wstrzymani. Oddaj ją, gdy skończysz.",
+      "readonly": "Tylko do odczytu: agenci mogą używać {name}, więc to, co wpisujesz, nie jest wysyłane. Przejmij kontrolę, żeby w niej pisać.",
+      "writable": "Sterujesz sesją {name}: trafiają do niej Twoje klawisze, a agenci czekają, aż oddasz kontrolę.",
       "scrolls": "Strzałki przewijają do reszty ekranu.",
       "frame": "Ekran {name}, większy niż karta: przewijają go strzałki",
       "gone": "Sesja {name} się zakończyła."
@@ -747,7 +750,9 @@
       "vnc": "Pulpit VNC",
       "tunnel": "Tunel SSH",
       "web": "Strona WWW"
-    }
+    },
+    "show": "Pokaż",
+    "waiting": "Sesje, które czekają na Ciebie: {n} z {total}"
   },
   "audit": {
     "entry": "Audyt",
@@ -1214,7 +1219,7 @@
     "paste": "Wklej do terminala",
     "knowledge": "Otwórz lub zamknij systemy",
     "connect": "Połącz z hostem",
-    "desktopControl": "Przejmij lub oddaj sterowanie widocznym pulpitem zdalnym",
+    "desktopControl": "Przejmij lub oddaj kontrolę nad widoczną sesją",
     "remoteCtrlAltDel": "Ctrl+Alt+Del na pulpicie zdalnym, którym sterujesz",
     "remoteSwitch": "Przełączanie programów na pulpicie zdalnym, którym sterujesz",
     "remoteStart": "Menu Start na pulpicie zdalnym, którym sterujesz"
@@ -1722,16 +1727,13 @@
       "installPurpose": "Sprawdzenie lub instalacja partnerit-core"
     },
     "row": {
-      "desktop": "Pulpit {width} × {height}",
-      "view": "Pokaż pulpit"
+      "desktop": "Pulpit {width} × {height}"
     },
     "control": {
-      "take": "Przejmij sterowanie",
-      "giveBack": "Oddaj sterowanie",
-      "lost": "{name}: sterowanie wróciło do agentów. Twoje klawisze i ruchy myszy nie trafiają już do tej sesji."
+      "lost": "{name}: kontrolę mają znów agenci. Twoje klawisze i ruchy myszy nie trafiają już do tej sesji."
     },
     "takeover": {
-      "entry": "Przekaż agentowi",
+      "entry": "Przekaż",
       "title": "Przekaż {name} agentowi",
       "text": "Wybrany agent przejmie sesję. Jeśli trzyma ją inna rozmowa, jej następne działanie na tej sesji zostanie odrzucone.",
       "legend": "Agent",
@@ -1745,10 +1747,10 @@
       "title": "{name} (pulpit)",
       "opening": "Otwieranie pulpitu {name}…",
       "agentTitle": "Tylko podgląd.",
-      "agent": "Pulpitem {name} sterują agenci. Przejmij sterowanie, żeby używać myszy i klawiatury.",
+      "agent": "Pulpitem {name} sterują agenci. Przejmij kontrolę, żeby używać myszy i klawiatury.",
       "userTitle": "Sterujesz Ty.",
-      "user": "Agenci czekają, aż oddasz sterowanie pulpitem {name}.",
-      "userByAgent": "Agent wstrzymał sesję {name} i zostawił ją Tobie; agenci czekają, aż oddasz sterowanie.",
+      "user": "Agenci czekają, aż oddasz kontrolę nad pulpitem {name}.",
+      "userByAgent": "Agent wstrzymał sesję {name} i zostawił ją Tobie; agenci czekają, aż oddasz kontrolę.",
       "userShort": "Sterujesz",
       "keys": "Wyślij klawisze do sesji",
       "send": "Wyślij:",
@@ -1760,8 +1762,9 @@
       "canvasControl": "Pulpit {name}: klawiatura i mysz trafiają do sesji",
       "size": "{width} × {height}",
       "sizeScaled": "{width} × {height}, pomniejszony do {percent}%",
-      "hintAgent": "{take} przejmuje sterowanie.",
-      "hintUser": "Każdy klawisz trafia do sesji. Ctrl+Alt+End wysyła Ctrl+Alt+Del. {giveBack} oddaje sterowanie, {leave} opuszcza pulpit."
+      "hintAgent": "{take} przejmuje kontrolę.",
+      "hintUser": "Każdy klawisz trafia do sesji. Ctrl+Alt+End wysyła Ctrl+Alt+Del. {giveBack} oddaje kontrolę, {leave} opuszcza pulpit.",
+      "hintOwn": "Każdy klawisz trafia do sesji. Ctrl+Alt+End wysyła Ctrl+Alt+Del. {leave} opuszcza pulpit."
     }
   },
   "vnc": {
@@ -1834,25 +1837,26 @@
     "view": {
       "title": "{name} (strona)",
       "opening": "Otwieranie strony {name}…",
-      "agent": "Przeglądarką {name} sterują agenci. Przejmij sterowanie, żeby samemu używać strony.",
-      "user": "Agenci czekają, aż oddasz sterowanie stroną {name}.",
-      "userByAgent": "Agent zostawił Ci sesję {name}; agenci czekają, aż oddasz sterowanie.",
+      "agent": "Przeglądarką {name} sterują agenci. Przejmij kontrolę, żeby samemu używać strony.",
+      "user": "Agenci czekają, aż oddasz kontrolę nad stroną {name}.",
+      "userByAgent": "Agent zostawił Ci sesję {name}; agenci czekają, aż oddasz kontrolę.",
       "ended": "Sesja przeglądarki {name} się zakończyła.",
       "canvasViewOnly": "Strona {name}, tylko podgląd",
       "canvasControl": "Strona {name}: klawiatura i mysz trafiają do strony",
-      "hintUser": "Każdy klawisz trafia do strony. {giveBack} oddaje sterowanie, {leave} opuszcza stronę."
+      "hintUser": "Każdy klawisz trafia do strony. {giveBack} oddaje kontrolę, {leave} opuszcza stronę.",
+      "hintOwn": "Każdy klawisz trafia do strony. {leave} opuszcza stronę."
     },
     "ask": {
       "inPage": "Agent prosi Cię:",
       "inPageButton": "Zrób to na stronie",
-      "done": "Gotowe: oddaj sterowanie",
+      "done": "Gotowe: oddaj kontrolę",
       "decline": "Odmów"
     },
     "nav": {
       "back": "Wstecz",
-      "backAgent": "Wstecz: najpierw przejmij sterowanie",
+      "backAgent": "Wstecz: najpierw przejmij kontrolę",
       "address": "Adres",
-      "readonly": "Tylko do odczytu, dopóki przeglądarką sterują agenci. Przejmij sterowanie, żeby wpisać adres.",
+      "readonly": "Tylko do odczytu, dopóki przeglądarką sterują agenci. Przejmij kontrolę, żeby wpisać adres.",
       "go": "Otwórz"
     },
     "tabs": {
@@ -1869,7 +1873,7 @@
         "beforeunload": "Strona pyta, czy ją opuścić",
         "other": "Strona wyświetla okno dialogowe"
       },
-      "agent": "Może na nie odpowiedzieć agent albo Ty, gdy przejmiesz sterowanie ({take}).",
+      "agent": "Może na nie odpowiedzieć agent albo Ty, gdy przejmiesz kontrolę ({take}).",
       "answer": "Odpowiedź dla strony",
       "ok": "OK",
       "cancel": "Anuluj",
@@ -1930,7 +1934,7 @@
         "submit": "Zaloguj"
       },
       "ask": {
-        "text": "W sesji przeglądarki {session} ({origin}). Zrób to samodzielnie na stronie, a potem oddaj sterowanie.",
+        "text": "W sesji przeglądarki {session} ({origin}). Zrób to samodzielnie na stronie, a potem oddaj kontrolę.",
         "label": "Słowa agenta"
       },
       "label": {
@@ -1981,12 +1985,11 @@
       "check": "Sprawdź ponownie"
     },
     "row": {
-      "view": "Pokaż stronę",
       "purpose": "Cel: {purpose}",
       "tabs": "Karty: {n}",
       "dialog": "Strona czeka na odpowiedź w oknie dialogowym: „{message}”",
       "dialogEmpty": "Strona czeka na odpowiedź w oknie dialogowym.",
-      "asked": "Agent poprosił Cię: „{message}” Oddaj sterowanie, gdy skończysz."
+      "asked": "Agent poprosił Cię: „{message}” Oddaj kontrolę, gdy skończysz."
     },
     "confirm": {
       "text": "To zamyka przeglądarkę tej sesji i usuwa jej profil: ciasteczka i zalogowanie znikają. Agent, który używa tej sesji, ją traci."
@@ -2965,8 +2968,7 @@
       },
       "inTab": "Widoczna w karcie",
       "inWindow": "Widoczna w osobnym oknie",
-      "notShown": "Niewidoczna",
-      "show": "Pokaż"
+      "notShown": "Niewidoczna"
     }
   },
   "windowsSession": {
@@ -3221,18 +3223,14 @@
         "web": "Strona {name} jest przekazana: agent z niej korzysta, a Ty patrzysz."
       },
       "paused": {
-        "ssh": "Wstrzymane: teraz do sesji trafiają Twoje klawisze. „Wznów agenta” oddaje mu ją z powrotem.",
-        "rdp": "Wstrzymane: teraz Ty sterujesz. „Wznów agenta” oddaje mu sesję z powrotem.",
-        "vnc": "Wstrzymane: teraz Ty sterujesz. „Wznów agenta” oddaje mu sesję z powrotem.",
-        "web": "Wstrzymane: teraz Ty sterujesz. „Wznów agenta” oddaje mu stronę z powrotem."
+        "ssh": "Sterujesz Ty: do sesji trafiają Twoje klawisze, a agent czeka, aż oddasz kontrolę.",
+        "rdp": "Sterujesz Ty: agent czeka, aż oddasz kontrolę.",
+        "vnc": "Sterujesz Ty: agent czeka, aż oddasz kontrolę.",
+        "web": "Sterujesz Ty: agent czeka, aż oddasz kontrolę."
       },
-      "pause": "Wstrzymaj agenta",
-      "resume": "Wznów agenta",
       "opening": "Otwieranie Twojej sesji z {host}…"
     },
-    "row": {
-      "show": "Pokaż"
-    },
+    "row": {},
     "tab": {
       "asks": "Prośba",
       "asksTip": "Agent prosi o tę sesję",
@@ -3254,7 +3252,6 @@
       "shareHint": "Sekrety w nich są ukryte.",
       "refuse": "Odmów",
       "grant": "Przekaż",
-      "waiting": "Pytania od agentów: {n}",
       "notReady": {
         "commandLine": "W wierszu poleceń był tekst. Wyczyść go (Ctrl+U) albo dokończ polecenie; agent może wtedy poprosić ponownie.",
         "paused": "Sesja była wstrzymana.",
