@@ -17,9 +17,49 @@
 //!    `wp-config-sample.php` default); or a value starting with `your_` / `your-` (`your_api_key_here`).
 //! 5. Code rather than a value: starts with `=` (a comparison `==`), a call or index on an identifier (`getenv(`,
 //!    `os.environ[`), or a dotted lower-case identifier (`settings.db_password`).
+//! 6. An example value that a provider publishes in its own documentation ([`documented_example`]).
 //!
 //! Not on the list, so reported: default and weak passwords such as `changeme`, `password`, `admin`, `secret`; they
 //! are real credentials on a real system.
+
+/// Example credentials that a provider prints as constants in its documentation, read there on 2026-12-16. Compared as
+/// whole values. They are stored without a vendor prefix where the rules capture the value without it.
+const DOCUMENTED: &[&[u8]] = &[
+    // AWS STS API reference, AssumeRole: the usual example secret key with one letter too many (41 characters).
+    b"wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY",
+    // Azure Storage: the fixed account key of the local emulator (Azurite), the same on every machine.
+    b"Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==",
+    // Azure Cosmos DB: the fixed account key of the local emulator.
+    b"C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==",
+    // Slack, incoming webhooks: the path of the example URL.
+    b"T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX",
+];
+
+/// Whether `value` is, as a whole, an example credential from a provider's own documentation. Part of the placeholder
+/// test of every rule here; public so that findings of another rule source can be checked too (pass the secret value,
+/// not the text around it).
+///
+/// Besides the constants in `DOCUMENTED`, two shapes AWS uses throughout its documentation:
+/// - an access key id or another IAM unique id: a four-letter prefix such as `AKIA`, upper-case letters and digits,
+///   ending in `EXAMPLE`, 20 or 21 characters (`AKIAIOSFODNN7EXAMPLE`, `AIDACKCEVSQ6C2EXAMPLE`);
+/// - a secret access key: 40 characters of its alphabet ending in `EXAMPLEKEY` or `EXAMPLE`.
+///
+/// Narrow on purpose: a value that contains "example" elsewhere, or has another length, is still a secret. AWS draws its
+/// keys at random, so a real one ends in these seven letters with a probability below 1 in 10^10.
+pub fn documented_example(value: &[u8]) -> bool {
+    const ID_PREFIXES: &[&[u8]] = &[b"AKIA", b"ASIA", b"AIDA", b"AROA", b"AGPA", b"AIPA", b"ANPA", b"ANVA", b"ASCA"];
+    if DOCUMENTED.contains(&value.strip_prefix(b"https://hooks.slack.com/services/").unwrap_or(value)) {
+        return true;
+    }
+    let key_id = matches!(value.len(), 20 | 21)
+        && value.ends_with(b"EXAMPLE")
+        && ID_PREFIXES.iter().any(|p| value.starts_with(p))
+        && value.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    let secret_key = value.len() == 40
+        && (value.ends_with(b"EXAMPLEKEY") || value.ends_with(b"EXAMPLE"))
+        && value.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'+'));
+    key_id || secret_key
+}
 
 pub(crate) fn is_placeholder(v: &[u8]) -> bool {
     let Some(&first) = v.first() else { return true };
@@ -119,7 +159,8 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
     if is_identifier_call(v) || is_dotted_identifier(v) {
         return true;
     }
-    false
+    // 6. Documented example values.
+    documented_example(v)
 }
 
 /// `name(`… or `name[`… where name is an identifier, possibly dotted (`os.environ[`, `getenv(`).
@@ -148,7 +189,7 @@ fn is_dotted_identifier(v: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_placeholder;
+    use super::{DOCUMENTED, documented_example, is_placeholder};
 
     #[test]
     fn placeholders_and_values() {
@@ -161,6 +202,41 @@ mod tests {
         }
         for s in ["changeme", "password", "Fk9Q-EXAMPLE-7zW3", "{SSHA}Zm9vYmFy", "$6$salt$hash", "$y$j9T$salt$hash", "x9", "a.b9"] {
             assert!(!is_placeholder(s.as_bytes()), "{s} should not be a placeholder");
+        }
+    }
+
+    /// The values are assembled here, so that the source holds no literal that a repository scanner takes for a leak.
+    #[test]
+    fn documented_examples_match_as_whole_values_only() {
+        let body = |n: usize| "Ab1/".chars().cycle().take(n).collect::<String>();
+        let slack_path = format!("T{0}/B{0}/{1}", "0".repeat(8), "X".repeat(24));
+        for p in [
+            format!("{}IOSFODNN7EXAMPLE", "AKIA"),
+            format!("{}I44QH8DHBEXAMPLE", "ASIA"),
+            format!("{}CKCEVSQ6C2EXAMPLE", "AIDA"),
+            format!("{}EXAMPLEKEY", body(30)),
+            format!("{}EXAMPLE", body(33)),
+            String::from_utf8(DOCUMENTED[0].to_vec()).unwrap(),
+            slack_path.clone(),
+            format!("https://hooks.slack.com/services/{slack_path}"),
+        ] {
+            assert!(documented_example(p.as_bytes()) && is_placeholder(p.as_bytes()), "{p}");
+        }
+        for s in [
+            "EXAMPLE".to_string(),
+            "EXAMPLEKEY".into(),
+            "Fk9Q-EXAMPLE".into(),
+            "example".into(),
+            "my-example-password".into(),
+            format!("{}EXAMPLE7IOSFODNN", "AKIA"),
+            format!("{}iosfodnn7example", "akia"),
+            format!("{}IOSFODNN7EXAMPLE", "XKIA"),
+            format!("{}IOSFODNN7EXAMPLE0", "AKIA"),
+            format!("EXAMPLEKEY{}", body(30)),
+            format!("{}EXAMPLEKEY", body(28)),
+            format!("{}-{}EXAMPLEKEY", body(10), body(19)),
+        ] {
+            assert!(!documented_example(s.as_bytes()), "{s}");
         }
     }
 }

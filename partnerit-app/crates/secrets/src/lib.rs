@@ -23,7 +23,8 @@
 //! Values that are not secrets are listed in `placeholder.rs` (module documentation there): values starting with
 //! `[ ( ) < *` or `.*`-style patterns (the `sed`/`grep` masking exception of `tmux.sh`), variable references
 //! (`${VAR}`, `$(cmd)`, `$VAR`, `%s`, `%VAR%`, `{{ x }}`), masks (`xxxxx`, `****`), words such as `null`, `true`,
-//! `redacted`, `<password>`-style values, and code (`getenv(`). Default and weak passwords (`changeme`, `password`)
+//! `redacted`, `<password>`-style values, code (`getenv(`), and the example credentials providers print in their
+//! documentation ([`documented_example`]: AWS `…EXAMPLE`, the keys of the Azure emulators). Default and weak passwords (`changeme`, `password`)
 //! are reported.
 //!
 //! # Rules
@@ -99,6 +100,7 @@ pub use context::{marker, redact, AuditRedactor, CorrelationKey, RedactedHit, Re
 pub use detect::{scan, scan_bytes, scan_without_prefilter, Hit};
 pub use files::{credential_file, credential_file_in_command, CredentialFile};
 pub use incident::{Incident, Location, Occurrence, Origin, Route, State, StateError, Where, Who, REACH_UNKNOWN};
+pub use placeholder::documented_example;
 pub use rules::Rule;
 pub use sink::{incident_id, AuditSink, HitGroups, IncidentSink};
 pub use store::{DecideError, Decision, IncidentStore, StateKind, StoreError};

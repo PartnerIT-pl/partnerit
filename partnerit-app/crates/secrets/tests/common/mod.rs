@@ -6,7 +6,8 @@
 //! Assembled at test time, so that no fixture file contains a literal that repository scanners or the owner's secret
 //! hooks take for a real leak: `{{PEM-BEGIN:<label>}}` / `{{PEM-END:<label>}}` (the PEM armour lines), the vendor
 //! prefixes `{{AKIA}}`, `{{ASIA}}`, `{{ghp}}`, `{{ghs}}`, `{{github_pat}}`, `{{glpat}}`, `{{xoxb}}`, `{{sk_live}}`,
-//! `{{whsec}}`, `{{npm}}`, `{{sk-ant}}`, `{{sk-proj}}`, `{{AIza}}`, a whole JWT `{{JWT}}`, base64 `{{B64:<text>}}`,
+//! `{{whsec}}`, `{{npm}}`, `{{sk-ant}}`, `{{sk-proj}}`, `{{AIza}}`, a whole JWT `{{JWT}}`, the path of
+//! Slack's documented example webhook `{{slack-example}}`, base64 `{{B64:<text>}}`,
 //! and fillers `{{FILL:<n>}}` (mixed-case letters and digits, with FAKE/EXAMPLE inside) and `{{HEX:<n>}}`. Every
 //! value is fake: the fillers repeat a fixed pattern and no token has a valid checksum.
 
@@ -74,6 +75,9 @@ fn expand_macro(m: &str) -> String {
     }
     if let Some(n) = m.strip_prefix("HEX:") {
         return cycle(HEX, n.parse().expect("HEX length"));
+    }
+    if m == "slack-example" {
+        return format!("T{0}/B{0}/{1}", "0".repeat(8), "X".repeat(24));
     }
     let parts: &[&str] = match m {
         "AKIA" => &["AK", "IA"],
