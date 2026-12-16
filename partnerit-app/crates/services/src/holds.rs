@@ -316,7 +316,7 @@ mod tests {
         for (origin, session, _) in &ways {
             hold(&fx, &format!("rm -rf {}", origin.replace(' ', "-")), "conv-claude-1", *session, origin);
         }
-        let asker = json!({"kind": "agent", "id": "conv-cla", "cli": "claude", "terminal": "term-7"});
+        let asker = json!({"kind": "agent", "id": "conv-cla", "cli": "claude", "terminal": "term-7", "workspace": null});
         let pending = serde_json::to_value(fx.views.pending()).unwrap();
         assert_eq!(pending.as_array().unwrap().len(), ways.len());
         for (v, (way, _, origin)) in pending.as_array().unwrap().iter().zip(&ways) {
@@ -349,7 +349,7 @@ mod tests {
         fx.views.agent_ended(&ConversationId::native("conv-claude-1").unwrap(), claude());
         assert_eq!(fx.views.ended()[0].asker, Some(claude()));
         let v = serde_json::to_value(fx.views.pending()).unwrap();
-        assert_eq!(v[0]["asker"], json!({"kind": "other", "id": "conv-els", "cli": null, "terminal": null}));
+        assert_eq!(v[0]["asker"], json!({"kind": "other", "id": "conv-els", "cli": null, "terminal": null, "workspace": null}));
         assert_eq!(v[0]["conversation"], "conv-elsewhere");
         assert_eq!((&v[1]["asker"], &v[1]["conversation"]), (&Value::Null, &Value::Null));
     }

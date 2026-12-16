@@ -126,10 +126,10 @@ impl Places {
         self.own.get(id).cloned().flatten()
     }
 
-    /// `id` with its name: for a launch's stored identifier, the name of the first live workspace at or above it.
+    /// For a launch's stored identifier, the first live workspace at or above it, as the gate and the filters read it.
     pub fn named(&self, id: &str) -> WorkspaceRef {
-        let name = self.tree.effective(id).and_then(|w| self.tree.name(w)).unwrap_or_default();
-        WorkspaceRef { id: id.to_string(), name: shown(name) }
+        let live = self.tree.effective(id).unwrap_or(id);
+        WorkspaceRef { id: live.to_string(), name: shown(self.tree.name(live).unwrap_or_default()) }
     }
 
     /// The live workspaces as references, for the ids that are live.

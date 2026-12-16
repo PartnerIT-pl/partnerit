@@ -85,7 +85,7 @@
 //! it is plain. The answer is the launch (`AgentView`). `issue_given_to_agent` is written to the audit log with the
 //! issue, its database and the launch's conversation. The agent claims the issue itself: its claim is its change.
 //! Errors besides those of `agent_start`: `issue_not_found`, `issue_closed`, `issue_unknown_system`.
-//! The agent starts in the workspace the request names (`agent_start {workspace}`). A request that names none starts it in the
+//! The agent starts in the workspace the request names (`agent_start {workspace}`; `null`: in none). A request without that field starts it in the
 //! workspace of the issue's system, so that it sees the system it works on; an issue of a system group or the general database,
 //! and a system in no workspace, start it without one.
 //!

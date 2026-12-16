@@ -35,7 +35,8 @@ The tools run `ssh` in a terminal of the application that the user sees.
    `kb_system` first: it says which cores its hosts are reached from (see "What is known about a system" below).
 2. `tmux_ssh_connect` with `target` `"<account>@<host>"` and `port`. The user answers the password, one-time code,
    host-key question or security-key touch in the application's window. The result names the session (`ai-<host>`).
-   If it times out, the login still waits for the user: check with `tmux_ssh_status`; do not connect again.
+   If it times out, the login still waits for the user: check with `tmux_ssh_status`; do not connect again, unless the
+   answer tells you to repeat the same call (the user is asked about a host outside your workspace).
 3. `tmux_ssh_run` runs one command and returns its output and exit code. The command must end by itself: no editors
    or pagers (use `--no-pager`, `| cat`). For long work use `tmux_ssh_start`, then `tmux_ssh_log` and `tmux_ssh_wait`.
 4. When a command hangs or a program waits, look with `tmux_ssh_capture`; stop it with `tmux_ssh_keys` (`["C-c"]`,

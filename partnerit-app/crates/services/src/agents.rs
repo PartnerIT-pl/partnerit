@@ -499,7 +499,7 @@ pub struct AgentView {
     /// there was nothing to say. The same texts are in the audit record `agent_launch_warnings` and on stderr.
     pub launch_warnings: Vec<String>,
     /// The workspace the launch was started in, with its name; `None` is a launch without one, which sees everything. It
-    /// never changes. The name is empty for a workspace that was deleted and has no live one above it.
+    /// never changes, but a workspace that was deleted is shown as the first live one above it; without one the name is empty.
     pub workspace: Option<WorkspaceRef>,
 }
 
@@ -1121,11 +1121,12 @@ pub struct StartRequest {
     /// An issue to give to the agent as its first task (`issues.rs`): the core writes the first prompt from it.
     #[serde(default)]
     pub issue: Option<crate::issues::IssueRef>,
-    /// The workspace to start the agent in (its identifier); absent or `null` starts it without one, which sees everything.
-    /// With an issue and no workspace, the agent starts in the workspace of the issue's system. Errors: `workspace_unknown`,
-    /// `workspace_unavailable` (the registry or the knowledge base is not open).
-    #[serde(default)]
-    pub workspace: Option<String>,
+    /// The workspace to start the agent in (its identifier); `null` starts it without one, which sees everything. Absent is
+    /// the same, except with an issue: then the agent starts in the workspace of the issue's system. The person's `null`
+    /// stands also with an issue. Errors: `workspace_unknown`, `workspace_unavailable` (the registry or the knowledge base is
+    /// not open).
+    #[serde(default, deserialize_with = "given")]
+    pub workspace: Option<Option<String>>,
 }
 
 pub fn parse_cli(s: &str) -> Result<CliKind, ApiError> {
@@ -1144,7 +1145,7 @@ pub async fn start_with(
     let cli = parse_cli(&request.cli)?;
     let running = services.require()?;
     // The choice of the person: checked before anything is prepared, and the launch table keeps it for the launch's life.
-    extra.workspace = crate::workspaces::check_launch(&running, request.workspace.as_deref().or(extra.workspace.as_deref()))?;
+    extra.workspace = crate::workspaces::check_launch(&running, request.workspace.as_ref().map_or(extra.workspace.as_deref(), |w| w.as_deref()))?;
     // The contexts of the agent's kubectl may have changed since the last launch. Beside the launch, which never waits
     // for it; a file that did not change is not read.
     running.discover_contexts();
@@ -1160,6 +1161,11 @@ pub async fn start_with(
 // ---- commands of the page
 
 /// Starts Claude Code, Copilot CLI or Codex CLI in a new terminal of the window, guarded by the application.
+/// A field that is there, also as `null`: `Some(None)` is the person's "no workspace", `None` is no word about it.
+fn given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
 pub async fn agent_start(services: &Arc<crate::services::Services>, manager: &Manager, gate: &Gate, mut request: StartRequest) -> Result<AgentView, ApiError> {
     let Some(issue) = request.issue.clone() else {
         return start_with(&services, &manager, &gate, request, Extra::default()).await;
@@ -1167,10 +1173,8 @@ pub async fn agent_start(services: &Arc<crate::services::Services>, manager: &Ma
     // An issue given to the agent: its first prompt names the issue and says to claim it (job-37e2.1).
     gate.may_start_work()?;
     let task = crate::issues::agent_task_for(services, issue).await?;
-    // A request that names no workspace starts the agent where the issue's system is: it must see the system it works on.
-    if request.workspace.as_deref().is_none_or(|w| w.trim().is_empty()) {
-        request.workspace = task.workspace.clone();
-    }
+    // A request that says nothing of a workspace starts the agent where the issue's system is: it must see that system.
+    request.workspace.get_or_insert_with(|| task.workspace.clone());
     let extra = Extra { prompt: Some(task.prompt.clone()), ..Extra::default() };
     let view = start_with(&services, &manager, &gate, request, extra).await?;
     crate::issues::agent_given(services, task, &view.conversation, view.cli);
@@ -1247,6 +1251,14 @@ pub fn agents_ended(services: &Arc<crate::services::Services>) -> Vec<AgentEnded
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_request_tells_no_workspace_from_no_word_about_it() {
+        let read = |extra: &str| serde_json::from_str::<StartRequest>(&format!("{{\"cli\":\"claude\",\"directory\":\"\",\"cols\":80,\"rows\":24{extra}}}")).unwrap().workspace;
+        assert_eq!(read(""), None);
+        assert_eq!(read(",\"workspace\":null"), Some(None), "the person chose no workspace; an issue does not change it");
+        assert_eq!(read(",\"workspace\":\"w\""), Some(Some("w".into())));
+    }
 
     /// job-213, on a Windows test account with the five CLIs installed and none of them logged in: the core finds each
     /// (npm's `.cmd` launchers included), reads its state with the environment the launch's status commands get, and
