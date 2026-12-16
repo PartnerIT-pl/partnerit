@@ -36,6 +36,9 @@
 //!   `catalog-exclusions.tsv` names the rules that do not run, with the reasons. `scripts/kingfisher-rules.sh` updates the
 //!   data.
 //!
+//! Four more rules ([`Rule::output`], `text.secret.output.…`) have no expression: they name the values that only the command
+//! tells, found by [`RedactionContext::redact_output`] and [`RedactionContext::redact_screen`] (`src/output.rs`).
+//!
 //! Every function that takes a whole text uses both: [`scan`], [`scan_bytes`], [`redact`], [`RedactionContext::redact`],
 //! [`command_secret`] and [`AuditRedactor`]. Where they overlap, our rule wins. [`StreamRedactor`] uses **only our own rules**:
 //! it promises that a stream gives the same result as our rules on the whole text, for which it has to know at every point
@@ -137,6 +140,7 @@ mod files;
 mod format;
 mod incident;
 mod k8s;
+mod output;
 mod placeholder;
 mod rules;
 mod sink;

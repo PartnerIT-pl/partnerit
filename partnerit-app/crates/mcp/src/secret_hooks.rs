@@ -25,11 +25,18 @@
 //! one incident with a count. The numbers of the markers are kept per conversation, so the same value keeps its
 //! number across the conversation's tool results.
 //!
+//! A shell command that prints a secret with nothing beside it (`kubectl get secret … -o jsonpath`, job-cdhm) is recognised
+//! by its text (`partnerit_classify::secret_output`), and what it printed is hidden like any other hit, where the table above says that
+//! the CLI takes a replacement. When such a command goes on in the background, the conversation remembers the identifier or
+//! the output file that its result names ([`TASK_FIELDS`]), and a later tool call that names it is read the same way. Not seen:
+//! a background process whose later output a CLI gives the model without a hook event (Codex CLI's `write_stdin`).
+//!
 //! Nothing of a payload is stored: the prompt and the tool output are read in memory only.
 
-use crate::hooks::{tool_output, Decision, ToolUse};
+use crate::hooks::{line_dialect, tool_output, Decision, ToolUse};
 use crate::launch::CliKind;
 use partnerit_audit::{Reach, Reached};
+use partnerit_classify::{secret_output, SecretOutput};
 use partnerit_identity::ConversationId;
 use partnerit_secrets::{
     credential_file, credential_file_in_command, incident_id, CommandSecret, CredentialFile, HitGroups, Incident, Occurrence, Origin,
@@ -96,10 +103,90 @@ pub fn prompt_block(rules: &[String]) -> String {
     )
 }
 
+/// The fields that name a shell that runs on, or the file with its output, in a result or in the input of a later call: Claude
+/// Code's `Bash` (`backgroundTaskId`, `persistedOutputPath`) and `TaskOutput` (`task_id`), Copilot CLI's `bash` and `read_bash`
+/// (`shellId`). Only the names in `bridge::hook` and Copilot's `shellId` are confirmed by this project's payloads; the others are
+/// spellings that cost nothing when they do not occur.
+const TASK_FIELDS: &[&str] = &[
+    "backgroundTaskId", "background_task_id", "taskId", "task_id", "bash_id", "shellId", "shell_id", "persistedOutputPath", "outputPath", "output_path", "outputFile", "output_file",
+];
+/// The fields of a result that say something about the call. They are no output, so a command's word does not hide them; the
+/// rules for text apply to them as to everything.
+const ABOUT_FIELDS: &[&str] = &[
+    "type", "resultType", "filePath", "file_path", "path", "cwd", "workdir", "command", "description", "title", "name", "status", "task_type", "retrieval_status", "mimeType",
+    "returnCodeInterpretation", "sessionID", "sessionId", "session_id", "callID",
+];
+
+/// What one conversation's checks remember.
+#[derive(Default)]
+struct Conversation {
+    redaction: RedactionContext,
+    /// The shells in the background that print a secret, by what names them.
+    tasks: Vec<(String, SecretOutput)>,
+}
+
+impl Conversation {
+    /// What the output of this call holds, when that is a secret: told by its command, or by the background shell it reads.
+    fn prints(&mut self, tool: &ToolUse, input: &Value, output: &Value) -> Option<SecretOutput> {
+        let mut names = Vec::new();
+        task_names(input, &mut names);
+        let Some(command) = tool.command.as_deref().filter(|_| !tool.tool.starts_with("write_")) else {
+            // Ending a shell prints a message, not its output.
+            let ends = ["kill", "stop"].iter().any(|w| tool.tool.to_ascii_lowercase().contains(w));
+            return self.tasks.iter().find(|(n, _)| !ends && (names.contains(n) || mentions(input, n))).map(|(_, of)| of.clone());
+        };
+        let of = secret_output(command, line_dialect(tool));
+        task_names(output, &mut names);
+        match &of {
+            Some(of) => {
+                for n in names {
+                    self.tasks.retain(|(t, _)| *t != n);
+                    self.tasks.push((n, of.clone()));
+                }
+                Some(of.clone())
+            }
+            None => {
+                let read = self.tasks.iter().find(|(n, _)| mentions(input, n)).map(|(_, of)| of.clone());
+                // The same shell runs another command now.
+                self.tasks.retain(|(t, _)| !names.contains(t));
+                read
+            }
+        }
+    }
+}
+
+/// The values of [`TASK_FIELDS`] in `v`.
+fn task_names(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Array(a) => a.iter().for_each(|x| task_names(x, out)),
+        Value::Object(m) => {
+            for (k, x) in m {
+                match x {
+                    Value::String(s) if !s.is_empty() && TASK_FIELDS.contains(&k.as_str()) => out.push(s.clone()),
+                    Value::Number(n) if TASK_FIELDS.contains(&k.as_str()) => out.push(n.to_string()),
+                    _ => task_names(x, out),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a string of `input` contains `name` (`tail …/tasks/<id>.output`). A short name (`1`) says nothing there.
+fn mentions(input: &Value, name: &str) -> bool {
+    name.len() >= 8
+        && match input {
+            Value::String(s) => s.contains(name),
+            Value::Array(a) => a.iter().any(|x| mentions(x, name)),
+            Value::Object(m) => m.values().any(|x| mentions(x, name)),
+            _ => false,
+        }
+}
+
 /// The secret checks of the hook events, with one redaction context per conversation.
 #[derive(Default)]
 pub struct SecretHooks {
-    contexts: Mutex<HashMap<String, RedactionContext>>,
+    contexts: Mutex<HashMap<String, Conversation>>,
 }
 
 impl SecretHooks {
@@ -110,7 +197,18 @@ impl SecretHooks {
 
     fn redact(&self, conversation: &ConversationId, text: &str) -> partnerit_secrets::Redaction {
         let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
-        map.entry(conversation.as_str().to_string()).or_default().redact(text)
+        map.entry(conversation.as_str().to_string()).or_default().redaction.redact(text)
+    }
+
+    /// Redacts a text of the output of a command that prints `of`, found in `field`.
+    fn redact_told(&self, conversation: &ConversationId, field: &str, text: &str, of: &SecretOutput) -> partnerit_secrets::Redaction {
+        let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
+        let c = &mut map.entry(conversation.as_str().to_string()).or_default().redaction;
+        match field {
+            f if TASK_FIELDS.contains(&f) || ABOUT_FIELDS.contains(&f) => c.redact(text),
+            "stderr" => c.redact_error_output(text, of),
+            _ => c.redact_output(text, of),
+        }
     }
 
     /// Pre-tool: a read of a credential file is denied.
@@ -152,7 +250,11 @@ impl SecretHooks {
         let Some(out) = tool_output(payload).or_else(|| payload.get("error")) else { return Outcome::default() };
         let mut groups = HitGroups::new();
         let mut red = out.clone();
-        self.redact_value(conversation, "tool_output", &mut red, &mut groups);
+        let of = {
+            let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
+            map.entry(conversation.as_str().to_string()).or_default().prints(tool, &tool_input(payload), out)
+        };
+        self.redact_value(conversation, "tool_output", &mut red, of.as_ref(), &mut groups);
         if groups.is_empty() {
             return Outcome::default();
         }
@@ -255,19 +357,22 @@ impl SecretHooks {
         o
     }
 
-    fn redact_value(&self, conversation: &ConversationId, field: &str, v: &mut Value, groups: &mut HitGroups<String>) {
+    fn redact_value(&self, conversation: &ConversationId, field: &str, v: &mut Value, of: Option<&SecretOutput>, groups: &mut HitGroups<String>) {
         match v {
             Value::String(s) => {
-                let r = self.redact(conversation, s);
+                let r = match of {
+                    Some(of) => self.redact_told(conversation, field, s, of),
+                    None => self.redact(conversation, s),
+                };
                 for h in r.hits {
                     groups.add(field.to_string(), h);
                 }
                 *s = r.text;
             }
-            Value::Array(a) => a.iter_mut().for_each(|x| self.redact_value(conversation, field, x, groups)),
+            Value::Array(a) => a.iter_mut().for_each(|x| self.redact_value(conversation, field, x, of, groups)),
             Value::Object(m) => {
                 for (k, x) in m.iter_mut() {
-                    self.redact_value(conversation, k, x, groups);
+                    self.redact_value(conversation, k, x, of, groups);
                 }
             }
             _ => {}
@@ -405,6 +510,85 @@ mod tests {
         }
         let p = json!({"tool_name": "Read", "tool_input": {"file_path": "/srv/app/notes.txt"}});
         assert!(h.pre_tool(&Who::default(), CliKind::Claude, &tool_use(&p), &p).decision.is_none());
+    }
+
+    /// job-cdhm: a value that only the command tells, with each CLI's shell tool and the shape of its result.
+    #[test]
+    fn a_value_only_its_command_tells_is_hidden_with_every_cli() {
+        let get = "kubectl get secret db -o jsonpath={.data.p}";
+        let k = "[REDACTED:kubernetes-secret:1]";
+        let replaced = |cli: CliKind, p: &Value| {
+            let h = SecretHooks::default();
+            let o = h.post_tool(&conv(), &Who::default(), cli, &tool_use(p), p, false);
+            assert_eq!(o.rules, ["text.secret.output.kubernetes"], "{p}");
+            match o.decision {
+                Some(Decision::Replace { output }) => (output, o.incidents[0].reached.model),
+                _ => (Value::Null, o.incidents[0].reached.model),
+            }
+        };
+        let p = json!({"tool_name": "Bash", "tool_input": {"command": get, "description": "read it"}, "tool_response": {"stdout": "fake one", "stderr": "Flag --x has been deprecated", "interrupted": false, "isImage": false}});
+        assert_eq!(replaced(CliKind::Claude, &p), (json!({"stdout": k, "stderr": "Flag --x has been deprecated", "interrupted": false, "isImage": false}), Reach::Unknown));
+        let p = json!({"tool_name": "Bash", "tool_input": {"command": get}, "tool_response": "fake one\n"});
+        assert_eq!(replaced(CliKind::Codex, &p), (json!(format!("{k}\n")), Reach::No));
+        let p = json!({"tool_name": "shell", "tool_input": {"command": get}, "tool_response": {"title": "read it", "output": "fake one", "metadata": {"output": "fake one", "exit": 0}}});
+        assert_eq!(replaced(CliKind::OpenCode, &p), (json!({"title": "read it", "output": k, "metadata": {"output": k, "exit": 0}}), Reach::No));
+        let p = json!({"tool_name": "bash", "tool_input": {"command": get}, "tool_response": [{"type": "text", "text": "fake one"}]});
+        assert_eq!(replaced(CliKind::Pi, &p), (json!([{"type": "text", "text": k}]), Reach::No));
+        // Copilot CLI's own shell: detected only, as for every other hit.
+        let p = json!({"toolName": "bash", "toolArgs": json!({"command": get}).to_string(), "toolResult": {"resultType": "success", "textResultForLlm": "fake one\n<exited with exit code 0>"}});
+        assert_eq!(replaced(CliKind::Copilot, &p), (Value::Null, Reach::Yes));
+        // PowerShell on Windows.
+        let p = json!({"tool_name": "PowerShell", "tool_input": {"command": "$p = kubectl get secret db -o jsonpath='{.data.p}'; $p"}, "tool_response": {"stdout": "fake one", "stderr": ""}});
+        assert_eq!(replaced(CliKind::Claude, &p).0["stdout"], k);
+
+        // Untouched.
+        for (command, out) in [
+            ("kubectl get secret", "NAME   TYPE     DATA   AGE\ndb     Opaque   1      3d\n"),
+            (get, "Error from server (NotFound): secrets \"db\" not found\n"),
+            ("kubectl get secret db -o jsonpath={.data.p} | wc -c", "12\n"),
+            ("echo done", "fake one\n"),
+        ] {
+            let p = json!({"tool_name": "Bash", "tool_input": {"command": command}, "tool_response": {"stdout": out, "stderr": ""}});
+            let o = SecretHooks::default().post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false);
+            assert!(o.decision.is_none() && o.incidents.is_empty(), "{command}");
+        }
+        // A failed call: the error text is checked, and a message is no value.
+        let failed = |error: &str| {
+            let p = json!({"tool_name": "Bash", "tool_input": {"command": get}, "error": error});
+            SecretHooks::default().post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, true).incidents.len()
+        };
+        assert_eq!((failed("Exit code 1\nError from server (NotFound): secrets \"db\" not found"), failed("Exit code 1\nfake one")), (0, 1));
+    }
+
+    #[test]
+    fn the_output_of_a_background_shell_is_read_by_its_command() {
+        let h = SecretHooks::default();
+        let post = |cli: CliKind, p: Value| h.post_tool(&conv(), &Who::default(), cli, &tool_use(&p), &p, false);
+        let o = post(CliKind::Claude, json!({"tool_name": "Bash", "tool_input": {"command": "kubectl create token app", "run_in_background": true}, "tool_response": {"stdout": "", "stderr": "", "backgroundTaskId": "bfake123x"}}));
+        assert!(o.incidents.is_empty());
+        for p in [
+            json!({"tool_name": "TaskOutput", "tool_input": {"task_id": "bfake123x"}, "tool_response": {"retrieval_status": "success", "task": {"task_id": "bfake123x", "status": "completed", "output": "fake one\n", "exitCode": 0}}}),
+            json!({"tool_name": "Read", "tool_input": {"file_path": "/tmp/x/tasks/bfake123x.output"}, "tool_response": {"type": "text", "file": {"filePath": "/tmp/x/tasks/bfake123x.output", "content": "fake one\n"}}}),
+            json!({"tool_name": "Bash", "tool_input": {"command": "cat /tmp/x/tasks/bfake123x.output"}, "tool_response": {"stdout": "fake one\n", "stderr": ""}}),
+        ] {
+            let o = post(CliKind::Claude, p.clone());
+            let Some(Decision::Replace { output }) = &o.decision else { panic!("{p}") };
+            assert!(output.to_string().contains("[REDACTED:token:1]") && !output.to_string().contains("fake one") && o.incidents.len() == 1, "{output}");
+            assert_eq!(output["file"]["filePath"], p["tool_response"]["file"]["filePath"]);
+        }
+        let o = post(CliKind::Claude, json!({"tool_name": "KillShell", "tool_input": {"shell_id": "bfake123x"}, "tool_response": {"message": "Successfully killed shell"}}));
+        assert!(o.incidents.is_empty());
+        // Copilot CLI numbers its shells; a shell that runs another command is another matter.
+        let bash = |command: &str| json!({"toolName": "bash", "toolArgs": {"command": command, "shellId": "1"}, "toolResult": {"resultType": "success", "textResultForLlm": ""}});
+        let read = || json!({"toolName": "read_bash", "toolArgs": {"shellId": "1"}, "toolResult": {"resultType": "success", "textResultForLlm": "fake one"}});
+        post(CliKind::Copilot, bash("kubectl create token app"));
+        assert_eq!(post(CliKind::Copilot, read()).incidents.len(), 1);
+        post(CliKind::Copilot, bash("date"));
+        assert_eq!(post(CliKind::Copilot, read()).incidents.len(), 0);
+        // Nothing is left of an ended conversation.
+        h.forget(&conv());
+        let p = json!({"tool_name": "TaskOutput", "tool_input": {"task_id": "bfake123x"}, "tool_response": {"output": "fake one"}});
+        assert!(post(CliKind::Claude, p).incidents.is_empty());
     }
 
     #[test]

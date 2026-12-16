@@ -38,7 +38,7 @@ impl Hit {
     /// The rule that found it.
     pub fn rule(&self) -> &'static crate::Rule {
         // A catalog rule is numbered behind our own table, so `merge` prefers ours by the number alone.
-        RULES.get(usize::from(self.rule)).unwrap_or_else(|| crate::catalog::catalog().rule(usize::from(self.rule)))
+        RULES.get(usize::from(self.rule)).or_else(|| crate::output::rule_at(self.rule)).unwrap_or_else(|| crate::catalog::catalog().rule(usize::from(self.rule)))
     }
 
     /// Byte range of the secret in the scanned text.
@@ -295,7 +295,7 @@ impl Engine {
 
 /// Removes hits that overlap a marker `[REDACTED:<type>:<n>]` already in the text, so that redacting a redacted
 /// text changes nothing (a marker's `:<type>:` would otherwise read as `key: value` to the assignment rules).
-fn drop_marker_overlaps(text: &[u8], hits: &mut Vec<Hit>) {
+pub(crate) fn drop_marker_overlaps(text: &[u8], hits: &mut Vec<Hit>) {
     if !hits.is_empty() {
         drop_overlaps(hits, &markers(text));
     }
@@ -406,7 +406,7 @@ fn through(text: &[u8], copy: &Decoded, hits: Vec<Hit>) -> Vec<Hit> {
 /// Adds the hits of decoded copies to those of the text itself. Hits that overlap become one over all their bytes,
 /// because a value can end too early in the text (`Fk9Q&amp` before the `;` of an entity). A rule that found something in
 /// the text itself names the hit.
-fn join(own: Vec<Hit>, decoded: Vec<Hit>) -> Vec<Hit> {
+pub(crate) fn join(own: Vec<Hit>, decoded: Vec<Hit>) -> Vec<Hit> {
     if decoded.is_empty() {
         return own;
     }

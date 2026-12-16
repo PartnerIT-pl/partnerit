@@ -113,7 +113,7 @@ pub enum Dialect {
 
 /// Like [`detect_with`], for a line read by the shells of `dialect`.
 pub fn detect_in(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> Detection {
-    let mut ctx = Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows: dialect == Dialect::Windows };
+    let mut ctx = Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows: dialect == Dialect::Windows, nested: None };
     let mut vars = BTreeMap::new();
     ctx.scan_text(line, &mut vars, 0);
     fn dedup<T: PartialEq>(v: Vec<T>) -> Vec<T> {
@@ -135,11 +135,18 @@ pub fn detect_in(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> Detecti
     }
 }
 
+/// Offers the simple command `words` (without its redirections and leading assignments) to `matcher` as [`detect_in`]
+/// does, and hands every command text inside it (`sh -c '…'`, `eval '…'`, `watch '…'`) to `nested` with whether that text
+/// is for a Windows shell, instead of reading it. For [`crate::output`], which follows where each output goes.
+pub(crate) fn detect_command(words: Vec<Word>, vars: &BTreeMap<String, String>, windows: bool, matcher: &Matcher<'_>, nested: &dyn Fn(&str, bool)) {
+    Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows, nested: Some(nested) }.command(words, vars, None, 0);
+}
+
 const MAX_DEPTH: usize = 12;
 const SHELLS: [&str; 8] = ["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish"];
 /// Reserved words that may precede a command (only unquoted).
-const RESERVED: [&str; 12] = ["then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "coproc", "[["];
-const DECLARATIONS: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
+pub(crate) const RESERVED: [&str; 12] = ["then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "coproc", "[["];
+pub(crate) const DECLARATIONS: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
 
 struct Ctx<'a> {
     matcher: &'a Matcher<'a>,
@@ -148,6 +155,8 @@ struct Ctx<'a> {
     /// The text being read is a Windows line ([`Dialect::Windows`]), or PowerShell or `cmd` text reached from a POSIX
     /// line (`powershell.exe -Command` in WSL).
     windows: bool,
+    /// Takes the command texts inside the command instead of [`Ctx::scan_text`] ([`detect_command`]).
+    nested: Option<&'a dyn Fn(&str, bool)>,
 }
 
 /// Last path component.
@@ -156,7 +165,7 @@ fn basename(w: &str) -> &str {
 }
 
 /// `NAME=value` with the `NAME=` part unquoted (bash's rule for an assignment).
-fn assignment(w: &Word) -> Option<(String, String)> {
+pub(crate) fn assignment(w: &Word) -> Option<(String, String)> {
     let (name, value) = split_assignment(&w.w)?;
     let eq_pos = name.chars().count();
     if w.quote_start.is_some_and(|q| q <= eq_pos) {
@@ -235,12 +244,25 @@ fn body_substitutions(body: &[char]) -> Vec<String> {
 /// quotes (also inside double quotes, which the scanner keeps as one word) and in heredoc bodies
 /// with an unquoted delimiter. Comments and bodies of heredocs with a quoted delimiter are skipped.
 fn substitutions(text: &str) -> Vec<String> {
-    let t: Vec<char> = text.chars().collect();
+    substitution_spans(&text.chars().collect::<Vec<_>>(), false).into_iter().map(|s| s.body).collect()
+}
+
+/// A command substitution in a line.
+pub(crate) struct Span {
+    /// Characters of the line it takes; for one in a heredoc body the empty range behind the heredoc's delimiter.
+    pub range: std::ops::Range<usize>,
+    pub body: String,
+    pub heredoc: bool,
+}
+
+/// The substitutions of [`substitutions`] with their places; with `process` also `<(…)`.
+pub(crate) fn substitution_spans(t: &[char], process: bool) -> Vec<Span> {
     let n = t.len();
-    let mut out = Vec::new();
+    let mut out: Vec<Span> = Vec::new();
+    let span = |range, body| Span { range, body, heredoc: false };
     let mut in_double = false;
-    // Heredocs waiting for the end of the line: delimiter, `<<-`, body expanded.
-    let mut pending: Vec<(String, bool, bool)> = Vec::new();
+    // Heredocs waiting for the end of the line: delimiter, `<<-`, body expanded, where the delimiter ends.
+    let mut pending: Vec<(String, bool, bool, usize)> = Vec::new();
     let mut i = 0;
     while i < n {
         let c = t[i];
@@ -249,14 +271,14 @@ fn substitutions(text: &str) -> Vec<String> {
                 '\\' => i += 1,
                 '"' => in_double = false,
                 '$' if t.get(i + 1) == Some(&'(') => {
-                    let (inner, next) = take_dollar_paren(&t, i);
-                    out.push(inner);
+                    let (inner, next) = take_dollar_paren(t, i);
+                    out.push(span(i..next.min(n), inner));
                     i = next;
                     continue;
                 }
                 '`' => {
-                    let (inner, next) = take_backtick(&t, i);
-                    out.push(inner);
+                    let (inner, next) = take_backtick(t, i);
+                    out.push(span(i..next.min(n), inner));
                     i = next;
                     continue;
                 }
@@ -275,6 +297,12 @@ fn substitutions(text: &str) -> Vec<String> {
                 while i < n && t[i] != '\n' {
                     i += 1;
                 }
+                continue;
+            }
+            // A here-string is no heredoc, but its second `<` starts one below, so the guards do not see a substitution in it.
+            // Corrected only for the reading of outputs (`process`): which commands are held is decided elsewhere.
+            '<' if process && t[i..].starts_with(&['<', '<', '<']) => {
+                i += 3;
                 continue;
             }
             '<' if t.get(i + 1) == Some(&'<') && t.get(i + 2) != Some(&'<') => {
@@ -297,14 +325,14 @@ fn substitutions(text: &str) -> Vec<String> {
                     k += 1;
                 }
                 if !delim.is_empty() {
-                    pending.push((delim, strip, !quoted));
+                    pending.push((delim, strip, !quoted, k));
                 }
                 i = k;
                 continue;
             }
             '\n' if !pending.is_empty() => {
                 let mut k = i + 1;
-                for (delim, strip, expands) in pending.drain(..) {
+                for (delim, strip, expands, at) in pending.drain(..) {
                     let mut body: Vec<char> = Vec::new();
                     while k < n {
                         let end = t[k..].iter().position(|&x| x == '\n').map(|p| p + k).unwrap_or(n);
@@ -318,21 +346,21 @@ fn substitutions(text: &str) -> Vec<String> {
                         body.push('\n');
                     }
                     if expands {
-                        out.extend(body_substitutions(&body));
+                        out.extend(body_substitutions(&body).into_iter().map(|body| Span { range: at..at, body, heredoc: true }));
                     }
                 }
                 i = k;
                 continue;
             }
-            '$' if t.get(i + 1) == Some(&'(') => {
-                let (inner, next) = take_dollar_paren(&t, i);
-                out.push(inner);
+            '$' | '<' if t.get(i + 1) == Some(&'(') && (c == '$' || process) => {
+                let (inner, next) = take_dollar_paren(t, i);
+                out.push(span(i..next.min(n), inner));
                 i = next;
                 continue;
             }
             '`' => {
-                let (inner, next) = take_backtick(&t, i);
-                out.push(inner);
+                let (inner, next) = take_backtick(t, i);
+                out.push(span(i..next.min(n), inner));
                 i = next;
                 continue;
             }
@@ -425,6 +453,10 @@ impl Ctx<'_> {
     /// Reads `text` as a POSIX line and, on Windows, also as PowerShell ([`Dialect::Windows`]). Nested command text
     /// (`bash -c`, `powershell -Command`, `cmd /c`, `eval`) comes back here, so it is read the same way.
     fn scan_text(&mut self, text: &str, vars: &mut BTreeMap<String, String>, depth: usize) {
+        if let Some(nested) = self.nested {
+            nested(text, self.windows);
+            return;
+        }
         self.scan_posix(text, vars, depth);
         if self.windows {
             self.scan_powershell(text, &mut BTreeMap::new(), depth);

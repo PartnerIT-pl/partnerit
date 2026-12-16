@@ -244,6 +244,17 @@ like the core and its terminals. A launch without working guards is visible in t
   `xargs`, `find -exec`, `timeout`, `sudo`, `env` and `$(…)`. They do not know `find -delete`, an alias, a script file,
   text piped into a shell, or a command that another program starts (`make`, `docker exec`). When the line does not
   tell the paths or the directory, the command is held without a measured impact.
+- **A secret with nothing beside it is recognised by the command that printed it.** `kubectl get secret … -o
+  jsonpath`, `aws secretsmanager get-secret-value` and similar commands (list under "Secrets" below) can print a bare
+  value, so PartnerIT reads the command and hides what it prints, in the agent's own shell and in SSH sessions. It
+  does not know a script file, an alias or a function defined elsewhere, another client (Terraform, k9s, `curl` to the
+  provider's API, `docker run` of an image with the tool), a file written or a variable set by an earlier command, or
+  `kubectl exec … env`. A ConfigMap, `helm get values` and the environment of a pod are checked only for values that a
+  name or a format gives away. Commands sent through the RDP tools are not read this way. In Copilot CLI's own shell
+  such a value is recorded, but not hidden, like every other secret there; the output of a program that Codex CLI left
+  running and reads later with `write_stdin` is not checked by its command. After a restart of the core, the log of an
+  SSH background job started before it is checked by the ordinary rules only. When one line runs such a command and
+  others, their output may be hidden with it.
 - **Secret detection reads text only.** A secret visible in an image reaches the model unchecked and is not recorded:
   that includes the screenshots of `tmux_rdp_screenshot`, `tmux_vnc_screenshot` and `tmux_display_screenshot`, a PDF
   page returned as a picture, and text drawn in a picture or canvas of a web page (`tmux_web_screenshot` is refused
@@ -534,8 +545,25 @@ our own rule names it. Nothing is sent anywhere to check a finding. `catalog-exc
 catalog's rules that do not run, with the reasons (noise, duplicates, identifiers that are not secret, rules about file
 names). A secret written with escapes is found too (`\u0026`, `\/`, HTML entities, a JSON or YAML document inside a JSON
 string), and so is one in UTF-16 text, which Windows PowerShell writes to files. Base64 is decoded only where the text
-names it: `base64 -d`, `FromBase64String`, `-EncodedCommand`, and key and registry fields of Kubernetes secrets. The
-detection writes incidents that never hold the secret. An incident also records what the format alone says, checked
+names it: `base64 -d`, `FromBase64String`, `-EncodedCommand`, and key and registry fields of Kubernetes secrets.
+
+Four more rules know a secret by the command that prints it, because the output alone does not say what it is:
+
+- Kubernetes: `kubectl` and `oc get secret` with `jsonpath`, `go-template`, `custom-columns` or a filter such as `jq` or
+  `grep`, `create token`, `config view --raw`;
+- AWS: `secretsmanager get-secret-value`, `ssm get-parameter --with-decryption`, `configure get` of a key,
+  `configure export-credentials`, `sts assume-role`, `eks get-token`, `ecr get-login-password`, `kms decrypt` and others;
+- Azure and Google Cloud: `az keyvault secret show`, `az account get-access-token`, `gcloud auth print-access-token`,
+  `gcloud secrets versions access` and others.
+
+The command is followed through pipes, variables, `$(…)`, `sh -c`, files written and read in the same line, and `ssh` or
+`kubectl exec` inside a session. In an answer with names only the values are hidden; names, ARNs, versions, dates and
+error messages stay. Nothing is hidden or recorded when the value does not reach the agent (`| wc -c`, `> file`,
+`P=$(…)`, `| docker login --password-stdin`). A value hidden this way keeps its number and is hidden again when a later
+output of the same conversation or SSH session shows it, also in its base64 form; PartnerIT keeps only a keyed digest of it
+in memory. This works for values of 8 characters and more that do not read like an ordinary word or a host name.
+
+The detection writes incidents that never hold the secret. An incident also records what the format alone says, checked
 offline (`valid`, `invalid`, `expired` or `unknown`): the checksum of classic GitHub and npm tokens and of newer Azure
 keys, the structure of JSON Web Tokens with their expiry and of PyPI tokens, the alphabet of AWS key ids. It is a hint
 that hides and dismisses nothing, and `valid` does not mean that the credential works. The window's Incidents view and the

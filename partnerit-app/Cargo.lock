@@ -4152,6 +4152,7 @@ dependencies = [
  "libc",
  "memchr",
  "partnerit-audit",
+ "partnerit-classify",
  "partnerit-patterns",
  "regex",
  "regex-automata",

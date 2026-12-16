@@ -9,7 +9,9 @@
 //! - [`detect`]: whether a local command line runs one of a set of programs (on Windows too: PowerShell, `cmd` and Git
 //!   Bash lines, the port's own);
 //! - [`browser`]: whether a local command starts a web browser or browser automation (the port's own, work package 8.5);
-//! - [`cloud`]: dangerous `kubectl`, `helm`, `aws` and other cloud commands (the port's own, job-iwj4.2).
+//! - [`cloud`]: dangerous `kubectl`, `helm`, `aws` and other cloud commands (the port's own, job-iwj4.2);
+//! - [`output`]: whether a command line prints the value of a secret, for the redaction of its output (the port's own,
+//!   job-cdhm).
 //!
 //! The measurement code of blast-radius (from line 1066 on) belongs to the gate, not here.
 
@@ -18,6 +20,7 @@ pub mod cloud;
 pub mod detect;
 pub mod guard;
 pub mod indirect;
+pub mod output;
 pub mod posix;
 pub mod powershell;
 pub mod shell;
@@ -25,6 +28,7 @@ pub mod shell;
 pub use browser::browser_launch;
 pub use cloud::CloudRisk;
 pub use detect::{detect_in, detect_programs, detect_with, program_named, windows_program_name, Detection, Dialect, Matcher, Unseen};
+pub use output::{secret_output, OutputForm, SecretKind, SecretOutput};
 pub use guard::{Assessment, Context, Refusal};
 pub use posix::PosixRisk;
 pub use powershell::PsRisk;

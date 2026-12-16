@@ -20,12 +20,16 @@
 //!   job has ended.
 //! - `capture`, `keys`, `send_raw` (the screen): read again from the screen model with [`SCREEN_LEAD_LINES`] more
 //!   lines and redacted as a whole, then cut to the asked tail.
+//! - The output of a command that prints a secret with nothing beside it (`kubectl get secret … -o jsonpath`, job-cdhm) is
+//!   known by the command: `run` gives it with the output, `log` finds it by the job's id, and on a screen the command stands
+//!   above its output ([`SessionCtx::redact_screen`]), so a command that timed out is covered by the same reading.
 //! - Error texts: redacted as they are. The terminal's last line or last lines that errors, results and audit records
 //!   quote are cut from the redacted screen ([`cut_tail`], job-5d5.6), so a line from the middle of a key block is
 //!   part of the block's marker rather than a line the detector cannot recognise on its own.
 
 use crate::audit::SessionCtx;
 use crate::manager::Fail;
+use partnerit_classify::SecretOutput;
 use partnerit_secrets::{incident_id, CorrelationKey, HitGroups, Incident, Occurrence, Origin, Redaction, Route};
 use serde_json::Value;
 
@@ -75,7 +79,7 @@ impl ToolFail for Fail {
 /// an audit record and for the tool result of one operation, and again by every later status call while it shows, and
 /// that is one secret on one screen. What the cut leaves out (the lead) is not reported: it was not quoted.
 pub(crate) fn cut_tail(ctx: &SessionCtx, sink: &SinkSlot, field: &str, lines: &[String], n: usize) -> Vec<String> {
-    let r = ctx.redact(&lines.join("\n"));
+    let r = ctx.redact_screen(&lines.join("\n"));
     let red: Vec<&str> = r.text.split('\n').collect();
     let kept: Vec<usize> = red.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(|(i, _)| i).collect();
     let kept = &kept[kept.len().saturating_sub(n)..];
@@ -132,7 +136,10 @@ pub(crate) fn screen(sh: &mut Shield, field: &str, raw: &str, n: usize) -> Strin
         Some((first, rest)) if first.starts_with("(earlier lines of the terminal") || first.starts_with("(note: the terminal history") => (Some(first), rest),
         _ => (None, raw),
     };
-    let red = sh.text(field, body);
+    let red = match sh.session().cloned() {
+        Some(ctx) => sh.redacted(field, ctx.redact_screen(body)),
+        None => sh.text(field, body),
+    };
     let full = red.lines().count() > n;
     let mut out = String::new();
     if let Some(h) = header {
@@ -147,8 +154,9 @@ pub(crate) fn screen(sh: &mut Shield, field: &str, raw: &str, n: usize) -> Strin
 
 /// A job log window read with [`LOG_LEAD_LINES`] more lines: `raw` is the text of `partnerit-term-proto`'s `job_log` (the
 /// log's tail, then `--- status: ...`, glued to the last line when the log has no final newline). Returns the
-/// redacted last `n` lines and the status line; the unfinished last line of a running job is withheld.
-pub(crate) fn job_log(sh: &mut Shield, raw: &str, n: usize, finished: bool) -> String {
+/// redacted last `n` lines and the status line; the unfinished last line of a running job is withheld. `of`: what the job's
+/// command prints, when that is a secret.
+pub(crate) fn job_log(sh: &mut Shield, of: Option<&SecretOutput>, raw: &str, n: usize, finished: bool) -> String {
     let (body, status) = match raw.rfind("--- status: ") {
         Some(i) => (&raw[..i], &raw[i..]),
         None => (raw, ""),
@@ -159,7 +167,11 @@ pub(crate) fn job_log(sh: &mut Shield, raw: &str, n: usize, finished: bool) -> S
         None => ("", body),
     };
     let withheld = !partial.is_empty() && !finished;
-    let red = sh.text("log", if withheld { complete } else { body });
+    let shown = if withheld { complete } else { body };
+    let red = match (sh.session().cloned(), of) {
+        (Some(ctx), Some(of)) => sh.redacted("log", ctx.redact_as(of, shown)),
+        _ => sh.text("log", shown),
+    };
     let mut out = last_lines(&red, n);
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
@@ -189,12 +201,12 @@ mod tests {
         let t = token("FaKe0ExAmPlE1q7W9z2X");
         let (a, b) = t.split_at(20);
         let mut sh = shield();
-        let out = job_log(&mut sh, &format!("before\n{a}--- status: RUNNING pid=7\n"), 50, false);
+        let out = job_log(&mut sh, None, &format!("before\n{a}--- status: RUNNING pid=7\n"), 50, false);
         assert!(!out.contains(a) && out.contains("before") && out.contains("still being written") && out.ends_with("--- status: RUNNING pid=7\n"), "{out}");
-        let out = job_log(&mut sh, &format!("before\n{a}{b}\n--- status: FINISHED rc=0\n"), 50, true);
+        let out = job_log(&mut sh, None, &format!("before\n{a}{b}\n--- status: FINISHED rc=0\n"), 50, true);
         assert!(!out.contains(a) && !out.contains(b) && out.contains("[REDACTED:github-token:1]"), "{out}");
         // Ended without a newline: the line is complete, and the status goes on its own line.
-        let out = job_log(&mut sh, &format!("{a}{b}--- status: FINISHED rc=0\n"), 50, true);
+        let out = job_log(&mut sh, None, &format!("{a}{b}--- status: FINISHED rc=0\n"), 50, true);
         assert!(!out.contains(a) && out.contains("[REDACTED:github-token:1]\n--- status: FINISHED"), "{out}");
     }
 
@@ -206,7 +218,7 @@ mod tests {
         let raw = format!("start\n{key}after\n--- status: FINISHED rc=0\n");
         let mut sh = shield();
         // Asked for the last 5 lines: the window starts inside the key.
-        let out = job_log(&mut sh, &raw, 5, true);
+        let out = job_log(&mut sh, None, &raw, 5, true);
         assert!(body.iter().all(|l| !out.contains(l.as_str())), "{out}");
         assert!(out.contains("[REDACTED:private-key:1]"), "{out}");
     }

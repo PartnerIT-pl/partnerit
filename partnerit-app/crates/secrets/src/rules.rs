@@ -29,6 +29,8 @@ pub(crate) enum Shape {
     Block { word_start: bool },
     /// The structural rule for Kubernetes `Secret` objects.
     Kubernetes,
+    /// Found by the command that printed it (`output.rs`). Not in [`RULES`]; it has no expression.
+    Command,
     /// A rule of the Kingfisher catalog (`catalog/mod.rs`). Not in [`RULES`]; its expression is in the catalog.
     Catalog,
 }
@@ -94,12 +96,17 @@ impl Rule {
         crate::catalog::catalog().reported()
     }
 
+    /// The rules for the output of commands that print a secret ([`crate::RedactionContext::redact_output`]).
+    pub fn output() -> &'static [Rule] {
+        crate::output::rules()
+    }
+
     /// The rule with this identifier.
     pub fn by_id(id: &str) -> Option<&'static Rule> {
         if id.starts_with(CATALOG_PREFIX) {
             return Rule::catalog().find(|r| r.id == id);
         }
-        RULES.iter().find(|r| r.id == id)
+        RULES.iter().chain(Rule::output()).find(|r| r.id == id)
     }
 
     /// Stable identifier: `text.secret.<kind>.<variant>`, or `text.secret.catalog.<Kingfisher's identifier>` (there with a

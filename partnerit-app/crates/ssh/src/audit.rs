@@ -30,6 +30,7 @@
 use crate::askpass::{AskpassEvent, AskpassObserver};
 use crate::guard::GUARD_PREFIX;
 use partnerit_audit::{Context, Event, Writer};
+use partnerit_classify::{secret_output, Dialect, SecretOutput};
 use partnerit_identity::ConversationId;
 use partnerit_term_proto::{Observer, SendKind, SessionEvent};
 use serde_json::{json, Value};
@@ -110,12 +111,43 @@ pub struct SessionCtx {
     /// result ([`crate::shield::Shield`]) or by a cut of the terminal ([`crate::shield::cut_tail`]): one detected
     /// secret is one incident for the session's life, whichever path sees it first (job-5d5.8).
     reported: Mutex<Vec<(String, partnerit_secrets::CorrelationKey)>>,
+    /// What the last command typed into the session prints, when that is a secret: a full-screen program hides the line
+    /// that says so (job-cdhm).
+    prints: Mutex<Option<SecretOutput>>,
 }
 
 /// Where the observer reads the terminal's text from, and where a cut's incident goes.
 pub(crate) struct ScreenSource {
     pub(crate) read: Box<dyn Fn() -> Option<Vec<String>> + Send + Sync>,
     pub(crate) sink: Arc<crate::shield::SinkSlot>,
+    /// While a full-screen program shows (a pager, `watch`): how many lines its page has, without empty ones at the end.
+    pub(crate) page: Box<dyn Fn() -> Option<usize> + Send + Sync>,
+    pub(crate) jobs: Arc<JobOutputs>,
+}
+
+/// The background jobs whose command prints a secret, by their id (job-cdhm): the command that reads their log does not say so.
+/// In memory only, so a job started before a restart of the core is not known here.
+#[derive(Default)]
+pub(crate) struct JobOutputs(Mutex<Vec<(String, SecretOutput)>>);
+
+impl JobOutputs {
+    pub(crate) fn add(&self, job: &str, command: &str) {
+        if let Some(of) = secret_output(command, Dialect::Posix) {
+            self.0.lock().unwrap_or_else(|p| p.into_inner()).push((job.to_string(), of));
+        }
+    }
+
+    /// What the log of `job` holds.
+    pub(crate) fn of(&self, job: &str) -> Option<SecretOutput> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(j, _)| j == job).map(|(_, o)| o.clone())
+    }
+
+    /// What a command prints that names the log of such a job. Not the line that starts the job, the only one
+    /// that names its script: it writes the log.
+    pub(crate) fn read_by(&self, command: &str) -> Option<SecretOutput> {
+        let named = |j: &String| command.contains(&format!("{j}.log")) && !command.contains(&format!("{j}.sh"));
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(j, _)| named(j)).map(|(_, o)| o.clone())
+    }
 }
 
 /// The tool and label of a command sent on an agent's behalf by another layer (work package 4.2).
@@ -156,6 +188,7 @@ impl SessionCtx {
             pending_result_label: Mutex::new(None),
             screen: OnceLock::new(),
             reported: Mutex::new(Vec::new()),
+            prints: Mutex::new(None),
         }
     }
 
@@ -225,6 +258,45 @@ impl SessionCtx {
     /// Redacts `text` with the session's numbering.
     pub(crate) fn redact(&self, text: &str) -> partnerit_secrets::Redaction {
         self.redaction.lock().unwrap_or_else(|p| p.into_inner()).redact(text)
+    }
+
+    /// Redacts the output of `command`: also the values that only the command tells (job-cdhm).
+    pub(crate) fn redact_output(&self, command: &str, output: &str) -> partnerit_secrets::Redaction {
+        let known = || self.screen.get().and_then(|s| s.jobs.read_by(command));
+        match secret_output(command, Dialect::Posix).or_else(known) {
+            Some(of) => self.redact_as(&of, output),
+            None => self.redact(output),
+        }
+    }
+
+    /// Redacts the output of a command that prints `of`.
+    pub(crate) fn redact_as(&self, of: &SecretOutput, output: &str) -> partnerit_secrets::Redaction {
+        self.redaction.lock().unwrap_or_else(|p| p.into_inner()).redact_output(output, of)
+    }
+
+    /// Redacts the terminal's text, where the commands stand in front of their output; under a full-screen program the last
+    /// command typed says what it is.
+    pub(crate) fn redact_screen(&self, text: &str) -> partnerit_secrets::Redaction {
+        let source = self.screen.get();
+        let prints = self.prints.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        // The page is the end of the text; above it is the terminal's history.
+        let page = prints.as_ref().and_then(|of| {
+            let shown = (source?.page)()?;
+            let lines: Vec<&str> = text.trim_end().split_inclusive('\n').collect();
+            Some((lines[..lines.len().saturating_sub(shown)].iter().map(|l| l.len()).sum::<usize>(), of))
+        });
+        let known = |command: &str| source.and_then(|s| s.jobs.read_by(command));
+        self.redaction.lock().unwrap_or_else(|p| p.into_inner()).redact_screen(text, &known, page)
+    }
+
+    /// Keeps what a typed command prints ([`SessionCtx::prints`]). Text sent to a full-screen program is no command.
+    fn note_prints(&self, kind: SendKind, text: &str) {
+        let answer = kind == SendKind::Raw && self.screen.get().is_some_and(|s| (s.page)().is_some());
+        if kind == SendKind::Keys || answer {
+            return;
+        }
+        let prints = if kind == SendKind::Start { None } else { secret_output(text, Dialect::Posix).or_else(|| self.screen.get().and_then(|s| s.jobs.read_by(text))) };
+        *self.prints.lock().unwrap_or_else(|p| p.into_inner()) = prints;
     }
 
     /// The correlation key of a part of a refused text, in the session's context (not numbered).
@@ -362,6 +434,7 @@ impl Observer for AuditObserver {
                         self.ctx.note_send();
                     }
                     self.ctx.note_last(crate::guard::kind_name(*kind), text);
+                    self.ctx.note_prints(*kind, text);
                 }
                 // Free text: the writer redacts it. The guard has already refused text with a secret rule.
                 let mut data = json!({"send": crate::guard::kind_name(*kind), "text": text, "internal": internal});

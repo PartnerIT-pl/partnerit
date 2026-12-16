@@ -12,19 +12,29 @@
 //! unrelated keys for the same secret, so correlation keys cannot be compared across conversations or devices; that
 //! is intended.
 //!
+//! # Seen again
+//!
+//! A value that only its command told ([`RedactionContext::redact_output`]) is hidden in every later text of the context, with
+//! its number: the context keeps its keyed digest, compares the digests of the words of the later text with it, and keeps
+//! nothing else but the lengths of such values, in memory, so that few words need a digest. The base64 form of a value and what
+//! its base64 holds count as the value. Not found again: a value under 8 characters or one that reads like an ordinary word or
+//! a host name (it would hide ordinary text), one with spaces, a part of a value, and any other encoding.
+//!
 //! What is and is not guaranteed about memory: the key and the stream buffer are zeroed on drop (`zeroize`), and the
 //! stream buffer's freed tail is zeroed when emitted text is removed from it. Not guaranteed: copies the allocator
 //! left behind when a buffer grew before this crate could zero it (the stream buffer reserves its bound up front to
 //! make that rare), copies in the caller's own strings (the text passed to `redact` belongs to the caller), and
 //! copies the compiler or the regex engine make in registers or on the stack.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+
+use partnerit_classify::SecretOutput;
 
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::detect::{whole, Hit};
+use crate::detect::{drop_marker_overlaps, join, whole, Hit};
 use crate::format::SecretFormat;
 use crate::Rule;
 
@@ -81,6 +91,10 @@ pub struct RedactionContext {
     key: Zeroizing<[u8; 32]>,
     numbers: HashMap<[u8; 32], u32>,
     next: u32,
+    /// Digests of the values that only a command told, with the rule they were found by (module documentation, "Seen
+    /// again"), and the lengths of those values.
+    told: HashMap<[u8; 32], u16>,
+    told_lengths: HashSet<usize>,
 }
 
 impl std::fmt::Debug for RedactionContext {
@@ -109,7 +123,7 @@ impl RedactionContext {
     /// A context with a given key. For tests that need stable correlation keys; the application uses [`Self::new`].
     pub fn with_key(key: [u8; 32]) -> Self {
         let mut k = key;
-        let ctx = RedactionContext { key: Zeroizing::new(k), numbers: HashMap::new(), next: 1 };
+        let ctx = RedactionContext { key: Zeroizing::new(k), numbers: HashMap::new(), next: 1, told: HashMap::new(), told_lengths: HashSet::new() };
         k.zeroize();
         ctx
     }
@@ -142,7 +156,66 @@ impl RedactionContext {
 
     /// Redacts a whole text, with our own rules and the Kingfisher catalog.
     pub fn redact(&mut self, text: &str) -> Redaction {
-        self.replace(text, &whole(text.as_bytes()))
+        let hits = self.all(text, Vec::new());
+        self.replace(text, &hits)
+    }
+
+    /// Redacts the output of a command that prints a secret (`partnerit_classify::secret_output`): also what no rule
+    /// recognises, because only the command tells that it is one.
+    pub fn redact_output(&mut self, text: &str, of: &SecretOutput) -> Redaction {
+        self.redact_told(text, crate::output::hits(text, of))
+    }
+
+    /// [`Self::redact_output`] for the error output, where that is separate: messages, and the object that a failed template
+    /// quotes.
+    pub fn redact_error_output(&mut self, text: &str, of: &SecretOutput) -> Redaction {
+        self.redact_told(text, crate::output::error_hits(text, of))
+    }
+
+    /// Redacts a terminal's text, where commands that print a secret stand in front of their output. `known` says what a
+    /// command prints that its text does not tell (the log of a background job). `page`: from this byte on a full-screen
+    /// program shows the output of a command whose line is not on the screen.
+    pub fn redact_screen(&mut self, text: &str, known: &dyn Fn(&str) -> Option<SecretOutput>, page: Option<(usize, &SecretOutput)>) -> Redaction {
+        self.redact_told(text, crate::output::screen(text, known, page))
+    }
+
+    fn redact_told(&mut self, text: &str, mut told: Vec<Hit>) -> Redaction {
+        drop_marker_overlaps(text.as_bytes(), &mut told);
+        let hits = self.all(text, told.clone());
+        let r = self.replace(text, &hits);
+        for t in told {
+            // The number is that of the hit the value ended up in.
+            let behind = r.hits.partition_point(|h| h.original.start <= t.range.start);
+            let Some(h) = behind.checked_sub(1).map(|i| &r.hits[i]).filter(|h| t.range.end <= h.original.end) else { continue };
+            let value = &text.as_bytes()[t.range.clone()];
+            for v in std::iter::once(value).chain(value.split(u8::is_ascii_whitespace)) {
+                let forms = crate::output::other_forms(v).into_iter().map(Zeroizing::new).collect::<Vec<_>>();
+                for v in std::iter::once(v).chain(forms.iter().map(|f| f.as_slice())).filter(|v| crate::output::can_be_told(v)) {
+                    let d = self.digest(v);
+                    self.numbers.entry(d).or_insert(h.number);
+                    self.told.entry(d).or_insert(t.rule);
+                    self.told_lengths.insert(v.len());
+                }
+            }
+        }
+        r
+    }
+
+    /// What the rules find in `text`, what its command told, and what a command told earlier.
+    fn all(&self, text: &str, told: Vec<Hit>) -> Vec<Hit> {
+        let text = text.as_bytes();
+        let mut again = Vec::new();
+        if !self.told.is_empty() {
+            crate::output::candidates(text, |r| {
+                if self.told_lengths.contains(&r.len()) {
+                    if let Some(rule) = self.told.get(&self.digest(&text[r.clone()])) {
+                        again.push(Hit::new(*rule, r));
+                    }
+                }
+            });
+            drop_marker_overlaps(text, &mut again);
+        }
+        join(join(whole(text), again), told)
     }
 
     /// [`Self::redact`] with our own rules only: what [`crate::StreamRedactor`] makes of the same text. Only for tests that

@@ -389,6 +389,17 @@ impl SshSession {
     }
 }
 
+/// For [`crate::audit::ScreenSource::page`], asked later.
+fn page_lines(s: &Arc<SshSession>) -> Box<dyn Fn() -> Option<usize> + Send + Sync> {
+    let s = Arc::downgrade(s);
+    Box::new(move || {
+        s.upgrade()?.term.with_model(|m| {
+            let shown = || m.lines_from(m.log_total()).0.iter().rposition(|l| !l.trim().is_empty()).map_or(0, |i| i + 1);
+            m.alternate_screen().then(shown)
+        })
+    })
+}
+
 /// The text a cut of the last lines is taken from: the screen and [`crate::shield::SCREEN_LEAD_LINES`] lines of the
 /// history above it.
 fn lead_lines(m: &partnerit_term_proto::ScreenModel) -> Vec<String> {
@@ -470,6 +481,8 @@ pub struct SshManager {
     next_id: AtomicU64,
     connect_lock: tokio::sync::Mutex<()>,
     jobs: Mutex<Vec<JobRecord>>,
+    /// Which of them print a secret (job-cdhm).
+    job_outputs: Arc<crate::audit::JobOutputs>,
     prompt_patterns: PromptPatterns,
     /// The approval gate's agent-side handle (no decisions), once the application sets it.
     approvals: std::sync::OnceLock<Arc<Approvals>>,
@@ -632,6 +645,7 @@ impl SshManager {
             next_id: AtomicU64::new(1),
             connect_lock: tokio::sync::Mutex::new(()),
             jobs: Mutex::new(Vec::new()),
+            job_outputs: Arc::default(),
             approvals: std::sync::OnceLock::new(),
             markers: Mutex::new(HashMap::new()),
             connect_hook: std::sync::OnceLock::new(),
@@ -1162,6 +1176,8 @@ impl SshManager {
         s.ctx.set_screen(crate::audit::ScreenSource {
             read: Box::new(move || weak.upgrade().map(|s| s.screen_lines())),
             sink: self.incidents.clone(),
+            page: page_lines(&s),
+            jobs: self.job_outputs.clone(),
         });
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
         self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
@@ -1589,7 +1605,7 @@ impl SshManager {
                 let mut notes = t.notes.clone();
                 notes.extend(o.notes);
                 // Redacted as a whole before the cut, so the cut cannot leave half a secret (crate::shield).
-                let (output, cut) = crate::shield::cut_redacted(sh.text("output", &o.output), MAX_OUTPUT_BYTES);
+                let (output, cut) = crate::shield::cut_redacted(sh.redacted("output", s.ctx.redact_output(command, &o.output)), MAX_OUTPUT_BYTES);
                 if cut {
                     notes.push(format!("NOTE: the output was cut to {MAX_OUTPUT_BYTES} bytes. Redirect it to a file on the server and read it in parts."));
                 }
@@ -2007,6 +2023,7 @@ impl SshManager {
         drop(op);
         match r {
             Ok(job) => {
+                self.job_outputs.add(&job, command);
                 self.jobs.lock().unwrap_or_else(|p| p.into_inner()).push(JobRecord {
                     job: job.clone(),
                     session: s.name(),
@@ -2073,7 +2090,7 @@ impl SshManager {
                     if let Some(st) = &l.state {
                         self.note_job(job, &st.text(), finished);
                     }
-                    let text = crate::shield::job_log(&mut sh, &l.text, lines, finished);
+                    let text = crate::shield::job_log(&mut sh, self.job_outputs.of(job).as_ref(), &l.text, lines, finished);
                     let (text, _) = crate::shield::cut_redacted(text, MAX_OUTPUT_BYTES);
                     Ok(json!({"session": s.name(), "job": job, "log": text, "state": l.state.map(|x| x.text())}))
                 }

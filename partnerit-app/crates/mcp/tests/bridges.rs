@@ -526,6 +526,47 @@ async fn secret_hooks_through_the_bridge() {
     assert!(!raw.contains(&token[4..]), "the token is not in the audit log");
 }
 
+/// job-cdhm: a value with nothing beside it, which only the command tells, through the real bridge: replaced in the result,
+/// kept out of the audit log, hidden again when another command prints it; metadata and errors stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_output_of_a_command_that_prints_a_secret_through_the_bridge() {
+    let app = App::start(PeerCheck::default());
+    let (_, _, key) = app.launch("conv-fake-output-claude", CliKind::Claude);
+    let (_, _, pk) = app.launch("conv-fake-output-pi", CliKind::Pi);
+    let s = app.socket();
+    let value = "Fake9Pass-not-real";
+    let bash = |command: &str, stdout: &str| {
+        json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":command},
+            "tool_response":{"stdout":stdout,"stderr":"","interrupted":false,"isImage":false}})
+    };
+    let get = "kubectl get secret db -o jsonpath={.data.password} | base64 -d";
+    for (command, stdout, want) in [
+        (get, value.to_string(), Some("[REDACTED:kubernetes-secret:1]".to_string())),
+        ("env", format!("A=1\nDB={value}\n"), Some("A=1\nDB=[REDACTED:kubernetes-secret:1]\n".to_string())),
+        ("kubectl get secret", "NAME   TYPE     DATA   AGE\ndb     Opaque   1      3d\n".to_string(), None),
+        (get, "Error from server (NotFound): secrets \"db\" not found\n".to_string(), None),
+    ] {
+        let (out, code, _) = hook("claude", "PostToolUse", &s, &key, &bash(command, &stdout), 3000).await;
+        assert_eq!(code, Some(0));
+        let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+        let got = v["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str().map(str::to_string);
+        assert_eq!(got, want, "{command}: {out}");
+    }
+    let p = json!({"hook_event_name":"PostToolUse","tool_name":"bash","tool_use_id":"t2","tool_input":{"command":"aws ecr get-login-password"},
+        "tool_response":[{"type":"text","text":value}]});
+    let (out, _, _) = hook("pi", "PostToolUse", &s, &pk, &p, 3000).await;
+    assert!(out.contains("[REDACTED:token:1]") && !out.contains(value), "{out}");
+
+    let found: Vec<Value> =
+        app.records().iter().filter(|r| matches!(r.event, Event::SecretDetected { .. })).map(|r| serde_json::to_value(&r.event).unwrap()["data"].clone()).collect();
+    let rules: Vec<(&str, &str)> = found.iter().map(|d| (d["rule"].as_str().unwrap_or(""), d["reached"]["model"].as_str().unwrap_or(""))).collect();
+    // `unknown`: how Claude Code takes a replacement for its `Bash` is not verified (`secret_hooks`).
+    let kubernetes = ("text.secret.output.kubernetes", "unknown");
+    assert_eq!(rules, [kubernetes, kubernetes, ("text.secret.output.token", "no")], "{found:?}");
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(!raw.contains(value), "the value is not in the audit log");
+}
+
 /// The text of a Codex post-tool replacement (`{"decision":"block","reason":…}`), checked to start with the fixed line.
 fn codex_replaced(out: &str) -> String {
     let v: Value = serde_json::from_str(out).unwrap_or_else(|_| panic!("not JSON: {}", &out[..out.len().min(300)]));

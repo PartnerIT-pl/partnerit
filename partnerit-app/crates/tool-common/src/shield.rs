@@ -117,6 +117,17 @@ impl<C: ShieldCtx> Shield<C> {
             Some(c) => c.redact(t),
             None => self.own.get_or_insert_with(RedactionContext::new).redact(t),
         };
+        self.redacted(field, r)
+    }
+
+    /// The session whose numbering this result uses.
+    pub fn session(&self) -> Option<&Arc<C>> {
+        self.ctx.as_ref()
+    }
+
+    /// Takes a text of `field` that the session's context redacted in another way than [`ShieldCtx::redact`] (the output of a
+    /// command that prints a secret, job-cdhm): its hits belong to this result.
+    pub fn redacted(&mut self, field: &str, r: Redaction) -> String {
         for h in r.hits {
             self.groups.add(field.to_string(), h);
         }

@@ -28,6 +28,8 @@
 //! into a shell, a manifest or a policy in a file, an `aws` alias from its configuration, a container image that carries
 //! the tool (`docker run bitnami/kubectl delete …`), and other clients of the same interfaces (Terraform, k9s, an SDK).
 
+mod reveal;
+
 use std::cell::RefCell;
 
 use partnerit_patterns::posix::destructive_rule;
@@ -35,6 +37,8 @@ use partnerit_patterns::posix::destructive_rule;
 use crate::detect::{detect_in, Dialect};
 use crate::posix::classify_segments;
 use crate::shell::{Segment, Word};
+
+pub(crate) use reveal::{field_matches, reveals, Found, Form, Reveal};
 
 /// The tool a command belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -328,8 +332,8 @@ fn held_inside(line: &str, depth: usize) -> Option<String> {
     label.into_inner().or_else(|| destructive_rule(line).map(|r| format!("rule {r}")))
 }
 
-/// One simple command, from its command word on.
-fn command(words: &[&str], line: &str, chosen: &mut Chosen, depth: usize) -> Option<CloudRisk> {
+/// The tool that a simple command runs, and the tool's arguments.
+fn tool_and_args<'a, 'w>(words: &'a [&'w str]) -> Option<(CloudTool, &'a [&'w str])> {
     let base = basename(words.first()?);
     let second = words.get(1).copied();
     // Distributions that carry the client as a subcommand.
@@ -338,14 +342,6 @@ fn command(words: &[&str], line: &str, chosen: &mut Chosen, depth: usize) -> Opt
         ("microk8s", Some("helm" | "helm3")) => Some((CloudTool::Helm, 2)),
         ("microk8s.kubectl", _) => Some((CloudTool::Kubectl, 1)),
         ("microk8s.helm" | "microk8s.helm3", _) => Some((CloudTool::Helm, 1)),
-        ("kubectx", Some(name)) if !name.starts_with('-') => {
-            chosen.context = Some(name.to_string());
-            return None;
-        }
-        ("kubens", Some(name)) if !name.starts_with('-') => {
-            chosen.namespace = Some(name.to_string());
-            return None;
-        }
         _ => None,
     };
     let (tool, skip) = carrier.or_else(|| tool_of(base).map(|t| (t, 1)))?;
@@ -354,6 +350,23 @@ fn command(words: &[&str], line: &str, chosen: &mut Chosen, depth: usize) -> Opt
     if skip == 2 && args.first() == Some(&"--") {
         args = &args[1..];
     }
+    Some((tool, args))
+}
+
+/// One simple command, from its command word on.
+fn command(words: &[&str], line: &str, chosen: &mut Chosen, depth: usize) -> Option<CloudRisk> {
+    match (basename(words.first()?), words.get(1)) {
+        ("kubectx", Some(name)) if !name.starts_with('-') => {
+            chosen.context = Some(name.to_string());
+            return None;
+        }
+        ("kubens", Some(name)) if !name.starts_with('-') => {
+            chosen.namespace = Some(name.to_string());
+            return None;
+        }
+        _ => {}
+    }
+    let (tool, args) = tool_and_args(words)?;
     match tool {
         CloudTool::Kubectl => kubectl(args, line, chosen, depth),
         CloudTool::Helm => helm(args, line, chosen),
