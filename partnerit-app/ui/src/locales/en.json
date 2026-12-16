@@ -225,7 +225,7 @@
     "session_ended": "The session has ended.",
     "not_ready": "The session could not be handed over now. Try again in a moment.",
     "services_not_running": "The window's services are not running yet. Wait a moment and answer again.",
-    "user_web_open_failed": "The web panel did not open: {detail}",
+    "user_web_open_failed": "The web session did not open: {detail}",
     "user_web_open_failed_kind": {
       "no_url": "The way in has no address. Add one to the way in.",
       "no_entry": "This way in is no longer recorded for the host.",
@@ -233,14 +233,14 @@
       "blocked_secret": "The address holds what looks like a password or a token, so it is not opened. Record the way in without it.",
       "no_browser": "The core has no browser to open the page with. Install Chromium or Google Chrome on its computer.",
       "launch_failed": "The core's browser did not start.",
-      "unsupported_platform": "The core's system cannot run the web panels yet.",
+      "unsupported_platform": "The core's system cannot run web sessions yet.",
       "web_window_detached": "The page runs on this computer, and this window is not linked to the core right now. Wait until it is linked again."
     },
     "web_open_external_failed": "The address for your browser was refused: {detail}",
     "web_open_external_failed_kind": {
       "not_local_core": "Only this computer's core can open a page in your own browser."
     },
-    "user_rdp_open_failed": "The remote desktop did not open: {detail}",
+    "user_rdp_open_failed": "The RDP session did not open: {detail}",
     "user_rdp_open_failed_kind": {
       "no_address": "Enter an address: neither the way in nor the host has one recorded.",
       "no_account": "Enter an account name.",
@@ -249,7 +249,7 @@
       "connect_timed_out": "The host did not answer in time. Check the address and the port.",
       "no_operator_window": "The core could not show its question in this window. Wait until the window is linked again, then connect."
     },
-    "user_vnc_open_failed": "The VNC desktop did not open: {detail}",
+    "user_vnc_open_failed": "The VNC session did not open: {detail}",
     "user_vnc_open_failed_kind": {
       "no_address": "Enter an address: neither the way in nor the host has one recorded.",
       "no_entry": "This way in is no longer recorded for the host.",
@@ -801,10 +801,10 @@
     "systems": "Systems {systems}",
     "kind": {
       "ssh": "SSH session",
-      "rdp": "Remote desktop",
-      "vnc": "VNC desktop",
+      "rdp": "RDP session",
+      "vnc": "VNC session",
       "tunnel": "SSH tunnel",
-      "web": "Web page"
+      "web": "Web session"
     },
     "show": "Show",
     "waiting": "Sessions that wait for you: {n} of {total}",
@@ -1167,6 +1167,7 @@
       "any": "Any time",
       "hour": "Last hour",
       "today": "Today",
+      "yesterday": "Yesterday",
       "week": "Last 7 days",
       "range": "Exact range"
     },
@@ -1898,7 +1899,7 @@
         "ssh": "Over SSH",
         "rdp": "Over RDP",
         "vnc": "Over VNC",
-        "web": "In a web panel",
+        "web": "In a web session",
         "local": "In a local shell",
         "other": "Another way"
       },
@@ -2085,7 +2086,7 @@
       "done": "{name} is handed to {agent}."
     },
     "confirm": {
-      "text": "This ends the remote desktop connection. An agent that is using the session loses it. The Windows session stays signed in on the server."
+      "text": "This ends the RDP connection. An agent that is using the session loses it. The Windows session stays signed in on the server."
     },
     "view": {
       "title": "{name} (desktop)",
@@ -2335,7 +2336,7 @@
     },
     "status": {
       "title": "No web browser for the agents",
-      "text": "Agents open web panels in an installed Chromium-family browser, and none was found on this computer. Install Google Chrome, Chromium or Microsoft Edge, then check again.",
+      "text": "Agents open web pages in an installed Chromium-family browser, and none was found on this computer. Install Google Chrome, Chromium or Microsoft Edge, then check again.",
       "check": "Check again"
     },
     "row": {
@@ -3101,10 +3102,10 @@
       },
       "sudo": {
         "computer": "Computer",
-        "account": "Password of",
+        "account": "Password for",
         "purpose": "Installing partnerit-core {version}",
-        "fieldSudo": "Password of {account}",
-        "fieldSu": "Password of root",
+        "fieldSudo": "Password for {account}",
+        "fieldSu": "Password for root",
         "neverStored": "Typed characters are hidden. The answer goes only to sudo or su on that computer and is never stored."
       },
       "outcome": {
@@ -3726,7 +3727,7 @@
     "agent": "An agent CLI in a directory, with the guards of PartnerIT.",
     "agentLast": "Last time: {cli} in",
     "agentShared": "the shared PartnerIT folder",
-    "connect": "SSH, a remote desktop, VNC or a web panel of a host."
+    "connect": "SSH, RDP, VNC or a web panel of a host."
   },
   "targets": {
     "kind": {

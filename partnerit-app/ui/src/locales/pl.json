@@ -225,7 +225,7 @@
     "session_ended": "Sesja się zakończyła.",
     "not_ready": "Nie udało się teraz przekazać sesji. Spróbuj za chwilę.",
     "services_not_running": "Usługi okna jeszcze nie działają. Poczekaj chwilę i odpowiedz ponownie.",
-    "user_web_open_failed": "Panel WWW się nie otworzył: {detail}",
+    "user_web_open_failed": "Sesja przeglądarki się nie otworzyła: {detail}",
     "user_web_open_failed_kind": {
       "no_url": "Droga dostępu nie ma adresu. Dodaj go do niej.",
       "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
@@ -233,14 +233,14 @@
       "blocked_secret": "Adres zawiera coś, co wygląda na hasło lub token, więc nie zostanie otwarty. Zapisz drogę dostępu bez tego.",
       "no_browser": "Rdzeń nie ma przeglądarki, w której mógłby otworzyć stronę. Zainstaluj Chromium albo Google Chrome na jego komputerze.",
       "launch_failed": "Przeglądarka rdzenia się nie uruchomiła.",
-      "unsupported_platform": "System rdzenia nie obsługuje jeszcze paneli WWW.",
+      "unsupported_platform": "System rdzenia nie obsługuje jeszcze sesji przeglądarki.",
       "web_window_detached": "Strona działa na tym komputerze, a okno nie jest teraz połączone z rdzeniem. Poczekaj, aż połączenie wróci."
     },
     "web_open_external_failed": "Adres dla Twojej przeglądarki został odrzucony: {detail}",
     "web_open_external_failed_kind": {
       "not_local_core": "Tylko rdzeń tego komputera może otworzyć stronę w Twojej przeglądarce."
     },
-    "user_rdp_open_failed": "Pulpit zdalny się nie otworzył: {detail}",
+    "user_rdp_open_failed": "Sesja RDP się nie otworzyła: {detail}",
     "user_rdp_open_failed_kind": {
       "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
       "no_account": "Wpisz nazwę konta.",
@@ -249,7 +249,7 @@
       "connect_timed_out": "Host nie odpowiedział na czas. Sprawdź adres i port.",
       "no_operator_window": "Rdzeń nie mógł pokazać pytania w tym oknie. Poczekaj, aż okno znów się z nim połączy, i spróbuj ponownie."
     },
-    "user_vnc_open_failed": "Pulpit VNC się nie otworzył: {detail}",
+    "user_vnc_open_failed": "Sesja VNC się nie otworzyła: {detail}",
     "user_vnc_open_failed_kind": {
       "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
       "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
@@ -801,10 +801,10 @@
     "systems": "Systemy {systems}",
     "kind": {
       "ssh": "Sesja SSH",
-      "rdp": "Pulpit zdalny",
-      "vnc": "Pulpit VNC",
+      "rdp": "Sesja RDP",
+      "vnc": "Sesja VNC",
       "tunnel": "Tunel SSH",
-      "web": "Strona WWW"
+      "web": "Sesja przeglądarki"
     },
     "show": "Pokaż",
     "waiting": "Sesje, które czekają na Ciebie: {n} z {total}",
@@ -1167,6 +1167,7 @@
       "any": "Cały okres",
       "hour": "Ostatnia godzina",
       "today": "Dzisiaj",
+      "yesterday": "Wczoraj",
       "week": "Ostatnie 7 dni",
       "range": "Dokładny zakres"
     },
@@ -1898,7 +1899,7 @@
         "ssh": "Przez SSH",
         "rdp": "Przez RDP",
         "vnc": "Przez VNC",
-        "web": "W panelu WWW",
+        "web": "W sesji przeglądarki",
         "local": "W lokalnej powłoce",
         "other": "Inną drogą"
       },
@@ -2085,7 +2086,7 @@
       "done": "Sesja {name} przekazana: {agent}."
     },
     "confirm": {
-      "text": "To kończy połączenie z pulpitem zdalnym. Agent, który używa tej sesji, ją traci. Sesja Windows pozostaje zalogowana na serwerze."
+      "text": "To kończy połączenie RDP. Agent, który używa tej sesji, ją traci. Sesja Windows pozostaje zalogowana na serwerze."
     },
     "view": {
       "title": "{name} (pulpit)",
@@ -2335,7 +2336,7 @@
     },
     "status": {
       "title": "Agenci nie mają przeglądarki",
-      "text": "Agenci otwierają panele WWW w zainstalowanej przeglądarce z rodziny Chromium, a na tym komputerze nie znaleziono żadnej. Zainstaluj Google Chrome, Chromium albo Microsoft Edge, a potem sprawdź ponownie.",
+      "text": "Agenci otwierają strony WWW w zainstalowanej przeglądarce z rodziny Chromium, a na tym komputerze nie znaleziono żadnej. Zainstaluj Google Chrome, Chromium albo Microsoft Edge, a potem sprawdź ponownie.",
       "check": "Sprawdź ponownie"
     },
     "row": {
@@ -3726,7 +3727,7 @@
     "agent": "Agent w wybranym katalogu, z zabezpieczeniami PartnerIT.",
     "agentLast": "Ostatnio: {cli}, katalog",
     "agentShared": "wspólny PartnerIT",
-    "connect": "SSH, pulpit zdalny, VNC albo panel WWW hosta."
+    "connect": "SSH, RDP, VNC albo panel WWW hosta."
   },
   "targets": {
     "kind": {
