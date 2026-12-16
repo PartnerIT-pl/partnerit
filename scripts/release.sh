@@ -367,16 +367,24 @@ build_app() { # <os>
   # version (build_core_packages names its versions the same way); the rpm names none, because Tauri's rpm bundler turns
   # each entry into a bare package name (Dependency::any): "partnerit-core = 0.2.1" became a package of that whole name
   # and dnf could not resolve it (v0.2.1). The link's handshake refuses a core of another version (version_mismatch).
-  local linux_cfg="" pkgver
+  # Every package carries THIRD_PARTY_NOTICES (the notices of the secret rules): on Linux in the documentation folder, from
+  # where the Arch packages take it with the rest of the .deb, elsewhere as a resource (in the .app's Resources, and next to
+  # the programs in the Windows install folder; the NSIS template installs and removes resources).
+  local linux_cfg="" notices_cfg="" pkgver
   pkgver="${version#v}"; pkgver="${pkgver/-/\~}"
   if [ "$os" = linux ]; then
+    local doc_files="\"files\": { \"/usr/share/doc/partnerit/THIRD_PARTY_NOTICES\": \"$ROOT/THIRD_PARTY_NOTICES\" }"
     linux_cfg=",
     \"linux\": {
-      \"deb\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core (= $pkgver)\"] },
-      \"rpm\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core\"] }
+      \"deb\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core (= $pkgver)\"], $doc_files },
+      \"rpm\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core\"], $doc_files },
+      \"appimage\": { $doc_files }
     }"
+  else
+    notices_cfg=",
+    \"resources\": { \"$root_m/THIRD_PARTY_NOTICES\": \"THIRD_PARTY_NOTICES\" }"
   fi
-  echo "  + write $overlay (bundling on, no sidecars and no resources: the window's own files carry no core, version ${version#v}$([ "$os" = windows ] && echo "; the NSIS template with the core component"))"
+  echo "  + write $overlay (bundling on, no sidecars, THIRD_PARTY_NOTICES added: the window's own files carry no core, version ${version#v}$([ "$os" = windows ] && echo "; the NSIS template with the core component"))"
   if [ "$dry" = 0 ]; then
     cat >"$overlay" <<EOF
 {
@@ -384,7 +392,7 @@ build_app() { # <os>
   "bundle": {
     "active": true,
     "targets": [$(bundle_targets "$os")],
-    "externalBin": []$linux_cfg$win_cfg
+    "externalBin": []$linux_cfg$notices_cfg$win_cfg
   }
 }
 EOF
@@ -427,14 +435,14 @@ build_core_archive() { # <triple>
   case "$triple" in *-windows-*) ext=".exe" ;; esac
   name="partnerit-core-$version-$triple"
   if [ -n "$ext" ]; then
-    echo "  + archive $name.zip (partnerit-core.exe, sidecars/bin/$triple/bd.exe, LICENSE: extract into %LOCALAPPDATA%\\Programs\\PartnerIT)"
+    echo "  + archive $name.zip (partnerit-core.exe, sidecars/bin/$triple/bd.exe, LICENSE, THIRD_PARTY_NOTICES: extract into %LOCALAPPDATA%\\Programs\\PartnerIT)"
   else
-    echo "  + archive $name.tar.gz (usr/local/bin: partnerit-core; usr/local/lib/partnerit-core: bd; etc/partnerit-core/core.toml; LICENSE)"
+    echo "  + archive $name.tar.gz (usr/local/bin: partnerit-core; usr/local/lib/partnerit-core: bd; etc/partnerit-core/core.toml; LICENSE; THIRD_PARTY_NOTICES)"
   fi
   [ "$dry" = 0 ] || return 0
   stage="$WORK/core-$triple/$name"
   if [ -n "$ext" ]; then
-    stage_windows_core "$triple" "$stage" && cp "$ROOT/LICENSE" "$stage/" || return 1
+    stage_windows_core "$triple" "$stage" && cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES" "$stage/" || return 1
     # Windows (Git Bash): a .zip, made by Python's zipfile (GNU tar there cannot write one, and Windows PowerShell 5.1's
     # Compress-Archive may write backslashes in the names of entries below a folder; this port writes forward slashes).
     # The archive holds one folder, <name>/, with the tree the installer's core component puts into the install folder.
@@ -460,7 +468,7 @@ PYZIP
     mkdir -p "$root/bin" "$root/lib/partnerit-core/sidecars/bin/$triple" "$stage/etc/partnerit-core" || return 1
     cp "$PA/sidecars/bin/partnerit-core-$triple" "$root/bin/partnerit-core" || return 1
     cp "$PA/sidecars/bin/$triple/bd" "$root/lib/partnerit-core/sidecars/bin/$triple/bd" || return 1
-    cp "$ROOT/partnerit-core/packaging/core.toml" "$stage/etc/partnerit-core/core.toml" && cp "$ROOT/LICENSE" "$stage/" || return 1
+    cp "$ROOT/partnerit-core/packaging/core.toml" "$stage/etc/partnerit-core/core.toml" && cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES" "$stage/" || return 1
     tar -C "$WORK/core-$triple" -czf "$OUT/$name.tar.gz" "$name" || return 1
   fi
 }
