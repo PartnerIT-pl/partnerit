@@ -539,7 +539,9 @@ impl KnowledgeLayer {
     }
 
     /// The open issues of a system (or of an unassigned host in the general database, by its label), read without
-    /// writing: no database is created. Bounded in time.
+    /// writing: no database is created. Bounded in time. An issue tied to a host (the label `host:<short id>`, the
+    /// `host` of the `bd` tool) says so in `hosts` ([`KnowledgeLayer::issue_hosts`]); in a system's list those of `host`
+    /// come first, so the bound does not hide them.
     pub(crate) async fn open_issues(&self, host: &Host, system: Option<&System>) -> Value {
         let Some(beads) = self.beads.clone() else {
             return json!({"available": false, "message": "The issue databases are not available in this build."});
@@ -562,7 +564,9 @@ impl KnowledgeLayer {
             }
         });
         match tokio::time::timeout(self.options.issues_wait, read).await {
-            Ok(Ok(Ok(list))) => {
+            Ok(Ok(Ok(mut list))) => {
+                let own = format!("host:{}", host.short_id());
+                list.sort_by_key(|i| !i.labels.contains(&own));
                 let first: Vec<Value> = list
                     .iter()
                     .take(shown)
@@ -571,7 +575,12 @@ impl KnowledgeLayer {
                         if i.title.chars().count() > 120 {
                             t.push('…');
                         }
-                        json!({"id": i.id, "title": t, "status": i.status})
+                        let mut v = json!({"id": i.id, "title": t, "status": i.status});
+                        let hosts = self.issue_hosts(&i.labels, host, system);
+                        if !hosts.is_empty() {
+                            v["hosts"] = json!(hosts);
+                        }
+                        v
                     })
                     .collect();
                 json!({"database": database, "open": list.len(), "first": first, "read_with": "the bd tool (list, show)"})
@@ -580,6 +589,30 @@ impl KnowledgeLayer {
             Ok(Err(_)) => json!({"database": database, "available": false, "message": "the issue read was interrupted"}),
             Err(_) => json!({"database": database, "available": false, "message": "the issue database did not answer in time"}),
         }
+    }
+
+    /// The hosts an issue is tied to, from its labels `host:<short id>`: `{host, host_label, this_host?, note?}`. The label
+    /// stays when the host leaves the system or its record is merged into another; `note` says so, because the label
+    /// alone would point to nothing unnoticed.
+    fn issue_hosts(&self, labels: &[String], this: &Host, system: Option<&System>) -> Vec<Value> {
+        let hosts = self.systems.hosts();
+        labels
+            .iter()
+            .filter_map(|l| l.strip_prefix("host:"))
+            .map(|short| match hosts.iter().find(|h| h.short_id() == short) {
+                Some(h) => {
+                    let mut v = json!({"host": short, "host_label": host_label(h)});
+                    if h.id == this.id {
+                        v["this_host"] = json!(true);
+                    }
+                    if system.is_some_and(|s| !h.systems.contains(&s.id)) {
+                        v["note"] = json!("this host is not in this system any more");
+                    }
+                    v
+                }
+                None => json!({"host": clean(short), "note": "no host of this registry has this id: its record was merged into another, or the issue comes from another core"}),
+            })
+            .collect()
     }
 }
 

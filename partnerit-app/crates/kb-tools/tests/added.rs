@@ -1,7 +1,7 @@
 //! An agent adds a system and a host it found, through the tools as an MCP client calls them (job-68v7).
 //!
-//! - The acceptance test: one conversation creates the system, adds the host, writes a note, a fact and an issue, without a
-//!   connection or a restart; then the first connection to the address (the SSH test container, `tests/sshd`, at 127.0.0.1)
+//! - The acceptance test: one conversation creates the system, adds the host, writes a note, a fact and an issue about
+//!   the host, without a connection or a restart; then the first connection to the address (the SSH test container, `tests/sshd`, at 127.0.0.1)
 //!   joins the same record, keeps what was written, and still asks about the unknown host key.
 //! - The refusals, the placement of a known host, the limit and the secrets. Needs no container.
 //!
@@ -33,7 +33,7 @@ impl IncidentSink for Recorded {
 
 struct World {
     fx: Fx,
-    data: tempfile::TempDir,
+    _data: tempfile::TempDir,
     kb: Arc<Kb>,
     systems: Arc<Registry>,
     host: Arc<Host>,
@@ -44,6 +44,11 @@ struct World {
 }
 
 async fn world(script: Arc<Script>) -> World {
+    world_with(script, None).await
+}
+
+/// With `bd`, the tool `bd` is registered too and the layer reads the open issues.
+async fn world_with(script: Arc<Script>, bd: Option<VerifiedBd>) -> World {
     let fx = Fx::new(script, |_| {}).await;
     let data = tempfile::tempdir().unwrap();
     let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
@@ -52,13 +57,17 @@ async fn world(script: Arc<Script>) -> World {
     let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
     let incidents = Arc::new(Recorded::default());
     let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
-    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
+    let beads = bd.map(|bd| Beads::new(Config::new(data.path().join("beads"), "app-test"), bd).unwrap());
+    if let Some(b) = &beads {
+        partnerit_beads::tool::register_tools(host.registry(), b.clone(), systems.clone(), fx.audit.clone(), Some("partnerit-test-user".into())).unwrap();
+    }
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), systems.clone(), beads, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
     let told = Arc::new(Mutex::new(Vec::new()));
     let t = told.clone();
     layer.on_new_host(Arc::new(move |h| t.lock().unwrap().push(format!("host {} {}", h.id, if h.not_connected_yet() { "waiting" } else { "connected" }))));
     let t = told.clone();
     layer.on_new_system(Arc::new(move |s| t.lock().unwrap().push(format!("system {}", s.prefix))));
-    World { fx, data, kb, systems, host, layer, incidents, told }
+    World { fx, _data: data, kb, systems, host, layer, incidents, told }
 }
 
 impl World {
@@ -102,9 +111,7 @@ async fn one_conversation_adds_a_system_and_the_first_connection_joins_its_host(
     };
     let Some(sshd) = Sshd::start(name) else { return };
     let script = Script::new();
-    let w = world(script.clone()).await;
-    let beads = Beads::new(Config::new(w.data.path().join("beads"), "app-test"), bd).unwrap();
-    partnerit_beads::tool::register_tools(w.host.registry(), beads, w.systems.clone(), w.fx.audit.clone(), Some("partnerit-test-user".into())).unwrap();
+    let w = world_with(script.clone(), Some(bd)).await;
 
     // What is missing is said with the tool that adds it, by the kb tools and by bd.
     assert!(w.refused("kb_system", json!({"system": "shop"}), "unknown_system").await.contains("kb_add_system"));
@@ -120,11 +127,18 @@ async fn one_conversation_adds_a_system_and_the_first_connection_joins_its_host(
     let id = h["host"].as_str().unwrap().to_string();
     w.ok("kb_note", json!({"host": id, "kind": "observation", "text": "The shop's front end runs here.", "basis": HOW})).await;
     w.ok("kb_fact", json!({"host": id, "subject": "role", "value": "web front end", "basis": HOW, "protocol": "other"})).await;
-    w.ok("bd", json!({"system": "shop", "args": ["create", "--title=Describe the front end", "--type=task", "--description=Found in the inventory."]})).await;
+    let short = w.systems.host(&id).unwrap().short_id();
+    w.ok("bd", json!({"system": "shop", "args": ["create", "--title=Describe the system", "--type=task", "--description=Found in the inventory."]})).await;
+    w.ok("bd", json!({"system": "shop", "host": short, "args": ["create", "--title=Describe the front end", "--type=task", "--description=Found in the inventory."]})).await;
     assert!(script.kinds().is_empty(), "nobody was asked");
     assert_eq!(w.told(), ["system shop".to_string(), format!("host {id} waiting")]);
 
     let seen = w.ok("kb_system", json!({"system": "shop"})).await;
+    // The issue about the host says so; the other one belongs to the whole system.
+    let issues = seen["open_issues"]["first"].as_array().unwrap().clone();
+    let titled = |t: &str| issues.iter().find(|i| i["title"] == json!(t)).unwrap().clone();
+    assert_eq!((issues.len(), &titled("Describe the front end")["hosts"][0]["host"]), (2, &json!(short)), "{issues:?}");
+    assert!(titled("Describe the system").get("hosts").is_none(), "{issues:?}");
     let row = &seen["hosts"][0];
     assert_eq!((&row["host"], &row["connected"], &row["added_by"]["how_found"]), (&json!(id), &json!(false), &json!(HOW)), "{seen}");
     assert!(row["connection_note"].as_str().unwrap().starts_with("not connected yet"), "{seen}");
@@ -146,6 +160,8 @@ async fn one_conversation_adds_a_system_and_the_first_connection_joins_its_host(
     let k = &v["knowledge"];
     assert_eq!((&k["host"], &k["systems"][0]["prefix"]), (&json!(id), &json!("shop")), "{k}");
     assert!(k["systems"][0]["digest"].as_str().unwrap().contains("web front end"), "{k}");
+    let issue = &k["systems"][0]["open_issues"]["first"][0];
+    assert_eq!((&issue["title"], &issue["hosts"][0]["this_host"]), (&json!("Describe the front end"), &json!(true)), "the host's own issue comes first: {k}");
     let host = w.systems.host(&id).unwrap();
     assert!(w.systems.hosts().len() == 1 && !host.fingerprints.is_empty() && !host.not_connected_yet() && host.added_by_agent.is_some());
     assert_eq!(w.kb.notes(&KbTarget::host(&id).unwrap()).len(), 1);
@@ -158,6 +174,10 @@ async fn one_conversation_adds_a_system_and_the_first_connection_joins_its_host(
     let other = other["host"].as_str().unwrap().to_string();
     assert_ne!(other, id);
     w.ok("kb_note", json!({"host": other, "kind": "observation", "text": "Written for the other address.", "basis": HOW})).await;
+    let gone = w.systems.host(&other).unwrap().short_id();
+    w.ok("bd", json!({"system": "general", "host": gone, "args": ["create", "--title=About the other address"]})).await;
+    w.ok("kb_add_host", json!({"host": gone, "system": "shop", "how": HOW})).await;
+    w.ok("bd", json!({"system": "shop", "host": gone, "args": ["create", "--title=Tied to the record that goes"]})).await;
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);
     script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
     let v = m.connect(&conv(82), target("localhost"), None, false, None).await.unwrap();
@@ -165,9 +185,20 @@ async fn one_conversation_adds_a_system_and_the_first_connection_joins_its_host(
     assert_eq!(w.systems.hosts().len(), 1);
     assert_eq!(w.kb.notes(&KbTarget::host(&id).unwrap()).len(), 2);
     assert_eq!(w.fx.audit_records("kb_host_merged").len(), 1);
+    // The issue of the absorbed record keeps its label, and the list says that the label names no host any more; the same
+    // for a host that left the system.
+    let issues_of = |v: &Value, t: &str| v["open_issues"]["first"].as_array().unwrap().iter().find(|i| i["title"] == json!(t)).unwrap()["hosts"][0].clone();
+    let seen = w.ok("kb_system", json!({"system": "shop"})).await;
+    let h = issues_of(&seen, "Tied to the record that goes");
+    assert!(h["host"] == json!(gone) && h["note"].as_str().unwrap().contains("merged"), "{seen}");
+    let shop = w.systems.systems().into_iter().find(|s| s.prefix == "shop").unwrap();
+    w.systems.unassign(&id, &shop.id).unwrap();
+    let seen = w.ok("kb_system", json!({"system": "shop"})).await;
+    let h = issues_of(&seen, "Describe the front end");
+    assert!(h["host"] == json!(short) && h["note"].as_str().unwrap().contains("not in this system any more"), "{seen}");
 
     let records = |kind: &str| w.fx.audit_records(kind);
-    assert_eq!((records("kb_system_added").len(), records("kb_host_added").len(), records("kb_host_placed").len()), (1, 2, 1));
+    assert_eq!((records("kb_system_added").len(), records("kb_host_added").len(), records("kb_host_placed").len()), (1, 2, 2));
     let r = &records("kb_host_added")[0];
     assert!(r["data"]["how"] == json!(HOW) && r["data"]["agent"].as_str().unwrap().starts_with("claude:") && r.to_string().contains(conv(81).as_str()), "{r}");
     let World { fx, layer, .. } = w;

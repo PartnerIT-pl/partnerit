@@ -10,7 +10,19 @@
 //! |---|---|
 //! | `system` | the system's prefix or UUID from the registry, `general` (issues of no system), or `area:<id>` (issues shared by the systems of an area) |
 //! | `args` | the `bd` subcommand and its arguments, an array of strings |
-//! | `host` | optional short host id; only with `general` and `create`: the issue gets the label `host:<short id>` |
+//! | `host` | optional short host id. With `create` and `update` the issue gets the label `host:<short id>`; with the reads that know labels (`list`, `ready`, `search`, `count`, `blocked`, `stale`) only issues with that label are returned |
+//!
+//! # An issue of one host (`host`)
+//!
+//! - `create` and `update` resolve the host in the registry, so the parameter cannot write a label for a host that does
+//!   not exist; `label add` and `--add-label` take any text and are not the way. The label is all there is: `bd` has no
+//!   hosts, and the label goes wherever the issue goes (synchronisation, the server, other stations).
+//! - In the database of a system the host must be in that system (`host_not_in_system`, with the system's hosts). For
+//!   `area:<id>` it must be in a system of that area, because the issue is shared by those systems only. `general` takes
+//!   every host, as it always has: an unplaced host has nowhere else to go, and issues made there stay there.
+//! - A read takes every host of the registry, also one that left the system: its issues are still there.
+//! - A label outlives the placement: when the host leaves the system, or its record is merged into another, the label
+//!   stays as it was, in every database. `kb_system` and the connect digest mark such an issue (`partnerit-kb-tools`).
 //!
 //! # What happens to a call, in order
 //!
@@ -159,7 +171,7 @@ pub fn register_tools_with(
     )
 }
 
-const DESCRIPTION: &str = "Read and write the open issues (Beads) of a system. This is the only way to do it: the `bd` program is blocked in your shell. `system` is the system's prefix or id (an unknown one returns the list of known systems), `general` for an issue that belongs to no system, or `area:<id>` for an issue shared by an area's systems; `args` is the bd subcommand and its arguments as a list of strings (list, show, search, ready, create, update, note, close, comment, dep, label ...; anything else returns the allowed list). The first create for a system makes its database; writes of several conversations are queued, and a `busy` error means: try again. With `general`, `host` (a short host id) puts the label host:<id> on a created issue. Never put a secret in an issue. Example: {\"system\": \"web1\", \"args\": [\"create\", \"--title=Renew the TLS certificate\", \"--type=task\", \"--priority=2\", \"--description=State: ...\\nTo do: ...\"]}. Example: {\"system\": \"web1\", \"args\": [\"list\", \"--status=open\"]}.";
+const DESCRIPTION: &str = "Read and write the open issues (Beads) of a system. This is the only way to do it: the `bd` program is blocked in your shell. `system` is the system's prefix or id (an unknown one returns the list of known systems), `general` for an issue that belongs to no system, or `area:<id>` for an issue shared by an area's systems; `args` is the bd subcommand and its arguments as a list of strings (list, show, search, ready, create, update, note, close, comment, dep, label ...; anything else returns the allowed list). The first create for a system makes its database; writes of several conversations are queued, and a `busy` error means: try again. `host` (a short host id) ties an issue to one host: with create or update the issue gets the label host:<id> (in a system's database the host must be in that system; `general` takes any host), and with list, ready, search, count, blocked or stale only that host's issues are returned. Use it whenever an issue is about one host, not a label written by hand. Never put a secret in an issue. Example: {\"system\": \"web1\", \"args\": [\"create\", \"--title=Renew the TLS certificate\", \"--type=task\", \"--priority=2\", \"--description=State: ...\\nTo do: ...\"]}. Example: {\"system\": \"web1\", \"args\": [\"list\", \"--status=open\"]}.";
 
 fn schema() -> Value {
     json!({
@@ -167,7 +179,7 @@ fn schema() -> Value {
         "properties": {
             "system": {"type": "string", "description": "The system's prefix (for example web1) or id; `general`; or `area:<id>`"},
             "args": {"type": "array", "items": {"type": "string"}, "description": "The bd subcommand and its arguments, each a separate string, for example [\"list\", \"--status=open\"]. A value that starts with '-' is written --flag=value"},
-            "host": {"type": "string", "description": "Only with system `general` and `create`: the short host id; the issue gets the label host:<id>"},
+            "host": {"type": "string", "description": "The short id of the host the issue is about. With create and update: the issue gets the label host:<id>. With list, ready, search, count, blocked and stale: only issues with that label"},
         },
         "required": ["system", "args"],
         "additionalProperties": false,
@@ -324,15 +336,23 @@ impl Tool {
         let (target, prefix) = self.resolve(call.system)?;
         let mut argv = call.argv.clone();
         if let Some(host) = call.host {
-            if !matches!(target, Target::General) {
-                return Err(fail("invalid_argument", "`host` is used only with system `general`: it labels an issue that belongs to no system"));
+            let flag = match subcommand.as_str() {
+                "create" => "labels",
+                "update" => "add-label",
+                _ if !write && checked.rule.flags.contains(&"label") => "label",
+                _ => {
+                    return Err(fail(
+                        "invalid_argument",
+                        "`host` is used with create and update (the issue gets the label host:<id>) and with list, ready, search, count, blocked and stale (only the issues of that host)",
+                    ))
+                }
+            };
+            let host = self.find_host(host)?;
+            if write {
+                self.check_place(&host, &target)?;
             }
-            if subcommand != "create" {
-                return Err(fail("invalid_argument", "`host` is used only with `create`: it puts the label host:<id> on the new issue"));
-            }
-            let short = self.host_short_id(host)?;
-            // Right behind the subcommand, before any `--`.
-            argv.insert(1, format!("--labels=host:{short}"));
+            // Right behind the subcommand (one word for each of these), before any `--`.
+            argv.insert(1, format!("--{flag}=host:{}", host.short_id()));
         }
         let actor = actor_of(&ctx);
         let db = self
@@ -402,30 +422,67 @@ impl Tool {
         }
     }
 
-    fn host_short_id(&self, host: &str) -> Result<String, ToolError> {
+    /// An issue of a system (or of an area) is tied only to a host of that system (of a system of that area).
+    fn check_place(&self, host: &partnerit_systems::Host, target: &Target) -> Result<(), ToolError> {
+        let all = self.systems.systems();
+        let (shown, systems): (String, Vec<_>) = match target {
+            Target::General => return Ok(()),
+            Target::System(id) => (
+                all.iter().find(|s| s.id == *id).map_or_else(|| "this system".into(), |s| format!("the system {}", s.prefix)),
+                all.iter().filter(|s| s.id == *id).collect(),
+            ),
+            Target::Area(area) => (format!("a system of the area {area}"), all.iter().filter(|s| s.area.as_deref() == Some(area.as_str())).collect()),
+        };
+        if systems.iter().any(|s| host.systems.contains(&s.id)) {
+            return Ok(());
+        }
+        let members: Vec<_> = self.systems.hosts().into_iter().filter(|h| systems.iter().any(|s| h.systems.contains(&s.id))).collect();
+        let prefix = if let [only] = systems.as_slice() { only.prefix.as_str() } else { "<prefix>" };
+        Err(fail(
+            "host_not_in_system",
+            format!(
+                "The host {} is not in {shown}, so no issue there can be tied to it; nothing was changed. Hosts there (short id and name): {}. When you know that the host belongs to it, place it first with kb_add_host {{\"host\": \"{}\", \"system\": \"{prefix}\", \"how\": \"...\"}} (when your tool list has it), then repeat the call; otherwise ask the user, or leave `host` out.",
+                named(host),
+                named_list(&members),
+                host.short_id()
+            ),
+        ))
+    }
+
+    fn find_host(&self, host: &str) -> Result<partnerit_systems::Host, ToolError> {
         let hosts = self.systems.hosts();
         match hosts.iter().find(|h| h.short_id().eq_ignore_ascii_case(host) || h.id.eq_ignore_ascii_case(host)) {
-            Some(h) => Ok(h.short_id()),
-            None => {
-                let known: Vec<String> = hosts
-                    .iter()
-                    .take(20)
-                    .map(|h| match &h.machine_name {
-                        Some(n) => format!("{} ({n})", h.short_id()),
-                        None => h.short_id(),
-                    })
-                    .collect();
-                Err(fail(
-                    "unknown_host",
-                    format!(
-                        "There is no host {:?}. Known hosts (short id and name): {}. A host you found that is missing can be added with kb_add_host, when your tool list has it.",
-                        shown(host),
-                        if known.is_empty() { "none yet".to_string() } else { known.join(", ") }
-                    ),
-                ))
-            }
+            Some(h) => Ok(h.clone()),
+            None => Err(fail(
+                "unknown_host",
+                format!(
+                    "There is no host {:?}. Known hosts (short id and name): {}. A host you found that is missing can be added with kb_add_host, when your tool list has it.",
+                    shown(host),
+                    named_list(&hosts)
+                ),
+            )),
         }
     }
+}
+
+/// `<short id> (<machine name>)`, the name a machine reported checked for secrets.
+fn named(h: &partnerit_systems::Host) -> String {
+    match &h.machine_name {
+        Some(n) => format!("{} ({})", h.short_id(), partnerit_secrets::redact(n).text),
+        None => h.short_id(),
+    }
+}
+
+/// The first 20 of `hosts`.
+fn named_list(hosts: &[partnerit_systems::Host]) -> String {
+    if hosts.is_empty() {
+        return "none yet".into();
+    }
+    let mut out: Vec<String> = hosts.iter().take(20).map(named).collect();
+    if hosts.len() > 20 {
+        out.push(format!("and {} more", hosts.len() - 20));
+    }
+    out.join(", ")
 }
 
 /// `<cli>:<conversation id>`, at most 128 characters.

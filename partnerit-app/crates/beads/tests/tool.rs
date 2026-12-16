@@ -211,11 +211,9 @@ async fn the_tool_serialises_writes_records_the_actor_and_refuses_what_it_must()
     let shown: Value = serde_json::from_str(&text).unwrap();
     let labels = shown[0]["labels"].to_string();
     assert!(labels.contains(&format!("host:{}", h.short_id())) && labels.contains("network"), "{labels}");
-    // `host` is refused for a system, for another subcommand and when unknown.
-    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "host": h.short_id(), "args": ["create", "--title=x"]})).await;
-    assert!(err && text.contains("only with system `general`"), "{text}");
-    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "general", "host": h.short_id(), "args": ["list"]})).await;
-    assert!(err && text.contains("only with `create`"), "{text}");
+    // `host` is refused for a subcommand that neither labels nor filters, and when unknown (more in the next test).
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "general", "host": h.short_id(), "args": ["close", "x-1"]})).await;
+    assert!(err && text.contains("`host` is used with create and update"), "{text}");
     let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "general", "host": "00000000", "args": ["create", "--title=x"]})).await;
     assert!(err && text.contains("Known hosts"), "{text}");
     // An area database.
@@ -280,4 +278,83 @@ async fn a_write_that_waits_too_long_is_busy_and_changes_nothing() {
     assert_eq!(listed.len(), ok);
     let finished_busy = fx.audit().iter().filter(|r| r["data"]["outcome"]["code"] == "busy").count();
     assert_eq!(finished_busy, busy);
+}
+
+/// An issue of a system is tied to one of its hosts (`host`), an existing one too, and lists are filtered by the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_issue_is_tied_to_a_host_of_its_system_and_lists_are_filtered_by_it() {
+    let _gate = GATE.lock().await;
+    let Some(fx) = fixture(None) else { return };
+    let who = conv("host");
+    let shop = fx.systems.create_system("Web shop", "shop", Some("retail"), "user-test").unwrap();
+    let other = fx.systems.create_system("Billing", "bill", None, "user-test").unwrap();
+    let (web, db, out) = (fake_host(&fx.systems, "web01"), fake_host(&fx.systems, "db01"), fake_host(&fx.systems, "mail01"));
+    for h in [&web, &db] {
+        fx.systems.assign(&h.id, &shop.id).unwrap();
+    }
+    fx.systems.assign(&out.id, &other.id).unwrap();
+    let call = |system: &str, host: Option<&str>, args: &[&str]| {
+        let mut v = json!({"system": system, "args": args});
+        if let Some(h) = host {
+            v["host"] = json!(h);
+        }
+        let (fx, who) = (&fx, &who);
+        async move { fx.call(who, CliKind::Claude, v).await }
+    };
+    let id_of = |text: &str| text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).find(|w| w.starts_with("shop-")).unwrap().to_string();
+
+    // Create: by the short id and by the full one, with labels of its own; and one issue without a host.
+    let (text, err) = call("shop", Some(&web.short_id()), &["create", "--title=Renew the certificate", "--labels=tls"]).await;
+    assert!(!err, "{text}");
+    let first = id_of(&text);
+    let (text, err) = call(&shop.id, Some(&db.id), &["create", "--title=Check the backup"]).await;
+    assert!(!err, "{text}");
+    let second = id_of(&text);
+    let (text, err) = call("shop", None, &["create", "--title=Describe the shop"]).await;
+    assert!(!err, "{text}");
+    let third = id_of(&text);
+    let (labels, _) = call("shop", None, &["label", "list", &first]).await;
+    assert!(labels.contains(&format!("host:{}", web.short_id())) && labels.contains("tls"), "{labels}");
+
+    // The reads by host, each with the flag bd itself knows.
+    for args in [&["list"][..], &["ready"], &["search", "the"]] {
+        let (text, err) = call("shop", Some(&web.short_id()), args).await;
+        assert!(!err && text.contains(&first) && !text.contains(&second) && !text.contains(&third), "{args:?}: {text}");
+    }
+    let (text, err) = call("shop", Some(&web.short_id()), &["count"]).await;
+    assert!(!err && text.contains('1'), "{text}");
+
+    // An existing issue gets the host with `update`, together with what else the update changes.
+    let (text, err) = call("shop", Some(&web.short_id()), &["update", &third, "--priority=1"]).await;
+    assert!(!err, "{text}");
+    let (text, _) = call("shop", Some(&web.short_id()), &["list"]).await;
+    assert!(text.contains(&first) && text.contains(&third) && !text.contains(&second), "{text}");
+
+    // A host outside the system: refused on both writes with the system's hosts and the way to place it; nothing changes.
+    for args in [&["create", "--title=Not here"][..], &["update", &second]] {
+        let (text, err) = call("shop", Some(&out.short_id()), args).await;
+        assert!(err && text.contains("so no issue there can be tied to it"), "{text}");
+        for part in ["web01", "db01", "kb_add_host", &format!("\"host\": \"{}\"", out.short_id()), "\"system\": \"shop\""] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+    let (text, _) = call("shop", None, &["list"]).await;
+    assert!(!text.contains("Not here"), "{text}");
+    let (text, err) = call("shop", Some("00000000"), &["update", &first]).await;
+    assert!(err && text.contains("There is no host") && text.contains("kb_add_host"), "{text}");
+
+    // An area takes the hosts of its systems; `general` takes every host, as before.
+    let (text, err) = call("area:retail", Some(&web.short_id()), &["create", "--title=Shared"]).await;
+    assert!(!err, "{text}");
+    let (text, err) = call("area:retail", Some(&out.short_id()), &["create", "--title=Shared"]).await;
+    assert!(err && text.contains("so no issue there can be tied to it"), "{text}");
+    let (text, err) = call("general", Some(&out.short_id()), &["create", "--title=Anywhere"]).await;
+    assert!(!err, "{text}");
+
+    // The host leaves the system: its issues are still found by it, and no new one can be tied to it.
+    fx.systems.unassign(&web.id, &shop.id).unwrap();
+    let (text, err) = call("shop", Some(&web.short_id()), &["list"]).await;
+    assert!(!err && text.contains(&first), "{text}");
+    let (_, err) = call("shop", Some(&web.short_id()), &["create", "--title=Too late"]).await;
+    assert!(err);
 }

@@ -265,16 +265,19 @@ the user, who approves or cancels it in the application's window. Only the user 
 ## Open issues: the `bd` tool
 
 Issues are how work on a system is planned and handed over: each system has its own issue database, and the next
-conversation (yours or another, on this core or another) continues from it. Use the MCP tool `bd` for every issue,
-read or write: it takes `system` (the system's prefix, `general` for an issue that belongs to no system, or `area:<id>`
-for one shared by the systems of an area) and `args`, the `bd` subcommand and its arguments as a list of strings (for
+conversation (yours or another, on this core or another) continues from it. Use the MCP tool `bd` for every issue, read
+or write: it takes `system` (the system's prefix, `general` for an issue that belongs to no system, or `area:<id>` for
+one shared by the systems of an area) and `args`, the `bd` subcommand and its arguments as a list of strings (for
 example `["ready"]`, `["list", "--status=open"]`, `["show", "<id>"]`, `["create", "--title=...", "--type=task",
-"--priority=2", "--description=..."]`, `["update", "<id>", "--claim"]`, `["note", "<id>", "<text>"]`,
-`["close", "<id>", "--reason=..."]`). A value that starts with `-` is written `--flag=value`. An unknown system returns
-the list of known systems (a missing one is created with `kb_add_system`); the first `create` for a system makes its
-database. With `general`, give `host` (the short
-host id) so a created issue gets the label `host:<id>`. When a call answers `busy`, another conversation is writing to
-the same database: call again. A call that contains a secret is refused.
+"--priority=2", "--description=..."]`, `["update", "<id>", "--claim"]`, `["note", "<id>", "<text>"]`, `["close",
+"<id>", "--reason=..."]`). A value that starts with `-` is written `--flag=value`. An unknown system returns the list
+of known systems (a missing one is created with `kb_add_system`); the first `create` for a system makes its database.
+When an issue is about one host, give `host` (the short host id): with `create`, or with `update` for an existing
+issue, the issue gets the label `host:<id>`, and with `list`, `ready` or `search` you get only that host's issues. In a
+system's database the host must be in that system (otherwise the call is refused: place the host with `kb_add_host`, or
+ask the user); `general` takes any host. `kb_system` and a connect name the hosts of each issue in `hosts`. When a call
+answers `busy`, another conversation is writing to the same database: call again. A call that contains a secret is
+refused.
 
 Work with the issues of the system you work on as follows:
 

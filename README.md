@@ -612,6 +612,10 @@ completes the same record with the host key or certificate, so its notes stay; t
 unknown key as always. When a machine with another name answers at the address, it becomes a host of its own and the
 added one keeps waiting.
 
+An issue can be about one host of its system: the agent names the host when it creates or updates the issue (`bd` with
+`host`), the issue gets the label `host:<short id>`, and lists can be filtered by it. The host must be in that system. The
+lists of open issues an agent gets name the host, also when it has left the system since or its record was merged.
+
 `kb_collect` runs read-only collectors through the host's guarded SSH session, visible in the terminal and audited
 command by command, or on Windows through the RDP session's PowerShell worker. Whatever an agent notices about a host's
 or a system's architecture while it works, over any channel, it records with `kb_fact`, with the date, the session,

@@ -291,7 +291,7 @@ fn next_calls(s: &System, host: Option<&Host>) -> Value {
             json!([
                 format!("kb_fact {{\"host\": \"{id}\", \"subject\": \"role\", \"value\": \"...\", \"basis\": \"...\", \"protocol\": \"other\"}}"),
                 format!("kb_note {{\"host\": \"{id}\", \"system\": \"{p}\", \"kind\": \"observation\", \"text\": \"...\", \"basis\": \"...\"}}"),
-                format!("bd {{\"system\": \"{p}\", \"args\": [\"create\", \"--title=...\", \"--type=task\", \"--description=...\"]}}"),
+                format!("bd {{\"system\": \"{p}\", \"host\": \"{id}\", \"args\": [\"create\", \"--title=...\", \"--type=task\", \"--description=...\"]}} creates an issue about this host"),
             ])
         }
     }
