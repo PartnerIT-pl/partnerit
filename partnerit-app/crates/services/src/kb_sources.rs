@@ -28,6 +28,19 @@ pub fn attach(layer: &KnowledgeLayer, rdp: &Arc<RdpManager>, vnc: &Arc<VncManage
 
 const ENDED: &str = "ENDED";
 
+/// The far end of a session that the workspace gate has not let pass: nobody records or reads its host before the person's
+/// answer (`partnerit_tool_common::workspace::Passage`).
+fn not_judged() -> FarEnd {
+    FarEnd::Unknown { reason: "its connection is not finished".into() }
+}
+
+/// The far end of an RDP session, also before the workspace gate let it pass: for the gate itself.
+pub(crate) fn rdp_end(m: &RdpManager, session: &str) -> Option<FarEnd> {
+    let s = m.session(session)?;
+    let info = s.rdp().info();
+    Some(rdp_far_end(&s.target.host, s.target.port, info.server_name.as_deref(), &info.fingerprint.hex()))
+}
+
 pub struct RdpSource(pub Weak<RdpManager>);
 
 impl SessionSource for RdpSource {
@@ -51,10 +64,11 @@ impl SessionSource for RdpSource {
     }
 
     fn far_end(&self, session: &str) -> Option<FarEnd> {
-        let Some(m) = self.0.upgrade() else { return None };
-        let s = m.session(session)?;
-        let info = s.rdp().info();
-        Some(rdp_far_end(&s.target.host, s.target.port, info.server_name.as_deref(), &info.fingerprint.hex()))
+        let m = self.0.upgrade()?;
+        if !m.standing(session)?.passed {
+            return Some(not_judged());
+        }
+        rdp_end(&m, session)
     }
 
     fn connection(&self, session: &str) -> Option<Connection> {
@@ -111,6 +125,9 @@ impl SessionSource for VncSource {
     fn far_end(&self, session: &str) -> Option<FarEnd> {
         let Some(m) = self.0.upgrade() else { return None };
         let s = m.session(session)?;
+        if !m.standing(session)?.passed {
+            return Some(not_judged());
+        }
         let view = s.tunnel_view();
         Some(vnc_far_end(view.as_ref().map(|v| (v.ssh_target.as_str(), v.remote.as_str(), v.host_fingerprints.as_slice()))))
     }
@@ -163,6 +180,9 @@ impl SessionSource for WebSource {
     fn far_end(&self, session: &str) -> Option<FarEnd> {
         let Some(m) = self.0.upgrade() else { return None };
         let s = m.list().into_iter().find(|s| s.name == session && s.state != ENDED)?;
+        if !m.standing(session)?.passed {
+            return Some(not_judged());
+        }
         Some(web_far_end(&s.origin))
     }
 

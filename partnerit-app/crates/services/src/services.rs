@@ -1109,6 +1109,27 @@ impl Services {
                 None
             }
         };
+        // The workspace gate: the question before an agent of one workspace works on a host of another. The managers hold it,
+        // so it holds them weakly. Set before the MCP socket is there, so before any agent can call a tool.
+        {
+            let sessions = crate::workspace_gate::OpenSessions { ssh: Arc::downgrade(&ssh), rdp: Arc::downgrade(&rdp.mgr), vnc: Arc::downgrade(&vnc.mgr), web: Arc::downgrade(&web.mgr) };
+            let (me, registry, reached) = (self.me.clone(), systems.as_ref().map(Arc::downgrade), core_ref(&self.core));
+            let recorded = Box::new(move |h: &partnerit_systems::Host| {
+                if let Some(registry) = registry.as_ref().and_then(Weak::upgrade) {
+                    record_reach(&registry, h, &reached);
+                }
+                announce_recorded(&me, h.clone());
+            });
+            let gate = crate::workspace_gate::WindowGate::new(&host, systems.clone(), Box::new(sessions), handover.clone(), audit.clone(), user.clone(), recorded);
+            ssh.set_workspace_gate(gate.clone());
+            rdp.mgr.set_workspace_gate(gate.clone());
+            vnc.mgr.set_workspace_gate(gate.clone());
+            web.mgr.set_workspace_gate(gate.clone());
+            if let Some(layer) = &knowledge {
+                layer.set_workspace_gate(gate.clone());
+            }
+            web.prompts.set_outside(Box::new(move |who, origin| gate.outside_of_origin(who, origin)));
+        }
         // The person's own SSH sessions (job-w646.3): their host is recorded at login (narrowly) and at the hand-over.
         ssh.set_person_hook(Arc::new(crate::ssh_person::PersonRecorder {
             services: self.me.clone(),

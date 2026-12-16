@@ -256,6 +256,7 @@ fn copilot_launch_directory() {
     let mcp = read_json(&d.join("mcp.json"));
     assert_eq!(mcp["mcpServers"]["partnerit"]["type"], "local");
     assert_eq!(mcp["mcpServers"]["partnerit"]["tools"][0], "*");
+    assert_eq!(mcp["mcpServers"]["partnerit"]["timeout"], 3_900_000, "Copilot's own default of 180 s would cut a connect that waits for the person");
 
     let a = l.args();
     assert!(has_pair(a, "-p", "say hi") && a.contains(&"--no-ask-user".into()));

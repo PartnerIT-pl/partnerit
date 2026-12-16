@@ -143,7 +143,7 @@ impl VncManager {
         let c = self.client_connect(&ctx, &target, o.via.as_ref(), o.account.as_deref(), None, &o.attempt, extra.clone()).await?;
         let person = PersonState { by: o.by.clone(), host_id: o.host_id.clone(), via_host: via_host(o.via.as_ref()), input: tokio::sync::Mutex::new(()), handing_over: AtomicBool::new(false) };
         let session = c.session.clone();
-        let s = self.add_session(ctx, &target, c.session, c.tunnel.clone(), Some(person));
+        let s = self.add_session(ctx, &target, c.session, c.tunnel.clone(), Some(person), Passage::of_person());
         // A new key: no lease exists for it, so the hold cannot be refused.
         let _ = self.book.leases().hold_for_person(&s.id(), &o.by);
         drop(_one);

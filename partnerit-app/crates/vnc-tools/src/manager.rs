@@ -39,6 +39,7 @@ use partnerit_vnc::{
     Security, Session, SessionError, Target,
 };
 use serde_json::{json, Value};
+use partnerit_tool_common::workspace::{Address, GateSlot, Passage, SessionStanding, Unanswered, WorkspaceGate, ANSWER_LIMIT};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -147,6 +148,8 @@ pub struct VncSession {
     end_note: Mutex<Option<String>>,
     /// The person's part of a session the person opened from the window (job-w646.5); `None` for an agent's session.
     pub(crate) person: Option<person::PersonState>,
+    /// Who opened it, and whether the workspace gate let its opener have it.
+    passage: Passage,
 }
 
 /// What [`VncManager::client_connect`] connected.
@@ -251,7 +254,10 @@ pub struct VncManager {
     settings: VncSettings,
     book: LeaseBook,
     sessions: Mutex<Vec<Arc<VncSession>>>,
-    ended: Mutex<HashMap<String, String>>,
+    /// Why a session ended, and who had opened it, by name.
+    ended: Mutex<HashMap<String, (String, Option<ConversationId>)>>,
+    /// Asks the person before an agent of a workspace works on a host of another one (`partnerit_tool_common::workspace`).
+    workspace_gate: GateSlot,
     next_id: AtomicU64,
     connect_lock: tokio::sync::Mutex<()>,
     gate: Gate,
@@ -274,6 +280,7 @@ impl VncManager {
             settings,
             sessions: Mutex::new(Vec::new()),
             ended: Mutex::new(HashMap::new()),
+            workspace_gate: GateSlot::default(),
             next_id: AtomicU64::new(1),
             connect_lock: tokio::sync::Mutex::new(()),
             gate: Gate::new(),
@@ -414,12 +421,14 @@ impl VncManager {
     }
 
     fn resolve(&self, who: &ConversationId, name: Option<&str>) -> Result<Arc<VncSession>, Fail> {
-        let all = self.all();
+        // An agent in a workspace: a session it may not use is not there, with the words of a name that does not exist.
+        let gated = self.workspace_gate.of(who).is_some();
+        let all: Vec<_> = if gated { self.all().into_iter().filter(|s| self.workspace_gate.usable(who, PROTOCOL, &s.name())).collect() } else { self.all() };
         if let Some(n) = name {
             if let Some(s) = all.iter().find(|s| s.name() == n) {
                 return Ok(s.clone());
             }
-            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).cloned();
+            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).filter(|(_, opener)| !gated || opener.as_ref() == Some(who)).map(|(why, _)| why.clone());
             let msg = match ended {
                 Some(why) => format!("VNC session '{}' has ended: {why}. {}", shown(n), Self::setup_instructions()),
                 None => format!(
@@ -581,14 +590,24 @@ impl VncManager {
             Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
             None => default_name(&base_host, target.port),
         };
-        let _one = self.connect_lock.lock().await;
+        let gated = self.workspace_gate.of(who);
+        if let Some(gate) = &gated {
+            gate.before_connect(who, &far_ends(&target, via.as_ref(), account), PROTOCOL).await?;
+        }
+        let one = self.connect_lock.lock().await;
         // Design job-w646.1, 7.1 and the owner's decision 2 of 2026-12-15: no connection of an agent to the desktop the
         // person has open (a second, non-shared VNC connection can disconnect the person's view).
         if let Some(p) = self.person_session_to(&target, via.as_ref(), who) {
+            if !self.workspace_gate.usable(who, PROTOCOL, &p.name()) {
+                return Err(Fail::new(code::NOT_OWNER, "person_session_open", "The person has this desktop open themselves. NOTHING was done. Do not connect to it yourself (a second VNC connection can disconnect the person's view) and do not look for another way into it. Tell the person what you need."));
+            }
             return Err(self.person_session_open(&p, who, "tmux_vnc_connect"));
         }
         if let Some(s) = self.by_name(&name) {
             if !s.ended() {
+                if self.workspace_gate.of(who).is_some() && !self.workspace_gate.usable(who, PROTOCOL, &name) {
+                    return Err(taken(&s, &name, who));
+                }
                 return Err(Fail::new(
                     code::BUSY,
                     "already_connected",
@@ -602,8 +621,13 @@ impl VncManager {
         ctx.set_actor(who);
         let c = self.client_connect(&ctx, &target, via.as_ref(), account, Some(who), &Attempt::default(), json!({})).await?;
         let session = c.session.clone();
-        let s = self.add_session(ctx, &target, c.session, c.tunnel.clone(), None);
+        let s = self.add_session(ctx, &target, c.session, c.tunnel.clone(), None, Passage::opened_by(who, &self.workspace_gate));
         self.record_connected(&s, &c.connect_to, json!({}));
+        if let Some(gate) = &gated {
+            // No lock is held while the person decides.
+            drop(one);
+            self.identify(gate, &s, who).await?;
+        }
         let t = self.lease(&s, who, Duration::from_secs(60))?;
         let mut notes = t.notes.clone();
         if let Err(e) = session.wait_ready(self.settings.ready_wait).await {
@@ -622,6 +646,58 @@ impl VncManager {
             v["notes"] = json!(notes);
         }
         Ok(v)
+    }
+
+    /// Sets the workspace gate (once). Sessions opened before it count as passed.
+    pub fn set_workspace_gate(&self, gate: Arc<dyn WorkspaceGate>) -> bool {
+        self.workspace_gate.set(gate)
+    }
+
+    /// The second question of an agent in a workspace: what the machine is. Until the answer the session is not the agent's;
+    /// after a refusal, or when the call ends before the answer, it is disconnected.
+    async fn identify(&self, gate: &Arc<dyn WorkspaceGate>, s: &Arc<VncSession>, who: &ConversationId) -> Result<(), Fail> {
+        // Nobody takes the session over while the person reads the question.
+        let held = self.lease(s, who, ANSWER_LIMIT + Duration::from_secs(30))?;
+        let unanswered = {
+            let (me, s) = (self.me.clone(), s.clone());
+            Unanswered::new(move || {
+                if let (Some(m), Ok(rt)) = (me.upgrade(), tokio::runtime::Handle::try_current()) {
+                    rt.spawn(async move { m.end_unjudged(&s, "the call ended before the person answered").await });
+                }
+            })
+        };
+        let r = gate.identified(who, PROTOCOL, &s.name()).await;
+        unanswered.answered();
+        drop(held);
+        match r {
+            Ok(()) => {
+                s.passage.pass();
+                Ok(())
+            }
+            Err(r) => {
+                self.end_unjudged(s, "the person did not allow the host").await;
+                Err(r.into())
+            }
+        }
+    }
+
+    async fn end_unjudged(&self, s: &Arc<VncSession>, why: &str) {
+        record(&self.audit, &s.ctx, "vnc_disconnect", json!({"by": "application", "reason": why}));
+        *s.end_note.lock().unwrap_or_else(|p| p.into_inner()) = Some(why.into());
+        let _ = s.vnc.disconnect().await;
+        self.cleanup(s, why).await;
+    }
+
+    /// Who a session belongs to, for the gate.
+    pub fn standing(&self, name: &str) -> Option<SessionStanding> {
+        let s = self.by_name(name)?;
+        Some(SessionStanding {
+            opener: s.passage.opener().cloned(),
+            delegate: self.person_info(&s).and_then(|p| p.delegate),
+            passed: s.passage.passed(),
+            address: s.tunnel_view().map_or_else(|| s.target.label(), |t| t.ssh_target),
+            account: None,
+        })
     }
 
     /// The connection itself, for the agent's connect (`who`) and the person's (`None`): the tunnel of `via` (opened in
@@ -751,7 +827,7 @@ impl VncManager {
     }
 
     /// A connected session joins the list (its end is watched from here on).
-    fn add_session(&self, ctx: Arc<DesktopCtx>, target: &Target, session: Arc<Session>, tunnel: Option<Arc<dyn Tunnel>>, person: Option<person::PersonState>) -> Arc<VncSession> {
+    fn add_session(&self, ctx: Arc<DesktopCtx>, target: &Target, session: Arc<Session>, tunnel: Option<Arc<dyn Tunnel>>, person: Option<person::PersonState>, passage: Passage) -> Arc<VncSession> {
         self.observer.bind(session.id(), ctx.clone());
         let name = ctx.name();
         let s = Arc::new(VncSession {
@@ -766,6 +842,7 @@ impl VncManager {
             last_screenshot: Mutex::new(None),
             end_note: Mutex::new(None),
             person,
+            passage,
         });
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
         self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
@@ -846,7 +923,7 @@ impl VncManager {
             t.close(reason).await;
         }
         if removed {
-            self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), reason.to_string());
+            self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), (reason.to_string(), s.passage.opener().cloned()));
             event(&self.audit, &s.ctx, Event::SessionClosed { reason: reason.to_string() });
             record(&self.audit, &s.ctx, "vnc_ended", json!({"reason": reason, "tunnelled": s.tunnel.is_some(), "after_s": now_ms().saturating_sub(s.created_ms) / 1000}));
         }
@@ -885,6 +962,7 @@ impl VncManager {
         let list: Vec<Value> = self
             .list()
             .into_iter()
+            .filter(|i| self.workspace_gate.usable(who, PROTOCOL, &i.name))
             .map(|i| {
                 // Design job-w646.1, 7.1: the person's session as a name, its target and how to ask, nothing else; in
                 // full only for the conversation it is handed to.
@@ -1319,6 +1397,33 @@ impl VncManager {
         self.cleanup(&s, "disconnected by the user").await;
         true
     }
+}
+
+/// This manager's protocol, as the workspace gate names it.
+const PROTOCOL: &str = "vnc";
+
+/// The machines a connect reaches, for one question: the VNC server, and the SSH host of the tunnel before it. Behind a
+/// tunnel `localhost` is the SSH host itself.
+fn far_ends(target: &Target, via: Option<&Via>, account: Option<&str>) -> Vec<Address> {
+    let server = Address::new(target.label(), account);
+    let Some(v) = via else { return vec![server] };
+    let (user, host) = v.target.rsplit_once('@').map_or((None, v.target.as_str()), |(u, h)| (Some(u), h));
+    let ssh = Address::new(host, user);
+    if target.is_loopback() {
+        vec![ssh]
+    } else {
+        vec![ssh, server]
+    }
+}
+
+/// The name of a session that an agent in a workspace may not use.
+fn taken(s: &VncSession, name: &str, who: &ConversationId) -> Fail {
+    let text = if s.passage.opener() == Some(who) {
+        "You are already connecting to this desktop in another call, which waits for the person. Wait for its result.".to_string()
+    } else {
+        format!("The session name '{name}' is taken. Give another `name`.")
+    };
+    Fail::new(code::BUSY, "name_taken", text)
 }
 
 /// What the connection told, as facts for the agent: no authentication, the 8-character limit of VNC passwords, the

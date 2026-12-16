@@ -775,7 +775,9 @@ fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
         // Codex reads its servers from the launch's own `config.toml`; this file only records the same server. Pi does not
         // read this file (its extension registers the server); the Claude form is written for it.
         CliKind::Claude | CliKind::Codex | CliKind::Pi => json!({"type": "stdio", "command": bridges.program, "args": args}),
-        CliKind::Copilot => json!({"type": "local", "command": bridges.program, "args": args, "tools": ["*"]}),
+        // Without `timeout` (milliseconds) Copilot ends a tool call after 180 s (its changelog; 1.0.127), sooner than the
+        // person has to answer the question of a connect outside the workspace (300 s, after a login that also waits).
+        CliKind::Copilot => json!({"type": "local", "command": bridges.program, "args": args, "tools": ["*"], "timeout": codex::MCP_TOOL_TIMEOUT_S * 1000}),
         // OpenCode reads its MCP server from the inline configuration ([`opencode::inline_config`]), not from this
         // file; the file carries the same definition, so every launch directory names its MCP server the same way.
         CliKind::OpenCode => opencode::mcp_server(&bridges.program, &bridges.socket, token_file),

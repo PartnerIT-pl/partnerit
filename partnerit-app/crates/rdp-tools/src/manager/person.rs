@@ -143,7 +143,7 @@ impl RdpManager {
         let hex = info.fingerprint.hex();
         let host_differs = !o.expect.is_empty() && !o.expect.iter().any(|e| e.eq_ignore_ascii_case(&registry_fingerprint(&hex)));
         let person = PersonState { by: o.by.clone(), host_id: o.host_id.clone(), host_differs, input: tokio::sync::Mutex::new(()), handing_over: AtomicBool::new(false) };
-        let s = self.add_session(ctx, &target, &o.account, o.domain.as_deref(), session.clone(), dir, Some(person));
+        let s = self.add_session(ctx, &target, &o.account, o.domain.as_deref(), session.clone(), dir, Some(person), Passage::of_person());
         // A new key: no lease exists for it, so the hold cannot be refused.
         let _ = self.book.leases().hold_for_person(&s.id(), &o.by);
         drop(_one);

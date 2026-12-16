@@ -764,3 +764,63 @@ async fn end_all_closes_the_browser_and_removes_the_profile() {
     assert!(f.message.contains("ended"), "{}", f.message);
     fx.finish().await;
 }
+
+#[path = "../../tool-common/test-support/scripted_gate.rs"]
+mod scripted_gate;
+
+/// An agent of a workspace: no page is requested before the first answer, the session is not the agent's before the second,
+/// and the question about another origin says which agent asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_two_workspace_questions_of_an_open() {
+    skip_without_browser!();
+    let fx = Fx::new().await;
+    let (agent, free) = (conv("conversation-ws-agent"), conv("conversation-ws-free"));
+    let weak = Arc::downgrade(&fx.m);
+    let gate = scripted_gate::ScriptedGate::new(&agent, move |n| weak.upgrade().and_then(|m| m.standing(n)).is_some_and(|s| s.passed));
+    assert!(fx.m.set_workspace_gate(gate.clone()));
+    let open = |who: &ConversationId| {
+        let (m, who, url) = (fx.m.clone(), who.clone(), fx.c.url("/table"));
+        tokio::spawn(async move { m.open(&who, &url, "check the virtual machines", None).await })
+    };
+
+    let call = open(&agent);
+    gate.asked(1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(fx.m.list().is_empty(), "no browser before the answer");
+    assert_eq!(gate.calls(), [format!("connect web {}", fx.c.origin())]);
+    gate.answers(Some(false), None);
+    assert_eq!(fx.err(call.await.unwrap()).kind, "outside_workspace");
+    assert!(fx.m.list().is_empty());
+
+    gate.answers(Some(true), None);
+    let call = open(&agent);
+    gate.asked(3).await;
+    let name = fx.m.list()[0].name.clone();
+    assert_eq!(gate.calls()[2], format!("identified web {name}"));
+    assert_eq!(fx.m.sessions(&agent)["sessions"], serde_json::json!([]));
+    fx.err(fx.m.snapshot(&agent, Some(&name)).await);
+    fx.err(fx.m.snapshot(&agent, None).await);
+    gate.answers(Some(true), Some(false));
+    assert_eq!(fx.err(call.await.unwrap()).kind, "outside_workspace");
+    wait_until("the refused session to end", || fx.m.list().is_empty()).await;
+
+    gate.answers(Some(true), None);
+    let call = open(&agent);
+    gate.asked(5).await;
+    call.abort();
+    wait_until("the session of an agent that stopped to end", || fx.m.list().is_empty()).await;
+
+    gate.answers(Some(true), Some(true));
+    fx.ok(open(&agent).await.unwrap());
+    assert!(fx.snapshot(&agent).await.contains("vm-001"));
+    fx.err(fx.m.navigate(&agent, None, &format!("{}/table", fx.c.cross_origin())).await);
+    assert_eq!(fx.script.asked.lock().unwrap().origins.last().unwrap().conversation.as_ref(), Some(&agent));
+    fx.m.end_all("test").await;
+
+    // An agent in no workspace: the gate is not asked.
+    gate.answers(None, None);
+    let n = gate.calls().len();
+    fx.ok(open(&free).await.unwrap());
+    assert_eq!(gate.calls().len(), n);
+    fx.finish().await;
+}

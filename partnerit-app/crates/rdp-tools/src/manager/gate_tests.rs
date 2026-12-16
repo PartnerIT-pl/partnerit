@@ -195,4 +195,55 @@ async fn approved_input_is_checked_and_sent_with_no_other_input_between() {
     .await;
     assert!(at.is_some(), "the move did not come after the click: {}", c.pointer());
     m.end_all("test finished").await;
+
+    the_two_workspace_questions_of_a_connect(&m, c.port).await;
+    m.end_all("test finished").await;
+}
+
+#[path = "../../../tool-common/test-support/scripted_gate.rs"]
+mod scripted_gate;
+
+/// An agent of a workspace, on the same container: nothing is sent before the first answer, the session is not the agent's
+/// before the second, and a refusal or an agent that stops leaves none.
+async fn the_two_workspace_questions_of_a_connect(m: &Arc<RdpManager>, port: u16) {
+    let agent = ConversationId::external("conversation-ws-agent").unwrap();
+    let weak = Arc::downgrade(m);
+    let gate = scripted_gate::ScriptedGate::new(&agent, move |n| weak.upgrade().and_then(|m| m.standing(n)).is_some_and(|s| s.passed));
+    assert!(m.set_workspace_gate(gate.clone()));
+    let connect = || {
+        let (m, who) = (m.clone(), agent.clone());
+        tokio::spawn(async move { m.connect(&who, "127.0.0.1", Some(i64::from(port)), USER, None, None).await })
+    };
+    let gone = || poll(Duration::from_secs(15), || m.list().is_empty().then_some(()));
+
+    let call = connect();
+    gate.asked(1).await;
+    settle().await;
+    assert!(m.list().is_empty() && !call.is_finished());
+    assert_eq!(gate.calls(), [format!("connect rdp 127.0.0.1:{port}")]);
+    gate.answers(Some(false), None);
+    assert_eq!(call.await.unwrap().unwrap_err().kind, "outside_workspace");
+    assert!(m.list().is_empty());
+
+    gate.answers(Some(true), None);
+    let call = connect();
+    gate.asked(3).await;
+    let name = m.list()[0].name.clone();
+    assert_eq!(gate.calls()[2], format!("identified rdp {name}"));
+    assert_eq!(m.sessions(&agent)["sessions"], json!([]));
+    assert!(m.move_to(&agent, Some(&name), 5, 5).await.is_err() && m.move_to(&agent, None, 5, 5).await.is_err());
+    gate.answers(Some(true), Some(false));
+    assert_eq!(call.await.unwrap().unwrap_err().kind, "outside_workspace");
+    assert!(gone().await.is_some(), "the refused session is still there");
+
+    gate.answers(Some(true), None);
+    let call = connect();
+    gate.asked(5).await;
+    call.abort();
+    assert!(gone().await.is_some(), "the session of an agent that stopped is still there");
+
+    gate.answers(Some(true), Some(true));
+    let v = connect().await.unwrap().unwrap_or_else(|f| panic!("connect: {} {}", f.kind, f.message));
+    m.move_to(&agent, v["session"].as_str(), 5, 5).await.unwrap_or_else(|f| panic!("{}", f.message));
+    assert_eq!(m.sessions(&agent)["sessions"].as_array().unwrap().len(), 1);
 }

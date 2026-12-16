@@ -58,6 +58,9 @@ impl fmt::Debug for Secret {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginQuestion {
     pub session: String,
+    /// The conversation that works in the session (it holds it, or it opened it), so the window can say when the origin
+    /// belongs to a host outside its workspace. Not shown.
+    pub conversation: Option<partnerit_identity::ConversationId>,
     /// What the agent opened the session for.
     pub purpose: String,
     /// The requested URL as origin and path (no query, no fragment).

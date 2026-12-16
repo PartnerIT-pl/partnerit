@@ -35,7 +35,8 @@
 //!   site the question is about; for `ask_user` the current page's);
 //! - `origin`: `url` (origin and path, never a query), `cause` (`api` for an agent's tool, `redirect`, or the browser's
 //!   reason such as `anchorClick` or `scriptInitiated`), `top_level` (the tab's own document, not a frame), `redirect`,
-//!   `frame` (the frame's identifier). The page says who caused it: the agent's tool, a link, a redirect or a script;
+//!   `frame` (the frame's identifier), `outside` (`{agent_workspace, hosts}` as in `workspace_gate.rs`: the site belongs to
+//!   a host outside the workspace of the agent; `allow` still allows only the site in this session). The page says who caused it: the agent's tool, a link, a redirect or a script;
 //! - `host` (a local-browser session, its browser on the window's computer: a connection its page wants to a public
 //!   host that is neither an approved site's nor of the same site; `partnerit-web-tools`' `relay_rule.rs`): `host`
 //!   (the name or address the page asked for), `port`; `origin` is the tab's current site;
@@ -77,7 +78,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize};
 use crate::operator::OperatorSlot;
 use partnerit_approvals::Operator;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use crate::workspace_gate::OutsideView;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
@@ -139,6 +141,10 @@ pub struct WebQuestionView {
     /// `download`: the file's name as the site suggests it (the page's own text).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggested_name: Option<String>,
+    /// `origin`: the agent's workspace and the host the site belongs to, when that host is outside it. The yes is for the
+    /// site in this session, not for the host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside: Option<OutsideView>,
 }
 
 /// The whole queue, as the page gets it.
@@ -242,7 +248,11 @@ pub struct WindowWebPrompts {
     inner: Mutex<Inner>,
     notify: Box<dyn Fn(WebPromptsView) + Send + Sync>,
     operator: OperatorSlot,
+    outside: OnceLock<OutsideOf>,
 }
+
+/// What [`crate::workspace_gate::WindowGate::outside_of_origin`] says of an origin.
+pub type OutsideOf = Box<dyn Fn(&partnerit_identity::ConversationId, &str) -> Option<OutsideView> + Send + Sync>;
 
 /// Removes its question from the queue when the manager drops the future before an answer (its time ran out).
 struct Asked {
@@ -261,12 +271,17 @@ impl Drop for Asked {
 impl WindowWebPrompts {
     /// `notify` gets the queue after every change (the window sends it to the page as `web-prompts`).
     pub fn new(notify: impl Fn(WebPromptsView) + Send + Sync + 'static) -> Arc<WindowWebPrompts> {
-        Arc::new_cyclic(|me| WindowWebPrompts { me: me.clone(), inner: Mutex::new(Inner { next_id: 1, ..Inner::default() }), notify: Box::new(notify), operator: OperatorSlot::default() })
+        Arc::new_cyclic(|me| WindowWebPrompts { me: me.clone(), inner: Mutex::new(Inner { next_id: 1, ..Inner::default() }), notify: Box::new(notify), operator: OperatorSlot::default(), outside: OnceLock::new() })
     }
 
     /// The operator window: without an attached window a question is refused at once ([`crate::operator`]).
     pub fn set_operator(&self, operator: Arc<Operator>) {
         self.operator.set(operator);
+    }
+
+    /// Who tells whether a site belongs to a host outside the agent's workspace (once).
+    pub fn set_outside(&self, outside: OutsideOf) {
+        let _ = self.outside.set(outside);
     }
 
     /// Records a refused question: its kind, the session's purpose and the site; for `ask_user` also the agent's words
@@ -468,8 +483,10 @@ impl WebResponder for WindowWebPrompts {
     }
 
     fn origin(&self, q: OriginQuestion) -> Answer<OriginAnswer> {
+        let outside = q.conversation.as_ref().zip(self.outside.get()).and_then(|(who, of)| of(who, &q.origin));
         let view = WebQuestionView {
             kind: "origin",
+            outside,
             session: q.session,
             purpose: q.purpose,
             origin: q.origin,
@@ -586,6 +603,7 @@ mod tests {
     fn origin() -> OriginQuestion {
         OriginQuestion {
             session: "ai-web-panel".into(),
+            conversation: None,
             purpose: "check the backups".into(),
             url: "https://other.example.test/login".into(),
             origin: "https://other.example.test".into(),
@@ -618,6 +636,25 @@ mod tests {
             scheme: "basic".into(),
             proxy: false,
         }
+    }
+
+    #[tokio::test]
+    async fn a_site_of_a_host_outside_the_workspace_says_so() {
+        let (p, _) = prompts();
+        let who = partnerit_identity::ConversationId::native("conv-web-outside-000000000000").unwrap();
+        let w = who.clone();
+        p.set_outside(Box::new(move |c, o| {
+            (*c == w && o == "https://other.example.test").then(|| OutsideView {
+                agent_workspace: crate::workspace_gate::WorkspaceRef { id: "w1".into(), name: "Alpha".into(), path: vec!["Alpha".into()] },
+                hosts: vec![],
+            })
+        }));
+        let _plain = p.origin(origin());
+        let _outside = p.origin(OriginQuestion { conversation: Some(who), ..origin() });
+        let v = serde_json::to_value(p.view()).unwrap();
+        assert!(v["questions"][0].get("outside").is_none());
+        assert_eq!(v["questions"][1]["outside"]["agent_workspace"]["name"], "Alpha");
+        assert!(v["questions"][1].get("conversation").is_none());
     }
 
     #[tokio::test]

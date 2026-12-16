@@ -203,6 +203,9 @@ impl WebManager {
     /// The note of an agent's own session opened to an origin where the person has a session (the owner's decision 2).
     pub(crate) fn person_session_note(&self, origin: &str, who: &ConversationId) -> Option<String> {
         let theirs = self.all().into_iter().find(|s| self.person_not_for(s, who) && !s.ended() && s.origin_of_tab(&s.current_tab()) == origin)?;
+        if !self.workspace_gate.usable(who, PROTOCOL, &theirs.name()) {
+            return None;
+        }
         Some(format!(
             "NOTE: the person has their own web session '{}' open to {origin}. Your session is a separate browser and does not disturb it. Do not act in the person's session; if you need it, ask once with session_request (protocol \"web\").",
             theirs.name()

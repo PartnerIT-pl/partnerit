@@ -42,6 +42,7 @@ use partnerit_core_client::{AttachOptions, Client, HistoryPolicy, RunSpec};
 use partnerit_identity::ConversationId;
 use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
 use partnerit_tool_common::lease::LeaseBook;
+use partnerit_tool_common::workspace::{GateSlot, Passage};
 use partnerit_term_proto::{Baseline, ModelStatus, PaneState, PromptPatterns, RunOptions, SessionConfig, TermError, TermSession};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -53,6 +54,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod forward;
 mod person;
+mod workspace;
 pub use forward::{Forward, ForwardInfo, LocalEnd};
 pub use person::{PersonHook, PersonInfo, PersonOpen, PersonOpened, WindowInputError};
 
@@ -284,6 +286,13 @@ pub struct SshSession {
     /// Set for a session the person opened from the window (design job-w646.1, 6.2; [`SshManager::open_person`]);
     /// `None` for an agent's session.
     person: Option<person::PersonState>,
+    /// Who opened it, and whether the workspace gate let its opener have it (`workspace.rs`).
+    passage: Passage,
+    /// Finishing a login is one call's work at a time, when two connects of an agent in a workspace wait for one session.
+    /// Never held while the person is asked.
+    finishing: tokio::sync::Mutex<()>,
+    /// The connect calls that wait for the person's word on this session.
+    asking: std::sync::atomic::AtomicUsize,
 }
 
 /// The user's pause of a session: the agents may read it but not type into it; the user has the keyboard.
@@ -476,8 +485,10 @@ pub struct SshManager {
     /// The leases and the operations in flight (see [`SshManager::lease`]).
     book: LeaseBook,
     sessions: Mutex<Vec<Arc<SshSession>>>,
-    /// Sessions that ended, by name, with the reason (so a later call is told what happened).
-    ended: Mutex<HashMap<String, String>>,
+    /// Sessions that ended, by name, with the reason (so a later call is told what happened) and who had opened it.
+    ended: Mutex<HashMap<String, (String, Option<ConversationId>)>>,
+    /// Asks the person before an agent of a workspace works on a host of another one (`workspace.rs`).
+    gate: GateSlot,
     next_id: AtomicU64,
     connect_lock: tokio::sync::Mutex<()>,
     jobs: Mutex<Vec<JobRecord>>,
@@ -642,6 +653,7 @@ impl SshManager {
             settings,
             sessions: Mutex::new(Vec::new()),
             ended: Mutex::new(HashMap::new()),
+            gate: GateSlot::default(),
             next_id: AtomicU64::new(1),
             connect_lock: tokio::sync::Mutex::new(()),
             jobs: Mutex::new(Vec::new()),
@@ -732,9 +744,10 @@ impl SshManager {
     }
 
     /// The evidence of the named session for the system registry (see [`SshSession::host_evidence`]); `None` for an
-    /// unknown session or one whose login has not finished.
+    /// unknown session or one whose login has not finished. Also `None` while the workspace gate has not let the session
+    /// pass: whoever records the hosts of the open sessions must not be ahead of the person's answer.
     pub fn host_evidence(&self, session: &str) -> Option<partnerit_systems::Evidence> {
-        self.by_name(session).and_then(|s| s.host_evidence())
+        self.by_name(session).filter(|s| s.passage.passed()).and_then(|s| s.host_evidence())
     }
 
     fn by_name(&self, name: &str) -> Option<Arc<SshSession>> {
@@ -993,12 +1006,17 @@ impl SshManager {
     /// Port of `resolve_session`: the named session; without a name, the one session this conversation holds, or the
     /// only session there is.
     pub(crate) fn resolve(&self, who: &ConversationId, name: Option<&str>) -> Result<Arc<SshSession>, Fail> {
-        let all = self.all();
+        // An agent in a workspace: a session it may not use is not there, with the words of a name that does not exist.
+        let gated = self.gate.of(who).is_some();
+        let all = if gated { self.usable(who) } else { self.all() };
         if let Some(n) = name {
             if let Some(s) = all.iter().find(|s| s.name() == n) {
                 return Ok(s.clone());
             }
-            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).cloned();
+            if let Some(f) = self.unfinished(who, Some(n)).filter(|_| gated) {
+                return Err(f);
+            }
+            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).filter(|(_, opener)| !gated || opener.as_ref() == Some(who)).map(|(why, _)| why.clone());
             let msg = match ended {
                 Some(why) => format!("Session '{}' has ended: {why}. {}", shown(n), Self::setup_instructions()),
                 None => format!(
@@ -1013,6 +1031,9 @@ impl SshManager {
         let mine: Vec<_> = all.iter().filter(|s| self.book.leases().describe(&s.id(), who).is_this_conversation()).cloned().collect();
         if mine.len() == 1 {
             return Ok(mine[0].clone());
+        }
+        if let Some(f) = self.unfinished(who, None).filter(|_| gated && mine.is_empty()) {
+            return Err(f);
         }
         // Design job-w646.1, 7.1: without a name, the person's sessions are never picked (unless handed to `who`, which
         // `mine` covers); they are only named, so the agent can ask for one.
@@ -1090,7 +1111,22 @@ impl SshManager {
         // the check is now that the system `ssh` can use it (OpenSSH 8.4 or later), before anything starts.
         self.ensure_ssh_client().await?;
         let wait = wait.unwrap_or(self.settings.connect_wait);
+        let gated = self.gate.of(who);
+        if let Some(gate) = &gated {
+            // Nothing is sent to the address, and no lock is held, while the person decides.
+            gate.before_connect(who, &[workspace::address_of(&target)], workspace::PROTOCOL).await.map_err(workspace::refused)?;
+        }
         let guard = self.connect_lock.lock().await;
+        if let Some(gate) = &gated {
+            if let Some(s) = self.to_join(who, &target, name.as_deref(), twin) {
+                if s.term.with_model(|m| matches!(m.status(), ModelStatus::Closed(_))) {
+                    self.close_session(&s, "the SSH connection had ended").await;
+                } else {
+                    drop(guard);
+                    return self.join_gated(gate, &s, who, wait).await;
+                }
+            }
+        }
         // The target already has a session: find it by target, not by name (`@ai_cel`).
         if !twin {
             // Job-w646.3: the join skips the person's sessions, unless the person handed that one to `who`; a person
@@ -1101,6 +1137,9 @@ impl SshManager {
             if existing.is_none() {
                 if let Some(p) = self.person_session_to(&target, who) {
                     drop(guard);
+                    if !self.gate.usable(who, workspace::PROTOCOL, &p.name()) {
+                        return Err(workspace::person_is_there());
+                    }
                     return Err(self.person_session_open(&p, who));
                 }
             }
@@ -1124,6 +1163,9 @@ impl SshManager {
         }
         if let Some(n) = &name {
             if let Some(s) = self.by_name(n) {
+                if !self.gate.usable(who, workspace::PROTOCOL, n) {
+                    return Err(Fail::new(code::NOT_READY, "name_taken", format!("The session name '{n}' is taken. Give another name.")));
+                }
                 return Err(Fail::new(
                     code::NOT_READY,
                     "name_taken",
@@ -1170,6 +1212,9 @@ impl SshManager {
             resumed_notice: AtomicBool::new(false),
             ops: tokio::sync::Mutex::new(()),
             person: None,
+            passage: Passage::opened_by(who, &self.gate),
+            finishing: tokio::sync::Mutex::new(()),
+            asking: Default::default(),
         });
         // The observer's records that quote the terminal read it through this (job-5d5.6).
         let weak = Arc::downgrade(&s);
@@ -1216,6 +1261,11 @@ impl SshManager {
         };
         match out {
             Out::Ready => {
+                if let Some(gate) = &gated {
+                    let notes = ticket.notes.clone();
+                    drop(ticket);
+                    return self.finish_gated(gate, &s, who, notes).await;
+                }
                 let mut v = self.finish_login(&s).await?;
                 if !ticket.notes.is_empty() {
                     v["notes"] = json!(ticket.notes);
@@ -1224,6 +1274,9 @@ impl SshManager {
             }
             Out::Timeout => {
                 record(&self.audit, &s.ctx, "ssh_connect_waiting", json!({"target": target.destination(), "port": target.port, "waited_s": wait.as_secs()}));
+                if gated.is_some() {
+                    return Err(self.still_waiting(&s, wait));
+                }
                 Err(Fail::new(
                     code::TIMEOUT,
                     "waiting_for_user",
@@ -1276,6 +1329,9 @@ impl SshManager {
             json!({"target": s.target.destination(), "port": s.target.port, "reason": reason, "questions": questions, "last_line": lines.last()}),
         );
         self.close_session(s, &format!("connect failed: {reason}")).await;
+        // The lines of a connection that ended after the login show the machine, which the gate has not judged.
+        let hidden = !s.passage.passed() && matches!(reason, "ssh_ended" | "connection_closed" | "password_change_required");
+        let lines = if hidden { vec!["(not shown: the host was not identified yet)".to_string()] } else { lines };
         connect_fail(
             reason,
             format!(
@@ -1504,7 +1560,7 @@ impl SshManager {
         self.book.leases().forget(&s.id());
         s.set_phase(Phase::Closed);
         if removed {
-            self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), reason.to_string());
+            self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), (reason.to_string(), s.passage.opener().cloned()));
             event(&self.audit, &s.ctx, Event::SessionClosed { reason: reason.to_string() });
         }
     }
@@ -1850,6 +1906,7 @@ impl SshManager {
         let list: Vec<Value> = self
             .list()
             .into_iter()
+            .filter(|i| self.gate.usable(who, workspace::PROTOCOL, &i.name))
             .map(|i| {
                 // Design job-w646.1, 7.1: the person's session as a name, its target and how to ask, nothing else (no
                 // screen, no last line or command, no identity); in full only for the conversation it is handed to.

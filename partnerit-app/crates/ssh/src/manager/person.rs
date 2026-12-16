@@ -271,6 +271,9 @@ impl SshManager {
                 prompt_seen: AtomicBool::new(false),
                 handed_notice: AtomicBool::new(false),
             }),
+            passage: partnerit_tool_common::workspace::Passage::of_person(),
+            finishing: tokio::sync::Mutex::new(()),
+            asking: Default::default(),
         });
         let weak = Arc::downgrade(&s);
         s.ctx.set_screen(crate::audit::ScreenSource { read: Box::new(move || weak.upgrade().map(|s| s.screen_lines())), sink: self.incidents.clone(), page: super::page_lines(&s), jobs: self.job_outputs.clone() });

@@ -22,7 +22,9 @@
 //! The kinds of the link's questions: `host_key`, `su_password`, `ssh_password`, `ssh_notice` (choice `dismiss`),
 //! `rdp_certificate`, `rdp_password`, `vnc_password`, `web_<kind of the web question>`, `session_handover` (an
 //! agent's `session_request` for the person's own session, choices `grant` and `refuse`; a grant that shares earlier
-//! terminal lines comes as the command `sessions_prompt_answer` instead, `partnerit_services::handover`), `approval`
+//! terminal lines comes as the command `sessions_prompt_answer` instead, `partnerit_services::handover`),
+//! `workspace_connect` (an agent connects to a host outside its workspace, choices `allow` and `refuse`,
+//! `partnerit_services::workspace_gate`; in the queue of the hand-overs), `approval`
 //! (choices `approve` and `cancel`), and `pairing` (choices `confirm` and `decline`; asked by [`LinkUi::confirm_pairing`] when another
 //! window pairs while this one is attached). The choices of the others are those of the queue's answer command (`prompt_answer`,
 //! `rdp_prompt_answer`, `vnc_prompt_answer`, `web_prompt_answer`). The payload is the item of the queue as the event
@@ -31,7 +33,7 @@
 use partnerit_link::{Answer, CoreEnd, EventSeq};
 use partnerit_services::services::{self as svc, Decision, Services};
 use partnerit_services::ui::{QuestionQueue, UiPort, APPROVALS_EVENT};
-use partnerit_services::{handover, rdp, rdp_prompts, rt, vnc, vnc_prompts, web, web_prompts};
+use partnerit_services::{handover, rdp, rdp_prompts, rt, vnc, vnc_prompts, web, web_prompts, workspace_gate};
 use serde_json::value::RawValue;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -323,7 +325,7 @@ fn items_of(queue: QuestionQueue, view: &RawValue) -> Vec<Item> {
             QuestionQueue::Rdp => (Source::Rdp(id), if kind.contains("certificate") { "rdp_certificate" } else { "rdp_password" }.to_string()),
             QuestionQueue::Vnc => (Source::Vnc(id), "vnc_password".to_string()),
             QuestionQueue::Web => (Source::Web(id), format!("web_{kind}")),
-            QuestionQueue::Sessions => (Source::Session(id), handover::KIND.to_string()),
+            QuestionQueue::Sessions => (Source::Session(id), if kind == workspace_gate::KIND { workspace_gate::KIND } else { handover::KIND }.to_string()),
         };
         out.push(item(source, kind, &q));
     }
@@ -436,9 +438,10 @@ mod tests {
         assert_eq!(kinds, ["rdp_certificate", "rdp_password"]);
         let web = RawValue::from_string(r#"{"questions":[{"id":9,"kind":"sign_in"}]}"#.into()).unwrap();
         assert_eq!(items_of(QuestionQueue::Web, &web)[0].kind, "web_sign_in");
-        let sessions = RawValue::from_string(r#"{"questions":[{"id":11,"kind":"session_handover","session":"user-web01"}]}"#.into()).unwrap();
+        let sessions = RawValue::from_string(r#"{"questions":[{"id":11,"kind":"session_handover","session":"user-web01"},{"id":12,"kind":"workspace_connect","address":"web02.example.test:22"}]}"#.into()).unwrap();
         let asked: Vec<(Source, String, Option<String>)> = items_of(QuestionQueue::Sessions, &sessions).into_iter().map(|i| (i.source, i.kind, i.session)).collect();
-        assert_eq!(asked, vec![(Source::Session(11), "session_handover".into(), Some("user-web01".into()))]);
+        assert_eq!(asked, vec![(Source::Session(11), "session_handover".into(), Some("user-web01".into())), (Source::Session(12), "workspace_connect".into(), None)]);
+        assert_eq!(choice::<handover::HandoverChoice>("allow"), Some(handover::HandoverChoice::Allow));
         assert_eq!(choice::<handover::HandoverChoice>("grant"), Some(handover::HandoverChoice::Grant));
         assert_eq!(choice::<handover::HandoverChoice>("refuse"), Some(handover::HandoverChoice::Refuse));
         assert_eq!(choice::<partnerit_services::prompts::Choice>("text"), Some(partnerit_services::prompts::Choice::Text));

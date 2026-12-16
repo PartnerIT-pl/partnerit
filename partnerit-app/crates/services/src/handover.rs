@@ -57,7 +57,12 @@
 //! window, `selftest`, or `other`; `id` the short identifier); `purpose` (the agent's words, redacted); `inherits`
 //! (`shell` for SSH: the account, also after `su` or `sudo`, the directory and the running programs; `desktop` for RDP
 //! and VNC; `page` for web: the window says it in its own words); `share_lines_asked` (the lines the agent asked to
-//! see, 0 when none; the window's control still starts at 0); `share_lines_max`; `asked_at_ms` and `expires_at_ms`.
+//! see, 0 when none; the window's control still starts at 0); `share_lines_max`; `asked_at_ms` and `expires_at_ms`;
+//! `outside` (only when the agent runs in a workspace and the session's host is not in it:
+//! `{agent_workspace, hosts}`, [`OutsideView`]; Hand over then also lets the agent use that host until it ends).
+//!
+//! The queue also carries the questions of [`crate::workspace_gate`] (`kind` `workspace_connect`, answers `allow` and
+//! `refuse`), in one order with these.
 //!
 //! # The link
 //!
@@ -83,6 +88,7 @@ use crate::error::ApiError;
 use crate::operator::{OperatorSlot, NO_OPERATOR_TEXT, NO_OPERATOR_WINDOW};
 use crate::sessions::HolderView;
 use crate::ui::{self, QuestionQueue, UiPort};
+use crate::workspace_gate::{ConnectQuestionView, OutsideView, WindowGate};
 use partnerit_approvals::operator::AGENT_ADVICE;
 use partnerit_approvals::Operator;
 use partnerit_audit::{Context, Event, Writer};
@@ -145,12 +151,35 @@ pub struct HandoverQuestionView {
     pub share_lines_max: u32,
     pub asked_at_ms: u64,
     pub expires_at_ms: u64,
+    /// The agent's workspace and the session's host, when the host is outside it ([`crate::workspace_gate`]): a yes then
+    /// also lets the agent use the host until it ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside: Option<OutsideView>,
+}
+
+/// A question of the queue; `kind` tells them apart.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum SessionsQuestionView {
+    /// [`KIND`]
+    HandOver(HandoverQuestionView),
+    /// [`crate::workspace_gate::KIND`]
+    Connect(ConnectQuestionView),
+}
+
+impl SessionsQuestionView {
+    pub fn id(&self) -> u64 {
+        match self {
+            SessionsQuestionView::HandOver(q) => q.id,
+            SessionsQuestionView::Connect(q) => q.id,
+        }
+    }
 }
 
 /// The whole queue, as the page gets it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct HandoverPromptsView {
-    pub questions: Vec<HandoverQuestionView>,
+    pub questions: Vec<SessionsQuestionView>,
 }
 
 /// How one question ended, for the page.
@@ -170,7 +199,10 @@ pub struct HandoverOutcomeView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoverChoice {
+    /// Hand the session over.
     Grant,
+    /// Allow the host of a `workspace_connect` question.
+    Allow,
     Refuse,
 }
 
@@ -221,6 +253,8 @@ pub struct HandOver {
     ui: Arc<dyn UiPort>,
     operator: OperatorSlot,
     asker: OnceLock<Asker>,
+    /// Its questions are in this queue too. It holds this object.
+    gate: OnceLock<Weak<WindowGate>>,
     state: Mutex<State>,
 }
 
@@ -303,6 +337,7 @@ impl HandOver {
             ui,
             operator: OperatorSlot::default(),
             asker: OnceLock::new(),
+            gate: OnceLock::new(),
             state: Mutex::default(),
         })
     }
@@ -315,6 +350,31 @@ impl HandOver {
     /// Who the asking conversation is (once).
     pub fn set_asker(&self, asker: Asker) {
         let _ = self.asker.set(asker);
+    }
+
+    /// The workspace gate, whose questions join the queue (once).
+    pub(crate) fn set_gate(&self, gate: Weak<WindowGate>) {
+        let _ = self.gate.set(gate);
+    }
+
+    fn gate(&self) -> Option<Arc<WindowGate>> {
+        self.gate.get().and_then(Weak::upgrade)
+    }
+
+    pub(crate) fn operator(&self) -> &OperatorSlot {
+        &self.operator
+    }
+
+    /// The number of the next question of the queue.
+    pub(crate) fn next_id(&self) -> u64 {
+        let mut st = self.lock();
+        st.next += 1;
+        st.next
+    }
+
+    /// Who the conversation is, for a question.
+    pub(crate) fn holder(&self, who: &ConversationId, cli: Option<&'static str>) -> HolderView {
+        self.asker.get().and_then(|f| f(who)).unwrap_or_else(|| HolderView { kind: "other", id: who.short().to_string(), cli, terminal: None })
     }
 
     /// Adds a protocol's person sessions. A family added again for the same protocol replaces the earlier one.
@@ -341,10 +401,13 @@ impl HandOver {
 
     /// The queue now.
     pub fn view(&self) -> HandoverPromptsView {
-        HandoverPromptsView { questions: self.lock().open.values().map(|o| o.view.clone()).collect() }
+        let mut questions: Vec<SessionsQuestionView> = self.lock().open.values().map(|o| SessionsQuestionView::HandOver(o.view.clone())).collect();
+        questions.extend(self.gate().iter().flat_map(|g| g.questions()).map(SessionsQuestionView::Connect));
+        questions.sort_by_key(SessionsQuestionView::id);
+        HandoverPromptsView { questions }
     }
 
-    fn emit_queue(&self) {
+    pub(crate) fn emit_queue(&self) {
         let view = self.view();
         ui::questions(&*self.ui, QuestionQueue::Sessions, view);
     }
@@ -354,8 +417,15 @@ impl HandOver {
         let _ = self.audit.append(&ctx, Event::Unknown { kind: kind.into(), data });
     }
 
-    /// The person's answer to question `id`. `share_lines` only with `grant`.
+    /// The person's answer to question `id`: `grant` or `refuse` for a hand-over, `allow` or `refuse` for a
+    /// `workspace_connect`. `share_lines` only with `grant`.
     pub fn answer(&self, id: u64, choice: HandoverChoice, share_lines: Option<u32>) -> Result<(), AnswerError> {
+        if !self.lock().open.contains_key(&id) {
+            return self.gate().ok_or(AnswerError::NotFound)?.answer(id, choice, share_lines);
+        }
+        if choice == HandoverChoice::Allow {
+            return Err(AnswerError::WrongKind);
+        }
         if choice == HandoverChoice::Refuse && share_lines.is_some_and(|n| n > 0) {
             return Err(AnswerError::WrongKind);
         }
@@ -367,7 +437,7 @@ impl HandOver {
         if let Some(tx) = reply {
             let r = match choice {
                 HandoverChoice::Grant => Reply::Grant(share_lines.unwrap_or(0).min(MAX_SHARE_LINES)),
-                HandoverChoice::Refuse => Reply::Refuse,
+                HandoverChoice::Refuse | HandoverChoice::Allow => Reply::Refuse,
             };
             let _ = tx.send(r);
         }
@@ -377,6 +447,9 @@ impl HandOver {
 
     /// The window detached and no other took its place: every open question ends with `no_operator_window`.
     pub fn refuse_open(&self) {
+        if let Some(gate) = self.gate() {
+            gate.refuse_open();
+        }
         let replies: Vec<oneshot::Sender<Reply>> = std::mem::take(&mut self.lock().open).into_values().filter_map(|o| o.reply).collect();
         if replies.is_empty() {
             return;
@@ -470,7 +543,7 @@ impl HandOver {
             Err(e) => return Err(Refusal::new("handed_to_other_conversation", NOT_OWNER, format!("Session '{name}' cannot be asked for now: {e}.")).with("session", json!(name))),
         }
         self.record(who, ps.host_id.clone(), "session_handover_requested", requested);
-        let asker = self.asker.get().and_then(|f| f(who)).unwrap_or_else(|| HolderView { kind: "other", id: who.short().to_string(), cli: a.cli, terminal: None });
+        let asker = self.holder(who, a.cli);
         let asked_at_ms = now_ms();
         let view = HandoverQuestionView {
             id: 0,
@@ -487,6 +560,7 @@ impl HandOver {
             share_lines_max: if protocol == "ssh" { MAX_SHARE_LINES } else { 0 },
             asked_at_ms,
             expires_at_ms: asked_at_ms + wait.as_millis() as u64,
+            outside: self.gate().and_then(|g| g.outside_of_session(who, protocol, &name, ps.host_id.as_deref())),
         };
         let (tx, mut rx) = oneshot::channel();
         let id = {
@@ -546,6 +620,9 @@ impl HandOver {
                 Ok(h) => {
                     share_lines = n;
                     handed = Some(h);
+                    if let Some(gate) = self.gate() {
+                        gate.handed_over(who, protocol, &name, ps.host_id.as_deref(), started.elapsed());
+                    }
                     "granted"
                 }
                 Err(HandOverError::NotReady(why)) => {
@@ -849,7 +926,7 @@ mod tests {
         /// The first open question, waiting for it to appear.
         async fn question(&self) -> HandoverQuestionView {
             for _ in 0..200 {
-                if let Some(q) = self.h.view().questions.first() {
+                if let Some(SessionsQuestionView::HandOver(q)) = self.h.view().questions.first() {
                     return q.clone();
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -916,6 +993,7 @@ mod tests {
         let call = spawn(&f, &c1, args("read the log"));
         let q = f.question().await;
         assert_eq!(f.h.answer(q.id, HandoverChoice::Refuse, Some(5)), Err(AnswerError::WrongKind), "share lines only with a grant");
+        assert_eq!(f.h.answer(q.id, HandoverChoice::Allow, None), Err(AnswerError::WrongKind), "allow is for a host, not for a session");
         f.h.answer(q.id, HandoverChoice::Grant, Some(50_000)).unwrap();
         let v = call.await.unwrap().unwrap();
         assert_eq!(v["share_lines"].as_u64(), Some(u64::from(MAX_SHARE_LINES)), "clamped");
@@ -1002,7 +1080,7 @@ mod tests {
         call.await.unwrap().unwrap();
         // The other one's grant comes too late: the session went to the first.
         let q2 = f.h.view().questions[0].clone();
-        f.h.answer(q2.id, HandoverChoice::Grant, None).unwrap();
+        f.h.answer(q2.id(), HandoverChoice::Grant, None).unwrap();
         let e = other.await.unwrap().unwrap_err();
         assert_eq!(e.kind, "not_ready");
         assert_eq!(e.data["reason"], "the session was handed to another conversation meanwhile");

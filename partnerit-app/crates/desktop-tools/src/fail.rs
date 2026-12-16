@@ -54,3 +54,14 @@ impl Fail {
         v
     }
 }
+
+/// What the workspace gate said no to, as the tool's error.
+impl From<partnerit_tool_common::workspace::GateRefusal> for Fail {
+    fn from(r: partnerit_tool_common::workspace::GateRefusal) -> Fail {
+        let f = Fail::new(r.exit_code(), r.kind(), r.message.clone()).with("outcome", json!(r.outcome.as_str()));
+        if r.kind() == partnerit_approvals::operator::NO_OPERATOR_WINDOW {
+            return f.with(partnerit_approvals::operator::FIELD, json!("none"));
+        }
+        f
+    }
+}

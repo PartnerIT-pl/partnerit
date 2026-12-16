@@ -1,3 +1,638 @@
-//! The workspace gate: asks the person before an agent of one workspace connects to a host of another
-//! ([`partnerit_tool_common::workspace::WorkspaceGate`]). Not implemented yet; until it is, no agent can be started in a
-//! workspace, so nothing has to be asked.
+//! The workspace gate: asks the person before an agent of one workspace works on a host of another
+//! ([`partnerit_tool_common::workspace::WorkspaceGate`]). It helps against mistakes; an agent with its own shell can connect
+//! without it.
+//!
+//! An agent whose launch has no workspace passes everywhere, without a question, a lock or a wait.
+//!
+//! # When it asks
+//!
+//! 1. `stage: "address"`: before anything is sent, when the address belongs only to hosts outside the workspace
+//!    (`partnerit_systems::View::outside`). Names are not resolved.
+//! 2. `stage: "identity"`: after the login, when the machine is, or may be, a host outside. A machine nobody knows is
+//!    recorded in the agent's workspace there, before any observer of the connect sees it.
+//!
+//! A web session has only the first: the registry has no fingerprint of a web server's certificate. A deliberate difference
+//! from the design, which counts on one for HTTPS. The same for a VNC server that is reached directly.
+//!
+//! "Allow" lasts until the launch ends and covers the host records the question listed, for every protocol and account.
+//!
+//! # Contract with the page
+//!
+//! The questions are in the queue of `session_request` (`handover.rs`: the event `sessions-prompts`, the commands
+//! `sessions_prompts_pending` and `sessions_prompt_answer`), oldest first among the hand-overs, as [`ConnectQuestionView`].
+//! Answers: `allow` and `refuse`; `grant`, or a `shareLines` above 0, is `prompt_answer_kind`. A question leaves the queue when
+//! it is answered, after [`ANSWER_LIMIT`], when the window detaches, and when the last call that waits for it or the launch
+//! ends. Several calls of one agent for the same hosts share one question. There is no outcome event: the person sees the
+//! result in the agent's tab.
+//!
+//! [`ConnectQuestionView`] fields: `id`; `kind` `workspace_connect`; `stage`; `protocol` (`ssh`, `rdp`, `vnc`, `web`, or what
+//! the knowledge tools name, such as `kubernetes`); `address` (`host:port`, an origin; two joined with ` + ` when a VNC screen
+//! and the SSH host before it are both outside); `account` (absent when there is none); `conversation` (the full identifier);
+//! `agent` (as `asker` of a hand-over); `agent_workspace` [`WorkspaceRef`] `{id, name, path}`; `hosts` [`OutsideHost`]
+//! `{id, name, systems: [name], workspaces: [WorkspaceRef]}` (empty `workspaces`: in no workspace); `asked_at_ms` and
+//! `expires_at_ms`. The agent gets none of these names.
+//!
+//! # Audit records
+//!
+//! - `workspace_connect_requested` {stage, protocol, address, workspace, host_workspaces, hosts}: a question, or one that
+//!   nobody could be asked. The workspaces and hosts are identifiers.
+//! - `workspace_connect_answered` {stage, protocol, outcome, after_s}: how it ended ([`GateOutcome`]). Also after a hand-over
+//!   that gave the permission (`handed_over`). A call that ended while it waited is `conversation_ended`, like the end of its
+//!   agent.
+//!
+//! Both name the conversation, the user and, when there is one host, the host.
+
+use crate::handover::{AnswerError, HandOver, HandoverChoice};
+use crate::operator::{NO_OPERATOR_TEXT, NO_OPERATOR_WINDOW};
+use crate::sessions::HolderView;
+use partnerit_approvals::operator::AGENT_ADVICE;
+use partnerit_audit::{Context, Event, Writer};
+use partnerit_identity::ConversationId;
+use partnerit_kb_tools::FarEnd;
+use partnerit_systems::{AgentRegistry, Error, Evidence, Host, Observation, Recognised, Registry, View};
+use partnerit_tool_common::workspace::{Address, GateFuture, GateOutcome, GateRefusal, SessionStanding, WorkspaceGate, ANSWER_LIMIT};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
+
+/// The kind of the question in the queue and on the link.
+pub const KIND: &str = "workspace_connect";
+const REQUESTED: &str = "workspace_connect_requested";
+const ANSWERED: &str = "workspace_connect_answered";
+/// How often a waiting call looks whether its agent still runs.
+const WATCH_EVERY: Duration = Duration::from_millis(500);
+
+/// A workspace for the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkspaceRef {
+    pub id: String,
+    pub name: String,
+    /// The names from the top level down to it.
+    pub path: Vec<String>,
+}
+
+/// A host outside the agent's workspace, for the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutsideHost {
+    pub id: String,
+    pub name: String,
+    pub systems: Vec<String>,
+    /// Empty: in no workspace.
+    pub workspaces: Vec<WorkspaceRef>,
+}
+
+/// What a question about something else adds when its host is outside the agent's workspace: a hand-over, a new web origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutsideView {
+    pub agent_workspace: WorkspaceRef,
+    pub hosts: Vec<OutsideHost>,
+}
+
+/// One open question; see the module.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConnectQuestionView {
+    pub id: u64,
+    pub kind: &'static str,
+    pub stage: &'static str,
+    pub protocol: String,
+    pub address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    pub conversation: String,
+    pub agent: HolderView,
+    pub agent_workspace: WorkspaceRef,
+    pub hosts: Vec<OutsideHost>,
+    pub asked_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+/// What a session shows of its far end.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    pub standing: SessionStanding,
+    pub evidence: Option<Evidence>,
+    /// A second machine the session shows: the VNC server behind the tunnel's SSH host, or the page a web session is on now.
+    pub also: Option<String>,
+}
+
+/// The open sessions as the gate reads them.
+pub trait SessionFacts: Send + Sync {
+    fn facts(&self, protocol: &str, session: &str) -> Option<Facts>;
+}
+
+/// [`SessionFacts`] of the core's managers, held weakly: they hold the gate.
+pub struct OpenSessions {
+    pub ssh: Weak<partnerit_ssh::SshManager>,
+    pub rdp: Weak<partnerit_rdp_tools::RdpManager>,
+    pub vnc: Weak<partnerit_vnc_tools::VncManager>,
+    pub web: Weak<partnerit_web_tools::WebManager>,
+}
+
+impl SessionFacts for OpenSessions {
+    fn facts(&self, protocol: &str, session: &str) -> Option<Facts> {
+        let seen = |end: Option<FarEnd>| match end {
+            Some(FarEnd::Evidence { evidence, .. }) => Some(evidence),
+            _ => None,
+        };
+        match protocol {
+            "ssh" => {
+                let m = self.ssh.upgrade()?;
+                Some(Facts { standing: m.standing(session)?, evidence: m.evidence_for_gate(session), also: None })
+            }
+            "rdp" => {
+                let m = self.rdp.upgrade()?;
+                Some(Facts { standing: m.standing(session)?, evidence: seen(crate::kb_sources::rdp_end(&m, session)), also: None })
+            }
+            "vnc" => {
+                let m = self.vnc.upgrade()?;
+                let standing = m.standing(session)?;
+                let server = m.session(session)?.tunnel_view().and_then(|t| partnerit_systems::host_part(&t.remote)).filter(|h| !partnerit_kb_tools::sources::is_loopback(h));
+                // The SSH host of the tunnel: its key is there whatever machine the server behind it is on.
+                let key = m.session(session)?.tunnel_view().map(|t| partnerit_kb_tools::sources::vnc_far_end(Some((&t.ssh_target, "localhost:0", &t.host_fingerprints))));
+                Some(Facts { standing, evidence: seen(key), also: server })
+            }
+            "web" => {
+                let m = self.web.upgrade()?;
+                let now = m.list().into_iter().find(|s| s.name == session).map(|s| s.origin).filter(|o| !o.is_empty());
+                Some(Facts { standing: m.standing(session)?, evidence: None, also: now })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Told when the gate recorded a machine that nobody knew.
+pub type Recorded = Box<dyn Fn(&Host) + Send + Sync>;
+
+/// What the gate asks about.
+struct Wanted {
+    stage: &'static str,
+    protocol: String,
+    address: String,
+    account: Option<String>,
+    hosts: Vec<Host>,
+}
+
+struct Open {
+    view: ConnectQuestionView,
+    who: ConversationId,
+    ids: Vec<String>,
+    asked: Instant,
+    /// Every waiting call has a receiver; the last one that goes takes the question with it.
+    done: watch::Sender<Option<GateOutcome>>,
+}
+
+/// The gate of one core.
+pub struct WindowGate {
+    /// Weak: the tools it holds hold the managers, which hold the gate.
+    host: Weak<partnerit_mcp::Host>,
+    systems: Option<AgentRegistry>,
+    sessions: Box<dyn SessionFacts>,
+    handover: Arc<HandOver>,
+    audit: Arc<Writer>,
+    user: Option<String>,
+    recorded: Recorded,
+    limit: Duration,
+    open: Mutex<BTreeMap<u64, Open>>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Counts as one waiting call of a question while it lives.
+struct Waiter<'a> {
+    gate: &'a WindowGate,
+    id: u64,
+    answer: Option<watch::Receiver<Option<GateOutcome>>>,
+}
+
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        self.answer = None;
+        self.gate.settle_if(self.id, GateOutcome::ConversationEnded, |o| o.done.receiver_count() == 0);
+    }
+}
+
+impl WindowGate {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(host: &Arc<partnerit_mcp::Host>, systems: Option<Arc<Registry>>, sessions: Box<dyn SessionFacts>, handover: Arc<HandOver>, audit: Arc<Writer>, user: Option<String>, recorded: Recorded) -> Arc<WindowGate> {
+        Self::with_limit(host, systems, sessions, handover, audit, user, recorded, ANSWER_LIMIT)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_limit(host: &Arc<partnerit_mcp::Host>, systems: Option<Arc<Registry>>, sessions: Box<dyn SessionFacts>, handover: Arc<HandOver>, audit: Arc<Writer>, user: Option<String>, recorded: Recorded, limit: Duration) -> Arc<WindowGate> {
+        let gate = Arc::new(WindowGate { host: Arc::downgrade(host), systems: systems.map(AgentRegistry::new), sessions, handover, audit, user, recorded, limit, open: Mutex::default() });
+        gate.handover.set_gate(Arc::downgrade(&gate));
+        gate
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<u64, Open>> {
+        self.open.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The launch's workspace; `None`: it has none, and nothing here is about it.
+    fn workspace(&self, who: &ConversationId) -> Option<String> {
+        self.host.upgrade()?.launches().scope(who).workspace
+    }
+
+    /// The registry as the launch sees it now. `None` without a registry: nobody knows any host then.
+    fn view(&self, who: &ConversationId) -> Option<View> {
+        let scope = self.host.upgrade()?.launches().scope(who);
+        Some(self.systems.as_ref()?.view(scope.workspace.as_deref(), &scope.granted))
+    }
+
+    fn grant(&self, who: &ConversationId, ids: &[String]) -> bool {
+        self.host.upgrade().is_some_and(|h| h.launches().grant(who, ids))
+    }
+
+    fn runs(&self, who: &ConversationId) -> bool {
+        self.host.upgrade().is_some_and(|h| h.launches().cli(who).is_some())
+    }
+
+    fn record(&self, who: &ConversationId, ids: &[String], kind: &str, data: Value) {
+        let host_id = if let [one] = ids { Some(one.clone()) } else { None };
+        let ctx = Context { user_id: self.user.clone(), conversation: Some(who.clone()), host_id, ..Context::default() };
+        let _ = self.audit.append(&ctx, Event::Unknown { kind: kind.into(), data });
+    }
+
+    // ---- what the person sees
+
+    fn workspace_ref(&self, id: &str) -> WorkspaceRef {
+        let tree = self.systems.as_ref().map(|s| s.person().workspace_tree()).unwrap_or_default();
+        let live = tree.effective(id).unwrap_or(id);
+        WorkspaceRef { id: live.to_string(), name: tree.name(live).unwrap_or_default().to_string(), path: tree.path(live).into_iter().map(str::to_string).collect() }
+    }
+
+    fn shown(&self, hosts: &[Host]) -> Vec<OutsideHost> {
+        let Some(registry) = self.systems.as_ref().map(AgentRegistry::person) else { return Vec::new() };
+        let of = registry.host_workspaces();
+        hosts
+            .iter()
+            .map(|h| OutsideHost {
+                id: h.id.clone(),
+                name: h.shown_name().map(str::to_string).or_else(|| h.addresses.first().map(|a| a.address.clone())).unwrap_or_else(|| h.short_id()),
+                systems: h.systems.iter().filter_map(|s| registry.system(s)).map(|s| s.name).collect(),
+                workspaces: of.get(&h.id).into_iter().flatten().map(|w| self.workspace_ref(w)).collect(),
+            })
+            .collect()
+    }
+
+    fn outside_view(&self, who: &ConversationId, hosts: &[Host]) -> Option<OutsideView> {
+        if hosts.is_empty() {
+            return None;
+        }
+        Some(OutsideView { agent_workspace: self.workspace_ref(&self.workspace(who)?), hosts: self.shown(hosts) })
+    }
+
+    /// What the question about a web origin adds when the origin belongs to a host outside the agent's workspace. The
+    /// person's yes to it allows the origin in that session, not the host.
+    pub fn outside_of_origin(&self, who: &ConversationId, origin: &str) -> Option<OutsideView> {
+        self.workspace(who)?;
+        self.outside_view(who, &self.view(who)?.outside(origin))
+    }
+
+    /// What the hand-over question adds when the person's session is on a host outside the agent's workspace.
+    pub fn outside_of_session(&self, who: &ConversationId, protocol: &str, session: &str, host_id: Option<&str>) -> Option<OutsideView> {
+        self.workspace(who)?;
+        self.outside_view(who, &self.hosts_of_person_session(who, protocol, session, host_id))
+    }
+
+    fn hosts_of_person_session(&self, who: &ConversationId, protocol: &str, session: &str, host_id: Option<&str>) -> Vec<Host> {
+        let Some(view) = self.view(who) else { return Vec::new() };
+        let mut hosts = self.sessions.facts(protocol, session).map(|f| self.outside_now(&view, &f)).unwrap_or_default();
+        // The host the person opened it from, also when the session itself shows no identity yet.
+        let named = host_id.filter(|id| view.standing(id).is_none() && !hosts.iter().any(|h| h.id == *id));
+        hosts.extend(named.and_then(|id| self.systems.as_ref()?.person().host(id)));
+        hosts
+    }
+
+    /// The person handed a session over, which answers the agent's own request about that host: it may use the host until it
+    /// ends, also after it gave the session back.
+    pub fn handed_over(&self, who: &ConversationId, protocol: &str, session: &str, host_id: Option<&str>, after: Duration) {
+        if self.workspace(who).is_none() {
+            return;
+        }
+        if let (Some(view), Some(facts)) = (self.view(who), self.sessions.facts(protocol, session)) {
+            // The session's own recorder may be first; then the host is outside below, and granted.
+            let _ = self.record_unknown(&view, &facts);
+        }
+        let ids: Vec<String> = self.hosts_of_person_session(who, protocol, session, host_id).into_iter().map(|h| h.id).collect();
+        if !ids.is_empty() && self.grant(who, &ids) {
+            self.record(who, &ids, ANSWERED, json!({"stage": "identity", "protocol": protocol, "outcome": GateOutcome::HandedOver.as_str(), "after_s": after.as_secs()}));
+        }
+    }
+
+    // ---- the rules
+
+    /// The hosts outside that a session is, or may be, on.
+    fn outside_now(&self, view: &View, f: &Facts) -> Vec<Host> {
+        let mut hosts = match f.evidence.as_ref().map(|e| view.recognise(e)) {
+            Some(Ok(Recognised::Outside(hosts))) => hosts,
+            Some(Ok(Recognised::Visible(_) | Recognised::Unknown)) => Vec::new(),
+            Some(Ok(Recognised::Unidentified) | Err(_)) | None => view.outside(&f.standing.address),
+        };
+        for h in f.also.iter().flat_map(|a| view.outside(a)) {
+            if !hosts.iter().any(|x| x.id == h.id) {
+                hosts.push(h);
+            }
+        }
+        hosts
+    }
+
+    /// Records a machine that nobody knows in the agent's workspace. `Err`: somebody recorded it outside meanwhile.
+    fn record_unknown(&self, view: &View, f: &Facts) -> Result<(), ()> {
+        let Some(evidence) = f.evidence.as_ref().filter(|e| matches!(view.recognise(e), Ok(Recognised::Unknown))) else { return Ok(()) };
+        match view.observe(evidence) {
+            Ok(Observation::New { host }) => (self.recorded)(&host),
+            Ok(_) => {}
+            Err(Error::OutsideWorkspace) => return Err(()),
+            Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
+        }
+        Ok(())
+    }
+
+    fn may_use(&self, who: &ConversationId, protocol: &str, session: &str) -> bool {
+        if self.workspace(who).is_none() {
+            return true;
+        }
+        let Some(f) = self.sessions.facts(protocol, session) else { return false };
+        if f.standing.delegate.as_ref() == Some(who) {
+            return true;
+        }
+        if !f.standing.passed {
+            return false;
+        }
+        // A machine that is no record is the business of the agent that connected to it.
+        let own = f.standing.opener.as_ref() == Some(who);
+        let Some(view) = self.view(who) else { return own };
+        let by_address = || {
+            if !view.outside(&f.standing.address).is_empty() {
+                return Some(false);
+            }
+            let wanted = partnerit_systems::host_part(&f.standing.address);
+            let known = view.hosts().iter().any(|h| h.is_host() && h.addresses.iter().any(|a| wanted.is_some() && partnerit_systems::host_part(&a.address) == wanted));
+            known.then_some(true)
+        };
+        let known = match f.evidence.as_ref().map(|e| view.recognise(e)) {
+            Some(Ok(Recognised::Visible(_))) => Some(true),
+            Some(Ok(Recognised::Outside(_))) => Some(false),
+            Some(Ok(Recognised::Unknown)) => None,
+            Some(Ok(Recognised::Unidentified) | Err(_)) | None => by_address(),
+        };
+        // The person allowed the agent's own web session the origin it is on now.
+        let second = f.also.as_ref().filter(|_| !(own && protocol == "web"));
+        known.unwrap_or(own) && second.is_none_or(|a| view.outside(a).is_empty())
+    }
+
+    async fn check_address(&self, who: &ConversationId, to: &[Address], protocol: &str) -> Result<(), GateRefusal> {
+        if self.workspace(who).is_none() {
+            return Ok(());
+        }
+        loop {
+            let Some(view) = self.view(who) else { return Ok(()) };
+            let mut wanted = Wanted { stage: "address", protocol: protocol.into(), address: String::new(), account: None, hosts: Vec::new() };
+            for a in to {
+                let outside = view.outside(&a.target);
+                if outside.is_empty() {
+                    continue;
+                }
+                wanted.address = if wanted.address.is_empty() { a.target.clone() } else { format!("{} + {}", wanted.address, a.target) };
+                wanted.account = wanted.account.or_else(|| a.account.clone());
+                for h in outside {
+                    if !wanted.hosts.iter().any(|x| x.id == h.id) {
+                        wanted.hosts.push(h);
+                    }
+                }
+            }
+            if wanted.hosts.is_empty() {
+                return Ok(());
+            }
+            // Allowed: looked at again, for what was recorded while the person read the question.
+            self.ask(who, wanted).await?;
+        }
+    }
+
+    async fn check_identity(&self, who: &ConversationId, protocol: &str, session: &str) -> Result<(), GateRefusal> {
+        if self.workspace(who).is_none() {
+            return Ok(());
+        }
+        loop {
+            let Some(f) = self.sessions.facts(protocol, session) else {
+                return Err(GateRefusal { outcome: GateOutcome::ConversationEnded, message: "The connection ended before its host was identified.".into() });
+            };
+            let Some(view) = self.view(who).filter(|_| f.standing.delegate.as_ref() != Some(who)) else { return Ok(()) };
+            let hosts = self.outside_now(&view, &f);
+            if hosts.is_empty() {
+                if self.record_unknown(&view, &f).is_ok() {
+                    return Ok(());
+                }
+                continue;
+            }
+            self.ask(who, Wanted { stage: "identity", protocol: protocol.into(), address: f.standing.address.clone(), account: f.standing.account.clone(), hosts }).await?;
+        }
+    }
+
+    async fn check_records(&self, who: &ConversationId, protocol: &str, ids: &[String]) -> Result<(), GateRefusal> {
+        if self.workspace(who).is_none() {
+            return Ok(());
+        }
+        let (Some(view), Some(registry)) = (self.view(who), self.systems.as_ref().map(AgentRegistry::person)) else { return Ok(()) };
+        let hosts: Vec<Host> = ids.iter().filter(|id| view.standing(id).is_none()).filter_map(|id| registry.host(id)).collect();
+        let Some(first) = hosts.first() else { return Ok(()) };
+        let address = first.addresses.first().map(|a| a.address.clone()).unwrap_or_default();
+        self.ask(who, Wanted { stage: "identity", protocol: protocol.into(), address, account: None, hosts }).await
+    }
+
+    // ---- the question
+
+    /// The open questions, by their number in the queue.
+    pub(crate) fn questions(&self) -> Vec<ConnectQuestionView> {
+        self.lock().values().map(|o| o.view.clone()).collect()
+    }
+
+    /// The person's answer.
+    pub(crate) fn answer(&self, id: u64, choice: HandoverChoice, share_lines: Option<u32>) -> Result<(), AnswerError> {
+        if !self.lock().contains_key(&id) {
+            return Err(AnswerError::NotFound);
+        }
+        let outcome = match choice {
+            _ if share_lines.is_some_and(|n| n > 0) => return Err(AnswerError::WrongKind),
+            HandoverChoice::Allow => GateOutcome::Allowed,
+            HandoverChoice::Refuse => GateOutcome::Refused,
+            HandoverChoice::Grant => return Err(AnswerError::WrongKind),
+        };
+        self.settle_if(id, outcome, |_| true).then_some(()).ok_or(AnswerError::NotFound)
+    }
+
+    /// The window detached and no other took its place.
+    pub(crate) fn refuse_open(&self) {
+        let ids: Vec<u64> = self.lock().keys().copied().collect();
+        for id in ids {
+            self.settle_if(id, GateOutcome::NoOperatorWindow, |_| true);
+        }
+    }
+
+    /// Ends question `id`, once, whoever is first. The permission is in force before anybody can see that the question is
+    /// gone, so a call that comes meanwhile does not ask again.
+    fn settle_if(&self, id: u64, outcome: GateOutcome, when: impl FnOnce(&Open) -> bool) -> bool {
+        let (o, outcome) = {
+            let mut open = self.lock();
+            if !open.get(&id).is_some_and(when) {
+                return false;
+            }
+            let Some(o) = open.remove(&id) else { return false };
+            // A launch that ended takes no permission.
+            let outcome = if outcome == GateOutcome::Allowed && !self.grant(&o.who, &o.ids) { GateOutcome::ConversationEnded } else { outcome };
+            (o, outcome)
+        };
+        self.record(&o.who, &o.ids, ANSWERED, json!({"stage": o.view.stage, "protocol": o.view.protocol, "outcome": outcome.as_str(), "after_s": o.asked.elapsed().as_secs()}));
+        if outcome == GateOutcome::NoOperatorWindow {
+            self.refused_step(&o.who, &o.view.address);
+        }
+        o.done.send_replace(Some(outcome));
+        self.handover.emit_queue();
+        true
+    }
+
+    fn refused_step(&self, who: &ConversationId, address: &str) {
+        self.handover.operator().refuse(KIND, "", Some(who.as_str()), &format!("let an agent connect to {address}, a host outside its workspace"));
+    }
+
+    async fn ask(&self, who: &ConversationId, w: Wanted) -> Result<(), GateRefusal> {
+        let stage = w.stage;
+        let outcome = self.outcome(who, w).await;
+        if outcome == GateOutcome::Allowed {
+            return Ok(());
+        }
+        Err(GateRefusal { outcome, message: text(outcome, stage, self.limit) })
+    }
+
+    async fn outcome(&self, who: &ConversationId, w: Wanted) -> GateOutcome {
+        let Some(workspace) = self.workspace(who) else { return GateOutcome::Allowed };
+        if !self.runs(who) {
+            return GateOutcome::ConversationEnded;
+        }
+        let ids: Vec<String> = w.hosts.iter().map(|h| h.id.clone()).collect();
+        let hosts = self.shown(&w.hosts);
+        let mut host_workspaces: Vec<&str> = hosts.iter().flat_map(|h| &h.workspaces).map(|w| w.id.as_str()).collect();
+        host_workspaces.sort_unstable();
+        host_workspaces.dedup();
+        let requested = json!({"stage": w.stage, "protocol": w.protocol, "address": w.address, "workspace": workspace, "host_workspaces": host_workspaces, "hosts": ids});
+        if !self.handover.operator().attached() {
+            self.record(who, &ids, REQUESTED, requested);
+            self.record(who, &ids, ANSWERED, json!({"stage": w.stage, "protocol": w.protocol, "outcome": NO_OPERATOR_WINDOW, "after_s": 0}));
+            self.refused_step(who, &w.address);
+            return GateOutcome::NoOperatorWindow;
+        }
+        let agent = self.handover.holder(who, None);
+        let agent_workspace = self.workspace_ref(&workspace);
+        let (id, rx, asked, new) = {
+            let mut open = self.lock();
+            // Answered between the caller's look and now.
+            if self.view(who).is_some_and(|v| ids.iter().all(|id| v.standing(id).is_some())) {
+                return GateOutcome::Allowed;
+            }
+            // Two calls for one host: one question, and both get its answer.
+            match open.iter().find(|(_, o)| o.who == *who && ids.iter().all(|id| o.ids.contains(id))) {
+                Some((id, o)) => (*id, o.done.subscribe(), o.asked, false),
+                None => {
+                    let id = self.handover.next_id();
+                    let (done, rx) = watch::channel(None);
+                    let (asked, asked_at_ms) = (Instant::now(), now_ms());
+                    let view = ConnectQuestionView {
+                        id,
+                        kind: KIND,
+                        stage: w.stage,
+                        protocol: w.protocol,
+                        address: w.address,
+                        account: w.account,
+                        conversation: who.as_str().to_string(),
+                        agent,
+                        agent_workspace,
+                        hosts,
+                        asked_at_ms,
+                        expires_at_ms: asked_at_ms + self.limit.as_millis() as u64,
+                    };
+                    self.record(who, &ids, REQUESTED, requested);
+                    open.insert(id, Open { view, who: who.clone(), ids, asked, done });
+                    (id, rx, asked, true)
+                }
+            }
+        };
+        let mut waiter = Waiter { gate: self, id, answer: Some(rx) };
+        if new {
+            self.handover.emit_queue();
+        }
+        let deadline = tokio::time::Instant::from_std(asked + self.limit);
+        let answer = waiter.answer.as_mut().expect("set above");
+        loop {
+            if let Some(outcome) = *answer.borrow() {
+                return outcome;
+            }
+            // Also a window that detached between the look above and the question.
+            if !self.handover.operator().attached() {
+                self.settle_if(id, GateOutcome::NoOperatorWindow, |_| true);
+                continue;
+            }
+            if !self.runs(who) {
+                self.settle_if(id, GateOutcome::ConversationEnded, |_| true);
+                continue;
+            }
+            tokio::select! {
+                _ = answer.changed() => {}
+                _ = tokio::time::sleep_until(deadline) => {
+                    self.settle_if(id, GateOutcome::TimedOut, |_| true);
+                }
+                _ = tokio::time::sleep(WATCH_EVERY) => {}
+            }
+        }
+    }
+}
+
+/// What the agent reads. It names no host, system or workspace.
+fn text(outcome: GateOutcome, stage: &str, limit: Duration) -> String {
+    let (what, done) = if stage == "address" {
+        ("This address belongs to a host outside your workspace", "Nothing was connected.")
+    } else {
+        ("What you reached is outside your workspace", "You cannot use it, and a connection you opened to it was closed.")
+    };
+    match outcome {
+        GateOutcome::TimedOut => format!("{what}. The person did not answer within {} s. {done} Try again when the person is back; do not ask in a loop.", limit.as_secs()),
+        GateOutcome::NoOperatorWindow => format!("{what}, so the person has to allow it. {NO_OPERATOR_TEXT}. {done} {AGENT_ADVICE}"),
+        GateOutcome::ConversationEnded => format!("{what}. The question to the person was closed before an answer. {done}"),
+        _ => format!("{what}. The person refused to let you use it. {done} Do not ask again and do not look for another way to it; continue without it, or tell the person what you need."),
+    }
+}
+
+impl WorkspaceGate for WindowGate {
+    fn scoped(&self, who: &ConversationId) -> bool {
+        self.workspace(who).is_some()
+    }
+
+    fn before_connect(&self, who: &ConversationId, to: &[Address], protocol: &str) -> GateFuture<'_> {
+        let (who, to, protocol) = (who.clone(), to.to_vec(), protocol.to_string());
+        Box::pin(async move { self.check_address(&who, &to, &protocol).await })
+    }
+
+    fn identified(&self, who: &ConversationId, protocol: &str, session: &str) -> GateFuture<'_> {
+        let (who, protocol, session) = (who.clone(), protocol.to_string(), session.to_string());
+        Box::pin(async move { self.check_identity(&who, &protocol, &session).await })
+    }
+
+    fn usable(&self, who: &ConversationId, protocol: &str, session: &str) -> bool {
+        self.may_use(who, protocol, session)
+    }
+
+    fn records(&self, who: &ConversationId, protocol: &str, records: &[String]) -> GateFuture<'_> {
+        let (who, protocol, records) = (who.clone(), protocol.to_string(), records.to_vec());
+        Box::pin(async move { self.check_records(&who, &protocol, &records).await })
+    }
+}
+
+#[cfg(test)]
+#[path = "workspace_gate_tests.rs"]
+mod tests;

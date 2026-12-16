@@ -198,3 +198,80 @@ async fn an_approved_click_queued_first_is_sent_with_nothing_between() {
     assert!(click.iter().all(|i| *i < moved[0]), "an input came between the approved click's events: {:?}", fx.pointer.lock().unwrap());
     fx.m.end_all("test finished").await;
 }
+
+#[path = "../../../tool-common/test-support/scripted_gate.rs"]
+mod scripted_gate;
+
+/// An agent of a workspace: nothing is sent before the first answer, the session is not the agent's before the second, and a
+/// refusal or an agent that stops leaves none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_two_workspace_questions_of_a_connect() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = accepted.clone();
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = listener.accept().await.unwrap();
+            count.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(serve(s, Arc::default()));
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+    let m = VncManager::new(audit, Arc::new(NoPassword), VncSettings::default());
+    let (agent, free) = (ConversationId::external("conversation-ws-agent").unwrap(), ConversationId::external("conversation-ws-free").unwrap());
+    let weak = Arc::downgrade(&m);
+    let gate = scripted_gate::ScriptedGate::new(&agent, move |n| weak.upgrade().and_then(|m| m.standing(n)).is_some_and(|s| s.passed));
+    assert!(m.set_workspace_gate(gate.clone()));
+    let connect = |who: &ConversationId| {
+        let (m, who) = (m.clone(), who.clone());
+        tokio::spawn(async move { m.connect(&who, Some("127.0.0.1"), Some(i64::from(port)), None, None, None, None).await })
+    };
+    let gone = || async {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !m.list().is_empty() {
+            assert!(Instant::now() < until, "the session is still there");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+
+    let call = connect(&agent);
+    gate.asked(1).await;
+    settle().await;
+    assert_eq!(accepted.load(Ordering::SeqCst), 0, "nothing was sent");
+    assert_eq!(gate.calls(), [format!("connect vnc 127.0.0.1:{port}")]);
+    gate.answers(Some(false), None);
+    assert_eq!(call.await.unwrap().unwrap_err().kind, "outside_workspace");
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+
+    gate.answers(Some(true), None);
+    let call = connect(&agent);
+    gate.asked(3).await;
+    let name = m.list()[0].name.clone();
+    assert_eq!(gate.calls()[2], format!("identified vnc {name}"));
+    assert_eq!(m.sessions(&agent)["sessions"], json!([]));
+    assert!(m.move_to(&agent, Some(&name), 5, 5).await.is_err() && m.move_to(&agent, None, 5, 5).await.is_err());
+    gate.answers(Some(true), Some(false));
+    assert_eq!(call.await.unwrap().unwrap_err().kind, "outside_workspace");
+    gone().await;
+
+    gate.answers(Some(true), None);
+    let call = connect(&agent);
+    gate.asked(5).await;
+    call.abort();
+    gone().await;
+
+    gate.answers(Some(true), Some(true));
+    let v = connect(&agent).await.unwrap().unwrap_or_else(|f| panic!("connect: {} {}", f.kind, f.message));
+    m.move_to(&agent, v["session"].as_str(), 5, 5).await.unwrap_or_else(|f| panic!("{}", f.message));
+    assert_eq!(m.sessions(&agent)["sessions"].as_array().unwrap().len(), 1);
+    m.end_all("test").await;
+
+    // An agent in no workspace: the gate is not asked.
+    gate.answers(None, None);
+    let n = gate.calls().len();
+    connect(&free).await.unwrap().unwrap_or_else(|f| panic!("connect: {} {}", f.kind, f.message));
+    assert_eq!(gate.calls().len(), n);
+    m.end_all("test finished").await;
+}

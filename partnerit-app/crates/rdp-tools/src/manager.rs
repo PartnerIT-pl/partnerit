@@ -52,6 +52,7 @@ use partnerit_rdp::{
 };
 use partnerit_secrets::IncidentSink;
 use serde_json::{json, Value};
+use partnerit_tool_common::workspace::{Address, GateSlot, Passage, SessionStanding, Unanswered, WorkspaceGate, ANSWER_LIMIT};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -207,6 +208,8 @@ pub struct RdpSession {
     last_screenshot: Mutex<Option<Instant>>,
     /// The person's part of a session the person opened from the window (job-w646.5); `None` for an agent's session.
     pub(crate) person: Option<person::PersonState>,
+    /// Who opened it, and whether the workspace gate let its opener have it.
+    passage: Passage,
 }
 
 impl RdpSession {
@@ -294,7 +297,10 @@ pub struct RdpManager {
     /// The leases and the operations in flight (`partnerit_desktop_tools::lease`).
     book: LeaseBook,
     sessions: Mutex<Vec<Arc<RdpSession>>>,
-    ended: Mutex<HashMap<String, String>>,
+    /// Why a session ended, and who had opened it, by name.
+    ended: Mutex<HashMap<String, (String, Option<ConversationId>)>>,
+    /// Asks the person before an agent of a workspace works on a host of another one (`partnerit_tool_common::workspace`).
+    workspace_gate: GateSlot,
     next_id: AtomicU64,
     connect_lock: tokio::sync::Mutex<()>,
     /// The approval gate and the session's input count of each hold (`partnerit_desktop_tools::gate`).
@@ -303,6 +309,9 @@ pub struct RdpManager {
     /// Watchers of session ends, so `end_all` can wait for them.
     watchers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
+
+/// This manager's protocol, as the workspace gate names it.
+const PROTOCOL: &str = "rdp";
 
 /// How long the measurement of a held `exec` may keep the session (the gate's PowerShell limit plus the ledger).
 const MEASURE_RESERVATION: Duration = Duration::from_secs(partnerit_gate::limits::POWERSHELL_TIMEOUT.as_secs() + 30);
@@ -321,6 +330,7 @@ impl RdpManager {
             settings,
             sessions: Mutex::new(Vec::new()),
             ended: Mutex::new(HashMap::new()),
+            workspace_gate: GateSlot::default(),
             next_id: AtomicU64::new(1),
             connect_lock: tokio::sync::Mutex::new(()),
             gate: Gate::new(),
@@ -458,12 +468,14 @@ impl RdpManager {
 
     /// Port of `pick_existing`: the named session; without a name, the one this conversation holds, or the only one.
     pub(crate) fn resolve(&self, who: &ConversationId, name: Option<&str>) -> Result<Arc<RdpSession>, Fail> {
-        let all = self.all();
+        // An agent in a workspace: a session it may not use is not there, with the words of a name that does not exist.
+        let gated = self.workspace_gate.of(who).is_some();
+        let all: Vec<_> = if gated { self.all().into_iter().filter(|s| self.workspace_gate.usable(who, PROTOCOL, &s.name())).collect() } else { self.all() };
         if let Some(n) = name {
             if let Some(s) = all.iter().find(|s| s.name() == n) {
                 return Ok(s.clone());
             }
-            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).cloned();
+            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).filter(|(_, opener)| !gated || opener.as_ref() == Some(who)).map(|(why, _)| why.clone());
             let msg = match ended {
                 Some(why) => format!("RDP session '{}' has ended: {why}. {}", shown(n), Self::setup_instructions()),
                 None => format!(
@@ -618,15 +630,25 @@ impl RdpManager {
             Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
             None => default_name(&target),
         };
-        let _one = self.connect_lock.lock().await;
+        let gated = self.workspace_gate.of(who);
+        if let Some(gate) = &gated {
+            gate.before_connect(who, &[Address::new(target.label(), Some(account))], PROTOCOL).await?;
+        }
+        let one = self.connect_lock.lock().await;
         // Design job-w646.1, 7.1 and the owner's decision 2 of 2026-12-15: no session of an agent beside the person's
         // own desktop on the same server, whatever the account (a second logon takes over or blocks the person's
         // Windows session), and no twin.
         if let Some(p) = self.person_session_to(&target, who) {
+            if !self.workspace_gate.usable(who, PROTOCOL, &p.name()) {
+                return Err(Fail::new(code::NOT_OWNER, "person_session_open", "The person has a desktop of their own open on this server. NOTHING was done. Do not connect to it yourself (a second logon would take over or block the person's Windows session) and do not look for another way into it. Tell the person what you need."));
+            }
             return Err(self.person_session_open(&p, who, "tmux_rdp_connect"));
         }
         if let Some(s) = self.by_name(&name) {
             if !s.ended() {
+                if self.workspace_gate.of(who).is_some() && !self.workspace_gate.usable(who, PROTOCOL, &name) {
+                    return Err(self.taken(&s, &name, &target, who));
+                }
                 return Err(Fail::new(
                     code::BUSY,
                     "already_connected",
@@ -643,7 +665,12 @@ impl RdpManager {
         ctx.set_actor(who);
         record(&self.audit, &ctx, "rdp_connect", json!({"target": target.label(), "account": account, "domain": domain}));
         let (session, dir) = self.client_connect(&ctx, &target, account, domain, &Attempt::default()).await?;
-        let s = self.add_session(ctx, &target, account, domain, session.clone(), dir, None);
+        let s = self.add_session(ctx, &target, account, domain, session.clone(), dir, None, Passage::opened_by(who, &self.workspace_gate));
+        if let Some(gate) = &gated {
+            // No lock is held while the person decides.
+            drop(one);
+            self.identify(gate, &s, who).await?;
+        }
         let t = self.lease(&s, who, Duration::from_secs(60))?;
         let mut notes = t.notes.clone();
         let ready = session.wait_ready(self.settings.ready_wait).await;
@@ -693,6 +720,70 @@ impl RdpManager {
             v["notes"] = json!(notes);
         }
         Ok(v)
+    }
+
+    /// Sets the workspace gate (once). Sessions opened before it count as passed.
+    pub fn set_workspace_gate(&self, gate: Arc<dyn WorkspaceGate>) -> bool {
+        self.workspace_gate.set(gate)
+    }
+
+    /// The second question of an agent in a workspace: what the machine is. Until the answer the session is not the agent's;
+    /// after a refusal, or when the call ends before the answer, it is disconnected.
+    async fn identify(&self, gate: &Arc<dyn WorkspaceGate>, s: &Arc<RdpSession>, who: &ConversationId) -> Result<(), Fail> {
+        // Nobody takes the session over while the person reads the question.
+        let held = self.lease(s, who, ANSWER_LIMIT + Duration::from_secs(30))?;
+        let unanswered = {
+            let (me, s) = (self.me.clone(), s.clone());
+            Unanswered::new(move || {
+                if let (Some(m), Ok(rt)) = (me.upgrade(), tokio::runtime::Handle::try_current()) {
+                    rt.spawn(async move { m.end_unjudged(&s, "the call ended before the person answered").await });
+                }
+            })
+        };
+        let r = gate.identified(who, PROTOCOL, &s.name()).await;
+        unanswered.answered();
+        drop(held);
+        match r {
+            Ok(()) => {
+                s.passage.pass();
+                Ok(())
+            }
+            Err(r) => {
+                self.end_unjudged(s, "the person did not allow the host").await;
+                Err(r.into())
+            }
+        }
+    }
+
+    async fn end_unjudged(&self, s: &Arc<RdpSession>, why: &str) {
+        record(&self.audit, &s.ctx, "rdp_disconnect", json!({"by": "application", "reason": why}));
+        let _ = s.rdp.disconnect().await;
+        self.cleanup(s, why);
+    }
+
+    /// The name of a session that an agent in a workspace may not use. Nothing of the session is said beyond what the
+    /// agent named itself.
+    fn taken(&self, s: &RdpSession, name: &str, target: &Target, who: &ConversationId) -> Fail {
+        let text = if s.passage.opener() == Some(who) {
+            "You are already connecting to this server in another call, which waits for the person. Wait for its result.".to_string()
+        } else if s.target == *target {
+            "Another conversation has a desktop open on this server, and a second connection could take it over. NOTHING was connected. Try again later, or tell the user what you need.".to_string()
+        } else {
+            format!("The session name '{name}' is taken. Give another `name`.")
+        };
+        Fail::new(code::BUSY, "name_taken", text)
+    }
+
+    /// Who a session belongs to, for the gate.
+    pub fn standing(&self, name: &str) -> Option<SessionStanding> {
+        let s = self.by_name(name)?;
+        Some(SessionStanding {
+            opener: s.passage.opener().cloned(),
+            delegate: self.person_info(&s).and_then(|p| p.delegate),
+            passed: s.passage.passed(),
+            address: s.target.label(),
+            account: Some(s.account.clone()),
+        })
     }
 
     /// The connection itself (the drive directory, the certificate question and the password in the window), for the
@@ -760,7 +851,7 @@ impl RdpManager {
 
     /// A connected session joins the list (its end is watched from here on).
     #[allow(clippy::too_many_arguments)]
-    fn add_session(&self, ctx: Arc<RdpCtx>, target: &Target, account: &str, domain: Option<&str>, session: Arc<Session>, dir: PathBuf, person: Option<person::PersonState>) -> Arc<RdpSession> {
+    fn add_session(&self, ctx: Arc<RdpCtx>, target: &Target, account: &str, domain: Option<&str>, session: Arc<Session>, dir: PathBuf, person: Option<person::PersonState>, passage: Passage) -> Arc<RdpSession> {
         // The person's own session: its `rdp_connected` record says who opened it (design job-w646.1, 6.3).
         let extra = person.as_ref().map_or(Value::Null, |p| json!({"opened_by": "user", "by": p.by, "host_id": p.host_id, "host_differs": p.host_differs}));
         self.observer.bind_with(session.id(), ctx.clone(), extra);
@@ -780,6 +871,7 @@ impl RdpManager {
             ps_log: worker::ps_log_name(created),
             last_screenshot: Mutex::new(None),
             person,
+            passage,
         });
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
         self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
@@ -834,7 +926,7 @@ impl RdpManager {
             before != all.len()
         };
         if removed {
-            self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), reason.to_string());
+            self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), (reason.to_string(), s.passage.opener().cloned()));
         }
         let _ = std::fs::remove_dir_all(&s.share.dir);
         self.book.leases().forget(&s.id());
@@ -1039,6 +1131,7 @@ impl RdpManager {
         let list: Vec<Value> = self
             .list()
             .into_iter()
+            .filter(|i| self.workspace_gate.usable(who, PROTOCOL, &i.name))
             .map(|i| {
                 // Design job-w646.1, 7.1: the person's session as a name, its target and how to ask, nothing else (no
                 // server name, no account); in full only for the conversation it is handed to.

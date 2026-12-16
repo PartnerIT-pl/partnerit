@@ -38,6 +38,7 @@ use partnerit_web::{
     WebError, WebSession,
 };
 use serde_json::{json, Value};
+use partnerit_tool_common::workspace::{Address, GateSlot, Passage, SessionStanding, Unanswered, WorkspaceGate, ANSWER_LIMIT};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -162,6 +163,10 @@ pub struct Session {
     download_names: Mutex<HashMap<String, (String, u64)>>,
     /// The person's own session (`person.rs`, job-w646.6); `None` for an agent's session.
     person: Option<person::PersonState>,
+    /// Who opened it, and whether the workspace gate let its opener have it.
+    passage: Passage,
+    /// The origin it was opened with: what the gate judges. The person answers for every other one.
+    opened_origin: String,
     /// Questions about the page open now (a new origin, a certificate, an HTTP login): a hand-over waits for none.
     questions_open: AtomicUsize,
 }
@@ -307,6 +312,9 @@ pub enum WaitFor {
     Element { role: Option<String>, name: Option<String> },
 }
 
+/// This manager's protocol, as the workspace gate names it.
+const PROTOCOL: &str = "web";
+
 /// Who opens a session.
 enum Opener<'a> {
     Agent(&'a ConversationId),
@@ -324,7 +332,10 @@ pub struct WebManager {
     web_local: AtomicBool,
     book: LeaseBook,
     sessions: Mutex<Vec<Arc<Session>>>,
-    ended: Mutex<HashMap<String, String>>,
+    /// Why a session ended, and who had opened it, by name.
+    ended: Mutex<HashMap<String, (String, Option<ConversationId>)>>,
+    /// Asks the person before an agent of a workspace works on a host of another one (`partnerit_tool_common::workspace`).
+    workspace_gate: GateSlot,
     next_id: AtomicU64,
     open_lock: tokio::sync::Mutex<()>,
     approvals: OnceLock<Arc<Approvals>>,
@@ -419,6 +430,7 @@ impl WebManager {
             settings,
             sessions: Mutex::new(Vec::new()),
             ended: Mutex::new(HashMap::new()),
+            workspace_gate: GateSlot::default(),
             next_id: AtomicU64::new(1),
             open_lock: tokio::sync::Mutex::new(()),
             approvals: OnceLock::new(),
@@ -617,12 +629,14 @@ impl WebManager {
 
     /// The named session; without a name, the one this conversation holds, or the only one.
     fn resolve(&self, who: &ConversationId, name: Option<&str>) -> Result<Arc<Session>, Fail> {
-        let all = self.all();
+        // An agent in a workspace: a session it may not use is not there, with the words of a name that does not exist.
+        let gated = self.workspace_gate.of(who).is_some();
+        let all: Vec<_> = if gated { self.all().into_iter().filter(|s| self.workspace_gate.usable(who, PROTOCOL, &s.name())).collect() } else { self.all() };
         if let Some(n) = name {
             if let Some(s) = all.iter().find(|s| s.name() == n) {
                 return Ok(s.clone());
             }
-            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).cloned();
+            let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).filter(|(_, opener)| !gated || opener.as_ref() == Some(who)).map(|(why, _)| why.clone());
             let msg = match ended {
                 Some(why) => format!("Web session '{}' has ended: {why}. {}", shown(n), Self::setup_instructions()),
                 None => format!(
@@ -872,9 +886,16 @@ impl WebManager {
             Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
             None => default_name(url),
         };
-        let _one = self.open_lock.lock().await;
+        let gated = self.workspace_gate.of(who);
+        if let Some(gate) = &gated {
+            gate.before_connect(who, &[Address::new(origin.as_str(), None)], PROTOCOL).await?;
+        }
+        let one = self.open_lock.lock().await;
         if let Some(s) = self.by_name(&name) {
             if !s.ended() {
+                if !self.workspace_gate.usable(who, PROTOCOL, &name) {
+                    return Err(Fail::new(code::BUSY, "name_taken", format!("The session name '{name}' is taken. Give another `name`.")));
+                }
                 return Err(Fail::new(
                     code::BUSY,
                     "already_open",
@@ -884,6 +905,12 @@ impl WebManager {
             }
         }
         let s = self.start_session(&name, url, &origin, purpose, placement, Opener::Agent(who)).await?;
+        if let Some(gate) = &gated {
+            // A web page shows no identity the registry knows (it has no fingerprint of a web server's certificate), so this
+            // is the address again, for a host recorded meanwhile. Nothing was sent to the page yet.
+            drop(one);
+            self.identify(gate, &s, who).await?;
+        }
         let (web, tab) = (s.web.clone(), s.current_tab());
         let t = self.lease(&s, who, self.settings.load_wait + Duration::from_secs(30))?;
         s.ctx.note_send();
@@ -902,6 +929,55 @@ impl WebManager {
         self.after(&s, &mut v, None, None, &notes).await;
         v["next"] = json!("Take a snapshot (tmux_web_snapshot) to read the page and get the references of its elements.");
         Ok(v)
+    }
+
+    /// Sets the workspace gate (once). Sessions opened before it count as passed.
+    pub fn set_workspace_gate(&self, gate: Arc<dyn WorkspaceGate>) -> bool {
+        self.workspace_gate.set(gate)
+    }
+
+    /// The second question of an agent in a workspace: what the machine is. Until the answer the session is not the agent's;
+    /// after a refusal, or when the call ends before the answer, it is disconnected.
+    async fn identify(&self, gate: &Arc<dyn WorkspaceGate>, s: &Arc<Session>, who: &ConversationId) -> Result<(), Fail> {
+        // Nobody takes the session over while the person reads the question.
+        let held = self.lease(s, who, ANSWER_LIMIT + Duration::from_secs(30))?;
+        let unanswered = {
+            let (me, s) = (self.me.clone(), s.clone());
+            Unanswered::new(move || {
+                if let (Some(m), Ok(rt)) = (me.upgrade(), tokio::runtime::Handle::try_current()) {
+                    rt.spawn(async move { m.end_unjudged(&s, "the call ended before the person answered").await });
+                }
+            })
+        };
+        let r = gate.identified(who, PROTOCOL, &s.name()).await;
+        unanswered.answered();
+        drop(held);
+        match r {
+            Ok(()) => {
+                s.passage.pass();
+                Ok(())
+            }
+            Err(r) => {
+                self.end_unjudged(s, "the person did not allow the host").await;
+                Err(r.into())
+            }
+        }
+    }
+
+    async fn end_unjudged(&self, s: &Arc<Session>, why: &str) {
+        self.end_session(s, why).await;
+    }
+
+    /// Who a session belongs to, for the gate: `address` is the origin it was opened with.
+    pub fn standing(&self, name: &str) -> Option<SessionStanding> {
+        let s = self.by_name(name)?;
+        Some(SessionStanding {
+            opener: s.passage.opener().cloned(),
+            delegate: self.person_info(&s).and_then(|p| p.delegate),
+            passed: s.passage.passed(),
+            address: s.opened_origin.clone(),
+            account: None,
+        })
     }
 
     /// Starts the browser of a new session `name` and lists the session (no navigation yet): the agent's open, or the
@@ -981,6 +1057,11 @@ impl WebManager {
                 Opener::Agent(_) => None,
                 Opener::Person(p) => Some(person::PersonState::new(p)),
             },
+            passage: match &opener {
+                Opener::Agent(who) => Passage::opened_by(who, &self.workspace_gate),
+                Opener::Person(_) => Passage::of_person(),
+            },
+            opened_origin: origin.to_string(),
             questions_open: AtomicUsize::new(0),
         });
         let exe = web.browser().executable().clone();
@@ -1177,6 +1258,7 @@ impl WebManager {
         let _open = person::QuestionOpen::new(s);
         let q = OriginQuestion {
             session: s.name(),
+            conversation: self.book.leases().holder(&s.id()).map(|h| h.holder).or_else(|| s.passage.opener().cloned()),
             purpose: s.purpose.clone(),
             url: origin_and_path(&n.url),
             origin: n.origin.clone(),
@@ -1418,7 +1500,7 @@ impl WebManager {
             return;
         }
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).retain(|x| !Arc::ptr_eq(x, s));
-        self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), reason.to_string());
+        self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), (reason.to_string(), s.passage.opener().cloned()));
         self.book.leases().forget(&s.id());
         if let Some(t) = &s.local_token {
             self.local.forget(t);
@@ -2200,6 +2282,7 @@ impl WebManager {
         let list: Vec<Value> = self
             .list()
             .into_iter()
+            .filter(|i| self.workspace_gate.usable(who, PROTOCOL, &i.name))
             .map(|i| {
                 if let Some(row) = self.person_row(&i, who) {
                     return row;
