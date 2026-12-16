@@ -65,6 +65,8 @@ pub struct KnowledgeLayer {
     pub(crate) sources: Mutex<Vec<Arc<dyn SessionSource>>>,
     /// This core ([`KnowledgeLayer::set_core`]): the core whose sessions this layer resolves to hosts.
     pub(crate) core: OnceLock<CoreRef>,
+    /// The Kubernetes contexts of this core (see [`crate::kube`]).
+    pub(crate) kube: crate::kube::KubeState,
 }
 
 /// A session a tool call means: its protocol and name, and the source that has it (`None` for SSH).

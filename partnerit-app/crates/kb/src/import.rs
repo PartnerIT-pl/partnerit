@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use partnerit_secrets::RedactionContext;
 use serde::{Deserialize, Serialize};
 
-use crate::collect::{collector, SecretHit};
+use crate::collect::{definition, SecretHit};
 use crate::error::Result;
 use crate::kb::{clean_key, host_dir, line, placement_dir, Kb};
 use crate::access::{self, Writer};
@@ -242,8 +242,8 @@ impl Kb {
                 report.facts_known += 1;
                 continue;
             }
-            let collector_id = match collector(&f.collector) {
-                Some(def) => def.id.to_string(),
+            let collector_id = match definition(&f.collector) {
+                Some((id, _)) => id.to_string(),
                 None if is_connection_collector(&f.collector) => f.collector.clone(),
                 None => {
                     reject(&mut report.facts_rejected, &id, "the collector is not known to this build");

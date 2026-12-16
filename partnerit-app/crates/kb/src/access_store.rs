@@ -8,7 +8,7 @@ use crate::access::{binding_id, check_fact, default_id, group, is_binding_protoc
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::{invalid, Result};
 use crate::kb::{host_dir, line, new_uuid, rfc3339, ConnectionInput, ConnectionOutcome, Inner, Kb};
-use crate::model::{check_uuid, is_channel_name, Confidence, Fact, Record, Value, CONNECTION_COLLECTOR_PREFIX, MAX_CURRENT_FACTS_PER_HOST, MAX_LIST_ITEMS};
+use crate::model::{check_uuid, is_channel_name, Confidence, Fact, Gone, Record, Value, CONNECTION_COLLECTOR_PREFIX, MAX_CURRENT_FACTS_PER_HOST, MAX_LIST_ITEMS};
 use crate::store::{self, FACTS};
 
 /// What a core's discovery or check learned about one context or profile (see [`Kb::record_binding`]). A field that is
@@ -192,6 +192,43 @@ impl Kb {
         let mut inner = self.lock();
         let written = self.append_connection_facts(&mut inner, &record, protocol, &clean_command(&input.command), &at, wanted)?;
         Ok(ConnectionOutcome { id, written, refused })
+    }
+
+    /// The context or profile of a binding no longer reaches this record: the configuration file does not have it any more, or
+    /// it names another cluster now. Its collected facts become gone, so the entry shows as outdated and keeps its
+    /// history; what the person or an agent wrote about it stays. Returns whether there was anything to change.
+    pub fn binding_gone(&self, record: &str, protocol: &str, id: &str) -> Result<bool> {
+        let record = check_uuid("host identifier", record)?;
+        if !is_binding_protocol(protocol) || !valid_id(id) {
+            return Err(invalid("binding", id, "must be the id of a k8s or cloud entry"));
+        }
+        let prefix = AccessKey::entry_prefix(protocol, id);
+        let mut inner = self.lock();
+        let at = self.now();
+        let Some(state) = inner.hosts.get_mut(&record) else { return Ok(false) };
+        let gone: Vec<Gone> = state
+            .current
+            .values()
+            .filter(|f| f.key.starts_with(&prefix))
+            .map(|f| Gone { host_id: record.clone(), key: f.key.clone(), fact_id: f.id.clone(), collector: f.collector.clone(), gone_at: at.clone() })
+            .collect();
+        if gone.is_empty() {
+            return Ok(false);
+        }
+        let lines: Vec<String> = gone.iter().cloned().map(Record::Gone).map(|r| line(&r)).collect();
+        store::append_lines(&host_dir(self.root(), &record).join(FACTS), &lines)?;
+        state.records += lines.len();
+        for g in &gone {
+            if let Some(f) = state.current.remove(&g.key) {
+                state.gone.insert(g.key.clone(), (f, g.gone_at.clone()));
+            }
+        }
+        let events = gone.into_iter().map(|g| (UNASSIGNED_SYSTEM_ID.to_string(), ChangeEvent::FactGone { fact_id: g.fact_id, host_id: g.host_id, key: g.key, collector: g.collector, gone_at: g.gone_at })).collect();
+        inner.changes_pending = true;
+        self.push_changes(&mut inner, &at, events)?;
+        inner.changes_pending = false;
+        let _ = self.compact_if_due(&mut inner, &record);
+        Ok(true)
     }
 
     /// Appends the facts whose value is new, with the collector `connection.<protocol>`, and returns how many.

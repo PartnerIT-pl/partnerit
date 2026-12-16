@@ -132,6 +132,8 @@ export const AUDIT_KINDS = [
   'file_transfer',
   // kb
   'kb_collected',
+  'kb_local_command',
+  'kb_cluster_linked',
   'kb_fact_added',
   'kb_person_note_added',
   'kb_person_note_edited',

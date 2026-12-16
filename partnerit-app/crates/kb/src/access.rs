@@ -48,11 +48,13 @@ pub const BINDING_PROTOCOLS: [&str; 2] = ["k8s", "cloud"];
 const K8S_FIELDS: [&str; 12] = ["core", "config", "context", "server", "identity", "rights", "client_version", "state", "verified_at", "label", "last_used", "retired"];
 const CLOUD_FIELDS: [&str; 11] = ["core", "config", "profile", "region", "identity", "login", "state", "verified_at", "label", "last_used", "retired"];
 
-/// The states of a binding and the kinds of login of a cloud profile.
-const BINDING_STATES: [&str; 5] = ["ok", "login_expired", "unreachable", "moved", "ambiguous"];
+/// The states of a binding and the kinds of login of a cloud profile. The last check found: the cluster, as recorded; a
+/// login that no longer counts; no answer; another server in the configuration file; a cluster the registry cannot tell;
+/// a credential plugin that waits for a person; no `kubectl` on the core; an error PartnerIT does not know.
+const BINDING_STATES: [&str; 8] = ["ok", "login_expired", "unreachable", "moved", "ambiguous", "needs_person", "tool_missing", "failed"];
 const LOGINS: [&str; 6] = ["sso", "role", "instance", "static", "process", "unknown"];
-/// Longest summary of rights, in bytes.
-const MAX_RIGHTS_BYTES: usize = 300;
+/// Longest summary of rights, in bytes: a few words for each of some thirty namespaces.
+const MAX_RIGHTS_BYTES: usize = 1000;
 
 pub fn is_binding_protocol(protocol: &str) -> bool {
     BINDING_PROTOCOLS.contains(&protocol)
@@ -445,7 +447,7 @@ fn binding_value(key: &str, field: &str, value: &Value) -> Result<Value> {
             let ok = t == "cluster-admin" || (!parts.is_empty() && parts.iter().all(|p| p.split_once(':').is_some_and(|(n, r)| name(n) && !r.trim().is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric() || " ,-_*/.".contains(c)))));
             // Refused, not cut: half a list of rights would read as the whole of it.
             if !ok || t.len() > MAX_RIGHTS_BYTES {
-                return bad("must be cluster-admin or `<namespace>: <rights>; cluster: <rights>`, at most 300 bytes");
+                return bad("must be cluster-admin or `<namespace>: <rights>; cluster: <rights>`, at most 1000 bytes");
             }
             parts.join("; ")
         }
@@ -455,7 +457,7 @@ fn binding_value(key: &str, field: &str, value: &Value) -> Result<Value> {
             }
             t
         }
-        "state" => one_of(&BINDING_STATES, "must be ok, login_expired, unreachable, moved or ambiguous")?,
+        "state" => one_of(&BINDING_STATES, "must be ok, login_expired, unreachable, moved, ambiguous, needs_person, tool_missing or failed")?,
         "login" => one_of(&LOGINS, "must be sso, role, instance, static, process or unknown")?,
         "verified_at" => {
             let b = t.as_bytes();
@@ -550,7 +552,8 @@ pub struct AccessBinding {
     /// For a reader of one system reduce it with [`crate::rights_in_scope`].
     pub rights: Option<String>,
     pub client_version: Option<String>,
-    /// `ok`, `login_expired`, `unreachable`, `moved` or `ambiguous`; `None` when no check has run.
+    /// `ok`, `login_expired`, `unreachable`, `moved`, `ambiguous`, `needs_person`, `tool_missing` or `failed`; `None`
+    /// when no check has run.
     pub state: Option<String>,
     pub verified_at: Option<String>,
 }

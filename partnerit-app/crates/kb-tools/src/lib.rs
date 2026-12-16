@@ -5,6 +5,9 @@
 //!   the guard, the free prompt), visible in the terminal and recorded per command with the collector id. Only the
 //!   command's own output (the marker protocol of `partnerit-term-proto`) reaches the parser. A time budget, the freshness
 //!   window and the user's switches ([`settings`]) bound what runs.
+//! - **Kubernetes** ([`kube`], [`kube_check`]): the contexts of the core's machine, their links to the clusters of the registry,
+//!   and the collectors of a cluster. The core runs `kubectl` itself, without a shell ([`local`]): one `kb_local_command`
+//!   audit record per command, and `kb_cluster_linked` when a context is linked.
 //! - **Tools** ([`tools`]): `kb_collect`, `kb_system`, `kb_search`, `kb_note`, and `kb_fact`, with which an agent records
 //!   at once what it learned about a host's architecture during any work, kept beside the collected facts with its
 //!   source and audited as `kb_fact_added`; `kb_add_system` and `kb_add_host` ([`add`]), with which an agent adds a system
@@ -36,7 +39,10 @@ pub mod add;
 pub mod collect;
 mod connection;
 mod hook;
+pub mod kube;
+pub mod kube_check;
 mod layer;
+pub mod local;
 pub mod settings;
 pub mod sources;
 pub mod tools;
@@ -51,6 +57,8 @@ use partnerit_secrets::IncidentSink;
 use partnerit_ssh::SshManager;
 
 pub use collect::{wrapped_command, Caller, CollectReport, CollectRequest, CollectorReport, Refusal, Status, COLLECT_TOOL, PLATFORM_PROBE};
+pub use kube::{Asker, CommandRun, ContextView, Contexts, KubeSetup, LinkedContext, LinkedSystem};
+pub use kube_check::{ClusterReport, ClusterRequest, ContextCheck, Decision, LinkRequest, Linked};
 pub use layer::{KnowledgeLayer, NewHostCallback, NewSystemCallback, Options};
 pub use settings::{Effective, Settings, SettingsTarget, Switches, SETTINGS_FILE};
 pub use sources::{Connection, FarEnd, PsOutput, SessionSource, SourceFail};
@@ -85,7 +93,7 @@ pub fn register_tools_with(
     settings: Settings,
     options: Options,
 ) -> Result<Arc<KnowledgeLayer>, RegistryError> {
-    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default() });
+    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default() });
     tools::register(registry, &layer)?;
     // Without a hook the connect result is as before; a second layer does not replace the first.
     ssh.set_connect_hook(layer.clone());

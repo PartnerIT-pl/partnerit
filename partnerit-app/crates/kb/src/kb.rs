@@ -12,7 +12,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 use crate::changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::access::{self, Writer};
-use crate::collect::{collector, parse, ParseResult, SecretHit, Unparsed};
+use crate::collect::{collector, definition, parse, ParseResult, SecretHit, Unparsed};
 use crate::error::{invalid, Error, Result};
 use crate::model::{
     check_area, check_uuid, cut, fact_slot, PERSON_AUTHOR_PREFIX, AgentFact, Catalog, Confidence, Fact, Gone, Note, NoteKind, Record, Run, Subject, Target, Value, is_channel_name,
@@ -562,8 +562,16 @@ impl Kb {
     /// one appends nothing; a new value appends a fact that supersedes the old one; a complete run marks the keys of
     /// its collector it no longer reports as gone. One run is one append to the host's `facts.jsonl`.
     pub fn record(&self, host: &str, parsed: &ParseResult, exit_code: Option<i32>, collected_at: Option<OffsetDateTime>) -> Result<RunOutcome> {
+        self.record_covering(host, parsed, exit_code, collected_at, &|_| parsed.complete)
+    }
+
+    /// [`Kb::record`] for a run that looked at a part of the record: a key of the collector that is no longer reported is
+    /// gone only when `covered` says that this run looked at its place and saw all of it. A collection of a cluster reads
+    /// the namespaces of one system, or finds one of several unreadable; the others keep their facts.
+    /// `parsed.complete` then says whether the run saw everything, which decides only how fresh the facts count as.
+    pub fn record_covering(&self, host: &str, parsed: &ParseResult, exit_code: Option<i32>, collected_at: Option<OffsetDateTime>, covered: &dyn Fn(&str) -> bool) -> Result<RunOutcome> {
         let host = check_uuid("host identifier", host)?;
-        let def = collector(&parsed.collector).ok_or_else(|| Error::UnknownCollector(parsed.collector.chars().take(80).collect()))?;
+        let (collector_id, collector_command) = definition(&parsed.collector).ok_or_else(|| Error::UnknownCollector(parsed.collector.chars().take(80).collect()))?;
         let at = collected_at.map(rfc3339).unwrap_or_else(|| self.now());
         let now = self.now();
 
@@ -603,12 +611,12 @@ impl Kb {
         let mut events = Vec::new();
         let hs = inner.hosts.get(&host).cloned().unwrap_or_default();
         let system_id = UNASSIGNED_SYSTEM_ID.to_string();
-        let mut out = RunOutcome { collector: def.id.to_string(), complete: parsed.complete, truncated_values, secrets, unparsed: parsed.unparsed.clone(), ..RunOutcome::default() };
+        let mut out = RunOutcome { collector: collector_id.to_string(), complete: parsed.complete, truncated_values, secrets, unparsed: parsed.unparsed.clone(), ..RunOutcome::default() };
         let mut new_facts = Vec::new();
         let mut new_keys = 0;
         for (key, (value, confidence)) in &seen {
             let supersedes = match hs.current.get(key) {
-                Some(cur) if cur.value == *value && cur.confidence == *confidence && cur.collector == def.id => {
+                Some(cur) if cur.value == *value && cur.confidence == *confidence && cur.collector == collector_id => {
                     out.unchanged += 1;
                     continue;
                 }
@@ -632,8 +640,8 @@ impl Kb {
                 host_id: host.clone(),
                 key: key.clone(),
                 value: value.clone(),
-                collector: def.id.to_string(),
-                command: def.command.clone(),
+                collector: collector_id.to_string(),
+                command: collector_command.to_string(),
                 collected_at: at.clone(),
                 confidence: *confidence,
                 supersedes,
@@ -641,18 +649,16 @@ impl Kb {
             });
         }
         let mut gone = Vec::new();
-        if parsed.complete {
-            for (key, cur) in &hs.current {
-                if cur.collector == def.id && !seen.contains_key(key) {
-                    gone.push(Gone { host_id: host.clone(), key: key.clone(), fact_id: cur.id.clone(), collector: def.id.to_string(), gone_at: at.clone() });
-                }
+        for (key, cur) in &hs.current {
+            if cur.collector == collector_id && !seen.contains_key(key) && covered(key) {
+                gone.push(Gone { host_id: host.clone(), key: key.clone(), fact_id: cur.id.clone(), collector: collector_id.to_string(), gone_at: at.clone() });
             }
         }
         out.gone = gone.len();
         let run = Run {
             host_id: host.clone(),
-            collector: def.id.to_string(),
-            command: def.command.clone(),
+            collector: collector_id.to_string(),
+            command: collector_command.to_string(),
             collected_at: at.clone(),
             exit_code,
             complete: parsed.complete,

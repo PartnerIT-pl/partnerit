@@ -118,7 +118,7 @@ pub struct CollectorReport {
 }
 
 impl CollectorReport {
-    fn new(collector: &str, status: Status, reason: Option<String>) -> CollectorReport {
+    pub(crate) fn new(collector: &str, status: Status, reason: Option<String>) -> CollectorReport {
         CollectorReport { collector: collector.to_string(), status, reason, complete: None, added: 0, superseded: 0, unchanged: 0, gone: 0, to_confirm: 0, secrets: 0, seconds: 0.0 }
     }
 }
@@ -161,7 +161,7 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    fn new(code: impl Into<String>, message: impl Into<String>) -> Refusal {
+    pub(crate) fn new(code: impl Into<String>, message: impl Into<String>) -> Refusal {
         Refusal { code: code.into(), message: message.into() }
     }
 
@@ -408,7 +408,7 @@ impl KnowledgeLayer {
                     entry.gone = outcome.gone;
                     entry.secrets = outcome.secrets.len();
                     for s in &outcome.secrets {
-                        self.incidents.record(self.collect_incident(caller, session_key.clone(), &host, s, &c.collector));
+                        self.incidents.record(self.collect_incident(Some(&caller.conversation), &caller.call_id, session_key.clone(), &host, s, &c.collector));
                     }
                     if entry.status == Status::Run && !outcome.complete {
                         let why: Vec<String> = outcome.unparsed.iter().filter(|u| u.part == "(output)").map(|u| u.reason.clone()).collect();
@@ -484,11 +484,11 @@ impl KnowledgeLayer {
         Ok(report)
     }
 
-    fn collect_incident(&self, caller: &Caller, key: Option<String>, host: &Host, s: &partnerit_kb::SecretHit, collector: &str) -> Incident {
+    pub(crate) fn collect_incident(&self, conversation: Option<&ConversationId>, call_id: &str, key: Option<String>, host: &Host, s: &partnerit_kb::SecretHit, collector: &str) -> Incident {
         let user = self.ssh().and_then(|m| m.settings().user_id.clone());
         Incident {
             id: incident_id(),
-            who: Who { user, conversation: Some(caller.conversation.clone()) },
+            who: Who { user, conversation: conversation.cloned() },
             // The system, or the host while it has none (the rule of the SSH routes).
             // Several systems: the host's id, as the facts belong to the host and no one system is meant.
             where_: Where { system: Some(if let [only] = host.systems.as_slice() { only.clone() } else { host.id.clone() }), host: Some(host.id.clone()), session: key },
@@ -498,7 +498,7 @@ impl KnowledgeLayer {
             secret_type: s.kind.clone(),
             marker: None,
             location: Location {
-                origin: Origin::ToolCall { tool: COLLECT_TOOL.into(), call_id: caller.call_id.clone() },
+                origin: Origin::ToolCall { tool: COLLECT_TOOL.into(), call_id: call_id.to_string() },
                 field: Some(match &s.key {
                     Some(k) => format!("{collector}:{k}"),
                     None => collector.to_string(),

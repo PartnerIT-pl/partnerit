@@ -22,7 +22,7 @@ fn ssh_connection(target: &str) -> Option<Connection> {
 
 impl KnowledgeLayer {
     /// The text that names this core in `reached_from` (`<account>@<computer> (<instance>)`), and its computer.
-    fn core_label(&self) -> (String, String) {
+    pub(crate) fn core_label(&self) -> (String, String) {
         match self.core.get() {
             Some(c) => (format!("{}@{} ({})", c.account, c.host, c.instance), c.host.clone()),
             None => (String::new(), String::new()),

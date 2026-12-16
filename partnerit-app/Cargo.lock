@@ -3957,6 +3957,7 @@ dependencies = [
 name = "partnerit-kb"
 version = "0.2.6"
 dependencies = [
+ "base64 0.23.1",
  "getrandom 0.3.4",
  "partnerit-classify",
  "partnerit-patterns",
@@ -3974,6 +3975,7 @@ dependencies = [
 name = "partnerit-kb-tools"
 version = "0.2.6"
 dependencies = [
+ "libc",
  "partnerit-audit",
  "partnerit-beads",
  "partnerit-core-client",
