@@ -31,6 +31,7 @@ import CoreElsewhere from './CoreElsewhere.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
 import { delegated, heldByPerson, personApi, questionFor } from '../person-sessions'
 import { holderWords } from '../person-text'
+import DesktopEnd from './ui/DesktopEnd.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -625,12 +626,7 @@ async function giveBack(): Promise<void> {
     <p v-if="state.status === 'error' && state.error" class="term-status" data-tone="danger" role="alert">
       <Icon name="alert" /><span data-testid="desktop-error">{{ errorText(t, te, state.error) }}</span>
     </p>
-    <p v-else-if="ended && (state.code || state.reason)" class="term-status desktop-end" data-tone="neutral" role="status">
-      <Icon name="power" /><span class="desktop-end-text">
-        <span data-testid="desktop-end" :data-code="state.code ?? ''">{{ t(`desktop.end.${state.code ?? 'ended'}`) }}</span>
-        <span v-if="state.reason" class="muted" data-testid="desktop-reason">{{ t('rdp.view.reason', { reason: state.reason }) }}</span>
-      </span>
-    </p>
+    <DesktopEnd v-else-if="ended && (state.code || state.reason)" :code="state.code" :reason="state.reason" />
     <p :id="`desktop-foot-${tab.key}`" class="desktop-foot" data-testid="desktop-foot">
       <span v-if="page?.title && !ended" class="web-foot-title" data-testid="web-title">{{ page.title }}</span>
       <span v-if="state.width" data-testid="desktop-size">{{

@@ -1,0 +1,70 @@
+// Words the window puts in place of a code, and the days of the audit's Time filter, checked against the core's sources
+// and the calendar: src/secret-rules.ts, src/desktop-end.ts, src/audit-period.ts. Node reads the TypeScript files as they are.
+import { readFileSync } from 'node:fs'
+import { dayBounds } from '../src/audit-period.ts'
+import { endWords } from '../src/desktop-end.ts'
+import { kindOfRule } from '../src/secret-rules.ts'
+
+const crates = new URL('../../crates/', import.meta.url)
+const read = (path) => readFileSync(new URL(path, crates), 'utf8').replace(/\r\n/g, '\n')
+const catalogue = (l) => JSON.parse(readFileSync(new URL(`../src/locales/${l}.json`, import.meta.url), 'utf8'))
+const wrong = []
+const expect = (what, got, want) => {
+  if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`)
+}
+
+// ---- the kind of every rule of the core, and its name in both languages
+const rules = ['rules.rs', 'output.rs', 'files.rs'].map((f) => read(`secrets/src/${f}`)).join('\n')
+const own = [...rules.matchAll(/"((?:text\.secret|file\.credential)\.[a-z0-9.-]+)",\s*"([a-z0-9-]+)"/g), ...rules.matchAll(/id: "(text\.secret\.[a-z0-9.-]+)",\s*kind: "([a-z0-9-]+)"/g)]
+if (own.length < 60) wrong.push(`only ${own.length} rules were found in the core's sources: the pattern of this check no longer fits them`)
+const words = read('secrets/src/catalog/mod.rs').match(/const KINDS[^=]*= &\[([\s\S]*?)\];/)?.[1] ?? ''
+const listed = [...words.matchAll(/\("([^"]+)", "([^"]+)"\)/g)]
+if (listed.length < 10) wrong.push('the words of the catalogue were not found in the core')
+const kinds = new Set()
+for (const [, rule, kind] of own) expect(`the kind of ${rule}`, kindOfRule(rule), (kinds.add(kind), kind))
+for (const [, word, kind] of listed) expect(`the kind of a catalogue rule with "${word}"`, kindOfRule(`text.secret.catalog.demo.x${word}`), (kinds.add(kind), listed.find(([, w]) => `demo.x${word}`.includes(w))[2]))
+expect('a catalogue rule of the list "veles.secrets"', kindOfRule('text.secret.catalog.veles.secrets.demokey'), 'key')
+expect('an unknown rule', kindOfRule('text.secret.not-a-rule'), null)
+for (const l of ['en', 'pl']) for (const k of kinds) if (!catalogue(l).registry.report.secrets.kinds[k]) wrong.push(`${l}: the kind ${k} has no name`)
+
+// ---- the end of a desktop, said once
+const errors = read('rdp/src/error.rs')
+const ENDS = [
+  ['server_ended', 'the user logged off', true, { key: 'userLogoff' }],
+  ['server_ended', 'session ended by an administrator (logoff)', true, { key: 'adminLogoff' }],
+  ['server_ended', 'session disconnected by an administrator', true, { key: 'adminDisconnect' }],
+  ['server_ended', "the server's idle time limit elapsed", true, { key: 'idleTimeout' }],
+  ["server_ended", "the server's session time limit elapsed", true, { key: 'timeLimit' }],
+  ['server_ended', 'the server is shutting down', true, { key: 'shutdown' }],
+  ['server_ended', 'the server is restarting', true, { key: 'restart' }],
+  ['server_ended', 'the server ended the connection (no reason given)', true, null],
+]
+for (const [code, reason, sentence, why] of ENDS) {
+  if (!errors.includes(`"${reason}"`)) wrong.push(`crates/rdp no longer says "${reason}"`)
+  expect(`the end ${code}, "${reason}"`, endWords(code, reason), { sentence, why })
+}
+if (!errors.includes('the server stopped answering (')) wrong.push('crates/rdp no longer says "the server stopped answering"')
+expect('a lost server', endWords('network_lost', 'the server stopped answering (no reply to a probe within 30 s)'), { sentence: true, why: { key: 'notAnswering' } })
+expect('the server\'s own text', endWords('server_ended', 'ended by the server: licence expired'), { sentence: true, why: { text: 'licence expired' } })
+expect('a failure keeps its text', endWords('failed', 'protocol error: bad tag'), { sentence: true, why: { text: 'protocol error: bad tag' } })
+expect('an end from this window', endWords('client_disconnected', 'disconnected by the client'), { sentence: true, why: null })
+expect('a taken session', endWords('taken_over', 'another connection took over the session'), { sentence: true, why: null })
+expect('no reason at all', endWords(null, ''), { sentence: true, why: null })
+expect('a reason without a code', endWords(null, 'x'), { sentence: false, why: { text: 'x' } })
+for (const l of ['en', 'pl']) for (const [, , , why] of ENDS) if (why && !catalogue(l).desktop.why[why.key]) wrong.push(`${l}: desktop.why.${why.key} is missing`)
+
+// ---- yesterday is the calendar's day, 23 or 25 hours long when the clocks change
+process.env.TZ = 'Europe/Warsaw'
+const DAYS = [
+  ['an ordinary day', '2026-12-16T19:00:00Z', '2026-12-14T23:00:00.000Z', '2026-12-15T22:59:59.999Z'],
+  ['just after midnight', '2026-12-15T23:00:30Z', '2026-12-14T23:00:00.000Z', '2026-12-15T22:59:59.999Z'],
+  ['the day summer time begins', '2026-03-30T10:00:00Z', '2026-03-28T23:00:00.000Z', '2026-03-29T21:59:59.999Z'],
+  ['the day summer time ends', '2026-10-26T10:00:00Z', '2026-10-24T22:00:00.000Z', '2026-10-25T22:59:59.999Z'],
+  ['over a new year', '2027-01-01T10:00:00Z', '2026-12-30T23:00:00.000Z', '2026-12-31T22:59:59.999Z'],
+]
+for (const [what, now, from, to] of DAYS) expect(`yesterday, ${what}`, dayBounds('yesterday', new Date(now)), { from, to })
+expect('today', dayBounds('today', new Date('2026-12-16T19:00:00Z')), { from: '2026-12-15T23:00:00.000Z', to: null })
+
+for (const w of wrong) console.error(`window words: ${w}`)
+if (wrong.length) process.exit(1)
+console.log(`window words OK: ${own.length} rules and ${listed.length} words of the catalogue have a kind with a name, ${ENDS.length + 7} ends of a desktop, ${DAYS.length + 1} days`)

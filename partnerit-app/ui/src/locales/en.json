@@ -2174,6 +2174,16 @@
       "failed": "The connection failed.",
       "ended": "The session ended for no recorded reason.",
       "browser_ended": "The browser ended by itself."
+    },
+    "why": {
+      "adminDisconnect": "an administrator disconnected the session",
+      "adminLogoff": "an administrator logged the account off",
+      "userLogoff": "the user logged off",
+      "idleTimeout": "the server's time limit without activity passed",
+      "timeLimit": "the server's time limit for a session passed",
+      "shutdown": "the server is shutting down",
+      "restart": "the server is restarting",
+      "notAnswering": "the server stopped answering"
     }
   },
   "web": {

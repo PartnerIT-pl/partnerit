@@ -1571,7 +1571,7 @@ async function workspaceScenario(): Promise<void> {
     if (shownDesktop.state === 'closed') {
       if (shownDesktop.kind === 'web') D.endSession(shownDesktop.name, 'the user disconnected the session', 'client_disconnected')
       else if (shownDesktop.kind === 'vnc') D.endSession(shownDesktop.name, 'the VNC connection was closed (the stream ended)', 'connection_closed')
-      else D.endSession(shownDesktop.name, 'the server ended the session (the user logged off)', 'server_ended')
+      else D.endSession(shownDesktop.name, 'the user logged off', 'server_ended')
       sessions = sessions.filter((s) => !(s.name === shownDesktop.name && (s.kind === shownDesktop.kind || s.kind === 'tunnel')))
       void emit('sessions', sessions)
       await until(() => workspace.desktops[0]?.desktop.state.status === 'ended')

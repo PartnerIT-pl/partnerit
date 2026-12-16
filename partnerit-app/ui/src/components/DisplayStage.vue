@@ -26,6 +26,7 @@ import type { ApiError, DisplayView } from '../api'
 import type { DesktopSession } from '../desktop-session'
 import { keysOf, withKeys } from '../keyboard'
 import { errorText } from '../text'
+import DesktopEnd from './ui/DesktopEnd.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -185,12 +186,7 @@ defineExpose({ chrome, focusBar })
     <p v-if="phase === 'error' && state.error" class="term-status" data-tone="danger" role="alert">
       <Icon name="alert" /><span data-testid="display-error">{{ errorText(t, te, state.error) }}</span>
     </p>
-    <p v-else-if="phase === 'ended'" class="term-status desktop-end" data-tone="neutral" role="status">
-      <Icon name="power" /><span class="desktop-end-text">
-        <span data-testid="display-end">{{ place === 'tab' ? t('display.ended') : t('display.endedWindow') }}</span>
-        <span v-if="state.reason" class="muted">{{ t('rdp.view.reason', { reason: state.reason }) }}</span>
-      </span>
-    </p>
+    <DesktopEnd v-else-if="phase === 'ended'" :code="state.code" :reason="state.reason" :said="place === 'tab' ? t('display.ended') : t('display.endedWindow')" />
     <p v-if="place === 'tab'" :id="`${idBase}-foot`" class="desktop-foot" data-testid="display-foot">
       <span v-if="state.width" data-testid="display-size">{{
         fit.scale < 1

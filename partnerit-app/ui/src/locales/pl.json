@@ -2174,6 +2174,16 @@
       "failed": "Połączenie się nie powiodło.",
       "ended": "Sesja się zakończyła, bez zapisanego powodu.",
       "browser_ended": "Przeglądarka zakończyła się sama."
+    },
+    "why": {
+      "adminDisconnect": "administrator rozłączył sesję",
+      "adminLogoff": "administrator wylogował konto",
+      "userLogoff": "użytkownik wylogował się w sesji",
+      "idleTimeout": "minął limit czasu bezczynności ustawiony na serwerze",
+      "timeLimit": "minął limit czasu sesji ustawiony na serwerze",
+      "shutdown": "serwer się wyłącza",
+      "restart": "serwer uruchamia się ponownie",
+      "notAnswering": "serwer przestał odpowiadać"
     }
   },
   "web": {
