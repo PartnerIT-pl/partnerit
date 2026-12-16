@@ -127,6 +127,9 @@ export const AUDIT_KINDS = [
   // kb
   'kb_collected',
   'kb_fact_added',
+  'kb_host_added',
+  'kb_host_placed',
+  'kb_system_added',
   'kb_host_merged',
   // operator
   'operator_step_refused',
