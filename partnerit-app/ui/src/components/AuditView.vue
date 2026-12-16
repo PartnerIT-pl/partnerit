@@ -147,6 +147,12 @@ function clip(text: string, max = 100): string {
   return `${(space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:]+$/, '')}…`
 }
 
+/** The kind of secret a rule finds, in the incidents' words; "Secret" for a rule without a kind of its own. */
+function secretKind(rule: string): string {
+  const key = `registry.report.secrets.kinds.${kindOfRule(rule)}`
+  return te(key) ? t(key) : t('incidents.what.secret')
+}
+
 function sentence(r: AuditRecord): string | null {
   const d = r.data ?? {}
   if (isSecret(r)) {
@@ -170,6 +176,8 @@ function sentence(r: AuditRecord): string | null {
     const reason = word('reason', d.reason)
     return reason.charAt(0).toLocaleUpperCase() + reason.slice(1)
   }
+  // A secret stopped on its way: which kind it was, as its incident says. The record holds the rule only.
+  if (d.category === 'secret' && /_blocked$/.test(r.kind)) return secretKind(String(d.rule ?? ''))
   if (r.kind === 'work_mode_changed') {
     const mode = (v: unknown) => (typeof v === 'string' && te(`mode.name.${v}`) ? t(`mode.name.${v}`) : String(v ?? ''))
     return t('audit.summary.workMode', { from: mode(d.from), to: mode(d.to) })
@@ -296,7 +304,7 @@ const sessions = computed(() => {
   if (chosen && !list.some((s) => s.value === chosen)) list.unshift({ value: chosen, label: sessionLabel(chosen) })
   return list
 })
-const PERIODS: Period[] = ['', 'hour', 'today', 'week', 'range']
+const PERIODS: Period[] = ['', 'hour', 'today', 'yesterday', 'week', 'range']
 
 /** The filters behind "More filters" that are in effect, in words, each with what takes it away. */
 const more = computed(() => {

@@ -10,6 +10,7 @@ import {
   type AuditRecord,
   type AuditVerify,
 } from './api'
+import { dayBounds } from './audit-period'
 import { kbApi, type HostRow } from './kb-api'
 
 /** Records asked for in one page. */
@@ -20,7 +21,7 @@ export const POLL_MS = 1500
 const CONTINUE_LIMIT = 6
 
 /** The stretch of time that is shown: everything, up to now from a moment ago, or an exact range (`from`, `to`). */
-export type Period = '' | 'hour' | 'today' | 'week' | 'range'
+export type Period = '' | 'hour' | 'today' | 'yesterday' | 'week' | 'range'
 
 /** The filters in effect. */
 export interface Selection {
@@ -106,7 +107,8 @@ function bounds(sel: Selection): { from: string | null; to: string | null } {
     case 'hour':
       return { from: ago(HOUR_MS), to: null }
     case 'today':
-      return { from: new Date(new Date().setHours(0, 0, 0, 0)).toISOString(), to: null }
+    case 'yesterday':
+      return dayBounds(sel.period)
     case 'week':
       return { from: ago(7 * 24 * HOUR_MS), to: null }
     case 'range':

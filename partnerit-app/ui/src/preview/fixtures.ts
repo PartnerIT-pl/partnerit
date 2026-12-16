@@ -385,13 +385,13 @@ const AGENT_RECORDS: Record<number, { kind: string; data: Record<string, unknown
 const SESSION_RECORDS: Record<number, { kind: string; data: Record<string, unknown>; server: string; key: string; hostId?: string }> = {
   146: { kind: 'web_navigated', data: { session: 'ai-web-shop', url: 'https://shop.example.test/admin', cause: 'api', redirect: false, by: 'agent' }, server: 'shop.example.test', key: 'web-0000000000b1' },
   147: { kind: 'web_origin_refused', data: { session: 'ai-web-shop', origin: 'https://ads.example.test', by: 'user', cause: 'page', top_level: false, url: 'https://ads.example.test/track' }, server: 'shop.example.test', key: 'web-0000000000b1' },
-  148: { kind: 'web_input_blocked', data: { session: 'ai-web-shop', tool: 'tmux_web_type', category: 'secret', rule: 'github_token' }, server: 'shop.example.test', key: 'web-0000000000b1' },
+  148: { kind: 'web_input_blocked', data: { session: 'ai-web-shop', tool: 'tmux_web_type', category: 'secret', rule: 'text.secret.github.token' }, server: 'shop.example.test', key: 'web-0000000000b1' },
   149: { kind: 'web_crashed', data: { session: 'ai-web-shop' }, server: 'shop.example.test', key: 'web-0000000000b1' },
   150: { kind: 'rdp_person_refused', data: { session: 'ai-win-01', tool: 'tmux_rdp_click', taken_back: false, delegated: false }, server: 'win-01.example.test', key: 'rdp-0000000000c1' },
   151: { kind: 'ssh_forward_failed', data: { session: 'ai-fwd-db-01', target: 'demo-admin@db-01.example.test', port: 2222, remote: 'localhost:5432', reason: 'forward_failed', last_line: 'cannot listen to port: 5432' }, server: 'db-01.example.test:2222', key: 'ssh-0000000000a3', hostId: SERVERS[1].hostId },
   152: { kind: 'session_handover_requested', data: { session: 'user-web-shop', protocol: 'web', purpose: 'check the order page', share_lines_asked: 0 }, server: 'shop.example.test', key: 'web-0000000000b2' },
   154: { kind: 'approval_redeem_refused', data: { approval_id: 'apr-demo-0007', reason: 'session_changed' }, server: 'web-01.example.test', key: 'ssh-0000000000a1', hostId: SERVERS[0].hostId },
-  156: { kind: 'clipboard_blocked', data: { session: 'user-win-01', direction: 'to_session', category: 'secret', rule: 'aws_access_key', length: 20 }, server: 'win-01.example.test', key: 'rdp-0000000000c2' },
+  156: { kind: 'clipboard_blocked', data: { session: 'user-win-01', direction: 'to_session', category: 'secret', rule: 'text.secret.aws.secret-access-key', length: 20 }, server: 'win-01.example.test', key: 'rdp-0000000000c2' },
 }
 
 /** Records about clusters and accounts, with the data of crates/kb-tools: `host` is the registry's id of the cluster or the
@@ -439,8 +439,8 @@ function record(seq: number): AuditRecord {
   if (kind === 'ssh_command_sent') Object.assign(data, { command: 'journalctl -u demo-app -n 50' })
   if (kind === 'ssh_command_result') Object.assign(data, { exit_code: seq % 4 ? 0 : 3 })
   if (kind === 'approval_requested') Object.assign(data, { command: 'rm -rf /srv/demo-app/releases/2026-11-*', outcome: 'held' })
-  if (kind === 'ssh_command_blocked') Object.assign(data, { rule: 'secret_in_command', send: false, category: 'secret' })
-  if (kind === 'secret_detected') Object.assign(data, { rule: 'github_token', route: 'command', reached: { model: 'no', host: 'no', disk: 'no' } })
+  if (kind === 'ssh_command_blocked') Object.assign(data, { rule: 'text.secret.cmdline.password-option', send: 'run', category: 'secret' })
+  if (kind === 'secret_detected') Object.assign(data, { rule: 'text.secret.github.token', route: 'command', reached: { model: 'no', host: 'no', disk: 'no' } })
   if (kind === 'ssh_connect_failed') Object.assign(data, { target: 'demo-admin@db-01.example.test', port: 2222, reason: seq % 2 ? 'password_change_required' : 'authentication_failed', questions: 3, last_line: '' })
   if (kind === 'ssh_su') Object.assign(data, { account: 'root', host: 'web-01.example.test', purpose: 'restart demo-app', outcome: seq % 20 === 18 ? 'no_shell' : 'ok' })
   if (kind === 'tool_call_finished') Object.assign(data, { tool: 'tmux_ssh_run', call_id: `call-${seq}`, outcome: seq % 3 ? { status: 'ok' } : { status: 'error', code: 'session_ended' }, duration_ms: 412, output_bytes: 1830 })
