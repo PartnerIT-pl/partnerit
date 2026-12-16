@@ -9,6 +9,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { has } from '../../features'
 import { modalClosed } from '../../notify'
+import { watchScrollEnds } from '../../scroll-ends'
 import { focusActiveTerminal } from '../../workspace'
 
 const props = withDefaults(
@@ -33,12 +34,14 @@ const el = ref<HTMLDialogElement | null>(null)
 let opener: Element | null = null
 let leaving = false
 let pressedOutside = false
+let stopWatching: (() => void) | null = null
 
 onMounted(() => {
   const d = el.value!
   opener = document.activeElement
   if (typeof d.showModal === 'function') d.showModal()
   else d.setAttribute('open', '')
+  stopWatching = watchScrollEnds(d)
 })
 
 function onCancel(e: Event): void {
@@ -65,6 +68,7 @@ function onPointerUp(e: PointerEvent): void {
 
 onBeforeUnmount(() => {
   leaving = true
+  stopWatching?.()
   const d = el.value
   if (d?.open) d.close()
   modalClosed()

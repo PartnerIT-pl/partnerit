@@ -597,7 +597,8 @@
 }
 
 /* ---- modal dialog (ui-components/dialog): native <dialog> opened with showModal(). `display` is set only while it is
-   open, so the closed dialog stays hidden. The box never grows past the window: its body scrolls. */
+   open, so the closed dialog stays hidden. The box never grows past the window: its body scrolls, under its row of
+   actions (see "the row of actions" below). */
 .modal {
   box-sizing: border-box;
   inline-size: min(34rem, calc(100% - 2 * var(--space-4)));
@@ -632,13 +633,22 @@
 }
 
 .modal-body {
+  /* Positioned, so a visually hidden text of the content is placed and scrolled with it. Without that it made the box
+     itself scrollable, and bringing a setting into view moved the heading with Close out of the box. */
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   min-block-size: 0;
-  padding: var(--space-4) var(--space-5) var(--space-4);
+  /* No padding at the end: an engine docks a sticky row at the padding's edge, not at the box's, and the content would
+     show through under it. The room at the end belongs to the row, or to the last part of a body without one. */
+  padding: var(--space-4) var(--space-5) 0;
   overflow: auto;
   overscroll-behavior: contain;
+}
+
+.modal-body:not(:has(> .actions:not(.connect-empty-actions), > .prompt-form, > .core-register > .actions)) > :last-child {
+  margin-block-end: var(--space-4);
 }
 
 /* A long part of a dialog scrolls by itself (ui/ScrollArea.vue), so the heading, the field and the buttons stay in
@@ -649,14 +659,18 @@
   flex-direction: column;
   gap: var(--space-3);
   min-block-size: 4rem;
-  margin: calc(-1 * var(--space-1));
-  padding: var(--space-1);
+  margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-1)) 0;
+  padding: var(--space-1) var(--space-1) 0;
   overflow: auto;
   overscroll-behavior: contain;
 }
 
 .modal-scroll > * {
   flex: none;
+}
+
+.modal-scroll > :last-child {
+  margin-block-end: var(--space-1);
 }
 
 /* A dialog that has opened a second one over itself (the settings under the confirmation of a change): it stays
@@ -694,6 +708,150 @@
 .modal .actions {
   justify-content: flex-end;
   margin-block-start: var(--space-1);
+}
+
+/* ---- the row of actions: in every dialog it stays in view at the end of the box and the content scrolls under it
+   (800 x 600, 200 % text), so nobody looks for the button that answers. One rule for all: a dialog puts its content and
+   its `.actions` into `.modal-body` and chooses nothing. The row takes the body's padding as its own, so it reaches
+   the edges of the box and covers what passes under it; while nothing has to scroll it looks as if it were not docked.
+   `order` keeps the row last when an error or a count of waiting questions follows it in the markup: below a docked
+   row they would be out of view. */
+:is(.modal, .tab-question) .modal-body > .prompt-form {
+  /* A sticky row stays inside its parent's box, which has to be the whole body, not the form at the end of it. */
+  display: contents;
+}
+
+:is(.modal, .tab-question) .modal-body > .actions:not(.connect-empty-actions),
+:is(.modal, .tab-question) .modal-body > .prompt-form > .actions,
+.modal .modal-body > .core-register > .actions {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  flex: none;
+  order: 1;
+  margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-5)) 0;
+  padding: var(--space-3) var(--space-5) var(--space-4);
+  background: var(--surface);
+}
+
+/* The question of sudo inside the installation's dialog: a part of the content with an edge of its own. */
+.modal .install-sudo .modal-body > .prompt-form > .actions {
+  margin-inline: 0;
+  padding-inline: 0;
+}
+
+/* A dialog without a row of actions has its Close in the heading: the heading stays in view instead. */
+.modal-body > .modal-head:has(> .btn) {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  flex: none;
+  margin: 0 calc(-1 * var(--space-5)) calc(-1 * var(--space-2));
+  padding: var(--space-4) var(--space-5) var(--space-2);
+  background: var(--surface);
+}
+
+/* A short window (800 x 600 at 150 % text and more) has no room for a part that scrolls inside a body that scrolls:
+   the whole question scrolls as one under its buttons, with its heading, and the row is as low as its buttons allow. */
+@media (max-height: 25em) {
+  :is(.modal, .tab-question) .modal-body > .modal-scroll {
+    flex: none;
+    min-block-size: auto;
+    overflow: visible;
+  }
+
+  .modal .modal-body > .actions:not(.connect-empty-actions),
+  .modal .modal-body > .prompt-form > .actions,
+  .modal .modal-body > .core-register > .actions {
+    padding-block: var(--space-2);
+  }
+
+  .modal .install-sudo .modal-body > .prompt-form > .actions {
+    padding-inline: 0;
+  }
+
+  .tab-question {
+    inset-block-start: var(--space-1);
+    max-block-size: calc(100% - 2 * var(--space-1));
+  }
+
+  .tab-question > .prompt-question {
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-5) 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .tab-question > .prompt-question > .prompt-head {
+    padding: 0;
+  }
+
+  .tab-question > .prompt-question > .modal-body {
+    display: contents;
+  }
+
+  .tab-question .modal-body > .actions,
+  .tab-question .modal-body > .prompt-form > .actions {
+    padding-block: var(--space-2);
+  }
+}
+
+/* What a script brings into view (a section of the settings, the line of a running step, an error) stops clear of the
+   docked heading and row. Set on the targets, not as scroll-padding of the body for its end: the browser would then
+   scroll to the end whenever a button of the row is focused. */
+.modal-body:has(> .modal-head > .btn) {
+  padding-block-start: 0;
+  scroll-padding-block-start: 3.5rem;
+}
+
+.modal .modal-body :is(.core-register-busy, .install-uac, .message) {
+  scroll-margin-block-end: 5rem;
+}
+
+/* There is more below (scroll-ends.ts): the content fades out at a line, on the docked row or, where a part scrolls by
+   itself, on its own lower edge. The same sign as at the ends of the tab strip, plus the line, because the scrollbars
+   of some systems show only while one scrolls. It takes no room, so nothing moves when it comes and goes. */
+:is(.modal-body, .prompt-question)[data-more='row'] .actions::before,
+.modal-body[data-more='edge']::after,
+.modal-scroll[data-more]::after {
+  content: '';
+  box-sizing: border-box;
+  block-size: var(--space-5);
+  border-block-end: var(--border-width) solid var(--border-strong);
+  background: linear-gradient(to top, var(--surface), transparent);
+  pointer-events: none;
+}
+
+:is(.modal-body, .prompt-question)[data-more='row'] .actions::before {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 100%;
+}
+
+.modal-body .modal-scroll .actions::before,
+.modal-body .setting .actions::before {
+  content: none;
+}
+
+.modal-body[data-more='edge']::after,
+.modal-scroll[data-more]::after {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  flex: none;
+  order: 2;
+  margin: calc(-1 * (var(--space-5) + var(--space-3))) calc(-1 * var(--space-5)) 0;
+}
+
+.modal-scroll[data-more]::after {
+  margin-inline: calc(-1 * var(--space-1));
+}
+
+/* There the fade is lower, so it does not grey the only line of a question on a tab that fits. */
+@media (max-height: 25em) {
+  :is(.modal-body, .prompt-question)[data-more='row'] .actions::before {
+    block-size: var(--space-3);
+  }
 }
 
 @supports (transition-behavior: allow-discrete) {

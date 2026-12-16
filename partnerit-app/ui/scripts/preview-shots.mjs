@@ -5,7 +5,8 @@
 //
 // Usage (from partnerit-app/ui, under the memory cap):
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs [--only <substring>] [--keys <substring>] [--no-shots] [--no-keys]
-//   (--only keeps the screenshots whose name contains the text, --keys the groups of keyboard checks whose title does)
+//   (--only keeps the screenshots whose name contains the text, or one of several separated by
+//   commas, --keys the groups of keyboard checks whose title does)
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced]
 // Writes PNG files to partnerit-app/tmp/ui-preview/ (git-ignored).
 //
@@ -347,6 +348,70 @@ const LINT = `(() => {
   }
   return out
 })()`
+// A small window keeps the buttons a person needs in view: the buttons of a dialog (its row of actions and what its
+// heading carries) lie inside the visible part of its box and nothing covers them, as the dialog opens and scrolled to
+// either end; the focused field is not behind the row; and where content is out of view below, the dialog says so. The
+// controls are found by what they are, not by the style that keeps them in view, so the check does not depend on the
+// solution.
+const DIALOG_LINT = `(async () => {
+  const out = []
+  const name = (e) => e.dataset?.testid || e.id || (e.textContent || '').trim().slice(0, 28) || e.tagName
+  const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  const boxed = (e) => { const r = e.getBoundingClientRect(); return r.width > 1.5 && r.height > 1.5 && getComputedStyle(e).visibility !== 'hidden' }
+  // The uppermost dialog: the one that is painted at its own centre.
+  const modal = [...document.querySelectorAll('dialog[open]')].filter((d) => d.matches(':modal')).find((d) => {
+    const r = d.getBoundingClientRect()
+    return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('dialog') === d
+  })
+  const dialog = modal ?? [...document.querySelectorAll('.tab-question')].find(boxed)
+  if (dialog) {
+    // A row of actions that belongs to a part of the content (inside the part that scrolls, a setting, an empty state's
+    // offers) scrolls with that part.
+    const part = '.modal-scroll, .setting, .connect-empty-actions'
+    const row = [...dialog.querySelectorAll('.actions')].filter((a) => boxed(a) && !a.closest(part)).pop()
+    const buttons = row ? [...row.querySelectorAll('button')].filter(boxed) : []
+    const scroller = [...dialog.querySelectorAll('.modal-body, .prompt-question')].find((e) => /(auto|scroll)/.test(getComputedStyle(e).overflowY))
+    const seen = (where) => {
+      const d = dialog.getBoundingClientRect()
+      for (const b of buttons) {
+        const r = b.getBoundingClientRect()
+        if (r.left < d.left - 1 || r.top < d.top - 1 || r.right > d.right + 1 || r.bottom > d.bottom + 1) out.push('the dialog button ' + name(b) + ' is outside its box ' + where)
+        else if ([0.2, 0.5, 0.8].some((y) => { const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height * y); return hit !== b && !b.contains(hit) })) out.push('the dialog button ' + name(b) + ' is covered ' + where)
+      }
+    }
+    seen('as it opens')
+    for (const b of dialog.querySelectorAll('.modal-head button')) {
+      const r = b.getBoundingClientRect(), d = dialog.getBoundingClientRect()
+      if (r.top < d.top - 1 || r.bottom > d.bottom + 1) out.push('the dialog button ' + name(b) + ' is outside its box as it opens')
+    }
+    const focus = document.activeElement
+    if (row && dialog.contains(focus) && !row.contains(focus) && focus.matches('input, select, textarea, button')) {
+      const f = focus.getBoundingClientRect(), r = row.getBoundingClientRect()
+      if (f.bottom > r.top + 1 && f.top < r.bottom - 1) out.push('the focused ' + name(focus) + ' is behind the dialog buttons')
+    }
+    for (const s of dialog.querySelectorAll('.modal-body, .prompt-question, .modal-scroll')) {
+      const more = /(auto|scroll)/.test(getComputedStyle(s).overflowY) && s.scrollHeight - s.clientHeight - s.scrollTop > 4
+      if (more && !s.dataset.more) out.push('the dialog does not say that ' + name(s) + ' goes on below')
+      // Nothing shows under the buttons: while there is more below, they are at the very end of the box.
+      if (more && s === scroller && row && !row.closest('.install-sudo') && Math.abs(row.getBoundingClientRect().bottom - s.getBoundingClientRect().bottom) > 2) out.push('content shows below the dialog buttons of ' + name(s))
+      if (!more && s.dataset.more) out.push('the dialog says that ' + name(s) + ' goes on below, and it does not')
+    }
+    if (scroller && buttons.length && scroller.scrollHeight > scroller.clientHeight + 1) {
+      const at = scroller.scrollTop
+      // The question of a part of the installation scrolls with that part.
+      const whole = !row.closest('.install-sudo')
+      scroller.scrollTop = 0
+      await frame()
+      if (whole) seen('at its start')
+      scroller.scrollTop = scroller.scrollHeight
+      await frame()
+      if (whole) seen('at its end')
+      scroller.scrollTop = at
+      await frame()
+    }
+  }
+  return [...new Set(out)]
+})()`
 // The contrast of the text that is really on the page: every visible text node's colour against the background that
 // is painted under it (the nearest opaque background of an ancestor, with translucent ones blended on the way and
 // the element's own opacity applied). WCAG 2.2 limits: 4.5:1, and 3:1 for large text. This measures the pairs the
@@ -422,7 +487,7 @@ let lintFindings = 0
 const lintSeen = new Map()
 async function lint(name) {
   if (args.includes('--no-lint')) return
-  const found = (await evaluate(LINT)).filter((f) => !ALLOWED.some(([re]) => re.test(f)))
+  const found = [...(await evaluate(LINT)), ...(await evaluate(DIALOG_LINT))].filter((f) => !ALLOWED.some(([re]) => re.test(f)))
   // Forced colours are applied when the page is painted, after the values a script can read: not measured there.
   if (!name.endsWith('--forced')) for (const c of await evaluate(CONTRAST)) found.push(`low contrast: ${c}`)
   // One line per kind of finding and page: sizes and repeats of the same control are folded together.
@@ -905,6 +970,7 @@ const VARIANTS = [
   ['forced', { forced: true, dark: true }, ''],
   ['pl', {}, '&lang=pl'],
   ['pl-narrow', { width: 800, height: 600 }, '&lang=pl'],
+  ['pl-text200-narrow', { width: 800, height: 600, scale: 2 }, '&lang=pl'],
 ]
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
@@ -913,15 +979,17 @@ const CRAMPED = new Set(['sessions-control-agents', 'sessions-control-own', 'ins
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
+// Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT).
+const DIALOG = /(^|&)(dialog|connect|ask|picker|hostdialog|report|kbdelete|accessdialog)=/
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
     await setup(opts)
     for (const [view, query] of VIEWS) {
       if (variant === 'wide' && !WIDE.has(view)) continue
-      if (variant === 'text200-narrow' && !CRAMPED.has(view)) continue
+      if (variant.endsWith('text200-narrow') && !CRAMPED.has(view) && !DIALOG.test(query)) continue
       const name = `${view}--${variant}`
-      if (only && !name.includes(only)) continue
+      if (only && !only.split(',').some((part) => name.includes(part))) continue
       const tall = opts.width ? undefined : TALL[view]
       await setup(tall ? { ...opts, height: tall * (opts.scale ?? 1) } : opts)
       if (!(await openOrReport(name, query + extra))) continue

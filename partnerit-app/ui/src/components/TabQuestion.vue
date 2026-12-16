@@ -13,6 +13,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Question } from '../api'
+import { watchScrollEnds } from '../scroll-ends'
 import { askerName, lookedAt } from '../ssh-questions'
 import { focusActiveTerminal, type Tab } from '../workspace'
 import PasswordQuestion from './PasswordQuestion.vue'
@@ -46,7 +47,10 @@ function takeKeyboard(): void {
   )
 }
 
+let stopWatching: (() => void) | null = null
+
 onMounted(async () => {
+  stopWatching = watchScrollEnds(el.value!)
   props.tab.session.keyboardTo = () => body.value?.first() ?? null
   await nextTick()
   takeKeyboard()
@@ -61,6 +65,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  stopWatching?.()
   if (props.tab.session.keyboardTo) props.tab.session.keyboardTo = null
   const had = Boolean(el.value?.contains(document.activeElement))
   if (!had) return
