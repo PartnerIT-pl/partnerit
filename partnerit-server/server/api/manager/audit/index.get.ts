@@ -10,6 +10,6 @@ import { listAudit } from '../../../lib/manager/audit'
 //   total, sort, order}. `system_name` and `host_name` are the registry's names of the system and the host the row refers to; null
 //   when the registry has none or the caller may not read it (an operator reads the names of the systems they created or uploaded
 //   knowledge about, and of hosts they uploaded facts about or that are placed in such a system). `to` given as a date alone
-//   (2026-12-01) includes that whole day (UTC). `outcome` is set for tool_call_finished and for the approval records. The content of a record is
+//   (2026-12-01) includes that whole day (UTC). `outcome` is set for tool_call_finished, for the approval records and for every kind whose name says it (refused, blocked, failed, crashed, timeout, cancelled, timed_out). The content of a record is
 //   in GET /api/manager/audit/<device>/<number>.
 export default defineEventHandler((event) => manage(event, (scope) => listAudit(scope, getQuery(event))))

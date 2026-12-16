@@ -3,6 +3,7 @@
 // table of inputs (the same table as in crates/i18n/src/lib.rs). Run with `npm run check:i18n`.
 import { readFileSync } from 'node:fs'
 import { resolveLocale } from '../src/resolve-locale.mjs'
+import { auditKinds } from './audit-kinds.mjs'
 import { incidentRoutes, secretKinds } from './secret-names.mjs'
 
 const root = new URL('../src/locales/', import.meta.url)
@@ -26,6 +27,7 @@ for (const key of en) if (!pl.has(key)) fail(`key "${key}" is missing in pl.json
 for (const key of pl) if (!en.has(key)) fail(`key "${key}" is missing in en.json`)
 
 for (const route of incidentRoutes()) if (!en.has(`audit.route.${route}`)) fail(`the route "${route}" of an incident has no name (audit.route)`)
+for (const kind of auditKinds()) if (!en.has(`audit.kind.${kind}`)) fail(`the kind of audit record "${kind}" is written by the application and has no name (audit.kind)`)
 for (const kind of secretKinds()) if (!en.has(`registry.report.secrets.kinds.${kind}`)) fail(`the kind of secret "${kind}" has no name (registry.report.secrets.kinds)`)
 
 const polish = ['pl', 'pl-PL', 'pl_PL', 'pl_PL.UTF-8', 'PL_pl', 'pl_PL@euro', 'PL', 'pl.UTF-8', 'pl-Latn-PL']

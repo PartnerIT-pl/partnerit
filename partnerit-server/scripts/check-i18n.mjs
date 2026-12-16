@@ -81,15 +81,19 @@ const windowUi = new URL('../../partnerit-app/ui/', import.meta.url)
 let names = 'the names of routes and kinds of secret not compared: no partnerit-app here'
 if (existsSync(windowUi)) {
   const { incidentRoutes, secretKinds } = await import(new URL('scripts/secret-names.mjs', windowUi))
+  const { auditKinds } = await import(new URL('scripts/audit-kinds.mjs', windowUi))
   const routes = incidentRoutes()
   const kinds = secretKinds()
+  const recordKinds = auditKinds()
+  const listedKinds = /AUDIT_KINDS = \[([^\]]*)\]/.exec(readFileSync(join(base, 'app/utils/kinds.ts'), 'utf8'))?.[1] ?? ''
+  for (const kind of recordKinds) if (!listedKinds.includes(`'${kind}'`)) failures.push(`the kind of audit record "${kind}" is not in AUDIT_KINDS (app/utils/kinds.ts)`)
   const offered = /INCIDENT_ROUTES = \[([^\]]*)\]/.exec(readFileSync(join(base, 'app/utils/kinds.ts'), 'utf8'))?.[1] ?? ''
   for (const route of routes) if (!offered.includes(`'${route}'`)) failures.push(`the route "${route}" is not in INCIDENT_ROUTES (app/utils/kinds.ts)`)
   for (const [language, own] of [['en', en], ['pl', pl]]) {
     const theirs = new Map(flatten(JSON.parse(readFileSync(new URL(`src/locales/${language}.json`, windowUi), 'utf8'))))
     // The window writes a route inside a sentence, the server at the start of a cell.
     const same = (a, b) => a?.toLowerCase() === b?.toLowerCase()
-    for (const [group, windowGroup, list] of [['route', 'audit.route', routes], ['secretType', 'registry.report.secrets.kinds', kinds]]) {
+    for (const [group, windowGroup, list] of [['route', 'audit.route', routes], ['secretType', 'registry.report.secrets.kinds', kinds], ['auditKind', 'audit.kind', recordKinds]]) {
       for (const value of list) {
         const [here, there] = [own.get(`${group}.${value}`), theirs.get(`${windowGroup}.${value}`)]
         if (!here) failures.push(`"${group}.${value}" is written by the application and has no name in ${language}.json`)
@@ -97,7 +101,7 @@ if (existsSync(windowUi)) {
       }
     }
   }
-  names = `${routes.length} routes and ${kinds.length} kinds of secret named as in the window`
+  names = `${routes.length} routes, ${kinds.length} kinds of secret and ${recordKinds.length} kinds of audit record named as in the window`
 }
 
 if (failures.length > 0) {

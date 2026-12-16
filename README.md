@@ -528,7 +528,10 @@ detected. A tool output over 4 MiB is withheld from the model. The visible termi
 **Audit view.** This workstation's audit records, newest first, with filters, live updates, the raw JSON of each
 record and the verification of the hash chain. A detected secret is shown by its rule and route, never with text. A
 record of an SSH, RDP, VNC or web session names the server it is about (its host, for SSH and web also a port that is not the usual one;
-never a user name, path or query), so the log can be filtered by server; records written before 2026-12-16 name none. The
+never a user name, path or query), so the log can be filtered by server; records written before 2026-12-16 name none. Every
+kind of record the application writes has a name in English and Polish, and a record that says something was refused or
+failed has an outcome, so the filters "Refused" and "Failed" find it; `npm run check:i18n` in `partnerit-app/ui` reads the
+kinds from the Rust sources and fails when one lacks a name or an outcome. The
 records of every device are on the server's `/audit` pages, which show and filter by the same server, and the manager's
 incident report is `/incidents/report`.
 

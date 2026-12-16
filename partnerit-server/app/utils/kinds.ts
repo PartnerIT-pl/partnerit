@@ -96,6 +96,76 @@ export const AUDIT_KINDS = [
   'kb_settings_changed',
   'system_deleted',
   'tools_start_failed',
+  // The kinds below were named in job-7qhx.20; `check:i18n` reads the kinds the application writes from its sources.
+  // access
+  'access_checked',
+  'access_entry_confirmed',
+  'access_entry_retired',
+  'access_entry_set',
+  'access_probed',
+  // app
+  'app_connection_refused',
+  // approval
+  'approval_measured',
+  'approval_redeem_refused',
+  // askpass
+  'askpass_prompt',
+  // clipboard
+  'clipboard_blocked',
+  'clipboard_read',
+  'clipboard_set',
+  // core
+  'core_ended_all',
+  // display
+  'display_close',
+  'display_closed',
+  'display_input_blocked',
+  'display_opened',
+  'display_program_started',
+  // file
+  'file_transfer',
+  // kb
+  'kb_collected',
+  'kb_fact_added',
+  'kb_host_merged',
+  // operator
+  'operator_step_refused',
+  // rdp
+  'rdp_exec_refused',
+  'rdp_person_refused',
+  // session
+  'session_handed_over',
+  'session_handover_answered',
+  'session_handover_requested',
+  'session_returned',
+  'session_taken_back',
+  // ssh
+  'ssh_forward_closed',
+  'ssh_forward_failed',
+  'ssh_forward_opened',
+  'ssh_forward_start',
+  'ssh_job_result',
+  'ssh_lease_refused',
+  'ssh_paused_refused',
+  'ssh_person_refused',
+  'ssh_session_disconnected_by_user',
+  'ssh_session_paused',
+  'ssh_session_renamed',
+  'ssh_session_resumed',
+  'ssh_shell',
+  'ssh_su',
+  'ssh_terminal_clean',
+  'ssh_terminal_dirty',
+  // vnc
+  'vnc_input_blocked',
+  'vnc_person_refused',
+  // web
+  'web_host_allowed',
+  'web_host_refused',
+  'web_opened_externally',
+  'web_person_refused',
+  'web_relay_asked',
+  'web_relay_refused',
 ] as const
 
 export const AUDIT_OUTCOMES = ['ok', 'error', 'refused', 'approved', 'cancelled', 'timed_out'] as const

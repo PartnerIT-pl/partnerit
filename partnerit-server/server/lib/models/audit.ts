@@ -20,6 +20,20 @@ function serverOf(data: Record<string, unknown>): string | null {
   return isRecord(data.context) && typeof data.context.server === 'string' ? clip(data.context.server, 260) : null
 }
 
+/**
+ * The outcome of a record whose kind says it in its name (`ssh_command_blocked`, `web_origin_refused`, `rdp_connect_failed`,
+ * `web_crashed`, `web_secret_cancelled`), so that the filter "refused" finds every refusal. The window gives the same
+ * records an outcome by the same names (`scripts/audit-kinds.mjs` finds the kinds in its sources and wants one for each);
+ * what the window decides from the content of a record (an exit code, a reason) is not known here.
+ */
+export function outcomeByName(kind: string): string | null {
+  if (/(^|_)(refused|blocked|denied|rejected)(_|$)/.test(kind)) return 'refused'
+  if (/(^|_)(failed|crashed|timeout)(_|$)/.test(kind)) return 'error'
+  if (/(^|_)timed_out(_|$)/.test(kind)) return 'timed_out'
+  if (/(^|_)cancelled(_|$)/.test(kind)) return 'cancelled'
+  return null
+}
+
 export function foldAudit(item: ModelItem): AuditRow {
   const p = payloadOf(item)
   const data = isRecord(p.data) ? p.data : {}
@@ -40,7 +54,7 @@ export function foldAudit(item: ModelItem): AuditRow {
     hostRef: clip(p.host),
     sessionRef: clip(p.session),
     tool: clip(data.tool),
-    outcome: kind === 'tool_call_finished' ? outcomeStatus : kind ? (APPROVAL_OUTCOMES[kind] ?? null) : null,
+    outcome: kind === 'tool_call_finished' ? outcomeStatus : kind ? (APPROVAL_OUTCOMES[kind] ?? outcomeByName(kind)) : null,
     hash: clip(p.hash, 64),
     withheld,
     rejectedRule: item.rejectedRule,

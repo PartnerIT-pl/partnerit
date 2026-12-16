@@ -43,6 +43,9 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
     case 'rdp_connect_failed':
     case 'vnc_connect_failed':
     case 'rdp_exec_timeout':
+    case 'ssh_forward_failed':
+    case 'tools_start_failed':
+    case 'web_crashed':
       return 'failed'
     case 'rdp_worker': {
       const w = str(d.what)
@@ -72,7 +75,32 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
     case 'vnc_lease_refused':
     case 'approval_cancelled':
     case 'approval_timed_out':
+    // Every other kind that says by its name that something was refused (job-10b, job-7qhx.20): the check of
+    // `scripts/audit-kinds.mjs` finds the kinds in the Rust sources and wants each of them here and in `outcome_of`.
+    case 'app_connection_refused':
+    case 'approval_redeem_refused':
+    case 'operator_step_refused':
+    case 'clipboard_blocked':
+    case 'display_input_blocked':
+    case 'rdp_exec_refused':
+    case 'rdp_person_refused':
+    case 'ssh_person_refused':
+    case 'vnc_person_refused':
+    case 'web_person_refused':
+    case 'web_input_blocked':
+    case 'web_lease_refused':
+    case 'web_origin_refused':
+    case 'web_relay_refused':
+    case 'web_host_refused':
       return 'refused'
+    // The person's answer to a question about a secret: not entered because the question failed, or because it was
+    // cancelled, timed out or no window was there to ask.
+    case 'web_secret_cancelled':
+      return str(d.outcome) === 'failed' ? 'failed' : 'refused'
+    case 'web_secret_provided':
+    case 'web_origin_allowed':
+    case 'web_host_allowed':
+      return 'ok'
     case 'approval_requested':
       return 'held'
     case 'approval_approved':

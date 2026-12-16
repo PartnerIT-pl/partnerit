@@ -312,7 +312,30 @@ const AGENT_RECORDS: Record<number, { kind: string; data: Record<string, unknown
   155: { kind: 'agent_stopped', data: { cli: 'claude', guarded: true, ended_by: 'tab_closed', reason: 'killed', exit_code: null, signal: 9 } },
 }
 
+/** Records of kinds that the first ten do not show, with the data the application writes for them (the sources of the kinds
+ *  are named in `scripts/audit-kinds.mjs`): refusals and failures among them, so that the outcome filter has something to
+ *  find. `server` is the address the record carries; `key` the session's key. */
+const SESSION_RECORDS: Record<number, { kind: string; data: Record<string, unknown>; server: string; key: string; hostId?: string }> = {
+  146: { kind: 'web_navigated', data: { session: 'ai-web-shop', url: 'https://shop.example.test/admin', cause: 'api', redirect: false, by: 'agent' }, server: 'shop.example.test', key: 'web-0000000000b1' },
+  147: { kind: 'web_origin_refused', data: { session: 'ai-web-shop', origin: 'https://ads.example.test', by: 'user', cause: 'page', top_level: false, url: 'https://ads.example.test/track' }, server: 'shop.example.test', key: 'web-0000000000b1' },
+  148: { kind: 'web_input_blocked', data: { session: 'ai-web-shop', tool: 'tmux_web_type', category: 'secret', rule: 'github_token' }, server: 'shop.example.test', key: 'web-0000000000b1' },
+  149: { kind: 'web_crashed', data: { session: 'ai-web-shop' }, server: 'shop.example.test', key: 'web-0000000000b1' },
+  150: { kind: 'rdp_person_refused', data: { session: 'ai-win-01', tool: 'tmux_rdp_click', taken_back: false, delegated: false }, server: 'win-01.example.test', key: 'rdp-0000000000c1' },
+  151: { kind: 'ssh_forward_failed', data: { session: 'ai-fwd-db-01', target: 'demo-admin@db-01.example.test', port: 2222, remote: 'localhost:5432', reason: 'forward_failed', last_line: 'cannot listen to port: 5432' }, server: 'db-01.example.test:2222', key: 'ssh-0000000000a3', hostId: SERVERS[1].hostId },
+  152: { kind: 'session_handover_requested', data: { session: 'user-web-shop', protocol: 'web', purpose: 'check the order page', share_lines_asked: 0 }, server: 'shop.example.test', key: 'web-0000000000b2' },
+  154: { kind: 'approval_redeem_refused', data: { approval_id: 'apr-demo-0007', reason: 'session_changed' }, server: 'web-01.example.test', key: 'ssh-0000000000a1', hostId: SERVERS[0].hostId },
+  156: { kind: 'clipboard_blocked', data: { session: 'user-win-01', direction: 'to_session', category: 'secret', rule: 'aws_access_key', length: 20 }, server: 'win-01.example.test', key: 'rdp-0000000000c2' },
+}
+
 function record(seq: number): AuditRecord {
+  const sess = SESSION_RECORDS[seq]
+  if (sess) {
+    return {
+      v: 1, seq, prev: `fakehash${String(seq - 1).padStart(4, '0')}`, ts: iso((200 - seq) * 47_000), device: 'device-fake-01', user: ACCOUNT,
+      conversation: seq % 2 ? 'conv-demo-0001' : null, system: null, host: sess.hostId ?? null, session: sess.key, kind: sess.kind,
+      data: { ...sess.data, context: { server: sess.server } }, hash: `fakehash${String(seq).padStart(4, '0')}`,
+    }
+  }
   const special = AGENT_RECORDS[seq]
   const kind = special?.kind ?? KINDS[seq % KINDS.length]
   const data: Record<string, unknown> = special ? { ...special.data } : { session: seq % 3 ? 'ssh-1' : 'ssh-2' }
@@ -346,8 +369,12 @@ export const auditFacets: AuditFacets = {
     { name: 'ssh-1', named: true, keys: ['ssh-0000000000a1'] },
     { name: 'ssh-2', named: true, keys: ['ssh-0000000000a2'] },
   ],
-  servers: SERVERS.map((s, i) => ({ server: s.address, host_ids: [s.hostId], last: iso(60_000 + i * 120_000), records: i ? 53 : 107 })),
-  kinds: KINDS.map((kind) => ({ kind, count: 16 })),
+  servers: [
+    ...SERVERS.map((s, i) => ({ server: s.address, host_ids: [s.hostId], last: iso(60_000 + i * 120_000), records: i ? 53 : 107 })),
+    { server: 'shop.example.test', host_ids: [], last: iso(300_000), records: 4 },
+    { server: 'win-01.example.test', host_ids: [], last: iso(400_000), records: 2 },
+  ],
+  kinds: [...KINDS.map((kind) => ({ kind, count: 16 })), ...Object.values(SESSION_RECORDS).map((r) => ({ kind: r.kind, count: 1 }))],
 }
 
 // ---- incidents
