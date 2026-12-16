@@ -331,7 +331,7 @@ export async function webCase(k: WebKit): Promise<void> {
     if (site !== secure) throw new Error(`the site reads "${site}", expected ${secure}`)
     const fingerprint = byId('web-prompt-fingerprint')?.textContent?.trim() ?? ''
     if (!/[0-9A-Fa-f:]{20,}|SHA256/.test(fingerprint)) throw new Error(`the fingerprint reads "${fingerprint}"`)
-    await waitFor('Reject to have the keyboard', () => document.activeElement === byId('web-prompt-reject'), 3000)
+    await waitFor('Refuse to have the keyboard', () => document.activeElement === byId('web-prompt-reject'), 3000)
     byId('web-prompt-accept')!.click()
     await waitFor('the question to close', () => !byId('web-prompt'), 10000)
     await agree('the HTTPS page in web_tabs, the strip and the address', (t) => t.tabs.find((x) => x.tab === t.active)?.url.startsWith(`${secure}/widgets`) === true)

@@ -261,7 +261,7 @@ async function addFound(i: number): Promise<void> {
 }
 function add(): void {
   close()
-  openEntryDialog(props.hostId, null)
+  openEntryDialog(props.hostId, null, null, true)
 }
 function ask(): void {
   close()
@@ -319,7 +319,7 @@ function ask(): void {
         <ul v-if="ways.suggestions.length" class="kb-placement-list" data-testid="connect-suggestions">
           <li v-for="(s, i) in ways.suggestions" :key="`${s.protocol}:${s.id}`" class="kb-placement">
             <span class="kb-placement-name"><Icon :name="ICON[s.protocol] ?? 'server'" /><span>{{ t('connect.suggest.line', { protocol: protocolName(t, s.protocol), target: `${s.address}:${s.port}`, detail: s.detail }) }}</span></span>
-            <button type="button" class="btn btn-sm btn-primary" data-testid="connect-suggestion-add" @click="addFound(i)"><Icon name="plus" />{{ t('connect.suggest.add') }}</button>
+            <button type="button" class="btn btn-sm" data-testid="connect-suggestion-add" @click="addFound(i)"><Icon name="plus" />{{ t('connect.suggest.add') }}</button>
           </li>
         </ul>
         <div v-if="probeChoices.length > 1" class="access-via" data-testid="connect-probe-via-field">

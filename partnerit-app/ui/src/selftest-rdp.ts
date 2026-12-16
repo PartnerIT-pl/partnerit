@@ -2,7 +2,7 @@
 // it. Started with the stored login, against the local xrdp container of tests/xrdp (tests/e2e-window.sh passes it in
 // PARTNERIT_SELFTEST_RDP_TARGET/PORT/PASSWORD as `tester@127.0.0.1`, its port and the image's visibly fake password),
 // free (no agent): through the test-only direct call an agent connects; the page answers the certificate question
-// (Reject has the keyboard, Trust is clicked) and the password question (the account shown, the password typed into
+// (Refuse has the keyboard, Trust is clicked) and the password question (the account shown, the password typed into
 // the field and in nothing the page keeps); the sessions panel shows the RDP row; "Show" opens the desktop in a
 // tab, which draws and acknowledges the stream while the agents have control, and sends nothing the user types then
 // (Rust refuses it too); "Take control" gives the user the control (bar, tab mark, row), F7, F8 and F9 typed into the
@@ -56,14 +56,14 @@ export async function rdpCase(k: RdpKit): Promise<void> {
     await k.waitForAsync('the RDP layer', () => api.rdpPromptsPending().then(() => true, () => false), 20000)
   })
 
-  await step('an agent connects: the certificate question opens with Reject focused, and Trust is chosen', async () => {
+  await step('an agent connects: the certificate question opens with Refuse focused, and Trust is chosen', async () => {
     pending = k.call('tmux_rdp_connect', { host, port: target.port, account })
     const d = await waitFor('the certificate question', () => {
       const p = byId('rdp-prompt')
       return p && p.dataset.kind === 'certificate_unknown' ? p : null
     }, 30000)
     const reject = byId('rdp-prompt-reject')
-    await waitFor('Reject to have the keyboard', () => document.activeElement === reject, 3000)
+    await waitFor('Refuse to have the keyboard', () => document.activeElement === reject, 3000)
     const fingerprint = byId('rdp-prompt-fingerprint')?.textContent?.trim() ?? ''
     if (!fingerprint) throw new Error('no fingerprint is shown')
     if (d.querySelectorAll('input').length !== 0) throw new Error('the certificate question has a text field')

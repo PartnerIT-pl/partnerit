@@ -40,6 +40,7 @@
 //                         of ssh. agent: the Claude Code conversation (its tab is tab 2); view: the session ssh-2 (its
 //                         view is tab 4). Without it the question has no open tab and the workspace dialog shows it
 //                         (ssh-questions.ts). With another tab=… shown, the tab is marked and a notification offers it
+//   asker=person          with person=1: the person's own SSH session user-web01 (its tab: persontab=ssh)
 //   asker=conversation    the question names an agent conversation whose tab is not open: the workspace dialog
 //   dialog=settings|mode-confirm|mode-restarting  the settings, the question before a change of the work mode, and
 //                         what is shown after the confirmation (also with screen=login)
@@ -76,7 +77,7 @@
 //   outcome=ok|failed|refused|held  with view=audit: that outcome chosen in the filter and applied
 //   empty=1               no session, no agent, no incident, an empty audit log
 //   status=network        a failed login renewal in the status bar
-//   dialog=rdp-unknown|rdp-changed|rdp-password  a question of an RDP connection (a certificate, the password)
+//   dialog=rdp-unknown|rdp-changed|rdp-vouched|rdp-password  a question of an RDP connection (a certificate, the password)
 //   desktop=agent|user|closed  the desktop of the RDP session ai-win-app01 in a tab of its own, shown: the agents have
 //                         control, the user has control, or the session has just ended
 //   holds=rdp             one command held from an RDP session
@@ -507,7 +508,7 @@ const accessMock = accessPreview(q, {
  * agent conversation with no open tab. */
 function placed(v: PromptsView, asker: string | null = q.get('asker')): PromptsView {
   const by = () =>
-    asker === 'agent' ? { conversation: 'conv-demo-0001' } : asker === 'view' ? { session: 'ssh-2' } : asker === 'conversation' ? { conversation: 'conv-demo-0042f9c1-7d1e' } : {}
+    asker === 'agent' ? { conversation: 'conv-demo-0001' } : asker === 'view' ? { session: 'ssh-2' } : asker === 'person' ? { session: 'user-web01' } : asker === 'conversation' ? { conversation: 'conv-demo-0042f9c1-7d1e' } : {}
   return { questions: v.questions.map((x) => ({ ...x, ...by() })), notices: v.notices.map((n) => ({ ...n, ...by() })) }
 }
 let prompts = placed(F.prompts(dialog === 'again' ? 'password' : dialog && dialog in F.questions ? dialog : null))

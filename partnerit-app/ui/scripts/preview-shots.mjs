@@ -612,6 +612,8 @@ const VIEWS = [
   ['prompt-tab-agent', 'tab=2&dialog=password&asker=agent'],
   ['prompt-tab-away', 'tab=1&dialog=password&asker=agent'],
   ['prompt-tab-view', 'tab=4&dialog=hostkey&asker=view'],
+  ['prompt-tab-person', 'person=1&persontab=ssh&dialog=password&asker=person'],
+  ['rdp-vouched', 'dialog=rdp-vouched'],
   ['prompt-conversation', 'dialog=password&asker=conversation'],
   ['toast-notice-agent', 'tab=1&toast=notice&asker=agent'],
   // RDP (work package 2.3): the questions of a connection, the desktop view in its three states, the panel's rows, the
@@ -1028,7 +1030,7 @@ const VARIANTS = [
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
+const CRAMPED = new Set(['approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal','terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
@@ -1198,6 +1200,7 @@ const KEYS = {
   Home: [36, 'Home'],
   End: [35, 'End'],
   PageDown: [34, 'PageDown'],
+  PageUp: [33, 'PageUp'],
   F6: [117, 'F6'],
   D: [68, 'KeyD', 'D'],
   A: [65, 'KeyA', 'A'],
@@ -1849,8 +1852,8 @@ async function keyChecks(mode, extra) {
     ok(!(await evaluate(`Boolean(document.querySelector('dialog:modal'))`)), 'a question asked before its tab started is shown on the tab, not in the workspace dialog', 'a modal dialog is open')
   })
 
-  // RDP (work package 2.3): the questions of a connection. A certificate has exactly two buttons and Reject has the
-  // keyboard; a changed one makes Reject the primary button; the password field is the only field, masked, and its
+  // RDP (work package 2.3): the questions of a connection. A certificate has exactly two buttons and Refuse has the
+  // keyboard; a changed one makes Refuse the primary button; the password field is the only field, masked, and its
   // value is in nothing the page records. An SSH question goes first: the RDP question waits until it is answered.
   await group(mode, 'the RDP questions', async (ok) => {
     await open(`tab=1${extra}`)
@@ -1858,7 +1861,7 @@ async function keyChecks(mode, extra) {
     await evaluate(`window.__preview.askRdp('unknown')`)
     await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
     await sleep(100)
-    ok((await active()) === 'rdp-prompt-reject', 'an unknown certificate opens with Reject focused', await active())
+    ok((await active()) === 'rdp-prompt-reject', 'an unknown certificate opens with Refuse focused', await active())
     const shape = await evaluate(`[document.querySelectorAll('[data-testid=rdp-prompt] button').length, document.querySelectorAll('[data-testid=rdp-prompt] input').length].join(',')`)
     ok(shape === '2,0', 'it has exactly two buttons and no field', shape)
     ok(await evaluate(`document.querySelector('[data-testid=rdp-prompt-fingerprint]')?.textContent.startsWith('SHA256:')`), 'it shows the fingerprint', 'no fingerprint')
@@ -1871,8 +1874,8 @@ async function keyChecks(mode, extra) {
     await evaluate(`window.__preview.askRdp('changed')`)
     await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
     await sleep(100)
-    ok((await active()) === 'rdp-prompt-reject', 'a changed certificate opens with Reject focused', await active())
-    ok(await evaluate(`document.querySelector('[data-testid=rdp-prompt-reject]').classList.contains('btn-primary') && document.querySelector('[data-testid=rdp-prompt-accept]').classList.contains('btn-danger')`), 'Reject is the primary button and trusting the new certificate is marked as dangerous', 'other classes')
+    ok((await active()) === 'rdp-prompt-reject', 'a changed certificate opens with Refuse focused', await active())
+    ok(await evaluate(`document.querySelector('[data-testid=rdp-prompt-reject]').classList.contains('btn-primary') && document.querySelector('[data-testid=rdp-prompt-accept]').classList.contains('btn-danger')`), 'Refuse is the primary button and trusting the new certificate is marked as dangerous', 'other classes')
     ok(await evaluate(`(() => { const a = document.querySelector('[data-testid=rdp-prompt-known] code')?.textContent, b = document.querySelector('[data-testid=rdp-prompt-presented] code')?.textContent; return Boolean(a && b && a !== b) })()`), 'it shows both fingerprints, the trusted one and the presented one', 'missing')
     ok(await evaluate(`document.querySelector('dialog[open]').getAttribute('aria-describedby') === 'rdp-prompt-changed'`), 'the dialog is described by the sentence that says the certificate changed', 'other description')
     await key('Enter')
@@ -3269,6 +3272,52 @@ async function keyChecks(mode, extra) {
   // The rule of forms (ui/FormField.vue): the hint before the control, the error after it, "(optional)" on what may stay
   // empty, and the controls of one row on one line also when only one of them has a hint or an error. The Connect dialog
   // asks for the account itself, with the keyboard on the first wrong field.
+  await group(mode, 'connection questions', async (ok) => {
+    const buttons = (box) => evaluate(`[...document.querySelectorAll('${box} .actions button')].map((b) => b.dataset.testid).join(' ')`)
+    await open(`tab=1${extra}`)
+    await evaluate(`window.__preview.askRdp('changed')`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+    ok((await buttons('[data-testid=rdp-prompt]')) === 'rdp-prompt-reject rdp-prompt-accept', 'a changed certificate: Refuse comes first', await buttons('[data-testid=rdp-prompt]'))
+    ok(!(await shown('rdp-prompt-vouched')), 'and nothing is said about an authority when none vouches', 'it is')
+    await key('Enter')
+    await sleep(200)
+    await evaluate(`window.__preview.askRdp('vouched')`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-vouched]')`)
+    await sleep(100)
+    ok((await active()) === 'rdp-prompt-reject', 'a changed certificate that an authority vouches for still opens on Refuse', await active())
+    // A password question of the person's own session stands on its tab; another tab can be used meanwhile.
+    await open(`person=1&persontab=ssh${extra}`)
+    await evaluate(`window.__preview.ask('password', 0, 'person')`)
+    await waitFor(`document.querySelector('[data-testid=prompt-dialog]')`)
+    await sleep(200)
+    ok((await evaluate(`document.querySelector('[data-testid=prompt-dialog]').dataset.place`)) === 'tab' && (await active()) === 'prompt-field', "the password question of the person's own session is on its tab and has the keyboard", await active())
+    await key('PageUp', CTRL)
+    await sleep(300)
+    ok(!(await shown('prompt-dialog')) && (await evaluate(`Boolean(document.querySelector('[data-testid=toast-prompt-show]'))`)), 'the other tabs stay usable, and the question is offered from there', `${await shown('prompt-dialog')}`)
+    // Add… from the connection dialog comes back to it, with the new way in chosen.
+    await open(`connect=bare${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-add]')`)
+    await evaluate(`document.querySelector('[data-testid=connect-add]').click()`)
+    await waitFor(`document.querySelector('[data-testid=access-entry-dialog]')`)
+    await evaluate(`document.querySelector('[data-testid=access-entry-cancel]').click()`)
+    await waitFor(`document.querySelector('[data-testid=connect-dialog]')`)
+    ok(true, 'Cancel in "Add a way in" comes back to Connect')
+    await waitFor(`document.querySelector('[data-testid=connect-add]')`)
+    await evaluate(`document.querySelector('[data-testid=connect-add]').click()`)
+    await waitFor(`document.querySelector('[data-testid=access-entry-dialog]')`)
+    await evaluate(`document.querySelector('[data-testid=access-entry-dialog] input[value=rdp]').click()`)
+    await evaluate(`document.querySelector('[data-testid=access-entry-save]').click()`)
+    await waitFor(`document.querySelector('[data-testid=connect-way]')`)
+    await sleep(300)
+    const chosen = await evaluate(`document.querySelector('input[name=connect-way]:checked')?.closest('[data-testid=connect-way]').dataset.protocol + ' ' + (document.activeElement.name ?? '')`)
+    ok(chosen === 'rdp connect-way', 'Add comes back with the new way in chosen and the keyboard on it', chosen)
+    // The list of shortcuts: four named groups, every shortcut once.
+    await open(`dialog=shortcuts${extra}`)
+    const groups = await evaluate(`JSON.stringify([...document.querySelectorAll('.keys-group')].map((g) => g.dataset.group + ':' + g.querySelectorAll('[data-shortcut]').length))`)
+    const all = await evaluate(`(() => { const a = [...document.querySelectorAll('[data-shortcut]')].map((e) => e.dataset.shortcut); return a.length === new Set(a).size })()`)
+    ok(JSON.parse(groups).map((g) => g.split(':')[0]).join() === 'start,views,terminal,remote' && all, 'the shortcuts are in four groups, each once', groups)
+  })
+
   await group(mode, 'the fields of a form', async (ok) => {
     const row = () => evaluate(`(() => {
       const tops = [...document.querySelectorAll('.field-row .input')].map((e) => ({ top: Math.round(e.getBoundingClientRect().top), left: Math.round(e.getBoundingClientRect().left) }))

@@ -12,7 +12,7 @@
 //     has the keyboard model of a new site: the host and port are the largest text, the sentence above names the allowed
 //     page that asked, Refuse has the keyboard, neither button is primary, and Escape refuses.
 //   - certificate: an untrusted certificate, or one that changed for a site trusted before. As RDP's: the fingerprints
-//     first; a changed certificate is said plainly, Reject is the primary button and trusting the new one is marked as
+//     first; a changed certificate is said plainly, Refuse is the primary button and trusting the new one is marked as
 //     the dangerous choice.
 //   - secret: a password or one-time code for a field of the page. That the value goes into the page and not to the
 //     agent is the first thing under the title, before the field (forms/sms-otp-form: the hint above the field). A
@@ -21,7 +21,7 @@
 //     account. Basic authentication over plain HTTP is warned about.
 //   - ask_user: the agent's request. Its words are quoted as the agent's, not as the window's. "Do it in the page" takes
 //     control and opens the page's tab; the request then waits in the tab (WebPanel.vue), and giving control back answers
-//     it. "Decline" tells the agent the user will not.
+//     it. "Refuse" tells the agent the user will not.
 //   - file_chooser: the page opened its file chooser. "Choose files…" (it has the keyboard) opens the system's own
 //     dialog for opening files (dialogs.ts), where the person can also type a path; files dropped from the file manager
 //     onto the window are taken too (the window's drop event carries their paths). The page gets paths only. Each file
@@ -482,8 +482,8 @@ async function doInPage(q: WebQuestion): Promise<void> {
         <button type="button" class="btn" data-testid="web-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</button>
       </div>
       <div v-else-if="current.kind === 'certificate'" class="actions">
-        <button type="button" class="btn btn-danger" data-testid="web-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
         <button type="button" class="btn btn-primary" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
+        <button type="button" class="btn btn-danger" data-testid="web-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
       </div>
       <div v-else-if="current.kind === 'download'" class="actions">
         <button type="button" class="btn" data-testid="web-prompt-download-refuse" autofocus :disabled="busy" @click="keepDownload(currentKey!, false)">{{ t('web.prompt.download.refuse') }}</button>

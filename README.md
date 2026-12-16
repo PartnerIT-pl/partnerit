@@ -740,13 +740,14 @@ shown marked "not stored" and is gone at the next reading; the first time a host
 default ports once and offers what answered (a host name is looked up as `ssh` would, so an alias of your `~/.ssh/config` works); when
 it has nothing to add it says why: what answered is already listed, the name does not resolve from that core, the host
 has no address, or nothing answered. **Add…** records a way in yourself (no password field: the window asks for the
-password when it connects), and "Ask an agent to find it" sends a prepared task, which you can edit first, to an agent
+password when it connects); added from the Connect dialog, it is chosen there at once. "Ask an agent to find it" sends a prepared task, which you can edit first, to an agent
 running in a tab on any linked core, as if you typed it and pressed Enter; or it starts a new agent on the core in use
 (the CLI and directory last chosen in Start agent) and sends the task when its prompt is ready. A question the CLI itself shows (such as folder trust) holds
 the task until you answer it.
 Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own session through the core you choose:
 only your keys reach it, and no agent can use it. When that core does not know the host yet, it records it after a
-successful login; a failed one records nothing. An agent that needs the session asks; you answer in the session's tab or the
+successful login; a failed one records nothing. A password question of your SSH session is shown on its own tab, so
+the other tabs stay usable. An agent that needs the session asks; you answer in the session's tab or the
 Sessions panel, can share none or some of the last lines, and take the session back at any time. Status: your own SSH, RDP,
 VNC and web sessions and an agent's request for them pass the end-to-end tests against test containers, through the
 local core and through a jumphost core; the window's screens are checked in its preview, not yet in a window test.
@@ -763,7 +764,7 @@ The terminal is the content; the rest is a thin frame: tabs and tools at the top
 Incidents and Systems, each with a count), the terminal of the selected tab, and a status bar with the synchronisation
 state and the shortcuts. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
-server; a host-key question has the keyboard on Refuse. Checked on Linux (WebKitGTK). On Windows (WebView2) it was used
+server; a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. Checked on Linux (WebKitGTK). On Windows (WebView2) it was used
 and checked by hand across most of its screens; not yet in WKWebView (macOS) or with a screen reader.
 
 Terminals, commands and paths use one monospace font: Cascadia Mono on Windows, DejaVu Sans Mono or Liberation Mono on

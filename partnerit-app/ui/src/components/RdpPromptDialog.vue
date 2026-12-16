@@ -3,10 +3,10 @@
 // the question, like the SSH password window (PasswordDialog.vue), whose parts and styles it shares. It waits while an
 // SSH question is open, so two blocking questions never stack.
 //
-//   - certificate_unknown: the server's certificate is not known yet. Its fingerprint, and two buttons; "Reject" has the
+//   - certificate_unknown: the server's certificate is not known yet. Its fingerprint, and two buttons; "Refuse" has the
 //     keyboard and neither looks like the primary action (as the unknown host key of ssh).
 //   - certificate_changed: the server is known with another certificate. Said plainly with both fingerprints, the one
-//     trusted before and the one presented now; "Reject" is the default (it has the keyboard and is the primary
+//     trusted before and the one presented now; "Refuse" is the default (it has the keyboard and is the primary
 //     button), trusting the new one is marked as the dangerous choice (ui-components/dialog: in a destructive
 //     confirmation the safe action has the focus).
 //   - password: the Windows account's password. The account (and its domain) is shown as a fact, not as a field: the
@@ -139,6 +139,8 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
             <span class="quoted-label">{{ t('rdp.prompt.presentedFingerprint') }}</span>
             <code class="fingerprint" data-tone="danger" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code>
           </p>
+          <!-- A fact about the certificate, not advice: the help under it and the main button stay as they are. -->
+          <p v-if="current.chain_valid" data-testid="rdp-prompt-vouched">{{ t('rdp.prompt.changedVouched') }}</p>
           <p class="field-hint">{{ t('rdp.prompt.changedHelp') }}</p>
         </template>
         <template v-else-if="current.kind === 'certificate_unknown'">
@@ -179,14 +181,14 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
           </template>
         </dl>
       </ScrollArea>
-      <!-- A certificate: exactly two buttons, and Reject has the keyboard. -->
+      <!-- A certificate: exactly two buttons, the refusal first, and it has the keyboard. -->
       <div v-if="current.kind === 'certificate_unknown'" class="actions">
         <button type="button" class="btn" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
         <button type="button" class="btn" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</button>
       </div>
       <div v-else-if="current.kind === 'certificate_changed'" class="actions">
-        <button type="button" class="btn btn-danger" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
         <button type="button" class="btn btn-primary" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
+        <button type="button" class="btn btn-danger" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
       </div>
       <form v-else class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
         <FormField id="rdp-prompt-field" v-slot="{ describedby }" :label="t('rdp.prompt.field', { account: account(current) })" label-testid="rdp-prompt-label" :note="t('rdp.prompt.neverStored')">

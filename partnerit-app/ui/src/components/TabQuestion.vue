@@ -26,7 +26,9 @@ const body = ref<InstanceType<typeof PasswordQuestion> | null>(null)
 /** Whose ssh asks, in the tab's own words. */
 const asker = () => {
   const who = askerName(t, props.tab)
-  return props.tab.agent ? t('prompt.place.agent', { who, session: props.question.session }) : t('prompt.place.session', { session: props.question.session })
+  const session = props.question.session
+  if (props.tab.agent) return t('prompt.place.agent', { who, session })
+  return props.tab.person ? t('prompt.place.person', { session }) : t('prompt.place.session', { session })
 }
 
 /** The keyboard is in this tab's panel or nowhere: the question may take it. */

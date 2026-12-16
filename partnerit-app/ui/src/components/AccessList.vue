@@ -245,7 +245,7 @@ async function toggleRetired(): Promise<void> {
             <span>{{ t('connect.suggest.line', { protocol: protocolName(t, s.protocol), target: `${s.address}:${s.port}`, detail: s.detail }) }}</span>
           </span>
           <span class="actions">
-            <button type="button" class="btn btn-sm btn-primary" :aria-disabled="busy !== null" data-testid="access-suggestion-add" @click="add(s)"><Icon name="plus" />{{ t('connect.suggest.add') }}</button>
+            <button type="button" class="btn btn-sm" :aria-disabled="busy !== null" data-testid="access-suggestion-add" @click="add(s)"><Icon name="plus" />{{ t('connect.suggest.add') }}</button>
             <button type="button" class="btn btn-sm btn-quiet" data-testid="access-suggestion-drop" @click="dropSuggestion(host.host_id, s, core)">{{ t('connect.suggest.drop') }}</button>
           </span>
         </li>

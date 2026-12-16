@@ -188,6 +188,12 @@ export const rdpQuestions: Record<string, RdpQuestion> = {
     fingerprint: 'SHA256:FAKE11presented11FAKE11presented11FAKE11presented11FAKE11presented',
     known_fingerprint: 'SHA256:FAKE22trusted2222FAKE22trusted2222FAKE22trusted2222FAKE22trusted22', server_name: 'WIN-APP01', account: null, domain: null,
   },
+  // The new certificate comes from a public authority (a server that moved from its self-signed one).
+  vouched: {
+    id: 34, kind: 'certificate_changed', session: 'ai-win-app01', purpose: 'RDP demo-admin@win-app01.example.test:3389', target: 'win-app01.example.test:3389',
+    fingerprint: 'SHA256:FAKE11presented11FAKE11presented11FAKE11presented11FAKE11presented',
+    known_fingerprint: 'SHA256:FAKE22trusted2222FAKE22trusted2222FAKE22trusted2222FAKE22trusted22', server_name: 'win-app01.example.test', chain_valid: true, account: null, domain: null,
+  },
   password: {
     id: 33, kind: 'password', session: 'ai-win-app01', purpose: 'RDP demo-admin@win-app01.example.test:3389', target: 'win-app01.example.test:3389',
     fingerprint: 'SHA256:FAKE00certificate00FAKE00certificate00FAKE00certificate00FAKE0000', known_fingerprint: null, server_name: 'WIN-APP01',

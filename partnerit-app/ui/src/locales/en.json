@@ -351,7 +351,7 @@
     "accept": "Accept the host key",
     "refuse": "Refuse",
     "allow": "Allow",
-    "deny": "Deny",
+    "deny": "Refuse",
     "answer": "Answer",
     "submit": "Send",
     "cancel": "Cancel",
@@ -384,7 +384,8 @@
     "details": "What the question is about",
     "place": {
       "agent": "{who} in this tab is waiting for this answer (session {session}).",
-      "session": "The session {session}, shown in this tab, is waiting for this answer."
+      "session": "The session {session}, shown in this tab, is waiting for this answer.",
+      "person": "Your session {session}, opened in this tab, is waiting for this answer."
     },
     "tab": {
       "short": "Question",
@@ -1215,14 +1216,20 @@
     "deleteTab": "Close the focused tab in the tab strip",
     "escape": "Close a panel, view, menu or dialog",
     "list": "Shortcuts",
-    "copy": "Copy the selection in a terminal",
-    "paste": "Paste into a terminal",
+    "copy": "Copy the selection",
+    "paste": "Paste",
     "knowledge": "Open or close the systems",
     "connect": "Connect to a host",
     "desktopControl": "Take or give back control of the session shown",
-    "remoteCtrlAltDel": "Ctrl+Alt+Del in a remote desktop you control",
-    "remoteSwitch": "Switch programs in a remote desktop you control",
-    "remoteStart": "Start menu in a remote desktop you control"
+    "remoteCtrlAltDel": "Send Ctrl+Alt+Del",
+    "remoteSwitch": "Switch programs",
+    "remoteStart": "Start menu",
+    "group": {
+      "start": "Start and tabs",
+      "views": "Panels and views",
+      "terminal": "In a terminal",
+      "remote": "In a remote desktop you control"
+    }
   },
   "toast": {
     "close": "Close the notification",
@@ -1702,7 +1709,7 @@
       "unknownText": "{target} presented a certificate this window has not seen before.",
       "unknownHelp": "Trust it only if the fingerprint is the one the server's administrator gave you. From then on it is remembered for this server.",
       "changed": "{target} presented a different certificate from the one trusted until now. A reinstalled server or a renewed certificate does this, but so does another machine answering in its place.",
-      "changedHelp": "Reject unless the server's administrator has confirmed the new fingerprint. Trusting it replaces the certificate trusted until now.",
+      "changedHelp": "Refuse unless the server's administrator has confirmed the new fingerprint. Trusting it replaces the certificate trusted until now.",
       "knownFingerprint": "Trusted until now",
       "presentedFingerprint": "Presented now",
       "fingerprint": "Fingerprint of the certificate",
@@ -1716,7 +1723,7 @@
         "account": "Account",
         "certificate": "Certificate"
       },
-      "reject": "Reject",
+      "reject": "Refuse",
       "accept": "Trust the certificate",
       "acceptChanged": "Trust the new certificate",
       "field": "Password for {account}",
@@ -1724,7 +1731,8 @@
       "submit": "Connect",
       "windowsSessionPasswordText": "The window opens the Windows session of the PartnerIT core “{core}” over Remote Desktop and signs in to {target} with this account. You type its password.",
       "installPasswordText": "PartnerIT is signing in to {target} to check or install partnerit-core there. Enter the Windows account’s password.",
-      "installPurpose": "Checking or installing partnerit-core"
+      "installPurpose": "Checking or installing partnerit-core",
+      "changedVouched": "A public certificate authority vouches for the new certificate and the server's name. The certificate trusted until now was a different one."
     },
     "row": {
       "desktop": "Desktop {width} × {height}"
@@ -1850,7 +1858,7 @@
       "inPage": "The agent asks you:",
       "inPageButton": "Do it in the page",
       "done": "Done: give back control",
-      "decline": "Decline"
+      "decline": "Refuse"
     },
     "nav": {
       "back": "Back",
@@ -1911,7 +1919,7 @@
         "text": "{origin} presented a certificate the browser does not trust.",
         "help": "Trust it only if the fingerprint is the one the system's administrator gave you. From then on it is remembered for this site.",
         "changed": "{origin} presented a different certificate from the one trusted until now. A renewed certificate does this, but so does another machine answering in its place.",
-        "changedHelp": "Reject unless the system's administrator has confirmed the new fingerprint. Trusting it replaces the certificate trusted until now."
+        "changedHelp": "Refuse unless the system's administrator has confirmed the new fingerprint. Trusting it replaces the certificate trusted until now."
       },
       "secret": {
         "text": "The agent wants to fill the password field “{field}” on {origin}. Agents never type passwords: you do.",

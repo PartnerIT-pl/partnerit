@@ -349,7 +349,7 @@
     "fingerprint": "Odcisk klucza",
     "hostKeyHelp": "Zaakceptuj tylko wtedy, gdy odcisk jest taki, jaki podał administrator serwera.",
     "accept": "Zaakceptuj klucz hosta",
-    "refuse": "Odrzuć",
+    "refuse": "Odmów",
     "allow": "Zezwól",
     "deny": "Odmów",
     "answer": "Odpowiedź",
@@ -384,7 +384,8 @@
     "details": "Czego dotyczy pytanie",
     "place": {
       "agent": "{who} w tej karcie czeka na tę odpowiedź (sesja {session}).",
-      "session": "Sesja {session}, pokazana w tej karcie, czeka na tę odpowiedź."
+      "session": "Sesja {session}, pokazana w tej karcie, czeka na tę odpowiedź.",
+      "person": "Twoja sesja {session}, otwarta w tej karcie, czeka na tę odpowiedź."
     },
     "tab": {
       "short": "Pytanie",
@@ -1215,14 +1216,20 @@
     "deleteTab": "Zamknij zaznaczoną kartę na pasku kart",
     "escape": "Zamknij panel, widok, menu lub okno dialogowe",
     "list": "Lista skrótów",
-    "copy": "Kopiuj zaznaczenie w terminalu",
-    "paste": "Wklej do terminala",
+    "copy": "Kopiuj zaznaczenie",
+    "paste": "Wklej",
     "knowledge": "Otwórz lub zamknij systemy",
     "connect": "Połącz z hostem",
     "desktopControl": "Przejmij lub oddaj kontrolę nad widoczną sesją",
-    "remoteCtrlAltDel": "Ctrl+Alt+Del na pulpicie zdalnym, którym sterujesz",
-    "remoteSwitch": "Przełączanie programów na pulpicie zdalnym, którym sterujesz",
-    "remoteStart": "Menu Start na pulpicie zdalnym, którym sterujesz"
+    "remoteCtrlAltDel": "Wyślij Ctrl+Alt+Del",
+    "remoteSwitch": "Przełącz programy",
+    "remoteStart": "Menu Start",
+    "group": {
+      "start": "Start i karty",
+      "views": "Panele i widoki",
+      "terminal": "W terminalu",
+      "remote": "Na pulpicie zdalnym, którym sterujesz"
+    }
   },
   "toast": {
     "close": "Zamknij powiadomienie",
@@ -1702,7 +1709,7 @@
       "unknownText": "Serwer {target} przedstawił certyfikat, którego to okno jeszcze nie widziało.",
       "unknownHelp": "Zaufaj mu tylko wtedy, gdy odcisk zgadza się z tym, który podał administrator serwera. Od tej chwili będzie zapamiętany dla tego serwera.",
       "changed": "Serwer {target} przedstawił inny certyfikat niż ten, który był dotąd zaufany. Tak bywa po reinstalacji serwera albo odnowieniu certyfikatu, ale tak samo wygląda inna maszyna, która odpowiada zamiast niego.",
-      "changedHelp": "Odrzuć, chyba że administrator serwera potwierdził nowy odcisk. Zaufanie zastąpi certyfikat zaufany dotąd.",
+      "changedHelp": "Odmów, chyba że administrator serwera potwierdził nowy odcisk. Zaufanie zastąpi certyfikat zaufany dotąd.",
       "knownFingerprint": "Zaufany dotąd",
       "presentedFingerprint": "Przedstawiony teraz",
       "fingerprint": "Odcisk certyfikatu",
@@ -1716,7 +1723,7 @@
         "account": "Konto",
         "certificate": "Certyfikat"
       },
-      "reject": "Odrzuć",
+      "reject": "Odmów",
       "accept": "Zaufaj certyfikatowi",
       "acceptChanged": "Zaufaj nowemu certyfikatowi",
       "field": "Hasło konta {account}",
@@ -1724,7 +1731,8 @@
       "submit": "Połącz",
       "windowsSessionPasswordText": "Okno otwiera sesję Windows rdzenia PartnerIT „{core}” przez Pulpit zdalny i loguje się do {target} na to konto. Hasło wpisujesz Ty.",
       "installPasswordText": "PartnerIT loguje się do {target}, żeby sprawdzić lub zainstalować tam partnerit-core. Wpisz hasło konta Windows.",
-      "installPurpose": "Sprawdzenie lub instalacja partnerit-core"
+      "installPurpose": "Sprawdzenie lub instalacja partnerit-core",
+      "changedVouched": "Nowy certyfikat i nazwę serwera potwierdza publiczny urząd certyfikacji. Dotąd zaufany był inny certyfikat."
     },
     "row": {
       "desktop": "Pulpit {width} × {height}"
@@ -1903,15 +1911,15 @@
         "redirect": "Strona przekierowuje do tej witryny:",
         "script": "Skrypt na stronie otwiera tę witrynę:",
         "frame": "Ramka wewnątrz strony wczytuje tę witrynę:",
-        "help": "Dozwolona witryna pozostaje dozwolona do końca sesji. Odrzucona pozostaje zablokowana w tej sesji.",
+        "help": "Dozwolona witryna pozostaje dozwolona do końca sesji. Po odmowie pozostaje zablokowana w tej sesji.",
         "allow": "Zezwól na witrynę",
-        "refuse": "Odrzuć"
+        "refuse": "Odmów"
       },
       "certificate": {
         "text": "Witryna {origin} przedstawiła certyfikat, któremu przeglądarka nie ufa.",
         "help": "Zaufaj mu tylko wtedy, gdy odcisk zgadza się z tym, który podał administrator systemu. Od tej chwili będzie zapamiętany dla tej witryny.",
         "changed": "Witryna {origin} przedstawiła inny certyfikat niż ten, który był dotąd zaufany. Tak bywa po odnowieniu certyfikatu, ale tak samo wygląda inna maszyna, która odpowiada zamiast niej.",
-        "changedHelp": "Odrzuć, chyba że administrator systemu potwierdził nowy odcisk. Zaufanie zastąpi certyfikat zaufany dotąd."
+        "changedHelp": "Odmów, chyba że administrator systemu potwierdził nowy odcisk. Zaufanie zastąpi certyfikat zaufany dotąd."
       },
       "secret": {
         "text": "Agent chce wypełnić pole hasła „{field}” na {origin}. Agenci nigdy nie wpisują haseł: robisz to Ty.",
@@ -1975,7 +1983,7 @@
       },
       "host": {
         "text": "Strona {origin} chce połączyć się przez rdzeń z tym hostem:",
-        "help": "Strona działa w przeglądarce na tym komputerze, a jej połączenia otwiera rdzeń. Dozwolony host pozostaje dozwolony do końca sesji; odrzucony pozostaje zablokowany w tej sesji.",
+        "help": "Strona działa w przeglądarce na tym komputerze, a jej połączenia otwiera rdzeń. Dozwolony host pozostaje dozwolony do końca sesji; po odmowie pozostaje zablokowany w tej sesji.",
         "allow": "Zezwól na host"
       }
     },
@@ -1997,7 +2005,7 @@
     "error": {
       "no_such_tab": "Ta karta nie jest już otwarta.",
       "last_tab": "Jedynej karty strony nie da się zamknąć. Żeby zakończyć sesję, rozłącz ją w panelu sesji.",
-      "origin_refused": "Ta witryna została odrzucona w tej sesji.",
+      "origin_refused": "W tej sesji odmówiono dostępu do tej witryny.",
       "no_history": "W tej karcie nie ma wcześniejszej strony."
     },
     "local": {
@@ -2011,7 +2019,7 @@
       "reason": {
         "not_public": "host ma adres prywatny lub lokalny, a z takiego może korzystać tylko dozwolona witryna",
         "not_resolved": "nazwy hosta nie udało się rozwiązać na komputerze rdzenia",
-        "refused_by_user": "odrzuciłeś ten host wcześniej w tej sesji",
+        "refused_by_user": "wcześniej w tej sesji padła odmowa dla tego hosta",
         "other": "host nie należy do witryn dozwolonych w tej sesji"
       }
     }

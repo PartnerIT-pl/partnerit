@@ -763,7 +763,7 @@ watch(
     <!-- The direct connections (design direct-connect.md 15): one dialog at a time, each keyed so it opens fresh. -->
     <HostPicker v-if="connectUi.picker" />
     <ConnectDialog v-if="connectUi.connect" :key="connectUi.connect.key" :host-id="connectUi.connect.hostId" :entry="connectUi.connect.entry" />
-    <AccessEntryDialog v-if="connectUi.entry" :key="connectUi.entry.key" :host-id="connectUi.entry.hostId" :protocol="connectUi.entry.protocol" :edit="connectUi.entry.edit" />
+    <AccessEntryDialog v-if="connectUi.entry" :key="connectUi.entry.key" :host-id="connectUi.entry.hostId" :protocol="connectUi.entry.protocol" :edit="connectUi.entry.edit" :back="connectUi.entry.back" />
     <AskAgentDialog v-if="connectUi.ask" :key="connectUi.ask.key" :host-id="connectUi.ask.hostId" />
   </div>
 </template>

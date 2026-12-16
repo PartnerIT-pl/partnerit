@@ -10,7 +10,7 @@ import Icon from './ui/Icon.vue'
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 
-const rows = [
+const rows = new Map<string, { id: string; keys: string[][] }>([
   ...shortcutsAvailable().map((s) => ({ id: s.id, keys: [s.keys] })),
   // Handled by the terminal itself (terminal-session.ts).
   { id: 'copy', keys: [['Ctrl', 'Shift', 'C']] },
@@ -23,7 +23,21 @@ const rows = [
   { id: 'remoteStart', keys: [['Alt', 'Home']] },
   { id: 'deleteTab', keys: [['Delete']] },
   { id: 'escape', keys: [['Escape']] },
-]
+].map((r) => [r.id, r]))
+
+// By where the person is when they need the key. A shortcut that is in no group here lands in the second one, so a new
+// one is never missing from the list.
+const PLACES: Record<string, string[]> = {
+  start: ['newTerminal', 'startAgent', 'connect', 'nextTab', 'previousTab', 'closeTab', 'deleteTab', 'desktopControl'],
+  views: ['approvals', 'sessions', 'audit', 'incidents', 'knowledge', 'sync', 'nextRegion', 'previousRegion', 'regionOutside', 'escape', 'shortcuts'],
+  terminal: ['copy', 'paste'],
+  remote: ['remoteCtrlAltDel', 'remoteSwitch', 'remoteStart'],
+}
+const placed = new Set(Object.values(PLACES).flat())
+const groups = Object.entries(PLACES).map(([id, ids]) => ({
+  id,
+  rows: [...ids, ...(id === 'views' ? [...rows.keys()].filter((k) => !placed.has(k)) : [])].flatMap((k) => rows.get(k) ?? []),
+})).filter((g) => g.rows.length)
 </script>
 
 <template>
@@ -38,17 +52,22 @@ const rows = [
       </div>
       <p class="muted">{{ t('keys.intro') }}</p>
       <ScrollArea :label="t('keys.list')">
-        <dl class="keys-list">
-          <div v-for="r in rows" :key="r.id" class="keys-row" :data-shortcut="r.id">
-            <dt>{{ t(`keys.${r.id}`) }}</dt>
-            <dd>
-              <template v-for="(combo, i) in r.keys" :key="i">
-                <span v-if="i" class="muted keys-or">{{ t('keys.or') }}</span>
-                <span class="keys-combo"><kbd v-for="k in combo" :key="k">{{ k }}</kbd></span>
-              </template>
-            </dd>
-          </div>
-        </dl>
+        <div class="keys-groups">
+          <section v-for="g in groups" :key="g.id" class="keys-group" :aria-labelledby="`keys-${g.id}`" :data-group="g.id">
+            <h3 :id="`keys-${g.id}`">{{ t(`keys.group.${g.id}`) }}</h3>
+            <dl class="keys-list">
+              <div v-for="r in g.rows" :key="r.id" class="keys-row" :data-shortcut="r.id">
+                <dt>{{ t(`keys.${r.id}`) }}</dt>
+                <dd>
+                  <template v-for="(combo, i) in r.keys" :key="i">
+                    <span v-if="i" class="muted keys-or">{{ t('keys.or') }}</span>
+                    <span class="keys-combo"><kbd v-for="k in combo" :key="k">{{ k }}</kbd></span>
+                  </template>
+                </dd>
+              </div>
+            </dl>
+          </section>
+        </div>
       </ScrollArea>
     </div>
   </ModalDialog>

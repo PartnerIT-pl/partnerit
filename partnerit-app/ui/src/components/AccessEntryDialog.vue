@@ -8,7 +8,7 @@
 // facts (`kb_access_set`); a retired entry that is edited comes back.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { accessApi, connectUi, hostPart, loadWays, PROTOCOLS, type AccessEntry, type EntryFields, type Protocol } from '../access'
+import { accessApi, connectUi, hostPart, loadWays, openConnect, PROTOCOLS, type AccessEntry, type EntryFields, type Protocol } from '../access'
 import { protocolName } from '../access-text'
 import { asApiError, shownCore } from '../api'
 import { hostRow } from '../kb'
@@ -19,7 +19,7 @@ import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 
-const props = defineProps<{ hostId: string; protocol: Protocol | null; edit: AccessEntry | null }>()
+const props = defineProps<{ hostId: string; protocol: Protocol | null; edit: AccessEntry | null; back?: boolean }>()
 const { t, te } = useI18n()
 const core = shownCore()
 const host = computed(() => hostRow(props.hostId))
@@ -101,7 +101,7 @@ async function save(): Promise<void> {
     const saved = await accessApi.set(props.hostId, protocol.value, props.edit?.id ?? null, fields, core)
     await loadWays(props.hostId, core)
     announce(t(editing ? 'connect.entry.saved' : 'connect.entry.added', { protocol: protocolName(t, saved.protocol), host: name.value }))
-    connectUi.entry = null
+    leave(`${saved.protocol}:${saved.id}`)
   } catch (e) {
     const err = asApiError(e)
     problem.value = kbErrorText(t, te, err)
@@ -110,7 +110,12 @@ async function save(): Promise<void> {
   }
 }
 
-const close = () => (connectUi.entry = null)
+/** Opened from the connection dialog, it goes back there: after saving with the new way in chosen. */
+function leave(entry: string | null): void {
+  connectUi.entry = null
+  if (props.back) openConnect(props.hostId, entry)
+}
+const close = () => leave(null)
 const blur = (k: string) => validate(false, k)
 </script>
 

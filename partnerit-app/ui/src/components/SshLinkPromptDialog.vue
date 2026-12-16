@@ -9,7 +9,7 @@
 //   - the jumphost's host key (`host_key_unknown`, `host_key_retry`): the fingerprint on a line of its own, in the
 //     monospace font and selectable, so it can be compared with the one the jumphost's administrator gave; exactly two
 //     buttons, Refuse has the keyboard and neither looks like the primary action;
-//   - another yes/no question (`confirm`): Deny (with the keyboard) and Allow;
+//   - another yes/no question (`confirm`): Refuse (with the keyboard) and Allow;
 //   - the jumphost's password, a key's passphrase, the server's own question (or "One-time code" when its words name a
 //     code), the password for su, any other question: one masked field, Send and Cancel.
 // The question is quoted as ssh gave it (English, untranslated) under "ssh asks:" or "The server asks:".

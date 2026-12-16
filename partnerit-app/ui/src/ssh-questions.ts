@@ -2,7 +2,9 @@
 // naming that session). The core sends with each question the SSH session's name, its own id and, when an agent's call
 // made `ssh` ask, the agent's `conversation`. The tab of the question is, in this order:
 //   1. the tab of the agent launch with that conversation (the agent list gives its terminal);
-//   2. the tab that shows that SSH session (the sessions panel's "Show"), while the session exists.
+//   2. the tab that shows that SSH session (the sessions panel's "Show"), while the session exists;
+//   3. the tab of the person's own SSH session of that name, also while it still logs in: `user_ssh_open` gives the
+//      name before ssh asks for the password, and the row may come later than the question.
 // Deliberately not the tab of the agent that merely holds the session: when the core does not know who caused the
 // question (no conversation), a guess could put a person's own question on an agent's tab.
 // With no such tab the question is shown as before: one dialog for the whole workspace (PasswordDialog.vue).
@@ -32,6 +34,8 @@ export function tabOfAsker(a: Asker): Tab | undefined {
     const tab = agent ? workspace.tabs.find((t) => t.session.state.status !== 'starting' && t.session.id === agent.terminal && t.session.core === core) : undefined
     if (tab) return tab
   }
+  const own = workspace.tabs.find((t) => t.person?.name === a.session && t.session.core === core && (t.session.state.status === 'starting' || t.session.state.status === 'running'))
+  if (own) return own
   // A view of a session that has ended (and whose name came back for a new one) is not the place.
   if (!sessionOf(a.session, 'ssh', core)) return undefined
   return workspace.tabs.find((t) => t.view === a.session && t.session.core === core)
@@ -76,6 +80,7 @@ export function askingOf(tab: AnyTab): 'question' | 'notice' | null {
 /** The name the person knows the asking tab by: the agent's CLI, the session's view, the terminal. */
 export function askerName(t: T, tab: Tab): string {
   if (tab.agent) return t(`agent.cli.${tab.agent}`)
+  if (tab.person) return tab.person.host
   if (tab.view) return t('sessions.view.title', { name: tab.view })
   return t('terminal.tabTitle', { n: tab.number })
 }

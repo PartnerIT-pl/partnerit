@@ -992,7 +992,7 @@ export interface RdpQuestion {
   server_name: string | null
   /**
    * `certificate_changed` only: a public authority vouches for the new certificate, but another one was trusted for this
-   * host before. Not shown yet (a designer's follow-up); absent in older windows.
+   * host before. The question says it as a fact.
    */
   chain_valid?: boolean
   /** `password` only: the account the agent named, shown but not editable. */

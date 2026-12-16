@@ -16,7 +16,7 @@
 //     aria-activedescendant: arrows, Home, End, type-ahead, Enter chooses, Escape closes; placed below the select, or
 //     above it when there is no room);
 //   - the agent's request to the user (`tmux_web_ask_user`) that the user chose to do in the page: its words above the
-//     page, "Decline" next to them, and giving control back is the answer "done";
+//     page, "Refuse" next to them, and giving control back is the answer "done";
 //   - the downloads the session keeps on the core, each with "Save to this computer" (WebDownloads.vue).
 // The page follows the panel's size: the browser's viewport is set to the stage's size, so the picture is drawn 1:1.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -473,7 +473,7 @@ async function giveBack(): Promise<void> {
     </div>
 
     <HandoverQuestion v-if="personAsked && !ended" :key="`${personAsked.core}:${personAsked.id}`" :q="personAsked" place="tab" />
-    <!-- The agent's request that the user does in the page: its words, and Decline. Giving control back answers it. -->
+    <!-- The agent's request that the user does in the page: its words, and Refuse. Giving control back answers it. -->
     <div v-if="asked && !ended" class="web-strip" data-tone="info" role="status" data-testid="web-asked">
       <Icon name="message" />
       <span class="web-strip-text">

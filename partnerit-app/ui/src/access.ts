@@ -470,8 +470,9 @@ export const connectUi = reactive({
   connect: null as { hostId: string; entry: string | null; key: number } | null,
   /** The connection to an address no host of the list has (owner's decision of 2026-12-16, point 6): what was typed. */
   address: null as { typed: TypedAddress; key: number } | null,
-  /** The access-entry dialog: a new entry (with a protocol chosen or not) or an existing one to edit. */
-  entry: null as { hostId: string; protocol: Protocol | null; edit: AccessEntry | null; key: number } | null,
+  /** The access-entry dialog: a new entry (with a protocol chosen or not) or an existing one to edit. `back`: it was
+   *  opened from the connection dialog, which opens again after it. */
+  entry: null as { hostId: string; protocol: Protocol | null; edit: AccessEntry | null; back: boolean; key: number } | null,
   /** "Ask an agent to find it". */
   ask: null as { hostId: string; key: number } | null,
   /** The global picker "Connect to a host". */
@@ -485,8 +486,8 @@ export function openConnect(hostId: string, entry: string | null = null): void {
 export function openConnectAddress(typed: TypedAddress): void {
   connectUi.address = { typed, key: ++dialogKey }
 }
-export function openEntryDialog(hostId: string, protocol: Protocol | null, edit: AccessEntry | null = null): void {
-  connectUi.entry = { hostId, protocol, edit, key: ++dialogKey }
+export function openEntryDialog(hostId: string, protocol: Protocol | null, edit: AccessEntry | null = null, back = false): void {
+  connectUi.entry = { hostId, protocol, edit, back, key: ++dialogKey }
 }
 export function openAskAgent(hostId: string): void {
   connectUi.ask = { hostId, key: ++dialogKey }
