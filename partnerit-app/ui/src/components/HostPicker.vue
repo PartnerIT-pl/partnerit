@@ -4,15 +4,18 @@
 // filter) and the hosts of the shown core's registry under it, filtered by name, address and system as the person
 // types. The catalogue of guides has no combobox, so this is the plainest form of it: the field keeps the keyboard,
 // ArrowDown goes into the list (one tab stop, the arrow keys, Home and End: roving.ts), Enter in the field takes the
-// first host, Enter on a host takes it. The count of matches is said in a polite status line. Taking a host opens its
-// connection dialog (ConnectDialog.vue).
+// first row, Enter on a row takes it. The count of matches is said in a polite status line. Taking a host opens its
+// connection dialog (ConnectDialog.vue). A text that reads as an address is offered as the last row, "Connect to
+// <address>" (owner's decision of 2026-12-16, point 6): the way to a host the registry does not have
+// (ConnectAddressDialog.vue). It comes after the recorded hosts, so nobody takes it by habit for one of them.
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { connectUi, openConnect } from '../access'
+import { addressText, allHosts, connectUi, hostAt, openConnect, openConnectAddress, typedAddress } from '../access'
 import { kb, reloadKb, systemRow } from '../kb'
 import type { HostRow } from '../kb-api'
 import { hostName } from '../registry'
 import { useRoving } from '../roving'
+import { questionCovers } from '../ssh-questions'
 import EmptyState from './ui/EmptyState.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -28,13 +31,7 @@ onMounted(() => {
   if (!kb.loaded) void reloadKb()
 })
 
-/** Every host once (a host in several systems is listed once, with all its systems). */
-const hosts = computed<HostRow[]>(() => {
-  const seen = new Map<string, HostRow>()
-  for (const s of kb.systems) for (const h of s.hosts) seen.set(h.host_id, h)
-  for (const h of kb.unassigned) seen.set(h.host_id, h)
-  return [...seen.values()].sort((a, b) => hostName(a).localeCompare(hostName(b)))
-})
+const hosts = computed<HostRow[]>(() => allHosts())
 const systemsOf = (h: HostRow) => h.system_ids.map((id) => systemRow(id)?.name).filter((n): n is string => Boolean(n))
 const matches = computed(() => {
   const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -45,12 +42,35 @@ const matches = computed(() => {
   })
 })
 
+/** What was typed, as an address to connect to. A bare word that finds hosts is a search, not an address. */
+const typed = computed(() => {
+  const a = typedAddress(query.value)
+  if (!a) return null
+  const exact = hosts.value.some((h) => [hostName(h), h.address, ...h.addresses].some((x) => x?.toLowerCase() === query.value.trim().toLowerCase()))
+  return !matches.value.length || (!exact && /[.:@/]/.test(query.value)) ? a : null
+})
+const typedText = computed(() => (typed.value ? (typed.value.url ?? `${typed.value.account ? `${typed.value.account}@` : ''}${addressText(typed.value.address, typed.value.port)}`) : ''))
+const count = computed(() => {
+  if (!kb.loaded) return ''
+  if (matches.value.length || !query.value.trim()) return t('connect.picker.count', { n: matches.value.length })
+  const known = typed.value && hostAt(typed.value.address)
+  if (known) return t('connect.picker.knownAddress', { host: hostName(known) })
+  return t(typed.value ? 'connect.picker.noMatch' : 'connect.picker.noMatchNoAddress')
+})
+
 useRoving(list, { items: '[data-picker-host]', orientation: 'vertical' })
 
 function take(h: HostRow): void {
   connectUi.picker = false
   // The connection dialog opens once the picker has left, so the keyboard returns to where it was before both.
   void nextTick(() => openConnect(h.host_id))
+}
+
+function takeTyped(): void {
+  const a = typed.value
+  if (!a) return
+  connectUi.picker = false
+  void nextTick(() => openConnectAddress(a))
 }
 
 function onFieldKey(e: KeyboardEvent): void {
@@ -62,6 +82,7 @@ function onFieldKey(e: KeyboardEvent): void {
     e.preventDefault()
     const first = matches.value[0]
     if (first) take(first)
+    else takeTyped()
   }
 }
 
@@ -81,7 +102,7 @@ const close = () => (connectUi.picker = false)
 </script>
 
 <template>
-  <ModalDialog labelledby="picker-title" describedby="picker-count" closedby="any" @cancel="close()" @dismissed="close()">
+  <ModalDialog labelledby="picker-title" describedby="picker-count" closedby="any" :under="questionCovers" @cancel="close()" @dismissed="close()">
     <div class="modal-body host-picker" data-testid="host-picker">
       <div class="modal-head">
         <Icon name="plug" />
@@ -107,10 +128,10 @@ const close = () => (connectUi.picker = false)
         />
         </FormField>
       </search>
-      <p id="picker-count" class="muted picker-count" role="status" data-testid="picker-count">{{ kb.loaded ? t('connect.picker.count', { n: matches.length }) : '' }}</p>
+      <p id="picker-count" class="muted picker-count" role="status" data-testid="picker-count">{{ count }}</p>
       <LoadingState v-if="!kb.loaded" :label="t('common.loading')" :text="t('common.loading')" />
-      <EmptyState v-else-if="!hosts.length" icon="server" testid="picker-none">{{ t('connect.picker.none') }}</EmptyState>
-      <ul v-else id="picker-list" ref="list" class="picker-list" :aria-label="t('connect.picker.list')" @keydown="onListKey">
+      <EmptyState v-else-if="!hosts.length && !typed" icon="server" testid="picker-none">{{ t('connect.picker.none') }}</EmptyState>
+      <ul v-else-if="matches.length || typed" id="picker-list" ref="list" class="picker-list" :aria-label="t('connect.picker.list')" @keydown="onListKey">
         <li v-for="h in matches" :key="h.host_id">
           <button type="button" class="picker-host" data-picker-host data-testid="picker-host" :data-id="h.host_id" @click="take(h)">
             <Icon name="server" />
@@ -121,6 +142,15 @@ const close = () => (connectUi.picker = false)
                 <span v-if="systemsOf(h).length">{{ systemsOf(h).join(', ') }}</span>
                 <span v-else>{{ t('kb.list.unassigned') }}</span>
               </span>
+            </span>
+          </button>
+        </li>
+        <li v-if="typed">
+          <button type="button" class="picker-host picker-address" data-picker-host data-testid="picker-address" @click="takeTyped()">
+            <Icon name="plug" />
+            <span class="picker-host-text">
+              <span class="picker-host-name">{{ t('connect.picker.address', { address: typedText }) }}</span>
+              <span class="picker-host-line">{{ t('connect.picker.addressLine') }}</span>
             </span>
           </button>
         </li>

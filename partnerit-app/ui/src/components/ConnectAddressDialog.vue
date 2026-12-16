@@ -1,0 +1,196 @@
+<script setup lang="ts">
+// "Connect to a new address" (owner's decision of 2026-12-16, point 6): the connection to an address the registry does not
+// have, opened by the last row of the host picker (HostPicker.vue). The form of ConnectDialog.vue without a recorded way
+// in: the person says the protocol, and the fields that protocol needs (a port left empty is its default), prefilled from
+// what they typed. It says that nothing is recorded yet: the core records the host only after the login (or the
+// connection) has succeeded. An address pasted with its port or account (`admin@10.0.0.5:2222`) is taken apart when the
+// person leaves the field. No password is asked here. The attempt runs as in ConnectDialog.vue (connect-run.ts).
+import { computed, nextTick, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { addressText, checkCores, connectUi, DEFAULT_PORT, hostAt, openConnectAddress, PROTOCOLS, typedAddress, type ConnectDraft, type Protocol, type TypedAddress } from '../access'
+import { protocolName } from '../access-text'
+import { shownCore } from '../api'
+import { useConnectRun } from '../connect-run'
+import { coreLabel } from '../cores'
+import { hostName } from '../registry'
+import { questionCovers } from '../ssh-questions'
+import ConnectProgress from './ConnectProgress.vue'
+import FormField from './ui/FormField.vue'
+import Icon from './ui/Icon.vue'
+import ModalDialog from './ui/ModalDialog.vue'
+
+const props = defineProps<{ typed: TypedAddress; draft?: ConnectDraft }>()
+const { t } = useI18n()
+
+const from = props.draft
+const protocol = ref<Protocol>(from?.protocol ?? props.typed.protocol ?? 'ssh')
+const address = ref(from?.address ?? props.typed.address)
+const port = ref(from?.port ?? String(props.typed.port ?? ''))
+const account = ref(from?.account ?? props.typed.account ?? '')
+const domain = ref(from?.domain ?? '')
+const via = ref(from?.via ?? '')
+const url = ref(from?.url ?? props.typed.url ?? '')
+type Field = 'address' | 'port' | 'account' | 'via' | 'url'
+const errors = ref<Partial<Record<Field, string>>>({})
+
+const { problem, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned })
+
+// The web panel's URL starts from the address typed; the person adds the path.
+watch(
+  protocol,
+  (p) => {
+    errors.value = {}
+    problem.value = null
+    if (p === 'web' && !url.value && address.value.trim()) url.value = `https://${addressText(address.value.trim(), Number(port.value) || null)}/`
+  },
+  { immediate: true },
+)
+
+/** An address typed with its port or account: each goes to its own field. */
+function split(): void {
+  const a = typedAddress(address.value)
+  if (!a || a.url) return
+  address.value = a.address
+  if (a.port !== null) port.value = String(a.port)
+  if (a.account) account.value = a.account
+}
+
+const shown = shownCore()
+const choices = computed(() => checkCores(shown).map((row) => ({ id: row.id, label: coreLabel(t, row) })))
+const core = ref<string | null>(from?.core ?? shown)
+/** A recorded host that has the address already (the person asked for other connection details). */
+const known = computed(() => {
+  const at = protocol.value === 'web' ? typedAddress(url.value)?.address : address.value.trim()
+  return core.value === shown && at ? hostAt(at) : undefined
+})
+const unencrypted = computed(() => protocol.value === 'vnc' && !via.value.trim())
+/** The machine as the fields name it now, else as it was first typed. */
+const machine = computed(() => typedAddress(protocol.value === 'web' ? url.value : address.value)?.address ?? props.typed.address)
+
+function check(): number | null {
+  const e: Partial<Record<Field, string>> = {}
+  const n = port.value.trim() ? Number(port.value) : null
+  if (protocol.value === 'web') {
+    if (typedAddress(url.value)?.protocol !== 'web') e.url = t('connect.entry.urlInvalid')
+  } else {
+    const a = typedAddress(address.value)
+    if (!a || a.url) e.address = t('connect.entry.addressNeeded')
+    if (n !== null && !(Number.isInteger(n) && n >= 1 && n <= 65535)) e.port = t('connect.entry.portInvalid')
+    if ((protocol.value === 'ssh' || protocol.value === 'rdp') && !account.value.trim()) e.account = t('connect.dialog.accountNeeded')
+    if (protocol.value === 'vnc' && via.value.trim() && !typedAddress(via.value)?.account) e.via = t('connect.entry.viaInvalid')
+  }
+  errors.value = e
+  return n
+}
+
+async function connect(): Promise<void> {
+  if (attempt.value) return
+  split()
+  const typed = check()
+  if (Object.keys(errors.value).length) {
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('.connect-dialog [aria-invalid=true]')?.focus())
+    return
+  }
+  const to = { host: machine.value, core: core.value }
+  const p = protocol.value
+  if (p === 'web') return run({ ...to, kind: 'web', target: url.value.trim(), open: { url: url.value.trim() } })
+  const at = { address: address.value.trim(), port: typed ?? DEFAULT_PORT[p] }
+  const target = addressText(at.address, at.port)
+  const acc = account.value.trim() || null
+  if (p === 'ssh') return run({ ...to, kind: 'ssh', target, open: { ...at, account: acc } })
+  if (p === 'rdp') return run({ ...to, kind: 'rdp', target, open: { ...at, account: acc, domain: domain.value.trim() || null } })
+  return run({ ...to, kind: 'vnc', target, open: { ...at, account: acc, via: via.value.trim() || null } })
+}
+
+/** The form is back after an attempt: the keyboard goes to the address, the likeliest thing to correct. */
+function returned(): void {
+  void nextTick(() => document.querySelector<HTMLElement>('[data-testid=connect-address], [data-testid=connect-url-field]')?.focus())
+}
+/** Opens this dialog again as it is now. */
+function back(): () => void {
+  const typed = props.typed
+  const draft: ConnectDraft = { protocol: protocol.value, address: address.value, port: port.value, account: account.value, domain: domain.value, via: via.value, url: url.value, core: core.value }
+  return () => openConnectAddress(typed, draft)
+}
+function close(): void {
+  connectUi.address = null
+}
+</script>
+
+<template>
+  <ModalDialog labelledby="connect-title" describedby="connect-hint" :under="questionCovers" @cancel="dismiss()" @dismissed="dismissed()">
+    <form class="modal-body connect-dialog" data-testid="connect-dialog" data-new="true" :data-protocol="protocol" :data-state="attempt ? 'connecting' : 'form'" novalidate @submit.prevent="connect()">
+      <ConnectProgress v-if="attempt && request" :attempt="attempt" :request="request" :stuck="stuck" @stop="stop()" />
+      <template v-else>
+        <div class="modal-head">
+          <Icon name="plug" />
+          <h2 id="connect-title">{{ t('connect.dialog.title', { host: machine }) }}</h2>
+        </div>
+        <p class="session-note" data-testid="connect-new-note" :data-known="known?.host_id">
+          <Icon name="info" />
+          <span v-if="known">{{ t('connect.address.known', { host: hostName(known) }) }}</span>
+          <span v-else>{{ t(protocol === 'ssh' || protocol === 'rdp' ? 'connect.address.newLogin' : 'connect.address.newConnection') }}</span>
+        </p>
+        <fieldset class="choice-list access-entry-protocols">
+          <legend>{{ t('connect.entry.protocol') }}</legend>
+          <label v-for="p in PROTOCOLS" :key="p" class="choice" data-testid="connect-protocol" :data-protocol="p">
+            <input v-model="protocol" type="radio" name="connect-protocol" :value="p" :autofocus="protocol === p" />
+            <span class="choice-text"><span>{{ protocolName(t, p) }}</span></span>
+          </label>
+        </fieldset>
+        <!-- Above the field the keyboard returns to, so both are in view in a small window. -->
+        <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="connect-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+        <div class="connect-fields" data-testid="connect-fields" :data-protocol="protocol">
+          <FormField v-if="protocol === 'web'" id="connect-url-field" :label="t('connect.field.url')" :hint="t('connect.entry.urlHint')" :error="errors.url">
+            <template #default="{ describedby, invalid }">
+              <input id="connect-url-field" v-model="url" class="input" type="url" name="url" required autocomplete="off" spellcheck="false" placeholder="https://" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-url-field" @input="delete errors.url" />
+            </template>
+          </FormField>
+          <div v-else class="field-row">
+            <FormField id="connect-address" :label="t('connect.field.address')" :hint="t('connect.entry.addressHintNone')" :error="errors.address">
+              <template #default="{ describedby, invalid }">
+                <input id="connect-address" v-model="address" class="input" type="text" name="address" required autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-address" @input="delete errors.address" @change="split()" />
+              </template>
+            </FormField>
+            <FormField id="connect-port" :label="t('connect.field.port')" optional :hint="t('connect.field.portEmpty', { port: DEFAULT_PORT[protocol] })" :error="errors.port">
+              <template #default="{ describedby, invalid }">
+                <input id="connect-port" v-model="port" type="text" inputmode="numeric" name="port" autocomplete="off" class="input connect-port" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-port" @input="delete errors.port" />
+              </template>
+            </FormField>
+            <FormField v-if="protocol !== 'vnc'" id="connect-account" :label="t('connect.field.account')" :error="errors.account" error-testid="connect-account-error">
+              <template #default="{ describedby, invalid }">
+                <input id="connect-account" v-model="account" class="input" type="text" name="account" required autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-account" @input="delete errors.account" />
+              </template>
+            </FormField>
+            <FormField v-if="protocol === 'rdp'" id="connect-domain" :label="t('connect.field.domain')" optional>
+              <template #default="{ describedby }">
+                <input id="connect-domain" v-model="domain" class="input" type="text" name="domain" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" data-testid="connect-domain" />
+              </template>
+            </FormField>
+            <FormField v-if="protocol === 'vnc'" id="connect-via" :label="t('connect.field.via')" optional :hint="t('connect.entry.viaHint')" :error="errors.via">
+              <template #default="{ describedby, invalid }">
+                <input id="connect-via" v-model="via" class="input" type="text" name="via" autocomplete="off" autocapitalize="none" spellcheck="false" :placeholder="t('connect.entry.viaPlaceholder')" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-via" @input="delete errors.via" />
+              </template>
+            </FormField>
+          </div>
+          <p v-if="unencrypted" class="message" data-tone="warning" data-testid="connect-vnc-warning"><Icon name="alert" /><span>{{ t('connect.address.vncUnencrypted') }}</span></p>
+        </div>
+        <FormField v-if="choices.length > 1" id="connect-core" :label="t('connect.dialog.core')" :hint="t('connect.address.coreHint')">
+          <template #default="{ describedby }">
+            <span class="select-wrap">
+              <select id="connect-core" v-model="core" name="core" class="input" data-testid="connect-core" :aria-describedby="describedby">
+                <option v-for="c in choices" :key="c.id ?? ''" :value="c.id">{{ c.label }}</option>
+              </select>
+              <Icon name="chevronDown" />
+            </span>
+          </template>
+        </FormField>
+        <p id="connect-hint" class="field-hint">{{ t('connect.dialog.hint') }}</p>
+        <div class="actions">
+          <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
+          <button type="submit" class="btn btn-primary" data-testid="connect-ok"><Icon name="plug" />{{ t('connect.dialog.connect') }}</button>
+        </div>
+      </template>
+    </form>
+  </ModalDialog>
+</template>

@@ -12,19 +12,24 @@
 // connected to this host yet"); the default is the one chosen last for the host, else the core whose registry is
 // shown when it reached the host, else the newest that did. Host ids are each core's own: through another core the
 // window sends the address, port and account and the host's expected fingerprints, never the host id.
+// Connect runs the attempt (connect-run.ts): SSH goes on in its tab; RDP, VNC and web show the attempt here, in the place
+// of the form, with Cancel (ConnectProgress.vue), and a failed or cancelled one comes back to the form as it was.
 // A host with no way in recorded offers what the ways-in list offers: Add, Check the default ports, Ask an agent; with
 // more than one core linked, also the core the probe runs through (job-w646.18; default: the core that lists the host).
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   accessApi,
+  addressText,
   addSuggestion,
   checkCores,
   connectUi,
+  DEFAULT_PORT,
   hostPart,
   loadWays,
   missingProbed,
   openAskAgent,
+  openConnect,
   openEntryDialog,
   probeDefaults,
   rememberCore,
@@ -33,27 +38,29 @@ import {
   toConfirm,
   waysOf,
   type AccessEntry,
+  type ConnectDraft,
 } from '../access'
 import { day, entrySource, protocolName } from '../access-text'
 import { asApiError, shownCore, type CoreRow } from '../api'
+import { useConnectRun } from '../connect-run'
 import { coreLabel, cores } from '../cores'
 import { hostRow } from '../kb'
 import { kbErrorText } from '../kb-text'
-import { announce, notify } from '../notify'
+import { announce } from '../notify'
 import { personApi } from '../person-sessions'
-import { showView } from '../panels'
 import { hostName } from '../registry'
 import { app } from '../state'
+import { questionCovers } from '../ssh-questions'
 import { errorText } from '../text'
-import { openDesktopTab, openPersonTerminal } from '../workspace'
 import { authorText } from '../kb-text'
+import ConnectProgress from './ConnectProgress.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
-const props = defineProps<{ hostId: string; entry: string | null }>()
+const props = defineProps<{ hostId: string; entry: string | null; draft?: ConnectDraft }>()
 const { t, te } = useI18n()
 const shown = shownCore()
 const host = computed(() => hostRow(props.hostId))
@@ -69,7 +76,7 @@ const entry = computed(() => entries.value.find((e) => keyOf(e) === chosen.value
 const account = ref('')
 const port = ref('')
 const domain = ref('')
-const problem = ref<string | null>(null)
+const { problem, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned })
 const busy = ref(false)
 /** What is wrong with a field, said under it once the person presses Connect; gone as they type. */
 const errors = ref<{ account?: string; port?: string }>({})
@@ -86,10 +93,17 @@ onMounted(async () => {
     box.querySelector<HTMLElement>('input[name=connect-way]:checked, [data-testid=connect-add]')?.focus()
 })
 
+let draft = props.draft
 // The fields follow the entry chosen; what the person changes counts for this connection only.
 watch(
   entry,
   (e) => {
+    // The way back from an attempt: the fields as the person left them, the first time their way in is here.
+    if (draft && e && keyOf(e) === props.entry) {
+      ;({ account: account.value, port: port.value, domain: domain.value } = draft)
+      draft = undefined
+      return
+    }
     account.value = e?.account ?? ''
     port.value = e ? String(e.port ?? (e.display !== null ? e.display : '')) : ''
     domain.value = e?.domain ?? ''
@@ -131,7 +145,7 @@ const defaultCore = computed(() => {
   if (reached.value.some((c) => c.row.id === shown)) return shown
   return reached.value[0]?.row.id ?? shown ?? choices.value[0]?.row.id ?? null
 })
-const core = ref<string | null>(null)
+const core = ref<string | null>(props.draft?.core ?? null)
 watch(defaultCore, (d) => (core.value ??= d), { immediate: true })
 const coreRowOf = (id: string | null) => choices.value.find((c) => c.row.id === id)?.row
 const isLocal = computed(() => coreRowOf(core.value)?.transport === 'local')
@@ -156,16 +170,15 @@ function readPort(): number | null {
   return Number.isInteger(n) && n >= (max === 99 ? 0 : 1) && n <= max ? n : NaN
 }
 /** What an empty port or display means: the display the entry names, else the protocol's own port. */
-const DEFAULT_PORT: Record<string, number> = { ssh: 22, rdp: 3389, vnc: 5900 }
 const portHint = computed(() => {
   const e = entry.value
   if (!e) return null
-  return e.protocol === 'vnc' && e.display !== null && e.port === null ? t('connect.field.displayEmpty', { n: e.display }) : t('connect.field.portEmpty', { port: DEFAULT_PORT[e.protocol] })
+  return e.protocol === 'vnc' && e.display !== null && e.port === null ? t('connect.field.displayEmpty', { n: e.display }) : t('connect.field.portEmpty', { port: DEFAULT_PORT[e.protocol as keyof typeof DEFAULT_PORT] })
 })
 
 async function connect(external = false): Promise<void> {
   const e = entry.value
-  if (!e || busy.value) return
+  if (!e || busy.value || attempt.value) return
   problem.value = null
   const p = readPort()
   // SSH and RDP need an account (the core refuses them without one): said here, before anything is tried.
@@ -182,52 +195,51 @@ async function connect(external = false): Promise<void> {
   const address = e.address ?? fallback.value ?? ''
   const fingerprints = sameCore ? undefined : (ways.value.data?.fingerprints ?? []).map((f) => f.value)
   const hostId = sameCore ? props.hostId : undefined
+  const named = { hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined }
   busy.value = true
   try {
     if (needsConfirm.value) await accessApi.confirm(props.hostId, e.protocol, e.id, toConfirm(e), shown)
     if (via) void rememberCore(props.hostId, via)
-    const acc = account.value.trim() || null
-    if (e.protocol === 'ssh') {
-      openPersonTerminal({ address, port: p ?? DEFAULT_PORT.ssh, account: acc, expectFingerprints: fingerprints, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined }, name.value, via)
-    } else if (e.protocol === 'rdp') {
-      const r = await personApi.rdpOpen(
-        { address, port: p ?? DEFAULT_PORT.rdp, account: acc, domain: domain.value.trim() || null, expectFingerprints: fingerprints, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined },
-        via,
-      )
-      openDesktopTab(r.session, 'rdp', via)
-    } else if (e.protocol === 'vnc') {
-      const byDisplay = e.display !== null && e.port === null
-      const r = await personApi.vncOpen(
-        { address, ...(byDisplay ? { display: p ?? e.display! } : { port: p ?? DEFAULT_PORT.vnc }), via: e.via, account: acc, hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined },
-        via,
-      )
-      openDesktopTab(r.session, 'vnc', via)
-      // The core chose the route: a direct connection that is not loopback crosses the network in the clear, said
-      // again after the dialog's warning, since the person may not have read it.
-      if (!r.encrypted && !r.route.startsWith('direct (loopback)'))
-        notify({ key: `vnc-clear-${r.session}`, tone: 'warning', icon: 'alert', title: t('connect.vncClear.title', { name: r.session }), text: t('connect.vncClear.text'), testid: 'toast-vnc-clear' })
-    } else if (e.protocol === 'web' && e.url) {
-      const target = hostId ? { hostId, entry: e.id } : { url: e.url }
-      if (external) {
-        // The core checks that it is this computer's and records it; the window then hands the address to the
-        // person's own browser, outside the application (no gate, no audit of what happens there).
-        const r = await personApi.webOpenExternal(target, via)
-        await personApi.openInSystemBrowser(r.url)
-        announce(t('connect.dialog.openedExternally', { url: r.url }))
-      } else {
-        const r = await personApi.webOpen({ ...target, label: e.label ?? undefined }, via)
-        openDesktopTab(r.session, 'web', via)
-      }
+    if (external) {
+      // The core checks that it is this computer's and records it; the window then hands the address to the person's own
+      // browser, outside the application (no gate, no audit of what happens there).
+      const r = await personApi.webOpenExternal(hostId ? { hostId, entry: e.id } : { url: e.url ?? '' }, via)
+      await personApi.openInSystemBrowser(r.url)
+      announce(t('connect.dialog.openedExternally', { url: r.url }))
+      close()
+      return
     }
-    // The new tab is where the person goes: the Systems view (or any other view over the tabs) steps aside, and the
-    // dialog gives the keyboard to the active tab, since the button it came from is gone with the view.
-    if (!external) showView(null)
-    connectUi.connect = null
   } catch (err) {
     problem.value = errorText(t, te, asApiError(err))
+    return
   } finally {
     busy.value = false
   }
+  const acc = account.value.trim() || null
+  const to = { host: name.value, core: via }
+  if (e.protocol === 'web') {
+    if (e.url) await run({ ...to, kind: 'web', target: e.url, open: hostId ? named : { url: e.url, label: named.label } })
+    return
+  }
+  const byDisplay = e.protocol === 'vnc' && e.display !== null && e.port === null
+  const number = p ?? (byDisplay ? e.display! : DEFAULT_PORT[e.protocol as keyof typeof DEFAULT_PORT])
+  const target = addressText(address, byDisplay ? 5900 + number : number)
+  if (e.protocol === 'ssh') await run({ ...to, kind: 'ssh', target, open: { ...named, address, port: number, account: acc, expectFingerprints: fingerprints } })
+  else if (e.protocol === 'rdp') await run({ ...to, kind: 'rdp', target, open: { ...named, address, port: number, account: acc, domain: domain.value.trim() || null, expectFingerprints: fingerprints } })
+  else if (e.protocol === 'vnc') await run({ ...to, kind: 'vnc', target, open: { ...named, address, ...(byDisplay ? { display: number } : { port: number }), via: e.via, account: acc } })
+}
+
+/** The form is back after an attempt: the keyboard goes to the chosen way, where Enter connects again. */
+function returned(): void {
+  void nextTick(() => document.querySelector<HTMLElement>('[data-testid=connect-dialog] input[name=connect-way]:checked')?.focus())
+}
+
+/** Opens this dialog again as it is now. */
+function back(): () => void {
+  const { hostId } = props
+  const key = chosen.value
+  const draft = { account: account.value, port: port.value, domain: domain.value, core: core.value }
+  return () => openConnect(hostId, key, draft)
 }
 
 function close(): void {
@@ -270,12 +282,16 @@ function ask(): void {
 </script>
 
 <template>
-  <ModalDialog labelledby="connect-title" describedby="connect-hint" @cancel="close()" @dismissed="close()">
-    <form class="modal-body connect-dialog" data-testid="connect-dialog" :data-host="hostId" novalidate @submit.prevent="connect()">
+  <ModalDialog labelledby="connect-title" describedby="connect-hint" :under="questionCovers" @cancel="dismiss()" @dismissed="dismissed()">
+    <form class="modal-body connect-dialog" data-testid="connect-dialog" :data-host="hostId" :data-state="attempt ? 'connecting' : 'form'" novalidate @submit.prevent="connect()">
+      <ConnectProgress v-if="attempt && request" :attempt="attempt" :request="request" :stuck="stuck" @stop="stop()" />
+      <template v-else>
       <div class="modal-head">
         <Icon name="plug" />
         <h2 id="connect-title">{{ t('connect.dialog.title', { host: name }) }}</h2>
       </div>
+      <!-- Above what the keyboard returns to, so both are in view in a small window. -->
+      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="connect-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <LoadingState v-if="ways.loading && !ways.data" :label="t('common.loading')" :text="t('common.loading')" />
       <p v-else-if="ways.problem" class="message" data-tone="danger" data-testid="connect-load-problem"><Icon name="alert" /><span>{{ kbErrorText(t, te, ways.problem) }}</span></p>
 
@@ -391,7 +407,6 @@ function ask(): void {
       <p v-else-if="entry && choices.length === 1" class="connect-core-line muted" data-testid="connect-core-line"><Icon name="server" /><span>{{ t('connect.dialog.coreOnly', { core: choices[0].label }) }}</span></p>
 
       <p id="connect-hint" class="field-hint">{{ t('connect.dialog.hint') }}</p>
-      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="connect-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">
         <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
         <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy" data-testid="connect-external" @click="connect(true)">
@@ -401,6 +416,7 @@ function ask(): void {
           <Icon name="plug" />{{ needsConfirm ? t('connect.dialog.confirmConnect') : t('connect.dialog.connect') }}
         </button>
       </div>
+      </template>
     </form>
   </ModalDialog>
 </template>

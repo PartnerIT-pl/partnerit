@@ -222,10 +222,14 @@ pub struct PersonView {
     pub host_differs: bool,
     /// The login finished (a prompt was seen or the person typed).
     pub logged_in: bool,
+    /// The login is proved: for SSH a prompt was seen (the person's typing alone also sets `logged_in`); else as
+    /// `logged_in`. The window follows an attempt to connect until this is true.
+    pub prompt_seen: bool,
 }
 
 fn person_view(agents: &Agents, p: &partnerit_ssh::PersonInfo) -> PersonView {
-    person_view_of(&|c| holder_view(agents, c), &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), p.host_differs, p.logged_in)
+    let view = person_view_of(&|c| holder_view(agents, c), &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), p.host_differs, p.logged_in);
+    PersonView { prompt_seen: p.prompt_seen, ..view }
 }
 
 /// The custody of a person session of any kind. For a web session `host_differs` is false (a page has no host key)
@@ -255,6 +259,7 @@ fn person_view_of(
         host_id,
         host_differs,
         logged_in,
+        prompt_seen: logged_in,
     }
 }
 

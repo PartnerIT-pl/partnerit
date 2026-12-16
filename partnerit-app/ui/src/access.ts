@@ -19,7 +19,9 @@ import { invoke } from '@tauri-apps/api/core'
 import { reactive } from 'vue'
 import { asApiError, shownCore, type ApiError, type CoreRow } from './api'
 import { cores } from './cores'
-import { hostRow } from './kb'
+import { hostRow, kb } from './kb'
+import type { HostRow } from './kb-api'
+import { hostName } from './registry'
 
 export type Protocol = 'ssh' | 'rdp' | 'vnc' | 'web'
 export const PROTOCOLS: readonly Protocol[] = ['ssh', 'rdp', 'vnc', 'web']
@@ -382,6 +384,12 @@ export function hostPart(address: string | null | undefined): string | null {
   return m ? m[1] : a
 }
 
+/** `address:port`, with an IPv6 address in brackets. */
+export const addressText = (address: string, port: number | null): string => {
+  const shown = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address
+  return port === null ? shown : `${shown}:${port}`
+}
+
 /** Where the entry leads, as one line: `address:port`, the display, or the URL. */
 export function targetText(e: AccessEntry, fallbackAddress: string | null): string {
   if (e.protocol === 'web') return e.url ?? ''
@@ -467,9 +475,9 @@ export function typedAddress(text: string): TypedAddress | null {
 
 export const connectUi = reactive({
   /** The connection dialog: the host and, from a row of the ways in, the entry chosen (`<protocol>:<id>`). */
-  connect: null as { hostId: string; entry: string | null; key: number } | null,
+  connect: null as { hostId: string; entry: string | null; draft?: ConnectDraft; key: number } | null,
   /** The connection to an address no host of the list has (owner's decision of 2026-12-16, point 6): what was typed. */
-  address: null as { typed: TypedAddress; key: number } | null,
+  address: null as { typed: TypedAddress; draft?: ConnectDraft; key: number } | null,
   /** The access-entry dialog: a new entry (with a protocol chosen or not) or an existing one to edit. `back`: it was
    *  opened from the connection dialog, which opens again after it. */
   entry: null as { hostId: string; protocol: Protocol | null; edit: AccessEntry | null; back: boolean; key: number } | null,
@@ -480,11 +488,39 @@ export const connectUi = reactive({
 })
 let dialogKey = 0
 
-export function openConnect(hostId: string, entry: string | null = null): void {
-  connectUi.connect = { hostId, entry, key: ++dialogKey }
+/** What the person typed into a Connect dialog, for the way back from an attempt on a tab. Never a password: the dialog
+ *  does not ask for one. */
+export interface ConnectDraft {
+  account: string
+  port: string
+  domain: string
+  core: string | null
+  /** Only of the dialog for a typed address. */
+  protocol?: Protocol
+  address?: string
+  via?: string
+  url?: string
 }
-export function openConnectAddress(typed: TypedAddress): void {
-  connectUi.address = { typed, key: ++dialogKey }
+
+export function openConnect(hostId: string, entry: string | null = null, draft?: ConnectDraft): void {
+  connectUi.connect = { hostId, entry, draft, key: ++dialogKey }
+}
+export function openConnectAddress(typed: TypedAddress, draft?: ConnectDraft): void {
+  connectUi.address = { typed, draft, key: ++dialogKey }
+}
+
+/** Every host of the shown registry once (a host in several systems is listed once). */
+export function allHosts(): HostRow[] {
+  const seen = new Map<string, HostRow>()
+  for (const s of kb.systems) for (const h of s.hosts) seen.set(h.host_id, h)
+  for (const h of kb.unassigned) seen.set(h.host_id, h)
+  return [...seen.values()].sort((a, b) => hostName(a).localeCompare(hostName(b)))
+}
+
+/** The recorded host that has this address (or this name), whatever the port. */
+export function hostAt(address: string): HostRow | undefined {
+  const a = address.toLowerCase()
+  return allHosts().find((h) => hostName(h).toLowerCase() === a || [h.address, ...h.addresses].some((x) => hostPart(x)?.toLowerCase() === a))
 }
 export function openEntryDialog(hostId: string, protocol: Protocol | null, edit: AccessEntry | null = null, back = false): void {
   connectUi.entry = { hostId, protocol, edit, back, key: ++dialogKey }

@@ -10,6 +10,7 @@ import { TerminalSession } from './terminal-session'
 import { controlOf } from './session-control'
 import { delegated, heldByPerson, personApi, personRow, personTypes, type SshOpen } from './person-sessions'
 import { app } from './state'
+import { endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
 
 export interface Tab {
   key: number
@@ -21,7 +22,16 @@ export interface Tab {
   view?: string
   /** Set for the person's own SSH session (design direct-connect.md 6.2): its name once the core named it, and the host
    *  it was opened to. Reactive: the name arrives after the tab is made. */
-  person?: { name: string | null; host: string }
+  person?: PersonTab
+}
+
+export interface PersonTab {
+  name: string | null
+  host: string
+  /** The attempt this tab was opened with, also after it ended (connect-attempt.ts): its bar shows the login and stops it. */
+  attempt?: ConnectAttempt | null
+  /** Opens the Connect dialog again with what was typed (never a password: the dialog has none). */
+  back?: () => void
 }
 
 /**
@@ -268,13 +278,21 @@ export function openSessionTab(name: string): Tab {
  * has paused the conversation it was handed to; the core refuses it otherwise as well. Closing the tab leaves the
  * session with the core (owner's decision 6); the person ends it with Disconnect.
  */
-export function openPersonTerminal(open: SshOpen, host: string, core: string | null): Tab {
+export function openPersonTerminal(open: SshOpen, host: string, core: string | null, back?: () => void): Tab {
   const key = nextKey++
-  const person = reactive({ name: null as string | null, host })
+  const person: PersonTab = reactive({ name: null, host, attempt: null, back })
   const opener = async (cols: number, rows: number) => {
-    const r = await personApi.sshOpen(open, cols, rows, core)
-    person.name = r.session
-    return { id: r.terminal }
+    const a = startAttempt('ssh', core, host)
+    person.attempt = a
+    try {
+      const r = await personApi.sshOpen({ ...open, attempt: a.id }, cols, rows, core)
+      person.name = a.session = r.session
+      followAttempt(a)
+      return { id: r.terminal }
+    } catch (e) {
+      endAttempt(a, 'ended')
+      throw e
+    }
   }
   const session = new TerminalSession(opener, core)
   session.inputAllowed = () => {

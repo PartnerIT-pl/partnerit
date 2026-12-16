@@ -8,9 +8,14 @@
 // still waits rejects with the kind `cancelled`. When it answers, nothing of the attempt arrives any more.
 //
 // When it is over: RDP and VNC with their command (`endAttempt` in the caller's `finally`); SSH and web later than their
-// command, because the login or the page goes on in the tab. For those call `followAttempt(a)` when the command has
-// answered: the attempt leaves the list when the session's row says that the login finished, or when the session is gone.
-import { reactive, watch } from 'vue'
+// command, because the login goes on in the tab and the page is still loading. For those call `followAttempt(a)` when the
+// command has answered: the attempt leaves the list when the session's row proves the login (`prompt_seen`: typing alone
+// is no login), or when the session is gone; `outcome` then says which.
+//
+// Where an attempt is shown: SSH on its tab (TerminalPanel.vue: the bar with Cancel, ssh's question over the terminal);
+// RDP, VNC and web in the Connect dialog (connect-run.ts), which steps aside for the attempt's question
+// (`questionCovers` in ssh-questions.ts).
+import { computed, reactive, watch } from 'vue'
 import { listenCore, type Question, type RdpQuestion, type VncQuestion, type WebQuestion } from './api'
 import { personApi, personRow, type PersonKind } from './person-sessions'
 import { services } from './services'
@@ -26,6 +31,12 @@ export interface ConnectAttempt {
   cancelling: boolean
   /** The open command has answered and the login goes on (SSH, web). */
   following: boolean
+  /** How a followed attempt ended: logged in (or the page loaded), or the session went before that. */
+  outcome: 'connected' | 'ended' | null
+  /** The person answered a question of the attempt with Cancel or refused the host's key: they stopped it themselves. */
+  declined: boolean
+  /** The person typed in the terminal before a prompt was recognised (an unusual prompt, or a question of the server). */
+  typed: boolean
 }
 
 export type AttemptQuestion =
@@ -40,12 +51,13 @@ export type AttemptPhase = 'connecting' | 'asking' | 'cancelling'
 export const connecting = reactive({ attempts: [] as ConnectAttempt[] })
 
 export function startAttempt(kind: PersonKind, core: string | null, target: string): ConnectAttempt {
-  connecting.attempts.push({ id: crypto.randomUUID(), kind, core, target, session: null, cancelling: false, following: false })
+  connecting.attempts.push({ id: crypto.randomUUID(), kind, core, target, session: null, cancelling: false, following: false, outcome: null, declined: false, typed: false })
   // The reactive one, so the caller sees the session's name arrive.
   return connecting.attempts[connecting.attempts.length - 1]
 }
 
-export function endAttempt(a: ConnectAttempt): void {
+export function endAttempt(a: ConnectAttempt, outcome: ConnectAttempt['outcome'] = null): void {
+  a.outcome ??= outcome
   connecting.attempts = connecting.attempts.filter((x) => x.id !== a.id)
 }
 
@@ -53,13 +65,39 @@ export function followAttempt(a: ConnectAttempt): void {
   a.following = true
   // A login that failed before the list of sessions showed its row leaves nothing to follow.
   setTimeout(() => {
-    if (!a.cancelling && !personRow(a.kind, a.session, a.core)) endAttempt(a)
+    if (!a.cancelling && !personRow(a.kind, a.session, a.core)) endAttempt(a, 'ended')
   }, 5000)
 }
+
+export const isRunning = (a: ConnectAttempt | null | undefined): boolean => Boolean(a && connecting.attempts.some((x) => x.id === a.id))
+
+/** Resolves when a followed attempt has left the list. */
+export function attemptEnded(a: ConnectAttempt): Promise<void> {
+  return new Promise((resolve) => {
+    const stop = watch(
+      () => isRunning(a),
+      (on) => {
+        if (on) return
+        resolve()
+        queueMicrotask(() => stop())
+      },
+      { immediate: true },
+    )
+  })
+}
+
+/** The attempt that runs in the Connect dialog (RDP, VNC, web), which covers the tabs meanwhile. */
+export const dialogAttempt = computed(() => connecting.attempts.find((a) => a.kind !== 'ssh'))
 
 /** The attempt a question belongs to, so the usual question dialogs can leave it to the view of the attempt. */
 export const attemptOf = (q: { core?: string; session: string }): ConnectAttempt | undefined =>
   connecting.attempts.find((a) => a.session === q.session && (a.core ?? null) === (q.core ?? null))
+
+/** The person said no to a question: when it belongs to an attempt, its end is their doing and no error. */
+export function declined(q: { core?: string; session: string }): void {
+  const a = attemptOf(q)
+  if (a) a.declined = true
+}
 
 /** The open question of the attempt: the oldest one, the tunnel's before the desktop's. */
 export function questionOf(a: ConnectAttempt): AttemptQuestion | null {
@@ -84,7 +122,9 @@ export async function cancelAttempt(a: ConnectAttempt): Promise<'cancelled' | 'f
   a.cancelling = true
   try {
     const { state } = await personApi.openCancel(a.id, a.core)
-    endAttempt(a)
+    // The core does not know the attempt yet (its open command is on the way): it goes on and can be stopped again.
+    if (state !== 'cancelled') a.cancelling = false
+    if (state !== 'unknown' || a.following) endAttempt(a, state === 'cancelled' ? null : personRow(a.kind, a.session, a.core) ? 'connected' : 'ended')
     return state
   } catch (e) {
     a.cancelling = false
@@ -105,9 +145,10 @@ export async function initConnectAttempts(): Promise<void> {
     (list) => {
       for (const { a, row } of list) {
         if (row) seen.add(a.id)
-        if (row ? row.person?.logged_in || row.state === 'ENDED' : seen.has(a.id)) {
+        if (row?.person?.logged_in) a.typed = true
+        if (row ? row.person?.prompt_seen || row.state === 'ENDED' : seen.has(a.id)) {
           seen.delete(a.id)
-          endAttempt(a)
+          endAttempt(a, row?.person?.prompt_seen ? 'connected' : 'ended')
         }
       }
     },

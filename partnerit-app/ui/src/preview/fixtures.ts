@@ -552,7 +552,7 @@ const claudeHolds: SessionRow['holder'] = { kind: 'agent', id: 'conv-dem', cli: 
 const copilotHolds: SessionRow['holder'] = { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' }
 const pausedBy = (by: string): SessionRow['paused'] => ({ by, since_ms: now - 120_000 })
 const custody = (c: PersonView['custody'], delegate: SessionRow['holder'] = null, request: SessionRow['holder'] = null): PersonView => ({
-  custody: c, by: 'operator', delegate, request, requests: request ? 1 : 0, host_id: null, host_differs: false, logged_in: true,
+  custody: c, by: 'operator', delegate, request, requests: request ? 1 : 0, host_id: null, host_differs: false, logged_in: true, prompt_seen: true,
 })
 const controlRow = (kind: 'ssh' | 'rdp' | 'vnc' | 'web', name: string, change: Partial<SessionRow>): SessionRow => ({
   kind, name, host: `${name}.example.test`, systems: [], system_assigned: false, account: kind === 'ssh' || kind === 'rdp' ? 'demo-admin' : '',

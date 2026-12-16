@@ -77,6 +77,8 @@ pub struct PersonInfo {
     pub host_differs: bool,
     /// The login finished (a prompt was seen, or the person typed).
     pub logged_in: bool,
+    /// A prompt was seen, which proves the login; the person's typing alone does not (as in [`PersonHook::logged_in`]).
+    pub prompt_seen: bool,
 }
 
 /// What the application records when a person session logs in or is handed over (the system registry and the
@@ -141,6 +143,7 @@ pub(crate) struct PersonState {
     fingerprints: Mutex<Option<Vec<Fingerprint>>>,
     host_differs: AtomicBool,
     logged_in: AtomicBool,
+    prompt_seen: AtomicBool,
     /// Set by a hand-over: the delegate's next sending call says whose shell state it is.
     handed_notice: AtomicBool,
 }
@@ -265,6 +268,7 @@ impl SshManager {
                 fingerprints: Mutex::new(None),
                 host_differs: AtomicBool::new(false),
                 logged_in: AtomicBool::new(false),
+                prompt_seen: AtomicBool::new(false),
                 handed_notice: AtomicBool::new(false),
             }),
         });
@@ -303,6 +307,9 @@ impl SshManager {
     /// `prompt_seen` as in [`PersonHook::logged_in`].
     async fn person_logged_in(&self, s: &Arc<SshSession>, prompt_seen: bool) {
         let Some(p) = &s.person else { return };
+        if prompt_seen {
+            p.prompt_seen.store(true, Ordering::SeqCst);
+        }
         if p.logged_in.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -339,6 +346,7 @@ impl SshManager {
             requests: hold.map(|h| h.requests).unwrap_or_default(),
             host_differs: p.host_differs.load(Ordering::SeqCst),
             logged_in: p.logged_in.load(Ordering::SeqCst),
+            prompt_seen: p.prompt_seen.load(Ordering::SeqCst),
         })
     }
 
@@ -699,6 +707,7 @@ async fn watch(me: Weak<SshManager>, s: Arc<SshSession>, mut cancelled: tokio::s
             // Read before the host key was accepted, they were empty.
             if let Some(p) = &s.person {
                 m.read_person_fingerprints(&s, p).await;
+                p.prompt_seen.store(true, Ordering::SeqCst);
             }
             if let Some(h) = m.person_hook.get() {
                 h.logged_in(&s.name(), true);

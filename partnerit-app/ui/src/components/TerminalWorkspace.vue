@@ -58,6 +58,7 @@ import { waitingKeys } from '../session-wait'
 import { delegated, heldByPerson, personRow, questionFor, type HandoverQuestion } from '../person-sessions'
 import AccessEntryDialog from './AccessEntryDialog.vue'
 import AskAgentDialog from './AskAgentDialog.vue'
+import ConnectAddressDialog from './ConnectAddressDialog.vue'
 import ConnectDialog from './ConnectDialog.vue'
 import HostPicker from './HostPicker.vue'
 
@@ -797,7 +798,8 @@ watch(
     <ShortcutsDialog v-if="ui.shortcutsOpen" @close="ui.shortcutsOpen = false" />
     <!-- The direct connections (design direct-connect.md 15): one dialog at a time, each keyed so it opens fresh. -->
     <HostPicker v-if="connectUi.picker" />
-    <ConnectDialog v-if="connectUi.connect" :key="connectUi.connect.key" :host-id="connectUi.connect.hostId" :entry="connectUi.connect.entry" />
+    <ConnectDialog v-if="connectUi.connect" :key="connectUi.connect.key" :host-id="connectUi.connect.hostId" :entry="connectUi.connect.entry" :draft="connectUi.connect.draft" />
+    <ConnectAddressDialog v-if="connectUi.address" :key="connectUi.address.key" :typed="connectUi.address.typed" :draft="connectUi.address.draft" />
     <AccessEntryDialog v-if="connectUi.entry" :key="connectUi.entry.key" :host-id="connectUi.entry.hostId" :protocol="connectUi.entry.protocol" :edit="connectUi.entry.edit" :back="connectUi.entry.back" />
     <AskAgentDialog v-if="connectUi.ask" :key="connectUi.ask.key" :host-id="connectUi.ask.hostId" />
   </div>

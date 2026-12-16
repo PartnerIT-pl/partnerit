@@ -215,8 +215,8 @@
     "person_session_open": "Masz już przez ten rdzeń otwartą sesję z tym hostem. Przejdź do jej karty albo najpierw ją zamknij.",
     "user_ssh_open_failed": "Sesja się nie otworzyła: {detail}",
     "user_ssh_open_failed_kind": {
-      "no_address": "Droga dostępu nie ma adresu, a host też nie ma zapisanego. Dodaj adres do drogi dostępu.",
-      "no_account": "Wpisz nazwę konta: droga dostępu jej nie ma.",
+      "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
+      "no_account": "Wpisz nazwę konta.",
       "bad_target": "Tego adresu, portu albo nazwy konta nie da się użyć do połączenia SSH.",
       "no_entry": "Tej drogi dostępu nie ma już w zapisie hosta."
     },
@@ -242,18 +242,25 @@
     },
     "user_rdp_open_failed": "Pulpit zdalny się nie otworzył: {detail}",
     "user_rdp_open_failed_kind": {
-      "no_address": "Droga dostępu nie ma adresu, a host nie ma zapisanego żadnego. Dodaj adres do drogi dostępu.",
-      "no_account": "Wpisz nazwę konta: droga dostępu jej nie ma.",
+      "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
+      "no_account": "Wpisz nazwę konta.",
       "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
-      "usage": "Tego adresu, portu, konta lub domeny nie da się użyć do pulpitu zdalnego."
+      "usage": "Tego adresu, portu, konta lub domeny nie da się użyć do pulpitu zdalnego.",
+      "connect_timed_out": "Host nie odpowiedział na czas. Sprawdź adres i port.",
+      "no_operator_window": "Rdzeń nie mógł pokazać pytania w tym oknie. Poczekaj, aż okno znów się z nim połączy, i spróbuj ponownie."
     },
     "user_vnc_open_failed": "Pulpit VNC się nie otworzył: {detail}",
     "user_vnc_open_failed_kind": {
-      "no_address": "Droga dostępu nie ma adresu, a host nie ma zapisanego żadnego. Dodaj adres do drogi dostępu.",
+      "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
       "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
       "usage": "Tego adresu, portu lub ekranu nie da się użyć do VNC.",
       "bad_via": "Trasa SSH musi mieć postać konto{'@'}host albo konto{'@'}host:port.",
-      "no_tunnel": "Nie udało się otworzyć tunelu SSH do pulpitu."
+      "no_tunnel": "Nie udało się otworzyć tunelu SSH do pulpitu.",
+      "connect_timed_out": "Host nie odpowiedział na czas. Sprawdź adres i port.",
+      "authentication_failed": "Serwer VNC odrzucił hasło. Połącz się ponownie, żeby podać je jeszcze raz.",
+      "no_operator_window": "Rdzeń nie mógł pokazać pytania w tym oknie. Poczekaj, aż okno znów się z nim połączy, i spróbuj ponownie.",
+      "forward_failed": "Serwer SSH nie otworzył drogi do pulpitu VNC. Sprawdź adres i port pulpitu widziane z tego serwera.",
+      "forward_timed_out": "Serwer SSH, przez który ma iść połączenie, nie odpowiedział na czas. Sprawdź jego adres i port."
     },
     "invalid_url": "Tego adresu przeglądarka nie otworzy.",
     "url_scheme_not_allowed": "W Twojej przeglądarce otwierają się tylko adresy http i https.",
@@ -3356,10 +3363,15 @@
     "picker": {
       "title": "Połącz z hostem",
       "label": "Host",
-      "hint": "Wpisz fragment nazwy, adresu albo systemu. Enter wybiera pierwszy host, strzałka w dół przenosi do listy.",
+      "hint": "Wpisz fragment nazwy, adresu albo systemu, albo adres hosta spoza listy. Enter wybiera pierwszą pozycję, strzałka w dół przenosi do listy.",
       "count": "Hosty: {n}",
       "list": "Hosty",
-      "none": "Rejestr tego rdzenia nie ma jeszcze hostów. Host pojawia się tu po pierwszym połączeniu."
+      "none": "Rejestr tego rdzenia nie ma jeszcze hostów. Wpisz adres, z którym chcesz się połączyć: host pojawi się tu po pierwszym logowaniu.",
+      "knownAddress": "W rejestrze jest host z tym adresem: {host}.",
+      "noMatch": "Żaden zapisany host nie pasuje.",
+      "noMatchNoAddress": "Żaden zapisany host nie pasuje. Aby połączyć się z nowym, wpisz jego nazwę albo adres IP, na przykład 10.0.0.5 albo admin{'@'}web01:2222.",
+      "address": "Połącz z {address}",
+      "addressLine": "Protokół, port i konto podasz dalej."
     },
     "ask": {
       "title": "Poproś agenta o drogi dostępu do {host}",
@@ -3407,6 +3419,40 @@
       "probeOtherHint": "Porty sprawdzi inny rdzeń; to, co znajdzie, zostanie tu zaproponowane jak zwykle.",
       "notStored": "Niezapisane",
       "notStoredShort": "Niezapisane: sprawdzono przez inny rdzeń."
+    },
+    "address": {
+      "newLogin": "Tego adresu nie ma w rejestrze. Host zostanie zapisany dopiero po udanym logowaniu.",
+      "newConnection": "Tego adresu nie ma w rejestrze. Host zostanie zapisany dopiero, gdy połączenie się uda.",
+      "known": "W rejestrze jest już host z tym adresem: {host}. Drugi host nie zostanie dodany.",
+      "vncUnencrypted": "VNC nie jest szyfrowane: obraz i wszystko, co wpisujesz, idzie przez sieć otwartym tekstem. Używaj go tylko w zaufanej sieci albo podaj serwer SSH, przez który ma iść połączenie.",
+      "coreHint": "Połączenie wychodzi z komputera tego rdzenia, a host trafi do jego rejestru."
+    },
+    "run": {
+      "title": "Łączenie z {host}",
+      "answer": "Czekam na odpowiedź hosta…",
+      "browser": "Uruchamiam przeglądarkę…",
+      "page": "Czekam na wczytanie strony…",
+      "asking": "Czekam na Twoją odpowiedź na pytanie…",
+      "cancelling": "Przerywam łączenie…",
+      "seconds": "{n} s",
+      "stopped": "Przerwano: {target}. Nic nie zostało otwarte.",
+      "ended": "Sesja z {target} zakończyła się, zanim była gotowa. Spróbuj ponownie; jeśli to się powtórzy, sprawdź adres.",
+      "notStopped": "Nie udało się przerwać połączenia i trwa ono dalej. {detail}"
+    },
+    "error": {
+      "refused": "Host odpowiada, ale na tym porcie nic nie nasłuchuje. Sprawdź port i to, czy usługa działa.",
+      "unreachable": "Rdzeń nie może dotrzeć do hosta. Sprawdź adres i sieć albo połącz się przez inny rdzeń.",
+      "timedOut": "Host nie odpowiedział na czas. Sprawdź adres i port; połączenie może też blokować zapora.",
+      "authentication": "Host odrzucił logowanie. Sprawdź nazwę konta i połącz się ponownie, żeby jeszcze raz podać hasło.",
+      "tooMany": "Po zbyt wielu błędnych hasłach host przez jakiś czas odrzuca kolejne próby. Odczekaj i spróbuj ponownie.",
+      "notTrusted": "Certyfikat hosta nie został zaakceptowany, więc nic do niego nie wysłano.",
+      "changed": "Certyfikat hosta jest inny niż ten zaakceptowany wcześniej, więc nic do niego nie wysłano. Ustal, czy certyfikat wymieniono, i połącz się ponownie.",
+      "notVnc": "Na tym porcie odpowiada coś innego niż serwer VNC. Sprawdź port.",
+      "security": "Ten serwer VNC dopuszcza tylko sposoby logowania, których aplikacja nie obsługuje (na przykład TLS). Włącz na serwerze logowanie hasłem VNC albo połącz się inną drogą.",
+      "account": "Host odrzucił logowanie: konto jest zablokowane, wyłączone albo wygasło. Musi je odblokować administrator hosta.",
+      "passwordExpired": "Host odrzucił logowanie: hasło konta wygasło albo trzeba je najpierw zmienić. Zmień je na hoście i połącz się ponownie.",
+      "noRight": "Host odrzucił logowanie: to konto nie ma prawa do logowania zdalnego. Użyj innego konta albo poproś o nadanie tego prawa.",
+      "busy": "Na tym komputerze jest zalogowana inna osoba, a Windows nie zwolnił sesji. Spróbuj ponownie, gdy się wyloguje."
     }
   },
   "person": {
@@ -3436,8 +3482,7 @@
         "rdp": "Sterujesz Ty: agent czeka, aż oddasz kontrolę.",
         "vnc": "Sterujesz Ty: agent czeka, aż oddasz kontrolę.",
         "web": "Sterujesz Ty: agent czeka, aż oddasz kontrolę."
-      },
-      "opening": "Otwieranie Twojej sesji z {host}…"
+      }
     },
     "row": {},
     "tab": {
@@ -3486,6 +3531,16 @@
       "notReady": "Nie przekazano sesji {session}",
       "timedOut": "Pytanie o sesję {session} wygasło bez odpowiedzi",
       "timedOutText": "Pytanie od: {agent}. Sesja zostaje u Ciebie."
+    },
+    "login": {
+      "connecting": "Logowanie do {host}…",
+      "typed": "Logowanie do {host}… Nie rozpoznano jeszcze znaku zachęty powłoki.",
+      "asking": "{host} czeka na Twoją odpowiedź poniżej.",
+      "cancelling": "Przerywam logowanie do {host}…",
+      "cancel": "Anuluj",
+      "failed": "Logowanie do {host} się nie powiodło. Komunikat ssh jest w terminalu poniżej.",
+      "notOpened": "Sesja z {host} się nie otworzyła.",
+      "back": "Popraw i spróbuj ponownie"
     }
   },
   "start": {

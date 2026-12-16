@@ -1,5 +1,6 @@
 // Translated texts for things that come from Rust as codes plus data.
 import type { AgentEnded, ApiError, ApprovalEndedData, HoldOrigin, HoldSection } from './api'
+import { connectErrorKey } from './connect-errors'
 import type { CloseInfo } from './terminal-session'
 import { decimal } from './datetime'
 
@@ -36,6 +37,8 @@ export function errorText(t: T, te: Te, e: ApiError): string {
   }
   // The person's own web panel did not open (job-w646.6), or its address for the person's browser was refused.
   if (['user_web_open_failed', 'web_open_external_failed', 'user_rdp_open_failed', 'user_vnc_open_failed'].includes(e.code)) {
+    const known = /^user_(rdp|vnc)_/.test(e.code) && connectErrorKey(String(data.detail ?? ''))
+    if (known) return t(`connect.error.${known}`)
     const kind = `errors.${e.code}_kind.${String(data.kind ?? '')}`
     return te(kind) ? t(kind) : t(key, { detail: String(data.detail ?? data.kind ?? '') })
   }

@@ -805,6 +805,22 @@ const VIEWS = [
   ['dc-via-probe', 'connect=bare&cores=many&probevia=1'],
   ['dc-picker', 'picker=1'],
   ['dc-picker-query', 'picker=1&pickq=web'],
+  ['dc-picker-address', 'picker=1&pickq=admin@192.0.2.60'],
+  ['dc-picker-mixed', 'picker=1&pickq=web01.example.test:2222'],
+  ['dc-picker-nothing', 'picker=1&pickq=no such host'],
+  // A typed address (job-7qhx.18): the form per protocol, the attempt in its place, its question, and a failure.
+  ['dc-address', 'connectaddr=192.0.2.60'],
+  ['dc-address-rdp', 'connectaddr=192.0.2.60:3389'],
+  ['dc-address-vnc', 'connectaddr=192.0.2.60&connectproto=vnc&cores=many'],
+  ['dc-address-web', 'connectaddr=192.0.2.60&connectproto=web'],
+  ['dc-address-known', 'connectaddr=web01.example.test:2222'],
+  ['dc-address-invalid', 'connectaddr=192.0.2.60&connectgo=1'],
+  ['dc-run', 'connectaddr=demo@192.0.2.60:3389&connectwait=slow&connectgo=1'],
+  ['dc-run-question', 'connectaddr=demo@192.0.2.60:3389&connectwait=ask&connectgo=1'],
+  ['dc-run-failed', 'connectaddr=demo@192.0.2.60:3389&connectfail=1&connectgo=1'],
+  ['dc-login', 'connectaddr=demo@192.0.2.60&connectwait=slow&connectgo=1'],
+  ['dc-login-question', 'connectaddr=demo@192.0.2.60&connectwait=ask&connectgo=1'],
+  ['dc-login-failed', 'connectaddr=demo@192.0.2.60&connectfail=1&connectgo=1'],
   ['dc-entry-add', 'view=kb&kbsel=web01&accessdialog=add&accessproto=vnc'],
   ['dc-entry-invalid', 'view=kb&kbsel=web01&accessdialog=add&accesserr=invalid'],
   ['dc-entry-secret', 'view=kb&kbsel=web01&accessdialog=add&accesserr=secret'],
@@ -1077,7 +1093,7 @@ const BAR = /^(start|bar-|sessions-control)/
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500 }
 // Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT), and so are the
 // notifications over an open side panel.
-const DIALOG = /(^|&)(dialog|connect|ask|picker|hostdialog|report|kbdelete|accessdialog)=|(^|&)panel=.*&handover=/
+const DIALOG = /(^|&)(dialog|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|accessdialog)=|(^|&)panel=.*&handover=/
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -3807,6 +3823,130 @@ async function keyChecks(mode, extra) {
     const groups = await evaluate(`JSON.stringify([...document.querySelectorAll('.keys-group')].map((g) => g.dataset.group + ':' + g.querySelectorAll('[data-shortcut]').length))`)
     const all = await evaluate(`(() => { const a = [...document.querySelectorAll('[data-shortcut]')].map((e) => e.dataset.shortcut); return a.length === new Set(a).size })()`)
     ok(JSON.parse(groups).map((g) => g.split(':')[0]).join() === 'start,views,terminal,remote' && all, 'the shortcuts are in four groups, each once', groups)
+  })
+
+  // A new address and an attempt (job-7qhx.18): from the picker to the form with the keys alone; one dialog at a time;
+  // Cancel stops the attempt itself and the form comes back with what was typed.
+  await group(mode, 'connecting to a new address', async (ok) => {
+    const set = (id, v) => evaluate(`(() => { const f = document.querySelector('[data-testid=${id}]'); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    const value = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.value ?? ''`)
+    const call = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.findLast((c) => c.cmd === '${cmd}')?.args ?? null)`).then(JSON.parse)
+    // Dialogs that can be seen: what stepped aside is hidden, not only covered.
+    const dialogs = () => evaluate(`[...document.querySelectorAll('dialog[open]')].filter((d) => getComputedStyle(d).visibility !== 'hidden').map((d) => d.querySelector('[data-testid]')?.dataset.testid).join(' ')`)
+    const state = () => evaluate(`document.querySelector('[data-testid=connect-dialog]')?.dataset.state ?? ''`)
+    const problem = () => shown('connect-problem')
+    const bar = () => evaluate(`document.querySelector('[data-testid=person-opening]')?.dataset.phase ?? ''`)
+
+    await open(`picker=1&pickq=web${extra}`)
+    await waitFor(`document.querySelector('[data-testid=picker-host]')`)
+    ok(!(await shown('picker-address')), 'a word that finds hosts is a search: no address is offered', 'it is')
+    await set('picker-query', 'admin@192.0.2.60:2222')
+    await sleep(150)
+    ok((await shown('picker-address')) && !(await shown('picker-host')), 'an address no host has is offered as the one row', 'not offered')
+    await key('ArrowDown')
+    ok((await active()) === 'picker-address', 'ArrowDown reaches it', await active())
+    await key('ArrowUp')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=connect-dialog]')`)
+    await sleep(200)
+    ok((await dialogs()) === 'connect-dialog', 'Enter in the field opens the connection dialog in the place of the picker', await dialogs())
+    const got = [await value('connect-address'), await value('connect-port'), await value('connect-account')].join('|')
+    ok(got === '192.0.2.60|2222|admin', 'with the address, the port and the account from the text', got)
+    ok(await shown('connect-new-note'), 'and it says that the host is recorded only after the login', 'no note')
+    ok(await evaluate(`document.activeElement.name === 'connect-protocol'`), 'the keyboard is on the protocol', await active())
+    await set('connect-address', 'root@192.0.2.61:22')
+    await evaluate(`document.querySelector('[data-testid=connect-address]').dispatchEvent(new Event('change', { bubbles: true }))`)
+    ok([await value('connect-address'), await value('connect-port'), await value('connect-account')].join('|') === '192.0.2.61|22|root', 'an address pasted whole goes into its fields', await value('connect-address'))
+
+    // A desktop: the attempt stands in the place of the form; Escape stops it; what was typed is there.
+    await open(`connectaddr=demo@192.0.2.60:3389&connectwait=slow${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-port]')`)
+    await set('connect-port', '3390')
+    await evaluate(`document.querySelector('[data-testid=connect-port]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await state()) === 'connecting' && (await active()) === 'connect-stop' && !(await shown('connect-fields')), 'Enter connects: the attempt takes the place of the form, the keyboard is on Cancel', `${await state()} ${await active()}`)
+    const sent = await call('user_rdp_open')
+    ok(sent?.address === '192.0.2.60' && sent.port === 3390 && sent.account === 'demo' && Boolean(sent.attempt) && !('hostId' in sent), 'the command names the address and the attempt, and no host', JSON.stringify(sent))
+    await key('Escape')
+    await sleep(100)
+    ok((await evaluate(`document.querySelector('[data-testid=connect-running]')?.dataset.phase ?? ''`)) === 'cancelling', 'Escape stops the attempt and says so', await state())
+    await waitFor(`document.querySelector('[data-testid=connect-dialog]')?.dataset.state === 'form'`)
+    await sleep(150)
+    ok((await call('user_open_cancel'))?.attempt === sent?.attempt, 'the core is told to stop that attempt', 'it is not')
+    ok((await value('connect-port')) === '3390' && (await value('connect-account')) === 'demo' && !(await problem()), 'the form is back with what was typed and no error', `${await value('connect-port')}`)
+    ok((await active()) === 'connect-address', 'the keyboard is on the address', await active())
+
+    // Its question takes the dialog's place, and No to it is no error.
+    await open(`connectaddr=demo@192.0.2.60:3389&connectwait=ask&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
+    await sleep(200)
+    ok((await dialogs()) === 'rdp-prompt', 'the question is the one dialog on screen', await dialogs())
+    await key('Escape')
+    await waitFor(`document.querySelector('[data-testid=connect-dialog]')?.dataset.state === 'form'`)
+    await sleep(200)
+    ok((await dialogs()) === 'connect-dialog' && !(await problem()) && (await value('connect-account')) === 'demo', 'Cancel in the question brings the form back without an error', await dialogs())
+    await open(`connectaddr=demo@192.0.2.60:3389&connectwait=ask&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-field]')`)
+    await evaluate(`document.querySelector('[data-testid=rdp-prompt-field]').value = 'visibly-fake-password'`)
+    await evaluate(`document.querySelector('[data-testid=rdp-prompt-submit]').click()`)
+    await waitFor(`!document.querySelector('[data-testid=connect-dialog]')`)
+    ok((await dialogs()) === '', 'the answer connects: the dialog closes and the desktop opens', await dialogs())
+
+    // The same with the VNC and the web question, and a failure.
+    for (const [proto, prompt] of [['vnc', 'vnc-prompt'], ['web', 'web-prompt']]) {
+      await open(`connectaddr=192.0.2.60&connectproto=${proto}&connectwait=ask&connectgo=1${extra}`)
+      await waitFor(`document.querySelector('[data-testid=${prompt}]')`)
+      await sleep(200)
+      ok((await dialogs()) === prompt, `${proto}: its question is the one dialog on screen`, await dialogs())
+      await key('Escape')
+      await waitFor(`document.querySelector('[data-testid=connect-dialog]')?.dataset.state === 'form'`)
+      ok(!(await problem()), `${proto}: and No brings the form back without an error`, 'an error is shown')
+    }
+    await open(`connectaddr=demo@192.0.2.60:3389&connectfail=1&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
+    ok(!/nothing listens on that port\. Tell/.test(await evaluate(`document.querySelector('[data-testid=connect-problem]').textContent`)) && (await value('connect-account')) === 'demo', 'a failure is said in words with the form as typed', 'raw text')
+
+    // SSH: the login is on its tab, with Cancel; the way back opens the form again.
+    await open(`connectaddr=demo@192.0.2.60&connectwait=slow&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=person-opening]')`)
+    ok((await dialogs()) === '' && (await bar()) === 'connecting', 'an SSH login goes on in its tab, with no dialog left', await dialogs())
+    await evaluate(`document.querySelector('.term-panel:not([style*="display: none"]) .xterm-helper-textarea').focus()`)
+    const way = []
+    await key('F6', CTRL | SHIFT)
+    for (let i = 0; i < 4 && (await active()) !== 'person-login-cancel'; i++) {
+      way.push(await active())
+      await key('Tab')
+    }
+    ok((await active()) === 'person-login-cancel', 'Ctrl+Shift+F6 and Tab reach its Cancel', `${way.join(' ')} ${await active()}`)
+    await evaluate(`document.querySelector('[data-testid=person-login-cancel]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=connect-dialog]')`)
+    await sleep(150)
+    ok((await value('connect-address')) === '192.0.2.60' && (await value('connect-account')) === 'demo' && !(await problem()) && !(await shown('person-opening')), 'Cancel stops the login, closes the tab and brings the form back as typed', await value('connect-address'))
+    await open(`connectaddr=demo@192.0.2.60&connectwait=ask&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=prompt-field]')`)
+    await sleep(200)
+    ok((await bar()) === 'asking' && (await active()) === 'prompt-field', "ssh's question is on the tab and has the keyboard", `${await bar()} ${await active()}`)
+    await key('Escape')
+    await waitFor(`document.querySelector('[data-testid=connect-dialog]')`)
+    ok(!(await problem()) && !(await shown('person-login-failed')), 'Cancel in it brings the form back without an error', 'an error is shown')
+    await open(`connectaddr=demo@192.0.2.60&connectfail=1&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=person-login-failed]')`)
+    ok(await evaluate(`Boolean(document.querySelector('[data-testid=person-login-back]'))`), "a failed login stays on its tab with ssh's words and the way back", 'no way back')
+    await evaluate(`document.querySelector('[data-testid=person-login-back]').click()`)
+    await waitFor(`document.querySelector('[data-testid=connect-dialog]')`)
+    ok((await value('connect-account')) === 'demo', 'which opens the form as typed', await value('connect-account'))
+    // The same for a recorded host.
+    await open(`connect=web01&connectwait=slow${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-account]')`)
+    await set('connect-account', 'other')
+    await evaluate(`document.querySelector('[data-testid=connect-ok]').click()`)
+    await waitFor(`document.querySelector('[data-testid=person-login-cancel]')`)
+    await evaluate(`document.querySelector('[data-testid=person-login-cancel]').click()`)
+    await waitFor(`document.querySelector('[data-testid=connect-account]')`)
+    await sleep(200)
+    ok((await value('connect-account')) === 'other', 'a recorded host: the form comes back with the account typed for this connection', await value('connect-account'))
   })
 
   await group(mode, 'the fields of a form', async (ok) => {

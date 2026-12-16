@@ -689,7 +689,7 @@ function writeLater(id: string): void {
     const tab = workspace.tabs.find((t) => t.session.id === id)
     const host = tab?.view ? sessions.find((s) => s.name === tab.view)?.host : undefined
     // An agent CLI asks for bracketed paste once its prompt is up (ask-agent.ts waits for that).
-    tab?.session.term.write(tab?.view ? F.viewOutput(host ?? tab.view) : `${tab?.agent ? '\x1b[?2004h' : ''}${F.SHELL_OUTPUT}`)
+    tab?.session.term.write(accessMock.terminalText(id) !== undefined ? accessMock.terminalText(id)! : tab?.view ? F.viewOutput(host ?? tab.view) : `${tab?.agent ? '\x1b[?2004h' : ''}${F.SHELL_OUTPUT}`)
   }, 50)
 }
 

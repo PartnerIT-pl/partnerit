@@ -42,6 +42,7 @@ import { useI18n } from 'vue-i18n'
 import { api, asApiError, type ApiError, type WebChoice, type WebQuestion } from '../api'
 import { pickFiles } from '../dialogs'
 import { cancelTransfer, doneShare, newTransfer, putFile, transferOf } from '../files'
+import { declined } from '../connect-attempt'
 import { services } from '../services'
 import { linkAsking } from '../ssh-link'
 import { sshQuestionInView } from '../ssh-questions'
@@ -123,6 +124,8 @@ async function send(key: string, choice: WebChoice): Promise<void> {
   sending.value = key
   problem.value = null
   try {
+    // Without its certificate the page does not load, so the attempt ends; other refusals leave a page to look at.
+    if (q.kind === 'certificate' && (choice === 'cancel' || choice === 'reject')) declined(q)
     await api.webPromptAnswer(q.id, choice, value, who, q.core)
   } catch (e) {
     if (currentKey.value === key) problem.value = errorText(t, te, asApiError(e))

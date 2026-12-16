@@ -114,7 +114,9 @@
 # against the four containers at once (sshd, xrdp, TigerVNC, the test pages; ui/src/selftest-direct.ts), free, in a data
 # directory of its own: an agent's connect records the host; the Systems view shows its ways in and the automatic probe of
 # the default ports; the person adds an SSH, an RDP, a VNC and a web way with Add... and an SSH way on a closed port, and
-# Check says what answers; Connect opens the person's terminal (the window asks the password), the RDP and VNC desktops
+# Check says what answers; an address typed into the picker is connected to: Cancel during a VNC attempt that nothing
+# answers and during an SSH login that asks leaves nothing and brings the form back, which then logs in (no second host);
+# Connect opens the person's terminal (the window asks the password), the RDP and VNC desktops
 # and the web panel (Ctrl+Shift+O and the picker for one of them); the Sessions panel lists the four as the person's; an
 # agent's `session_request` shows the hand-over question, Allow hands the SSH session over, the agent's command runs in it,
 # the person takes it back and the agent's next call is told so; Disconnect ends the four. Afterwards the script reads

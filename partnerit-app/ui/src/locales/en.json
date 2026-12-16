@@ -215,8 +215,8 @@
     "person_session_open": "You already have a session open to this host through this core. Switch to its tab, or close it first.",
     "user_ssh_open_failed": "The session did not open: {detail}",
     "user_ssh_open_failed_kind": {
-      "no_address": "The way in has no address, and the host has none recorded. Add an address to the way in.",
-      "no_account": "Enter an account name: the way in has none.",
+      "no_address": "Enter an address: neither the way in nor the host has one recorded.",
+      "no_account": "Enter an account name.",
       "bad_target": "The address, port or account name cannot be used for an SSH connection.",
       "no_entry": "This way in is no longer recorded for the host."
     },
@@ -242,18 +242,25 @@
     },
     "user_rdp_open_failed": "The remote desktop did not open: {detail}",
     "user_rdp_open_failed_kind": {
-      "no_address": "The way in has no address, and the host has none recorded. Add an address to the way in.",
-      "no_account": "Enter an account name: the way in has none.",
+      "no_address": "Enter an address: neither the way in nor the host has one recorded.",
+      "no_account": "Enter an account name.",
       "no_entry": "This way in is no longer recorded for the host.",
-      "usage": "The address, port, account or domain cannot be used for a remote desktop."
+      "usage": "The address, port, account or domain cannot be used for a remote desktop.",
+      "connect_timed_out": "The host did not answer in time. Check the address and the port.",
+      "no_operator_window": "The core could not show its question in this window. Wait until the window is linked again, then connect."
     },
     "user_vnc_open_failed": "The VNC desktop did not open: {detail}",
     "user_vnc_open_failed_kind": {
-      "no_address": "The way in has no address, and the host has none recorded. Add an address to the way in.",
+      "no_address": "Enter an address: neither the way in nor the host has one recorded.",
       "no_entry": "This way in is no longer recorded for the host.",
       "usage": "The address, port or display cannot be used for VNC.",
       "bad_via": "The SSH route must look like account{'@'}host or account{'@'}host:port.",
-      "no_tunnel": "The SSH tunnel to the desktop could not be opened."
+      "no_tunnel": "The SSH tunnel to the desktop could not be opened.",
+      "connect_timed_out": "The host did not answer in time. Check the address and the port.",
+      "authentication_failed": "The VNC server refused the password. Connect again to enter it once more.",
+      "no_operator_window": "The core could not show its question in this window. Wait until the window is linked again, then connect.",
+      "forward_failed": "The SSH server did not open the way to the VNC desktop. Check the address and port of the desktop as that server sees them.",
+      "forward_timed_out": "The SSH server to go through did not answer in time. Check its address and port."
     },
     "invalid_url": "This is not an address a browser can open.",
     "url_scheme_not_allowed": "Only http and https addresses open in your browser.",
@@ -3356,10 +3363,15 @@
     "picker": {
       "title": "Connect to a host",
       "label": "Host",
-      "hint": "Type part of a name, an address or a system. Enter takes the first host; the down arrow goes into the list.",
+      "hint": "Type part of a name, an address or a system, or the address of a host that is not listed. Enter takes the first row; the down arrow goes into the list.",
       "count": "Hosts: {n}",
       "list": "Hosts",
-      "none": "This core's registry has no hosts yet. A host appears here after its first connection."
+      "none": "This core's registry has no hosts yet. Type an address to connect to: the host appears here after the first login.",
+      "knownAddress": "The registry has a host with this address: {host}.",
+      "noMatch": "No recorded host matches.",
+      "noMatchNoAddress": "No recorded host matches. To connect to a new one, type its name or IP address, for example 10.0.0.5 or admin{'@'}web01:2222.",
+      "address": "Connect to {address}",
+      "addressLine": "You choose the protocol, the port and the account."
     },
     "ask": {
       "title": "Ask an agent to find the ways into {host}",
@@ -3407,6 +3419,40 @@
       "probeOtherHint": "Another core checks the ports; what it finds is offered here as usual.",
       "notStored": "Not stored",
       "notStoredShort": "Not stored: checked through another core."
+    },
+    "address": {
+      "newLogin": "This address is not in the registry. The host is recorded only after a successful login.",
+      "newConnection": "This address is not in the registry. The host is recorded only after the connection succeeds.",
+      "known": "The registry has a host with this address: {host}. No second host is added for it.",
+      "vncUnencrypted": "VNC is not encrypted: the picture and everything you type cross the network in the clear. Use it only on a network you trust, or enter an SSH server to go through.",
+      "coreHint": "The connection starts from this core's computer, and its registry gets the host."
+    },
+    "run": {
+      "title": "Connecting to {host}",
+      "answer": "Waiting for the host to answer…",
+      "browser": "Starting the browser…",
+      "page": "Waiting for the page to load…",
+      "asking": "Waiting for your answer to a question…",
+      "cancelling": "Stopping the connection…",
+      "seconds": "{n} s",
+      "stopped": "Stopped: {target}. Nothing was opened.",
+      "ended": "The session to {target} ended before it was ready. Try again; if it ends again, check the address.",
+      "notStopped": "The connection could not be stopped and goes on. {detail}"
+    },
+    "error": {
+      "refused": "The host answered, but nothing listens on this port. Check the port, or whether the service runs.",
+      "unreachable": "The host cannot be reached from the core. Check the address and the network, or connect through another core.",
+      "timedOut": "The host did not answer in time. Check the address and the port; a firewall may also drop the connection.",
+      "authentication": "The host refused the login. Check the account name and connect again to enter the password once more.",
+      "tooMany": "The host refuses further attempts for a while after too many wrong passwords. Wait and try again.",
+      "notTrusted": "The host's certificate was not accepted, so nothing was sent to it.",
+      "changed": "The host's certificate is not the one accepted before, so nothing was sent to it. Find out whether the certificate was replaced, then connect again.",
+      "notVnc": "Something else than a VNC server answers on this port. Check the port.",
+      "security": "This VNC server allows only kinds of login that the application does not support (for example TLS). Set VNC password login on the server, or connect another way.",
+      "account": "The host refused the login: the account is locked, disabled or expired. An administrator of the host has to unlock it.",
+      "passwordExpired": "The host refused the login: the account's password has expired or has to be changed first. Change it on the host, then connect again.",
+      "noRight": "The host refused the login: this account has no right to log on remotely. Use another account or have the right granted.",
+      "busy": "Another person is signed in on this computer, and Windows did not let the session go. Try again when they have signed out."
     }
   },
   "person": {
@@ -3436,8 +3482,7 @@
         "rdp": "You have control: the agent waits until you give control back.",
         "vnc": "You have control: the agent waits until you give control back.",
         "web": "You have control: the agent waits until you give control back."
-      },
-      "opening": "Opening your session to {host}…"
+      }
     },
     "row": {},
     "tab": {
@@ -3486,6 +3531,16 @@
       "notReady": "{session} was not handed over",
       "timedOut": "The question about {session} closed without an answer",
       "timedOutText": "Asked by {agent}. The session stays yours."
+    },
+    "login": {
+      "connecting": "Logging in to {host}…",
+      "typed": "Logging in to {host}… No shell prompt has been recognised yet.",
+      "asking": "{host} waits for your answer below.",
+      "cancelling": "Stopping the login to {host}…",
+      "cancel": "Cancel",
+      "failed": "The login to {host} did not succeed. What ssh reported is in the terminal below.",
+      "notOpened": "The session to {host} did not open.",
+      "back": "Change and try again"
     }
   },
   "start": {

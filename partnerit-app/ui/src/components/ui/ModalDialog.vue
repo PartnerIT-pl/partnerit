@@ -20,8 +20,12 @@ const props = withDefaults(
     closedby?: 'any' | 'closerequest'
     /** A wider box, for content in columns. */
     wide?: boolean
+    /** Another dialog stands in this one's place: it stays open, so the keyboard comes back to it, but it is not painted
+     *  and no close request reaches it. Chromium gives one Escape to every dialog opened since the last key or click, so
+     *  without that the Escape meant for the upper one closed this one too. */
+    under?: boolean
   }>(),
-  { closedby: 'closerequest', describedby: undefined, wide: false },
+  { closedby: 'closerequest', describedby: undefined, wide: false, under: false },
 )
 const emit = defineEmits<{
   /** The user asked to close (Escape, a click outside with `any`). */
@@ -88,10 +92,10 @@ onBeforeUnmount(() => {
   <dialog
     ref="el"
     class="modal"
-    :class="{ 'modal-wide': wide }"
+    :class="{ 'modal-wide': wide, 'modal-under': under }"
     :aria-labelledby="labelledby"
     :aria-describedby="describedby"
-    :closedby="closedby"
+    :closedby="under ? 'none' : closedby"
     @cancel="onCancel"
     @close="onClose"
     @pointerdown="onPointerDown"

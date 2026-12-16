@@ -1351,6 +1351,36 @@
   line-height: var(--leading);
 }
 
+/* The attempt in the place of the form (ConnectProgress.vue): what is being connected to, then what it waits for. */
+.connect-facts {
+  display: grid;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+}
+
+.connect-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 9rem) minmax(0, 1fr);
+  gap: 0 var(--space-3);
+}
+
+.connect-facts dt {
+  color: var(--text-muted);
+}
+
+.connect-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.connect-running {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+  margin: 0;
+}
+
 /* The picker: the field, the count, and the hosts as one list of rows like the Systems list. */
 .picker-count {
   min-block-size: calc(1em * var(--leading));

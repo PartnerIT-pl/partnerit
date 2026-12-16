@@ -321,7 +321,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | works on Linux and Windows; macOS not tested |
 | System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted), shared through the server | works |
 | Knowledge base | systems and hosts agents add as they find them, collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
-| Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O: the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
+| Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O, also to an address you type (the host is recorded after the login): the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
 | Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); the window has no screens for it yet, the server shows uploaded clusters read-only |
 | AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`; the window has no screens for accounts yet, the server shows uploaded accounts read-only |
 | Open issues | Beads, one database per system, synchronised with the server | in progress: agents have the `bd` tool; no issue panel in the window yet |
@@ -796,9 +796,14 @@ running in a tab on any linked core, as if you typed it and pressed Enter; or it
 (the CLI and directory last chosen in Start agent) and sends the task when its prompt is ready. A question the CLI itself shows (such as folder trust) holds
 the task until you answer it.
 Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own session through the core you choose:
-only your keys reach it, and no agent can use it. When that core does not know the host yet, it records it after a
-successful login; a failed one records nothing. A password question of your SSH session is shown on its own tab, so
-the other tabs stay usable. An agent that needs the session asks; you answer in the session's tab or the
+only your keys reach it, and no agent can use it. For a host the registry does not have, type its address in the same
+field (`10.0.0.5`, `admin@web01:2222`, `https://…`): the last row offers to connect to it, and you choose the protocol,
+the port and the account. The core records the host only after a successful login (for VNC and web panels, once the
+connection succeeds); a failed or cancelled attempt records nothing. While a remote desktop, a VNC desktop or a web
+panel connects, the Connect dialog says what it waits for and steps aside for a question; Cancel (or Escape) stops the
+attempt itself and brings back what you typed, as an error does. An SSH login runs on its own tab, with Cancel in the
+bar over the terminal and, when it fails, "Change and try again"; its password question is shown there too, so the
+other tabs stay usable. An agent that needs the session asks; you answer in the session's tab or the
 Sessions panel, can share none or some of the last lines, and take the session back at any time. Status: your own SSH, RDP,
 VNC and web sessions and an agent's request for them pass the end-to-end tests against test containers, through the
 local core and through a jumphost core; the window's screens are checked in its preview, not yet in a window test.
@@ -849,7 +854,7 @@ keeps the core's `PATH`.
 | Ctrl+Shift+X | Open or close the incidents |
 | Ctrl+Shift+Y | Open or close the synchronisation (server mode only) |
 | Ctrl+Shift+K | Open or close the systems |
-| Ctrl+Shift+O | Connect to a host: the host shown or focused in the Systems view, or one you pick by typing |
+| Ctrl+Shift+O | Connect to a host: the host shown or focused in the Systems view, or one you pick by typing, or a new address |
 | Ctrl+Shift+D | In the tab of a session that agents use (SSH, remote desktop, web page): take control, or give it back to the agents. In your own terminals the key goes to the program |
 | Ctrl+Alt+End, Alt+Home, Alt+Page Up, Alt+Page Down | While you control a remote desktop: Ctrl+Alt+Del, the Start menu, switch programs |
 | Ctrl+F6, Ctrl+Shift+F6 | Next or previous part of the window |

@@ -31,6 +31,7 @@ import { useI18n } from 'vue-i18n'
 import { api, asApiError, type PromptChoice, type Question } from '../api'
 import { sessionOf } from '../services'
 import { errorText } from '../text'
+import { declined } from '../connect-attempt'
 import { coreTag, itemKey } from '../cores'
 import { lastAnswer, shortConversation, waitingQuestions } from '../ssh-questions'
 import FormField from './ui/FormField.vue'
@@ -118,7 +119,10 @@ async function send(choice: PromptChoice): Promise<void> {
   lastAnswer.value = choice === 'text' ? { key: key.value, core: p.core ?? null, session: p.session, kind: p.kind, at: performance.now() } : null
   try {
     if (props.answer) await props.answer(choice, value)
-    else await api.promptAnswer(p.id, choice, value, p.core)
+    else {
+      if (choice === 'cancel' || choice === 'no') declined(p)
+      await api.promptAnswer(p.id, choice, value, p.core)
+    }
   } catch (e) {
     problem.value = errorText(t, te, asApiError(e))
   } finally {

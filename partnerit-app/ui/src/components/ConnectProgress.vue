@@ -1,0 +1,65 @@
+<script setup lang="ts">
+// An attempt to connect in the place of the Connect dialog's form (connect-run.ts): to what, how, what it waits for, and
+// the one button there is, Cancel, which stops the attempt itself. The state is a polite status line; the seconds next to
+// it appear once the wait is noticeable and are not announced. While the attempt asks something, its question is on
+// screen instead of this dialog, so "waiting for your answer" is seen only when another question goes first.
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { protocolName } from '../access-text'
+import { phaseOf, type ConnectAttempt } from '../connect-attempt'
+import type { ConnectRequest } from '../connect-run'
+import { coreLabel, coreRow, cores } from '../cores'
+import Icon from './ui/Icon.vue'
+
+const props = defineProps<{ attempt: ConnectAttempt; request: ConnectRequest; stuck: string | null }>()
+const emit = defineEmits<{ stop: [] }>()
+const { t } = useI18n()
+
+const phase = computed(() => phaseOf(props.attempt))
+const status = computed(() => {
+  if (phase.value === 'cancelling') return t('connect.run.cancelling')
+  if (phase.value === 'asking') return t('connect.run.asking')
+  if (props.attempt.kind === 'web') return t(props.attempt.following ? 'connect.run.page' : 'connect.run.browser')
+  return t('connect.run.answer')
+})
+const account = computed(() => ('account' in props.request.open ? props.request.open.account : null))
+const via = computed(() => (props.request.kind === 'vnc' ? props.request.open.via : null))
+const core = computed(() => {
+  const row = coreRow(props.request.core)
+  return row && (cores.view?.cores.length ?? 0) > 1 ? coreLabel(t, row) : null
+})
+
+const seconds = ref(0)
+let timer: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  const since = performance.now()
+  timer = setInterval(() => (seconds.value = Math.floor((performance.now() - since) / 1000)), 500)
+})
+onBeforeUnmount(() => clearInterval(timer))
+
+const cancel = ref<HTMLButtonElement | null>(null)
+onMounted(() => cancel.value?.focus())
+</script>
+
+<template>
+  <div class="modal-head">
+    <Icon name="plug" />
+    <h2 id="connect-title">{{ t('connect.run.title', { host: request.host }) }}</h2>
+  </div>
+  <dl class="connect-facts">
+    <div><dt>{{ t('connect.entry.protocol') }}</dt><dd>{{ protocolName(t, request.kind) }}</dd></div>
+    <div><dt>{{ t('connect.field.address') }}</dt><dd><code>{{ request.target }}</code></dd></div>
+    <div v-if="account"><dt>{{ t('connect.field.account') }}</dt><dd>{{ account }}</dd></div>
+    <div v-if="via"><dt>{{ t('connect.field.via') }}</dt><dd><code>{{ via }}</code></dd></div>
+    <div v-if="core"><dt>{{ t('connect.dialog.core') }}</dt><dd>{{ core }}</dd></div>
+  </dl>
+  <p id="connect-hint" class="connect-running" data-testid="connect-running" :data-phase="phase">
+    <progress class="spinner" aria-hidden="true"></progress>
+    <span role="status">{{ status }}</span>
+    <span v-if="seconds >= 3" class="muted" aria-hidden="true" data-testid="connect-seconds">{{ t('connect.run.seconds', { n: seconds }) }}</span>
+  </p>
+  <p v-if="stuck" class="message" data-tone="danger" role="alert" data-testid="connect-stuck"><Icon name="alert" /><span>{{ stuck }}</span></p>
+  <div class="actions">
+    <button ref="cancel" type="button" class="btn" :aria-disabled="phase === 'cancelling'" data-testid="connect-stop" @click="emit('stop')">{{ t('connect.dialog.cancel') }}</button>
+  </div>
+</template>

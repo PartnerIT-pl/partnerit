@@ -125,9 +125,12 @@ async fn a_typed_address_is_recorded_after_the_login_and_a_cancelled_attempt_lea
     m.window_input(o.id, b"\r", 16 * 1024).unwrap();
     until("the typing", || m.list().iter().any(|i| i.person.as_ref().is_some_and(|p| p.logged_in))).await;
     assert!(systems.hosts().is_empty() && attempt.state() == AttemptState::Running, "typing is no login");
+    let proved = || m.list().iter().any(|i| i.id == o.id && i.person.as_ref().is_some_and(|p| p.prompt_seen));
+    assert!(!proved(), "the row says so too, so the window goes on following the attempt");
     until("the record", || !systems.hosts().is_empty()).await;
     until("the way in", || kb.access_entries(&systems.hosts()[0].id, &[], false).iter().any(|e| e.protocol == "ssh" && e.account.as_deref() == Some("tester"))).await;
     assert_eq!(attempt.state(), AttemptState::Succeeded);
+    assert!(proved());
     assert!(!attempt.cancel(), "too late to cancel");
     let h = systems.hosts().remove(0);
     assert_eq!(h.addresses[0].address, format!("127.0.0.1:{}", sshd.port));

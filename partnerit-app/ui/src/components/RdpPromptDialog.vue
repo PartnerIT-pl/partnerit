@@ -27,6 +27,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type RdpChoice, type RdpQuestion } from '../api'
+import { declined } from '../connect-attempt'
 import { services } from '../services'
 import { linkAsking } from '../ssh-link'
 import { sshQuestionInView } from '../ssh-questions'
@@ -87,6 +88,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
   sending.value = key
   problem.value = null
   try {
+    if (choice === 'cancel' || choice === 'reject') declined(q)
     await api.rdpPromptAnswer(q.id, choice, value, q.core)
   } catch (e) {
     if (currentKey.value === key) problem.value = errorText(t, te, asApiError(e))

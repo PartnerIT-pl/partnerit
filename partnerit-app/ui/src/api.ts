@@ -969,6 +969,8 @@ export interface PersonView {
   host_differs: boolean
   /** The login finished (a prompt was seen or the person typed). */
   logged_in: boolean
+  /** The login is proved: for SSH a prompt was seen; for the other kinds the same as `logged_in`. */
+  prompt_seen: boolean
 }
 
 /** One RDP question (src-tauri/src/rdp_prompts.rs). Public data only: never a password. */

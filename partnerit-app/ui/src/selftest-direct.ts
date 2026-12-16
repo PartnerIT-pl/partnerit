@@ -7,22 +7,25 @@
 //      probe of the default ports once, and what the page says of it agrees with what the core found.
 //   2. The person adds the ways in with Add... (SSH, RDP, VNC, a web panel, and an SSH entry on a closed port); the list
 //      shows each as the person wrote it; Check of each says what answers (the greeting) and marks the silent one.
-//   3. Connect from the host's row opens the person's SSH terminal (the window's own password question), Ctrl+Shift+O and
+//   3. An address the registry does not have, typed into the picker: Cancel during a VNC attempt that nothing answers, and
+//      during an SSH login that asks, brings the form back as typed and leaves nothing; then the same form logs in (the
+//      key is the recorded host's, so no second host appears) and the person ends the session with exit.
+//   4. Connect from the host's row opens the person's SSH terminal (the window's own password question), Ctrl+Shift+O and
 //      the picker open the connection dialog for RDP and the VNC desktop and a web panel in a tab each; "Open in your
 //      browser" is offered for the local core and `web_open_external` returns the address (the system browser is not
 //      started).
-//   4. The Sessions panel shows the four sessions as the person's.
-//   5. An agent meets the person's SSH session (its own connect is refused) and asks for it with `session_request`: the
+//   5. The Sessions panel shows the four sessions as the person's.
+//   6. An agent meets the person's SSH session (its own connect is refused) and asks for it with `session_request`: the
 //      window shows the question and the row says it was asked; Allow hands it over; the agent's command runs in the
 //      person's session; the person takes it back from the row and the agent's next call is told so.
-//   6. Disconnect, confirmed, ends the four sessions.
+//   7. Disconnect, confirmed, ends the four sessions.
 // The agents' side is the test-only direct call (`call`); everything the person does is a click, a typed field or a
 // shortcut on the page. The targets come from the environment through `selftest_ssh_target`, `selftest_rdp_target`,
 // `selftest_vnc_target` and `selftest_web_target`.
 import { invoke } from '@tauri-apps/api/core'
 import { asApiError } from './api'
 import { services } from './services'
-import { workspace } from './workspace'
+import { closeTab, workspace } from './workspace'
 import { pressInRowMenu } from './selftest-menu'
 
 interface CallResult {
@@ -260,6 +263,77 @@ export async function directCase(k: DirectKit): Promise<void> {
     if (!entryOf('ssh', CLOSED_PORT)?.querySelector('[data-testid=access-mark-silent]')) throw new Error('the silent entry has no mark')
     if (entryOf('ssh', ssh.port)?.querySelector('[data-testid=access-mark-silent]')) throw new Error('the answering entry is marked silent')
     return out.join('; ')
+  })
+
+  /** Types an address no recorded host has into the picker and takes the row that offers it. */
+  async function typeAddress(text: string): Promise<void> {
+    if (shown(byId('kb-view'))) byId('kb-entry')!.click()
+    await waitFor('the Systems view to be closed', () => !shown(byId('kb-view')), 5000)
+    shortcut('KeyO', 'O')
+    await waitFor('the picker', () => byId('picker-query'), 5000)
+    fill('picker-query', text)
+    const row = await waitFor('the typed address offered', () => byId('picker-address'), 10000)
+    if (!row.textContent?.includes(text)) throw new Error(`the row reads "${row.textContent?.trim()}"`)
+    row.click()
+    await waitFor('the dialog of the new address', () => byId('connect-dialog')?.dataset.new === 'true' && byId('connect-dialog')?.dataset.state === 'form', 5000)
+    if (byId('host-picker')) throw new Error('the picker is still open under the dialog')
+  }
+  const fieldValue = (id: string) => (byId(id) as HTMLInputElement | null)?.value
+  const formBack = () => waitFor('the form to come back', () => byId('connect-dialog')?.dataset.state === 'form', 20000)
+  const hostCount = async () => (await invoke<unknown[]>('registry_hosts_unassigned')).length
+  const webPort = Number(new URL(webUrl).port)
+
+  await step('a typed address: Cancel during an attempt that nothing answers brings the form back as typed and leaves nothing', async () => {
+    // The web server waits for the client to speak first, and so does a VNC client: the attempt waits until it is stopped.
+    await typeAddress(`127.0.0.1:${webPort}`)
+    if (!byId('connect-new-note')?.textContent?.trim()) throw new Error('the dialog does not say when the host is recorded')
+    ;(document.querySelector('[data-testid=connect-protocol][data-protocol=vnc] input') as HTMLInputElement).click()
+    await waitFor('the VNC fields', () => byId('connect-fields')?.dataset.protocol === 'vnc', 3000)
+    connectClick()
+    await waitFor('the attempt in the place of the form', () => byId('connect-dialog')?.dataset.state === 'connecting' && byId('connect-stop'), 5000)
+    if (byId('connect-fields')) throw new Error('the form is still there while the attempt runs')
+    await sleep(1000)
+    if (byId('connect-dialog')?.dataset.state !== 'connecting') throw new Error(`the attempt ended by itself: "${byId('connect-problem')?.textContent?.trim()}"`)
+    byId('connect-stop')!.click()
+    await formBack()
+    if (byId('connect-problem')) throw new Error(`a cancel shows an error: "${byId('connect-problem')!.textContent?.trim()}"`)
+    if (fieldValue('connect-address') !== '127.0.0.1' || fieldValue('connect-port') !== String(webPort)) throw new Error(`the form came back with ${fieldValue('connect-address')}:${fieldValue('connect-port')}`)
+    if (workspace.desktops.length || services.sessions.some((s) => s.kind === 'vnc')) throw new Error('the cancelled attempt left a desktop')
+    if ((await hostCount()) !== 1) throw new Error('the cancelled attempt recorded a host')
+    byId('connect-cancel')!.click()
+    await waitFor('the dialog to close', () => !byId('connect-dialog'), 5000)
+    return `127.0.0.1:${webPort}, stopped`
+  })
+
+  await step('a typed address: Cancel during an SSH login that asks closes its tab and brings the form back; the same form then logs in', async () => {
+    await typeAddress(`${sshAccount}@localhost:${ssh.port}`)
+    const typed = () => [fieldValue('connect-address'), fieldValue('connect-port'), fieldValue('connect-account')].join('|')
+    const want = `localhost|${ssh.port}|${sshAccount}`
+    if (typed() !== want) throw new Error(`the form reads ${typed()}, expected ${want}`)
+    connectClick()
+    await dialogGone()
+    await waitFor("ssh's question on the tab", () => byId('prompt-dialog')?.dataset.place === 'tab' && byId('person-opening')?.dataset.phase === 'asking', 30000)
+    if ((await hostCount()) !== 1) throw new Error('a host is recorded before the login')
+    byId('person-login-cancel')!.click()
+    await formBack()
+    if (typed() !== want) throw new Error(`the form came back with ${typed()}`)
+    if (byId('connect-problem')) throw new Error(`a cancel shows an error: "${byId('connect-problem')!.textContent?.trim()}"`)
+    await waitFor('nothing left of the attempt', () => !personTab() && !byId('prompt-dialog') && !services.prompts.questions.length && !services.sessions.some((s) => s.kind === 'ssh'), 10000)
+    connectClick()
+    await dialogGone()
+    const tab = await waitFor('the person\'s terminal tab', () => personTab(), 10000)
+    const atPrompt = () => /[$#]\s*$/.test(k.terminalText(tab).trimEnd())
+    const asked = await answerSsh(atPrompt)
+    await waitFor('a prompt', atPrompt, 30000)
+    await waitFor('the bar to say that the session is the person\'s', () => byId('person-yours') && !byId('person-opening'), 10000)
+    // The machine is the recorded host (its key): the login is recorded there and adds no second host.
+    if ((await hostCount()) !== 1) throw new Error('the login added a second host for the same machine')
+    k.type(tab, 'exit\r')
+    await waitFor('the session to end', () => tab.session.state.status === 'ended', 20000)
+    if (byId('person-login-failed')) throw new Error('a session that ended with exit is called a failed login')
+    await closeTab(tab.key)
+    await waitFor('the session to leave the list', () => !services.sessions.some((s) => s.kind === 'ssh'), 10000)
+    return `questions: ${asked.join(', ') || 'none'}`
   })
 
   await step('Connect on the SSH way opens the person\'s terminal; the window asks the password, and typing reaches the host', async () => {

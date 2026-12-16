@@ -9,11 +9,16 @@
 // question (no conversation), a guess could put a person's own question on an agent's tab.
 // With no such tab the question is shown as before: one dialog for the whole workspace (PasswordDialog.vue).
 //
+// The Connect dialog covers the tabs while an RDP, VNC or web attempt runs in it (connect-run.ts): the question of that
+// attempt (the password of a VNC tunnel's SSH host) goes first, and a question on a covered tab holds nothing back.
+//
 // One question at a time: the first question whose tab the person is looking at, else the first in the queue. A question
 // on a tab the person is not looking at marks that tab and is offered in a notification (PasswordDialog.vue); it does
 // not cover the other work. The same holds for the security-key notices (ToastRegion.vue).
 import { computed } from 'vue'
 import type { PromptNotice, Question } from './api'
+import { attemptOf, dialogAttempt } from './connect-attempt'
+import { itemKey } from './cores'
 import { agentsFor, services, sessionOf } from './services'
 import { linkAsking } from './ssh-link'
 import { workspace, type AnyTab, type Tab } from './workspace'
@@ -50,10 +55,11 @@ const queue = computed(() => (linkAsking() ? [] : services.prompts.questions))
 /** The one question shown now: the first on a tab the person is looking at, else the first in the queue. */
 export const currentQuestion = computed<Question | null>(() => {
   const all = queue.value
-  return all.find((q) => {
+  const ofDialog = dialogAttempt.value && all.find((q) => attemptOf(q) === dialogAttempt.value)
+  return ofDialog || (all.find((q) => {
     const tab = tabOfAsker(q)
     return tab !== undefined && lookedAt(tab)
-  }) ?? all[0] ?? null
+  }) ?? all[0] ?? null)
 })
 
 /** The tab of the shown question; undefined: the workspace dialog shows it. */
@@ -64,7 +70,20 @@ export const currentTab = computed<Tab | undefined>(() => (currentQuestion.value
  * connections' questions (RDP, VNC, web) wait meanwhile, so a typed answer never lands in the wrong field; a question
  * that waits on a tab the person is not looking at holds nothing back.
  */
-export const sshQuestionInView = computed(() => Boolean(currentQuestion.value && (!currentTab.value || lookedAt(currentTab.value))))
+export const sshQuestionInView = computed(() => Boolean(currentQuestion.value && (!currentTab.value || (lookedAt(currentTab.value) && !dialogAttempt.value))))
+
+/**
+ * A question is shown as a modal dialog of its own: the question of the core's SSH link, of an SSH session without a tab,
+ * or of an RDP, VNC or web session. The Connect dialog and the host picker step aside meanwhile (`modal-under`), so there
+ * is one dialog at a time, and come back with what was typed.
+ */
+export const questionCovers = computed(
+  () =>
+    linkAsking() ||
+    Boolean(currentQuestion.value && !currentTab.value) ||
+    (!sshQuestionInView.value &&
+      Boolean(services.rdpPrompts.length || services.vncPrompts.length || services.webPrompts.some((q) => !services.askInPage.includes(itemKey(q.core, q.id))))),
+)
 
 /** How many questions wait after the shown one. */
 export const waitingQuestions = computed(() => Math.max(0, queue.value.length - 1))

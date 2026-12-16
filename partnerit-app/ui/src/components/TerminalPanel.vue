@@ -17,6 +17,7 @@ import PathText from './ui/PathText.vue'
 import TabQuestion from './TabQuestion.vue'
 import { currentQuestion, currentTab } from '../ssh-questions'
 import { itemKey } from '../cores'
+import { cancelAttempt, isRunning, phaseOf } from '../connect-attempt'
 import { delegated, personRow, personTypes, questionFor } from '../person-sessions'
 import HandoverQuestion from './HandoverQuestion.vue'
 import PersonBar from './PersonBar.vue'
@@ -119,6 +120,42 @@ const personAsked = computed(() => (personName.value ? questionFor('ssh', person
 watchEffect(() => {
   if (props.tab.person && personSession.value) session.term.options.disableStdin = !personTypes(personSession.value)
 })
+// The login of the person's own session, while it runs and when it did not succeed (connect-attempt.ts): the bar over the
+// terminal says what it waits for and stops it. With a shell whose prompt is not recognised the bar says so and stays, until an
+// agent asks for the session.
+const attempt = computed(() => props.tab.person?.attempt ?? null)
+const phase = computed(() => (attempt.value && isRunning(attempt.value) ? phaseOf(attempt.value) : null))
+const loggingIn = computed(() => Boolean(phase.value && (personSession.value?.person?.custody ?? 'yours') === 'yours'))
+const loginStep = computed(() => (phase.value === 'connecting' && attempt.value?.typed ? 'typed' : phase.value))
+const loginFailed = computed(() => {
+  const a = attempt.value
+  if (!a || a.outcome !== 'ended' || a.cancelling) return false
+  const s = session.state
+  return s.status === 'error' || (s.status === 'ended' && (!a.typed || s.close?.exit_code === 255 || s.close?.signal != null))
+})
+const stopProblem = ref<string | null>(null)
+
+/** Back to the Connect dialog with what was typed; this tab, which never had a session, goes. */
+async function backToForm(): Promise<void> {
+  const back = props.tab.person?.back
+  await closeTab(props.tab.key)
+  back?.()
+}
+async function stopLogin(): Promise<void> {
+  const a = attempt.value
+  if (!a || a.cancelling) return
+  stopProblem.value = null
+  try {
+    if ((await cancelAttempt(a)) === 'cancelled') await backToForm()
+  } catch (e) {
+    stopProblem.value = t('connect.run.notStopped', { detail: errorText(t, te, asApiError(e)) })
+  }
+}
+// The person said no to ssh's question: that is a cancel too, and the form comes back without an error.
+watch(loginFailed, (failed) => {
+  if (failed && attempt.value?.declined && props.tab.person?.back) void backToForm()
+})
+
 // The same actions as in the sessions panel, offered where the user is looking; the terminal gets the keyboard after
 // both, as a remote desktop does (workspace.ts).
 const take = () => setTerminalControl(props.tab, true)
@@ -243,17 +280,25 @@ watch(
       </template>
     </div>
     <template v-if="tab.person">
+      <div v-if="loggingIn" class="term-bar" data-tone="neutral" data-testid="person-opening" :data-phase="phase">
+        <Icon name="clock" />
+        <span class="term-bar-text" role="status">{{ t(`person.login.${loginStep}`, { host: tab.person.host }) }}</span>
+        <button type="button" class="btn btn-sm term-bar-end" :aria-disabled="phase === 'cancelling'" data-testid="person-login-cancel" @click="stopLogin()"><Icon name="x" />{{ t('person.login.cancel') }}</button>
+      </div>
+      <div v-else-if="loginFailed && tab.person.back" class="term-bar" data-tone="warning" data-testid="person-login-failed">
+        <Icon name="alert" />
+        <span class="term-bar-text">{{ t(session.state.status === 'error' ? 'person.login.notOpened' : 'person.login.failed', { host: tab.person.host }) }}</span>
+        <button type="button" class="btn btn-sm btn-primary term-bar-end" data-testid="person-login-back" @click="backToForm()"><Icon name="plug" />{{ t('person.login.back') }}</button>
+      </div>
       <PersonBar
-        v-if="personSession"
+        v-else-if="personSession"
         :row="personSession"
         kind="ssh"
         @pause="take()"
         @resume="giveBack()"
         @returned="session.focus()"
       />
-      <p v-else-if="session.state.status !== 'error'" class="term-bar" data-tone="neutral" data-testid="person-opening">
-        <Icon name="user" /><span class="term-bar-text">{{ t('person.bar.opening', { host: tab.person.host }) }}</span>
-      </p>
+      <p v-if="stopProblem" class="term-status" data-tone="danger" role="alert" data-testid="person-login-problem"><Icon name="alert" />{{ stopProblem }}</p>
     </template>
     <p v-if="problem" class="term-status" data-tone="danger" role="alert" data-testid="view-problem"><Icon name="alert" />{{ problem }}</p>
     <!-- The terminal, and over its top the question its ssh asks (TabQuestion.vue); the terminal waits meanwhile. An

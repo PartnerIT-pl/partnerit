@@ -14,6 +14,10 @@
 //                          cores=many); connecterr=1 the connection is refused (person_session_open)
 //   connectwait=ask|slow   an open command with an `attempt` (connect-attempt.ts) asks a question and waits for its
 //                          answer, or waits until it is cancelled
+//   connectaddr=<text>     the connection dialog of that typed address; connectproto=rdp|vnc|web the protocol chosen
+//   connectgo=1            with connect or connectaddr: Connect pressed
+//   connectfail=1          an open command with an `attempt` fails, as nothing listens on the port (after its question,
+//                          with connectwait=ask); an SSH login ends in its terminal
 //   picker=1               the picker "Connect to a host"; pickq=<text> typed into it
 //   accessdialog=add|edit  the access-entry dialog of the host shown (kbsel); accessproto=rdp|vnc|web the protocol
 //                          chosen; accesserr=secret|invalid: saved and refused as a secret, or sent with a bad port
@@ -31,10 +35,10 @@
 //                          handovererr=command_line|program_running|shell the person granted it and the core could not
 //                          hand it over (`session-handover-outcome` not_ready with the core's English reason)
 import { nextTick } from 'vue'
-import { connectUi, openConnect, openEntryDialog, openAskAgent, type AccessEntry, type HostAccess, type Probed } from '../access'
+import { connectUi, openConnect, openEntryDialog, openAskAgent, openConnectAddress, typedAddress, type AccessEntry, type HostAccess, type Probed } from '../access'
 import { shownCore, type PersonView, type SessionRow } from '../api'
 import { kb, reloadKb } from '../kb'
-import { openDesktopTab, openPersonView } from '../workspace'
+import { openDesktopTab, openPersonView, workspace } from '../workspace'
 import type { HandoverQuestion } from '../person-sessions'
 import { emit } from './emit'
 import * as K from './kb-fixtures'
@@ -159,6 +163,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     host_id: hostId,
     host_differs: differs,
     logged_in: true,
+    prompt_seen: true,
   })
   const personRows = (): SessionRow[] => [
     {
@@ -255,27 +260,47 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     }[w.kind]
     void emit(QUEUES[w.kind].event, { questions: on ? [question] : [], notices: [] })
   }
+  /** The terminal of an SSH login that failed or was stopped, as ssh leaves it. */
+  const ended = (session: string) => {
+    const tab = workspace.tabs.find((t) => t.person?.name === session)
+    if (!tab) return
+    tab.session.state.close = { reason: 'exited', exit_code: 255, signal: null }
+    tab.session.state.status = 'ended'
+  }
+  /** What the terminal of a login that waits or fails shows; undefined: the usual sample. */
+  const terminalText = (id: string): string | undefined => {
+    if (!id.startsWith('term-person-')) return undefined
+    if (q.get('connectfail')) return 'ssh: connect to host 192.0.2.60 port 22: Connection refused\r\n'
+    return q.get('connectwait') ? '' : undefined
+  }
   /** `value` at once, or when the question is answered. An SSH or web command answers at once and its row goes on connecting. */
   function attempted<T>(kind: Waiting['kind'], session: string, args: Record<string, unknown>, value: T): { value: unknown } {
     if (!args.attempt) return { value }
     const attempt = String(args.attempt)
     void emit('user-open-attempt', { attempt, protocol: kind, session })
-    if (!q.get('connectwait')) return { value }
+    if (!q.get('connectwait') && !q.get('connectfail')) return { value }
     const early = kind === 'ssh' || kind === 'web'
-    const loggedIn = (yes: boolean) => rows.set(rows.get().map((s) => (s.kind === kind && s.name === session && s.person ? { ...s, person: { ...s.person, logged_in: yes } } : s)))
+    const loggedIn = (yes: boolean) => rows.set(rows.get().map((s) => (s.kind === kind && s.name === session && s.person ? { ...s, person: { ...s.person, logged_in: yes, prompt_seen: yes } } : s)))
     const without = () => rows.set(rows.get().filter((s) => !(s.kind === kind && s.name === session)))
     const later = new Promise<T>((resolve, reject) => {
+      const fails = () => {
+        without()
+        ended(session)
+        reject({ code: `user_${kind}_open_failed`, data: { kind: 'connect_failed', detail: `${kind.toUpperCase()} connection to 192.0.2.60:${String(args.port ?? 443)} failed: connection refused: nothing listens on that port. Tell the user what failed.` } })
+      }
       const row = rows.get().find((s) => s.kind === kind && s.name === session)
       if (!early) without()
       waiting = {
         attempt, kind, session,
         done: () => {
+          if (q.get('connectfail')) return fails()
           if (!early && row) rows.set([...rows.get(), row])
           loggedIn(true)
           resolve(value)
         },
         stop: () => {
           without()
+          ended(session)
           reject({ code: `user_${kind}_open_failed`, data: { kind: 'cancelled', detail: 'The connection was cancelled.' } })
         },
       }
@@ -284,7 +309,14 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       loggedIn(false)
       later.catch(() => {})
     }
-    if (q.get('connectwait') === 'ask') ask(waiting!, true)
+    const w = waiting! as Waiting
+    if (q.get('connectwait') === 'ask') ask(w, true)
+    else if (!q.get('connectwait'))
+      setTimeout(() => {
+        if (waiting !== w) return
+        waiting = null
+        w.done()
+      }, 300)
     return { value: early ? value : later }
   }
 
@@ -292,9 +324,12 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     if (waiting && cmd === QUEUES[waiting.kind].answer && args.id === ASKED) {
       const w = waiting
       waiting = null
-      ask(w, false)
-      if (args.choice === 'cancel' || args.choice === 'reject') w.stop()
-      else w.done()
+      // The core answers over the link, so the question goes a moment after the key that answered it.
+      setTimeout(() => {
+        ask(w, false)
+        if (args.choice === 'cancel' || args.choice === 'reject') w.stop()
+        else w.done()
+      }, 30)
       return { value: null }
     }
     const hostId = String(args.hostId ?? '')
@@ -532,7 +567,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         scrollToTop(el('[data-testid=access]'))
       }
     }
-    const want = q.get('connect') ?? q.get('ask') ?? (q.get('picker') ? 'any' : null) ?? (q.get('accessdialog') ? 'any' : null)
+    const want = q.get('connect') ?? q.get('connectaddr') ?? q.get('ask') ?? (q.get('picker') ? 'any' : null) ?? (q.get('accessdialog') ? 'any' : null)
     if (!want) return
     if (!kb.loaded) await reloadKb()
     await until(() => kb.loaded)
@@ -572,6 +607,18 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         await new Promise((r) => setTimeout(r, 100))
         await until(() => !el('.connect-dialog .access-probing'))
       }
+    }
+    const typed = typedAddress(q.get('connectaddr') ?? '')
+    if (typed) {
+      openConnectAddress(typed)
+      await until(() => el('[data-testid=connect-fields]'))
+      if (q.get('connectproto')) el<HTMLInputElement>(`[data-testid=connect-protocol][data-protocol=${q.get('connectproto')}] input`)?.click()
+      await nextTick()
+    }
+    if (q.get('connectgo')) {
+      await new Promise((r) => setTimeout(r, 100))
+      el<HTMLElement>('[data-testid=connect-ok]')?.click()
+      await new Promise((r) => setTimeout(r, 600))
     }
     const ask = q.get('ask')
     if (ask && HOSTS[ask]) {
@@ -619,5 +666,5 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     }
   }
 
-  return { handle, scenario }
+  return { handle, scenario, terminalText }
 }

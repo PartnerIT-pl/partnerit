@@ -1,0 +1,129 @@
+// One attempt to connect from a Connect dialog (ConnectDialog.vue for a recorded host, ConnectAddressDialog.vue for a
+// typed address), so both behave alike:
+//   - SSH goes on in a terminal's tab: the dialog closes at once, the tab shows the login and its question, and the way
+//     back opens the dialog again with what was typed (workspace.ts `openPersonTerminal`, TerminalPanel.vue);
+//   - RDP, VNC and web have nothing to show until they are connected: the dialog shows the attempt (ConnectProgress.vue)
+//     in the place of the form, steps aside for its question (`questionCovers`), and either opens the tab or comes back to
+//     the form, which kept its values. What the person stopped themselves (Cancel, or No to a question) is no error.
+import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { api, asApiError } from './api'
+import { attemptEnded, cancelAttempt, endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
+import { announce, notify } from './notify'
+import { showView } from './panels'
+import { personApi, type RdpOpen, type SshOpen, type VncOpen, type WebOpen } from './person-sessions'
+import { errorText } from './text'
+import { openDesktopTab, openPersonTerminal } from './workspace'
+
+export type ConnectRequest = {
+  /** What the person connects to, as the dialog's title names it. */
+  host: string
+  /** The address as it goes out, shown while the attempt runs. */
+  target: string
+  core: string | null
+} & ({ kind: 'ssh'; open: SshOpen } | { kind: 'rdp'; open: RdpOpen } | { kind: 'vnc'; open: VncOpen } | { kind: 'web'; open: WebOpen })
+
+/**
+ * `close`: closes the dialog; `back`: opens it again with its present values; `returned`: the form is shown again after an
+ * attempt (the dialog gives it the keyboard).
+ */
+export function useConnectRun(dialog: { close: () => void; back: () => () => void; returned: () => void }) {
+  const { t, te } = useI18n()
+  const problem = ref<string | null>(null)
+  const request = shallowRef<ConnectRequest | null>(null)
+  const attempt = ref<ConnectAttempt | null>(null)
+  /** Cancel could not be delivered: the attempt goes on. */
+  const stuck = ref<string | null>(null)
+  let gone = false
+  onBeforeUnmount(() => (gone = true))
+
+  /** Waits until the attempt is over; the name of the session to show, or null when there is none. */
+  async function connected(r: ConnectRequest, a: ConnectAttempt): Promise<{ session: string; clear: boolean } | null> {
+    if (r.kind === 'rdp') return { session: (await personApi.rdpOpen({ ...r.open, attempt: a.id }, r.core)).session, clear: false }
+    if (r.kind === 'vnc') {
+      const o = await personApi.vncOpen({ ...r.open, attempt: a.id }, r.core)
+      return { session: o.session, clear: !o.encrypted && !o.route.startsWith('direct (loopback)') }
+    }
+    if (r.kind !== 'web') return null
+    const o = await personApi.webOpen({ ...r.open, attempt: a.id }, r.core)
+    a.session = o.session
+    followAttempt(a)
+    await attemptEnded(a)
+    if (a.outcome !== 'connected') return null
+    if (!a.declined) return { session: o.session, clear: false }
+    // The certificate was refused: the session holds nothing but the browser's error page.
+    await api.webSessionDisconnect(o.session, r.core).catch(() => {})
+    return null
+  }
+
+  async function run(r: ConnectRequest): Promise<void> {
+    problem.value = null
+    if (r.kind === 'ssh') {
+      openPersonTerminal(r.open, r.host, r.core, dialog.back())
+      showView(null)
+      dialog.close()
+      return
+    }
+    const a = startAttempt(r.kind, r.core, r.target)
+    attempt.value = a
+    request.value = r
+    stuck.value = null
+    let opened: { session: string; clear: boolean } | null = null
+    try {
+      opened = await connected(r, a)
+      if (!opened && !a.cancelling && !a.declined) problem.value = t('connect.run.ended', { target: r.target })
+    } catch (e) {
+      const err = asApiError(e)
+      const kind = (err.data as { kind?: string } | undefined)?.kind
+      if (kind !== 'cancelled' && !a.cancelling && !a.declined) problem.value = errorText(t, te, err)
+    } finally {
+      endAttempt(a)
+    }
+    if (gone) return
+    if (opened) {
+      openDesktopTab(opened.session, r.kind, r.core)
+      // The core chose the route: a direct connection that is not loopback crosses the network in the clear, said again
+      // after the dialog's warning, since the person may not have read it.
+      if (opened.clear)
+        notify({ key: `vnc-clear-${opened.session}`, tone: 'warning', icon: 'alert', title: t('connect.vncClear.title', { name: opened.session }), text: t('connect.vncClear.text'), testid: 'toast-vnc-clear' })
+      // The new tab is where the person goes: a view over the tabs steps aside.
+      showView(null)
+      dialog.close()
+      return
+    }
+    if (!problem.value) announce(t('connect.run.stopped', { target: r.target }))
+    attempt.value = null
+    dialog.returned()
+  }
+
+  /** Stops the attempt; `run` then brings the form back, or opens the tab when it had connected just before. */
+  async function stop(): Promise<void> {
+    const a = attempt.value
+    if (!a || a.cancelling) return
+    stuck.value = null
+    try {
+      await cancelAttempt(a)
+    } catch (e) {
+      stuck.value = t('connect.run.notStopped', { detail: errorText(t, te, asApiError(e)) })
+    }
+  }
+
+  /** Escape and Cancel: while an attempt runs they stop it, and the form comes back. */
+  function dismiss(): void {
+    if (attempt.value) void stop()
+    else dialog.close()
+  }
+
+  /**
+   * The browser closed the dialog without a cancel the page could stop (Chromium on a second Escape in a row). The
+   * attempt does not go on out of sight: it is stopped, and the form opens again.
+   */
+  function dismissed(): void {
+    const again = attempt.value ? dialog.back() : null
+    if (attempt.value) void stop()
+    dialog.close()
+    if (again) void nextTick(again)
+  }
+
+  return { problem, request, attempt, stuck, run, stop, dismiss, dismissed }
+}
