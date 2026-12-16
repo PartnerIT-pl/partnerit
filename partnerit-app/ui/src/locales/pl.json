@@ -864,6 +864,7 @@
       "ssh_job_result": "Wynik zadania w tle",
       "incident_confirmed": "Incydent potwierdzony",
       "incident_dismissed": "Incydent odrzucony",
+      "incident_reopened": "Cofnięcie decyzji o incydencie",
       "work_mode_changed": "Zmiana trybu pracy",
       "kb_settings_changed": "Zmiana ustawień zbierania wiedzy",
       "system_deleted": "Usunięcie systemu",

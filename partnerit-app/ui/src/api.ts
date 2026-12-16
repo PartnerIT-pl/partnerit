@@ -1521,6 +1521,9 @@ export const api = {
   incidentsCounts: () => invoke<IncidentCounts>('incidents_counts'),
   incidentConfirm: (id: string) => invoke<Incident>('incident_confirm', { id }),
   incidentDismiss: (id: string) => invoke<Incident>('incident_dismiss', { id }),
+  /** Takes back the decision made at `decidedAt` (the incident's `state.at`); the incident is open again. Errors:
+   *  `incident_not_found`, `incident_decision_changed` (taken back already, or decided again since). */
+  incidentReopen: (id: string, decidedAt: string) => invoke<Incident>('incident_reopen', { id, decidedAt }),
   toolsStatus: () => invoke<ToolsStatus>('tools_status'),
   /** Starts the tools again; refused with `login_required` without a login, a no-op while they run. */
   toolsRetry: () => invoke<ToolsStatus>('tools_retry'),

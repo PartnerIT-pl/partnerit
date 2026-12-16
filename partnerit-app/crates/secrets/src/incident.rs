@@ -112,6 +112,16 @@ pub enum State {
     Dismissed { by: String, at: String },
 }
 
+impl State {
+    /// When the person decided; `None` while the incident is open.
+    pub fn decided_at(&self) -> Option<&str> {
+        match self {
+            State::Open => None,
+            State::Confirmed { at, .. } | State::Dismissed { at, .. } => Some(at),
+        }
+    }
+}
+
 /// A state change that is not allowed (only an open incident can be confirmed or dismissed).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateError;
@@ -227,6 +237,12 @@ impl Incident {
     /// The person dismisses the incident.
     pub fn dismiss(&mut self, by: &str, at: OffsetDateTime) -> Result<(), StateError> {
         self.decide(State::Dismissed { by: by.to_string(), at: partnerit_audit::format_rfc3339_millis(at) })
+    }
+
+    /// The person takes back the decision, and the incident waits for one again. Returns the decision taken back: the
+    /// incident itself keeps no trace of it, the audit log does.
+    pub fn reopen(&mut self) -> Option<State> {
+        (self.state != State::Open).then(|| std::mem::replace(&mut self.state, State::Open))
     }
 
     fn decide(&mut self, s: State) -> Result<(), StateError> {

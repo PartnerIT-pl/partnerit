@@ -1309,6 +1309,14 @@ mockIPC(
         void emit('incidents', counts())
         return incidents.find((i) => i.id === args.id)
       }
+      case 'incident_reopen': {
+        const decided = incidents.find((i) => i.id === args.id)
+        if (!decided) throw { code: 'incident_not_found', data: null }
+        if (decided.state.state === 'open' || decided.state.at !== args.decidedAt) throw { code: 'incident_decision_changed', data: null }
+        incidents = incidents.map((i) => (i.id === args.id ? { ...i, state: { state: 'open' } } : i))
+        void emit('incidents', counts())
+        return incidents.find((i) => i.id === args.id)
+      }
       default:
         console.warn(`preview: no mock for ${cmd}`)
         return null

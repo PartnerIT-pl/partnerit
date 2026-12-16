@@ -14,6 +14,7 @@ export const inbox = reactive({
   list: [] as Incident[],
   loading: false,
   problem: null as { code: string; data?: Record<string, unknown> | null } | null,
+  last: null as LastDecision | null,
 })
 
 export function openInbox(): void {
@@ -28,6 +29,7 @@ export function resetInboxView(): void {
   inbox.open = false
   inbox.list = []
   inbox.problem = null
+  inbox.last = null
 }
 
 let generation = 0
@@ -52,15 +54,40 @@ export async function reloadInbox(): Promise<void> {
   }
 }
 
+/** The decision last made in this window, for Undo: which incident, and the decision as the core stored it. Cleared when it
+ *  is taken back or when it turns out to be gone. */
+export interface LastDecision {
+  id: string
+  decision: 'confirm' | 'dismiss'
+  at: string
+}
+
 /** Confirms or dismisses one open incident; the list follows the `incidents` event that the window sends. */
 export async function decide(id: string, decision: 'confirm' | 'dismiss'): Promise<void> {
   let failure: ReturnType<typeof asApiError> | null = null
   try {
-    await (decision === 'confirm' ? api.incidentConfirm(id) : api.incidentDismiss(id))
+    const { state } = await (decision === 'confirm' ? api.incidentConfirm(id) : api.incidentDismiss(id))
+    inbox.last = state.state === 'open' ? null : { id, decision, at: state.at }
   } catch (e) {
     failure = asApiError(e)
   }
   await reloadInbox()
   // The reload clears the problem of the list; a refused decision stays visible after it.
   if (failure) inbox.problem = failure
+}
+
+/** Takes back the decision made at `at` (Undo after a decision, or a decided row of the whole list): the incident is open
+ *  again. Returns whether it was taken back; a refusal is in `inbox.problem`. */
+export async function undoDecision(id: string, at: string): Promise<boolean> {
+  let failure: ReturnType<typeof asApiError> | null = null
+  try {
+    await api.incidentReopen(id, at)
+  } catch (e) {
+    failure = asApiError(e)
+  }
+  // After another error (a lost link) the decision still stands, and Undo stays.
+  if (inbox.last?.id === id && (!failure || failure.code === 'incident_decision_changed' || failure.code === 'incident_not_found')) inbox.last = null
+  await reloadInbox()
+  if (failure) inbox.problem = failure
+  return !failure
 }

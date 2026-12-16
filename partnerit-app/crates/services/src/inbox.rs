@@ -11,13 +11,19 @@
 //! the audit log gets `incident_confirmed` or `incident_dismissed` (the user, the incident's identifier and rule); the page
 //! is told. If the queue refuses the item, the decision stands locally and the synchronisation status says so.
 //!
+//! A decision is taken back with [`incident_reopen`], in the same order: the incident is open again, the queue gets the state
+//! `open` with the person, and the audit log a second record, `incident_reopened`; the record of the decision stays. Who may
+//! do it: whoever may decide, which is the person signed in to this core, also when somebody else decided. The decision of
+//! a colleague is as open to correction as one's own, and the record names both. There is no time limit. An agent can do
+//! neither. The server has no decisions of its own: it shows what this core sends, to those who may see the incident.
+//!
 //! The `incidents` event carries only counts (`open`, `total`) and a revision; the page asks for the list again while
 //! the view is open.
 
 use crate::error::ApiError;
 use crate::services::Services;
 use partnerit_audit::{Context, Event};
-use partnerit_secrets::{DecideError, Decision, Incident, IncidentStore, Origin, Route, StateKind};
+use partnerit_secrets::{DecideError, Decision, Incident, IncidentStore, Origin, Route, State, StateKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -97,15 +103,31 @@ fn rows(store: &IncidentStore, only: Option<StateKind>, launch_cli: impl Fn(&str
     store.list(only).into_iter().map(|incident| IncidentRow { cli: cli_of(&incident, &launch_cli), incident }).collect()
 }
 
+/// What the audit record of a decision is about.
+fn audit_context(incident: &Incident, user: &str) -> Context {
+    Context {
+        user_id: Some(user.to_string()),
+        conversation: None,
+        system_id: incident.where_.system.clone(),
+        host_id: incident.where_.host.clone(),
+        session_key: incident.where_.session.clone(),
+    }
+}
+
+fn refused(e: DecideError) -> ApiError {
+    ApiError::new(match e {
+        DecideError::NotFound => "incident_not_found",
+        DecideError::State(_) => "incident_decided",
+        DecideError::Changed => "incident_decision_changed",
+    })
+}
+
 /// The decision on one incident, for the tests of this module and the commands.
 pub fn decide(services: &Services, id: &str, decision: Decision) -> Result<IncidentRow, ApiError> {
     let r = services.require_login()?;
     let user = services.user_label();
     let store = r.incident_store();
-    let incident = store.decide(id, decision, &user, OffsetDateTime::now_utc()).map_err(|e| match e {
-        DecideError::NotFound => ApiError::new("incident_not_found"),
-        DecideError::State(_) => ApiError::new("incident_decided"),
-    })?;
+    let incident = store.decide(id, decision, &user, OffsetDateTime::now_utc()).map_err(refused)?;
     if let Some(sync) = r.sync_run() {
         // A failure is counted by the sink and shown in the synchronisation status.
         let _ = sync.sink.record_state(&incident.id, &incident.state);
@@ -114,15 +136,8 @@ pub fn decide(services: &Services, id: &str, decision: Decision) -> Result<Incid
         Decision::Confirm => "incident_confirmed",
         Decision::Dismiss => "incident_dismissed",
     };
-    let ctx = Context {
-        user_id: Some(user.clone()),
-        conversation: None,
-        system_id: incident.where_.system.clone(),
-        host_id: incident.where_.host.clone(),
-        session_key: incident.where_.session.clone(),
-    };
     let data = json!({ "incident_id": incident.id, "rule": incident.rule, "route": incident.route, "by": user });
-    let _ = r.audit().append(&ctx, Event::Unknown { kind: kind.into(), data });
+    let _ = r.audit().append(&audit_context(&incident, &user), Event::Unknown { kind: kind.into(), data });
     emit(&**services.ui(), store);
     Ok(IncidentRow { cli: cli_of(&incident, |c| r.launch_cli(c)), incident })
 }
@@ -149,4 +164,27 @@ pub fn incident_confirm(services: &Arc<Services>, id: String) -> Result<Incident
 /// The user says the incident is not a leak.
 pub fn incident_dismiss(services: &Arc<Services>, id: String) -> Result<IncidentRow, ApiError> {
     decide(&services, &id, Decision::Dismiss)
+}
+
+/// The user takes back the decision made at `decided_at` (`state.at` of the incident, as the page shows it). Errors:
+/// `incident_not_found`, `incident_decision_changed` (taken back already, or decided again since).
+pub fn incident_reopen(services: &Services, id: &str, decided_at: &str) -> Result<IncidentRow, ApiError> {
+    let r = services.require_login()?;
+    let user = services.user_label();
+    let store = r.incident_store();
+    let at = partnerit_audit::format_rfc3339_millis(OffsetDateTime::now_utc());
+    let (incident, undone) = store.reopen(id, decided_at).map_err(refused)?;
+    if let Some(sync) = r.sync_run() {
+        // As for a decision: the sink counts a failure.
+        let _ = sync.sink.record_reopened(&incident.id, &user, &at);
+    }
+    let data = reopened_data(&incident, &undone, &user);
+    let _ = r.audit().append(&audit_context(&incident, &user), Event::Unknown { kind: "incident_reopened".into(), data });
+    emit(&**services.ui(), store);
+    Ok(IncidentRow { cli: cli_of(&incident, |c| r.launch_cli(c)), incident })
+}
+
+/// The data of `incident_reopened`: `undone` is the decision taken back (`{state, by, at}`).
+fn reopened_data(incident: &Incident, undone: &State, by: &str) -> serde_json::Value {
+    json!({ "incident_id": incident.id, "rule": incident.rule, "route": incident.route, "by": by, "undone": undone })
 }

@@ -166,6 +166,7 @@ pub const COMMANDS: &[&str] = &[
     "incidents_counts",
     "incident_confirm",
     "incident_dismiss",
+    "incident_reopen",
 ];
 
 /// What the commands act on.
@@ -889,6 +890,16 @@ impl Commands {
             "incidents_counts" => done(inbox::incidents_counts(s)),
             "incident_confirm" => done(inbox::incident_confirm(s, args::<Id>(raw)?.id)),
             "incident_dismiss" => done(inbox::incident_dismiss(s, args::<Id>(raw)?.id)),
+            "incident_reopen" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    id: String,
+                    decided_at: String,
+                }
+                let a: A = args(raw)?;
+                done(inbox::incident_reopen(s, &a.id, &a.decided_at))
+            }
             _ => Err(ApiError::new("unknown_command")),
         }
     }
@@ -928,9 +939,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 134);
+        assert_eq!(COMMANDS.len(), 135);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 134);
+        assert_eq!(unique.len(), 135);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

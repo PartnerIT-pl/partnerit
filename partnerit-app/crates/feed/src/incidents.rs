@@ -7,7 +7,9 @@
 //!   location, reached, state, correlation, occurrences, format`) with `v` and `incident_id` (the server's index needs that
 //!   name; it is the same as `id`) added. The record never holds the secret, a part of it or its length.
 //! - `kind: "incident_state"`: a person's decision, from [`QueueSink::record_state`]: `incident_id` and `state`
-//!   (`{"state":"confirmed"|"dismissed","by":…,"at":…}`). The newest item of an incident is its state.
+//!   (`{"state":"confirmed"|"dismissed","by":…,"at":…}`), or the decision taken back, from [`QueueSink::record_reopened`]
+//!   (`{"state":"open","by":…,"at":…}`: who took it back and when). The newest of these items is the incident's state, also
+//!   on a server of an earlier version.
 //!
 //! There is no cursor: the sink is called once per incident, and a repeated state item says the same again.
 //! Incidents are not scanned for secrets, because they cannot hold one by construction; the server's own check
@@ -60,6 +62,12 @@ impl QueueSink {
     /// Returns the item's number. The incident panel calls this after it changed the state.
     pub fn record_state(&self, incident_id: &str, state: &State) -> Result<u64> {
         let payload = json!({"v": 1, "kind": "incident_state", "incident_id": incident_id, "state": state});
+        self.enqueue(incident_id, &payload)
+    }
+
+    /// Enqueues that a person took the decision about an incident back, which is open again. Returns the item's number.
+    pub fn record_reopened(&self, incident_id: &str, by: &str, at: &str) -> Result<u64> {
+        let payload = json!({"v": 1, "kind": "incident_state", "incident_id": incident_id, "state": {"state": "open", "by": by, "at": at}});
         self.enqueue(incident_id, &payload)
     }
 

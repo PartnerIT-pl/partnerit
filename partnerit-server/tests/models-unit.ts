@@ -4,7 +4,7 @@
 // PASS/FAIL line per assertion and exits 1 when any failed. All names are visibly fake.
 import { foldAudit, chainState } from '../server/lib/models/audit'
 import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState } from '../server/lib/models/beads'
-import { foldIncident } from '../server/lib/models/incidents'
+import { foldIncident, type IncidentRow } from '../server/lib/models/incidents'
 import type { ModelItem } from '../server/lib/models/util'
 import { ParamError, integer, listParams, oneOf, time, known } from '../server/lib/manager/params'
 import { fingerprintsOf } from '../server/lib/models/registry'
@@ -86,6 +86,26 @@ const older = foldIncident(later2 ?? undefined, item('incidents', 2, 'incident_s
 check(older?.state === 'dismissed', 'a decision with a lower number does not override a newer one')
 const noState = foldIncident(later2 ?? undefined, item('incidents', 4, 'incident_state', 'inc-fake-1', { incident_id: 'inc-fake-1' }))
 check(noState?.state === 'dismissed', 'a state item without a state does not reopen the incident')
+{
+  // Decided, taken back, decided again: the last state item counts, in every order of arrival and with the record sent twice.
+  const by = (state: string, at: string) => ({ incident_id: 'inc-undo', state: { state, by: 'user-fake-1', at } })
+  const undo = [
+    item('incidents', 20, 'incident', 'inc-undo', record()), item('incidents', 21, 'incident_state', 'inc-undo', by('dismissed', '2026-12-08T10:00:00.000Z')),
+    item('incidents', 22, 'incident_state', 'inc-undo', by('open', '2026-12-08T10:01:00.000Z')), item('incidents', 23, 'incident', 'inc-undo', record()),
+  ]
+  const again = item('incidents', 24, 'incident_state', 'inc-undo', by('confirmed', '2026-12-08T10:02:00.000Z'))
+  const orders = (list: typeof undo): Array<typeof undo> => (list.length < 2 ? [list] : list.flatMap((x, i) => orders(list.filter((_, j) => j !== i)).map((rest) => [x, ...rest])))
+  const ends = (list: typeof undo) => new Set(orders(list).map((order) => {
+    const row = order.reduce<IncidentRow | null>((r, x) => foldIncident(r ?? undefined, x), null)
+    return `${row?.state} ${row?.decidedBy ?? null}`
+  }))
+  const reopened = ends(undo)
+  check(reopened.size === 1 && reopened.has('open null'), 'a decision taken back leaves the incident open, in every order of arrival', [...reopened].join(', '))
+  const decided = ends([...undo, again])
+  check(decided.size === 1 && decided.has('confirmed user-fake-1'), 'the decision made after it counts, in every order of arrival', [...decided].join(', '))
+  const repeated = ends([undo[0]!, undo[1]!, undo[3]!])
+  check(repeated.size === 1 && repeated.has('dismissed user-fake-1'), 'a record sent again does not reopen a decided incident', [...repeated].join(', '))
+}
 const refused = foldIncident(undefined, item('incidents', 5, 'incident', 'inc-fake-2', null, { rejectedRule: 'bearer_value' }))
 check(refused?.rejectedRule === 'bearer_value' && refused.rule === undefined && refused.state === 'open', 'a refused incident item is a row that says so and holds nothing else')
 check(foldIncident(undefined, item('incidents', 6, 'incident_state', 'inc-fake-3', null, { rejectedRule: 'bearer_value' })) === null, 'a refused decision of an unknown incident stores nothing')

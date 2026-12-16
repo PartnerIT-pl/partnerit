@@ -3,8 +3,8 @@
 //!
 //! The store is an [`IncidentSink`]. It remembers the incident, writes its audit event the way [`AuditSink`] does, and
 //! tells the listener (the window's inbox) that something changed. A person's decision is applied with
-//! [`IncidentStore::decide`]: only an open incident can be confirmed or dismissed, once ([`DecideError::State`] is the
-//! library's [`StateError`]).
+//! [`IncidentStore::decide`]: only an open incident can be confirmed or dismissed ([`DecideError::State`] is the library's
+//! [`StateError`]). [`IncidentStore::reopen`] takes a decision back, and then the incident can be decided again.
 //!
 //! Repeats are merged by identifier, the way the occurrence count of an [`Incident`] merges the repeats of one carrier:
 //! an incident that arrives again under the identifier of a stored one adds its `occurrences` to it and changes nothing
@@ -84,6 +84,8 @@ pub enum DecideError {
     NotFound,
     /// The incident is already confirmed or dismissed.
     State(StateError),
+    /// The decision to take back is not there: the incident is open, or it was decided again since.
+    Changed,
 }
 
 impl std::fmt::Display for DecideError {
@@ -91,6 +93,7 @@ impl std::fmt::Display for DecideError {
         match self {
             DecideError::NotFound => f.write_str("there is no incident with this identifier"),
             DecideError::State(e) => e.fmt(f),
+            DecideError::Changed => f.write_str("the incident does not have this decision any more"),
         }
     }
 }
@@ -197,8 +200,8 @@ impl IncidentStore {
         self.write_failures.load(Ordering::Relaxed)
     }
 
-    /// The person decides on an open incident. Returns the incident as it is now. The decision is final: a second one
-    /// is [`DecideError::State`].
+    /// The person decides on an open incident. Returns the incident as it is now. A second decision is
+    /// [`DecideError::State`]: the first one has to be taken back before.
     pub fn decide(&self, id: &str, decision: Decision, by: &str, at: OffsetDateTime) -> Result<Incident, DecideError> {
         let decided = {
             let mut inner = self.lock();
@@ -214,6 +217,25 @@ impl IncidentStore {
         };
         self.notify();
         Ok(decided)
+    }
+
+    /// Takes back the decision made at `decided_at` and returns the incident, open again, with that decision. The time
+    /// names the decision the person saw: in a second window of the same core somebody may have taken it back and decided
+    /// again since, and that newer decision must not go with it ([`DecideError::Changed`]).
+    pub fn reopen(&self, id: &str, decided_at: &str) -> Result<(Incident, State), DecideError> {
+        let reopened = {
+            let mut inner = self.lock();
+            let i = inner.incidents.iter_mut().find(|i| i.id == id).ok_or(DecideError::NotFound)?;
+            if i.state.decided_at() != Some(decided_at) {
+                return Err(DecideError::Changed);
+            }
+            let undone = i.reopen().ok_or(DecideError::Changed)?;
+            let reopened = (i.clone(), undone);
+            self.persist(&inner);
+            reopened
+        };
+        self.notify();
+        Ok(reopened)
     }
 
     /// Writes the file; a failure is counted and not fatal, because the incident already exists in the application.
@@ -341,6 +363,26 @@ mod tests {
         assert_eq!(store.decide("inc-1", Decision::Dismiss, "bob", OffsetDateTime::now_utc()), Err(DecideError::State(StateError)));
         assert!(matches!(store.get("inc-1").unwrap().state, State::Dismissed { by, .. } if by == "alice"));
         assert_eq!(store.decide("inc-9", Decision::Confirm, "bob", OffsetDateTime::now_utc()), Err(DecideError::NotFound));
+    }
+
+    #[test]
+    fn a_decision_is_taken_back_once_and_can_be_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(dir.path());
+        store.record(incident("inc-1").0);
+        let at = |s: i64| OffsetDateTime::from_unix_timestamp(1_796_724_000 + s).unwrap();
+        assert_eq!(store.reopen("inc-1", ""), Err(DecideError::Changed), "an open incident has nothing to take back");
+        let first = store.decide("inc-1", Decision::Dismiss, "alice", at(0)).unwrap().state;
+        let seen = first.decided_at().unwrap().to_string();
+        let (now, undone) = store.reopen("inc-1", &seen).unwrap();
+        assert_eq!((now.state, undone, store.open_count()), (State::Open, first, 1));
+        assert_eq!(store_in(dir.path()).get("inc-1").unwrap().state, State::Open, "also after a restart");
+        assert_eq!(store.reopen("inc-1", &seen), Err(DecideError::Changed), "twice is once");
+        // Somebody decided again: the undo of the earlier decision, still on a screen, does not touch it.
+        store.decide("inc-1", Decision::Confirm, "bob", at(5)).unwrap();
+        assert_eq!(store.reopen("inc-1", &seen), Err(DecideError::Changed));
+        assert!(matches!(store.get("inc-1").unwrap().state, State::Confirmed { .. }));
+        assert_eq!(store.reopen("inc-9", &seen), Err(DecideError::NotFound));
     }
 
     #[test]

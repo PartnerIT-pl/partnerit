@@ -85,6 +85,11 @@ fn a_state_change_is_a_new_item_that_names_the_incident() {
     sink.record_state("inc-fake-2", &dismissed.state).unwrap();
     let raw = queue.items_after(Stream::Incidents, 3, 10).unwrap();
     assert_eq!(raw[0].sha256, queue.items_after(Stream::Incidents, 2, 1).unwrap()[0].sha256);
+    // Taken back: the incident is open again, by a person.
+    sink.record_reopened("inc-fake-2", "user-fake", "2026-12-08T10:01:00.000Z").unwrap();
+    let last = items(&queue, Stream::Incidents).pop().unwrap();
+    assert_eq!((&last["kind"], &last["state"]["state"], &last["state"]["by"]), (&"incident_state".into(), &"open".into(), &"user-fake".into()));
+    assert_server_accepts(&queue, DEVICE);
 }
 
 fn time_fake() -> time::OffsetDateTime {

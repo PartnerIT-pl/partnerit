@@ -3,8 +3,12 @@
 // Items of the `incidents` stream (the application's crates/feed/src/incidents.rs):
 //   kind "incident"        the record: id, who{user,conversation}, where{system,host,session}, detected_at, route, rule,
 //                          secret_type, location{origin{kind,tool,...}}, reached{model,host,disk}, state{state:"open"}, occurrences, format
-//   kind "incident_state"  a decision: incident_id, state{state:"confirmed"|"dismissed", by, at}
-// The newest state item wins, by number (numbers rise per device). The record never holds the secret; only identifiers,
+//   kind "incident_state"  a decision: incident_id, state{state:"confirmed"|"dismissed", by, at}; or a decision taken back,
+//                          state{state:"open", by, at}
+// The newest state item wins, by number (numbers rise per device), whatever order the items are folded in. The record itself
+// says "open" only until the first state item: a record sent again must not reopen a decided incident. A row whose
+// `stateNumber` is the number of its record has no state item yet.
+// The record never holds the secret; only identifiers,
 // the rule name and the places are read here, and a marker, a correlation key and a location offset are not kept.
 import type { incident } from '../../db/schema'
 import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
@@ -70,7 +74,8 @@ export function foldIncident(previous: IncidentRow | undefined, item: ModelItem)
       rejectedRule: null,
     })
   }
-  if (item.number > next.stateNumber) {
+  const undecided = !previous || previous.stateNumber === 0 || previous.stateNumber === previous.number
+  if (item.kind === 'incident_state' ? undecided || item.number > next.stateNumber : undecided) {
     const decided = stateOf(p.state)
     // A state item that carries no state of its own must not reopen an incident.
     if (item.kind !== 'incident_state' || p.state !== undefined) {

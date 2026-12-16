@@ -673,6 +673,7 @@
     "web_ended": "Web session ended",
     "incident_confirmed": "Incident confirmed",
     "incident_dismissed": "Incident dismissed",
+    "incident_reopened": "Incident decision taken back",
     "work_mode_changed": "Work mode changed",
     "kb_settings_changed": "Knowledge base collection settings changed",
     "system_deleted": "System deleted",
