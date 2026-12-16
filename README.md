@@ -149,7 +149,7 @@ and a destructive command waits in Approvals.
 
 ## Status
 
-PartnerIT is in pre-release (v0.2.6). On Linux, SSH work, approvals, secret redaction, the audit log and the server
+PartnerIT is in pre-release (v0.2.7). On Linux, SSH work, approvals, secret redaction, the audit log and the server
 work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
 are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
 production servers. The PartnerIT core runs on Windows; launching agents there is in progress: Claude Code, Copilot
