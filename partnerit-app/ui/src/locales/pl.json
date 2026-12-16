@@ -776,7 +776,16 @@
       "web": "Strona WWW"
     },
     "show": "Pokaż",
-    "waiting": "Sesje, które czekają na Ciebie: {n} z {total}"
+    "waiting": "Sesje, które czekają na Ciebie: {n} z {total}",
+    "wait": {
+      "title": "Czekają na Ciebie ({n})",
+      "others": "Pozostałe sesje ({n})",
+      "furtherDown": "niżej na liście: {n}",
+      "announce": "Sesja na {host} czeka na Ciebie.",
+      "left": "{agent} zostawia tę sesję Tobie. Zrób w niej swoją część, a potem oddaj kontrolę.",
+      "leftUnknown": "Agent zostawia tę sesję Tobie. Zrób w niej swoją część, a potem oddaj kontrolę.",
+      "asked": "{agent} prosi Cię: „{message}” Zrób to na stronie, a potem oddaj kontrolę."
+    }
   },
   "audit": {
     "entry": "Audyt",

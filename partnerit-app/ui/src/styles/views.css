@@ -3279,6 +3279,35 @@
 
 /* ---- the sessions panel */
 
+/* What waits for the person, then the other sessions. */
+.session-list,
+.session-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.session-list {
+  gap: var(--space-4);
+}
+
+.session-group > .panel-section-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+  margin: 0;
+}
+
+.session-group > .session-group-waiting {
+  color: var(--warning);
+}
+
+.session-group-more {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
 .session.paused {
   border-inline-start: var(--mark-width) solid var(--warning);
 }
@@ -3334,6 +3363,10 @@
 }
 
 .session-host {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-tight);
   overflow-wrap: anywhere;
 }
 

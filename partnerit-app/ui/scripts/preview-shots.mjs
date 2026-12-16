@@ -1651,6 +1651,42 @@ async function keyChecks(mode, extra) {
     ok((await active()) === 'sessions-entry', 'focus returns to the Sessions button', await active())
   })
 
+  // What waits for the person is first in the panel, and a row keeps its place while the person is in the list.
+  await group(mode, 'what waits for the person, first in the sessions panel', async (ok) => {
+    const names = (id) => evaluate(`[...document.querySelectorAll('[data-testid=sessions-${id}] [data-testid=session-row]')].map((r) => r.dataset.name).join(' ')`)
+    const title = () => evaluate(`document.querySelector('[data-testid=sessions-waiting-title]')?.textContent.replace(/\\s+/g, ' ').trim() ?? null`)
+    // Eight sessions, one question: the keyboard's way from anywhere to Refuse.
+    await open(`tab=1&person=1&panel=sessions${extra}`)
+    await waitFor(`document.querySelector('[data-testid=handover]')`)
+    await key('Escape')
+    await key('S', CTRL | SHIFT)
+    await waitFor(`document.activeElement?.dataset.testid === 'sessions-waiting-title'`)
+    ok((await title()) === 'Waiting for you (1)' && (await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '1', 'the panel opens on "Waiting for you", with the number of the Sessions button', await title())
+    ok((await names('waiting')) === 'user-web01-proxmox', 'the session an agent asks for stands there', await names('waiting'))
+    let tabs = 0
+    while ((await active()) !== 'handover-refuse' && tabs < 10) {
+      await key('Tab')
+      tabs++
+    }
+    ok(tabs <= 2, 'Refuse is at most two Tabs away', `${tabs} Tabs`)
+    ok(await evaluate(`(() => { const p = document.querySelector('[data-testid=sessions-panel]'), r = document.activeElement.getBoundingClientRect(); return p.scrollTop === 0 && r.bottom <= innerHeight })()`), 'and in view without scrolling', 'scrolled')
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=handover-refuse]')`)
+    await sleep(300)
+    ok((await names('waiting')) === 'user-web01-proxmox' && (await title()) === 'Waiting for you (0)', 'after the answer the row keeps its place under the keyboard, and the number follows', `${await names('waiting')}, ${await title()}`)
+    ok(await evaluate(`Boolean(document.activeElement?.closest('[data-testid=session-row][data-name=user-web01-proxmox]'))`), 'and the keyboard stays in that row', await active())
+    await evaluate(`document.querySelector('[data-testid=sessions-close]').focus()`)
+    await sleep(200)
+    ok((await names('waiting')) === '' && (await title()) === null, 'once the keyboard has left the list the row goes to its usual place', await title())
+    // A session an agent paused and left to the person, and one that is paused by the person: only the first waits.
+    await open(`panel=sessions&control=agents${extra}`)
+    await waitFor(`document.querySelector('[data-testid=sessions-waiting]')`)
+    ok((await names('waiting')) === 'left-by-agent', 'a session an agent left to the person waits; one the person took does not', await names('waiting'))
+    ok((await evaluate(`document.querySelector('[data-testid=sessions-waiting] [data-testid=session-need]').textContent`)).includes('Claude Code'), 'and the row says which agent left it', '')
+    await open(`panel=sessions&empty=1${extra}`)
+    ok(!(await shown('sessions-waiting')) && (await active()) !== 'sessions-waiting-title', 'with nothing open there is no group', '')
+  })
+
   // One statement about control per row (session-control.ts; the cases themselves are in check-session-control.mjs).
   await group(mode, 'who has control, in the sessions panel', async (ok) => {
     const told = (name) =>

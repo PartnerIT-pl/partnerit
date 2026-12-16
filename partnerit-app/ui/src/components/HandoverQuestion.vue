@@ -117,7 +117,7 @@ const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choi
 <template>
   <section ref="box" class="handover" :class="`handover-${place}`" :aria-labelledby="`${id}-title`" :aria-describedby="`${id}-gets`" data-testid="handover" :data-place="place" :data-protocol="q.protocol" :data-session="q.session">
     <div class="handover-card">
-      <component :is="place === 'panel' ? 'h4' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="agent" /><span>{{ t('person.question.title', { agent, session: q.session }) }}</span></component>
+      <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="agent" /><span>{{ t('person.question.title', { agent, session: q.session }) }}</span></component>
       <p class="muted handover-where" data-testid="handover-where">{{ where }}</p>
       <p v-if="q.until" class="handover-time"><TimeLeft :until="q.until" testid="handover-time" /></p>
       <div v-if="q.purpose" class="handover-purpose">

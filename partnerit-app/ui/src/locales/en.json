@@ -776,7 +776,16 @@
       "web": "Web page"
     },
     "show": "Show",
-    "waiting": "Sessions that wait for you: {n} of {total}"
+    "waiting": "Sessions that wait for you: {n} of {total}",
+    "wait": {
+      "title": "Waiting for you ({n})",
+      "others": "Other sessions ({n})",
+      "furtherDown": "further down: {n}",
+      "announce": "The session on {host} waits for you.",
+      "left": "{agent} left this session to you. Do your part in it, then give control back.",
+      "leftUnknown": "An agent left this session to you. Do your part in it, then give control back.",
+      "asked": "{agent} asks you: “{message}” Do it in the page, then give control back."
+    }
   },
   "audit": {
     "entry": "Audit",

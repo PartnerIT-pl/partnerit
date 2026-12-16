@@ -39,6 +39,12 @@
 // HandoverQuestion.vue), "Handed over by you" once an agent has it. Its actions: Show (its tab), Audit, Take back while
 // it is handed over (and the existing pause for a short intervention), Disconnect. There is no "Hand over" for
 // it: a hand-over starts only with an agent's request.
+// What waits for the person comes first, in a group of its own with its number (session-wait.ts: the same as the Sessions
+// button counts): an agent's question for a session, a request the person does in the page, a session an agent paused and
+// left to them. Each says at its top what is needed and from whom. Opening the panel puts the keyboard on that group's
+// heading. A row does not change its place while the keyboard or the pointer is in the list: until then a session that
+// begins or stops waiting keeps its place, the heading counts it and says when it stands further down, and it moves once
+// the person has left the list or opens the panel again.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { timeOfDay } from '../datetime'
@@ -55,9 +61,10 @@ import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { linkDown } from '../link'
 import { app } from '../state'
 import { warningParts } from '../launch-texts.ts'
-import { delegated, isPerson, personApi, personState, questionFor, type PersonKind } from '../person-sessions'
+import { delegated, isPerson, personApi, personState, questionFor, questionKey, type PersonKind } from '../person-sessions'
 import { holderWords } from '../person-text'
 import { controlOf, shellOf, type SessionControl } from '../session-control'
+import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../session-wait'
 import HandoverQuestion from './HandoverQuestion.vue'
 import CodeText from './ui/CodeText.vue'
 import EmptyState from './ui/EmptyState.vue'
@@ -144,6 +151,62 @@ const rows = computed(() =>
     .filter((s) => s.kind !== 'tunnel' || !services.sessions.some((x) => x.kind === 'vnc' && x.name === s.name))
     .map((s) => ({ s, c: controlOf(s) })),
 )
+
+// ---- what waits comes first
+
+const list = ref<HTMLElement | null>(null)
+let pointerIn = false
+/** The rows that stand in the group "Waiting for you"; it follows what waits, but not under the person's hands. */
+const placed = ref(new Set(waitingSessions().map(sessionKey)))
+const loose = computed(() => looseQuestions())
+const waitingCount = computed(() => waitingKeys().length)
+const groups = computed(() => {
+  const first = rows.value.filter(({ s }) => placed.value.has(sessionKey(s)))
+  const rest = rows.value.filter(({ s }) => !placed.value.has(sessionKey(s)))
+  return [
+    { id: 'waiting' as const, rows: first, shown: first.length > 0 || loose.value.length > 0 },
+    { id: 'other' as const, rows: rest, shown: rest.length > 0 },
+  ].filter((g) => g.shown)
+})
+const grouped = computed(() => groups.value[0]?.id === 'waiting')
+/** How many of those that wait still stand among the others. */
+const furtherDown = computed(() => waitingSessions().filter((s) => !placed.value.has(sessionKey(s))).length)
+
+function place(): void {
+  const next = waitingSessions().map(sessionKey)
+  if (next.length !== placed.value.size || next.some((k) => !placed.value.has(k))) placed.value = new Set(next)
+}
+const inHand = () => services.sessionsOpen && ((pointerIn && list.value !== null) || confirming.value !== null || handing.value !== null || Boolean(list.value?.contains(document.activeElement)))
+/** Asked again after the focus has arrived where it goes: between two buttons of the list nothing has it. */
+const placeWhenLeft = () => requestAnimationFrame(() => !inHand() && place())
+function onPointer(inside: boolean): void {
+  pointerIn = inside
+  if (!inside) placeWhenLeft()
+}
+watch(
+  () => services.sessionsOpen,
+  (open) => {
+    pointerIn = false
+    if (open) place()
+  },
+)
+watch(
+  () => waitingKeys(),
+  (now, before) => {
+    if (!inHand()) place()
+    // An agent's question has a notification that is read out; the others are said here.
+    const fresh = waitingSessions().find((s) => now.includes(sessionKey(s)) && !before.includes(sessionKey(s)) && !questionFor(s.kind, s.name, s.core))
+    if (fresh) announce(t('sessions.wait.announce', { host: fresh.host || fresh.name }))
+  },
+)
+
+/** What the person is asked for, and by whom; an agent's question for the session says it itself (HandoverQuestion.vue). */
+function needText(s: SessionRow, c: SessionControl): string | null {
+  const asked = s.kind === 'web' ? askedInPage(s.name, s.core ?? null) : undefined
+  if (asked) return c.agent ? t('sessions.wait.asked', { agent: holderText(s, c.agent), message: asked.message ?? '' }) : t('web.row.asked', { message: asked.message ?? '' })
+  if (c.why === 'pausedByAgent') return c.agent ? t('sessions.wait.left', { agent: holderText(s, c.agent) }) : t('sessions.wait.leftUnknown')
+  return null
+}
 
 /** A web session whose browser runs on this computer. */
 const localBrowser = (s: SessionRow) => s.kind === 'web' && s.web?.placement === 'local'
@@ -329,9 +392,22 @@ async function handOver(): Promise<void> {
          `coreTag`), instead of the same name on every row. -->
     <p v-if="listCore" class="panel-core" data-testid="sessions-core" :data-core="app.state?.active_core"><Icon name="server" /><span>{{ t('cores.tag.line', { core: listCore }) }}</span></p>
     <EmptyState v-if="!rows.length && !services.displays.length" icon="sessions" testid="sessions-none">{{ t('sessions.none') }}</EmptyState>
+    <div v-if="groups.length" ref="list" class="session-list" @pointerenter="onPointer(true)" @pointerleave="onPointer(false)" @focusout="placeWhenLeft">
+    <section v-for="g in groups" :key="g.id" class="session-group" :aria-labelledby="grouped ? `sessions-group-${g.id}` : undefined" :data-testid="`sessions-${g.id}`">
+    <h3 v-if="grouped" :id="`sessions-group-${g.id}`" class="panel-section-title" :class="{ 'session-group-waiting': g.id === 'waiting' }" tabindex="-1" :data-autofocus="g.id === 'waiting' || undefined" :data-testid="`sessions-${g.id}-title`">
+      <Icon v-if="g.id === 'waiting'" name="message" />
+      <span>{{ g.id === 'waiting' ? t('sessions.wait.title', { n: waitingCount }) : t('sessions.wait.others', { n: g.rows.length }) }}</span>
+      <span v-if="g.id === 'waiting' && furtherDown" class="session-group-more" data-testid="sessions-further-down">{{ t('sessions.wait.furtherDown', { n: furtherDown }) }}</span>
+    </h3>
+    <!-- A question for a session that has no row here (of another core): the card says which session and which core. -->
+    <template v-if="g.id === 'waiting'">
+      <article v-for="q in loose" :key="`loose:${questionKey(q)}`" class="entry session" data-testid="session-question">
+        <HandoverQuestion :q="q" place="panel" />
+      </article>
+    </template>
     <article
-      v-for="{ s, c } in rows"
-      :key="itemKey(s.core, `${s.kind}:${s.name}`)"
+      v-for="{ s, c } in g.rows"
+      :key="sessionKey(s)"
       class="entry session"
       :class="{ paused: c.pausedSince !== null }"
       data-testid="session-row"
@@ -342,10 +418,12 @@ async function handOver(): Promise<void> {
     >
       <div class="entry-line">
         <Icon :name="KIND_ICON[s.kind]" class="session-kind" />
-        <h3 :id="`${rowId(s)}-host`" class="session-host" data-testid="session-host">{{ s.host }}</h3>
+        <h4 :id="`${rowId(s)}-host`" class="session-host" data-testid="session-host">{{ s.host }}</h4>
         <span :id="`${rowId(s)}-kind`" class="visually-hidden">{{ t(`sessions.kind.${s.kind}`) }}</span>
         <span class="muted mono" data-testid="session-name">{{ s.name }}</span>
       </div>
+      <HandoverQuestion v-if="questionFor(s.kind, s.name, s.core)" :key="`q:${s.core}:${s.kind}:${s.name}`" :q="questionFor(s.kind, s.name, s.core)!" place="panel" />
+      <p v-if="needText(s, c)" class="message" data-tone="info" :data-testid="s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? 'session-asked' : 'session-need'"><Icon name="message" /><span>{{ needText(s, c) }}</span></p>
       <p class="meta" data-testid="session-where">
         <span v-if="isRemoteDesktop(s)" data-testid="session-desktop-size">{{
           s.desktop ? t('rdp.row.desktop', { width: s.desktop.width, height: s.desktop.height }) : t(`sessions.kind.${s.kind}`)
@@ -375,9 +453,6 @@ async function handOver(): Promise<void> {
         </p>
         <p v-if="s.web.dialog" class="message" data-tone="warning" data-testid="session-dialog" :data-kind="s.web.dialog.kind">
           <Icon name="message" /><span>{{ s.web.dialog.message ? t('web.row.dialog', { message: s.web.dialog.message }) : t('web.row.dialogEmpty') }}</span>
-        </p>
-        <p v-if="askedInPage(s.name, s.core ?? null)" class="message" data-tone="info" data-testid="session-asked">
-          <Icon name="message" /><span>{{ t('web.row.asked', { message: askedInPage(s.name, s.core ?? null)?.message ?? '' }) }}</span>
         </p>
       </template>
       <!-- How a VNC session is protected: said in words, with an icon, and the stronger warning first. -->
@@ -442,7 +517,6 @@ async function handOver(): Promise<void> {
         <p v-if="c.agent && c.why !== 'requested' && s.lease_left_secs !== null" class="session-why muted" data-testid="session-lease">{{ t('sessions.lease', { time: leaseLeft(s) }) }}</p>
       </div>
       <p v-if="s.person?.host_differs" class="session-note" data-testid="session-host-differs"><Icon name="alert" /><span>{{ t('person.hostDiffers') }}</span></p>
-      <HandoverQuestion v-if="questionFor(s.kind, s.name, s.core)" :key="`q:${s.core}:${s.kind}:${s.name}`" :q="questionFor(s.kind, s.name, s.core)!" place="panel" />
       <section v-if="s.jobs.length" class="job-bar" data-testid="session-jobs">
         <p class="panel-section-title">{{ t('sessions.jobs') }}</p>
         <p v-for="j in s.jobs" :key="j.id" class="job" data-testid="session-job" :data-id="j.id">
@@ -479,6 +553,8 @@ async function handOver(): Promise<void> {
         <button type="button" class="btn btn-sm" data-testid="session-disconnect" @click="askDisconnect(s)"><Icon name="power" />{{ t('sessions.disconnect') }}</button>
       </div>
     </article>
+    </section>
+    </div>
 
     <!-- The display sessions of the core: the desktops of programs with a graphical interface. -->
     <article
@@ -493,7 +569,7 @@ async function handOver(): Promise<void> {
     >
       <div class="entry-line">
         <Icon name="appWindow" class="session-kind" />
-        <h3 :id="`display-row-${v.name}-label`" class="session-host" data-testid="display-row-label">{{ displayLabel(t, v) }}</h3>
+        <h4 :id="`display-row-${v.name}-label`" class="session-host" data-testid="display-row-label">{{ displayLabel(t, v) }}</h4>
         <span :id="`display-row-${v.name}-kind`" class="visually-hidden">{{ t('display.kind') }}</span>
         <span class="muted mono" data-testid="session-name">{{ v.name }}</span>
       </div>
