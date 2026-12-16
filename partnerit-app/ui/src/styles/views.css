@@ -2215,6 +2215,19 @@
 
 .desktop-panel {
   background: var(--surface-2);
+  /* In a short window at large text the bar, the page's address and the line below leave the picture no room. The
+     picture then keeps a smallest height and the tab scrolls as a whole, so nothing lies over the status bar
+     (job-7qhx.28). In every other window all of it fits and nothing scrolls. */
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.desktop-panel > :not(.desktop-stage) {
+  flex-shrink: 0;
+}
+
+.desktop-panel > .desktop-stage {
+  min-block-size: 9rem;
 }
 
 /* The desktop's place. Its size is measured (DesktopPanel.vue) and the frame gets the desktop's size times the scale. */
@@ -4142,7 +4155,7 @@
    address and tabs); the view is scaled into what is left, and at most 40 % of the tab goes to the question. */
 .desktop-panel > .handover-tab {
   display: flex;
-  flex: 0 1 auto;
+  flex: none;
   min-block-size: 0;
   max-block-size: 40%;
   padding: var(--space-2) var(--space-3) 0;

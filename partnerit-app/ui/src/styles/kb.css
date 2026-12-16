@@ -140,8 +140,10 @@
   flex: none;
 }
 
-/* The detail: it scrolls by itself, so the list stays where it was. */
+/* The detail: it scrolls by itself, so the list stays where it was. Positioned, so the visually hidden texts in it
+   scroll with it; without that they lengthen the page (job-7qhx.28, as at `.modal-body`). */
 .kb-detail {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
