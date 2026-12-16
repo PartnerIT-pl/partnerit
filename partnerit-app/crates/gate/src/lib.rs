@@ -35,6 +35,8 @@
 //!   only `Get-*` cmdlets, `quser` and `Get-CimInstance`, runs inside `& { }` so its variables and
 //!   function disappear, does not change the current directory, and restores `$LASTEXITCODE` and
 //!   `$Error` afterwards.
+//! - Nothing runs for a cluster or cloud command (`kubectl`, `helm`, `aws`, …): its section says what the command line
+//!   names, and which context, namespace or profile applies ([`measure::cloud_report`]).
 //! - Every measurement has a time limit and bounded output; a local measurement runs in its own
 //!   process group, which is killed at the limit.
 //! - The tests check that every generated measurement line and script passes `partnerit-classify`'s

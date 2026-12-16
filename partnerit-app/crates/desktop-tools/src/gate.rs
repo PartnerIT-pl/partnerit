@@ -65,7 +65,7 @@ pub struct Gate {
 /// The result of a held call (see `partnerit-ssh`'s `held`).
 pub fn held(session: &str, st: &ApprovalStatus) -> Fail {
     let message = match st.state {
-        ApprovalState::Pending => partnerit_gate::agent_text::held(&st.id, &st.summary),
+        ApprovalState::Pending => partnerit_gate::agent_text::held_status(st),
         _ => Approvals::agent_text(st),
     };
     Fail::new(code::BLOCKED, "held_for_approval", message)

@@ -12,6 +12,7 @@ use std::time::Duration;
 use partnerit_classify::Refusal;
 
 use crate::hold::{ApprovalId, State, Status};
+use crate::report::{Note, Outcome, Report};
 
 /// The first phase: the tool that hit the gate returns at once. `{id}`, `{summary}`.
 pub const HELD: &str = "The application is holding this command for the user's approval (approval {id}); it has NOT run. The user sees what it would affect: {summary}. Call approval_wait with this id to learn the decision. Do not run the command another way.";
@@ -87,6 +88,32 @@ pub fn duration_text(d: Duration) -> String {
 
 pub fn held(id: &ApprovalId, summary: &str) -> String {
     HELD.replace("{id}", id.as_str()).replace("{summary}", summary)
+}
+
+/// What the agent is told besides [`HELD`] for a cluster or cloud command: what was recognised, where it acts, and the
+/// command that shows the effect and is not held. Empty for every other command. The port's own (job-iwj4.2).
+pub fn cloud_advice(report: &Report) -> String {
+    let mut out = String::new();
+    for s in &report.sections {
+        let Outcome::Cloud { label, .. } = &s.outcome else { continue };
+        out.push_str(&format!(" Held: {label}."));
+        for n in &s.notes {
+            match n {
+                Note::CloudScope { .. } => out.push_str(&format!(" {}", n.en())),
+                Note::CloudUnmeasured { preview: Some(p) } => out.push_str(&format!(" To see the effect without an approval, run: {p} .")),
+                _ => {}
+            }
+        }
+    }
+    if !out.is_empty() {
+        out.push_str(" Reading commands, dry runs and ordinary changes are not held. Name the context, namespace or profile in the command.");
+    }
+    out
+}
+
+/// [`held`] for a registered hold, with [`cloud_advice`].
+pub fn held_status(status: &Status) -> String {
+    format!("{}{}", held(&status.id, &status.summary), cloud_advice(&status.report))
 }
 
 /// [`DENIED`] with a reason.

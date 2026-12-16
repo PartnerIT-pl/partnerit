@@ -2,10 +2,10 @@
 //! in the pre-tool hook (the counterpart of blast-radius' `tool.call` handler for `Bash`, `blast-radius.mjs:64-138`).
 //!
 //! The hook must answer within the hook bridge's deadline (5 s), so it never waits for the user. For a risky command
-//! (`rm -r`, `git reset --hard`, `git push --force`, migrations: `partnerit_classify::guard::assess_local`) it registers a
-//! hold, starts the read-only measurement in the background and denies the call with the approval id. The agent waits
-//! with `approval_wait`; after an approval it repeats the identical command, and the hook lets exactly that call
-//! through once ([`partnerit_approvals::Approvals::redeem_matching`]).
+//! (`rm -r`, `git reset --hard`, `git push --force`, migrations, and dangerous `kubectl`, `helm` and cloud commands:
+//! `partnerit_classify::guard::assess_local_in`) it registers a hold, starts the read-only measurement in the background and
+//! denies the call with the approval id. The agent waits with `approval_wait`; after an approval it repeats the identical
+//! command, and the hook lets exactly that call through once ([`partnerit_approvals::Approvals::redeem_matching`]).
 //!
 //! Deliberate differences from the original: the original blocked the `Bash` call until the decision and then ran it;
 //! here the agent repeats it (an MCP host cannot keep a CLI's hook waiting for ten minutes). The approval is bound to
@@ -19,6 +19,7 @@
 
 use crate::registry::{CallContext, Registry, RegistryError, ToolError, ToolOutput, ToolSpec};
 use partnerit_approvals::{Approvals, HoldError, HoldSpec, State, Status};
+use partnerit_classify::Dialect;
 use partnerit_gate::agent_text;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -115,9 +116,10 @@ fn local_exact(command: &str, cwd: Option<&str>) -> String {
     format!("local shell\n{}\n{command}", cwd.unwrap_or(""))
 }
 
-/// The local gate for a shell command of the agent (`cwd` from the hook payload).
-pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str, cwd: Option<&str>) -> LocalGate {
-    let risks = partnerit_classify::guard::assess_local(command);
+/// The local gate for a shell command of the agent (`cwd` from the hook payload, `dialect` from
+/// [`crate::hooks::line_dialect`]).
+pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str, dialect: Dialect, cwd: Option<&str>) -> LocalGate {
+    let risks = partnerit_classify::guard::assess_local_in(command, dialect);
     if risks.is_empty() {
         return LocalGate::Pass;
     }
@@ -129,11 +131,13 @@ pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str,
         return LocalGate::Approved { approval: id.as_str().to_string() };
     }
     let kinds: Vec<String> = risks.iter().map(|r| r.kind().to_string()).collect();
+    // The hold's own report is still being measured; what is known of a cluster or cloud command is known now.
+    let advice = agent_text::cloud_advice(&partnerit_gate::measure::cloud_report(command, &risks));
     let held = |st: &Status| LocalGate::Held {
         approval: st.id.as_str().to_string(),
         risks: kinds.clone(),
         message: format!(
-            "{} When approval_wait reports it approved, run exactly the same shell command again, unchanged, from the same directory.",
+            "{}{advice} When approval_wait reports it approved, run exactly the same shell command again, unchanged, from the same directory.",
             agent_text::held(&st.id, &st.summary)
         ),
     };
@@ -188,7 +192,7 @@ mod tests {
         cfg.operator = operator.clone();
         let (approvals, panel) = Approvals::new(audit, cfg);
         let approvals = Arc::new(approvals);
-        match local_gate(&approvals, "conv-a", "git reset --hard", Some("/tmp")) {
+        match local_gate(&approvals, "conv-a", "git reset --hard", Dialect::Posix, Some("/tmp")) {
             LocalGate::NoOperatorWindow { risks, message } => {
                 assert!(!risks.is_empty());
                 assert!(message.contains("operator_window: none") && message.contains("no operator window is connected") && message.contains("not measured"), "{message}");
@@ -198,6 +202,6 @@ mod tests {
         assert!(panel.pending().is_empty(), "nothing waits");
         let steps = operator.refused_steps();
         assert_eq!((steps.len(), steps[0].kind.as_str(), steps[0].conversation.as_deref()), (1, "approval", Some("conv-a")));
-        assert!(matches!(local_gate(&approvals, "conv-a", "ls -la", None), LocalGate::Pass), "a harmless command needs nobody");
+        assert!(matches!(local_gate(&approvals, "conv-a", "ls -la", Dialect::Posix, None), LocalGate::Pass), "a harmless command needs nobody");
     }
 }

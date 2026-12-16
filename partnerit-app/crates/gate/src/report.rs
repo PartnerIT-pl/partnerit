@@ -118,6 +118,10 @@ pub enum Outcome {
     PsServiceNotFound,
     PsServices { label: String, services: Vec<PsService> },
     PsComputer { label: String, name: String, boot: Option<String>, sessions: u64 },
+    // ---- clusters and clouds (job-iwj4.2, the port's own) ----
+    /// A dangerous command of `kubectl`, `helm`, `aws`, … (`effect`: [`partnerit_classify::cloud::CloudEffect::name`]). Not
+    /// measured; the items are the objects the command line names.
+    Cloud { label: String, effect: String },
     // ---- general ----
     /// The directory of the command does not exist.
     DirectoryNotFound { label: String, dir: String },
@@ -209,6 +213,7 @@ impl Outcome {
                 let s = if *sessions > 0 { format!(", logged-on sessions: {sessions}") } else { ", no logged-on sessions".into() };
                 format!("{label}: {name}{s}")
             }
+            Outcome::Cloud { label, effect } => format!("{label}: {}", cloud_effect_en(effect)),
             Outcome::DirectoryNotFound { label, dir } => format!("{label} in {dir}"),
             Outcome::CdDash { label } => label.clone(),
             Outcome::Forced => "run a command the guard lets through only with force".into(),
@@ -233,6 +238,20 @@ impl Outcome {
                 }
             }
         }
+    }
+}
+
+fn cloud_effect_en(effect: &str) -> &'static str {
+    match effect {
+        "delete" => "deletes what it names in the cluster or the cloud account",
+        "stop" => "stops or restarts running machines or services",
+        "evict" => "ends the pods that run on the node",
+        "replace" => "deletes the objects and creates them again",
+        "rollback" => "puts an earlier state or default values in place of the present ones",
+        "unprotect" => "turns off a protection, a backup or a log",
+        "public" => "opens it to everyone on the internet",
+        "run_inside" => "runs this command inside a container or a machine",
+        _ => "changes the cluster or the cloud account",
     }
 }
 
@@ -341,6 +360,13 @@ pub enum Note {
     /// A held web action (`partnerit-web-tools`): no read-only measurement of a web page exists. Its own kind since
     /// job-jmb; the web tools used `CommandError` with this text before.
     WebUnmeasured,
+    /// Where a cluster or cloud command acts ([`partnerit_classify::cloud::Scope::name`]); without a value the command names
+    /// none, so the current one applies.
+    CloudScope { scope: String, value: Option<String> },
+    /// What goes along with a deleted object of this kind ([`partnerit_classify::cloud::Warning::name`]).
+    CloudWarning { about: String },
+    /// Why a cluster or cloud command is not measured, and the command that shows the effect without changing anything.
+    CloudUnmeasured { preview: Option<String> },
 }
 
 impl Note {
@@ -388,6 +414,25 @@ impl Note {
             Note::LastScreenshot { path: None, .. } => "No screenshot.".into(),
             Note::GuiLabel { label } => format!("Label: {label}."),
             Note::GuiUnmeasured => "Not measured: the effect depends on what is on the screen; look at the last screenshot.".into(),
+            Note::CloudScope { scope, value } => {
+                let name = match scope.as_str() {
+                    "resource_group" => "resource group",
+                    s => s,
+                };
+                match (scope.as_str(), value) {
+                    ("all_namespaces", _) => "It acts in all namespaces.".into(),
+                    ("manifest_namespace", _) => "The command names no namespace: the one in the manifest applies, or the current one.".into(),
+                    (_, Some(v)) => format!("Named {name}: {v}."),
+                    (_, None) => format!("The command names no {name}, so the current one applies."),
+                }
+            }
+            Note::CloudWarning { about } => match about.as_str() {
+                "namespace" => "Everything in the namespace is deleted with it.".into(),
+                "crd" => "Every object of this kind in the whole cluster is deleted with its definition.".into(),
+                _ => "The data on the volume may be deleted with it.".into(),
+            },
+            Note::CloudUnmeasured { preview: Some(p) } => format!("Not measured: PartnerIT runs no command against a cluster or an account itself. To look first: {p}"),
+            Note::CloudUnmeasured { preview: None } => "Not measured: PartnerIT runs no command against a cluster or an account itself.".into(),
             Note::WebUnmeasured => {
                 "Not measurable on a web page: what the action does is known only to the web application. Look at the element and its page.".into()
             }

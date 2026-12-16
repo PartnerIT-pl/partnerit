@@ -2473,7 +2473,7 @@ const MEASURE_RESERVATION: Duration = Duration::from_secs(4 * partnerit_gate::li
 /// The result of a held call: an error for the agent with the approval id, the measured impact and what to do next.
 fn held(s: &SshSession, st: &ApprovalStatus) -> Fail {
     let message = match st.state {
-        ApprovalState::Pending => partnerit_gate::agent_text::held(&st.id, &st.summary),
+        ApprovalState::Pending => partnerit_gate::agent_text::held_status(st),
         _ => Approvals::agent_text(st),
     };
     Fail::new(code::BLOCKED, "held_for_approval", message)

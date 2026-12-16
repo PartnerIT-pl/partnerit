@@ -10,6 +10,8 @@
 
 use partnerit_patterns::{gui, posix, powershell, RuleId};
 
+use crate::cloud::cloud_risks;
+use crate::detect::Dialect;
 use crate::posix::{classify_line, PosixRisk};
 use crate::powershell::{ps_classify, PsRisk};
 use crate::shell::{segments, shell_scan};
@@ -146,7 +148,7 @@ pub fn assess_posix(command: &str, context: Context, force: bool) -> Assessment<
         return Assessment::Refused(refusal);
     }
     // The inner text of a driver call is classified with heredocs kept (`shellScan(inner, false)`).
-    let risks = crate::posix::classify_segments(&segments(&shell_scan(command, false)));
+    let risks = classify_line_code(command);
     if force || !risks.is_empty() {
         Assessment::Hold { forced: force, risks }
     } else {
@@ -163,7 +165,9 @@ pub fn assess_powershell(text: &str, force: bool) -> Assessment<PsRisk> {
     if let Err(refusal) = powershell_guard(text, force) {
         return Assessment::Refused(refusal);
     }
-    let risks = ps_classify(text);
+    let mut risks = ps_classify(text);
+    // Deliberate difference: the original knows no cluster or cloud command (`crate::cloud`).
+    risks.extend(cloud_risks(text, Dialect::Windows).into_iter().map(PsRisk::Cloud));
     if force || !risks.is_empty() {
         Assessment::Hold { forced: force, risks }
     } else {
@@ -191,12 +195,25 @@ pub fn assess_typed_text(text: &str) -> TypedText {
 }
 
 fn classify_line_code(text: &str) -> Vec<PosixRisk> {
-    crate::posix::classify_segments(&segments(&shell_scan(text, false)))
+    with_cloud(crate::posix::classify_segments(&segments(&shell_scan(text, false))), text, Dialect::Posix)
+}
+
+/// Deliberate difference: the original knows no cluster or cloud command ([`crate::cloud`]); they are added after the
+/// risks it finds.
+fn with_cloud(mut risks: Vec<PosixRisk>, text: &str, dialect: Dialect) -> Vec<PosixRisk> {
+    risks.extend(cloud_risks(text, dialect).into_iter().map(PosixRisk::Cloud));
+    risks
 }
 
 /// Risks of a local command line (the agent's own shell), for the local hook.
 pub fn assess_local(command: &str) -> Vec<PosixRisk> {
-    classify_line(command)
+    assess_local_in(command, Dialect::Posix)
+}
+
+/// [`assess_local`] for the shells of `dialect`. Only the cloud commands are also read as PowerShell and `cmd`; the
+/// original's risks are those of a POSIX line on every system.
+pub fn assess_local_in(command: &str, dialect: Dialect) -> Vec<PosixRisk> {
+    with_cloud(classify_line(command), command, dialect)
 }
 
 #[cfg(test)]

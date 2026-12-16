@@ -151,6 +151,8 @@ export function outcomeText(t: T, s: HoldSection, web = false): string {
       return t('approvals.outcome.too_many_fragments', { title: str(o.title) })
     case 'unmeasured':
       return t('approvals.outcome.unmeasured', { what: t(`approvals.${web ? 'actionWeb' : 'action'}.${str(o.action)}`), labels: list(o.labels) })
+    case 'cloud':
+      return t(`approvals.outcome.cloud.${str(o.effect)}`, { label: str(o.label) })
     default:
       return s.summary
   }
@@ -184,6 +186,13 @@ export function noteText(t: T, n: { kind: string; text: string } & Record<string
       return t('approvals.note.directory_not_found', { dir: str(n.dir) })
     case 'paths':
       return t('approvals.note.paths', { targets: list(n.targets) })
+    // A cluster or cloud command (job-iwj4.2): the context, namespace or profile it names, or that it names none.
+    case 'cloud_scope':
+      return n.value == null ? t(`approvals.note.cloud_unnamed.${str(n.scope)}`) : t(`approvals.note.cloud_named.${str(n.scope)}`, { value: str(n.value) })
+    case 'cloud_warning':
+      return t(`approvals.note.cloud_warning.${str(n.about)}`)
+    case 'cloud_unmeasured':
+      return n.preview == null ? t('approvals.note.cloud_unmeasured') : t('approvals.note.cloud_preview', { preview: str(n.preview) })
     default:
       return n.text
   }

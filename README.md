@@ -167,7 +167,8 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
   </picture>
 
 - **Risky commands wait for you, with their measured impact.** A destructive command such as `rm -r`,
-  `git reset --hard` or a migration is held, whether the agent sends it to a server or runs it in its own shell.
+  `git reset --hard`, a migration, `kubectl delete` or `aws ec2 terminate-instances` is held, whether the agent sends
+  it to a server or runs it in its own shell.
   PartnerIT measures what it would touch without changing anything, for example "Files to delete: 1284, about
   312.0 MB". Only your Approve lets it run, and only once; no answer within 10 minutes refuses it.
 - **Secrets are redacted, and every step is recorded.** A secret in a tool's output is replaced with a marker before
@@ -234,6 +235,11 @@ like the core and its terminals. A launch without working guards is visible in t
   that only one of them treats as data can therefore be refused: a heredoc line such as `ssh host`, or a quoted
   `'ssh'` at the start of a PowerShell statement. Not recognised: aliases and functions defined in the command, .NET
   and WMI calls that start a program, and a program name built from variables other than one literal assignment.
+- **A cluster or cloud command is recognised by its text.** The rules see through options before the verb, full paths,
+  `sudo`, `env`, `xargs`, `sh -c`, loops, `ssh` inside a session and a variable assigned in the same line. They do not
+  know an alias (except `k`), a function or a variable set elsewhere, a script file, text piped into a shell, what
+  a manifest, patch or policy file contains, or another client of the same service (Terraform, k9s, a program with the
+  provider's library, `docker run` of an image with the tool). `aws s3 rm` of one object is not held.
 - **Secret detection reads text only.** A secret visible in an image reaches the model unchecked and is not recorded:
   that includes the screenshots of `tmux_rdp_screenshot`, `tmux_vnc_screenshot` and `tmux_display_screenshot`, a PDF
   page returned as a picture, and text drawn in a picture or canvas of a web page (`tmux_web_screenshot` is refused
@@ -498,6 +504,22 @@ the cursor, and Tab from the bar above reaches the frame, which scrolls.
 agent's working directory. Only your approval lets the repeated call through, once, for exactly that command,
 conversation and session; a session that changed since the measurement withdraws the approval. A held command shows
 as a notification and a count on Approvals; the panel never opens by itself, and the keyboard starts on Cancel.
+
+**Clusters and clouds.** The gate also knows the dangerous commands of `kubectl` (and `oc`, `k3s kubectl`, `microk8s
+kubectl`, `minikube kubectl`), `helm`, `aws` and `eksctl`. Reading, dry runs and ordinary changes (`get`, `apply`,
+`rollout restart`, `set image`, `s3 cp`) run without a question. Held are:
+
+| Tool | Held |
+|---|---|
+| `kubectl` | `delete`, `drain`, `scale --replicas=0`, `replace --force`, `apply --prune` and `--force`, `rollout undo`, a `patch` that removes finalizers or sets 0 replicas, a `NoExecute` taint, `debug --replace`; `exec`, `debug` and `run` when the command inside would be held in a shell |
+| `helm` | `uninstall`, `rollback`, `upgrade` with `--force` (`--force-replace`), or with `--reset-values` and no values file |
+| `aws` | operations that start with `delete`, `terminate`, `deregister`, `remove`, `purge`, `stop`, `reboot` or `disable` (not tags, a processed queue message, a change set, or your own query or session); `s3 rb`, `s3 rm --recursive`, `s3 sync --delete`; single ones such as `kms schedule-key-deletion`; switching off deletion protection, backups, versioning or logs; opening a bucket, a snapshot, a database or a security group to everyone; scaling to 0 |
+| `eksctl`, `az`, `gcloud`, `gsutil` | only the plainly destructive ones: `delete`, `purge`, stopping a machine, recursive removal from storage |
+
+These commands are not measured, because PartnerIT runs nothing against your cluster or account. The hold shows the
+objects the command names and its context, namespace, profile or region, or says that it names none and so uses the
+current one. The agent is told which command shows the effect without an approval, for example the same one with
+`--dry-run=server`.
 
 **Secrets.** `partnerit-secrets` has 57 rules for keys, tokens, passwords in configuration, URLs and command lines,
 Kubernetes `Secret` objects, Cisco and Juniper configurations, SNMP communities, SQL account statements, Redis and

@@ -6,6 +6,7 @@
 //! A measurement never fails the hold: whatever goes wrong is reported in its section, and the
 //! person decides anyway.
 
+use partnerit_classify::cloud::CloudRisk;
 use partnerit_classify::posix::{MigrationTool, PosixRisk};
 use partnerit_classify::powershell::PsRisk;
 use partnerit_classify::shell::is_js_space;
@@ -84,6 +85,26 @@ impl Budget {
     }
 }
 
+/// A cluster or cloud command is not measured: that would take `kubectl` or `aws` with the person's credentials against
+/// the cluster or the account, which nobody has allowed the gate to do. The section says what the command line itself
+/// names and which context, namespace or profile it acts in, so it uses no budget and no executor.
+fn cloud_body(risk: &CloudRisk) -> Body {
+    let mut notes: Vec<Note> = risk.warning.iter().map(|w| Note::CloudWarning { about: w.name().into() }).collect();
+    notes.extend(risk.scopes.iter().map(|(scope, value)| Note::CloudScope { scope: scope.name().into(), value: value.clone() }));
+    notes.push(Note::CloudUnmeasured { preview: risk.preview.clone() });
+    Body { outcome: Outcome::Cloud { label: risk.label(), effect: risk.effect.name().into() }, items: risk.objects.clone(), more: 0, notes }
+}
+
+/// The sections of the cluster and cloud commands among `risks`: they need no measurement, so the local hook can tell the
+/// agent about them at once, while the rest of the command is still being measured.
+pub fn cloud_report(command: &str, risks: &[PosixRisk]) -> Report {
+    let clouds = risks.iter().filter_map(|r| match r {
+        PosixRisk::Cloud(c) => Some(section(r.label(), None, command, cloud_body(c))),
+        _ => None,
+    });
+    Report { sections: clouds.collect() }
+}
+
 fn too_many(title: &str) -> Body {
     Body::new(Outcome::TooManyFragments { title: title.into() }, vec![Note::TooManyFragments])
 }
@@ -99,7 +120,9 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
             HoldItem::Local { command, risks } => {
                 for risk in risks {
                     let title = risk.label();
-                    let body = if !budget.take() {
+                    let body = if let PosixRisk::Cloud(c) = risk {
+                        cloud_body(c)
+                    } else if !budget.take() {
                         too_many(&title)
                     } else {
                         match executors.local() {
@@ -124,7 +147,9 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
             HoldItem::RemotePosix { session, origin, command, risks, .. } => {
                 for risk in risks {
                     let title = format!("{origin} · {}", risk.label());
-                    let (body, server) = if !budget.take() {
+                    let (body, server) = if let PosixRisk::Cloud(c) = risk {
+                        (cloud_body(c), None)
+                    } else if !budget.take() {
                         (too_many(&title), None)
                     } else {
                         match executors.remote_posix(session) {
@@ -227,6 +252,7 @@ async fn measure(risk: &PosixRisk, ctx: &mut Ctx<'_>) -> Body {
         PosixRisk::GitPushForce { args, .. } => measure_push(risk, args, ctx).await,
         PosixRisk::GitClean { args, .. } => measure_clean(args, ctx).await,
         PosixRisk::GitResetHard { .. } | PosixRisk::GitCheckoutAll { .. } => measure_discard(risk, ctx).await,
+        PosixRisk::Cloud(c) => Ok(Some(cloud_body(c))),
     };
     match result {
         Ok(Some(body)) => body,
@@ -480,12 +506,16 @@ async fn measure_powershell(
         .parts
         .iter()
         .map(|p| {
+            let title = format!("{origin} · {}", p.risk.label());
+            if let PsRisk::Cloud(c) = &p.risk {
+                return section(title, server.clone(), command, cloud_body(c));
+            }
             let notes = match (&p.skip, &p.note) {
                 (Some(skip), _) => vec![Note::PsSkip { skip: skip.clone() }],
                 (None, Some(n)) => vec![n.clone()],
                 (None, None) => vec![],
             };
-            section(format!("{origin} · {}", p.risk.label()), server.clone(), command, Body::new(Outcome::PsRisk { label: p.risk.label() }, notes))
+            section(title, server.clone(), command, Body::new(Outcome::PsRisk { label: p.risk.label() }, notes))
         })
         .collect();
     let Some(script) = plan.script else {

@@ -436,7 +436,17 @@
       "forced": "Polecenie, które strażnik przepuszcza tylko po wymuszeniu",
       "failed": "{title}: nie udało się zmierzyć",
       "too_many_fragments": "{title}: nie zmierzono, za dużo fragmentów w jednym poleceniu",
-      "unmeasured": "Bez pomiaru: {what} {labels}"
+      "unmeasured": "Bez pomiaru: {what} {labels}",
+      "cloud": {
+        "delete": "{label}: usuwa z klastra lub konta w chmurze to, co wymienia",
+        "stop": "{label}: zatrzymuje lub restartuje działające maszyny albo usługi",
+        "evict": "{label}: kończy pody działające na węźle",
+        "replace": "{label}: usuwa obiekty i tworzy je od nowa",
+        "rollback": "{label}: zastępuje obecny stan wcześniejszym albo wartościami domyślnymi",
+        "unprotect": "{label}: wyłącza zabezpieczenie, kopie zapasowe albo dziennik",
+        "public": "{label}: otwiera dostęp każdemu w internecie",
+        "run_inside": "{label}: wykonuje to polecenie wewnątrz kontenera lub maszyny"
+      }
     },
     "action": {
       "type_into_terminal": "tekst wpisywany do sesji terminala",
@@ -460,7 +470,35 @@
       "directory_not_found": "Nie znaleziono katalogu {dir}, więc skutku nie da się zmierzyć.",
       "paths": "Ścieżki: {targets}",
       "gui_label": "Element: {label}",
-      "web_unmeasurable": "Na stronie WWW nie da się tego zmierzyć: co robi to działanie, wie tylko aplikacja WWW. Obejrzyj element i jego stronę."
+      "web_unmeasurable": "Na stronie WWW nie da się tego zmierzyć: co robi to działanie, wie tylko aplikacja WWW. Obejrzyj element i jego stronę.",
+      "cloud_named": {
+        "context": "Kontekst: {value}",
+        "cluster": "Klaster: {value}",
+        "kubeconfig": "Plik kubeconfig: {value}",
+        "namespace": "Przestrzeń nazw: {value}",
+        "profile": "Profil: {value}",
+        "region": "Region: {value}",
+        "subscription": "Subskrypcja: {value}",
+        "resource_group": "Grupa zasobów: {value}",
+        "project": "Projekt: {value}"
+      },
+      "cloud_unnamed": {
+        "context": "Polecenie nie podaje kontekstu, więc obowiązuje bieżący.",
+        "namespace": "Polecenie nie podaje przestrzeni nazw, więc obowiązuje bieżąca.",
+        "all_namespaces": "Polecenie działa we wszystkich przestrzeniach nazw.",
+        "manifest_namespace": "Polecenie nie podaje przestrzeni nazw: obowiązuje ta z manifestu albo bieżąca.",
+        "profile": "Polecenie nie podaje profilu, więc obowiązuje bieżący.",
+        "region": "Polecenie nie podaje regionu, więc obowiązuje bieżący.",
+        "subscription": "Polecenie nie podaje subskrypcji, więc obowiązuje bieżąca.",
+        "project": "Polecenie nie podaje projektu, więc obowiązuje bieżący."
+      },
+      "cloud_warning": {
+        "namespace": "Razem z przestrzenią nazw znika wszystko, co w niej jest.",
+        "crd": "Razem z definicją znikają wszystkie obiekty tego rodzaju w całym klastrze.",
+        "volume": "Razem z wolumenem mogą zniknąć jego dane."
+      },
+      "cloud_unmeasured": "Bez pomiaru: PartnerIT sam nie uruchamia poleceń na klastrze ani na koncie.",
+      "cloud_preview": "Bez pomiaru: PartnerIT sam nie uruchamia poleceń na klastrze ani na koncie. Aby najpierw sprawdzić skutek, anuluj i poproś agenta o: {preview}"
     },
     "held": "Wstrzymane",
     "what": "Polecenie",

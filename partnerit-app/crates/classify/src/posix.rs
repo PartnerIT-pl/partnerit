@@ -2,6 +2,7 @@
 //! would run. Port of `classifySegs`, `classify`, `classifyWords` and `joinDir` of blast-radius
 //! (`blast-radius.mjs:718-857`). The gate uses the typed result to choose a read-only measurement.
 
+use crate::cloud::{is_cloud_tool, CloudRisk};
 use crate::shell::{is_js_space, is_redirect_bare, is_redirect_joined, segments, shell_scan, Segment, Sep};
 
 /// A migration tool recognised by the classifier.
@@ -61,6 +62,9 @@ pub enum PosixRisk {
     GitCheckoutAll { command: CheckoutCommand, args: Vec<String>, dir: Option<String> },
     /// A database migration.
     Migrate { tool: MigrationTool, dir: Option<String> },
+    /// A dangerous command of a cluster or cloud client ([`crate::cloud`]). Not in the original and never produced by this
+    /// module: [`crate::guard`] adds it. It has no directory, because it acts on a cluster or an account.
+    Cloud(CloudRisk),
 }
 
 impl PosixRisk {
@@ -73,6 +77,7 @@ impl PosixRisk {
             PosixRisk::GitPushForce { .. } => "git-push-force",
             PosixRisk::GitCheckoutAll { .. } => "git-checkout",
             PosixRisk::Migrate { .. } => "migrate",
+            PosixRisk::Cloud(risk) => risk.effect.kind(),
         }
     }
 
@@ -88,6 +93,7 @@ impl PosixRisk {
                 CheckoutCommand::Restore => "git restore -- .".into(),
             },
             PosixRisk::Migrate { tool, .. } => tool.label().into(),
+            PosixRisk::Cloud(risk) => risk.label(),
         }
     }
 
@@ -99,6 +105,7 @@ impl PosixRisk {
             | PosixRisk::GitPushForce { dir, .. }
             | PosixRisk::GitCheckoutAll { dir, .. }
             | PosixRisk::Migrate { dir, .. } => dir.as_deref(),
+            PosixRisk::Cloud(_) => None,
         }
     }
 }
@@ -273,6 +280,12 @@ fn classify_words(input: &[&str], dir: &Option<String>, pushed: &mut Vec<Option<
         return None; // other git commands (commit -m "…migrate…") are not migrations
     }
     if READ_ONLY.contains(&cmd.as_str()) || cmd.ends_with("/grep") {
+        return None;
+    }
+    // Deliberate difference: the original takes any word `migrate` for a migration, so it holds `kubectl logs migrate` and
+    // would list the migrations of the local directory for `kubectl exec web -- python manage.py migrate`. Commands of
+    // these tools are judged by `crate::cloud`, which applies this rule to the command inside the container.
+    if is_cloud_tool(&cmd) {
         return None;
     }
     let joined: Vec<char> = words.join(" ").chars().collect();

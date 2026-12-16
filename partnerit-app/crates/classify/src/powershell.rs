@@ -6,6 +6,7 @@
 use partnerit_patterns::powershell::{destructive_pattern_any, DestructiveKind};
 use partnerit_patterns::RuleId;
 
+use crate::cloud::CloudRisk;
 use crate::shell::{is_js_line_terminator, is_js_space};
 
 /// How a word was quoted (the first quote of the word counts).
@@ -309,6 +310,9 @@ pub enum PsRisk {
     Remove { command: String, piped: bool, flagged: bool, stage: Stage, left: Option<Stage> },
     /// A stage matching `DESTRUCTIVE_PATTERNS` of `rdp.sh`.
     Destructive { kind: DestructiveKind, rule: RuleId, label: String, stage: Stage, left: Option<Stage> },
+    /// A dangerous command of a cluster or cloud client ([`crate::cloud`]). Not in the original and never produced by
+    /// [`ps_classify`]: [`crate::guard::assess_powershell`] adds it.
+    Cloud(CloudRisk),
 }
 
 impl PsRisk {
@@ -317,6 +321,7 @@ impl PsRisk {
         match self {
             PsRisk::Remove { .. } => "ps-remove".into(),
             PsRisk::Destructive { kind, .. } => format!("ps-{}", kind.name()),
+            PsRisk::Cloud(risk) => risk.effect.kind().into(),
         }
     }
 
@@ -325,12 +330,14 @@ impl PsRisk {
             PsRisk::Remove { command, piped: true, .. } => format!("… | {command}"),
             PsRisk::Remove { command, flagged, .. } => format!("{command}{}", if *flagged { " -Recurse/-Force" } else { "" }),
             PsRisk::Destructive { label, .. } => label.clone(),
+            PsRisk::Cloud(risk) => risk.label(),
         }
     }
 
     pub fn stage(&self) -> &[PsToken] {
         match self {
             PsRisk::Remove { stage, .. } | PsRisk::Destructive { stage, .. } => stage,
+            PsRisk::Cloud(_) => &[],
         }
     }
 
@@ -338,6 +345,7 @@ impl PsRisk {
     pub fn left(&self) -> Option<&[PsToken]> {
         match self {
             PsRisk::Remove { left, .. } | PsRisk::Destructive { left, .. } => left.as_deref(),
+            PsRisk::Cloud(_) => None,
         }
     }
 }

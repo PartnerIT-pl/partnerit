@@ -460,6 +460,15 @@ pub fn windows_line(tool: &ToolUse) -> bool {
     POWERSHELL_TOOLS.contains(&tool.tool.as_str()) || tool.cwd.as_deref().map_or(cfg!(windows), is_windows_path)
 }
 
+/// The shells that may read the command of `tool` ([`windows_line`]).
+pub fn line_dialect(tool: &ToolUse) -> Dialect {
+    if windows_line(tool) {
+        Dialect::Windows
+    } else {
+        Dialect::Posix
+    }
+}
+
 impl PreToolPolicy for ShellProgramPolicy {
     fn decide(&self, cli: CliKind, tool: &ToolUse) -> PolicyDecision {
         let Some(command) = &tool.command else {
@@ -469,7 +478,7 @@ impl PreToolPolicy for ShellProgramPolicy {
         // ([`interactive_program`]). The other CLIs have no tool that types into a running process.
         let codex = |w: &[&str]| guarded_command(w).or_else(|| interactive_program(w));
         let matcher: &dyn Fn(&[&str]) -> Option<String> = if cli == CliKind::Codex { &codex } else { &guarded_command };
-        let dialect = if windows_line(tool) { Dialect::Windows } else { Dialect::Posix };
+        let dialect = line_dialect(tool);
         match detect_in(command, dialect, matcher) {
             Detection::Runs(programs) => {
                 PolicyDecision { decision: Decision::Deny { reason: denial_message(&programs) }, basis: Basis::Runs(programs) }

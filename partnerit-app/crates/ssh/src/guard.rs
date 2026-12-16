@@ -286,6 +286,19 @@ mod tests {
         assert_eq!(decide(SendKind::Run, "grep -c password /etc/app.conf"), None);
     }
 
+    /// Cluster and cloud commands (job-iwj4.2) need the approval on every way into the session; reading does not.
+    #[test]
+    fn dangerous_cloud_commands_need_approval() {
+        for cmd in ["kubectl delete namespace shop", "helm uninstall shop", "aws s3 rb s3://x --force", "aws ec2 terminate-instances --instance-ids i-1", "sudo k3s kubectl drain node-1"] {
+            for kind in [SendKind::Run, SendKind::Start, SendKind::Raw] {
+                assert!(matches!(decide(kind, cmd), Some(Block::NeedsApproval { .. })), "{kind:?}: {cmd}");
+            }
+        }
+        for cmd in ["kubectl get pods -A", "kubectl apply -f app.yaml", "helm uninstall shop --dry-run", "aws s3 ls", "grep 'kubectl delete' notes"] {
+            assert_eq!(decide(SendKind::Run, cmd), None, "{cmd}");
+        }
+    }
+
     #[test]
     fn a_secret_wins_over_a_destructive_command() {
         // The audit record of a destructive command carries its text; a secret in it must be caught first.

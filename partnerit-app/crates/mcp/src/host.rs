@@ -597,7 +597,7 @@ impl Host {
                         // the captured payloads lacks it) falls back to the launch's last known directory instead of
                         // leaving the hold unmeasured.
                         let cwd = tool.cwd.clone().or_else(|| self.launches.directory(&conversation));
-                        self.local_gate(approvals, &conversation, cli, cmd, cwd.as_deref(), &mut data).unwrap_or(pd.decision)
+                        self.local_gate(approvals, &conversation, cli, (cmd, crate::hooks::line_dialect(&tool)), cwd.as_deref(), &mut data).unwrap_or(pd.decision)
                     }
                     _ => pd.decision,
                 }
@@ -721,12 +721,12 @@ impl Host {
         approvals: &Arc<partnerit_approvals::Approvals>,
         conversation: &ConversationId,
         cli: CliKind,
-        command: &str,
+        (command, dialect): (&str, partnerit_classify::Dialect),
         cwd: Option<&str>,
         data: &mut Map<String, Value>,
     ) -> Option<Decision> {
         use crate::approvals::{local_gate, secret_message, LocalGate};
-        match local_gate(approvals, conversation.as_str(), command, cwd) {
+        match local_gate(approvals, conversation.as_str(), command, dialect, cwd) {
             LocalGate::Pass => None,
             LocalGate::Approved { approval } => {
                 data.insert("gate".into(), json!("approved"));

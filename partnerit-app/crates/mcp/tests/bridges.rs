@@ -1317,6 +1317,52 @@ async fn the_current_directory_follows_the_hooks_and_a_held_command_is_measured_
     partnerit_audit::verify(app.dir.path().join("audit.jsonl")).unwrap();
 }
 
+/// The dangerous commands of cluster and cloud clients (job-iwj4.2) in the agent's own shell: held at once, nothing is run
+/// to measure them, the agent is told where they act and what to run first; after the approval the same line passes once.
+#[tokio::test(flavor = "multi_thread")]
+async fn dangerous_cloud_commands_are_held_in_the_agents_shell() {
+    use partnerit_approvals::{Approvals, Config, PanelDecision};
+    let app = App::start(PeerCheck::default());
+    let (approvals, panel) = Approvals::new(app.host.audit().clone(), Config::new(Arc::new(PassThroughRedactor), Some("user-fake".into())));
+    app.host.enable_approvals(approvals.clone()).unwrap();
+    let (_conv, _token, key) = app.launch("conv-fake-cloud-1", CliKind::Claude);
+    let s = app.socket();
+    let work = tempfile::tempdir().unwrap();
+    let pre = |cmd: &str| {
+        let mut v = claude_pre(cmd);
+        v["cwd"] = json!(work.path().to_str().unwrap());
+        v
+    };
+    for (line, says) in [
+        ("kubectl delete namespace shop", "kubectl delete … --dry-run=server"),
+        ("kubectl -n shop --context prod scale deploy web --replicas=0", "Named context: prod."),
+        ("helm uninstall shop", "helm uninstall … --dry-run"),
+        ("aws s3 rb s3://x --force", "The command names no profile, so the current one applies."),
+        ("aws ec2 terminate-instances --instance-ids i-1", "aws ec2 describe-…"),
+    ] {
+        let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre(line), 5000).await;
+        assert!(is_claude_deny(&out), "{line}: {out}");
+        assert!(out.contains("approval_wait") && out.contains("To see the effect without an approval") && out.contains(says), "{line}: {out}");
+    }
+    for line in ["kubectl get pods -A", "kubectl apply -f app.yaml", "kubectl delete ns shop --dry-run=server", "aws ec2 describe-instances", "git commit -m 'kubectl delete ns shop'"] {
+        let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre(line), 5000).await;
+        assert!(!is_claude_deny(&out), "{line}: {out}");
+    }
+    let holds = panel.pending();
+    assert_eq!(holds.len(), 5);
+    let first = holds.iter().find(|h| h.command == "kubectl delete namespace shop").unwrap();
+    panel.decide(&first.id, PanelDecision::Approve).unwrap();
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("kubectl delete namespace shop"), 5000).await;
+    assert!(!is_claude_deny(&out), "approved once: {out}");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("kubectl delete namespace shop"), 5000).await;
+    assert!(is_claude_deny(&out), "held again: {out}");
+    // PowerShell of a Windows core.
+    let mut v = claude_pre("& 'C:\\Program Files\\k8s\\kubectl.exe' delete ns shop");
+    v["cwd"] = json!("C:\\work");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &v, 5000).await;
+    assert!(is_claude_deny(&out) && out.contains("approval_wait"), "{out}");
+}
+
 /// Work package 1.7b: the approval gate for the agent's own shell commands, through the real hook bridge and the real
 /// MCP bridge. The panel's decisions come from the test (the window's role).
 #[tokio::test(flavor = "multi_thread")]

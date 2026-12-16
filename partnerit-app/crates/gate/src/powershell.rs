@@ -148,12 +148,16 @@ fn is_switch(w: &str) -> bool {
 
 /// `psMeasureFor(i, risk)`.
 pub fn ps_measure_for(i: usize, risk: &PsRisk, limits: &Limits) -> PsPart {
+    if matches!(risk, PsRisk::Cloud(_)) {
+        // Its section comes from `measure::cloud_body`.
+        return skip(risk, PsSkip::NoRule);
+    }
     let stage = risk.stage();
     let args = ps_args(stage);
     let cmd = ps_cmd(stage);
     let first = limits.count_max + 1;
     let kind = match risk {
-        PsRisk::Remove { .. } => None,
+        PsRisk::Remove { .. } | PsRisk::Cloud(_) => None,
         PsRisk::Destructive { kind, .. } => Some(*kind),
     };
     match kind {
