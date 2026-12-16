@@ -69,6 +69,40 @@ fn random_base64_behind_a_slash_is_found() {
     }
 }
 
+/// Quoted literals count whatever their shape, and a bare word that could be a weak password does too, although source code
+/// has both. Not in the corpus: its values may not share four letters with the fields of an incident (`tests/incident.rs`).
+#[test]
+fn literals_with_the_shape_of_code_and_weak_words_are_found() {
+    for marked in [
+        r#"password = "⟦Option<String>⟧""#,
+        r#"password: "⟦Foo::bar(x)⟧""#,
+        r#"password = '⟦options.apiKey⟧'"#,
+        r#"password = ⟦parser⟧"#,
+        r#"password: ⟦Summer⟧"#,
+        r#"password: ⟦MyPassword⟧"#,
+        r#"password=⟦CHANGE_ME_NOW⟧"#,
+        r#"password=⟦!password⟧"#,
+        r#"password=⟦Pass!word(1)⟧"#,
+        r#"password=⟦Summer![2024]⟧"#,
+        r#"password=⟦&Summer⟧"#,
+        r#"token = "⟦Token![=]⟧""#,
+        r#""api_key": "⟦this.apiToken⟧""#,
+        r#"api_key: ⟦MyKey⟧"#,
+        r#"client_secret = "⟦TokenStream⟧""#,
+        r#"secret: ⟦SuperSecret⟧"#,
+        r#"signing_key: ⟦MasterKey⟧"#,
+        r#"secret = ⟦Summer2024⟧;"#,
+        r#"password = ⟦parser⟧;"#,
+        r#"Server=db;Password=⟦Summer![2024]⟧;Encrypt=yes"#,
+    ] {
+        let start = marked.find('⟦').unwrap();
+        let text = marked.replace(['⟦', '⟧'], "");
+        let end = marked.find('⟧').unwrap() - '⟦'.len_utf8();
+        let hits = scan(&text);
+        assert!(hits.len() == 1 && hits[0].range() == (start..end), "{text}\n  {}", describe(&text, &hits));
+    }
+}
+
 #[test]
 fn every_rule_has_a_positive() {
     let covered: BTreeSet<String> = common::positives().into_iter().flat_map(|p| p.expected.into_iter().map(|(r, _)| r)).collect();

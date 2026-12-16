@@ -47,6 +47,7 @@ pub(crate) enum Check {
     OpenAiKey,
     /// High entropy of the group `k` (see `validate::high_entropy`).
     Entropy,
+    // The assignment checks drop a bare value that has the shape of source code (see `validate::source_code`).
     /// A password assignment: not an `nsswitch.conf` source (`passwd: files`), not a `NOPASSWD:` tag of sudoers, not a
     /// path of the system, not a name or usage text (see `validate::no_value`).
     ConfigPassword,
@@ -162,22 +163,26 @@ const fn with_comma(mut r: Rule) -> Rule {
 /// bare value up to whitespace, a quote or `;`. After `:` (YAML, JSON, HTTP headers): a quoted value, or a bare value
 /// that is the only word left on the line (an optional `#` comment after it), so that prose such as
 /// `passwd: all authentication tokens updated successfully` is not taken for an assignment. A second `:` right after the
-/// first one is a scope of C++, Rust or Perl (`HtmlToken::name`), not a value.
+/// first one is a scope of C++, Rust or Perl (`HtmlToken::name`), not a value. A literal inside the constructors of source
+/// code (`password = Some(String::from("…"))`) counts as the quoted value of the assignment.
 ///
 /// A bare value before `\n"` ends there: that is the last line of a text in a JSON string (a container's log). A `\n` with
 /// more text behind it does not end the value, so the marker then also covers the next line up to its first space. The
 /// backslash may belong to the password (`ab\nc` in an INI file), and a cut there would show the rest of it.
 macro_rules! assignment_value {
     () => {
-        r#"["']?\s*(?:(?::=|=>|=)\s*(?:"([^"]*)"|'([^']*)'|([^\s"';\\]+)(?:\\r)?\\n"|([^\s"';]+))|:(?:\s*(?:"([^"]*)"|'([^']*)')|(?:\s+([^\s"';]+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
+        r#"["']?\s*(?:(?::=|=>|=)\s*(?:(?:(?:[a-z_][a-z0-9_]*(?:::|\.))*(?:new|from|from_str|from_static|some|ok)\(\s*)+"([^"]*)"|"([^"]*)"|'([^']*)'|([^\s"';\\]+)(?:\\r)?\\n"|([^\s"';]+))|:(?:\s*(?:"([^"]*)"|'([^']*)')|(?:\s+([^\s"';]+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
     };
 }
 
 /// What may stand right before the key of an assignment: start of line, whitespace, a quote, `{ , ; ( [ $ = :`.
 /// Not `?`, `&`, `/`, `.` or `-`: query strings and command-line options have their own rules.
-macro_rules! key_boundary {
+///
+/// Behind it opens the group `k`, which holds the whole assignment up to the end of the value, so that the check sees the
+/// key, whether the value is quoted, and the keyword of a declaration in front of the key (`let token = …`).
+macro_rules! assignment_start {
     () => {
-        r#"(?:^|[\s"'{,;(\[$=:])"#
+        r#"(?:^|[\s"'{,;(\[$=:])(?P<k>(?:(?:let|const|var|val|mut|static|pub)\s+)*"#
     };
 }
 
@@ -414,7 +419,7 @@ pub(crate) static RULES: &[Rule] = &[
         &["password", "pwd"],
         // Braces quote a value in ODBC. Around letters and digits alone they also are a placeholder to `placeholder.rs`, so
         // there the value is captured without them, and the check looks in `k`, the whole match, for a template's name.
-        r#"(?i)(?P<k>;\s*(?:pwd|password)\s*=\s*(?:\{([a-z0-9_.|]+)\}|(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"']*))|(?:^|[\s"'])(?:pwd|password)\s*=\s*(?:\{([a-z0-9_.|]+)\}|(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"'\s]*))\s*;)"#,
+        r#"(?i)(?P<k>;\s*(?:pwd|password)\s*=\s*(?:\{([a-z0-9_.|]+)\}|(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"']*))|(?:^|[\s"'])(?:(?:let|const|var|val|mut|static)\s+)*(?:pwd|password)\s*=\s*(?:\{([a-z0-9_.|]+)\}|(\{[^}]*\})|"([^"]*)"|'([^']*)'|([^;"'{\s][^;"'\s]*))\s*;)"#,
         // Not a path: sudo's journal lines read `TTY=pts/0 ; PWD=/home/user ; USER=root`.
         Check::ConnectionString,
     ),
@@ -766,9 +771,10 @@ pub(crate) static RULES: &[Rule] = &[
         &["pass"],
         concat!(
             "(?i)",
-            key_boundary!(),
-            r#"(?P<k>[a-z0-9_.-]*(?:password|passwd|passphrase|[_.-]pass)|pass)"#,
-            assignment_value!()
+            assignment_start!(),
+            r#"(?:[a-z0-9_.-]*(?:password|passwd|passphrase|[_.-]pass)|pass)"#,
+            assignment_value!(),
+            ")"
         ),
         Check::ConfigPassword,
     )),
@@ -779,9 +785,10 @@ pub(crate) static RULES: &[Rule] = &[
         &["secret", "private_key", "private-key", "privatekey", "signing", "encryption", "master", "key-data", "key_data", "keydata", "credential"],
         concat!(
             "(?i)",
-            key_boundary!(),
-            r#"(?P<k>[a-z0-9_.-]*(?:secret|secret[_-]?key|secret[_-]?key[_-]?base|private[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|client[_-]?key[_-]?data|credentials?))"#,
-            assignment_value!()
+            assignment_start!(),
+            r#"(?:[a-z0-9_.-]*(?:secret|secret[_-]?key|secret[_-]?key[_-]?base|private[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|client[_-]?key[_-]?data|credentials?))"#,
+            assignment_value!(),
+            ")"
         ),
         Check::ConfigReference,
     )),
@@ -792,10 +799,11 @@ pub(crate) static RULES: &[Rule] = &[
         &["token", "apikey", "api_key", "api-key", "access_key", "accesskey", "access-key", "auth_key", "authkey", "auth-key"],
         concat!(
             "(?i)",
-            key_boundary!(),
             // `pkcs11:…;token=NAME` names a token device; the whole prefix goes to `k`, so that the check sees it.
-            r#"(?P<k>pkcs11:[^\s"'?]*?\btoken|[a-z0-9_.-]*(?:token|api[_-]?key|access[_-]?key|auth[_-]?key))"#,
-            assignment_value!()
+            assignment_start!(),
+            r#"(?:pkcs11:[^\s"'?]*?\btoken|[a-z0-9_.-]*(?:token|api[_-]?key|access[_-]?key|auth[_-]?key))"#,
+            assignment_value!(),
+            ")"
         ),
         Check::ConfigReference,
     )),

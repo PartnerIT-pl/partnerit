@@ -2,11 +2,12 @@
 
 use std::borrow::Cow;
 
-use crate::placeholder::is_word;
+use crate::placeholder::{is_placeholder, is_word};
 use crate::rules::Check;
 
-/// Whether `value` passes the rule's check. `key` is the rule's group `k`: the assignment key, for [`Check::Entropy`] the
-/// first run of the value, for [`Check::ConnectionString`] the whole match.
+/// Whether `value` passes the rule's check. `key` is the rule's group `k`: for [`Check::ConfigPassword`] and
+/// [`Check::ConfigReference`] (where the rule has one) the whole assignment ([`Assignment`]), for [`Check::ConnectionString`] the whole match, for
+/// [`Check::Entropy`] the first run of the value.
 pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
     match check {
         Check::None => true,
@@ -14,19 +15,30 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
         Check::MixedCase => mixed_case(value),
         Check::OpenAiKey => mixed_case(value) && !value.starts_with(b"ant-"),
         Check::Jwt => jwt_header(value),
-        Check::Entropy => high_entropy(key.unwrap_or(value)),
+        // Not a member of an object (`token = t_1.CancellationToken`), which `config.token` drops as well.
+        Check::Entropy => high_entropy(key.unwrap_or(value)) && !(value.contains(&b'.') && code_shape(value)),
         Check::ConfigPassword => {
             !nsswitch_source(value)
                 && !system_path(&plain_slashes(value))
                 && !variable_reference(value)
-                && !key.is_some_and(|k| k.eq_ignore_ascii_case(b"nopasswd") || no_value(k, value))
+                && !key.map(|k| Assignment::of(k, value)).is_some_and(|a| {
+                    a.key.eq_ignore_ascii_case(b"nopasswd") || no_value(a.key, value) || source_code(&a, value, true)
+                })
         }
         Check::Pgpass => !hex_fingerprint_tail(value),
         Check::ConnectionString => {
-            !path_like(value) && !key_reference(value) && !variable_reference(value) && !key.is_some_and(|k| braced_name(k, value))
+            !path_like(value) && !key_reference(value) && !variable_reference(value)
+                && !key.is_some_and(|k| {
+                    // The match starts at what stands before the key. A statement such as `password = read();` has the form too.
+                    let start = k.iter().take_while(|c| c.is_ascii_whitespace() || matches!(c, b';' | b'"' | b'\'')).count();
+                    braced_name(k, value) || source_code(&Assignment::of(&k[start..], value), value, true)
+                })
         }
         Check::ConfigReference => {
-            !path_like(value) && !key_reference(value) && !variable_reference(value) && !key.is_some_and(|k| names_other_object(k, value) || no_value(k, value))
+            !path_like(value) && !key_reference(value) && !variable_reference(value)
+                && !key.map(|k| Assignment::of(k, value)).is_some_and(|a| {
+                    names_other_object(a.key, value) || no_value(a.key, value) || source_code(&a, value, false)
+                })
         }
         Check::RedisAnswer => admin_literal(value) && !redis_prompt_or_name(value),
         Check::AdminLiteral => {
@@ -216,6 +228,249 @@ fn key_reference(v: &[u8]) -> bool {
     let named = [&b"id="[..], b"type=", b"source="].iter().any(|p| v.starts_with(p))
         || [&b",type="[..], b",target=", b",src="].iter().any(|p| contains(v, p));
     variable || file || pkcs11 || named
+}
+
+/// An assignment as the `config.*` rules capture it in `k`.
+struct Assignment<'a> {
+    /// Whether a keyword of a programming language stands before the key (`let`, `const`, `pub`).
+    declared: bool,
+    key: &'a [u8],
+    /// Whether `:` joins key and value: what follows a key of source code there is mostly a type.
+    colon: bool,
+    /// Whether the value is neither quoted nor a literal in a constructor.
+    bare: bool,
+}
+
+impl<'a> Assignment<'a> {
+    fn of(k: &'a [u8], value: &[u8]) -> Assignment<'a> {
+        const KEYWORDS: &[&[u8]] = &[b"let", b"const", b"var", b"val", b"mut", b"static", b"pub"];
+        let (mut rest, mut declared) = (k, false);
+        while let Some(i) = rest.iter().position(u8::is_ascii_whitespace) {
+            if !KEYWORDS.iter().any(|w| rest[..i].eq_ignore_ascii_case(w)) {
+                break;
+            }
+            (rest, declared) = (rest[i..].trim_ascii_start(), true);
+        }
+        let end = if rest.len() > 7 && rest[..7].eq_ignore_ascii_case(b"pkcs11:") {
+            rest.len()
+        } else {
+            rest.iter().position(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))).unwrap_or(rest.len())
+        };
+        let (key, rest) = rest.split_at(end);
+        let rest = rest.strip_prefix(b"\"").or_else(|| rest.strip_prefix(b"'")).unwrap_or(rest).trim_ascii_start();
+        let colon = rest.starts_with(b":") && !rest.starts_with(b":=");
+        let separator = rest.iter().take_while(|c| matches!(c, b':' | b'=' | b'>')).count();
+        // After `:` the value itself may start with `:` (`password: :x`), but not without a space in between.
+        let rest = rest[if colon { 1 } else { separator.min(2) }..].trim_ascii_start();
+        Assignment { declared, key, colon, bare: rest.starts_with(value) }
+    }
+}
+
+/// Whether a bare value is a type, an expression or a call of source code, by its shape. Agents read source code through
+/// the redactor, and `token: [REDACTED:token:1]` in the place of `token: Token![=]` makes it unreadable for them. A quoted
+/// literal never counts as code. What could also be a password in a configuration file stays a value: one word
+/// (`token = parser`, `password: Summer`, `token: Avx2`), a number, a name in capitals (`CHANGE_ME_NOW`).
+///
+/// Measured on 2026-12-16 as hits of the three `config.*` assignment rules on bare values: 7637 before and 1092 after on
+/// the crates in the cargo registry (1 GB), 1492 and 447 on the project's `node_modules`, 98 and 32 on Python's standard
+/// library. No hit on a quoted literal was lost.
+fn source_code(a: &Assignment<'_>, v: &[u8], password: bool) -> bool {
+    if !a.bare {
+        return false;
+    }
+    let member = a.key.starts_with(b"self.") || a.key.starts_with(b"this.");
+    // `let token = parser`, `pub token: Token`, `this.token = token`: no language here has a bare literal of letters.
+    if (a.declared || member) && Path::read(without_operators(v)).is_some() {
+        return true;
+    }
+    // The end of the call, list or block around the assignment: `f(password=None):`.
+    let inner = trim_closers(v);
+    if inner.len() < v.len() && !inner.is_empty() && (is_placeholder(inner) || is_word(inner)) {
+        return true;
+    }
+    code_shape(v) || a.colon && type_name(inner, password)
+}
+
+/// `v` without `&`, `*` or `!` in front (`&token`, `!!options.token`).
+fn without_operators(v: &[u8]) -> &[u8] {
+    &v[v.iter().take(2).take_while(|c| matches!(c, b'&' | b'*' | b'!')).count()..]
+}
+
+/// `v` without the closing brackets and the punctuation at its end.
+fn trim_closers(v: &[u8]) -> &[u8] {
+    let n = v.iter().rev().take_while(|c| matches!(c, b')' | b']' | b'}' | b',' | b':' | b'?')).count();
+    &v[..v.len() - n]
+}
+
+/// The shapes that are code whatever the key is. A value after `=` ends at its first space or quote, so a call or a generic
+/// type may be cut off.
+///
+/// | Shape | Examples |
+/// |---|---|
+/// | a path of names | `syn::Token`, `::std::option::Option<`, `Token::new(x)?` |
+/// | a macro of Rust | `Token![=]`, `vec![0;`, `format!(` |
+/// | a generic type | `Option<String>`, `Vec<Token![:]>`, `HashMap<u8,` |
+/// | a reference or pointer | `&[u8]`, `&Option<u8>`, `&mut`, `&self.token` |
+/// | a primitive type | `u32`, `__be16`, `uint8_t` |
+/// | a member | `options.apiKey`, `this.token,x`, `process.env.API_KEY`, `input.parse::<Token>()` |
+/// | a small hexadecimal constant | `0x0004` |
+/// | an entry of a generated enumeration | `9]=` (`e[e.Token=9]="Token"`) |
+/// | a comment or a regular expression | `/*`, `/^[a-z]` |
+fn code_shape(v: &[u8]) -> bool {
+    if v.starts_with(b"/*") || v.starts_with(b"/^") {
+        return true;
+    }
+    if let Some(hex) = v.strip_prefix(b"0x") {
+        let hex = trim_closers(hex);
+        return (1..=8).contains(&hex.len()) && hex.iter().all(u8::is_ascii_hexdigit);
+    }
+    let digits = v.iter().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 {
+        return &v[digits..] == b"]=";
+    }
+    let reference = v[0] == b'&';
+    let v = without_operators(v);
+    if reference && (v == b"mut" || v == b"self" || slice_type(v)) {
+        return true;
+    }
+    let Some(path) = Path::read(v) else { return false };
+    let rest = path.rest;
+    let ends = trim_closers(rest).is_empty();
+    if path.scoped {
+        return ends || matches!(rest[0], b'(' | b'<' | b'{' | b'[' | b'!' | b',' | b'.' | b')' | b'?' | b':' | b'&' | b'|' | b'+');
+    }
+    if rest.starts_with(b"<") {
+        return generic(path.last, rest) && (path.last[0].is_ascii_uppercase() || contains(rest, b">("));
+    }
+    if rest.starts_with(b"![") || rest.starts_with(b"!(") || rest.starts_with(b"!{") {
+        return path.names == 1 && (path.last == b"Token" || path.last.iter().all(|c| c.is_ascii_lowercase() || *c == b'_'));
+    }
+    if path.names == 1 {
+        return ends && primitive(path.last) || reference && ends && (credential_name(path.last) || primitive(path.last));
+    }
+    let operator = ends || rest.starts_with(b"!=") || matches!(rest[0], b',' | b')' | b']' | b'}' | b'?' | b'|' | b'&' | b'=' | b'[' | b'(' | b'<' | b'+');
+    let constant = path.environment && path.last.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_');
+    operator && (constant || path.own || path.member && credential_name(path.last))
+}
+
+/// Names joined by `::`, `.`, `?.` or `->` at the start of a value.
+struct Path<'a> {
+    names: usize,
+    last: &'a [u8],
+    /// Joined by `::` at least once, or started with it.
+    scoped: bool,
+    /// Starts with `this.`, `self.`.
+    own: bool,
+    /// Starts with a lower-case letter or `_`, as a variable does.
+    member: bool,
+    /// Contains `env.`.
+    environment: bool,
+    rest: &'a [u8],
+}
+
+impl<'a> Path<'a> {
+    fn read(v: &'a [u8]) -> Option<Path<'a>> {
+        let mut rest = v.strip_prefix(b"::").unwrap_or(v);
+        let mut path = Path { names: 0, last: b"", scoped: rest.len() < v.len(), own: false, member: false, environment: false, rest };
+        loop {
+            let n = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
+            let name = &rest[..n];
+            if !plain_name(name) {
+                return None;
+            }
+            path.own |= path.names == 0 && matches!(name, b"this" | b"self");
+            path.member |= path.names == 0 && !name[0].is_ascii_uppercase();
+            path.environment |= name == b"env";
+            path.names += 1;
+            path.last = name;
+            rest = &rest[n..];
+            path.rest = rest;
+            let joint = [&b"::"[..], b"?.", b"->", b"."].into_iter().find(|j| rest.starts_with(j));
+            let Some(joint) = joint else { return Some(path) };
+            let next = rest[joint.len()..].first();
+            if joint == b"::" {
+                path.scoped = true;
+                // `name::<T>` and a path cut off behind `::`.
+                if !next.is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') {
+                    return Some(path);
+                }
+            } else if !next.is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') {
+                return Some(path);
+            }
+            rest = &rest[joint.len()..];
+        }
+    }
+}
+
+/// An identifier as people write them, as opposed to a piece of a random value that happens to hold no other character: it
+/// does not start with a digit and goes from a digit to a letter at most once (`sha2_256`, `x509Key`).
+fn plain_name(n: &[u8]) -> bool {
+    !n.is_empty()
+        && !n[0].is_ascii_digit()
+        && n.len() <= 64
+        && n.windows(2).filter(|w| w[0].is_ascii_digit() && w[1].is_ascii_alphabetic()).count() <= 1
+}
+
+/// `[u8]`, `[u8;32]`: a slice or an array behind `&`.
+fn slice_type(v: &[u8]) -> bool {
+    v.strip_prefix(b"[").is_some_and(|i| {
+        i.first().is_some_and(u8::is_ascii_alphabetic) && i.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b';' | b']' | b')' | b',' | b'<' | b'>'))
+            && i.contains(&b']')
+    })
+}
+
+/// `name<…`: closed again, or cut off behind a type that every program uses.
+fn generic(name: &[u8], rest: &[u8]) -> bool {
+    const KNOWN: &[&[u8]] = &[
+        b"Option", b"Vec", b"Result", b"Box", b"Arc", b"Rc", b"Cow", b"HashMap", b"BTreeMap", b"HashSet", b"Mutex", b"RwLock", b"PhantomData",
+        b"Promise", b"Array", b"Map", b"Set", b"Record", b"Partial", b"Readonly", b"Ref", b"List", b"Dictionary", b"Punctuated",
+    ];
+    let inside = rest.get(1).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'&' | b'_' | b'(' | b'[' | b'{' | b':'));
+    let closed = trim_closers(rest).ends_with(b">") || [&b">("[..], b">::", b">{"].iter().any(|e| contains(rest, e));
+    inside && closed || KNOWN.contains(&name)
+}
+
+/// The number types of Rust, C and the Linux kernel. The other primitive types are in `placeholder::NAMES`.
+fn primitive(n: &[u8]) -> bool {
+    let n = n.strip_prefix(b"__").unwrap_or(n);
+    let n = n.strip_suffix(b"_t").unwrap_or(n);
+    let letters = n.iter().take_while(|c| c.is_ascii_lowercase()).count();
+    matches!(&n[..letters], b"u" | b"i" | b"f" | b"s" | b"int" | b"uint" | b"float" | b"le" | b"be")
+        && matches!(&n[letters..], b"8" | b"16" | b"32" | b"64" | b"128")
+}
+
+/// The last word of a name in camel case or with `_` is one for a credential (`authToken`, `api_key`, `DB_PASSWORD`).
+fn credential_name(n: &[u8]) -> bool {
+    const LAST: &[&[u8]] = &[b"token", b"tokens", b"key", b"secret", b"password", b"passwd", b"passphrase", b"credential", b"credentials"];
+    LAST.iter().any(|w| {
+        let Some(i) = n.len().checked_sub(w.len()) else { return false };
+        n[i..].eq_ignore_ascii_case(w) && (i == 0 || n[i - 1] == b'_' || n[i].is_ascii_uppercase())
+    })
+}
+
+/// A type after `:` that names itself one: words with capitals, the last one a word for a kind of data
+/// (`token: AccessToken`, `secret: SecretString`), or `Token` and `Credentials` alone. Not behind a first word with which
+/// people build weak passwords (`TestToken`, `MasterKey`), and for a password only words that do not name a credential.
+fn type_name(v: &[u8], password: bool) -> bool {
+    const ALONE: &[&[u8]] = &[b"Token", b"Credentials", b"Credential"];
+    const DATA: &[&[u8]] = &[
+        b"String", b"Str", b"Stream", b"Kind", b"Type", b"Config", b"Provider", b"Options", b"Option", b"Bytes", b"Buffer", b"Handle", b"Source",
+        b"Store", b"Info", b"Builder", b"Error", b"Set", b"Ref", b"Value", b"Callback", b"Hash", b"Input", b"Params",
+    ];
+    const CREDENTIAL: &[&[u8]] = &[b"Token", b"Tokens", b"Key", b"Credentials", b"Credential", b"Id"];
+    const WEAK_FIRST: &[&[u8]] = &[
+        b"My", b"Your", b"Our", b"The", b"Test", b"Admin", b"Master", b"Root", b"Super", b"Top", b"User", b"Demo", b"Dev", b"Prod", b"New",
+        b"Default", b"Some", b"Change", b"Secure", b"Strong", b"Example",
+    ];
+    if !password && ALONE.contains(&v) {
+        return true;
+    }
+    if !v[..v.len().min(1)].iter().all(u8::is_ascii_uppercase) || !v.iter().all(u8::is_ascii_alphabetic) {
+        return false;
+    }
+    let first = 1 + v.iter().skip(1).take_while(|c| c.is_ascii_lowercase()).count();
+    let Some(last) = v.iter().rposition(u8::is_ascii_uppercase).filter(|i| *i > 0) else { return false };
+    !WEAK_FIRST.contains(&&v[..first]) && (DATA.contains(&&v[last..]) || !password && CREDENTIAL.contains(&&v[last..]))
 }
 
 /// A long command-line option: `--`, lower-case letters, then nothing, `-` or `=`.
@@ -428,6 +683,48 @@ mod tests {
         for v in ["$Fk9:Q7z", "$env:", "$env:a-b", "$Fk9Q.x7Z", "$abc.9", "$abc.", "$6$salt$hash", "abc.def", "$env"] {
             assert!(!variable_reference(v.as_bytes()), "{v}");
         }
+    }
+
+    #[test]
+    fn source_code_is_told_by_its_shape() {
+        for v in [
+            "syn::Token", "::std::option::Option<", "Token::new(x)?", "sha2::Sha256::digest(&key", "Token![=]", "Token![,](span)", "vec![0", "format!(",
+            "Option<String>", "Vec<Token![:]>", "HashMap<u8", "Box<dyn", "&[u8]", "&[u8;32]", "&Option<u8>", "&self.token", "&auth_token", "u32", "__be16",
+            "uint8_t", "options.apiKey", "this.token,x", "process.env.API_KEY", "input.parse::<Token>()?", "e?.authToken", "!!e.authToken", "0x0004",
+            "9]=", "/*@__PURE__*/", "InjectionToken<Options>(",
+        ] {
+            assert!(code_shape(v.as_bytes()), "{v}");
+        }
+        for v in [
+            "parser", "Summer", "Summer2024", "hunter2", "letmein", "CHANGE_ME_NOW", "&Summer", "!password", "Pass!word", "Summer![2024]", "a<b", "pass<word>",
+            "john.smith1", "John.Password", "Fk9Q::x7Z3w", "9f86d081", "0x9f86d081884c7d659a", "123456", "&Fk9Q[x", "abc&def", "Zx8(Fk9)", "`hunter2`", "::", "&",
+            "&&", "$Fk9Q", "/Fk9Q/x7Zw3", "//Fk9Q",
+        ] {
+            assert!(!code_shape(v.as_bytes()), "{v}");
+        }
+        for v in ["AccessToken", "SecretString", "Token", "TokenStream"] {
+            assert!(type_name(v.as_bytes(), false), "{v}");
+        }
+        for v in ["Summer", "MyToken", "TestKey", "MasterKey", "SuperSecret", "AdminPassword", "token", "SecretKey9"] {
+            assert!(!type_name(v.as_bytes(), false), "{v}");
+        }
+        assert!(type_name(b"PasswordHash", true) && !type_name(b"AccessToken", true) && !type_name(b"Token", true));
+    }
+
+    #[test]
+    fn an_assignment_is_taken_apart() {
+        let of = |k: &'static str, v: &str| {
+            let a = Assignment::of(k.as_bytes(), v.as_bytes());
+            (a.declared, std::str::from_utf8(a.key).unwrap(), a.colon, a.bare)
+        };
+        assert_eq!(of("db.password = abc", "abc"), (false, "db.password", false, true));
+        assert_eq!(of("password\" : \"abc", "abc"), (false, "password", true, false));
+        assert_eq!(of("let mut token: abc,", "abc"), (true, "token", true, true));
+        assert_eq!(of("token := 'abc'", "abc"), (false, "token", false, false));
+        assert_eq!(of("token => abc", "abc"), (false, "token", false, true));
+        assert_eq!(of("password: :abc", ":abc"), (false, "password", true, true));
+        assert_eq!(of("password = Some(\"abc\"", "abc"), (false, "password", false, false));
+        assert_eq!(of("pkcs11:model=x;token=abc", "abc"), (false, "pkcs11:model=x;token=abc", false, false));
     }
 
     #[test]
