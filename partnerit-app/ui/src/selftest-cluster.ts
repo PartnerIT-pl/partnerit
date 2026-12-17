@@ -23,7 +23,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { targets } from './targets'
 import { targetsApi, type TargetRow } from './targets-api'
-import { pressInRowMenu } from './selftest-menu'
+import { pressBeside, pressInRowMenu, pressTool } from './selftest-menu'
 import { closeTab, type Tab } from './workspace'
 
 /** What selftest.ts lends the case. */
@@ -103,7 +103,7 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
   const hasWay = (meaning: string) => (way()?.dataset.meaning === meaning ? way() : null)
 
   async function openSystems(): Promise<void> {
-    if (!shown(byId('kb-view'))) byId('kb-entry')!.click()
+    if (!shown(byId('kb-view'))) pressTool('kb-entry')
     await waitFor('the Systems view', () => shown(byId('kb-view')), 10000)
   }
   async function closeSystems(): Promise<void> {
@@ -298,9 +298,9 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     const hook = await waitFor('the pre-tool hook', () => k.lines(tab).find((l) => l.startsWith('PARTNERIT-HOOK: PreToolUse')), 45000)
     const approval = hook.trim().split('approval=')[1] ?? '-'
     if (!hook.includes('decision=deny') || approval === '-') throw new Error(`the hook says "${hook.trim()}"`)
-    const count = await waitFor('the count on the approvals entry', () => byId('approvals-count'), 30000)
+    const count = await waitFor('the count on Approvals beside the menu', () => byId('bar-approvals-count'), 30000)
     if (count.textContent?.trim() !== '1') throw new Error(`the entry counts "${count.textContent?.trim()}"`)
-    byId('approvals-entry')!.click()
+    pressBeside('bar-approvals')
     const panel = await waitFor('the approval panel', () => {
       const p = byId('approvals-panel')
       return p && p.offsetParent !== null ? p : null
@@ -319,7 +319,7 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     if (command?.textContent?.trim() !== COMMAND) throw new Error(`the command reads "${command?.textContent?.trim()}"`)
     if (!(where.compareDocumentPosition(command) & Node.DOCUMENT_POSITION_FOLLOWING)) throw new Error('the cluster is not above the command')
     hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')!.click()
-    await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count'), 15000)
+    await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count') && !byId('bar-approvals-count'), 15000)
     byId('approvals-close')?.click()
     await closeTab(tab.key)
     result.hold = said

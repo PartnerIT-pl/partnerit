@@ -16,7 +16,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { api, type AuditPage, type AuditRecord } from './api'
 import { agentOf, services } from './services'
-import { pressInRowMenu } from './selftest-menu'
+import { pressInRowMenu, pressTool } from './selftest-menu'
 import { byId, choose, fakeToken, item, scopeSteps, shown, signal, sleep, systems, textOf, unassigned, visible, workspaces, type CallResult, type ScopeKit, type ScopeTab } from './selftest-scope-kit'
 import { closeTab } from './workspace'
 import { scope } from './workspace-scope'
@@ -156,7 +156,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     }
     const r = await call('tmux_ssh_run', { command: `echo ${fakeToken('workspaceB')}` })
     if (!r.is_error) throw new Error('the command with the fake secret was not refused')
-    await waitFor('the count on Incidents', () => textOf(byId('incidents-count')) === '1', 15000)
+    await waitFor('the count on Incidents', () => textOf(byId('bar-incidents-count')) === '1', 15000)
     return 'four notes, four issues, one incident'
   })
 
@@ -165,7 +165,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     byId('workspace-switch')!.click()
     ;(await waitFor('Client A in the switch', () => document.querySelector<HTMLElement>(`[data-testid=workspace-item][data-workspace="${id.wa}"]`), 5000)).click()
     await waitFor('the switch at Client A', () => byId('workspace-switch')?.dataset.workspace === id.wa, 5000)
-    byId('start-agent')!.click()
+    pressTool('start-agent')
     await waitFor('the form', () => byId('agent-start'), 5000)
     const field = byId('agent-workspace') as HTMLSelectElement
     if (field.value !== id.wa) throw new Error(`the form proposes "${field.value}"`)
@@ -287,7 +287,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
   await step('an incident of the agent of Client A', async () => {
     const r = await s.agentCall(agent, 'kb_note', { system: PREFIX.a, kind: 'observation', text: fakeToken('workspaceA'), basis: 'Self-test.' })
     if (!r.is_error || !r.text.includes('looks like a secret')) throw new Error(`the note with the fake secret answered: ${r.text.slice(0, 300)}`)
-    await waitFor('the count on Incidents, of every workspace', () => textOf(byId('incidents-count')) === '2', 15000)
+    await waitFor('the count on Incidents, of every workspace', () => textOf(byId('bar-incidents-count')) === '2', 15000)
     return 'the count says 2 while the switch stands at Client A'
   })
 
@@ -399,7 +399,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     await pick(id.wa)
     const a = await waitFor('the incident of Client A', () => (rows().length === 1 ? rows()[0]! : null), 10000)
     const said = textOf(visible('workspace-outside'))
-    if (textOf(byId('incidents-count')) !== '2') throw new Error(`the count reads "${textOf(byId('incidents-count'))}"`)
+    if (textOf(byId('bar-incidents-count')) !== '2') throw new Error(`the count reads "${textOf(byId('bar-incidents-count'))}"`)
     const core = (await api.incidentsList('open', id.wa)).incidents.map((i) => i.id)
     if (core.join() !== a) throw new Error(`the core answers ${core.length} incidents of Client A`)
     await pick(id.wb)

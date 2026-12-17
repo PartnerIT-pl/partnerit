@@ -23,7 +23,7 @@ import { showView } from '../panels'
 import { services } from '../services'
 import { errorText } from '../text'
 import { useViewFlow } from '../view-flow'
-import { focusActiveTerminal } from '../workspace'
+import { returnFocus } from '../focus-return'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -160,8 +160,7 @@ function close(): void {
   const back = opener
   showView(null)
   requestAnimationFrame(() => {
-    if (back?.isConnected && back.offsetParent !== null) back.focus()
-    else focusActiveTerminal()
+    returnFocus(back)
   })
 }
 

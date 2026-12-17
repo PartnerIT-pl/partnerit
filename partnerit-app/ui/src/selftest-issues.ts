@@ -15,6 +15,7 @@ import { agentOf } from './services'
 import { app } from './state'
 import { issuesApi, type IssueRow } from './issues-api'
 import { byId, choose, fill, item, scopeSteps, shown, textOf, visible, type CallResult, type ScopeKit } from './selftest-scope-kit'
+import { pressTool } from './selftest-menu'
 import { closeTab } from './workspace'
 
 const SYSTEM = { one: 'Selftest orders', two: 'Selftest archive' }
@@ -246,7 +247,7 @@ export async function issuesCase(k: ScopeKit): Promise<void> {
     // What the prompt says to do, done by the agent through its own tools.
     const read = ok(await s.agentCall(tab, 'bd', { system: PREFIX.one, args: ['show', id.issue] }), 'bd show')
     if (!read.includes('ends soon')) throw new Error(`bd show answered ${read.slice(0, 300)}`)
-    byId('issues-entry')!.click()
+    pressTool('issues-entry')
     await waitFor('the view Issues', () => visible('issues-view'), 5000)
     await openIssue(id.issue)
     await status('open')

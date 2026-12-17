@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // The workspace: one thin top bar, the work area and a status bar.
-//   Top bar: the terminal tabs (a tablist) and, when they do not all fit, the list of all tabs; one toolbar in two
-//   groups, what opens a tab ("New terminal", "Start agent", "Connect") next to the tabs and, at the end, what opens
-//   beside or over the terminals (Approvals, Sessions, Audit, Incidents, Systems); the account menu. The last three
-//   tools are icons with their count below 90em, every tool below 70em; none of them ever goes into a menu. The tools stay where they are when tabs open or close: the tab strip gives way, not the tools. Only when
-//   the strip is down to its floor (the selected tab, readable) does the bar take two rows: the strip across the whole
-//   window, the tools and the account under it (views.css); no tool is cut.
+//   Top bar, in two parts (job-ybud): the terminal tabs (a tablist) in a recessed strip, with the list of all tabs when
+//   they do not all fit; and a tray of tools at the window's end. The tray has one menu with everything that opens a
+//   tab, a panel or a view, each with its shortcut and count. Beside the menu stands only what must be seen without
+//   opening it: held commands, sessions that wait for the person, open incidents, and the switch of workspaces. The
+//   account menu closes the bar. The tray stays at the end when tabs open or close: the tab strip gives way, not the
+//   tools. Only when the strip is down to its floor (the selected tab, readable) does the bar take two rows: the strip
+//   across the whole window, the tools and the account under it (views.css); no tool is cut.
 //   Work area: the start screen while no tab is open (StartScreen.vue); the terminals, or a main view (audit, incidents, issues, systems) over them, with one side panel at its end.
 //   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
 //   Status bar: a failed login renewal, the synchronisation indicator, the shortcut list.
@@ -23,7 +24,7 @@ import { agentEndText } from '../text'
 import { holdFrom, shortCommand, watchHoldEnds } from '../held-ends'
 import { notify, announce, toasts, withdraw } from '../notify'
 import { closeAgentStart, openSide, showView, side, toggleSide, toggleView, ui } from '../panels'
-import { installShortcuts, withKeys } from '../keyboard'
+import { installShortcuts, keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
 import AccountBar from './AccountBar.vue'
 import AgentStart from './AgentStart.vue'
@@ -64,6 +65,7 @@ import { askingOf } from '../ssh-questions'
 import { connectUi } from '../access'
 import { waitingKeys } from '../session-wait'
 import { delegated, heldByPerson, personRow, questionFor, type HandoverQuestion } from '../person-sessions'
+import { MENU_ID } from '../focus-return'
 import AccessEntryDialog from './AccessEntryDialog.vue'
 import AskAgentDialog from './AskAgentDialog.vue'
 import ConnectAddressDialog from './ConnectAddressDialog.vue'
@@ -212,7 +214,8 @@ useRoving(tablist, {
   },
 })
 // Not the items of the menu that the switch of workspaces opens: they have arrow keys of their own.
-useRoving(toolbar, { items: 'button:not([data-menu-item])', focusgroup: 'toolbar wrap' })
+// Tab comes to the menu first: the buttons beside it come and go.
+useRoving(toolbar, { items: 'button:not([data-menu-item])', focusgroup: 'toolbar wrap', current: () => document.getElementById(MENU_ID) })
 
 function select(tab: AnyTab): void {
   activate(tab.key)
@@ -317,7 +320,7 @@ function rowWidth(el: HTMLElement): number {
   const items = [...el.children].filter((c): c is HTMLElement => c instanceof HTMLElement && c.offsetWidth > 0 && getComputedStyle(c).position !== 'absolute')
   const gap = parseFloat(s.columnGap) || 0
   const own = (parseFloat(s.paddingLeft) || 0) + (parseFloat(s.paddingRight) || 0) + (parseFloat(s.borderLeftWidth) || 0) + (parseFloat(s.borderRightWidth) || 0)
-  return own + Math.max(0, items.length - 1) * gap + items.reduce((sum, c) => sum + (c.classList.contains('toolbar-group') ? rowWidth(c) : c.offsetWidth), 0)
+  return own + Math.max(0, items.length - 1) * gap + items.reduce((sum, c) => sum + c.offsetWidth, 0)
 }
 function settleBar(): void {
   const bar = topbar.value
@@ -329,7 +332,8 @@ function settleBar(): void {
   const gap = parseFloat(s.columnGap) || 0
   const account = bar.querySelector<HTMLElement>('.account')?.offsetWidth ?? 0
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-  const floor = Math.min(10 * rem, room / 2, strip.scrollWidth)
+  // The selected tab at its narrowest and, beside it, another one that can be read and pressed.
+  const floor = Math.min(16 * rem, room / 2, strip.scrollWidth)
   const others = rowWidth(tools) + account + 2 * gap
   // The list of tabs stands beside the strip as soon as the tabs do not all fit. A cramped bar has a whole row for them and
   // may not show the list, so there the question is whether they would fit on the single row: asked of the cramped row,
@@ -415,6 +419,64 @@ const incidentsTip = computed(() => {
   if (!n) return t('incidents.entry')
   return services.incidentsUrgent ? t('incidents.entryTipUrgent', { n, urgent: services.incidentsUrgent }) : t('incidents.entryTip', { n })
 })
+// ---- the menu of tools
+interface Tool {
+  /** The entry's test id, and the id of its shortcut (keyboard.ts). */
+  id: string
+  keys: string
+  icon: IconName
+  label: string
+  run: () => void
+  count?: number
+  countId?: string
+  /** What the count means, where the number alone does not say it. */
+  tip?: string
+  attention?: boolean
+  /** Whether the panel or the view is open; absent for what opens a tab or a dialog. */
+  open?: boolean
+}
+const toolMenu = ref<InstanceType<typeof MenuButton> | null>(null)
+const toolGroups = computed<{ title: string; tools: Tool[] }[]>(() => [
+  {
+    title: t('shell.create'),
+    tools: [
+      { id: 'new-terminal', keys: 'newTerminal', icon: 'plus', label: t('terminal.new'), run: () => openTab() },
+      { id: 'start-agent', keys: 'startAgent', icon: 'agent', label: t('agent.start.entry'), run: () => (ui.agentStartOpen = true) },
+      { id: 'connect-entry', keys: 'connect', icon: 'plug', label: t('shell.connect'), run: () => (connectUi.picker = true) },
+    ],
+  },
+  {
+    title: t('shell.panels'),
+    tools: [
+      { id: 'approvals-entry', keys: 'approvals', icon: 'shield', label: t('approvals.entry'), count: holds.value, countId: 'approvals-count', attention: holds.value > 0, open: services.panelOpen, run: () => toggleSide('approvals') },
+      // All sessions, or those that wait for the person when there are any.
+      { id: 'sessions-entry', keys: 'sessions', icon: 'sessions', label: t('sessions.entry'), count: waiting.value || remoteSessions().length, countId: 'sessions-count', tip: waiting.value ? sessionsTip.value : undefined, attention: waiting.value > 0, open: services.sessionsOpen, run: () => toggleSide('sessions') },
+      { id: 'audit-entry', keys: 'audit', icon: 'list', label: t('audit.entry'), open: audit.open, run: () => toggleView('audit') },
+      { id: 'incidents-entry', keys: 'incidents', icon: 'alertOctagon', label: t('incidents.entry'), count: services.incidents.open, countId: 'incidents-count', tip: services.incidents.open ? incidentsTip.value : undefined, attention: incidentsUrgent.value, open: inbox.open, run: () => toggleView('incidents') },
+      // No count: nothing here waits for the person, and the number of open issues is never nought for long.
+      { id: 'issues-entry', keys: 'issues', icon: 'issues', label: t('issues.entry'), open: issues.open, run: () => toggleView('issues') },
+      // The count is the new hosts that wait for a system and what agents added. It never has the attention colour and
+      // does not stand beside the menu: nothing stops and nothing is at risk while they wait, and a colour that is often
+      // on takes the meaning from the approvals and incidents (as incident-alert.ts).
+      { id: 'kb-entry', keys: 'knowledge', icon: 'layers', label: t('kb.entry'), count: systemsCount(), countId: 'kb-count', open: kb.open, run: () => toggleView('kb') },
+    ],
+  },
+])
+/** The menu closes first and gives the keyboard to its button, so that what the entry opens returns it there. */
+function runTool(tool: Tool): void {
+  toolMenu.value?.close()
+  tool.run()
+}
+// A button beside the menu leaves when nothing is counted any more. Had it the keyboard, the menu's button takes it.
+const besideMenu = computed(() => [holds.value > 0, waiting.value > 0, services.incidents.open > 0].join())
+watch(besideMenu, async () => {
+  const had = (document.activeElement as HTMLElement | null)?.closest('[data-beside-menu]')
+  await nextTick()
+  if (had && !had.isConnected) document.getElementById(MENU_ID)?.focus()
+  settleSoon()
+})
+watch(() => [holds.value, waiting.value, services.incidents.open].join(), settleSoon)
+
 /** The key of a hold's notification: hold ids are each core's own. */
 const holdKey = (h: { id: string; core?: string }) => `hold-${itemKey(h.core, h.id)}`
 
@@ -685,127 +747,92 @@ watch(
       </MenuButton>
       </div>
       <div ref="toolbar" class="toolbar" role="toolbar" :aria-label="t('shell.toolbar')" data-region="toolbar">
-        <div class="toolbar-group" role="group" :aria-label="t('shell.create')">
-          <button
-            v-tip="withKeys(t('terminal.new'), 'newTerminal')"
-            type="button"
-            class="btn tool btn-icon"
-            data-testid="new-terminal"
-            aria-keyshortcuts="Control+Shift+T"
-            @click="openTab()"
-          ><Icon name="plus" /><span class="visually-hidden">{{ t('terminal.new') }}</span></button>
-          <button
-            v-tip="withKeys(t('agent.start.entry'), 'startAgent')"
-            type="button"
-            class="btn tool"
-            data-testid="start-agent"
-            aria-keyshortcuts="Control+Shift+N"
-            aria-haspopup="dialog"
-            @click="ui.agentStartOpen = true"
-          >
-            <Icon name="agent" /><span class="tool-label">{{ t('agent.start.entry') }}</span>
-          </button>
-          <button
-            v-tip="withKeys(t('connect.picker.title'), 'connect')"
-            type="button"
-            class="btn tool"
-            data-testid="connect-entry"
-            aria-keyshortcuts="Control+Shift+O"
-            aria-haspopup="dialog"
-            @click="connectUi.picker = true"
-          >
-            <Icon name="plug" /><span class="tool-label">{{ t('shell.connect') }}</span>
-          </button>
-        </div>
-        <div class="toolbar-group toolbar-end" role="group" :aria-label="t('shell.panels')">
-          <button
-            v-tip="withKeys(t('approvals.entry'), 'approvals')"
-            type="button"
-            class="btn tool"
-            :data-attention="holds > 0"
-            :aria-expanded="services.panelOpen"
-            aria-controls="approvals-panel"
-            aria-keyshortcuts="Control+Shift+A"
-            data-testid="approvals-entry"
-            @click="toggleSide('approvals')"
-          >
-            <Icon :name="holds > 0 ? 'alert' : 'shield'" /><span class="tool-label">{{ t('approvals.entry') }}</span>
-            <span v-if="holds" class="count" data-testid="approvals-count">{{ holds }}</span>
-          </button>
-          <button
-            v-tip="withKeys(sessionsTip, 'sessions')"
-            type="button"
-            class="btn tool"
-            :data-attention="waiting > 0"
-            :aria-expanded="services.sessionsOpen"
-            aria-controls="sessions-panel"
-            aria-keyshortcuts="Control+Shift+S"
-            :aria-description="waiting ? sessionsTip : undefined"
-            data-testid="sessions-entry"
-            @click="toggleSide('sessions')"
-          >
-            <Icon :name="waiting ? 'message' : 'sessions'" /><span class="tool-label">{{ t('sessions.entry') }}</span>
-            <span v-if="waiting || remoteSessions().length" class="count" data-testid="sessions-count">{{ waiting || remoteSessions().length }}</span>
-          </button>
-          <!-- The switch of workspaces, then the views it narrows; the tools before it are never narrowed. -->
-          <WorkspaceSwitch />
-          <button
-            v-tip="withKeys(t('audit.entry'), 'audit')"
-            type="button"
-            class="btn tool tool-view"
-            :aria-expanded="audit.open"
-            aria-controls="audit-view"
-            aria-keyshortcuts="Control+Shift+L"
-            data-testid="audit-entry"
-            @click="toggleView('audit')"
-          >
-            <Icon name="list" /><span class="tool-label">{{ t('audit.entry') }}</span>
-          </button>
-          <button
-            v-tip="withKeys(incidentsTip, 'incidents')"
-            type="button"
-            class="btn tool tool-view"
-            :data-attention="incidentsUrgent"
-            :aria-description="services.incidents.open ? incidentsTip : undefined"
-            :aria-expanded="inbox.open"
-            aria-controls="incidents-view"
-            aria-keyshortcuts="Control+Shift+X"
-            data-testid="incidents-entry"
-            @click="toggleView('incidents')"
-          >
-            <Icon name="alertOctagon" /><span class="tool-label">{{ t('incidents.entry') }}</span>
-            <span v-if="services.incidents.open" class="count" data-testid="incidents-count">{{ services.incidents.open }}</span>
-          </button>
-          <!-- No count: nothing here waits for the person, and the number of open issues is never nought for long. -->
-          <button
-            v-tip="withKeys(t('issues.entry'), 'issues')"
-            type="button"
-            class="btn tool tool-view"
-            :aria-expanded="issues.open"
-            aria-controls="issues-view"
-            aria-keyshortcuts="Control+Shift+I"
-            data-testid="issues-entry"
-            @click="toggleView('issues')"
-          >
-            <Icon name="issues" /><span class="tool-label">{{ t('issues.entry') }}</span>
-          </button>
-          <!-- The systems and the knowledge base; the count is the new hosts that wait for a system and what agents added.
-               It never has the attention colour: nothing stops and nothing is at risk while they wait, and a colour that
-               is often on takes the meaning from the approvals and incidents beside it (as incident-alert.ts). -->
-          <button
-            v-tip="withKeys(t('kb.entry'), 'knowledge')"
-            type="button"
-            class="btn tool tool-view"
-            :aria-expanded="kb.open"
-            aria-controls="kb-view"
-            aria-keyshortcuts="Control+Shift+K"
-            data-testid="kb-entry"
-            @click="toggleView('kb')"
-          >
-            <Icon name="layers" /><span class="tool-label">{{ t('kb.entry') }}</span>
-            <span v-if="systemsCount()" class="count" data-testid="kb-count">{{ systemsCount() }}</span>
-          </button>
-        </div>
+        <!-- Each stands here only while it counts something; its entry in the menu is always there. -->
+        <button
+          v-if="holds"
+          v-tip="withKeys(t('approvals.entry'), 'approvals')"
+          type="button"
+          class="btn tool"
+          data-beside-menu
+          :data-attention="true"
+          :aria-expanded="services.panelOpen"
+          aria-controls="approvals-panel"
+          aria-keyshortcuts="Control+Shift+A"
+          data-testid="bar-approvals"
+          @click="toggleSide('approvals')"
+        >
+          <Icon name="alert" /><span class="tool-label">{{ t('approvals.entry') }}</span>
+          <span class="count" data-testid="bar-approvals-count">{{ holds }}</span>
+        </button>
+        <button
+          v-if="waiting"
+          v-tip="withKeys(sessionsTip, 'sessions')"
+          type="button"
+          class="btn tool"
+          data-beside-menu
+          :data-attention="true"
+          :aria-expanded="services.sessionsOpen"
+          aria-controls="sessions-panel"
+          aria-keyshortcuts="Control+Shift+S"
+          :aria-description="sessionsTip"
+          data-testid="bar-sessions"
+          @click="toggleSide('sessions')"
+        >
+          <Icon name="message" /><span class="tool-label">{{ t('sessions.entry') }}</span>
+          <span class="count" data-testid="bar-sessions-count">{{ waiting }}</span>
+        </button>
+        <!-- The switch narrows the views, never the approvals, the sessions or a count. -->
+        <WorkspaceSwitch />
+        <button
+          v-if="services.incidents.open"
+          v-tip="withKeys(incidentsTip, 'incidents')"
+          type="button"
+          class="btn tool tool-view"
+          data-beside-menu
+          :data-attention="incidentsUrgent"
+          :aria-expanded="inbox.open"
+          aria-controls="incidents-view"
+          aria-keyshortcuts="Control+Shift+X"
+          :aria-description="incidentsTip"
+          data-testid="bar-incidents"
+          @click="toggleView('incidents')"
+        >
+          <Icon name="alertOctagon" /><span class="tool-label">{{ t('incidents.entry') }}</span>
+          <span class="count" data-testid="bar-incidents-count">{{ services.incidents.open }}</span>
+        </button>
+        <MenuButton
+          ref="toolMenu"
+          :tip="t('shell.menuTip')"
+          :button-id="MENU_ID"
+          button-class="btn tool"
+          button-testid="bar-menu"
+          menu-testid="bar-menu-items"
+          menu-class="tool-menu"
+          :button-attrs="{ 'data-region-entry': '' }"
+        >
+          <template #button><Icon name="menu" /><span>{{ t('shell.menu') }}</span></template>
+          <div v-for="(group, i) in toolGroups" :key="i" role="group" :aria-label="group.title">
+            <hr v-if="i" aria-hidden="true" class="menu-rule" />
+            <div class="menu-title" aria-hidden="true">{{ group.title }}</div>
+            <button
+              v-for="tool in group.tools"
+              :key="tool.id"
+              type="button"
+              class="menu-item"
+              data-menu-item
+              :role="tool.open === undefined ? 'menuitem' : 'menuitemcheckbox'"
+              :aria-checked="tool.open"
+              :aria-description="tool.tip"
+              :data-attention="tool.attention || undefined"
+              :data-testid="tool.id"
+              @click="runTool(tool)"
+            >
+              <Icon :name="tool.icon" /><span class="menu-label">{{ tool.label }}</span>
+              <span v-if="tool.count" class="count" :data-testid="tool.countId">{{ tool.count }}</span>
+              <span class="menu-keys" aria-hidden="true">{{ keysOf(tool.keys) }}</span>
+            </button>
+          </div>
+        </MenuButton>
       </div>
       <AccountBar />
     </header>

@@ -12,7 +12,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
-import { pressInRowMenu } from './selftest-menu'
+import { pressInRowMenu, pressTool } from './selftest-menu'
 
 interface CallResult {
   text: string
@@ -91,7 +91,7 @@ export async function rdpCase(k: RdpKit): Promise<void> {
   })
 
   await step('the sessions panel shows the RDP session with its kind, host, desktop size and holder', async () => {
-    byId('sessions-entry')!.click()
+    pressTool('sessions-entry')
     const r = await waitFor('the RDP row', () => row(), 30000)
     name = r.dataset.name ?? ''
     await waitFor('the holder of the row', () => inRow('session-holder')?.dataset.kind === 'selftest', 10000)

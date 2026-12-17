@@ -1408,6 +1408,8 @@
     "copyCommand": "Copy the command {command}"
   },
   "shell": {
+    "menu": "Menu",
+    "menuTip": "Menu: new tab, panels and views",
     "tabs": "Terminals",
     "toolbar": "Tools",
     "notifications": "Notifications",

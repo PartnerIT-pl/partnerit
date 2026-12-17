@@ -47,7 +47,7 @@
 //   asker=conversation    the question names an agent conversation whose tab is not open: the workspace dialog
 //   dialog=settings|mode-confirm|mode-restarting  the settings, the question before a change of the work mode, and
 //                         what is shown after the confirmation (also with screen=login)
-//   menu=account
+//   menu=account|tools
 //   incact=details|confirm|dismiss  with view=incidents: the first incident that is a secret unfolded, or decided so
 //   increfuse=1           every decision on an incident is refused
 //   toast=hold|incident|sync|notice
@@ -59,6 +59,7 @@
 //   ended=1               five commands that no longer wait for approval, one of each way to end (`approvals_ended`)
 //   tabs=many             eight more terminals, to see the tab strip overflow
 //   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
+//   tabs=crowd            those and eight more terminals: more than fit at any width
 //   tabs=long             three tabs and one more with a long session name: longtab=web (default)|rdp|vnc|view|ssh
 //   tabset=shell,claude,claude-long,copilot,view,web  exactly these tabs, in this order, in place of the four the workspace opens
 //                         with (claude-long, web: with a long name); a kind may come more than once
@@ -1489,7 +1490,7 @@ async function workspaceScenario(): Promise<void> {
     openAgentTab(thirdCli, '~/projects/demo-infra')
     openSessionTab('ssh-2')
   }
-  if (q.get('tabs') === 'many') for (let i = 0; i < 8; i++) openTab()
+  if (q.get('tabs') === 'many' || q.get('tabs') === 'crowd') for (let i = 0; i < 8; i++) openTab()
   if (q.get('coretabs') === '1') {
     // Tabs opened while the other core was active: they keep it.
     const other = coresList.active === F.coreWss.id ? 'local' : F.coreWss.id
@@ -1500,7 +1501,7 @@ async function workspaceScenario(): Promise<void> {
     openDesktopTab('ai-win-app01', 'rdp', other)
     setShownCore(shown)
   }
-  if (q.get('tabs') === 'mixed') {
+  if (q.get('tabs') === 'mixed' || q.get('tabs') === 'crowd') {
     // Every kind of tab, with long titles, in the order a working day opens them.
     openDesktopTab('ai-win-app01', 'rdp')
     openTab()
@@ -1683,6 +1684,10 @@ async function workspaceScenario(): Promise<void> {
   if (q.get('tablist') === '1') {
     await until(() => document.querySelector('[data-testid=tab-list]'))
     document.querySelector<HTMLButtonElement>('[data-testid=tab-list]')?.click()
+  }
+  if (q.get('menu') === 'tools') {
+    await until(() => document.querySelector('[data-testid=bar-menu]'))
+    document.querySelector<HTMLButtonElement>('[data-testid=bar-menu]')?.click()
   }
   if (q.get('menu') === 'account') {
     await until(() => document.getElementById('account-trigger'))

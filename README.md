@@ -321,7 +321,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Approval gate | holds a risky command, measures its impact read-only, Refuse or Approve | works on Linux for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools, which are in progress |
 | Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to decide (and to undo), a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
 | Audit view | what the agents and PartnerIT did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
-| Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; what waits for you stands first, with the agent that asks and what it needs, and the button in the top bar counts it, or all sessions when nothing waits | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
+| Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; what waits for you stands first, with the agent that asks and what it needs, and a button beside the menu in the top bar counts it; the menu counts all sessions when nothing waits | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC, directly or through an SSH tunnel | in progress: tested against TigerVNC only |
 | `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet |
@@ -502,7 +502,7 @@ the core runs. Closing the window ends nothing: the core keeps its terminals, se
 <details>
 <summary><b>Agents</b>: launch, your own configuration, what stays out</summary>
 
-"Start agent" (Ctrl+Shift+N) starts the CLI in a new tab, with PartnerIT's MCP
+"Start agent" (in the menu of the top bar, or Ctrl+Shift+N) starts the CLI in a new tab, with PartnerIT's MCP
 server on a private socket and a launch directory with hooks, instructions and deny rules. The CLI starts
 `partnerit-core mcp-bridge` as its MCP server and `partnerit-core hook-bridge` as its hook command. Each agent tab
 is named after its folder, shows whether the launch is guarded and says plainly when it is not. The window remembers for
@@ -924,6 +924,12 @@ driver drops it, the terminal goes on with a plainer drawing, in which the edges
 Letters that are jagged in the whole window, on a Windows you reach through a remote desktop, can also mean that the
 connection has font smoothing switched off: switch it on in the remote desktop client (in Remote Desktop Connection:
 Experience, Font smoothing) and connect again.
+
+The top bar has the tabs and, at its end, **Menu** with everything else: a new terminal, Start agent, Connect, and the
+panels and views (Approvals, Sessions, Audit, Incidents, Issues, Systems), each with its shortcut and its count. Beside
+the menu stands only what you should see without opening it: held commands, sessions that wait for you, open incidents
+and, when there are workspaces, their switch. From a terminal, Ctrl+Shift+F6 goes back through the window to the menu:
+twice, or three times with a side panel open. Enter opens it.
 
 A terminal keeps its own keys: Tab, Escape, the function keys and every Ctrl or Alt combination go to the program in
 it. The window takes only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down and Ctrl+F6.

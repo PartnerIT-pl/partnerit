@@ -1646,21 +1646,19 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Two parts (job-ybud): the tabs lie in a recessed strip and fill its height; the tools stand in a tray of the window's own
+   background behind a line, at the end whatever the tabs do. Both are centred, so their texts share one line. */
 .topbar {
   display: flex;
-  align-items: flex-end;
-  gap: var(--space-1);
   min-inline-size: 0;
-  padding-inline-end: var(--space-1);
   border-block-end: var(--border-width) solid var(--border);
-  background: var(--bg);
+  background: var(--surface-3);
 }
 
 /* The strip and, beside it when the tabs do not all fit, the list of tabs. */
 .tabs-area {
   display: flex;
   flex: 0 1 auto;
-  align-items: flex-end;
   min-inline-size: 0;
 }
 
@@ -1672,8 +1670,8 @@
 }
 
 /* Who gives way when the bar is short of room (css-layout, intrinsic sizing): first the tab strip, which scrolls;
-   once it is down to its floor (the selected tab readable with its icon, mark and close button: 10rem, so it grows
-   with the text, never more than half the bar or more than the tabs need), the window marks the bar cramped
+   once it is down to its floor (the selected tab readable with its icon, mark and close button, 10rem, and another tab
+   beside it: 16rem, so it grows with the text, never more than half the bar or more than the tabs need), the window marks the bar cramped
    (TerminalWorkspace.vue). Flex shrink factors cannot give the strip priority (the toolbar would always shrink by a
    fraction of a pixel and wrap), so the floor is measured.
    A cramped bar has two rows (job-4l7): the tab strip on the first, across the whole window, and the tools with the
@@ -1683,13 +1681,11 @@
    interactive content). The strip then ends at a line of its own, and the selected tab stands on it. */
 .topbar[data-cramped='true'] {
   flex-wrap: wrap;
-  align-items: center;
 }
 
 .topbar[data-cramped='true'] .tabs-area {
   box-sizing: border-box;
   flex: 1 0 100%;
-  align-self: stretch;
   border-block-end: var(--border-width) solid var(--border);
 }
 
@@ -1703,21 +1699,14 @@
   padding-block-end: 0;
 }
 
-.topbar[data-cramped='true'] .toolbar {
-  flex: 1 1 0;
-  min-inline-size: 0;
-  padding-inline-start: var(--space-1);
-}
-
-/* A cramped bar lays its tools out as one line of text that may break between any two tools (job-osn). As flex items
-   the groups wrapped as blocks: the second group went whole to a row of its own and wrapped there again, three rows
-   of tools at 200 % text in an 800x600 window, where two rows hold them all. The groups keep their elements, roles and
-   names; only their boxes become inline, and the DOM order stays the reading and the focus order (css-layout: no
-   visual reordering of interactive content). The second group keeps its start padding, so the groups stay told apart
-   where they share a row. The width the tools need is measured the same way in either
-   layout (TerminalWorkspace.vue), so the bar does not flip between the two. */
+/* A cramped bar lays its tools out as one line of text that may break between any two of them (job-osn). The width the
+   tools need is measured the same way in either layout (TerminalWorkspace.vue), so the bar does not flip between the two. */
 .topbar[data-cramped='true'] .toolbar {
   display: block;
+  flex: 1 1 0;
+  margin-inline-start: 0;
+  padding-inline-start: var(--space-1);
+  border-inline-start: 0;
   /* The lines are as tall as the tools; no strut of text adds to them. */
   line-height: 0;
 }
@@ -1727,21 +1716,16 @@
   line-height: var(--leading);
 }
 
-.topbar[data-cramped='true'] .toolbar-group {
-  display: inline;
-}
-
-/* Narrower here, so the eight icons with three counts share one row at 200 % text in an 800x600 window. */
-.topbar[data-cramped='true'] .toolbar-end {
-  padding-inline-start: var(--space-1);
-}
-
 .topbar[data-cramped='true'] .toolbar .tool {
   margin-block: calc(var(--space-1) / 2);
   margin-inline-end: var(--space-1);
   vertical-align: middle;
 }
 
+/* A menu's button stands in the line as the plain buttons do. */
+.topbar[data-cramped='true'] .menu-anchor {
+  vertical-align: middle;
+}
 
 /* In a cramped bar the selected tab's mark keeps its icon only, as the other tabs do, so its title stays readable;
    the words stay in the tab's accessible name. */
@@ -1804,19 +1788,19 @@
 }
 
 .topbar .toolbar {
-  flex: 1 0 auto;
-  align-self: center;
-  padding-block: var(--space-1);
-}
-
-.topbar .toolbar-end {
+  flex: none;
   margin-inline-start: auto;
-  padding-inline-start: var(--space-3);
+  padding-block: var(--space-1);
+  padding-inline: var(--space-2) var(--space-1);
+  border-inline-start: var(--border-width) solid var(--border-strong);
+  background: var(--bg);
 }
 
 .account {
   flex: none;
-  align-self: center;
+  align-items: center;
+  padding-inline-end: var(--space-1);
+  background: var(--bg);
 }
 
 .account-trigger {

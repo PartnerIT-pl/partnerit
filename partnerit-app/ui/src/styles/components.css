@@ -203,28 +203,13 @@
   color: var(--accent);
 }
 
-/* ---- toolbar (ui-components/toolbar): one tab stop, arrows move; groups are told apart by their place in the bar */
+/* ---- toolbar (ui-components/toolbar): one tab stop, arrows move */
 .toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   min-inline-size: 0;
-}
-
-/* A bar too narrow for its tools wraps them onto another row rather than cut one off; the arrow keys follow the DOM
-   order, which is the reading order of the rows. */
-.toolbar-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.toolbar-separator {
-  align-self: stretch;
-  margin-block: var(--space-2);
-  border-inline-start: var(--border-width) solid var(--border);
 }
 
 .tool {
@@ -262,10 +247,7 @@
 .tabstrip {
   display: flex;
   flex: 0 1 auto;
-  align-items: flex-end;
-  gap: 1px;
   min-inline-size: 0;
-  padding-inline-start: var(--space-1);
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-inline: contain;
@@ -334,12 +316,19 @@
      minimum that keeps the icon and truncates the label, scroll past that). */
   min-inline-size: 5.5rem;
   max-inline-size: 15rem;
-  margin-block-start: var(--space-1);
-  border: var(--border-width) solid transparent;
-  border-block-end: 0;
-  border-start-start-radius: var(--radius-md);
-  border-start-end-radius: var(--radius-md);
+  /* As high as the bar, so its text is centred on one line with the tools' (job-ybud). */
+  border: solid transparent;
+  border-width: 0 var(--border-width);
   color: var(--text-muted);
+}
+
+/* Two tabs that are not selected are told apart by a short line; the strip's own end needs none. */
+.tab:not([data-selected='true'], :last-child, :has(+ .tab[data-selected='true']))::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: calc(-1 * var(--border-width));
+  inset-block: 25%;
+  border-inline-end: var(--border-width) solid var(--border-strong);
 }
 
 /* A tab that carries a state mark gives up width only as far as a tab without one, so the start of its title stays
@@ -350,14 +339,14 @@
 
 @media (hover: hover) {
   .tab:hover {
-    background: var(--surface-3);
+    background: var(--surface-2);
     color: var(--text);
   }
 }
 
 /* The selected tab is as wide as its content (it does not shrink with the others), up to a cap: 20rem, and where the bar
    has little room for the strip 70 % of that room, so the other tabs stay reachable beside it whatever its session is
-   called. Never less than 10rem (the strip's floor, views.css), where its icon, mark and close button fit. Past the cap
+   called. Never less than 10rem, where its icon, mark and close button fit. Past the cap
    the title is cut, not they. `--strip-room` is measured (TerminalWorkspace.vue): a percentage here would count as no
    cap while the strip takes the width of its tabs, and leave the difference empty after the last one (job-ybud). */
 .tab[data-selected='true'] {
@@ -385,10 +374,8 @@
   content: '';
   position: absolute;
   inset-inline: -1px;
-  inset-block-start: -1px;
+  inset-block-start: 0;
   border-block-start: 2px solid var(--accent);
-  border-start-start-radius: var(--radius-md);
-  border-start-end-radius: var(--radius-md);
 }
 
 .tab-button {
@@ -526,7 +513,7 @@
   inset-inline-end: var(--space-1);
   margin-block: auto;
   margin-inline-end: 0;
-  background: var(--surface-3);
+  background: var(--surface-2);
   visibility: hidden;
 }
 
@@ -987,6 +974,37 @@
 .menu-item:hover,
 .menu-item:focus-visible {
   background: var(--surface-3);
+}
+
+/* The menu of tools (TerminalWorkspace.vue): a name over each group, the count after the label, the shortcut at the end. */
+.menu-title {
+  padding: var(--space-1) var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+/* Where the window is too short for it (200 % text in an 800x600 window), the menu scrolls. */
+.tool-menu {
+  max-block-size: min(40rem, 80%);
+  overflow-y: auto;
+}
+
+/* The panel or the view that is open. */
+.tool-menu .menu-item[aria-checked='true'] {
+  background: var(--accent-soft);
+  font-weight: var(--weight-strong);
+}
+
+.tool-menu .menu-item[aria-checked='true'] .menu-keys {
+  font-weight: 400;
+}
+
+.tool-menu .menu-item:is(:hover, :focus-visible) {
+  background: var(--surface-3);
+}
+
+.tool-menu .menu-item[data-attention='true'] {
+  color: var(--warning);
 }
 
 .menu-item .menu-keys {
@@ -1684,8 +1702,8 @@ input[type='checkbox'] {
   margin: 0;
 }
 
-/* Below 1440 px (at 100 % text) the three views that are looked up less often are icons with their count, so the tabs get
-   the room; their name stays in the tooltip and for assistive technology. They never go into a menu. */
+/* Below 1440 px (at 100 % text) Incidents and the switch of workspaces at "All" are an icon (with the count), so the tabs
+   get the room; their name stays in the tooltip and for assistive technology. */
 @media (max-width: 89.99em) {
   .tool-view .tool-label {
     position: absolute;
@@ -1725,6 +1743,15 @@ input[type='checkbox'] {
 }
 
 @media (forced-colors: active) {
+  /* Transparent borders are drawn here: one line between two tabs, not three. */
+  .tab {
+    border-inline-start-width: 0;
+  }
+
+  .tab::after {
+    display: none;
+  }
+
   .tab[data-selected='true']::before {
     border-block-start-color: Highlight;
   }

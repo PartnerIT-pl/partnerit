@@ -109,7 +109,7 @@ function enter(r: Region): boolean {
     return Boolean(heading) && side() !== null
   }
   const target =
-    root.querySelector<HTMLElement>('[aria-selected=true]') ??
+    root.querySelector<HTMLElement>('[aria-selected=true], [data-region-entry]') ??
     root.querySelector<HTMLElement>('[tabindex="0"]') ??
     root.querySelector<HTMLElement>('button, [tabindex]')
   if (!visible(target)) return false

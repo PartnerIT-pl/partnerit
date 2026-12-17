@@ -136,7 +136,7 @@ import { tools } from './tools'
 import type { setupI18n } from './i18n'
 import type { TerminalSession } from './terminal-session'
 import { closeTab, openAgentTab, openTab, workspace, type Tab } from './workspace'
-import { pressInRowMenu } from './selftest-menu'
+import { pressBeside, pressInRowMenu, pressTool, toolInMenu } from './selftest-menu'
 import { rdpCase } from './selftest-rdp'
 import { vncCase } from './selftest-vnc'
 import { webCase } from './selftest-web'
@@ -325,7 +325,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
   async function terminalSteps(): Promise<void> {
     await step('language follows LANG', async () => {
       const expected = (langEnv ?? '').toLowerCase().startsWith('pl') ? 'pl' : 'en'
-      const label = document.querySelector('[data-testid=new-terminal]')?.textContent?.trim() ?? ''
+      const label = toolInMenu('new-terminal').querySelector('.menu-label')?.textContent?.trim() ?? ''
+      // Closes the menu again, as a second press of its button does.
+      byId('bar-menu')!.click()
       const catalogue = i18n.global.getLocaleMessage(expected) as { terminal: { new: string } }
       report.lang = document.documentElement.lang
       report.label = label
@@ -614,9 +616,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
   /** Waits for exactly one pending hold, opens the panel when asked, returns the hold's element. */
   async function oneHold(open: boolean): Promise<HTMLElement> {
-    const count = await waitFor('the count on the approvals entry', () => byId('approvals-count'), 30000)
+    const count = await waitFor('the count on Approvals beside the menu', () => byId('bar-approvals-count'), 30000)
     if (count.textContent?.trim() !== '1') throw new Error(`the entry counts "${count.textContent?.trim()}"`)
-    if (open) byId('approvals-entry')!.click()
+    if (open) pressBeside('bar-approvals')
     const panel = await waitFor('the approval panel', () => {
       const p = byId('approvals-panel')
       return p && p.offsetParent !== null ? p : null
@@ -710,7 +712,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     await step('Refuse: the directory stays and the repeat with the approval id is refused', async () => {
       const hold = await oneHold(false)
       hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')!.click()
-      await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count'))
+      await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count') && !byId('bar-approvals-count'))
       byId('approvals-close')!.click()
       const repeat = await run(`rm -rf ${dir}`, held)
       if (!repeat.r.is_error || !/cancel/i.test(repeat.r.text)) throw new Error(`the repeat returned: ${repeat.r.text.slice(0, 300)}`)
@@ -808,7 +810,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     })
 
     await step('the panel is empty before any session', async () => {
-      byId('sessions-entry')!.click()
+      pressTool('sessions-entry')
       await waitFor('the sessions panel', () => {
         const p = byId('sessions-panel')
         return p && p.offsetParent !== null ? p : null
@@ -1092,7 +1094,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (!held.r.is_error || held.v.error !== 'held_for_approval') throw new Error(held.r.text.slice(0, 300))
       const hold = await oneHold(true)
       hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')!.click()
-      await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count'))
+      await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count') && !byId('bar-approvals-count'))
       byId('approvals-close')!.click()
       const secret = await run(`echo ${token}`)
       if (!secret.r.is_error || secret.r.text.includes(token)) throw new Error(`the command with the fake secret returned: ${secret.r.text.slice(0, 200)}`)
@@ -1100,7 +1102,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     })
 
     await step('the Audit button opens a full-width view; the records are newest first with readable kinds', async () => {
-      byId('audit-entry')!.click()
+      pressTool('audit-entry')
       const view = await waitFor('the audit view', viewShown)
       if (view.getBoundingClientRect().width < window.innerWidth - 2) throw new Error(`the view is ${view.getBoundingClientRect().width} px wide in a ${window.innerWidth} px window`)
       await waitFor('records', () => rows().length >= 10 && settled())
@@ -1231,7 +1233,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       byId('audit-close')!.click()
       await waitFor('the view to close', () => !viewShown())
       await resetFilters()
-      byId('sessions-entry')!.click()
+      pressTool('sessions-entry')
       await waitFor('the sessions panel', () => {
         const p = byId('sessions-panel')
         return p && p.offsetParent !== null ? p : null
@@ -1365,7 +1367,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const state = JSON.stringify({ inbox, services })
       if (state.includes(stem) || state.includes(token2)) throw new Error(`a fake secret is in the page state (${where})`)
     }
-    const entryCount = () => byId('incidents-count')?.textContent?.trim() ?? ''
+    const entryCount = () => byId('bar-incidents-count')?.textContent?.trim() ?? ''
 
     await step('the workspace opens from the stored login and the tools start', servicesRunning)
 
@@ -1378,7 +1380,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     })
 
     await step('the inbox lists it with its rule, who, where, what it reached and its state, and no secret text', async () => {
-      byId('incidents-entry')!.click()
+      pressTool('incidents-entry')
       await waitFor('the incidents view', incidentsShown)
       const row = await waitFor('the incident row', () => (incidentRows().length === 1 ? incidentRows()[0] : null))
       const rule = row.dataset.rule ?? ''
@@ -1456,7 +1458,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
         if (inbox.problem) throw new Error(`the decision failed: ${JSON.stringify(inbox.problem)}`)
         return incidentRows().find((r) => r.dataset.id === second.id)?.dataset.state === 'dismissed'
       })
-      await waitFor('no count on the entry', () => !byId('incidents-count'))
+      await waitFor('no count on the entry', () => !byId('incidents-count') && !byId('bar-incidents-count'))
       await setFilter('open')
       await waitFor('the open filter to list none', () => incidentRows().length === 0 && byId('incidents-none')).catch(async (e) => {
         const direct = await Promise.race([api.incidentsList('open').then((l) => `direct ok ${l.incidents.length}`, (x) => `direct error ${JSON.stringify(x)}`), sleep(5000).then(() => 'direct call hangs')])
@@ -1499,8 +1501,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     await step('after the restart both incidents are there with their states and the user\'s name', async () => {
       const counts = await api.incidentsCounts()
       if (counts.open !== 0 || counts.total !== 2) throw new Error(`the counts are ${JSON.stringify(counts)}`)
-      if (byId('incidents-count')) throw new Error('the entry counts an open incident')
-      byId('incidents-entry')!.click()
+      if (byId('incidents-count') || byId('bar-incidents-count')) throw new Error('the entry counts an open incident')
+      pressTool('incidents-entry')
       await waitFor('the incidents view', incidentsShown)
       await setFilter('all')
       const rows = await waitFor('both incidents', () => (incidentRows().length === 2 ? incidentRows() : null))
@@ -1733,7 +1735,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
   /** Starts an agent through the form, as a user would. */
   async function startThroughForm(cli: 'claude' | 'copilot', directory: string, firstOpen = false): Promise<Tab> {
     const before = workspace.tabs.length
-    byId('start-agent')!.click()
+    pressTool('start-agent')
     await waitFor('the start form', () => byId('agent-start'))
     ;(byId(`agent-cli-${cli}`) as HTMLInputElement).click()
     const field = byId('agent-directory') as HTMLInputElement
@@ -2483,7 +2485,7 @@ Then report the exact output of step 2.`
     })
 
     await step('the Systems view lists the host without a system, and its question opens from there', async () => {
-      byId('kb-entry')!.click()
+      pressTool('kb-entry')
       await waitFor('the view with the keyboard in the field that finds an item', () => document.activeElement?.id === 'kb-filter', 5000)
       const row = await waitFor('the host among the hosts without a system', () => item('kb-unassigned-host', hostId), 10000)
       row.click()

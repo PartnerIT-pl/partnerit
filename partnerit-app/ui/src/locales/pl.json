@@ -1408,6 +1408,8 @@
     "copyCommand": "Kopiuj polecenie {command}"
   },
   "shell": {
+    "menu": "Menu",
+    "menuTip": "Menu: nowa karta, panele i widoki",
     "tabs": "Terminale",
     "toolbar": "Narzędzia",
     "notifications": "Powiadomienia",

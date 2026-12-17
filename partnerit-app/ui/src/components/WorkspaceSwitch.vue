@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The switch of workspaces in the top bar (workspace-scope.ts): one workspace with what is inside it, or "All". It stands
-// at the head of the views it narrows (audit, incidents, issues, systems) and not among the tabs, the approvals and the
-// sessions, which it never narrows. Without workspaces it is not there at all.
+// beside the menu of tools, whose views it narrows (audit, incidents, issues, systems); the tabs, the approvals, the
+// sessions and every count are never narrowed. Without workspaces it is not there at all.
 //
 // While something is narrowed, the button has the workspace's name at every width and the colour of what is chosen, so a
 // shorter list is never a surprise; each narrowed view says it once more in its own line (WorkspaceScopeLine.vue). At

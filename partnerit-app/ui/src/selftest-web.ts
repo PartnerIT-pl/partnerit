@@ -32,7 +32,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError, type WebTabs } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
-import { pressInRowMenu } from './selftest-menu'
+import { pressBeside, pressInRowMenu, pressTool } from './selftest-menu'
 
 interface CallResult {
   text: string
@@ -137,7 +137,7 @@ export async function webCase(k: WebKit): Promise<void> {
   })
 
   await step('the sessions panel shows the web row: its page, purpose, tabs, state and holder', async () => {
-    byId('sessions-entry')!.click()
+    pressTool('sessions-entry')
     await waitFor('the web row', () => row(), 30000)
     await waitFor('the holder of the row', () => inRow('session-holder')?.dataset.kind === 'selftest', 10000)
     await waitFor('the row to show the login page', () => inRow('session-page-url')?.textContent?.includes('/login'), 15000)
@@ -565,9 +565,9 @@ export async function webCase(k: WebKit): Promise<void> {
   }
   /** The one pending hold in the approval panel, opened from its entry. */
   async function webHold(): Promise<HTMLElement> {
-    const count = await waitFor('the count on the approvals entry', () => byId('approvals-count'), 30000)
+    const count = await waitFor('the count on Approvals beside the menu', () => byId('bar-approvals-count'), 30000)
     if (count.textContent?.trim() !== '1') throw new Error(`the entry counts "${count.textContent?.trim()}"`)
-    byId('approvals-entry')!.click()
+    pressBeside('bar-approvals')
     const panel = await waitFor('the approval panel', () => {
       const p = byId('approvals-panel')
       return p && p.offsetParent !== null ? p : null
@@ -613,7 +613,7 @@ export async function webCase(k: WebKit): Promise<void> {
     const id = heldId
     const hold = await waitFor('the hold', () => document.querySelector<HTMLElement>(`[data-testid=hold][data-id="${id}"]`), 5000)
     hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')!.click()
-    await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count'), 10000)
+    await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count') && !byId('bar-approvals-count'), 10000)
     byId('approvals-close')!.click()
     const repeat = await call('tmux_web_click', { session: name, reference: deleteRef, approval: id })
     if (!repeat.is_error) throw new Error(`the repeat after Refuse ran: ${repeat.text.slice(0, 300)}`)
@@ -631,7 +631,7 @@ export async function webCase(k: WebKit): Promise<void> {
     const hold = await webHold()
     await checkWebHold(hold)
     hold.querySelector<HTMLButtonElement>('[data-testid=hold-approve]')!.click()
-    await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count'), 10000)
+    await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count') && !byId('bar-approvals-count'), 10000)
     byId('approvals-close')!.click()
     const repeat = await call('tmux_web_click', { session: name, reference: deleteRef, approval: id })
     if (repeat.is_error) throw new Error(`the approved repeat failed: ${repeat.text.slice(0, 400)}`)
@@ -644,7 +644,7 @@ export async function webCase(k: WebKit): Promise<void> {
 
   await step('Disconnect, confirmed, ends the session: the page says why in words and the row leaves', async () => {
     // The approvals took the place of the sessions panel and were closed: the row is in view again only when it is opened.
-    if (!byId('sessions-panel')?.getClientRects().length) byId('sessions-entry')!.click()
+    if (!byId('sessions-panel')?.getClientRects().length) pressTool('sessions-entry')
     await waitFor('the row in the sessions panel', () => row()?.getClientRects().length, 5000)
     pressInRowMenu(row(), 'session-disconnect')
     await waitFor('the confirmation', () => byId('confirm-disconnect'), 5000)

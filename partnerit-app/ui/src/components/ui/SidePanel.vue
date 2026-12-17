@@ -5,7 +5,7 @@
 // keyboard goes back to where it came from, or to the terminal. It stays in the DOM while closed (v-show).
 import { nextTick, ref, watch } from 'vue'
 import Icon from './Icon.vue'
-import { focusActiveTerminal } from '../../workspace'
+import { returnFocus } from '../../focus-return'
 
 const props = withDefaults(
   defineProps<{
@@ -42,8 +42,7 @@ watch(
       const back = opener
       opener = null
       await nextTick()
-      if (back?.isConnected && back.getClientRects().length && !back.closest('.xterm')) back.focus()
-      else focusActiveTerminal()
+      returnFocus(back)
     }
   },
 )

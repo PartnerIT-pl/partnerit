@@ -26,7 +26,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { asApiError } from './api'
 import { services } from './services'
 import { closeTab, workspace } from './workspace'
-import { pressInRowMenu } from './selftest-menu'
+import { pressInRowMenu, pressTool } from './selftest-menu'
 
 interface CallResult {
   text: string
@@ -122,7 +122,7 @@ export async function directCase(k: DirectKit): Promise<void> {
   }
 
   async function openSystems(): Promise<void> {
-    if (!shown(byId('kb-view'))) byId('kb-entry')!.click()
+    if (!shown(byId('kb-view'))) pressTool('kb-entry')
     await waitFor('the Systems view', () => shown(byId('kb-view')), 10000)
   }
   async function showHost(): Promise<HTMLElement> {
@@ -154,7 +154,7 @@ export async function directCase(k: DirectKit): Promise<void> {
     const row = await waitFor(`the ${protocol} entry`, () => entryOf(protocol, port), 5000)
     // A person comes from a button, which gets the keyboard back when the form closes; the question must still take it
     // (job-g1m9: with a known host key it can appear before the terminal has started).
-    byId('connect-entry')?.focus()
+    byId('bar-menu')!.focus()
     ;(row.querySelector('[data-testid=access-connect]') as HTMLButtonElement).click()
     return connectDialogReady(protocol, port)
   }
@@ -185,7 +185,7 @@ export async function directCase(k: DirectKit): Promise<void> {
   const sessionRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid=session-row][data-kind=${kind}]`)
   const inRow = (kind: string, id: string) => sessionRow(kind)?.querySelector<HTMLElement>(`[data-testid=${id}]`) ?? null
   const openSessions = async () => {
-    if (!shown(byId('sessions-panel'))) byId('sessions-entry')!.click()
+    if (!shown(byId('sessions-panel'))) pressTool('sessions-entry')
     await waitFor('the sessions panel', () => shown(byId('sessions-panel')), 5000)
   }
 
@@ -271,7 +271,7 @@ export async function directCase(k: DirectKit): Promise<void> {
 
   /** Types an address no recorded host has into the picker and takes the row that offers it. */
   async function typeAddress(text: string): Promise<void> {
-    if (shown(byId('kb-view'))) byId('kb-entry')!.click()
+    if (shown(byId('kb-view'))) pressTool('kb-entry')
     await waitFor('the Systems view to be closed', () => !shown(byId('kb-view')), 5000)
     shortcut('KeyO', 'O')
     await waitFor('the picker', () => byId('picker-query'), 5000)
@@ -363,7 +363,7 @@ export async function directCase(k: DirectKit): Promise<void> {
 
   await step('Ctrl+Shift+O opens the picker; choosing the host opens its connection dialog; Connect on the RDP way opens the desktop', async () => {
     // The Systems view closed with the connection; the shortcut from the terminal opens the picker.
-    if (shown(byId('kb-view'))) byId('kb-entry')!.click()
+    if (shown(byId('kb-view'))) pressTool('kb-entry')
     await waitFor('the Systems view to be closed', () => !shown(byId('kb-view')), 5000)
     shortcut('KeyO', 'O')
     await waitFor('the picker', () => byId('host-picker'), 5000)

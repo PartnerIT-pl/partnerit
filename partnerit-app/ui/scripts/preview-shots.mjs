@@ -313,7 +313,7 @@ const LINT = `(() => {
       if (t.left < s.left - 1 && t.right > s.left + 1 && strip.dataset.fadeStart !== 'true') out.push('a tab is cut by the start of the tab strip without a fade')
       if (t.right > s.right + 1 && t.left < s.right - 1 && strip.dataset.fadeEnd !== 'true') out.push('a tab is cut by the end of the tab strip without a fade')
     }
-    if (s.width < 4) out.push('the tab strip is squeezed to ' + Math.round(s.width) + ' px')
+    if (strip.querySelector('.tab') && s.width < 4) out.push('the tab strip is squeezed to ' + Math.round(s.width) + ' px')
   }
   // The first column of a table starts in one line under its heading, also in a row that carries a mark at its start.
   for (const table of scope.querySelectorAll('.data-table')) {
@@ -923,8 +923,12 @@ const VIEWS = [
   ['start-problem', 'start=1&lastagent=codex:~/projects/demo-site&agentdir=missing'],
   ['start-agent-problem', 'start=1&lastagent=codex:~/projects/demo-site&agentdir=missing&dialog=agent'],
   ['bar-tabs-mixed', 'tab=1&tabs=mixed'],
-  ['bar-tab-list', 'tab=1&tabs=mixed&tablist=1'],
+  ['bar-tab-list', 'tab=1&tabs=crowd&tablist=1'],
   ['bar-quiet', 'tab=1&incquiet=1'],
+  ['bar-menu', 'tab=1&holds=1&menu=tools'],
+  ['bar-menu-view', 'tab=1&view=audit&menu=tools'],
+  ['bar-six-tabs', 'tabset=shell,claude,copilot,view,claude-long,shell&tab=2&holds=1&ws=tree&wssel=client'],
+  ['bar-nothing-waits', 'tab=1&empty=1&holds=0'],
   ['bar-core-down', 'tab=1&cores=many&linkdown=wss'],
   ['mc-tab-link-down', 'tab=last&cores=many&coretabs=1&linkdown=wss'],
   ['mc-menu', 'tab=1&cores=many&linkdown=wss'],
@@ -1229,7 +1233,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['bar-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
@@ -1363,6 +1367,7 @@ if (!args.includes('--no-shots')) {
   const themeModes = JSON.parse(readFileSync(join(ui, 'src/preview/omarchy-themes.json'), 'utf8'))
   const THEME_VIEWS = [
     ['terminal', 'tab=1&tabs=mixed'],
+    ['tools-menu', 'tab=2&holds=1&ws=tree&wssel=client&menu=tools'],
     ['sessions', 'panel=sessions'],
     ['audit', 'view=audit'],
     ['approvals', 'panel=approvals'],
@@ -1464,47 +1469,110 @@ async function group(mode, title, fn) {
 async function keyChecks(mode, extra) {
   await setup({})
 
+  // The bar's menu of tools, what stands beside it, and that the keyboard always comes back to something in view.
   await group(mode, 'the toolbar', async (ok) => {
-    await open(`tab=1${extra}`)
-    await evaluate(`document.querySelector('[data-testid=new-terminal]').focus()`)
-    await key('ArrowRight')
-    ok((await active()) === 'start-agent', 'ArrowRight in the toolbar moves to the next tool', await active())
-    await key('ArrowRight')
-    ok((await active()) === 'connect-entry', 'then Connect, at its fixed place', await active())
-    await key('ArrowRight')
-    ok((await active()) === 'approvals-entry', 'ArrowRight crosses from one group of the toolbar to the next', await active())
-    await key('ArrowLeft')
-    ok((await active()) === 'connect-entry', 'ArrowLeft moves back', await active())
+    const menuShown = () => shown('bar-menu-items')
+    const tools = 'new-terminal start-agent connect-entry approvals-entry sessions-entry audit-entry incidents-entry issues-entry kb-entry'
+    const beside = () => evaluate(`[...document.querySelectorAll('.toolbar button:not([data-menu-item])')].filter((b) => b.getClientRects().length).map((b) => b.dataset.testid).join(' ')`)
+    const focusTerminal = () => evaluate(`document.querySelector('[role=tab][aria-selected=true]').click()`)
+    // From a terminal, with the keyboard alone: Ctrl+Shift+F6 goes back over the account to the menu.
+    await open(`tab=1&holds=1${extra}`)
+    await focusTerminal()
+    await waitFor(`document.activeElement?.closest('.xterm')`)
+    await key('F6', CTRL | SHIFT)
+    await key('F6', CTRL | SHIFT)
+    ok((await active()) === 'bar-menu', 'Ctrl+Shift+F6 twice goes from the terminal to the menu', await active())
     await key('Enter')
-    await waitFor(`document.querySelector('[data-testid=host-picker]')`)
-    await key('Escape')
-    await sleep(200)
-    ok((await active()) === 'connect-entry', 'Connect opens the list of hosts, and Escape returns to it', await active())
+    ok((await menuShown()) && (await active()) === 'new-terminal', 'Enter opens the menu on its first entry', await active())
+    const entries = await evaluate(`[...document.querySelectorAll('[data-testid=bar-menu-items] [data-menu-item]')].map((b) => b.dataset.testid).join(' ')`)
+    ok(entries === tools, 'every tool is in the menu', entries)
+    const keyless = await evaluate(`[...document.querySelectorAll('[data-testid=bar-menu-items] [data-menu-item]')].filter((b) => !/^Ctrl\\+Shift\\+[A-Z]$/.test(b.querySelector('.menu-keys').textContent)).map((b) => b.dataset.testid).join(' ')`)
+    ok(keyless === '', 'and each shows its shortcut', keyless)
+    await key('ArrowDown')
+    ok((await active()) === 'start-agent', 'ArrowDown moves to the next entry', await active())
     await key('End')
-    ok((await active()) === 'kb-entry', 'End moves to the last tool', await active())
+    ok((await active()) === 'kb-entry', 'End moves to the last', await active())
+    await key('ArrowDown')
+    ok((await active()) === 'new-terminal', 'and ArrowDown goes round to the first', await active())
+    await key('Escape')
+    ok(!(await menuShown()) && (await active()) === 'bar-menu', 'Escape closes the menu and returns to its button', await active())
+    // What an entry opens gives the keyboard back to the menu's button, which is in view.
+    const back = []
+    for (const [id, opened] of [['connect-entry', 'host-picker'], ['start-agent', 'agent-start'], ['approvals-entry', 'approvals-panel'], ['sessions-entry', 'sessions-panel'], ['audit-entry', 'audit-view'], ['incidents-entry', 'incidents-view'], ['issues-entry', 'issues-view'], ['kb-entry', 'kb-view']]) {
+      await evaluate(`document.querySelector('[data-testid=bar-menu]').focus()`)
+      await key('Enter')
+      await evaluate(`document.querySelector('[data-testid=${id}]').focus()`)
+      await key('Enter')
+      await waitFor(`document.querySelector('[data-testid=${opened}]')?.getClientRects().length`).catch(() => back.push(`${id} opened nothing`))
+      await sleep(250)
+      // A view starts in a field of its own, whose first Escape may clear it: at most two presses.
+      for (let i = 0; i < 2 && (await shown(opened)); i++) await key('Escape')
+      await sleep(300)
+      if ((await shown(opened)) || (await active()) !== 'bar-menu') back.push(`${id}: ${await active()}`)
+    }
+    ok(back.length === 0, 'closing what the menu opened returns to the menu, for each of the eight', back.join('; '))
+    // The shortcuts open the same without the menu, from the terminal.
+    const direct = []
+    for (const [k, opened] of [['O', 'host-picker'], ['A', 'approvals-panel'], ['S', 'sessions-panel'], ['L', 'audit-view'], ['X', 'incidents-view'], ['I', 'issues-view'], ['K', 'kb-view']]) {
+      await focusTerminal()
+      await sleep(100)
+      await key(k, CTRL | SHIFT)
+      await sleep(200)
+      if (!(await shown(opened)) || (await menuShown())) direct.push(k)
+      if (k === 'O') await key('Escape')
+      else await key(k, CTRL | SHIFT)
+      await sleep(200)
+      if (await shown(opened)) direct.push(`${k} did not close`)
+    }
+    ok(direct.length === 0, 'the shortcuts open and close the same from the terminal, without the menu', direct.join('; '))
+    // The open view is the checked entry, and the menu opens on it.
+    await key('L', CTRL | SHIFT)
+    await evaluate(`document.querySelector('[data-testid=bar-menu]').focus()`)
+    await key('Enter')
+    ok((await active()) === 'audit-entry' && (await evaluate(`document.activeElement.getAttribute('aria-checked')`)) === 'true', 'with the Audit view open the menu opens on it, checked', await active())
+    await key('Escape')
+    // Beside the menu stands only what waits: not the sessions that merely exist, and nothing when nothing waits.
+    await open(`tab=1&holds=1${extra}`)
+    ok((await beside()) === 'bar-approvals bar-incidents bar-menu', 'beside the menu: the held command and the open incidents', await beside())
+    ok((await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '7', 'the sessions that merely exist are counted in the menu', '')
+    await evaluate(`document.querySelector('[data-testid=bar-approvals]').focus()`)
     await key('ArrowRight')
-    ok((await active()) === 'new-terminal', 'ArrowRight on the last tool wraps to the first', await active())
-    const tabStops = await evaluate(`[...document.querySelectorAll('[role=toolbar] button')].filter((b) => b.tabIndex === 0).length`)
-    ok(tabStops === 1 || (await evaluate(`document.querySelector('[role=toolbar]').hasAttribute('focusgroup')`)), 'the toolbar is one tab stop', `${tabStops} tab stops`)
-    // Which tools show their words, at each width; every tool is there and named at all of them.
-    const words = () => evaluate(`[...document.querySelectorAll('.toolbar .tool-label')].filter((l) => l.getBoundingClientRect().width > 2).map((l) => l.closest('button').dataset.testid).join(' ')`)
-    const all = 'start-agent connect-entry approvals-entry sessions-entry audit-entry incidents-entry issues-entry kb-entry'
-    for (const [width, wanted] of [[1920, all], [1440, all], [1439, 'start-agent connect-entry approvals-entry sessions-entry'], [1280, 'start-agent connect-entry approvals-entry sessions-entry'], [800, '']]) {
+    ok((await active()) === 'bar-incidents', 'ArrowRight moves along the bar', await active())
+    await key('End')
+    ok((await active()) === 'bar-menu', 'End moves to the menu', await active())
+    const tabStops = await evaluate(`[...document.querySelectorAll('.toolbar button:not([data-menu-item])')].filter((b) => b.tabIndex === 0).map((b) => b.dataset.testid).join(' ')`)
+    ok(tabStops === 'bar-menu' || (await evaluate(`document.querySelector('[role=toolbar]').hasAttribute('focusgroup')`)), 'the toolbar is one tab stop', tabStops)
+    // The last hold decided in the panel that "Approvals" opened: the button is gone, the menu takes the keyboard.
+    await evaluate(`document.querySelector('[data-testid=bar-approvals]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=approvals-panel]')?.getClientRects().length`)
+    await evaluate(`document.querySelector('[data-testid=hold-cancel]').click()`)
+    await waitFor(`!document.querySelector('[data-testid=bar-approvals]')`)
+    await evaluate(`document.querySelector('#approvals-panel h2').focus()`)
+    await key('Escape')
+    await sleep(300)
+    ok((await active()) === 'bar-menu', 'after the last hold is decided, closing the panel goes to the menu', await active())
+    await open(`tab=1&empty=1&holds=0${extra}`)
+    ok((await beside()) === 'bar-menu', 'with nothing waiting the menu stands alone', await beside())
+    // Everything of the bar is in the window at each width.
+    for (const width of [1920, 1440, 1280, 800]) {
       await setup({ width, height: 800 })
-      await open(`tab=1${extra}`)
-      const got = await words()
-      ok(got === wanted, `${width} px: ${wanted ? 'the labelled tools' : 'icons alone'}`, got)
-      ok((await evaluate(`[...document.querySelectorAll('.toolbar button')].filter((b) => b.textContent.trim() && b.getBoundingClientRect().right <= innerWidth && b.getBoundingClientRect().width > 0).length`)) === 9, 'all nine tools are there, each with its name', '')
+      await open(`tab=1&holds=1&ws=tree&wssel=client${extra}`)
+      const out = await evaluate(`[...document.querySelectorAll('.toolbar button:not([data-menu-item]), .account-trigger')].filter((b) => { const r = b.getBoundingClientRect(); return !b.textContent.trim() || r.left < 0 || r.right > innerWidth || r.width < 24 }).map((b) => b.dataset.testid || b.id).join(' ')`)
+      ok(out === '', `${width} px: every button of the bar is in view, with its name`, out)
+      // The texts of the tabs and of the tools stand on one line (job-ybud).
+      const off = await evaluate(`(() => { const mid = (e) => { const r = document.createRange(); r.selectNodeContents(e); const b = r.getBoundingClientRect(); return b.top + b.height / 2 }; if (document.querySelector('.topbar').dataset.cramped === 'true') return 0; return Math.abs(mid(document.querySelector('.tab:not([data-selected=true]) .tab-title')) - mid(document.querySelector('[data-testid=bar-menu] span'))) })()`)
+      ok(off <= 0.5, `${width} px: tabs and tools have their texts at one height`, `${off} px apart`)
     }
     await setup({})
     // The colour of Incidents: for what is probably real or already out, not for every open one.
-    const incidents = () => evaluate(`(() => { const b = document.querySelector('[data-testid=incidents-entry]'); return [b.dataset.attention, b.querySelector('[data-testid=incidents-count]')?.textContent.trim(), b.getAttribute('aria-description')].join(' | ') })()`)
+    const incidents = () => evaluate(`(() => { const b = document.querySelector('[data-testid=bar-incidents]'); return [b.dataset.attention, b.querySelector('[data-testid=bar-incidents-count]')?.textContent.trim(), b.getAttribute('aria-description')].join(' | ') })()`)
     await open(`tab=1${extra}`)
-    await waitFor(`document.querySelector('[data-testid=incidents-count]')`)
+    await waitFor(`document.querySelector('[data-testid=bar-incidents-count]')`)
     await sleep(200)
     ok((await incidents()) === 'true | 2 | Incidents. Open: 2, need attention: 1', 'a secret that reached a host: the attention colour, and the count of every open incident', await incidents())
     await open(`tab=1&incquiet=1${extra}`)
-    await waitFor(`document.querySelector('[data-testid=incidents-count]')`)
+    await waitFor(`document.querySelector('[data-testid=bar-incidents-count]')`)
     await sleep(200)
     ok((await incidents()) === 'false | 2 | Incidents. Open: 2', 'an output too large to check and a probable example: counted, without the colour', await incidents())
   })
@@ -1604,7 +1672,7 @@ async function keyChecks(mode, extra) {
     await open(`panel=sessions&control=agents${extra}`)
     const ended = await evaluate(`[...document.querySelectorAll('[data-testid=session-row][data-name=ended] .session-actions [data-testid]')].map((e) => e.dataset.testid).join(' ')`)
     ok(/session-disconnect/.test(ended) && !/session-(pause|resume|takeover)/.test(ended), 'an ended session offers no control and no hand-over', ended)
-    ok((await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '1', 'one session that an agent left to the person: the Sessions button counts 1', await evaluate(`document.querySelector('[data-testid=sessions-entry]').getAttribute('aria-description')`))
+    ok((await evaluate(`document.querySelector('[data-testid=bar-sessions-count]').textContent.trim()`)) === '1', 'one session that an agent left to the person: the Sessions button counts 1', await evaluate(`document.querySelector('[data-testid=bar-sessions]').getAttribute('aria-description')`))
     await evaluate(`document.querySelector('[data-testid=session-row][data-name=held-busy] [data-testid=session-menu]').focus()`)
     await key('ArrowUp')
     await key('Enter')
@@ -1679,7 +1747,8 @@ async function keyChecks(mode, extra) {
     await open(`tab=1${extra}`)
     ok(!(await shown('tab-list')), 'a few tabs that fit need no list', 'shown')
     ok((await evaluate(`document.querySelector('[data-testid=tab-2] [data-testid=tab-title]').textContent`)).startsWith('demo-site'), "an agent's tab is named after its folder", await evaluate(`document.querySelector('[data-testid=tab-2] [data-testid=tab-title]').textContent`))
-    for (const size of [{}, { width: 800, height: 600 }, { width: 800, height: 600, scale: 2 }]) {
+    // At 1280 px all eleven tabs fit.
+    for (const size of [{ width: 1024, height: 768 }, { width: 800, height: 600 }, { width: 800, height: 600, scale: 2 }]) {
       await setup(size)
       await open(`tab=1&tabs=mixed${extra}`)
       await waitFor(`document.querySelector('[data-testid=tab-list]')`)
@@ -1735,7 +1804,7 @@ async function keyChecks(mode, extra) {
     }
     await setup({})
   })
-  // The strip is as wide as its tabs, so "New terminal" stands right after the last one (job-ybud): whatever the tabs
+  // The strip is as wide as its tabs, with no empty piece after the last one (job-ybud): whatever the tabs
   // are called, also after a tab opened or another was selected.
   await group(mode, 'the tab strip ends at its last tab', async (ok) => {
     const rest = `(() => { const s = document.querySelector('.tabstrip').getBoundingClientRect(), t = [...document.querySelectorAll('.tab')].pop().getBoundingClientRect(); return Math.round(s.right - t.right) })()`
@@ -1786,7 +1855,7 @@ async function keyChecks(mode, extra) {
     // At 200 % text in the same window the tools wrap rather than leave the window, and the strip keeps a usable width.
     await setup({ width: 800, height: 600, scale: 2 })
     await open(`tab=last&tabs=mixed${extra}`)
-    const out = await evaluate(`[...document.querySelectorAll('.topbar .toolbar button, .account-trigger')].filter((b) => { const r = b.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth + 0.5 || r.width < 24 }).map((b) => b.dataset.testid || b.className).join(', ')`)
+    const out = await evaluate(`[...document.querySelectorAll('.topbar .toolbar button:not([data-menu-item]), .account-trigger')].filter((b) => { const r = b.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth + 0.5 || r.width < 24 }).map((b) => b.dataset.testid || b.className).join(', ')`)
     ok(out === '', 'at 200 % text in an 800x600 window every tool is whole in the window', out)
     const strip = await evaluate(`Math.round(document.querySelector('.tabstrip').getBoundingClientRect().width)`)
     ok(strip >= 10 * 32 - 2, 'and the tab strip keeps its floor of 10rem', `${strip} px`)
@@ -1895,6 +1964,8 @@ async function keyChecks(mode, extra) {
 
   await group(mode, 'the Start agent dialog', async (ok) => {
     await open(`tab=1${extra}`)
+    await evaluate(`document.querySelector('[data-testid=bar-menu]').focus()`)
+    await key('Enter')
     await evaluate(`document.querySelector('[data-testid=start-agent]').focus()`)
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=agent-start]')`)
@@ -1907,7 +1978,7 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     await sleep(200)
     ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=agent-start]'))`)), 'Escape closes the dialog', 'still open')
-    ok((await active()) === 'start-agent', 'focus returns to the button that opened the dialog', await active())
+    ok((await active()) === 'bar-menu', 'focus returns to the menu that opened the dialog', await active())
   })
 
   // job-ir5, job-3o6: an agent waiting for the first prompt says so; a launch's warnings unfold under the bar.
@@ -1979,6 +2050,8 @@ async function keyChecks(mode, extra) {
 
   await group(mode, 'a side panel', async (ok) => {
     await open(`tab=1${extra}`)
+    await evaluate(`document.querySelector('[data-testid=bar-menu]').focus()`)
+    await key('Enter')
     await evaluate(`document.querySelector('[data-testid=sessions-entry]').focus()`)
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=sessions-panel]').getClientRects().length`)
@@ -1986,7 +2059,7 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     await sleep(200)
     ok(!(await shown('sessions-panel')), 'Escape closes the sessions panel', 'still open')
-    ok((await active()) === 'sessions-entry', 'focus returns to the Sessions button', await active())
+    ok((await active()) === 'bar-menu', 'focus returns to the menu', await active())
   })
 
   // What waits for the person is first in the panel, and a row keeps its place while the person is in the list.
@@ -1999,7 +2072,7 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     await key('S', CTRL | SHIFT)
     await waitFor(`document.activeElement?.dataset.testid === 'sessions-waiting-title'`)
-    ok((await title()) === 'Waiting for you (1)' && (await evaluate(`document.querySelector('[data-testid=sessions-count]').textContent.trim()`)) === '1', 'the panel opens on "Waiting for you", with the number of the Sessions button', await title())
+    ok((await title()) === 'Waiting for you (1)' && (await evaluate(`document.querySelector('[data-testid=bar-sessions-count]').textContent.trim()`)) === '1', 'the panel opens on "Waiting for you", with the number of the Sessions button', await title())
     ok((await names('waiting')) === 'user-web01-proxmox', 'the session an agent asks for stands there', await names('waiting'))
     let tabs = 0
     while ((await active()) !== 'handover-refuse' && tabs < 10) {
@@ -2172,6 +2245,8 @@ async function keyChecks(mode, extra) {
 
   await group(mode, 'the audit view', async (ok) => {
     await open(`tab=1&auditplaces=1${extra}`)
+    await evaluate(`document.querySelector('[data-testid=bar-menu]').focus()`)
+    await key('Enter')
     await evaluate(`document.querySelector('[data-testid=audit-entry]').focus()`)
     await key('Enter')
     await waitFor(`document.activeElement?.id === 'audit-title'`)
@@ -2256,7 +2331,7 @@ async function keyChecks(mode, extra) {
     await evaluate(`document.querySelector('[data-testid=audit-title], #audit-title').focus()`)
     await key('Escape')
     await sleep(300)
-    ok((await active()) === 'audit-entry', 'Escape closes the audit view and focus returns', await active())
+    ok((await active()) === 'bar-menu', 'Escape closes the audit view and focus returns', await active())
   })
 
   await group(mode, 'the account menu', async (ok) => {

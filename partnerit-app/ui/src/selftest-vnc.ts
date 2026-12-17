@@ -19,7 +19,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
-import { pressInRowMenu } from './selftest-menu'
+import { pressInRowMenu, pressTool } from './selftest-menu'
 
 interface CallResult {
   text: string
@@ -112,7 +112,7 @@ export async function vncCase(k: VncKit): Promise<void> {
   })
 
   await step('the sessions panel shows the VNC session with its warning, security, desktop size and holder', async () => {
-    byId('sessions-entry')!.click()
+    pressTool('sessions-entry')
     const r = await waitFor('the VNC row', () => anyRow('vnc'), 30000)
     name = r.dataset.name ?? ''
     await waitFor('the holder of the row', () => inRow('session-holder')?.dataset.kind === 'selftest', 10000)
