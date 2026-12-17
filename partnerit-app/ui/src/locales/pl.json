@@ -3455,10 +3455,7 @@
       "agent": "Tu pojawią się programy z interfejsem graficznym, które uruchomi {agent}.",
       "person": "Tu pojawią się programy z interfejsem graficznym, które uruchomisz.",
       "other": "Tu pojawią się programy z interfejsem graficznym, które uruchomi agent.",
-      "toAgent": "Przejdź do terminala agenta",
-      "summary": "Ekrany bez okien: {n}",
-      "hint": "Każdy czeka na programy z interfejsem graficznym. Gdy któryś program otworzy okno, jego ekran pojawi się wyżej jako karta.",
-      "show": "Pokaż: {name}"
+      "toAgent": "Przejdź do terminala agenta"
     }
   },
   "windowsSession": {

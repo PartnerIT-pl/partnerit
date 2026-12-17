@@ -3679,30 +3679,6 @@
   overflow-wrap: anywhere;
 }
 
-.displays-empty ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.displays-empty li {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
-  align-items: center;
-  justify-content: space-between;
-  padding-block: var(--space-1);
-}
-
-.displays-empty-name {
-  flex: 1 1 10rem;
-  min-inline-size: 0;
-}
-
-.displays-empty-name > .muted {
-  display: block;
-}
-
 .session-note {
   display: flex;
   align-items: baseline;

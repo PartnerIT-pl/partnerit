@@ -3455,10 +3455,7 @@
       "agent": "Programs with a graphical interface that {agent} starts appear here.",
       "person": "Programs with a graphical interface that you start appear here.",
       "other": "Programs with a graphical interface that the agent starts appear here.",
-      "toAgent": "Go to the agent's terminal",
-      "summary": "Displays without a window: {n}",
-      "hint": "Each is ready for programs with a graphical interface. It becomes a card above when a program opens a window.",
-      "show": "Show {name}"
+      "toAgent": "Go to the agent's terminal"
     }
   },
   "windowsSession": {

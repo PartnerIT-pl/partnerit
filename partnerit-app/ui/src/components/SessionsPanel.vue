@@ -59,7 +59,7 @@ import { withKeys } from '../keyboard'
 import { announce } from '../notify'
 import { closeSide, showView } from '../panels'
 import { askedInPage, displayPlaceOf, finishAskedInPage, isDesktopKind, readWebStatus, services, type ControlKind } from '../services'
-import { displayLabel, displayOwner, isEmptyDisplay, programNames, showDisplay } from '../display'
+import { displayLabel, displayOwner, hasPrograms, programNames, showDisplay } from '../display'
 import type { DisplayView } from '../api'
 import { errorText, formatTime } from '../text'
 import { activate, displayTab, openDesktopTab, openPersonView, openSessionTab, personTabOf, startedTabOf } from '../workspace'
@@ -344,8 +344,7 @@ function placeOf(v: DisplayView): { icon: IconName; text: string; place: string 
   return { icon: 'dot', text: t('display.row.notShown'), place: 'none' }
 }
 
-const displayCards = computed(() => services.displays.filter((v) => !isEmptyDisplay(v) && !(v.left && !v.left.kept)))
-const emptyDisplays = computed(() => services.displays.filter(isEmptyDisplay))
+const displayCards = computed(() => services.displays.filter((v) => hasPrograms(v) && !(v.left && !v.left.kept)))
 
 /** The display whose programs are being closed; and the kept one whose end is asked about first. */
 const deciding = ref<string | null>(null)
@@ -697,17 +696,6 @@ async function handOver(): Promise<void> {
         <RowMenu v-if="v.owner === 'conversation' && v.conversation" :of="displayLabel(t, v)" :actions="[{ label: t('sessions.audit'), icon: 'list', testid: 'display-audit', run: () => showAudit({ conversation: v.conversation! }) }]" testid="display-menu" />
       </div>
     </article>
-
-    <details v-if="emptyDisplays.length" class="session-details displays-empty" data-testid="displays-empty" :data-count="emptyDisplays.length">
-      <summary>{{ t('display.empty.summary', { n: emptyDisplays.length }) }}</summary>
-      <p class="muted">{{ t('display.empty.hint') }}</p>
-      <ul>
-        <li v-for="v in emptyDisplays" :key="itemKey(v.core, `display:${v.name}`)" data-testid="display-empty-row" :data-name="v.name">
-          <span class="displays-empty-name"><span>{{ displayLabel(t, v) }}</span> <span class="muted">{{ t('display.row.display', { display: v.display }) }}</span></span>
-          <button type="button" class="btn btn-sm" :aria-label="t('display.empty.show', { name: displayLabel(t, v) })" data-testid="display-show" @click="showDisplayRow(v)">{{ t('sessions.show') }}</button>
-        </li>
-      </ul>
-    </details>
 
     <h3 class="panel-section-title">{{ t('sessions.agents') }}</h3>
     <p v-if="!services.agents.length" class="muted" data-testid="sessions-agents-none">{{ t('sessions.agentsNone') }}</p>

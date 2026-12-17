@@ -699,7 +699,6 @@ const VIEWS = [
   // the sessions panel, and the page of a separate window.
   ['display-tab', 'display=tab'],
   ['display-tab-empty', 'tab=1&display=tab&windows=none'],
-  ['display-rows-empty', 'tab=1&display=tab&windows=none&panel=sessions&scroll=agents'],
   ['sessions-clones', 'tab=1&panel=sessions&clones=1'],
   ['display-tab-disconnected', 'display=disconnected'],
   ['display-tab-ended', 'display=ended'],
@@ -2978,11 +2977,11 @@ async function keyChecks(mode, extra) {
   await group(mode, 'names and places in the sessions panel', async (ok) => {
     await open('tab=1&display=tab&windows=none&panel=sessions')
     const at = (id) => `document.querySelector('[data-testid="${id}"]')`
-    ok(await evaluate(`!${at('display-row')} && ${at('displays-empty')}.dataset.count === '2' && !${at('displays-empty')}.open`), 'displays without a window are one closed line, not cards')
+    ok(await evaluate(`!${at('display-row')} && !document.querySelector('[data-testid=sessions-panel]').textContent.includes('display-conv-demo')`), 'a display without a program is not in the panel')
     ok(await evaluate(`Boolean(${at('display-empty')}?.textContent.includes('No program has a window here'))`), 'the view of an empty display says so')
     await evaluate(`window.dispatchEvent(new Event('preview-window'))`)
     await sleep(200)
-    ok(await evaluate(`document.querySelectorAll('[data-testid=display-row]').length === 2 && !${at('displays-empty')} && !${at('display-empty')}`), 'a window makes it a card, and the words over the picture go')
+    ok(await evaluate(`document.querySelectorAll('[data-testid=display-row]').length === 2 && !${at('display-empty')}`), 'a window makes it a card, and the words over the picture go')
     const show = await evaluate(`[...document.querySelectorAll('[data-testid=sessions-agent]')].map((a) => a.querySelector('.actions button')?.dataset.testid + '|' + a.querySelector('[data-testid=sessions-agent-name]').textContent.trim())`)
     ok(show[0] === 'agent-show|demo-site · Claude Code', `an agent's card is named like its tab and Show is its first button (${show.join('; ')})`)
     await evaluate(`${at('agent-show')}.click()`)

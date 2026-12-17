@@ -32,6 +32,10 @@ export function agentTabOfDisplay(view: DisplayView | undefined): Tab | undefine
   return agent?.terminal ? startedTabOf(agent.terminal, view?.core ?? null) : undefined
 }
 
+/** There is something to see or to decide on the display: a window, a running program, or programs its agent left. Only then
+ *  the Sessions panel has it. A core that cannot tell about windows says what runs; an older one only what was started. */
+export const hasPrograms = (view: DisplayView) => view.windows === 'some' || Boolean(view.left) || (view.running ?? view.programs).length > 0
+
 /** No program has a window on the display: its picture is black. A core that cannot tell says nothing. */
 export const isEmptyDisplay = (view: DisplayView | undefined) => view?.windows === 'none' && view.state === 'active' && !view.left
 
