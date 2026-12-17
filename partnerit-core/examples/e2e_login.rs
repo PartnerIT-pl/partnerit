@@ -253,7 +253,7 @@ fn main() {
     let dir = core.stop_keeping_dir();
 
     // ---- core B: a restart; the window hands back its current copy
-    let core = Core::start_in(dir, Default::default(), PathBuf::from("/nonexistent"), Some(settings(Arc::new(partnerit_auth::MemoryTokenStore::new()))));
+    let core = Core::start_in(dir, Default::default(), Some(settings(Arc::new(partnerit_auth::MemoryTokenStore::new()))));
     rt::block_on(async {
         let (_, window, mut questions) = link(&socket, &key).await.expect("the window links again");
         let answered = match &copy_current {
@@ -270,7 +270,7 @@ fn main() {
     let wait = Duration::from_secs(62).saturating_sub(rotated_at.elapsed());
     println!("# waiting {} s for the server's reuse interval of the rotated token", wait.as_secs());
     std::thread::sleep(wait);
-    let core = Core::start_in(dir, Default::default(), PathBuf::from("/nonexistent"), Some(settings(Arc::new(partnerit_auth::MemoryTokenStore::new()))));
+    let core = Core::start_in(dir, Default::default(), Some(settings(Arc::new(partnerit_auth::MemoryTokenStore::new()))));
     rt::block_on(async {
         let (_, window, mut questions) = link(&socket, &key).await.expect("the window links a third time");
         let s = status(&window).await;

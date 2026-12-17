@@ -54,8 +54,9 @@ impl Core {
             state_dir: dir.path().join("s"),
             data_dir: data.clone(),
             // The core's own program, built by cargo for the integration tests: in askpass mode it answers `ssh`, and its
-            // subcommands are the agents' bridges.
-            program: PathBuf::from(env!("CARGO_BIN_EXE_partnerit-core")),
+            // subcommands are the agents' bridges. Cargo names it only for integration tests; the examples that use this
+            // module (the login drivers) start neither `ssh` nor an agent, so a path where nothing is stands for it.
+            program: PathBuf::from(option_env!("CARGO_BIN_EXE_partnerit-core").unwrap_or("/nonexistent/partnerit-core")),
             resource_dir: None,
             env: vec![("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()), ("LANG".into(), "C.UTF-8".into()), ("TERM".into(), "xterm-256color".into())],
             hooks,

@@ -359,7 +359,7 @@ fn a_held_command_names_its_agent_and_is_cancelled_when_the_agent_ends() {
         let r = tool("tmux_ssh_run", json!({"command": "rm -rf /tmp/pit-agent"})).await;
         assert_eq!(r["error"], "held_for_approval", "{r}");
 
-        let asker = json!({"kind": "agent", "id": conversation.short().to_string(), "cli": "claude", "terminal": launch["terminal"]});
+        let asker = json!({"kind": "agent", "id": conversation.short().to_string(), "cli": "claude", "terminal": launch["terminal"], "workspace": null});
         let sessions = call(&window, "sessions_list", json!(null)).await;
         assert_eq!(sessions[0]["holder"], asker, "the same form as the session row's holder: {sessions}");
         let pending = call(&window, "approvals_pending", json!(null)).await;
