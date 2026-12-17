@@ -73,6 +73,8 @@ export interface IncidentRow {
   format: 'valid' | 'invalid' | 'expired' | 'unknown' | null
   /** The agent's tool that read or wrote the text (`Read`, `Bash`, ...); null for incidents recorded before 2026-12-17. */
   agent_tool?: string | null
+  /** What became of the agent's command that held the secret, when the incident was recorded; `held` stays after the decision. Null for other incidents and older versions. */
+  command?: 'ran' | 'held' | 'refused' | null
   /** The file or the command the incident is about. */
   subject?: { kind: 'file' | 'command'; text: string } | null
   /** What became of the command with the secret: `ran`, `held` (it waited for approval when this was recorded; the decision

@@ -18,7 +18,7 @@ type Row = typeof incident.$inferSelect
 
 /**
  * The context of an incident (what the person in the window sees around it, secret replaced by its marker). The list
- * carries what a row needs (the tool, the subject and whether there is an excerpt); the detail also the excerpt itself
+ * carries what a row needs (the tool, what became of the command, the subject and whether there is an excerpt); the detail also the excerpt itself
  * and, without one, the reason. Stored values were checked when they were folded; an older shape reads as absent.
  */
 function contextOf(row: Row, full: boolean) {
@@ -26,6 +26,7 @@ function contextOf(row: Row, full: boolean) {
   const excerpt = c.excerpt ?? null
   return {
     agent_tool: c.agent_tool ?? null,
+    command: c.command ?? null,
     subject: c.subject ?? null,
     has_excerpt: excerpt !== null,
     ...(full ? { excerpt, excerpt_missing: excerpt ? null : (c.excerpt_missing ?? null) } : {}),

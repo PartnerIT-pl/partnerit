@@ -138,6 +138,8 @@ check(limits?.context === null && limits.rule === 'text.secret.password', 'agent
 check(ctxOf({ agent_tool: 'x'.repeat(200), subject: { kind: 'command', text: 'y'.repeat(500) } })?.context?.subject?.text.length === 500, 'the limits themselves are allowed')
 check(ctxOf({ subject: { kind: 'url', text: 'a' } })?.context === null && ctxOf({ subject: 'a', agent_tool: 7 })?.context === null, 'a subject of an unknown kind or shape and an agent_tool that is not text are dropped')
 check(incidentContext({ excerpt: null, agent_tool: 'Bash' })?.agent_tool === 'Bash', 'a null excerpt is the same as none')
+check(['ran', 'held', 'refused'].every((c) => ctxOf({ command: c })?.context?.command === c), 'what became of the command is kept')
+check(['', 'RAN', 'a-later-value', 7, null, { ran: true }, ['ran']].every((c) => ctxOf({ command: c })?.context === null), 'an unknown value of command is left out, the incident stays')
 const decidedCtx = foldIncident(full ?? undefined, item('incidents', 31, 'incident_state', 'inc-ctx', { incident_id: 'inc-ctx', state: { state: 'confirmed', by: 'user-fake-2', at: '2026-12-01T09:30:00.000Z' } }))
 check(decidedCtx?.context?.excerpt?.text === EXC.text, 'a decision keeps the context')
 check(foldIncident(undefined, item('incidents', 32, 'incident', 'inc-ctx2', null, { rejectedRule: 'bearer_value' }))?.context === undefined, 'a refused incident item has no context')

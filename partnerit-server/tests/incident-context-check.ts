@@ -1,11 +1,11 @@
-// The context of an incident (agent_tool, subject, excerpt) end to end through the database, without the HTTP layer:
+// The context of an incident (agent_tool, command, subject, excerpt) end to end through the database, without the HTTP layer:
 // intake with bad fields and with a secret in the excerpt, the list and the detail as a manager and as operators, the
 // carry-over of incidents whose items arrived before the context was folded.
 // Run by tests/e2e.sh as `npx tsx tests/incident-context-check.ts` (DATABASE_URL set); prints one PASS/FAIL line per assertion.
 import { eq, sql } from 'drizzle-orm'
 import { createDb } from '../server/lib/db'
 import { incident, readModelState } from '../server/db/schema'
-import { ensureModels } from '../server/lib/models/rebuild'
+import { ensureModels, MODELS_VERSION } from '../server/lib/models/rebuild'
 import { incidentDetail, listIncidents } from '../server/lib/manager/incidents'
 import { NotFound, type Scope } from '../server/lib/manager/common'
 import { parseBatch, storeBatch } from '../server/lib/sync'
@@ -30,9 +30,9 @@ const record = (id: string, extra: Record<string, unknown>) => ({
 })
 const payloads = [
   record('inc-ctx-full', { agent_tool: 'Read', subject: { kind: 'file', text: '/w/notes.txt' }, excerpt: EXC }),
-  record('inc-ctx-missing', { agent_tool: 'Bash', subject: { kind: 'command', text: 'cat notes.txt' }, excerpt_missing: 'no_range' }),
+  record('inc-ctx-missing', { route: 'command', command: 'held', agent_tool: 'Bash', subject: { kind: 'command', text: 'cat notes.txt' }, excerpt_missing: 'no_range' }),
   record('inc-ctx-old', {}),
-  record('inc-ctx-bad', { agent_tool: 'x'.repeat(201), subject: { kind: 'file', text: 'y'.repeat(501) }, excerpt: { ...EXC, marker: { start: 18, end: 999 } } }),
+  record('inc-ctx-bad', { command: 'a-later-value', agent_tool: 'x'.repeat(201), subject: { kind: 'file', text: 'y'.repeat(501) }, excerpt: { ...EXC, marker: { start: 18, end: 999 } } }),
   // A secret in the context is still refused with the whole item: the check looks at every field. Assembled here so that this file holds no token.
   record('inc-ctx-leak', { agent_tool: 'Read', excerpt: { ...EXC, text: `Authorization: ${['Bea', 'rer'].join('')} ${'f'.repeat(24)}\n`, marker: { start: 0, end: 5 } } }),
 ]
@@ -61,6 +61,9 @@ const row = (list.items as Array<Record<string, unknown>>).find((r) => r.inciden
 check(row?.has_excerpt === true && row.agent_tool === 'Read' && !('excerpt' in row) && !('excerpt_missing' in row) && JSON.stringify(row.subject) === '{"kind":"file","text":"/w/notes.txt"}', 'the list has the tool, the subject and has_excerpt, but not the excerpt', JSON.stringify(row))
 
 check(canon((await detailOf(owner, 'inc-ctx-full')).excerpt) === canon(EXC), 'the operator who uploaded the incident sees its excerpt')
+const commands = (list.items as Array<Record<string, unknown>>).map((r) => `${r.incident_id}=${r.command}`).sort().join()
+check(commands === 'inc-ctx-bad=null,inc-ctx-full=null,inc-ctx-leak=null,inc-ctx-missing=held,inc-ctx-old=null' && missing.command === 'held' && old.command === null && bad.command === null,
+  'the list and the detail say what became of the command; null for an older incident and an unknown value', commands)
 let refusal: unknown
 try { await incidentDetail(stranger, who.deviceId, 'inc-ctx-full') } catch (e) { refusal = e }
 check(refusal instanceof NotFound, 'another operator gets not found for the detail, with no context in the error', String(refusal))
@@ -74,6 +77,11 @@ check((await db.select({ n: sql<number>`count(*)::int` }).from(incident).where(s
 await ensureModels(db)
 const carried = await detailOf(manager, 'inc-ctx-full')
 check(canon(carried.excerpt) === canon(EXC) && carried.agent_tool === 'Read', 'the migration step\'s rebuild shows the context of incidents stored earlier', JSON.stringify(carried))
+
+// A server that did not know `command` stored the item and folded the rest: the next version of the models gives the value.
+await db.update(incident).set({ context: sql`${incident.context} - 'command'` })
+await db.update(readModelState).set({ version: 17 }).where(eq(readModelState.name, 'sync-models'))
+check((await detailOf(manager, 'inc-ctx-missing')).command === null && MODELS_VERSION > 17 && (await ensureModels(db)) !== null && (await detailOf(manager, 'inc-ctx-missing')).command === 'held', 'an incident stored before the server knew `command` gets it at the migration step')
 
 await pool.end()
 process.exit(fails > 0 ? 1 : 0)

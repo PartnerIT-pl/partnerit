@@ -2,7 +2,7 @@
 //
 // Items of the `incidents` stream (the application's crates/feed/src/incidents.rs):
 //   kind "incident"        the record: id, who{user,conversation}, where{system,host,session}, detected_at, route, rule,
-//                          secret_type, location{origin{kind,tool,...}}, reached{model,host,disk}, state{state:"open"}, occurrences, format
+//                          secret_type, command (route "command"), location{origin{kind,tool,...}}, reached{model,host,disk}, state{state:"open"}, occurrences, format
 //   kind "incident_state"  a decision: incident_id, state{state:"confirmed"|"dismissed", by, at}; or a decision taken back,
 //                          state{state:"open", by, at}
 // The newest state item wins, by number (numbers rise per device), whatever order the items are folded in. The record itself
@@ -31,10 +31,15 @@ function stateOf(value: unknown): { state: string; by: string | null; at: Date |
   return state === 'open' ? { state, by: null, at: null } : { state, by, at }
 }
 
+/** What became of the agent's command that held the secret (the application's `CommandOutcome`), when the incident was recorded. */
+export const COMMAND_OUTCOMES = ['ran', 'held', 'refused'] as const
+export type CommandOutcome = (typeof COMMAND_OUTCOMES)[number]
+
 export const CONTEXT_LIMITS = { agentTool: 200, subject: 500, excerpt: 4096, excerptMissing: 32 } as const
 
 export interface IncidentContext {
   agent_tool?: string
+  command?: CommandOutcome
   subject?: { kind: 'file' | 'command'; text: string }
   excerpt?: { text: string; marker: { start: number; end: number }; first_line: number | null; cut_start: boolean; cut_end: boolean }
   excerpt_missing?: string
@@ -43,7 +48,7 @@ export interface IncidentContext {
 const bounded = (value: unknown, max: number): string | null => (typeof value === 'string' && value.length > 0 && value.length <= max ? value : null)
 
 /**
- * The context the application sends with an incident (agent_tool, subject, excerpt, excerpt_missing), checked field by field.
+ * The context the application sends with an incident (agent_tool, command, subject, excerpt, excerpt_missing), checked field by field.
  * A field that does not fit its limits or its shape is left out, never cut (cutting would move the marker) and never a reason
  * to refuse the incident. An excerpt that is left out for a bad shape says `excerpt_missing: "other"` unless the application
  * gave a reason of its own. The marker is in UTF-16 code units of the excerpt text (`text.slice(start, end)`). Null when
@@ -53,6 +58,8 @@ export function incidentContext(p: Record<string, unknown>): IncidentContext | n
   const out: IncidentContext = {}
   const tool = bounded(p.agent_tool, CONTEXT_LIMITS.agentTool)
   if (tool) out.agent_tool = tool
+  const command = COMMAND_OUTCOMES.find((o) => o === p.command)
+  if (command) out.command = command
   if (isRecord(p.subject)) {
     const text = bounded(p.subject.text, CONTEXT_LIMITS.subject)
     if (text && (p.subject.kind === 'file' || p.subject.kind === 'command')) out.subject = { kind: p.subject.kind, text }
