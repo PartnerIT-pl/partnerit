@@ -3908,6 +3908,7 @@ dependencies = [
  "partnerit-audit",
  "partnerit-auth",
  "partnerit-core-client",
+ "partnerit-display",
  "partnerit-identity",
  "partnerit-link",
  "partnerit-mcp",

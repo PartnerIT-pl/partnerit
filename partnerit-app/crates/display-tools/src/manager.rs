@@ -34,7 +34,7 @@ use partnerit_vnc::{MouseButton, SessionError};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -63,7 +63,7 @@ impl Default for DisplaySettings {
     }
 }
 
-/// The longest a second caller of the session's end waits for the first to finish ending the programs' terminals.
+/// The longest a second caller of the session's end waits for the first to finish.
 const CLEANUP_WAIT: Duration = Duration::from_secs(10);
 
 /// One conversation's display session as the tools keep it.
@@ -74,12 +74,13 @@ struct ToolSession {
     action: tokio::sync::Mutex<()>,
     created_ms: u64,
     last_screenshot: Mutex<Option<Instant>>,
-    /// The terminals of the programs `tmux_display_run` started: they end with the session.
-    programs: Mutex<Vec<String>>,
+    /// How many programs `tmux_display_run` started.
+    programs: AtomicUsize,
+    /// The conversation's agent has ended: the display may go on for the person, the tools do not reach it.
+    released: AtomicBool,
     /// The reason the tools give before they end the session themselves (`tmux_display_close`).
     end_note: Mutex<Option<String>>,
-    /// Whether the end (the record, the programs' terminals) is being done or is done by `cleanup`, and when it is
-    /// done: a second caller waits for it, so a call that ends the session returns after its programs are gone.
+    /// Whether the end (the records, the lease) is being done or is done by `cleanup`: a second caller waits for it.
     cleanup: tokio::sync::watch::Sender<Cleanup>,
 }
 
@@ -283,7 +284,8 @@ impl DisplayManager {
             action: tokio::sync::Mutex::new(()),
             created_ms: now_ms(),
             last_screenshot: Mutex::new(None),
-            programs: Mutex::new(Vec::new()),
+            programs: AtomicUsize::new(0),
+            released: AtomicBool::new(false),
             end_note: Mutex::new(None),
             cleanup: tokio::sync::watch::channel(Cleanup::Idle).0,
         });
@@ -315,6 +317,9 @@ impl DisplayManager {
     }
 
     fn connected(&self, s: &ToolSession) -> Result<(), Fail> {
+        if s.released.load(Ordering::SeqCst) {
+            return Err(Fail::new(code::NOT_AVAILABLE, "session_ended", format!("Display session '{}' is no longer this conversation's: its agent has ended. Nothing was sent.", s.name())));
+        }
         if let Some(r) = s.desktop.vnc.end_reason() {
             return Err(Fail::new(code::NOT_AVAILABLE, "session_ended", format!("Display session '{}' has ended ({}). Nothing was sent. Call tmux_display_open.", s.name(), r.message())));
         }
@@ -338,7 +343,8 @@ impl DisplayManager {
     // ---- the end of a session
 
     /// When the display ends (the tool, the end of the conversation, "end all", the core), the session leaves the list,
-    /// its programs' terminals end, the lease is forgotten and `display_closed` is written once.
+    /// the lease is forgotten and `display_closed` is written once. Its programs are ended by the owner of the display
+    /// sessions, before the display.
     fn watch_end(&self, s: &Arc<ToolSession>) {
         let weak = self.me.clone();
         let s2 = s.clone();
@@ -355,35 +361,42 @@ impl DisplayManager {
     }
 
     async fn cleanup(&self, s: &Arc<ToolSession>, reason: &str) {
-        let removed = {
-            let mut map = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-            match map.get(&s.owner) {
-                Some(x) if Arc::ptr_eq(x, s) => {
-                    // Marked under the lock, so a caller that finds the session gone also finds its end running.
-                    s.cleanup.send_replace(Cleanup::Running);
-                    map.remove(&s.owner).is_some()
-                }
-                _ => false,
-            }
-        };
-        if !removed {
-            // Another caller (the watcher of the display's end, or the tool) is ending this session: wait until its
-            // programs' terminals are gone, so that a call that ends the session does not return before.
-            let mut state = s.cleanup.subscribe();
-            if *state.borrow() == Cleanup::Running {
-                let _ = tokio::time::timeout(CLEANUP_WAIT, state.wait_for(|c| *c == Cleanup::Done)).await;
-            }
+        if self.cleanup_now(s, reason) {
             return;
         }
-        self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.owner.clone(), reason.to_string());
-        let terminals = std::mem::take(&mut *s.programs.lock().unwrap_or_else(|p| p.into_inner()));
-        event(&self.audit, &s.ctx, Event::SessionClosed { reason: reason.to_string() });
-        record(&self.audit, &s.ctx, "display_closed", json!({"reason": reason, "programs": terminals.len(), "after_s": now_ms().saturating_sub(s.created_ms) / 1000}));
-        for t in terminals {
-            let _ = self.backend.end_program(&t).await;
+        // Another caller (the watcher of the display's end, or the tool) is ending this session: wait for its records.
+        let mut state = s.cleanup.subscribe();
+        if *state.borrow() == Cleanup::Running {
+            let _ = tokio::time::timeout(CLEANUP_WAIT, state.wait_for(|c| *c == Cleanup::Done)).await;
         }
+    }
+
+    /// The end of `s` for the tools; false when another caller is doing it or has done it.
+    fn cleanup_now(&self, s: &Arc<ToolSession>, reason: &str) -> bool {
+        {
+            let mut map = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            if !map.get(&s.owner).is_some_and(|x| Arc::ptr_eq(x, s)) {
+                return false;
+            }
+            // Marked under the lock, so a caller that finds the session gone also finds its end running.
+            s.cleanup.send_replace(Cleanup::Running);
+            map.remove(&s.owner);
+        }
+        self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.owner.clone(), reason.to_string());
+        event(&self.audit, &s.ctx, Event::SessionClosed { reason: reason.to_string() });
+        record(&self.audit, &s.ctx, "display_closed", json!({"reason": reason, "programs": s.programs.load(Ordering::Relaxed), "after_s": now_ms().saturating_sub(s.created_ms) / 1000}));
         self.book.leases().forget(&s.ctx.id);
         s.cleanup.send_replace(Cleanup::Done);
+        true
+    }
+
+    /// The agent of `who` has ended: the tools' session ends (its records, its lease), whatever becomes of the display.
+    pub fn release(&self, who: &ConversationId, reason: &str) {
+        let held = self.sessions.lock().unwrap_or_else(|p| p.into_inner()).get(who).cloned();
+        if let Some(s) = held {
+            s.released.store(true, Ordering::SeqCst);
+            self.cleanup_now(&s, reason);
+        }
     }
 
     /// Waits until the watchers of the sessions that ended have written their records (the end of the login).
@@ -439,8 +452,7 @@ impl DisplayManager {
             let name = s.name();
             *s.end_note.lock().unwrap_or_else(|p| p.into_inner()) = Some("closed by the agent".into());
             record(&self.audit, &s.ctx, "display_close", json!({"by": "agent"}));
-            let programs = s.programs.lock().unwrap_or_else(|p| p.into_inner()).len();
-            let _ = self.backend.close(who).await;
+            let programs = self.backend.close(who).await.unwrap_or(0);
             self.cleanup(&s, "closed by the agent").await;
             Ok(json!({"session": name, "state": "CLOSED", "programs_ended": programs, "message": "The display session is closed: its programs ended with it. Call tmux_display_open to start a new one."}))
         }
@@ -567,7 +579,7 @@ impl DisplayManager {
         let owned = command.to_string();
         self.input(who, "run", "command", command, block, approval, "started", move |s| async move {
             let program = self.backend.run(&s.desktop, &owned).await.map_err(|r| self.refused(r).with("session", json!(s.name())))?;
-            s.programs.lock().unwrap_or_else(|p| p.into_inner()).push(program.terminal.clone());
+            s.programs.fetch_add(1, Ordering::Relaxed);
             record(
                 &self.audit,
                 &s.ctx,

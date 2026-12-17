@@ -534,6 +534,14 @@ impl RunningDisplay for WinDisplay {
         }
     }
 
+    /// The programs of a conversation that ended go on on the account's desktop, which the next conversation may then
+    /// take: there is only one, so what is open on it is in its picture whoever started it.
+    fn leave_conversation(&self) {
+        if let Some(h) = lock(&self.shared).holders.get_mut(&self.id) {
+            h.person = true;
+        }
+    }
+
     fn alive(&self) -> bool {
         !self.stopped.load(Ordering::SeqCst) && self.server.alive()
     }

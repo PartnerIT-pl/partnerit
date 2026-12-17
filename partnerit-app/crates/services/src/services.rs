@@ -521,9 +521,10 @@ impl Services {
     }
 
     /// The tab of `terminal` is closing: when it is an agent's, its launch ends first.
-    pub async fn close_agent_terminal(&self, terminal: &str) {
+    /// `programs` is the person's decision about the programs on its display session.
+    pub async fn close_agent_terminal(&self, terminal: &str, programs: Option<crate::display::programs::Decision>) {
         if let Some(r) = self.running() {
-            r.agents.close_terminal(terminal).await;
+            r.agents.close_terminal(terminal, programs).await;
         }
     }
 
@@ -1170,6 +1171,15 @@ impl Services {
             self.hooks.test_conversation.clone(),
         );
         agents.set_displays(display.clone());
+        {
+            let agents = Arc::downgrade(&agents);
+            display.wire(crate::display::programs::Wiring {
+                manager: self.manager.clone(),
+                audit: audit.clone(),
+                user: user.clone(),
+                agent_terminal: Box::new(move |c| agents.upgrade().and_then(|a| a.terminal_of(c))),
+            });
+        }
         if let Some(registry) = &systems {
             agents.set_registry(registry.clone());
         }
@@ -1205,7 +1215,13 @@ impl Services {
         {
             // The end of a launch cancels its pending holds: nobody is left to use a decision.
             let holds = holds.clone();
-            agents.on_conversation_end(Box::new(move |conversation, asker| holds.agent_ended(conversation, asker)));
+            let display_tools = Arc::downgrade(&display_tools);
+            agents.on_conversation_end(Box::new(move |conversation, asker| {
+                holds.agent_ended(conversation, asker);
+                if let Some(t) = display_tools.upgrade() {
+                    t.release(conversation, "the agent ended");
+                }
+            }));
         }
         let watcher = {
             let ui = self.ui.clone();
@@ -1330,7 +1346,7 @@ impl Services {
             if tokio::time::timeout(AGENTS_END_LIMIT, r.agents.end_all()).await.is_err() {
                 eprintln!("[PartnerIT] ending the agent launches timed out");
             }
-            // The display sessions after the agents (their programs ended with the agents' terminals).
+            // The display sessions after the agents, with every program on them, also those kept from agents that ended.
             if tokio::time::timeout(END_LIMIT, r.display.end()).await.is_err() {
                 eprintln!("[PartnerIT] ending the display sessions timed out");
             }
@@ -1471,8 +1487,8 @@ impl Services {
         }
     }
 
-    /// "End all" on this core: ends every SSH, RDP, VNC, web and display session and every agent launch, cancels the pending
-    /// holds, and writes `core_ended_all`. Unlike the end of the login, the services stay: the login, the MCP socket,
+    /// "End all" on this core: ends every SSH, RDP, VNC, web and display session (with the programs on it) and every agent
+    /// launch, cancels the pending holds, and writes `core_ended_all`. Unlike the end of the login, the services stay: the login, the MCP socket,
     /// the synchronisation and the audit log go on, and new work may start at once. `window` names the window that
     /// asked (its key and transport), for the record. Returns how many of each ended.
     pub async fn end_all_work(&self, window: Value) -> Result<Value, ApiError> {
@@ -1484,7 +1500,7 @@ impl Services {
         if tokio::time::timeout(AGENTS_END_LIMIT, r.agents.end_launches()).await.is_err() {
             eprintln!("[PartnerIT] ending the agent launches timed out");
         }
-        let display = tokio::time::timeout(END_LIMIT, r.display.end_sessions()).await.unwrap_or(0);
+        let display = tokio::time::timeout(END_LIMIT, r.display.end_sessions()).await.unwrap_or_default();
         r.display_tools.settle().await;
         // The same order as the end of the login: the web on its own, VNC before SSH (its tunnels are ssh), RDP.
         let web = tokio::time::timeout(END_LIMIT, r.web.end_sessions(reason)).await.unwrap_or(0);
@@ -1494,7 +1510,7 @@ impl Services {
             eprintln!("[PartnerIT] ending the SSH sessions timed out");
         }
         let rdp = tokio::time::timeout(END_LIMIT, r.rdp.end_sessions(reason)).await.unwrap_or(0);
-        let ended = json!({ "agents": agents, "ssh": ssh, "rdp": rdp, "vnc": vnc, "web": web, "display": display, "holds": holds });
+        let ended = json!({ "agents": agents, "ssh": ssh, "rdp": rdp, "vnc": vnc, "web": web, "display": display.displays, "programs": display.programs, "holds": holds });
         let ctx = Context { user_id: r.login_user.clone(), ..Context::default() };
         let data = json!({ "ended": ended, "window": window });
         if let Err(e) = r.audit.append(&ctx, Event::Unknown { kind: CORE_ENDED_ALL.into(), data }) {

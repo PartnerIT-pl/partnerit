@@ -72,6 +72,8 @@ tokio = { version = "1", features = ["sync", "time", "rt", "rt-multi-thread", "m
 libc = "0.2"
 
 [dev-dependencies]
+# The small X program of the display sessions' tests.
+partnerit-display = { path = "../display", features = ["test-program"] }
 tempfile = "=3.27.0"
 # The RDP test against the xrdp container (src/rdp.rs) needs a multi-threaded runtime and TCP.
 tokio = { version = "1", features = ["rt-multi-thread", "net"] }

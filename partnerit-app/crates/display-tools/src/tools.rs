@@ -195,11 +195,8 @@ mod tests {
         fn run<'a>(&'a self, _desktop: &'a Desktop, _command: &'a str) -> BackendFuture<'a, Program> {
             Box::pin(async { Err(Refusal::new("no_session", "none")) })
         }
-        fn close<'a>(&'a self, _who: &'a ConversationId) -> BackendFuture<'a, bool> {
-            Box::pin(async { Ok(false) })
-        }
-        fn end_program<'a>(&'a self, _terminal: &'a str) -> BackendFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
+        fn close<'a>(&'a self, _who: &'a ConversationId) -> BackendFuture<'a, usize> {
+            Box::pin(async { Ok(0) })
         }
     }
 

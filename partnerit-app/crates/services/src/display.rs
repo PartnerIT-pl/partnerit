@@ -26,15 +26,21 @@
 //!
 //! # Lifetime
 //!
-//! A conversation's display session ends when its conversation ends (its agent launch ends: the tab closed, the
-//! program ended, "end all", the end of the login). Every display session ends with "end all" on the core, with the
-//! end of the login and when the core stops; a display session's programs are the programs of the terminals that
-//! started them and end with those. A display session keeps running while no window is attached: nothing of it needs
-//! the person. Directories that a killed core left are swept at the next start of the services.
+//! Whose a display session is, what runs on it and what happens to it when its agent ends is in [`programs`]: an agent
+//! that leaves no program takes its display session with it; programs it leaves go on until the person decides, and a
+//! session the person kept ends with its last program. Every display session ends, with its programs, with "end all" on
+//! the core, with the end of the login and when the core stops. A display session keeps running while no window is
+//! attached: nothing of it needs the person. Directories that a killed core left are swept at the next start of the
+//! services.
 //!
 //! # The page's commands
 //!
 //! - `display_sessions` → the list of [`DisplayView`]; the event [`EVENT`] carries the whole list after each change.
+//! - `agent_programs {terminal}` → [`programs::AgentPrograms`]: what runs on the display of the agent in that tab, before
+//!   `terminal_close {id, programs}` ends the agent with the person's answer (`end` or `keep`; without it the programs go on
+//!   and the list asks).
+//! - `display_programs_decide {name, decision}`: the answer for a session whose agent has ended ([`DisplayView::left`]).
+//!   Both answers are taken from a window only.
 //! - The view, as the VNC view (`vnc_view.rs`): `view.open {session, kind: "display"}` on the link
 //!   (`display_view_open`, `display_view_ack`), `display_view_close({view})`, `display_view_input({name, events})` with
 //!   the events of `vnc_view.rs`. The person's input is always taken, also on a conversation's display session: a
@@ -42,18 +48,21 @@
 //! - While a source reports its desktop gone ([`partnerit_display::SourceState::Disconnected`], a Windows session that
 //!   is disconnected or locked), opening a view and sending input answer [`DISCONNECTED`].
 
+pub mod programs;
+
 use crate::desktop_view::{ViewOpened, Views};
 use crate::error::ApiError;
 use crate::services::Services;
 use crate::ui::{self, FrameSink, UiPort};
 use crate::vnc_view::{to_events, VncInput};
-use partnerit_display::{Endpoint, RfbSource, RunningDisplay, SourceState, StartRequest, WindowsLook, DEFAULT_HEIGHT, DEFAULT_WIDTH};
+use partnerit_display::{Client, Endpoint, RfbSource, RunningDisplay, SourceState, StartRequest, WindowsLook, DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use partnerit_identity::ConversationId;
 use partnerit_vnc::{CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Session};
+use programs::{EndedDisplays, LeftView, RunningProgram, Settled, Tenure, Why, Wiring};
 use serde::Serialize;
 use serde_json::json;
 use serde_json::value::RawValue;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -183,6 +192,10 @@ impl DisplayError {
         DisplayError::new("display_sessions_ended", "the services of this core are ending")
     }
 
+    fn agent_ended() -> DisplayError {
+        DisplayError::new("display_agent_ended", "the agent of this conversation has ended")
+    }
+
     pub fn to_api(&self) -> ApiError {
         ApiError::with(self.code, json!({ "detail": self.detail }))
     }
@@ -236,7 +249,7 @@ impl GraphicalEnv {
 
 // ---- the sessions
 
-/// Whose display session it is.
+/// Whom a display session is started for. Whose it is later is its [`Tenure`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
     Person,
@@ -257,9 +270,9 @@ impl Owner {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DisplayView {
     pub name: String,
-    /// `person` or `conversation`.
+    /// `person` (also a session whose programs the person kept) or `conversation`.
     pub owner: &'static str,
-    /// The conversation's identifier, for a conversation's display session.
+    /// The conversation's identifier, for a conversation's display session; its agent has ended when `left` is set.
     pub conversation: Option<String>,
     /// The display as programs name it (`:5`).
     pub display: String,
@@ -276,6 +289,12 @@ pub struct DisplayView {
     /// the first look that sees a window; `none` and `null` only after two looks in a row say so, so a program that shows
     /// a splash and then its main window does not flicker.
     pub windows: Option<&'static str>,
+    /// What runs on the display now: the programs of `programs` that are live and every process with a window (see
+    /// [`programs`]). Updated once a second.
+    pub running: Vec<RunningProgram>,
+    /// Set when the agent of this session has ended and its programs go on: the person is asked (`kept` false) or has
+    /// kept them (`kept` true).
+    pub left: Option<LeftView>,
 }
 
 /// The verdict on the windows of a display, with the hysteresis that [`DisplayView::windows`] describes.
@@ -353,7 +372,7 @@ pub fn program_name(command: &str) -> String {
 /// One display session: the running display and the core's VNC client on it.
 pub struct DisplaySession {
     pub name: String,
-    pub owner: Owner,
+    tenure: Mutex<Tenure>,
     display: Box<dyn RunningDisplay>,
     vnc: Arc<Session>,
     started_ms: u64,
@@ -364,6 +383,14 @@ pub struct DisplaySession {
     sized_by_request: AtomicBool,
     /// What the looks at the programs' windows have settled on ([`DisplayView::windows`]).
     windows: Mutex<Steady>,
+    /// What runs on the display, as the page sees it.
+    running: Mutex<Vec<RunningProgram>>,
+    /// The processes with a window at the last look that could tell.
+    clients: Mutex<Vec<Client>>,
+    /// The session is ending: nobody reaches it any more.
+    ending: AtomicBool,
+    /// Set once the end is done: how many programs ended.
+    ended: tokio::sync::OnceCell<usize>,
 }
 
 impl DisplaySession {
@@ -382,9 +409,9 @@ impl DisplaySession {
         self.display.label()
     }
 
-    /// The display server runs and the client is connected.
+    /// The display server runs, the client is connected and the session is not ending.
     pub fn live(&self) -> bool {
-        self.vnc.end_reason().is_none() && self.display.alive()
+        !self.ending.load(Ordering::SeqCst) && self.vnc.end_reason().is_none() && self.display.alive()
     }
 
     /// `Err` with [`DISCONNECTED`] while the source's desktop is gone.
@@ -403,9 +430,10 @@ impl DisplaySession {
 
     pub fn view(&self) -> DisplayView {
         let (width, height) = self.vnc.size();
-        let (owner, conversation) = match &self.owner {
-            Owner::Person => ("person", None),
-            Owner::Conversation(c) => ("conversation", Some(c.as_str().to_string())),
+        let (owner, conversation) = match self.tenure() {
+            Tenure::Person | Tenure::Kept(_) => ("person", None),
+            Tenure::Agent(c) => ("conversation", Some(c.as_str().to_string())),
+            Tenure::Settling(f) | Tenure::Asked(f) => ("conversation", Some(f.conversation.as_str().to_string())),
         };
         let state = match self.display.state() {
             SourceState::Active => "active",
@@ -417,14 +445,7 @@ impl DisplaySession {
             Verdict::Empty => Some("none"),
             Verdict::Some => Some("some"),
         };
-        DisplayView { name: self.name.clone(), owner, conversation, display: self.label(), width, height, state, started_ms: self.started_ms, programs, windows }
-    }
-
-    /// Ends the client, then the server (in a blocking thread: the stop waits for the server).
-    async fn end(self: Arc<Self>) {
-        let _ = self.vnc.disconnect().await;
-        let me = self.clone();
-        let _ = crate::rt::spawn_blocking(move || me.display.stop()).await;
+        DisplayView { name: self.name.clone(), owner, conversation, display: self.label(), width, height, state, started_ms: self.started_ms, programs, windows, running: lock(&self.running).clone(), left: self.left_view() }
     }
 }
 
@@ -451,6 +472,9 @@ pub struct DisplayLayer {
     starting: tokio::sync::Mutex<()>,
     /// The end of the login: nothing starts any more.
     closed: AtomicBool,
+    /// The conversations whose agents have ended: none of them gets a display session any more.
+    gone: Mutex<HashSet<ConversationId>>,
+    wiring: std::sync::OnceLock<Wiring>,
     pub views: Views,
     me: Weak<DisplayLayer>,
 }
@@ -476,6 +500,8 @@ impl DisplayLayer {
             sessions: Mutex::new(BTreeMap::new()),
             starting: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
+            gone: Mutex::new(HashSet::new()),
+            wiring: std::sync::OnceLock::new(),
             views: Views::default(),
             me: me.clone(),
         })
@@ -505,19 +531,22 @@ impl DisplayLayer {
 
     /// The display session of `owner`, started when it is not running.
     pub async fn open(&self, owner: &Owner) -> Result<Arc<DisplaySession>, DisplayError> {
-        let name = owner.name();
         let _turn = self.starting.lock().await;
         if self.closed.load(Ordering::SeqCst) {
             return Err(DisplayError::ended());
         }
-        let existing = lock(&self.sessions).get(&name).cloned();
+        let existing = match owner {
+            Owner::Person => lock(&self.sessions).get(PERSON).cloned(),
+            Owner::Conversation(c) if lock(&self.gone).contains(c) => return Err(DisplayError::agent_ended()),
+            Owner::Conversation(c) => self.agents_session(c),
+        };
         if let Some(s) = existing {
             if s.live() {
                 return Ok(s);
             }
-            lock(&self.sessions).remove(&name);
-            s.end().await;
+            self.finish(&s, Why::Itself).await;
         }
+        let name = self.free_name(owner);
         let source = self.source.clone().ok_or_else(DisplayError::off)?;
         source.check().map_err(|e| DisplayError::new(e.code(), e.to_string()))?;
         let dir = self.root.join(&name);
@@ -536,8 +565,30 @@ impl DisplayLayer {
                 return Err(e);
             }
         };
-        let session = Arc::new(DisplaySession { name: name.clone(), owner: owner.clone(), display, vnc, started_ms: now_ms(), programs: Mutex::new(Vec::new()), sized_by_request: AtomicBool::new(false), windows: Mutex::new(Steady::new()) });
+        let tenure = match owner {
+            Owner::Person => Tenure::Person,
+            Owner::Conversation(c) => Tenure::Agent(c.clone()),
+        };
+        let session = Arc::new(DisplaySession {
+            name: name.clone(),
+            tenure: Mutex::new(tenure),
+            display,
+            vnc,
+            started_ms: now_ms(),
+            programs: Mutex::new(Vec::new()),
+            sized_by_request: AtomicBool::new(false),
+            windows: Mutex::new(Steady::new()),
+            running: Mutex::new(Vec::new()),
+            clients: Mutex::new(Vec::new()),
+            ending: AtomicBool::new(false),
+            ended: tokio::sync::OnceCell::new(),
+        });
         lock(&self.sessions).insert(name.clone(), session.clone());
+        // Its agent ended while the display started: `agent_ended` found no session then, so nobody else would end it.
+        if matches!(owner, Owner::Conversation(c) if lock(&self.gone).contains(c)) {
+            self.finish(&session, Why::StartFailed).await;
+            return Err(DisplayError::agent_ended());
+        }
         self.watch(&session);
         self.follow_state(&session);
         self.follow_windows(&session);
@@ -553,19 +604,27 @@ impl DisplayLayer {
         crate::rt::spawn(async move {
             vnc.wait_ended().await;
             let (Some(layer), Some(session)) = (me.upgrade(), weak.upgrade()) else { return };
-            let removed = {
-                let mut map = lock(&layer.sessions);
-                match map.get(&session.name) {
-                    Some(s) if Arc::ptr_eq(s, &session) => map.remove(&session.name),
-                    _ => None,
-                }
-            };
-            if removed.is_some() {
+            if !session.ending.load(Ordering::SeqCst) {
                 eprintln!("[PartnerIT] display session {} ended by itself", session.name);
-                session.end().await;
-                layer.emit();
+                layer.finish(&session, Why::Itself).await;
             }
         });
+    }
+
+    /// The name of a new session of `owner`. A conversation's first 8 characters may be those of one whose display
+    /// session goes on without its agent: the name, which is also the directory, stays that one's.
+    fn free_name(&self, owner: &Owner) -> String {
+        let base = owner.name();
+        let map = lock(&self.sessions);
+        if !map.contains_key(&base) {
+            return base;
+        }
+        (2u32..).map(|n| format!("{base}-{n}")).find(|n| !map.contains_key(n)).unwrap_or(base)
+    }
+
+    /// The session of the running agent `who`, also one whose server has just ended.
+    fn agents_session(&self, who: &ConversationId) -> Option<Arc<DisplaySession>> {
+        lock(&self.sessions).values().find(|s| s.is_of_agent(who) && !s.ending.load(Ordering::SeqCst)).cloned()
     }
 
     /// Follows the source's state once a second: when the desktop goes or comes back (a Windows session disconnected,
@@ -593,7 +652,8 @@ impl DisplayLayer {
         });
     }
 
-    /// Looks at the programs' windows once a second. The look tells the page whether any program has a window
+    /// Looks at the programs and their windows once a second, also for a session whose agent has ended
+    /// ([`DisplayLayer::settle`]). The look tells the page whether any program has a window
     /// ([`DisplayView::windows`]; the list is sent when that changes) and sizes the display to them by itself (spike
     /// 9.16a): the source tells the box that holds every top-level window; a box that stays the same for two looks and
     /// differs from the desktop's size is set (kept between [`AUTO_MIN`] and [`AUTO_MAX`]), and the clients follow. A
@@ -604,26 +664,31 @@ impl DisplayLayer {
         crate::rt::spawn(async move {
             let (mut seen, mut applied): (Option<(u16, u16)>, Option<(u16, u16)>) = (None, None);
             let mut can_size = true;
+            let mut settled = Settled::default();
             loop {
                 tokio::time::sleep(AUTO_SIZE_POLL).await;
                 let Some(s) = weak.upgrade() else { return };
                 if !s.live() {
                     return;
                 }
-                if s.shown().is_err() {
-                    continue;
-                }
-                let probe = s.clone();
-                let look = crate::rt::spawn_blocking(move || probe.display.look()).await.map_or(WindowsLook::Unknown, |l| l.windows);
+                let Some(layer) = me.upgrade() else { return };
+                let found = layer.look(&s).await;
+                let look = found.windows;
                 let verdict = match look {
                     WindowsLook::Extent(..) => Verdict::Some,
                     WindowsLook::None => Verdict::Empty,
                     WindowsLook::Unknown => Verdict::Unknown,
                 };
-                if lock(&s.windows).look(verdict) {
-                    if let Some(layer) = me.upgrade() {
-                        layer.emit();
-                    }
+                let shown = lock(&s.windows).look(verdict);
+                if layer.publish(&s, &found) || shown {
+                    layer.emit();
+                }
+                if layer.settle(&s, &found, &mut settled).await {
+                    return;
+                }
+                drop(layer);
+                if s.shown().is_err() {
+                    continue;
                 }
                 let WindowsLook::Extent(w, h) = look else {
                     seen = None;
@@ -655,6 +720,11 @@ impl DisplayLayer {
         lock(&self.sessions).get(name).filter(|s| s.live()).cloned()
     }
 
+    /// The running session the tools know as `d`: the same display, not a later one of the same name.
+    fn desktop(&self, d: &partnerit_display_tools::Desktop) -> Option<Arc<DisplaySession>> {
+        self.session(&d.name).filter(|s| Arc::ptr_eq(&s.vnc, &d.vnc))
+    }
+
     /// Sets the desktop of session `name` to `width` x `height` (see [`display_resize`]).
     pub async fn resize(&self, name: &str, width: u16, height: u16) -> Result<(), ApiError> {
         let s = self.session(name).ok_or_else(|| no_session(name))?;
@@ -677,44 +747,53 @@ impl DisplayLayer {
         ui::emit(&*self.ui, EVENT, self.list());
     }
 
-    /// A program of `tmux_display_run` runs in `terminal` for the display session `name`: the list the page reads
-    /// names it (by the executable's file name of `command`), so the person can open that terminal.
-    pub fn note_program(&self, name: &str, terminal: &str, command: &str) {
-        let Some(s) = lock(&self.sessions).get(name).cloned() else { return };
-        lock(&s.programs).push(DisplayProgram { terminal: terminal.to_string(), program: program_name(command) });
-        self.emit();
+    /// The agent's own tool closes the display session of `conversation`: its programs end with it. How many ran; `None`
+    /// when it had no session.
+    pub async fn close_for_agent(&self, conversation: &ConversationId) -> Option<usize> {
+        let s = self.agents_session(conversation)?;
+        Some(self.finish(&s, Why::Tool).await)
     }
 
-    /// The conversation ended: its display session ends. Returns whether it had one.
-    pub async fn end_conversation(&self, conversation: &ConversationId) -> bool {
-        let name = Owner::Conversation(conversation.clone()).name();
-        let found = lock(&self.sessions).remove(&name);
-        let Some(s) = found else { return false };
-        s.end().await;
-        eprintln!("[PartnerIT] display session {name} ended with its conversation");
-        self.emit();
-        true
-    }
-
-    /// "End all": every display session ends; new ones may start afterwards. Returns how many ran.
-    pub async fn end_sessions(&self) -> usize {
-        let _turn = self.starting.lock().await;
-        self.views.close_all();
-        let all: Vec<Arc<DisplaySession>> = std::mem::take(&mut *lock(&self.sessions)).into_values().collect();
-        let running = all.iter().filter(|s| s.live()).count();
-        let mut set = tokio::task::JoinSet::new();
-        for s in all {
-            set.spawn(s.end());
+    /// The agent of `conversation` did not start: its display session ends.
+    pub async fn start_failed(&self, conversation: &ConversationId) {
+        lock(&self.gone).insert(conversation.clone());
+        if let Some(s) = self.agents_session(conversation) {
+            self.finish(&s, Why::StartFailed).await;
         }
-        while set.join_next().await.is_some() {}
-        self.emit();
-        running
+    }
+
+    /// "End all": every display session ends with its programs; new ones may start afterwards. Returns how many ran.
+    pub async fn end_sessions(&self) -> EndedDisplays {
+        self.end_every(Why::EndAll).await
     }
 
     /// The end of the login and the stop of the core: every display session ends and none starts any more.
-    pub async fn end(&self) -> usize {
+    pub async fn end(&self) -> EndedDisplays {
         self.closed.store(true, Ordering::SeqCst);
-        self.end_sessions().await
+        self.end_every(Why::Stop).await
+    }
+
+    async fn end_every(&self, why: Why) -> EndedDisplays {
+        let _turn = self.starting.lock().await;
+        self.views.close_all();
+        // Those that are ending already are waited for as well.
+        let all: Vec<Arc<DisplaySession>> = lock(&self.sessions).values().cloned().collect();
+        let displays = all.iter().filter(|s| s.live()).count();
+        let mut set = tokio::task::JoinSet::new();
+        for s in all {
+            let Some(me) = self.me.upgrade() else { break };
+            set.spawn(async move {
+                let counted = s.live();
+                let n = me.finish(&s, why).await;
+                if counted { n } else { 0 }
+            });
+        }
+        let mut programs = 0;
+        while let Some(n) = set.join_next().await {
+            programs += n.unwrap_or(0);
+        }
+        self.emit();
+        EndedDisplays { displays, programs }
     }
 }
 
@@ -764,6 +843,10 @@ fn desktop_of(s: &DisplaySession) -> partnerit_display_tools::Desktop {
     partnerit_display_tools::Desktop { name: s.name.clone(), vnc: s.vnc().clone(), label: s.label() }
 }
 
+fn not_running(d: &partnerit_display_tools::Desktop) -> partnerit_display_tools::Refusal {
+    partnerit_display_tools::Refusal::new("no_session", format!("The display session {} is not running.", d.name))
+}
+
 /// The argument vector that runs `command` in the core's shell.
 fn shell_argv(command: &str) -> Vec<String> {
     #[cfg(unix)]
@@ -790,12 +873,14 @@ impl partnerit_display_tools::DisplayBackend for ToolBackend {
     }
 
     fn current(&self, who: &ConversationId) -> Option<partnerit_display_tools::Desktop> {
-        self.layer.session(&Owner::Conversation(who.clone()).name()).map(|s| desktop_of(&s))
+        self.layer.agents_session(who).filter(|s| s.live()).map(|s| desktop_of(&s))
     }
 
     fn shown(&self, desktop: &partnerit_display_tools::Desktop) -> Result<(), partnerit_display_tools::Refusal> {
-        match self.layer.session(&desktop.name) {
-            Some(s) => s.shown().map_err(refusal),
+        match self.layer.desktop(desktop) {
+            Some(s) if s.is_agents() => s.shown().map_err(refusal),
+            // Its agent has ended: it is out of reach for the tools.
+            Some(_) => Err(not_running(desktop)),
             // Gone: the tools see it ended through the VNC client.
             None => Ok(()),
         }
@@ -803,7 +888,7 @@ impl partnerit_display_tools::DisplayBackend for ToolBackend {
 
     fn run<'a>(&'a self, desktop: &'a partnerit_display_tools::Desktop, command: &'a str) -> partnerit_display_tools::BackendFuture<'a, partnerit_display_tools::Program> {
         Box::pin(async move {
-            let session = self.layer.session(&desktop.name).ok_or_else(|| partnerit_display_tools::Refusal::new("no_session", format!("The display session {} is not running.", desktop.name)))?;
+            let session = self.layer.desktop(desktop).filter(|s| s.is_agents()).ok_or_else(|| not_running(desktop))?;
             let mut env = crate::terminals::terminal_env(|k| std::env::var(k).ok());
             GraphicalEnv::Display { name: session.name.clone(), vars: session.child_env() }.apply(&mut env);
             let home = std::env::var("HOME").ok().or_else(|| std::env::var("USERPROFILE").ok());
@@ -817,9 +902,14 @@ impl partnerit_display_tools::DisplayBackend for ToolBackend {
                 // It ended before the window attached to its terminal, which is gone: say so, with the exit code.
                 return Ok(partnerit_display_tools::Program { terminal: t.address, exit_code: ended });
             }
-            self.layer.note_program(&session.name, &t.address, command);
-            // A program that did not start ends at once: say so, with its exit code.
             let core = self.manager.core_now().map_err(failed)?;
+            if !self.layer.note_program(&session.name, &t.address, command) {
+                // The session ended while the program started: the program ends like the others.
+                core.remove(&t.address);
+                crate::terminals::discard(&core, &t.address).await;
+                return Err(not_running(desktop));
+            }
+            // A program that did not start ends at once: say so, with its exit code.
             let deadline = std::time::Instant::now() + EARLY_EXIT_WAIT;
             let mut exit_code = None;
             while std::time::Instant::now() < deadline {
@@ -837,18 +927,8 @@ impl partnerit_display_tools::DisplayBackend for ToolBackend {
         })
     }
 
-    fn close<'a>(&'a self, who: &'a ConversationId) -> partnerit_display_tools::BackendFuture<'a, bool> {
-        Box::pin(async move { Ok(self.layer.end_conversation(who).await) })
-    }
-
-    fn end_program<'a>(&'a self, terminal: &'a str) -> partnerit_display_tools::BackendFuture<'a, ()> {
-        Box::pin(async move {
-            if let Ok(core) = self.manager.core_now() {
-                core.remove(terminal);
-                crate::terminals::discard(&core, terminal).await;
-            }
-            Ok(())
-        })
+    fn close<'a>(&'a self, who: &'a ConversationId) -> partnerit_display_tools::BackendFuture<'a, usize> {
+        Box::pin(async move { Ok(self.layer.close_for_agent(who).await.unwrap_or(0)) })
     }
 }
 
@@ -1307,7 +1387,7 @@ mod tests {
                 assert_eq!(again, vars);
 
                 // The conversation ends: its display session ends, the program loses its display, the directory goes.
-                assert!(layer.end_conversation(&c).await);
+                layer.agent_ended(&c, "claude", Some(programs::Decision::End)).await;
                 assert!(layer.session(&name).is_none() && layer.list().is_empty());
                 assert!(session.vnc().end_reason().is_some(), "the VNC client ended");
                 assert!(!dir.exists(), "the display's directory is removed");
@@ -1347,11 +1427,11 @@ mod tests {
                 let session = layer.session(PERSON).expect("the person's display session started with the terminal");
                 assert!(wait_red(&session).await, "the terminal's program is not in the person's display session");
 
-                assert_eq!(layer.end_sessions().await, 1);
+                assert_eq!(layer.end_sessions().await, EndedDisplays { displays: 1, programs: 1 });
                 assert!(layer.list().is_empty() && session.vnc().end_reason().is_some());
                 // A later program starts a new one: "end all" leaves the services usable.
                 assert!(layer.open(&Owner::Person).await.is_ok());
-                assert_eq!(layer.end().await, 1);
+                assert_eq!(layer.end().await.displays, 1);
                 assert_eq!(layer.open(&Owner::Person).await.err().map(|e| e.code), Some("display_sessions_ended"));
                 manager.shutdown().await;
             });
@@ -1383,17 +1463,20 @@ mod tests {
                 let bad = layer.resize(&name, 10, 10).await.unwrap_err();
                 assert_eq!(bad.data["kind"], "bad_size");
                 assert_eq!(layer.resize("display-nothing", 300, 200).await.unwrap_err().data["kind"], "no_session");
-                assert_eq!(layer.end().await, 1);
+                assert_eq!(layer.end().await.displays, 1);
             });
         }
 
         /// A window with an `OK` button (writes `ok`), a `Delete all` button (writes `deleted`), an entry (Return writes its
         /// text to `entry`), all at fixed places; the first argument is the directory the files go to.
         const TOOLS_WINDOW: &str = r#"
-import sys, tkinter as tk
+import os, sys, tkinter as tk
 out = sys.argv[1]
 def write(name, text=''):
-    open(out + '/' + name, 'w').write(text)
+    # Moved into place: the test must not read the file between its creation and its text.
+    with open(out + '/.' + name, 'w') as f:
+        f.write(text)
+    os.rename(out + '/.' + name, out + '/' + name)
 r = tk.Tk()
 r.geometry('400x300+0+0')
 r.configure(bg='#ff0000')
@@ -1516,7 +1599,7 @@ r.mainloop()
                 // A new open starts a new session.
                 assert_eq!(tools.open(&c).await.unwrap()["already_open"], false);
                 assert_eq!(tools.end_all("test over").await, 1);
-                assert_eq!(layer.end().await, 1);
+                assert_eq!(layer.end().await.displays, 1);
                 manager.shutdown().await;
             });
 

@@ -177,6 +177,10 @@ pub trait RunningDisplay: Send + Sync {
         false
     }
 
+    /// The conversation this display was started for has ended and the display goes on as the person's: a source that
+    /// gives one conversation at a time its desktop (Windows) may give it to the next one.
+    fn leave_conversation(&self) {}
+
     /// Stops the server and removes the display's directory. Bounded (a few seconds); harmless to call again.
     fn stop(&self);
 }

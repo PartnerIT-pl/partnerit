@@ -98,10 +98,28 @@ impl Stream for Timed {
 }
 
 /// Connects to the X server's socket without blocking: its abstract name first (it exists also where the server could
-/// not make the file), then the file.
-fn connect_socket(number: u32) -> io::Result<UnixStream> {
+/// not make the file), then the file. Only to the process `server`: once this display's server is gone, its number may
+/// be another X server's, also the person's own desktop.
+fn connect_socket(number: u32, server: u32) -> io::Result<UnixStream> {
     let path = format!("/tmp/.X11-unix/X{number}");
-    connect_unix(&path, true).or_else(|_| connect_unix(&path, false))
+    let socket = connect_unix(&path, true).or_else(|_| connect_unix(&path, false))?;
+    if peer_of(&socket)? != server {
+        return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "the display's number belongs to another X server"));
+    }
+    Ok(socket)
+}
+
+/// The process that listens on the other end of `socket`.
+fn peer_of(socket: &UnixStream) -> io::Result<u32> {
+    // SAFETY: the result goes into a `ucred` of exactly the length given.
+    unsafe {
+        let mut cred: libc::ucred = std::mem::zeroed();
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        if libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(cred.pid as u32)
+    }
 }
 
 fn connect_unix(path: &str, abstract_name: bool) -> io::Result<UnixStream> {
@@ -149,7 +167,7 @@ impl Windows {
         let mut held = lock(&self.connection);
         let mut conn = match held.take() {
             Some(c) => c,
-            None => match Conn::open(self.number, &self.cookie, deadline) {
+            None => match Conn::open(self.number, &self.cookie, self.server, deadline) {
                 Ok(c) => c,
                 Err(_) => return Look::unknown(),
             },
@@ -187,8 +205,8 @@ struct Conn {
 }
 
 impl Conn {
-    fn open(number: u32, cookie: &Path, deadline: Instant) -> Result<Conn, ConnectError> {
-        let (inner, _) = DefaultStream::from_unix_stream(connect_socket(number)?)?;
+    fn open(number: u32, cookie: &Path, server: u32, deadline: Instant) -> Result<Conn, ConnectError> {
+        let (inner, _) = DefaultStream::from_unix_stream(connect_socket(number, server)?)?;
         let stream = Timed { inner, deadline: Mutex::new(deadline) };
         // The last 16 bytes of the display's own cookie file (`xvnc::cookie_entry`).
         let entry = std::fs::read(cookie)?;
@@ -324,6 +342,16 @@ mod tests {
         let stream = Timed { inner, deadline: Mutex::new(t + Duration::from_millis(200)) };
         assert!(RustConnection::connect_to_stream(stream, 0).is_err());
         assert!(t.elapsed() >= Duration::from_millis(200) && t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
+    /// The number of a display that is gone may be another server's: that one is not spoken to.
+    #[test]
+    fn a_socket_of_another_process_is_refused() {
+        let number = 900_000 + std::process::id() % 90_000;
+        let addr = <std::os::unix::net::SocketAddr as std::os::linux::net::SocketAddrExt>::from_abstract_name(format!("/tmp/.X11-unix/X{number}")).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind_addr(&addr).unwrap();
+        assert!(connect_socket(number, std::process::id()).is_ok(), "this process listens");
+        assert_eq!(connect_socket(number, 1).err().map(|e| e.kind()), Some(io::ErrorKind::ConnectionRefused));
     }
 
     #[test]

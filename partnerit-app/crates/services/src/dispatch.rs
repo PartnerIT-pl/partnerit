@@ -89,6 +89,8 @@ pub const COMMANDS: &[&str] = &[
     "vnc_view_close",
     "vnc_view_input",
     "display_sessions",
+    "agent_programs",
+    "display_programs_decide",
     "display_view_open",
     "display_view_ack",
     "display_view_close",
@@ -310,7 +312,7 @@ impl Commands {
     }
 
     /// Runs `command` for the window's link of generation `link` (`None`: not a link's call, as an agent's tool call
-    /// is). `incident_evidence` is refused without one. `terminal_open` looks at it too: the person's terminal gets the display its own link forwards from the
+    /// is). `incident_evidence`, `display_programs_decide` and a decision in `terminal_close` are refused without one. `terminal_open` looks at it too: the person's terminal gets the display its own link forwards from the
     /// person's X server only when `link` is the current link ([`crate::display::CurrentLink::place_for`]).
     pub async fn call_from(&self, link: Option<u64>, command: &str, raw: &RawValue) -> Answer {
         let s = &self.services;
@@ -348,8 +350,18 @@ impl Commands {
                 done(terminals::terminal_resize(m, a.id, a.cols, a.rows).await)
             }
             "terminal_close" => {
-                let a: Id = args(raw)?;
-                done(terminals::terminal_close(m, s, a.id).await)
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    /// The person's decision about the programs on the display session of an agent's terminal.
+                    #[serde(default)]
+                    programs: Option<display::programs::Decision>,
+                }
+                let a: A = args(raw)?;
+                if a.programs.is_some() && link.is_none() {
+                    return Err(ApiError::new("window_only"));
+                }
+                done(terminals::terminal_close(m, s, a.id, a.programs).await)
             }
             "terminal_list" => done(terminals::terminal_list(m).await),
 
@@ -505,6 +517,25 @@ impl Commands {
 
             // ---- display sessions
             "display_sessions" => ok(display::display_sessions(s)),
+            "agent_programs" => {
+                #[derive(Deserialize)]
+                struct A {
+                    terminal: String,
+                }
+                done(display::programs::agent_programs(s, &args::<A>(raw)?.terminal).await)
+            }
+            // The person's answer about an agent's programs: an agent has no link and cannot give it.
+            "display_programs_decide" if link.is_none() => Err(ApiError::new("window_only")),
+            "display_programs_decide" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    decision: display::programs::Decision,
+                }
+                let a: A = args(raw)?;
+                let programs = display::programs::display_programs_decide(s, &a.name, a.decision).await;
+                done(programs.map(|n| json!({ "decision": a.decision, "programs": n })))
+            }
             "display_view_open" | "display_view_ack" => stream("view.open"),
             "display_view_close" => done(display::display_view_close(s, args::<View>(raw)?.view).await),
             "display_view_input" => {
@@ -1219,9 +1250,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 173);
+        assert_eq!(COMMANDS.len(), 175);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 173);
+        assert_eq!(unique.len(), 175);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

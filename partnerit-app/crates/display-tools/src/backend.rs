@@ -63,9 +63,8 @@ pub trait DisplayBackend: Send + Sync {
     /// The terminal belongs to the person's window: they see the program's output there.
     fn run<'a>(&'a self, desktop: &'a Desktop, command: &'a str) -> BackendFuture<'a, Program>;
 
-    /// Ends the conversation's display session. Returns whether it was running.
-    fn close<'a>(&'a self, who: &'a ConversationId) -> BackendFuture<'a, bool>;
-
-    /// Ends the terminal of a program that `run` started (its display session ended).
-    fn end_program<'a>(&'a self, terminal: &'a str) -> BackendFuture<'a, ()>;
+    /// Ends the conversation's display session with its programs: those `run` started and every other program with a
+    /// window on it. Returns how many ran. The programs of a display that ends any other way are the owner's of the
+    /// display sessions as well, never the tools'.
+    fn close<'a>(&'a self, who: &'a ConversationId) -> BackendFuture<'a, usize>;
 }

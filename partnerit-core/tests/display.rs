@@ -167,3 +167,141 @@ fn the_persons_clipboard_text_reaches_a_display_session_through_secret_detection
     });
     core.stop();
 }
+
+/// The X program of the test below: this binary run again (`partnerit_display::test_program`).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_x_program_helper() {
+    partnerit_display::test_program::run_if_asked();
+}
+
+/// job-jqvx: every way an agent ends, with a program that left the agent's session (`setsid`) and has a window. The agent is
+/// a stand-in for Claude Code that starts the program and waits.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_person_decides_about_the_programs_of_an_agent_that_ends() {
+    use partnerit_display::test_program;
+    use partnerit_pty::pty::{Ident, Stop};
+    use std::os::unix::fs::PermissionsExt;
+
+    if partnerit_display::find_xvnc(std::env::var_os("PATH").as_deref()).is_none() {
+        println!("SKIP: Xvnc (TigerVNC) is not installed on this computer");
+        return;
+    }
+    let home = tempfile::Builder::new().prefix("pc-home-").tempdir_in("/tmp").unwrap();
+    let (bin, next, last) = (home.path().join("bin"), home.path().join("next"), home.path().join("last"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    let program = test_program::shell_command("", "window", &home.path().join("program.pid"));
+    // `next` says whether the agent starts a program; `last` gets the agent's own pid.
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{{\"loggedIn\":true}}'; exit 0; fi\necho $$ > {last}\nif [ -e {next} ]; then setsid sh -c '{program}' </dev/null >/dev/null 2>&1 & fi\nexec sleep 600\n",
+        last = last.display(),
+        next = next.display(),
+    );
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    let core = Core::start(Default::default());
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    rt::block_on(async {
+        let (_, window, _questions) = link_as(&socket, &key, Transport::Ssh, None).await.unwrap();
+        // Starts an agent; with a program, waits until its window is known. The launch and the program.
+        let start = async |with_program: bool| {
+            let pid_file = home.path().join("program.pid");
+            let _ = std::fs::remove_file(&pid_file);
+            let _ = std::fs::remove_file(&last);
+            let _ = if with_program { std::fs::write(&next, "") } else { std::fs::remove_file(&next) };
+            let launch = call(&window, "agent_start", json!({"request": {"cli": "claude", "directory": home.path(), "cols": 80, "rows": 24}})).await;
+            let wait = if with_program { pid_file } else { last.clone() };
+            let pid = rt::spawn_blocking(move || test_program::wait_pid(&wait)).await.unwrap();
+            (launch, Ident::of(pid).unwrap())
+        };
+        let sessions = async || call(&window, "display_sessions", json!(null)).await;
+        let wait_for = async |what: &str, good: &dyn Fn(&Value) -> bool| {
+            for _ in 0..200 {
+                let s = sessions().await;
+                if good(&s) {
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("{what}: {}", sessions().await);
+        };
+        let code = async |command: &str, args: Value| match window.call(command, &serde_json::value::to_raw_value(&args).unwrap()).await {
+            Err(partnerit_link::CallError::Api { code, data }) => (code, data),
+            other => panic!("{command} did not fail: {other:?}"),
+        };
+
+        // No program: nothing to ask, the display ends with the tab.
+        let (launch, _) = start(false).await;
+        let asked = call(&window, "agent_programs", json!({"terminal": launch["terminal"]})).await;
+        assert_eq!(asked["programs"], json!([]), "{asked}");
+        assert!(asked["display"].as_str().unwrap().starts_with("display-"), "{asked}");
+        call(&window, "terminal_close", json!({"id": launch["terminal"]})).await;
+        assert_eq!(sessions().await, json!([]));
+
+        // The answer "end".
+        let (launch, program) = start(true).await;
+        let asked = call(&window, "agent_programs", json!({"terminal": launch["terminal"]})).await;
+        assert_eq!(asked["programs"].as_array().unwrap().len(), 1, "{asked}");
+        assert_eq!(asked["programs"][0]["terminal"], json!(null), "{asked}");
+        assert_eq!(code("terminal_close", json!({"id": launch["terminal"], "programs": "maybe"})).await.0, "invalid_arguments");
+        assert!(program.alive(), "an answer that is none ends nothing");
+        call(&window, "terminal_close", json!({"id": launch["terminal"], "programs": "end"})).await;
+        assert!(!program.alive());
+        assert_eq!(sessions().await, json!([]));
+
+        // The answer "keep", then "end the programs" later.
+        let (launch, program) = start(true).await;
+        call(&window, "terminal_close", json!({"id": launch["terminal"], "programs": "keep"})).await;
+        let s = sessions().await;
+        assert_eq!((&s[0]["owner"], &s[0]["left"]["kept"], &s[0]["left"]["cli"]), (&json!("person"), &json!(true), &json!("claude")), "{s}");
+        assert_eq!(s[0]["left"]["conversation"], launch["conversation"], "{s}");
+        assert!(program.alive());
+        let ended = call(&window, "display_programs_decide", json!({"name": s[0]["name"], "decision": "end"})).await;
+        assert_eq!(ended, json!({"decision": "end", "programs": 1}));
+        assert!(!program.alive());
+        let (c, data) = code("display_programs_decide", json!({"name": s[0]["name"], "decision": "end"})).await;
+        assert_eq!((c.as_str(), &data["kind"]), ("session_failed", &json!("no_session")));
+
+        // An older page that does not know the question: never a silent end.
+        let (launch, program) = start(true).await;
+        call(&window, "terminal_close", json!({"id": launch["terminal"]})).await;
+        let s = wait_for("the person is not asked", &|s| s[0]["left"]["kept"] == json!(false)).await;
+        assert_eq!((&s[0]["owner"], &s[0]["conversation"]), (&json!("conversation"), &launch["conversation"]), "{s}");
+        assert!(program.alive());
+        call(&window, "display_programs_decide", json!({"name": s[0]["name"], "decision": "end"})).await;
+        assert!(!program.alive());
+
+        // The agent is killed: the same question.
+        let (_, program) = start(true).await;
+        let agent: i32 = std::fs::read_to_string(&last).unwrap().trim().parse().unwrap();
+        assert!(Ident::of(agent).unwrap().signal(Stop::Kill));
+        let s = wait_for("the person is not asked after a kill", &|s| s[0]["left"]["kept"] == json!(false)).await;
+        assert!(program.alive(), "{s}");
+        call(&window, "display_programs_decide", json!({"name": s[0]["name"], "decision": "keep"})).await;
+
+        // "End all": the kept program, a running agent's and their displays; counted.
+        let (launch, other) = start(true).await;
+        let name = call(&window, "agent_programs", json!({"terminal": launch["terminal"]})).await["display"].clone();
+        assert_eq!(code("display_programs_decide", json!({"name": name, "decision": "end"})).await.0, "display_not_left");
+        let ended = call(&window, "core_end_all", json!(null)).await;
+        assert_eq!((&ended["display"], &ended["programs"], &ended["agents"]), (&json!(2), &json!(2), &json!(1)), "{ended}");
+        assert!(!program.alive() && !other.alive());
+
+        // The stop of the core (below) ends a kept program too.
+        let (launch, program) = start(true).await;
+        call(&window, "terminal_close", json!({"id": launch["terminal"], "programs": "keep"})).await;
+        // The window closing ends nothing.
+        window.close();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(program.alive());
+        std::fs::write(home.path().join("program.pid"), program.pid().to_string()).unwrap();
+    });
+    let kept = Ident::of(test_program::wait_pid(&home.path().join("program.pid"))).unwrap();
+    core.stop();
+    assert!(!kept.alive(), "a program is left behind by the stop of the core");
+}

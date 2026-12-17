@@ -445,7 +445,8 @@ receiver's credit waits.
 
 `view.open {session, kind}` answers `{"channel":N,"result":{...}}` (the result of `crates/services/src/desktop_view.rs`:
 view, size, control). `kind` is `rdp`, `vnc`, `web` or `display` (a display session of the core: `display-person`, or
-`display-<conversation>` from the `display_sessions` command and event); without it the core tries them in that order
+`display-<conversation>` from the `display_sessions` command and event, followed by `-2`, `-3` and so on while the
+programs of an ended agent hold that name); without it the core tries them in that order
 and opens the first that has a session of that name. A display session's view opens with control `user`. The core sends the messages of `desktop_view.rs` unchanged: its JSON control messages (`size`,
 `pointer`, `closed`) as TEXT, its binary messages (below) as DATA, or, when longer than 4 KiB, as PART frames and a
 final DATA frame that the window joins. The window sends its input events as TEXT and ACK after it has drawn binary

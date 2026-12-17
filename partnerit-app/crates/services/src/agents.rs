@@ -39,6 +39,7 @@ use partnerit_agents::cli_state::{cli_state, CliState, Login};
 use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, PreparedLaunch};
 use partnerit_core_client::{Client, Output, RunSpec};
 use partnerit_identity::ConversationId;
+use crate::display::programs::Decision;
 use partnerit_mcp::{CliKind, EndedBy, GuardState, Host, HostEvent, LaunchEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -696,7 +697,6 @@ impl Agents {
         }
     }
 
-    /// The conversation ended: its display session ends with it.
     /// The families of the person's own sessions, for the end of a launch (job-w646.3). Set once.
     pub fn set_person_sessions(&self, families: Vec<std::sync::Weak<dyn partnerit_tool_common::person::PersonSessions>>) {
         let _ = self.persons.set(families);
@@ -715,9 +715,21 @@ impl Agents {
         }
     }
 
-    async fn end_display(&self, conversation: &ConversationId) {
-        if let Some(d) = self.displays.get() {
-            d.end_conversation(conversation).await;
+    /// The conversation of the running launch in `terminal`.
+    pub fn conversation_of_terminal(&self, terminal: &str) -> Option<ConversationId> {
+        lock(&self.launches).values().find(|l| l.terminal == terminal).map(|l| l.conversation.clone())
+    }
+
+    /// The terminal of the running launch of `conversation`.
+    pub fn terminal_of(&self, conversation: &ConversationId) -> Option<String> {
+        self.by_conversation(conversation).map(|l| l.terminal.clone())
+    }
+
+    /// What becomes of the conversation's display session and its programs (`display/programs.rs`). With "end all" and the
+    /// end of the login the display sessions end right after the agents, all at once (`services.rs`).
+    async fn end_display(&self, l: &Launch, by: EndedBy, programs: Option<Decision>) {
+        if let Some(d) = self.displays.get().filter(|_| by != EndedBy::SessionEnded) {
+            d.agent_ended(&l.conversation, l.cli.as_str(), programs).await;
         }
     }
 
@@ -905,7 +917,9 @@ impl Agents {
             Ok(v) => v,
             Err(e) => {
                 self.host.end_launch_as(&conversation, &LaunchEnd::by(EndedBy::StartFailed));
-                self.end_display(&conversation).await;
+                if let Some(d) = self.displays.get() {
+                    d.start_failed(&conversation).await;
+                }
                 return Err(e);
             }
         };
@@ -1032,7 +1046,7 @@ impl Agents {
             exit_code: end.exit_code,
             signal: end.signal,
         };
-        self.end(l, &end).await;
+        self.end(l, &end, None).await;
         {
             keep_ended(&mut lock(&self.ended), ended.clone());
         }
@@ -1042,7 +1056,8 @@ impl Agents {
 
     /// Ends one launch: the program is killed and its pid awaited, then the launch ends on the host (with how it
     /// ended) and its directory is removed. Runs once per launch.
-    async fn end(&self, l: &Launch, how: &LaunchEnd) {
+    /// `programs` is the person's decision about the programs on its display session, when they were asked.
+    async fn end(&self, l: &Launch, how: &LaunchEnd, programs: Option<Decision>) {
         if l.ended.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -1071,19 +1086,21 @@ impl Agents {
             let who = crate::sessions::HolderView { kind: "agent", id: l.conversation.short().to_string(), cli: Some(l.cli.as_str()), terminal: Some(l.terminal.clone()), workspace: self.workspace_of(&l.conversation) };
             told(&l.conversation, who);
         }
-        // After the program: what it started in its display session ended with its terminal.
-        self.end_display(&l.conversation).await;
+        // After the program: what is left on its display session now did not end with its terminal.
+        self.end_display(l, how.by, programs).await;
     }
 
     /// The tab of `terminal` is closing: its launch ends and is forgotten. False when the terminal is not an agent's.
-    pub async fn close_terminal(&self, terminal: &str) -> bool {
+    /// `programs` is the person's decision about the programs on its display session; without one they go on and the
+    /// person is asked.
+    pub async fn close_terminal(&self, terminal: &str, programs: Option<Decision>) -> bool {
         let found = {
             let mut map = lock(&self.launches);
             let key = map.iter().find(|(_, l)| l.terminal == terminal).map(|(k, _)| *k);
             key.and_then(|k| map.remove(&k))
         };
         let Some(l) = found else { return false };
-        self.end(&l, &LaunchEnd::by(EndedBy::TabClosed)).await;
+        self.end(&l, &LaunchEnd::by(EndedBy::TabClosed), programs).await;
         self.emit();
         true
     }
@@ -1103,7 +1120,7 @@ impl Agents {
             t.abort();
         }
         for l in &all {
-            self.end(l, &LaunchEnd::by(EndedBy::SessionEnded)).await;
+            self.end(l, &LaunchEnd::by(EndedBy::SessionEnded), None).await;
         }
     }
 }
