@@ -162,7 +162,8 @@ function functions(file) {
     const hasSelf = params.length > 0 && /\bself\b/.test(params[0]) && !params[0].includes(':')
     const names = params.filter((_, i) => !(hasSelf && i === 0)).map((p) => /^(?:mut\s+)?(\w+)\s*:/.exec(p)?.[1] ?? null)
     const types = params.filter((_, i) => !(hasSelf && i === 0)).map((p) => p.replace(/^[^:]*:/, '').trim())
-    out.push({ name: m[1], hasSelf, names, types, body: file.text.slice(k, end + 1), start: m.index, end, at: line(file.text, m.index), file: file.path })
+    const isPublic = /\bpub(?:\([^)]*\))?\s+(?:(?:async|const|unsafe)\s+)*$/.test(file.text.slice(Math.max(0, m.index - 40), m.index))
+    out.push({ name: m[1], isPublic, hasSelf, names, types, body: file.text.slice(k, end + 1), start: m.index, end, at: line(file.text, m.index), file: file.path })
   }
   return out
 }
@@ -213,8 +214,6 @@ export const ASSEMBLED = [
   },
   // `partnerit-core/src/lib.rs`: the kind is the `event` of a change in the journal of window keys (key_changes.rs).
   { file: 'partnerit-core/src/lib.rs', function: 'audit', reason: 'the `event` of a `KeyChange`', kinds: () => keyChangeKinds() },
-  // There `record` is a closure that calls `audit` above, not a writer function.
-  { file: 'partnerit-core/src/key_changes.rs', function: 'sweep', callee: 'record', reason: 'a closure that calls `Keys::audit`', kinds: () => keyChangeKinds() },
   // `crates/services/src/issues.rs`: one function writes every record of the issue panel, the kind is a field of the note.
   { file: 'crates/services/src/issues.rs', function: 'append', reason: 'the `kind` of a `Note`', kinds: () => issueKinds() },
   // `crates/services/src/workspaces.rs`: one function writes the record of every change of workspaces.
@@ -292,7 +291,11 @@ export function auditKindSources() {
   // and has functions of the same names), else with all the definitions of that name.
   for (const f of fns) f.sink = new Set()
   const definitionsFor = (file, name) => {
-    const all = fns.filter((f) => f.name === name)
+    const named = fns.filter((f) => f.name === name)
+    // A function without `pub` is called only in its own file and in the modules below it; a trait's method has no
+    // `pub` either, so when nothing else is left every definition counts.
+    const visible = named.filter((f) => f.isPublic || f.file === file || file.startsWith(f.file.replace(/(?:\/(?:mod|lib|main))?\.rs$/, '/')))
+    const all = visible.length ? visible : named
     const own = all.filter((f) => f.file === file)
     if (own.length) return own
     const near = all.filter((f) => f.file.startsWith(CORE) === file.startsWith(CORE))
