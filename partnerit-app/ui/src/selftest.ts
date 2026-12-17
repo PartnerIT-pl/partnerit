@@ -107,6 +107,11 @@
 //            no agent): see selftest-web.ts
 //   direct   start with the stored login; the direct connections against the local sshd, xrdp, TigerVNC and test pages
 //            containers (free, no agent): see selftest-direct.ts
+//   workspaces  start with the stored login; workspaces of systems and hosts, the isolation of an agent started in one and the
+//            question before it connects outside it, against the local sshd container (free; the agent is the stand-in): see
+//            selftest-workspaces.ts
+//   issues   start with the stored login; the view Issues with an issue of the person and one of an agent, and "Give to an
+//            agent" (free, no container; the agent is the stand-in): see selftest-issues.ts
 //   cluster  start with the stored login; the Kubernetes screens of Systems against a real API server (k3s in a local
 //            container, a test core whose home holds a kubeconfig; free, no model call): see selftest-cluster.ts
 //   display-window  start with the stored login; the separate windows of display sessions (src-tauri/src/display_windows.rs):
@@ -138,6 +143,9 @@ import { webCase } from './selftest-web'
 import { displayCase } from './selftest-display'
 import { directCase } from './selftest-direct'
 import { clusterCase } from './selftest-cluster'
+import { issuesCase } from './selftest-issues'
+import type { ScopeKit } from './selftest-scope-kit'
+import { workspacesCase } from './selftest-workspaces'
 
 type I18n = Awaited<ReturnType<typeof setupI18n>>
 
@@ -177,6 +185,19 @@ function bufferLines(term: Terminal): string[] {
   const b = term.buffer.active
   const out: string[] = []
   for (let i = 0; i < b.length; i++) out.push(b.getLine(i)?.translateToString(true) ?? '')
+  return out
+}
+
+/** The lines as they were printed: a line that the terminal wrapped is put together again. */
+function wholeLines(term: Terminal): string[] {
+  const b = term.buffer.active
+  const out: string[] = []
+  for (let i = 0; i < b.length; i++) {
+    const line = b.getLine(i)
+    const text = line?.translateToString(true) ?? ''
+    if (line?.isWrapped && out.length) out[out.length - 1] += text
+    else out.push(text)
+  }
   return out
 }
 
@@ -3090,6 +3111,27 @@ Then report the exact output of step 2.`
         lines: (tab) => bufferLines(tab.session.term),
       })
       break
+    case 'workspaces':
+    case 'issues': {
+      const kit: ScopeKit = {
+        step,
+        call,
+        waitFor,
+        waitForAsync,
+        report,
+        workspaceOpens,
+        workdir: () =>
+          waitForAsync('the services and the directory of the agents', async () => {
+            const st = await agentState()
+            return st.running ? st.workdir : null
+          }),
+        agentRunning: (tab) => agentRunning(tab),
+        type: (tab, text) => type(tab.session, text),
+        wholeLines: (tab) => wholeLines(tab.session.term),
+      }
+      await (testCase === 'issues' ? issuesCase(kit) : workspacesCase(kit))
+      break
+    }
     case 'display-window':
       await displayCase({ step, call, waitFor, waitForAsync, tr, report, workspaceOpens })
       break

@@ -124,6 +124,18 @@
 # the audit log (the checks, the person's sessions, the whole hand-over) and looks for the fake passwords and for what is
 # left on the containers.
 #
+# The workspaces case (job-xg9w) drives workspaces in the real window against the sshd container, free, in a data directory
+# of its own (ui/src/selftest-workspaces.ts): workspaces, systems and hosts made and placed in the window; an agent (the
+# stand-in Claude Code, started with "Start agent") whose tools see only its workspace; the question before it connects to
+# the container, whose host belongs to another workspace; the switch on four views; a workspace deleted. At the page's
+# signals the script counts the connections in the container's log: the question and the refusal must add none, Allow must
+# add one. Afterwards it reads the audit log and looks for the fake password and the fake secrets.
+#
+# The issues case (job-37e2) drives the view Issues, free and without a container (ui/src/selftest-issues.ts): an issue of
+# the person with a system and a host, commented, closed and opened again, one an agent makes with `bd`, HTML in both shown
+# as text, the filters, and "Give to an agent" with the stand-in. Afterwards the script reads the audit log, which must hold
+# no text of an issue.
+#
 # The cluster case (job-iwj4.7) drives the Kubernetes screens of Systems against a real API server: k3s in a local container
 # (`partnerit-k3s-e2e-window-<pid>`, image rancher/k3s, unprivileged, no agent, no published port, 1500 MiB; the test downloads
 # nothing, the image must be there) and a second one (`...-b`) that plays the same cluster after it was rebuilt. The test core
@@ -146,7 +158,7 @@
 # destroyed, the session goes on). Afterwards the script checks that the core's display server (Xvnc) of the run is gone.
 #
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login-cancel login-timeout
-# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web direct cluster display-window revoke agent-revoke
+# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web direct workspaces issues cluster display-window revoke agent-revoke
 # offline expired login-grace single-instance) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs. The paid agent cases are named "agent-paid" (every CLI
 # of PARTNERIT_E2E_CLIS) or "<cli>-agent" (one CLI); each adds the free "agent" case it needs, and "agent" alone is the free case.
@@ -888,6 +900,99 @@ PY
   if docker exec "$SSHD" pgrep -u tester >/dev/null; then fail "direct: a session of the test account is left on the sshd container"; else pass "direct: no session is left on the sshd container"; fi
 }
 
+# While the workspaces case runs: at each signal of the page, how many connections the container's sshd has logged.
+workspaces_driver() {
+  local s until=$((SECONDS+430))
+  for s in ws-before ws-asked ws-refused ws-allowed ws-again; do
+    until [ -e "$PARTNERIT_SELFTEST_DIR/signal-$s" ]; do
+      kill -0 "$1" 2>/dev/null && [ $SECONDS -lt $until ] || return 0
+      sleep 0.1
+    done
+    docker logs "$SSHD" 2>&1 | grep -c "^Connection from" >"$WORK/$s.connections"
+  done
+}
+
+# After the workspaces case: the connections at each moment, the audit log, the fake values, the container.
+check_workspaces_case() {
+  local found private before asked refused allowed again
+  private=$(core_run_dir)
+  read -r before asked refused allowed again <<<"$(for s in before asked refused allowed again; do cat "$WORK/ws-$s.connections" 2>/dev/null || echo -1; done | tr '\n' ' ')"
+  if [ "$before" -ge 1 ] && [ "$asked" = "$before" ] && [ "$refused" = "$before" ]; then pass "workspaces: no connection reached the container before the answer, nor after Refuse ($before before the question, $asked while it was open, $refused after it)"
+  else fail "workspaces: the container's sshd logged $before connections before the question, $asked while it was open and $refused after Refuse"; fi
+  if [ "$allowed" = $((refused+1)) ] && [ "$again" = $((allowed+1)) ]; then pass "workspaces: one connection reached the container after Allow and one at the second connect ($allowed, $again)"
+  else fail "workspaces: the container's sshd logged $refused connections after Refuse, $allowed after Allow and $again after the second connect"; fi
+  python3 - "$PARTNERIT_SELFTEST_DIR/data/audit" "$1" <<'PY' && pass "workspaces: the audit log holds the workspaces, the places, the launch, both answers and the deletion" || fail "workspaces: the audit log is not as expected"
+import json, pathlib, sys
+recs = [json.loads(l) for f in sorted(pathlib.Path(sys.argv[1]).glob("*.jsonl")) for l in f.read_text().splitlines() if l.strip().startswith("{")]
+port = sys.argv[2]
+d = lambda r: r.get("data", {})
+of = lambda kind: [r for r in recs if r["kind"] == kind]
+ok = True
+def want(cond, what):
+    global ok
+    if not cond:
+        print(f"  {what}"); ok = False
+want(len(of("workspace_created")) == 3, f"workspace_created: {len(of('workspace_created'))} records, expected 3")
+want(len(of("workspace_deleted")) == 1, f"workspace_deleted: {len(of('workspace_deleted'))} records, expected 1")
+want(len(of("system_workspace_changed")) >= 1, "no system_workspace_changed")
+launch = of("agent_launch_workspace")
+want(len(launch) == 1 and d(launch[0]).get("name") == "Client A", f"agent_launch_workspace: {[d(r) for r in launch]}")
+conv = launch[0].get("conversation") if launch else None
+asked, answered = of("workspace_connect_requested"), of("workspace_connect_answered")
+want(len(asked) == 2, f"workspace_connect_requested: {len(asked)} records, expected 2")
+for r in asked:
+    want(d(r).get("stage") == "address" and d(r).get("protocol") == "ssh" and str(port) in json.dumps(d(r)) and r.get("conversation") == conv, f"the question is recorded as {r}")
+want([d(r).get("outcome") for r in answered] == ["refused", "allowed"], f"the answers are recorded as {[d(r) for r in answered]}")
+connected = of("ssh_connected")
+want(len([r for r in connected if r.get("conversation") == conv]) == 2, f"{len([r for r in connected if r.get('conversation') == conv])} connections of the agent of Client A, expected 2")
+want(len([r for r in connected if r.get("conversation") != conv]) == 2, f"{len([r for r in connected if r.get('conversation') != conv])} connections of the agent without a workspace, expected 2")
+# The refused connect came to nothing: no connection of the agent stands between the question and the next one.
+if len(asked) == 2 and len(answered) == 2:
+    want(not [r for r in connected if asked[0]["seq"] < r["seq"] < answered[1]["seq"]], "a connection is recorded before Allow")
+print(f"  {len(recs)} records")
+sys.exit(0 if ok else 1)
+PY
+  # Assembled like in the page (selftest-scope-kit.ts): the repository holds no token.
+  local token="gh""p_FaKe0ExAmPlE1q7W9z2X"
+  found=$(grep -rlF -e "$2" -e "${token}workspace" "$WORK" "$private" "$PARTNERIT_SELFTEST_DIR" 2>/dev/null)
+  if [ -z "$found" ]; then pass "workspaces: neither the fake password nor a fake secret is in a file of the run"
+  else fail "workspaces: the fake password or a fake secret was found in: $found"; fi
+  if docker exec "$SSHD" pgrep -u tester >/dev/null; then fail "workspaces: a session of the test account is left on the container"; else pass "workspaces: no session is left on the container"; fi
+  if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null; then fail "workspaces: a stand-in process is left"; else pass "workspaces: no stand-in process is left"; fi
+}
+
+# After the issues case: each act of the person and of the agent is recorded, without the issue's text.
+check_issues_case() {
+  python3 - "$PARTNERIT_SELFTEST_DIR/data/audit" <<'PY' && pass "issues: the audit log holds the issue's creation, comment, closing, reopening and hand-over, and no text of it" || fail "issues: the audit log is not as expected"
+import json, pathlib, sys
+recs = [json.loads(l) for f in sorted(pathlib.Path(sys.argv[1]).glob("*.jsonl")) for l in f.read_text().splitlines() if l.strip().startswith("{")]
+d = lambda r: r.get("data", {})
+of = lambda kind: [r for r in recs if r["kind"] == kind]
+ok = True
+def want(cond, what):
+    global ok
+    if not cond:
+        print(f"  {what}"); ok = False
+made = of("issue_created")
+want(len(made) == 1, f"issue_created: {len(made)} records, expected 1 (the person's)")
+issue = d(made[0]).get("issue") if made else None
+for kind in ("issue_commented", "issue_closed", "issue_reopened", "issue_given_to_agent"):
+    want(len(of(kind)) == 1 and d(of(kind)[0]).get("issue") == issue, f"{kind}: {[d(r) for r in of(kind)]}, expected one of {issue}")
+launch = of("agent_launch_workspace")
+want(len(launch) == 1 and d(launch[0]).get("name") == "Client orders", f"agent_launch_workspace: {[d(r) for r in launch]}")
+if launch and of("issue_given_to_agent"):
+    want(d(of("issue_given_to_agent")[0]).get("conversation") == launch[0].get("conversation"), "the issue was given to another conversation than the launch")
+person = [r for k in ("issue_created", "issue_commented", "issue_closed", "issue_reopened", "issue_given_to_agent") for r in of(k)]
+for text in ("Renew the certificate", "issue-html", "it ends soon", "Selftest comment", "Selftest reason"):
+    want(not [r for r in person if text in json.dumps(r)], f"the text of the issue ({text!r}) is in a record of the person's acts")
+calls = [r for r in recs if r["kind"].startswith("tool_call") and "bd" in json.dumps(d(r))]
+want(calls, "no tool call of bd is recorded")
+print(f"  {len(recs)} records")
+sys.exit(0 if ok else 1)
+PY
+  if pgrep -f -- "$APP/tests/window/stand-in/claude" >/dev/null; then fail "issues: a stand-in process is left"; else pass "issues: no stand-in process is left"; fi
+}
+
 # ---- the cluster case (job-iwj4.7): two k3s containers, the test core's kubeconfig and `kubectl`, the checks afterwards.
 # The objects of both clusters: the namespace the system owns with one workload, and the account the kubeconfig uses.
 k3s_objects() {
@@ -1552,6 +1657,34 @@ if want direct; then                            # job-w646: the person's direct 
   else
     FAILS=$((FAILS+1))
   fi
+fi
+if want workspaces; then                        # job-xg9w: workspaces and an agent that works in one (free)
+  if start_sshd; then
+    MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-workspaces"  # a registry of its own: no workspace and no host is known to it
+    wd="$WORK/workspaces-agent-work"; mkdir -p "$PARTNERIT_SELFTEST_DIR" "$wd/a"
+    reseed
+    SSH_PASSWORD=fake-ssh-password-0001                   # visibly fake, from tests/sshd/Dockerfile
+    export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=$SSH_PASSWORD
+    PARTNERIT_SELFTEST_CORE_PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" \
+      run_case workspaces en_US.UTF-8 workspaces_driver
+    unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
+    check_workspaces_case "$SSHD_PORT" "$SSH_PASSWORD"
+    export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
+    docker stop -t 1 "$SSHD" >/dev/null 2>&1 && SSHD_PORT=""
+  else
+    FAILS=$((FAILS+1))
+  fi
+fi
+if want issues; then                            # job-37e2: the view Issues and "Give to an agent" (free, no container)
+  MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+  export PARTNERIT_SELFTEST_DIR="$WORK/app-issues"        # a registry of its own: no issue is known to it
+  wd="$WORK/issues-agent-work"; mkdir -p "$PARTNERIT_SELFTEST_DIR" "$wd/a"
+  reseed
+  PARTNERIT_SELFTEST_CORE_PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" \
+    run_case issues en_US.UTF-8
+  check_issues_case
+  export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
 fi
 if want cluster; then                           # job-iwj4.7: the Kubernetes screens against a real API server (free)
   if start_k3s; then

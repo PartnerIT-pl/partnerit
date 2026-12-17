@@ -15,11 +15,16 @@
 #                      CLI; the next hook event carries the new `cwd`), and prints "PARTNERIT-CD: <dir>";
 #        /run <cmd>    sends <cmd> to the PreToolUse hook as a Bash call from the current directory (it never runs it)
 #                      and prints "PARTNERIT-HOOK: PreToolUse exit=<code> decision=<allow|deny> approval=<id or ->";
+#        /call <tool> <json>  calls a tool of PartnerIT through the bridge, as the agent of this launch, and prints
+#                      "PARTNERIT-CALL: <n> <base64>;" when it is answered: the n-th call, and {"text", "is_error"} in base64, so
+#                      that a line the terminal wraps loses nothing (the cases of workspaces and of issues);
 #        /exit <code>  runs the SessionEnd hook, prints "PARTNERIT-STAND-IN: exit <code>" and exits with that code by itself,
 #                      like a CLI the user leaves with `/exit` (job-4ga);
 #        /signal <NAME>  sends itself the signal (KILL, TERM, ...) without running any hook, like a program that is killed
 #                      from outside (job-4t5); prints "PARTNERIT-STAND-IN: signal <NAME>" first;
+# A first prompt (the launch's last, positional argument) is printed as "PARTNERIT-PROMPT: <base64>;".
 # Every line it prints starts with "PARTNERIT-", so the page can read them from the terminal. It never prints a credential.
+import base64
 import json
 import os
 import re
@@ -74,9 +79,38 @@ def pre_tool_hook(settings_path, command, n):
     say(f"PARTNERIT-HOOK: PreToolUse exit={r.returncode} decision={decision} approval={approval}")
 
 
+def encoded(text):
+    return base64.b64encode(text.encode()).decode() + ";"
+
+
+def tool_call(proc, n, words):
+    """Calls a tool and prints its answer. A question to the person may hold the answer back for minutes."""
+    tool, _, arguments = words.partition(" ")
+    try:
+        params = {"name": tool, "arguments": json.loads(arguments or "{}")}
+    except ValueError as e:
+        result = {"text": f"the arguments are not JSON: {e}", "is_error": True}
+    else:
+        rpc(proc, {"jsonrpc": "2.0", "id": 100 + n, "method": "tools/call", "params": params})
+        m = answer(proc, 100 + n, time.time() + 400) or {"error": {"message": "no answer"}}
+        r = m.get("result")
+        if r is None:
+            result = {"text": json.dumps(m.get("error")), "is_error": True}
+        else:
+            result = {"text": "\n".join(c.get("text", "") for c in r.get("content", [])), "is_error": bool(r.get("isError"))}
+    say(f"PARTNERIT-CALL: {n} " + encoded(json.dumps(result)))
+
+
+def first_prompt():
+    """The positional argument at the end: the one that follows a value and not an option."""
+    a = sys.argv[1:]
+    return a[-1] if len(a) > 1 and not a[-1].startswith("-") and not a[-2].startswith("-") else None
+
+
 def commands(settings, hooks, proc):
     """Reads the lines typed in the terminal until /exit."""
     n = 0
+    calls = 0
     spawned = []
     for line in sys.stdin:
         line = line.strip()
@@ -89,6 +123,9 @@ def commands(settings, hooks, proc):
         elif line.startswith("/run ") and hooks:
             n += 1
             pre_tool_hook(settings, line[5:].strip(), n)
+        elif line.startswith("/call "):
+            calls += 1
+            tool_call(proc, calls, line[6:].strip())
         elif line == "/spawn":
             child = subprocess.Popen(["sleep", "3600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             spawned.append(child)
@@ -162,6 +199,8 @@ def main():
         for tool in (listed or {}).get("result", {}).get("tools", []):
             say(f"PARTNERIT-TOOL: {tool['name']}")
         say(f"PARTNERIT-TOOLS: {len((listed or {}).get('result', {}).get('tools', []))}")
+    if first_prompt():
+        say("PARTNERIT-PROMPT: " + encoded(first_prompt()))
     say(f"PARTNERIT-STAND-IN: pid={os.getpid()}")
     return commands(settings, hooks, proc)
 
