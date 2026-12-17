@@ -7,6 +7,7 @@
 //! are the window's own (`app_state.rs`, `desktop_theme.rs`, `selftest.rs`).
 
 mod app_state;
+mod clipboard;
 mod core_install;
 mod core_link;
 mod cores;
@@ -126,6 +127,7 @@ macro_rules! commands {
             ssh_link::ssh_link_prompt_answer,
             ssh_link::ssh_link_prompts_open,
             system_browser::open_in_system_browser,
+            clipboard::clipboard_write_text,
             cores::cores_list,
             cores::cores_detect,
             cores::core_register_wss,
@@ -205,7 +207,7 @@ fn main() {
     // The commands of the window, and the self-test build's test-only ones; the list is kept on one line because the
     // release check looks for the cfg line just before every line that names the module.
     #[cfg(feature = "ui-selftest")]
-    let (own, own_names) = typed(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_vnc_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_ssh_state, selftest_tools::selftest_agent_start, selftest_tools::selftest_agent_state, selftest_tools::selftest_pids_alive, selftest_tools::selftest_display_windows, selftest_tools::selftest_display_window_close, selftest_tools::selftest_core_token, selftest_tools::selftest_core_children, selftest_tools::selftest_observe_host, selftest_tools::selftest_link_gap));
+    let (own, own_names) = typed(commands!(selftest_tools::selftest_ssh_target, selftest_tools::selftest_rdp_target, selftest_tools::selftest_vnc_target, selftest_tools::selftest_web_target, selftest_tools::selftest_tool_call, selftest_tools::selftest_ssh_state, selftest_tools::selftest_agent_start, selftest_tools::selftest_agent_state, selftest_tools::selftest_pids_alive, selftest_tools::selftest_display_windows, selftest_tools::selftest_display_window_close, selftest_tools::selftest_core_token, selftest_tools::selftest_core_children, selftest_tools::selftest_observe_host, selftest_tools::selftest_link_gap, selftest_tools::selftest_clipboard_last));
     #[cfg(not(feature = "ui-selftest"))]
     let (own, own_names) = typed(commands!());
     // The window's own commands stay in the window; every other command goes to the core.

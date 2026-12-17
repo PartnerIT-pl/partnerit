@@ -358,6 +358,47 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (width !== 2 || next !== 'E') throw new Error(`the emoji is ${width} wide and column 2 holds '${next}'`)
     })
 
+    await step("a program's OSC 52 copy reaches the clipboard, only after the person's input", async () => {
+      // The window keeps what the page wrote in memory while the self-test runs (src-tauri/src/clipboard.rs), so the person's
+      // clipboard is neither changed nor read. `type` sends through `term.input`, which is no key of the person's: the page
+      // notes the person's own keys and mouse buttons from trusted DOM events, which a script cannot make, so the step
+      // stands in for them with `copyGate.noteInput` where it needs "a key was pressed".
+      const s = tab1.session
+      const last = () => invoke<string | null>('selftest_clipboard_last')
+      const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+      s.focus()
+      await waitFor('the window and the terminal to have the keyboard', () => document.hasFocus() && s.host!.contains(document.activeElement), 5000)
+      const run = async (command: string, done: string) => {
+        type(s, `${command}; echo ${done}_$((6*7))\r`)
+        await waitFor(done, () => hasLine(s.term, `${done}_42`))
+        await waitFor('the prompt', () => atPrompt(s.term), 15000)
+        await sleep(300) // the call to the window process, if the copy was accepted
+      }
+      const before = await last()
+      const text = 'Zażółć gęślą jaźń \u{1F60E} OSC52'
+      const copy = (selection: string, payload: string) => `printf '\\033]52;${selection};${payload}\\007'`
+      // No input of the person: the copy is not made.
+      s.copyGate.reset()
+      await run(copy('c', b64('NOINPUT_COPY')), 'NOINPUT')
+      if ((await last()) !== before) throw new Error('a copy without the person\'s input changed the clipboard')
+      // A query is never answered: a terminal's answer would arrive as input of the shell, which reads it here.
+      s.copyGate.noteInput(performance.now())
+      await run(`stty raw -echo; ${copy('c', '?')}; A=$(timeout 1 dd bs=1 count=1 2>/dev/null | wc -c); stty sane; echo ANSLEN_$A`, 'QUERY')
+      await waitFor('the length of the answer', () => hasLine(s.term, 'ANSLEN_0') || hasLine(s.term, 'ANSLEN_1'))
+      if (!hasLine(s.term, 'ANSLEN_0')) throw new Error('the terminal answered a query of the clipboard')
+      if ((await last()) !== before) throw new Error('a query changed the clipboard')
+      // With the person's input, from the focused terminal: the text, Polish letters and emoji intact.
+      s.copyGate.noteInput(performance.now())
+      await run(copy('c', b64(text)), 'COPIED')
+      const got = await last()
+      if (got !== text) throw new Error(`the clipboard holds ${JSON.stringify(got)}`)
+      // An empty text never clears the clipboard, even with the person's input.
+      s.copyGate.noteInput(performance.now())
+      await run(copy('c', ''), 'EMPTYCOPY')
+      if ((await last()) !== text) throw new Error('an empty copy changed the clipboard')
+      return 'no input: unchanged; query: no answer; with input: the text arrived with Polish letters and an emoji'
+    })
+
     await step('panel resize reaches the shell (stty size)', async () => {
       const s = tab1.session
       const host = s.host!

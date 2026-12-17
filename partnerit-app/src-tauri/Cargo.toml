@@ -78,6 +78,9 @@ partnerit-pipe = { path = "../crates/pipe" }
 tauri-plugin-single-instance = "=2.5.5"
 # The system dialogs for opening and saving files (`pickFiles`, `pickSavePath` of the page, job-4lj.116).
 tauri-plugin-dialog = "=2.9.0"
+# Writes the clipboard of this computer for the copies of the terminals (`src/clipboard.rs`). The library inside Tauri's
+# clipboard plugin, taken directly: without pictures (a dozen image crates) and without the plugin's command that reads.
+arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
 
 [dev-dependencies]
 # The mock runtime: the windows of display sessions are tested without a screen (src/display_windows.rs).

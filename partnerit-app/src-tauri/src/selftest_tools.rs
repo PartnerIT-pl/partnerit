@@ -141,6 +141,14 @@ pub async fn selftest_ssh_state(links: State<'_, Arc<Links>>) -> Result<Value, P
     Ok(links.route(None)?.call_json("test_ssh_state", Value::Null).await?)
 }
 
+/// The text of the last clipboard write of the page, kept in memory instead of the real clipboard while the self-test runs
+/// (`clipboard.rs`), so that the self-test neither changes the person's clipboard nor reads it; `null` before the first one.
+#[tauri::command]
+pub fn selftest_clipboard_last() -> Result<Option<String>, ApiError> {
+    enabled()?;
+    Ok(crate::clipboard::last_selftest_write())
+}
+
 /// The test environment's value `name`, when it is set and not empty.
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())

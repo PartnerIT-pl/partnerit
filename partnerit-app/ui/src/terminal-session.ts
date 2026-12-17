@@ -6,6 +6,7 @@ import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { markRaw, reactive } from 'vue'
 import { TOKENS_CHANGED_EVENT } from './desktop-theme'
+import { CopyGate, parseOsc52, writeClipboard } from './terminal-clipboard'
 import { api, asApiError, Channel, shownCore, type ApiError, type OpenRequest, type StreamMessage } from './api'
 
 export interface CloseInfo {
@@ -29,6 +30,9 @@ export interface StreamStats {
   repaints: number
   lagged: number
 }
+
+/** The events that are the person's own hand in a terminal; `notePersonInput` takes only trusted ones. */
+const PERSON_INPUT = ['keydown', 'mousedown', 'mouseup'] as const
 
 const RESIZE_DEBOUNCE_MS = 80
 /** How long after a key the cursor's move counts as the answer to it, and is followed. */
@@ -221,6 +225,8 @@ export class TerminalSession {
   private inputBusy = false
   private resizeTimer: number | undefined
   private typedAt = 0
+  /** Whether the person's own input is recent enough for a program to replace the clipboard (OSC 52). */
+  readonly copyGate = new CopyGate()
   private lastSize = ''
   private observer: ResizeObserver | null = null
   private disposed = false
@@ -264,6 +270,11 @@ export class TerminalSession {
     this.term.loadAddon(new Unicode11Addon())
     this.term.unicode.activeVersion = '11'
     this.term.attachCustomKeyEventHandler((ev) => this.keyEvent(ev))
+    // OSC 52, a program's copy to the clipboard. Always `true`: the sequence is ours, no other handler takes it.
+    this.term.parser.registerOscHandler(52, (data) => {
+      this.copyFromProgram(data)
+      return true
+    })
     markRaw(this)
   }
 
@@ -271,6 +282,7 @@ export class TerminalSession {
   async start(host: HTMLElement): Promise<void> {
     this.host = host
     this.term.open(host)
+    for (const type of PERSON_INPUT) host.addEventListener(type, this.notePersonInput, true)
     // The letters are drawn once: not before the bundled face is there.
     if (monoReady) this.chooseRenderer()
     else void loadMono().then(() => this.remeasure())
@@ -464,6 +476,7 @@ export class TerminalSession {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    for (const type of PERSON_INPUT) this.host?.removeEventListener(type, this.notePersonInput, true)
     window.clearTimeout(this.resizeTimer)
     this.observer?.disconnect()
     for (const q of WATCHED) q.removeEventListener('change', this.onScheme)
@@ -492,6 +505,7 @@ export class TerminalSession {
       case 'repaint':
         // A complete screen follows. Full reset (RIS) through the write queue, so it stays in order with the bytes.
         this.stats.repaints++
+        this.copyGate.reset()
         this.term.write('\x1bc')
         break
       case 'lagged':
@@ -571,6 +585,23 @@ export class TerminalSession {
 
   // ---- clipboard
 
+  /** A key or mouse button of the person in this terminal. A script's synthetic event (`isTrusted` false) is not one. */
+  private readonly notePersonInput = (ev: Event): void => {
+    if (ev.isTrusted) this.copyGate.noteInput(performance.now())
+  }
+
+  /**
+   * A program's copy (OSC 52, see terminal-clipboard.ts). Only a write is honoured; a query is dropped without an answer.
+   * No message follows: the program says that it copied. Nothing about the text is logged.
+   */
+  private copyFromProgram(data: string): void {
+    if (this.disposed) return
+    const focused = document.hasFocus() && !!this.host?.contains(document.activeElement)
+    if (!this.copyGate.accepts(performance.now(), focused)) return
+    const copy = parseOsc52(data)
+    if (copy.kind === 'write') void writeClipboard(copy.text).catch(() => {})
+  }
+
   private keyEvent(ev: KeyboardEvent): boolean {
     // Keys that are not sent anyway (a session that agents use) scroll a terminal larger than its tab.
     if (ev.type === 'keydown' && this.term.options.disableStdin && this.scrollByKey(ev)) {
@@ -580,7 +611,9 @@ export class TerminalSession {
     if (ev.type !== 'keydown' || !ev.ctrlKey || !ev.shiftKey) return true
     if (ev.code === 'KeyC') {
       const text = this.term.getSelection()
-      if (text) void navigator.clipboard.writeText(text).catch(() => {})
+      // Through the window process like a program's copy: a web view writes its clipboard only within a user gesture and
+      // some of them not at all from a custom scheme; the web API stays as the fallback (the page in a browser preview).
+      if (text) void writeClipboard(text).catch(() => navigator.clipboard.writeText(text).catch(() => {}))
       return false
     }
     // Ctrl+Shift+V: leave the key to the browser, whose paste event xterm turns into (bracketed) input.
