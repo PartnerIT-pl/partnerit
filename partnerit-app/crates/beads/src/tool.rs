@@ -391,7 +391,7 @@ impl Tool {
         let mut notes = Vec::new();
         for i in id_positions(argv, words) {
             let r = self.beads.resolve_id(&target, &argv[i]);
-            if !r.changed {
+            if !r.changed && !r.moved {
                 continue;
             }
             if r.moved {

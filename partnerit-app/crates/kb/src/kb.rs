@@ -546,6 +546,47 @@ impl Kb {
         Ok(true)
     }
 
+    /// The host moves from system `from` to system `to` in the registry: its notes of the placement (host, `from`) move to
+    /// the placement (host, `to`), with the same identifiers, and the move is recorded as `host_placed` (from `from`).
+    /// Returns how many notes moved. The facts stay with the host (they are the host's own) and so do the agents'
+    /// facts of the placement; the host's placement in any other system is not touched.
+    ///
+    /// A move is: the notes the placement does not have yet are appended to its file in one write, then the source file is
+    /// removed; a crash in between leaves both copies, which the next open counts once and the next call finishes. With no
+    /// notes it does nothing (it only removes a leftover file of an interrupted move), so a call can be repeated.
+    pub fn move_host_notes(&self, host: &str, from: &str, to: &str) -> Result<usize> {
+        let host = check_uuid("host identifier", host)?;
+        let from = check_uuid("system identifier", from)?;
+        let to = check_uuid("system identifier", to)?;
+        if from == to {
+            return Ok(0);
+        }
+        let mut inner = self.lock();
+        let document_id = format!("host:{host}");
+        let src = placement_dir(&self.root, &host, &from).join(NOTES);
+        let key_from = (document_id.clone(), Some(from.clone()));
+        let key_to = (document_id.clone(), Some(to.clone()));
+        let notes = inner.notes.get(&key_from).cloned().unwrap_or_default();
+        if notes.is_empty() {
+            if src.exists() {
+                store::remove_file(&src)?;
+            }
+            return Ok(0);
+        }
+        let have: BTreeSet<String> = inner.notes.get(&key_to).map(|v| v.iter().map(|n| n.id.clone()).collect()).unwrap_or_default();
+        let moved: Vec<Note> = notes.into_iter().filter(|n| !have.contains(&n.id)).map(|n| Note { system_id: Some(to.clone()), ..n }).collect();
+        let lines: Vec<String> = moved.iter().map(line).collect();
+        let count = moved.len();
+        store::append_lines(&placement_dir(&self.root, &host, &to).join(NOTES), &lines)?;
+        store::remove_file(&src)?;
+        inner.notes.remove(&key_from);
+        inner.notes.entry(key_to).or_default().extend(moved);
+        let now = self.now();
+        let ev = ChangeEvent::HostPlaced { document_id, host_id: host, from_system_id: from };
+        self.push_changes(&mut inner, &now, vec![(to, ev)])?;
+        Ok(count)
+    }
+
     /// Parses the output of one run and records it for `host` (see [`Kb::record`]).
     pub fn record_run(&self, host: &str, run: &CollectorRun, collected_at: Option<OffsetDateTime>) -> Result<RunOutcome> {
         if collector(&run.collector).is_none() {

@@ -28,6 +28,8 @@
 //!   CLI, through the host's tool calls (same checks, same audit records): a wrong password, a connect, a second
 //!   conversation refused, destructive commands held for approval and a secret refused. Writes
 //!   `<state>/ssh-cases.json`.
+//! - `ssh-clone-cases --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N --ssh-port2 M`: two live SSH sessions to two
+//!   machines that share one host key and report different names (clones), and what the registry says about them.
 //! - `ssh-person-cases --ssh-script FILE --ssh-target ACCOUNT@HOST --ssh-port N`: the person's own SSH session
 //!   (job-w646.3) without an agent CLI: the person opens it and types through the SSH layer's window calls, a
 //!   conversation's tool calls meet the person's custody, the hand-over (the conversation's `session_request`, which
@@ -162,6 +164,7 @@ struct Opts {
     ssh_script: Option<PathBuf>,
     ssh_target: Option<String>,
     ssh_port: Option<u16>,
+    ssh_port2: Option<u16>,
     approvals_script: Option<PathBuf>,
     hold_limit: Option<Duration>,
     beads: bool,
@@ -206,6 +209,7 @@ fn parse() -> Opts {
         ssh_script: None,
         ssh_target: None,
         ssh_port: None,
+        ssh_port2: None,
         approvals_script: None,
         hold_limit: None,
         beads: false,
@@ -246,6 +250,7 @@ fn parse() -> Opts {
             "--ssh-script" => o.ssh_script = Some(PathBuf::from(v())),
             "--ssh-target" => o.ssh_target = Some(v()),
             "--ssh-port" => o.ssh_port = Some(v().parse().unwrap_or_else(|_| usage())),
+            "--ssh-port2" => o.ssh_port2 = Some(v().parse().unwrap_or_else(|_| usage())),
             "--approvals-script" => o.approvals_script = Some(PathBuf::from(v())),
             "--beads" => o.beads = true,
             "--rdp-script" => o.rdp_script = Some(PathBuf::from(v())),
@@ -748,6 +753,7 @@ async fn async_main() {
         "interactive" => cmd_interactive(o).await,
         "ssh-cases" => ssh::cmd_ssh_cases(o).await,
         "ssh-person-cases" => ssh::cmd_ssh_person_cases(o).await,
+        "ssh-clone-cases" => ssh::cmd_ssh_clone_cases(o).await,
         "gate-cases" => gate::cmd_gate_cases(o).await,
         "beads-cases" => beads::cmd_beads_cases(o).await,
         "secrets-cases" => secrets::cmd_secrets_cases(o).await,

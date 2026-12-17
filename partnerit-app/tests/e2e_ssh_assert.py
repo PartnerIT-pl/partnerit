@@ -254,6 +254,25 @@ def check(name, st, args):
         ended = [r["data"] for r in audit(st) if r["kind"] == "ssh_connection_ended"]
         say(f"ssh_connection_ended: {ended}")
         return len(ended) == 1 and ended[0].get("opened_by") == "user" and "last_line" not in ended[0]
+    if name in ("clone-sessions", "clone-question", "clone-answered"):
+        f = st / "ssh-clone-cases.json"
+        c = json.loads(f.read_text()) if f.exists() else {}
+        names = (st / "container-hostnames.txt").read_text().split() if (st / "container-hostnames.txt").exists() else []
+        say(f"connect: {c.get('connect_one')} {c.get('connect_two')}; evidence: {c.get('evidence_one')} {c.get('evidence_two')}; same_key={c.get('same_key')}")
+        e1, e2 = c.get("evidence_one") or {}, c.get("evidence_two") or {}
+        if name == "clone-sessions":
+            return (len(names) == 2 and not (c.get("connect_one") or {}).get("is_error", True) and not (c.get("connect_two") or {}).get("is_error", True)
+                    and e1.get("machine_name") == names[0] and e2.get("machine_name") == names[1] and names[0] != names[1]
+                    and c.get("same_key") is True and e1.get("fingerprints", 0) > 0 and e1.get("address") != e2.get("address"))
+        if name == "clone-question":
+            q = c.get("lookup_two_asks") or {}
+            say(f"before={c.get('lookup_one_before')} second asks={q} addresses of record one={c.get('record_one_addresses_while_open')}")
+            return (c.get("lookup_one_before") == "unknown" and q.get("kind") == "name_differs" and q.get("is_record_one") is True
+                    and c.get("record_one_addresses_while_open") == 1)
+        a = c.get("after_answer") or {}
+        say(f"after the answer: {a} records differ={c.get('records_differ')} names={c.get('names')}")
+        return (c.get("records_differ") is True and a.get("one") == "known" and a.get("one_is_record_one") is True
+                and a.get("two") == "known" and a.get("two_is_record_two") is True and c.get("names") == names)
     say(f"unknown check {name}")
     return False
 

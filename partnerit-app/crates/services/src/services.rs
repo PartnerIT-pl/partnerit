@@ -1042,6 +1042,11 @@ impl Services {
                 None
             }
         };
+        if let (Some(b), Some(r)) = (beads.clone(), systems.clone()) {
+            // A move of issues or a change of a prefix that a stop interrupted is finished or undone before anything else uses the databases.
+            let (kb, by) = (kb.clone(), user.clone().unwrap_or_else(|| "partnerit".to_string()));
+            let _ = crate::rt::spawn_blocking(move || crate::host_move::recover(&b, &r, kb.as_deref(), &by)).await;
+        }
         let observer = systems.as_ref().map(|s| observe_connects(&self.me, &host, &ssh, s, core_ref(&self.core)));
         let kb_beads = beads.clone();
         let beads_store = beads.clone();

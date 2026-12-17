@@ -392,3 +392,78 @@ pub(crate) async fn cmd_ssh_person_cases(o: Opts) -> R<()> {
     app.finish_approvals();
     write_summary(&o.state, &json!({"conversations": [c1.as_str()], "ssh": ssh, "person_session": name}))
 }
+
+/// What the registry says about the machine a live session reached, as a short word for the case's file.
+fn lookup_word(l: &partnerit_systems::Lookup) -> (&'static str, Vec<String>) {
+    use partnerit_systems::Lookup::*;
+    match l {
+        Known { host } => ("known", vec![host.id.clone()]),
+        NameDiffers { host, .. } => ("name_differs", vec![host.id.clone()]),
+        Ambiguous { hosts } => ("ambiguous", hosts.iter().map(|h| h.id.clone()).collect()),
+        KeyChanged { host } => ("key_changed", vec![host.id.clone()]),
+        Unknown => ("unknown", Vec::new()),
+        Unidentified => ("unidentified", Vec::new()),
+    }
+}
+
+/// The owner's real situation (job "clones"): two machines made from one image answer on two addresses with one host
+/// key and two machine names. Two live sessions, each to one of them (`--ssh-port` and `--ssh-port2` of one account at
+/// one address, the script answering the host key and the password twice), give their evidence as the services read it
+/// (`SshManager::host_evidence`). The registry is asked as the window's questions ask it (`Registry::lookup`): the first
+/// machine is new, the second is the same key under another name, so nothing is recorded for it until the person
+/// answers; "another machine" makes its record, after which each session's evidence leads to its own record. Writes
+/// `<state>/ssh-clone-cases.json` (identifiers of records are random: the file says whether they are the same or not).
+pub(crate) async fn cmd_ssh_clone_cases(o: Opts) -> R<()> {
+    let script = o.ssh_script.clone().unwrap_or_else(|| usage());
+    let target = o.ssh_target.clone().unwrap_or_else(|| usage());
+    let (port1, port2) = (o.ssh_port.unwrap_or_else(|| usage()), o.ssh_port2.unwrap_or_else(|| usage()));
+    let app = start_app(&o.state)?;
+    let ssh = Ssh::start(&o, &script, &app).await?;
+    let (c1, c2) = (conversation("first"), conversation("second"));
+    let mut out = json!({});
+    let mut sessions = Vec::new();
+    for (conv, port, label) in [(&c1, port1, "one"), (&c2, port2, "two")] {
+        let (text, is_error) = app.host.call_tool_direct(conv, CliKind::Claude, "tmux_ssh_connect", json!({"target": target, "port": port}).as_object().cloned()).await;
+        let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        let name = result["session"].as_str().unwrap_or_default().to_string();
+        out[format!("connect_{label}")] = json!({"is_error": is_error, "session": name});
+        sessions.push(name);
+    }
+    let evidence: Vec<Option<partnerit_systems::Evidence>> = sessions.iter().map(|s| ssh.mgr.host_evidence(s)).collect();
+    let shown = |e: &Option<partnerit_systems::Evidence>| match e {
+        Some(e) => json!({"address": e.address, "machine_name": e.machine_name, "fingerprints": e.fingerprints.len()}),
+        None => Value::Null,
+    };
+    out["evidence_one"] = shown(&evidence[0]);
+    out["evidence_two"] = shown(&evidence[1]);
+    if let (Some(e1), Some(e2)) = (&evidence[0], &evidence[1]) {
+        let dir = o.state.join("registry");
+        std::fs::create_dir_all(&dir)?;
+        let registry = partnerit_systems::Registry::open(&dir).map_err(|e| e.to_string())?;
+        out["same_key"] = json!(e1.fingerprints == e2.fingerprints);
+        let before = registry.lookup(e1);
+        out["lookup_one_before"] = json!(lookup_word(&before).0);
+        // The first connection of the first machine: a record is made, as the services' observation does.
+        let first = match registry.observe(e1).map_err(|e| e.to_string())? {
+            partnerit_systems::Observation::New { host } => host,
+            other => return Err(format!("the first machine should be new, got {other:?}").into()),
+        };
+        let asked = registry.lookup(e2);
+        let (word, ids) = lookup_word(&asked);
+        out["lookup_two_asks"] = json!({"kind": word, "is_record_one": ids == vec![first.id.clone()]});
+        // Nothing of the second machine is recorded while the question is open.
+        let after = registry.host(&first.id).ok_or("the record disappeared")?;
+        out["record_one_addresses_while_open"] = json!(after.addresses.len());
+        // The person says it is another machine: a record of its own, from what the session showed.
+        let second = registry.create_host(e2).map_err(|e| e.to_string())?;
+        out["records_differ"] = json!(second.id != first.id);
+        let (k1, ids1) = lookup_word(&registry.lookup(e1));
+        let (k2, ids2) = lookup_word(&registry.lookup(e2));
+        out["after_answer"] = json!({"one": k1, "one_is_record_one": ids1 == vec![first.id.clone()], "two": k2, "two_is_record_two": ids2 == vec![second.id.clone()]});
+        out["names"] = json!([first.machine_name, second.machine_name]);
+    }
+    std::fs::write(o.state.join("ssh-clone-cases.json"), serde_json::to_vec_pretty(&out)?)?;
+    let ssh_summary = ssh.finish().await;
+    app.finish_approvals();
+    write_summary(&o.state, &json!({"conversations": [c1.as_str(), c2.as_str()], "ssh": ssh_summary}))
+}

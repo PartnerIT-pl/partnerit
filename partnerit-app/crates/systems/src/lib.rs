@@ -104,7 +104,7 @@ pub use model::{
     format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByAgent, AddedByPerson, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
     Host, HostAddition, Identification, IssueHome, Lookup, NameChange, Observation, Reach, RecordKind, System, SystemAddition,
 };
-pub use person::{HostConflict, HostDeletion, HostEdit, HostEdited, PersonHostAddition, SystemEdit};
+pub use person::{HostConflict, HostDeletion, HostEdit, HostEdited, HostsMoved, MoveTarget, PersonHostAddition, SystemEdit};
 pub use store::{FILE_NAME, FORMAT_VERSION};
 pub use view::{host_part, unconfirmed_key, AgentRegistry, Catalog, Recognised, Standing, View};
 pub use workspace::{
@@ -178,7 +178,7 @@ fn validate_core_label(what: &'static str, s: &str) -> Result<String> {
     Ok(t)
 }
 
-fn new_uuid() -> String {
+pub(crate) fn new_uuid() -> String {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).expect("the system random generator");
     b[6] = (b[6] & 0x0f) | 0x40;
@@ -396,10 +396,15 @@ pub(crate) fn prefix_holder<'a>(st: &'a State, prefix: &str, workspace: Option<&
 
 #[allow(clippy::too_many_arguments)]
 fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, area: Option<&str>, by: String, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Result<System> {
+    create_system_with(st, now, new_uuid(), name, prefix, area, by, added_by_agent, workspace)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_system_with(st: &mut State, now: &str, id: String, name: String, prefix: &str, area: Option<&str>, by: String, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Result<System> {
     if prefix_holder(st, prefix, workspace, None).is_some() {
         return Err(Error::DuplicatePrefix(prefix.to_string()));
     }
-    let s = System { id: new_uuid(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent, workspace: None, workspace_at: None };
+    let s = System { id,  name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent, workspace: None, workspace_at: None };
     push_change(
         st,
         now,
@@ -1198,6 +1203,12 @@ impl Registry {
             st.deleted_systems.push(DeletedSystem { id: system.to_string(), deleted_at: now.to_string(), deleted_by: by });
             Ok(Deletion { system: gone, unassigned_hosts })
         })
+    }
+
+    /// The system that uses `prefix` in `workspace` (`None`: in no workspace), if any: the prefix of a system is unique
+    /// within its workspace.
+    pub fn system_with_prefix_in(&self, prefix: &str, workspace: Option<&str>) -> Option<System> {
+        self.read(|st| prefix_holder(st, prefix, workspace, None).cloned())
     }
 
     /// Whether `id` is the identifier of a system that was deleted.

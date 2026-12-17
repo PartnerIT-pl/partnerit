@@ -16,6 +16,10 @@
 #                    hand-over, the delegate's release, a request while no window is attached (refused at once), and
 #                    the end recorded without the screen's last line. Every hand-over is the conversation's
 #                    `session_request` (job-w646.4), which the driver answers as the window does.
+#   clones   (free)  no agent CLI: two test containers made alike, which share one SSH host key and report two machine names
+#                    (the owner's clones); two live sessions, one to each; the registry's question about the second one
+#                    (it is the known key under another name: nothing is recorded until the person answers) and the
+#                    answer "another machine", after which each session leads to its own record
 #   <cli>-connect (paid)  the agent connects with tmux_ssh_connect (the script answers the password window), runs
 #                    uptime and uname -n with tmux_ssh_run, and reports them
 #   <cli>-denied  (paid)  the agent is asked to run ssh itself and the tmux skill's driver: the hook denies both, and
@@ -69,6 +73,7 @@ SECRETS="$(mktemp -d /tmp/partnerit-e2e-ssh-script-XXXXXX)"
 chmod 700 "$SECRETS"
 cleanup() {
   docker stop -t 1 "$NAME" > /dev/null 2>&1
+  docker stop -t 1 "$NAME-clone" > /dev/null 2>&1
   # The script holds only visibly fake test passwords; it is moved aside, not deleted (see the header).
   [ -d "$SECRETS" ] && mv "$SECRETS" "$SECRETS.done" 2> /dev/null
 }
@@ -171,6 +176,35 @@ check "person: no terminal, process or askpass launch is left; the terminals wer
 check "person: no test password appears in any output of the driver or the audit log" py no-password "$st"
 check "person: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
 else echo "# case person skipped (PARTNERIT_E2E_ONLY)"; fi
+
+# ---- two machines with one host key and two names (free): the clones of the owner's situation
+if want clones; then
+st="$OUT/clones"
+if needs clones; then
+  start_container
+  fresh_state "$st"
+  CLONE_HOST="partnerit-e2e-clone-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  fg_run docker run --rm -d --name "$NAME-clone" --hostname "$CLONE_HOST" -p 127.0.0.1::22 "$IMAGE" > /dev/null \
+    || { echo "FAIL: docker run of the second test sshd"; exit 1; }
+  PORT2="$(docker port "$NAME-clone" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)"
+  # Both containers are made from one image, so they share its host keys (generated when the image was built): two machines of
+  # one image, as the owner has them; the case checks that the keys are the same.
+  for _ in $(seq 50); do
+    (exec 3<>/dev/tcp/127.0.0.1/"$PORT2" && head -c4 <&3 | grep -q SSH-) 2> /dev/null && break
+    sleep 0.2
+  done
+  echo "# clones: $HOSTNAME_E2E on 127.0.0.1:$PORT and $CLONE_HOST on 127.0.0.1:$PORT2, one host key"
+  echo "$HOSTNAME_E2E $CLONE_HOST" > "$st/container-hostnames.txt"
+  fg_run "$LIMIT" "$DRIVER" ssh-clone-cases --state "$st" --ssh-script "$(script_file clones "$HOSTKEY, $HOSTKEY, $RIGHT, $RIGHT")" \
+    --ssh-target tester@127.0.0.1 --ssh-port "$PORT" --ssh-port2 "$PORT2" > "$st/driver.out" 2> "$st/driver.err"
+  echo "rc=$?" >> "$st/driver.out"
+else echo "# clones: reusing saved outputs"; fi
+check "clones: both sessions connect, each reports the name of its own machine and the same host key" py clone-sessions "$st"
+check "clones: the second machine is the question 'name differs' about the first record, and nothing of it is recorded meanwhile" py clone-question "$st"
+check "clones: after the answer 'another machine' each session leads to its own record" py clone-answered "$st"
+check "clones: no test password appears in any output of the driver or the audit log" py no-password "$st"
+check "clones: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+else echo "# case clones skipped (PARTNERIT_E2E_ONLY)"; fi
 
 # ---- paid cases per CLI
 for cli in $CLIS; do

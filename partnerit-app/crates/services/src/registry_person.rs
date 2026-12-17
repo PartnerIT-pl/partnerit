@@ -115,7 +115,7 @@ fn given(v: Option<&str>) -> Option<&str> {
 }
 
 /// Writes the documents of `host` and `systems` again; the first problem, if any. The change itself stands.
-fn documents(s: &Stores<'_>, host: Option<&str>, systems: &[String]) -> Option<String> {
+pub(crate) fn documents(s: &Stores<'_>, host: Option<&str>, systems: &[String]) -> Option<String> {
     let kb = s.kb?;
     let catalog = partnerit_feed::catalog_of(s.registry);
     let targets = host.map(Target::host).into_iter().chain(systems.iter().map(|id| Target::system(id)));
@@ -336,7 +336,7 @@ pub struct HostDeleted {
     pub problems: Vec<String>,
 }
 
-fn host_of(registry: &Registry, id: &str) -> Result<Host, ApiError> {
+pub(crate) fn host_of(registry: &Registry, id: &str) -> Result<Host, ApiError> {
     let host = registry.host(id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
     if !host.is_host() {
         return Err(ApiError::with("registry_not_a_host", json!({ "detail": format!("{} is a {}, not a host", host.short_id(), host.kind.label()) })));
@@ -453,7 +453,7 @@ fn sessions_to(running: &Running, host: &Host) -> Vec<OpenSession> {
 // ---- the commands
 
 /// Runs `f` with the stores of the login on a blocking thread.
-async fn with<T: Send + 'static>(services: &Arc<Services>, f: impl FnOnce(&Services, &Running, &Stores<'_>, &str) -> Result<T, ApiError> + Send + 'static) -> Result<T, ApiError> {
+pub(crate) async fn with<T: Send + 'static>(services: &Arc<Services>, f: impl FnOnce(&Services, &Running, &Stores<'_>, &str) -> Result<T, ApiError> + Send + 'static) -> Result<T, ApiError> {
     let services = services.clone();
     rt::spawn_blocking(move || {
         let running = services.require_login()?;
@@ -468,7 +468,7 @@ async fn with<T: Send + 'static>(services: &Arc<Services>, f: impl FnOnce(&Servi
 
 /// The change is stored: a log that cannot be written must not turn it into an error for the person. Then the windows
 /// are told to read their lists again.
-fn note_change(services: &Services, running: &Running, s: &Stores<'_>, kind: &str, system: Option<&str>, host: Option<&str>, data: Value) {
+pub(crate) fn note_change(services: &Services, running: &Running, s: &Stores<'_>, kind: &str, system: Option<&str>, host: Option<&str>, data: Value) {
     let ctx = Context { user_id: Some(services.user_label()), system_id: system.map(str::to_string), host_id: host.map(str::to_string), ..Context::default() };
     if let Err(e) = running.audit().append(&ctx, Event::Unknown { kind: kind.into(), data }) {
         eprintln!("[PartnerIT] the record {kind} could not be written to the audit log: {e}");

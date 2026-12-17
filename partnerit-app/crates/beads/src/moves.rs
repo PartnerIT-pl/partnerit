@@ -162,6 +162,9 @@ struct MoveJournal {
     from: String,
     to: String,
     to_prefix: String,
+    /// The move made the target database; undoing it removes the database again.
+    #[serde(default)]
+    created_target: bool,
     pairs: Vec<(String, String)>,
     payload: Value,
     /// `copying`, `copied`, `switched`
@@ -344,6 +347,7 @@ impl Beads {
         if plan.ids.is_empty() {
             return Ok(MoveOutcome::default());
         }
+        let created_target = !b.exists();
         b.ensure_initialized()?;
         let stop = |step: MoveStep| -> Result<()> {
             if plan.stop_after == Some(step) {
@@ -427,7 +431,7 @@ impl Beads {
 
         // 1. The journal.
         let name = format!("{from_id}-{to_id}");
-        let mut journal = MoveJournal { format: 1, from: from_id.clone(), to: to_id.clone(), to_prefix: plan.to_prefix.clone(), pairs: pairs.clone(), payload: plan.payload.clone(), phase: "copying".into() };
+        let mut journal = MoveJournal { format: 1, from: from_id.clone(), to: to_id.clone(), to_prefix: plan.to_prefix.clone(), created_target, pairs: pairs.clone(), payload: plan.payload.clone(), phase: "copying".into() };
         let journal_path = self.moves_dir().join(format!("{name}.json"));
         fs::create_dir_all(self.moves_dir()).map_err(|e| io_err("cannot create the moves directory", e))?;
         if journal_path.exists() {
@@ -444,6 +448,9 @@ impl Beads {
                 al.ids.remove(o);
             }
             let _ = save_aliases(&a.dir, &al);
+            if created_target {
+                remove_created(&b);
+            }
             let _ = fs::remove_file(&journal_path);
             why
         };
@@ -554,9 +561,19 @@ impl Beads {
                 al.ids.remove(o);
             }
             save_aliases(&a.dir, &al)?;
+            if j.created_target {
+                remove_created(&b);
+            }
             let _ = fs::remove_file(path);
             Ok(())
         }
+    }
+}
+
+/// A target database that only the move made, taken away again: nothing of it is wanted. The caller holds its lock.
+fn remove_created(b: &Database) {
+    if b.check_location().is_ok() && b.export_locked().map(|l| l.is_empty()).unwrap_or(false) {
+        let _ = fs::remove_dir_all(&b.dir);
     }
 }
 

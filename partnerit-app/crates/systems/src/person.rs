@@ -35,7 +35,7 @@ use crate::model::{
     address_host, looks_like_secret, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByPerson, AddressRecord, ChangeKind, Evidence, Host, RecordKind, System, SystemAddition,
 };
 use crate::store::State;
-use crate::{cluster, create_host_in, create_system_in, host_index, index_of_kind, push_change, same_name, similar_system_name, system_index, workspace, written_down, Registry};
+use crate::{cluster, create_host_in, create_system_in, create_system_with, host_index, index_of_kind, push_change, same_name, similar_system_name, system_index, workspace, written_down, Registry};
 
 /// Hosts that may be the one a person writes down.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,6 +322,92 @@ impl Registry {
             }
             push_change(st, now, ChangeKind::HostDeleted { host: gone.id.clone(), deleted_by: by });
             Ok(HostDeletion { host: gone })
+        })
+    }
+}
+
+/// Where [`Registry::move_hosts`] puts the hosts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveTarget {
+    /// A system that exists.
+    Existing(String),
+    /// A system made in the same write; `id` comes from [`Registry::new_system_id`], so the caller can name the system
+    /// before it exists (the issue database of the move is made first).
+    New { id: String, name: String, prefix: String, area: Option<String>, workspace: Option<String> },
+}
+
+/// What [`Registry::move_hosts`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostsMoved {
+    pub from: System,
+    pub to: System,
+    /// The system `to` was made by the move.
+    pub created: bool,
+    /// The hosts after the move.
+    pub hosts: Vec<Host>,
+}
+
+impl Registry {
+    /// An identifier for a system that [`MoveTarget::New`] is going to make.
+    pub fn new_system_id(&self) -> String {
+        crate::new_uuid()
+    }
+
+    /// A person moves machines from system `from` to another system, which may be made in the same write: the hosts leave
+    /// `from` and join the target, every other placement of theirs stays. All at once or nothing: a host that is not a
+    /// machine of `from`, an unknown system, a prefix the target's workspace uses, or a name or prefix that is not valid
+    /// changes nothing. A host that is in the target already only leaves `from`. Returns the systems and the hosts after
+    /// the move. The knowledge, the issues and the documents are the caller's.
+    pub fn move_hosts(&self, hosts: &[String], from: &str, to: &MoveTarget, by: &str) -> Result<HostsMoved> {
+        let by = validate_text("user identifier", by)?;
+        let made = match to {
+            MoveTarget::New { id, name, prefix, area, .. } => {
+                crate::check_uuid(id).map_err(|_| invalid("system", id, "is not an identifier"))?;
+                validate_prefix(prefix)?;
+                area.as_deref().map(validate_area).transpose()?;
+                Some(validate_system_name(name)?)
+            }
+            MoveTarget::Existing(_) => None,
+        };
+        self.mutate(|st, now| {
+            let from_i = system_index(st, from)?;
+            let from_workspace = st.systems[from_i].workspace.clone();
+            let (to_id, created) = match to {
+                MoveTarget::Existing(id) => {
+                    system_index(st, id)?;
+                    (id.clone(), false)
+                }
+                MoveTarget::New { id, prefix, area, workspace, .. } => {
+                    if let Some(w) = workspace {
+                        let tree = st.tree();
+                        workspace::target(&tree, Some(w))?;
+                    }
+                    create_system_with(st, now, id.clone(), made.clone().expect("a name"), prefix, area.as_deref(), by.clone(), None, workspace.as_deref())?;
+                    (id.clone(), true)
+                }
+            };
+            if to_id == from {
+                return Err(invalid("system", from, "is the system the hosts are in"));
+            }
+            let mut moved = Vec::new();
+            for host in hosts {
+                let i = index_of_kind(st, host, RecordKind::Host)?;
+                if !st.hosts[i].systems.iter().any(|s| s == from) {
+                    return Err(invalid("host", host, "is not in the system it is to move from"));
+                }
+                let id = st.hosts[i].id.clone();
+                st.hosts[i].systems.retain(|s| s != from);
+                cluster::leave(&mut st.hosts[i], from);
+                push_change(st, now, ChangeKind::HostUnassigned { host: id.clone(), system: from.to_string() });
+                if !st.hosts[i].systems.contains(&to_id) {
+                    st.hosts[i].systems.push(to_id.clone());
+                    push_change(st, now, ChangeKind::HostAssigned { host: id, system: to_id.clone() });
+                }
+                workspace::host_left(st, i, from_workspace.clone(), now);
+                moved.push(i);
+            }
+            let to_i = system_index(st, &to_id)?;
+            Ok(HostsMoved { from: st.systems[from_i].clone(), to: st.systems[to_i].clone(), created, hosts: moved.into_iter().map(|i| st.hosts[i].clone()).collect() })
         })
     }
 }

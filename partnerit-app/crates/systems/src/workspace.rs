@@ -303,7 +303,7 @@ fn content_of(st: &State, tree: &Tree, id: &str) -> WorkspaceContent {
 }
 
 /// The workspace a person names as a target: a live one.
-fn target(tree: &Tree, id: Option<&str>) -> Result<()> {
+pub(crate) fn target(tree: &Tree, id: Option<&str>) -> Result<()> {
     match id {
         Some(w) if !tree.is_live(w) => Err(Error::UnknownWorkspace(w.to_string())),
         _ => Ok(()),

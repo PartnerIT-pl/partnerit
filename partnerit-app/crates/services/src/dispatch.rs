@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, display, handover, host_questions, inbox, issues, kb_view, notes, rdp, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
+use crate::{access, access_probe, agents, audit_view, display, handover, host_move, host_questions, inbox, issues, kb_view, notes, rdp, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -161,6 +161,8 @@ pub const COMMANDS: &[&str] = &[
     "host_questions",
     "host_question_answer",
     "host_address_split",
+    "host_move_preview",
+    "host_move",
     "registry_targets_list",
     "registry_context_link",
     "registry_profile_link",
@@ -874,6 +876,9 @@ impl Commands {
                 let a: A = args(raw)?;
                 done(host_questions::host_address_split(s, a.host_id, a.address).await)
             }
+            "host_move_preview" | "host_move" if link.is_none() => Err(ApiError::new("window_only")),
+            "host_move_preview" => done(host_move::host_move_preview(s, args(raw)?).await),
+            "host_move" => done(host_move::host_move(s, args(raw)?).await),
             "registry_host_update" => done(registry_person::registry_host_update(s, args(raw)?).await),
             "registry_host_delete_info" => {
                 #[derive(Deserialize)]
@@ -1272,7 +1277,7 @@ mod tests {
     fn the_questions_about_clones_are_for_the_window_only() {
         let c = commands();
         crate::rt::block_on(async {
-            for name in ["host_questions", "host_question_answer", "host_address_split"] {
+            for name in ["host_questions", "host_question_answer", "host_address_split", "host_move_preview", "host_move"] {
                 assert_eq!(c.call_from(None, name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
                 assert_ne!(c.call_from(Some(1), name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
             }
