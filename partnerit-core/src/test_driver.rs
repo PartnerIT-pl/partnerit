@@ -116,7 +116,7 @@ pub async fn agent_start(commands: &Commands, raw: &RawValue) -> Result<Box<RawV
         model: Option<String>,
     }
     let a: A = serde_json::from_str(raw.get()).map_err(|e| ApiError::with("invalid_arguments", json!({ "detail": e.to_string() })))?;
-    let extra = partnerit_services::agents::Extra { prompt: a.prompt, model: a.model };
+    let extra = partnerit_services::agents::Extra { prompt: a.prompt, model: a.model, workspace: None };
     let view = partnerit_services::agents::start_with(&commands.services, &commands.manager, &commands.gate, a.request, extra).await?;
     serde_json::value::to_raw_value(&view).map_err(|e| ApiError::with("core_error", json!({ "detail": e.to_string() })))
 }
