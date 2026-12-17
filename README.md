@@ -736,7 +736,7 @@ incident report is `/incidents/report`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-server-report-dark.png">
-  <img alt="The server's incidents report: 75 incidents (72 detections, 2 outputs too large to check, 1 refused by the server), 93 occurrences, and bar tables by state (41 Real secret, 19 Not a leak, 14 open, 1 refused) and by route, from the result of a tool, the prompt of the user and the tool of Claude Code down" src="branding/screenshot-server-report-light.png" width="720">
+  <img alt="The server's incidents report: 81 incidents (78 detections, 2 outputs too large to check, 1 refused by the server), 99 occurrences, and bar tables by state (41 Real secret, 20 open, 19 Not a leak, 1 refused) and by route, from the result of a tool, the tool of Claude Code and the prompt of the user down" src="branding/screenshot-server-report-light.png" width="720">
 </picture>
 </details>
 
