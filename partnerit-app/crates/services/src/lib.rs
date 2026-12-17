@@ -41,6 +41,7 @@ pub mod rdp;
 pub mod rdp_prompts;
 pub mod rdp_view;
 pub mod registry;
+pub mod host_questions;
 pub mod registry_person;
 pub mod registry_refresh;
 pub mod registry_targets;

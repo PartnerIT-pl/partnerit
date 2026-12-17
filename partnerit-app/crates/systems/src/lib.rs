@@ -212,6 +212,16 @@ fn same_name(a: &str, b: &str) -> bool {
     !short.is_empty() && !short.contains('.') && long.strip_prefix(short.as_str()).is_some_and(|rest| rest.starts_with('.'))
 }
 
+/// [`same_name`] for callers outside the crate (the synchronisation compares the names of the server's records).
+pub fn same_machine_name(a: &str, b: &str) -> bool {
+    same_name(a, b)
+}
+
+/// The machine reports another name than the record's (both are known): a clone of the machine or a renamed one.
+pub(crate) fn name_differs(host: &Host, evidence: &Evidence) -> bool {
+    matches!((&evidence.machine_name, &host.machine_name), (Some(reported), Some(stored)) if !same_name(stored, reported))
+}
+
 fn push_change(st: &mut State, at: &str, kind: ChangeKind) {
     let seq = st.changes.last().map_or(1, |c| c.seq + 1);
     st.changes.push(Change { seq, at: at.to_string(), kind });
@@ -606,10 +616,9 @@ pub(crate) fn lookup_in(st: &State, evidence: &Evidence, sees: &dyn Fn(&Host) ->
         MachineMatch::Fingerprint { hosts, ambiguous: true, .. } => Lookup::Ambiguous { hosts: hosts.into_iter().map(|i| st.hosts[i].clone()).collect() },
         MachineMatch::Fingerprint { hosts, settled, .. } => {
             let host = &st.hosts[hosts[0]];
-            if let (Some(reported), Some(stored)) = (&evidence.machine_name, &host.machine_name) {
-                if !same_name(stored, reported) {
-                    return Lookup::NameDiffers { host: host.clone(), change: NameChange { stored: stored.clone(), reported: reported.clone() } };
-                }
+            if name_differs(host, evidence) {
+                let (reported, stored) = (evidence.machine_name.clone().unwrap_or_default(), host.machine_name.clone().unwrap_or_default());
+                return Lookup::NameDiffers { host: host.clone(), change: NameChange { stored, reported } };
             }
             if settled {
                 Lookup::Known { host: host.clone() }
@@ -725,6 +734,61 @@ impl Registry {
     pub fn lookup(&self, evidence: &Evidence) -> Lookup {
         let evidence = &evidence.without_secret_name();
         self.read(|st| lookup_in(st, evidence, &everything))
+    }
+
+    /// The person says that the machine `evidence` is `host`, one of several records that share its key and that the
+    /// matching cannot tell apart (an unnamed machine, or the same name and address on several records). The record gets
+    /// the address (and the machine name when it has none), so the next connection finds it by the address; the
+    /// address is taken off the other records that share the key, because the person said they are not at it. A record
+    /// that would be left without any address is refused: it is a duplicate for the person to delete. Returns the record.
+    pub fn settle_here(&self, host: &str, evidence: &Evidence) -> Result<Host> {
+        let evidence = &evidence.without_secret_name();
+        check_evidence(evidence)?;
+        self.mutate(|st, now| {
+            let i = index_of_kind(st, host, RecordKind::Host)?;
+            if !st.hosts[i].fingerprints.iter().any(|f| evidence.fingerprints.iter().any(|e| e.same(f))) {
+                return Err(invalid("host", host, "does not share the key of the machine"));
+            }
+            let others: Vec<usize> = (0..st.hosts.len())
+                .filter(|&j| j != i && st.hosts[j].is_host() && st.hosts[j].has_address(&evidence.address) && st.hosts[j].fingerprints.iter().any(|f| evidence.fingerprints.iter().any(|e| e.same(f))))
+                .collect();
+            if others.iter().any(|&j| st.hosts[j].addresses.len() < 2) {
+                return Err(invalid("host", host, "another record with this key and address has no other address: delete the duplicate"));
+            }
+            for j in others {
+                let other = st.hosts[j].id.clone();
+                st.hosts[j].addresses.retain(|a| a.address != evidence.address);
+                push_change(st, now, ChangeKind::HostAddressRemoved { host: other, address: evidence.address.clone() });
+            }
+            if touch_address(&mut st.hosts[i], &evidence.address, now) {
+                push_change(st, now, ChangeKind::HostAddressAdded { host: host.to_string(), address: evidence.address.clone() });
+            }
+            if let (Some(name), None) = (&evidence.machine_name, &st.hosts[i].machine_name) {
+                st.hosts[i].machine_name = Some(name.clone());
+                push_change(st, now, ChangeKind::HostNameSet { host: host.to_string(), machine_name: Some(name.clone()) });
+            }
+            Ok(st.hosts[i].clone())
+        })
+    }
+
+    /// The person says that `address`, which `host` was reached at, is another machine: it has the same key and the
+    /// same name (a clone whose hostname was never changed, which the matching joined as one machine reached at two
+    /// addresses). The address moves to a new record that has the machine name and the fingerprints of `host`. A host
+    /// with only this address is refused. Returns the new record.
+    pub fn split_address(&self, host: &str, address: &str) -> Result<Host> {
+        self.mutate(|st, now| {
+            let i = index_of_kind(st, host, RecordKind::Host)?;
+            if !st.hosts[i].has_address(address) {
+                return Err(invalid("address", address, "is not an address of the host"));
+            }
+            if st.hosts[i].addresses.len() < 2 {
+                return Err(invalid("address", address, "is the only address of the host"));
+            }
+            let ev = Evidence { address: address.to_string(), machine_name: st.hosts[i].machine_name.clone(), fingerprints: st.hosts[i].fingerprints.clone() };
+            st.hosts[i].addresses.retain(|a| a.address != address);
+            push_change(st, now, ChangeKind::HostAddressRemoved { host: host.to_string(), address: address.to_string() });
+            Ok(create_host_in(st, &ev, now, None, None))
+        })
     }
 
     /// Only rule 3 of the matching: gives an added record its fingerprints when `evidence` is its first connection and

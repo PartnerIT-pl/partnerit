@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, display, handover, inbox, issues, kb_view, notes, rdp, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
+use crate::{access, access_probe, agents, audit_view, display, handover, host_questions, inbox, issues, kb_view, notes, rdp, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -156,6 +156,9 @@ pub const COMMANDS: &[&str] = &[
     "registry_host_update",
     "registry_host_delete_info",
     "registry_host_delete",
+    "host_questions",
+    "host_question_answer",
+    "host_address_split",
     "registry_targets_list",
     "registry_context_link",
     "registry_profile_link",
@@ -827,6 +830,19 @@ impl Commands {
                 done(registry_person::registry_system_update(s, a.system, a.name, a.prefix, a.area).await)
             }
             "registry_host_add" => done(registry_person::registry_host_add(s, args(raw)?).await),
+            "host_questions" | "host_question_answer" | "host_address_split" if link.is_none() => Err(ApiError::new("window_only")),
+            "host_questions" => done(host_questions::host_questions(s).await),
+            "host_question_answer" => done(host_questions::host_question_answer(s, args(raw)?).await),
+            "host_address_split" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    host_id: String,
+                    address: String,
+                }
+                let a: A = args(raw)?;
+                done(host_questions::host_address_split(s, a.host_id, a.address).await)
+            }
             "registry_host_update" => done(registry_person::registry_host_update(s, args(raw)?).await),
             "registry_host_delete_info" => {
                 #[derive(Deserialize)]
@@ -1203,9 +1219,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 170);
+        assert_eq!(COMMANDS.len(), 173);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 170);
+        assert_eq!(unique.len(), 173);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is
@@ -1216,6 +1232,19 @@ mod tests {
                 }
             }
             assert_eq!(c.call("no_such_command", &raw("{}")).await.err().map(|e| e.code), Some("unknown_command"));
+        });
+    }
+
+    /// The answers about machines that may be clones are the person's: a call that is not a window's link (an agent's tool
+    /// call) is refused, a window's call is not.
+    #[test]
+    fn the_questions_about_clones_are_for_the_window_only() {
+        let c = commands();
+        crate::rt::block_on(async {
+            for name in ["host_questions", "host_question_answer", "host_address_split"] {
+                assert_eq!(c.call_from(None, name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
+                assert_ne!(c.call_from(Some(1), name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
+            }
         });
     }
 
