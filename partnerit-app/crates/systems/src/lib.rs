@@ -37,6 +37,12 @@
 //! reported name that matches no clone is returned with `name_changed` so the caller can ask. A short name and a
 //! qualified one (`web01`, `web01.example.com`) count as the same name.
 //!
+//! [`Registry::lookup`] asks the same question as `observe` and answers [`Lookup`] without recording anything: a caller
+//! that shows which record a live connection is (the sessions panel) says what a record says only for
+//! [`Lookup::Known`]. A short key-sharing name difference, an ambiguity, a changed key and an unknown machine are open
+//! questions. Two clones that also report one machine name (the hostname was never changed) and share the key are one
+//! record reached at two addresses: name and key are all the registry has to tell them apart.
+//!
 //! A host has zero or more *placements*: the systems it belongs to, in the order they were added
 //! ([`Registry::assign`], [`Registry::unassign`]). A host may belong to several systems at once (part of a machine's
 //! services serve one system, part another). Each placement is one `host_assigned` / `host_unassigned` change.
@@ -96,7 +102,7 @@ pub use cluster::{
 pub use error::{Error, Result};
 pub use model::{
     format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByAgent, AddedByPerson, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
-    Host, HostAddition, Identification, IssueHome, NameChange, Observation, Reach, RecordKind, System, SystemAddition,
+    Host, HostAddition, Identification, IssueHome, Lookup, NameChange, Observation, Reach, RecordKind, System, SystemAddition,
 };
 pub use person::{HostConflict, HostDeletion, HostEdit, HostEdited, PersonHostAddition, SystemEdit};
 pub use store::{FILE_NAME, FORMAT_VERSION};
@@ -536,8 +542,10 @@ fn push_record(st: &mut State, now: &str, host: &Host) {
 /// question whether a machine is in an agent's workspace is answered by the same rules that record it.
 pub(crate) enum MachineMatch {
     /// Rule 1: the hosts with one of the fingerprints that name and address leave; the first is the oldest. `ambiguous`:
-    /// name and address matched all of them, so none can be chosen.
-    Fingerprint { hosts: Vec<usize>, ambiguous: bool },
+    /// name and address matched all of them, so none can be chosen. `settled`: the choice is not a blind guess (one host
+    /// had the fingerprint, or the reported name or the address told the hosts apart); when it is false, several hosts
+    /// share the key and nothing says which one this is, and the first is only what `observe` would write to.
+    Fingerprint { hosts: Vec<usize>, ambiguous: bool, settled: bool },
     /// Rule 2.
     KeyChanged(usize),
     /// Rule 3.
@@ -550,6 +558,7 @@ pub(crate) enum MachineMatch {
 pub(crate) fn match_machine(st: &State, evidence: &Evidence, sees: &dyn Fn(&Host) -> bool) -> MachineMatch {
     let mut cands: Vec<usize> = st.hosts.iter().enumerate().filter(|(_, h)| evidence.fingerprints.iter().any(|f| h.fingerprints.iter().any(|o| o.same(f)))).map(|(i, _)| i).collect();
     if !cands.is_empty() {
+        let shared = cands.len() > 1;
         let (mut name_matched, mut address_matched) = (false, false);
         if cands.len() > 1 {
             if let Some(n) = &evidence.machine_name {
@@ -573,7 +582,7 @@ pub(crate) fn match_machine(st: &State, evidence: &Evidence, sees: &dyn Fn(&Host
         // the address matched none of them, the oldest wins as before: that case reports the name mismatch
         // and the caller asks anyway.)
         let ambiguous = cands.len() > 1 && name_matched && address_matched;
-        return MachineMatch::Fingerprint { hosts: cands, ambiguous };
+        return MachineMatch::Fingerprint { hosts: cands, ambiguous, settled: !shared || name_matched || address_matched };
     }
     if let Some(n) = &evidence.machine_name {
         let moved = (0..st.hosts.len())
@@ -588,10 +597,37 @@ pub(crate) fn match_machine(st: &State, evidence: &Evidence, sees: &dyn Fn(&Host
     added_record_for(st, evidence, sees).map_or(MachineMatch::Nothing, MachineMatch::Added)
 }
 
+/// [`Registry::lookup`] on the state: the same matching as [`observe_in`], answered without recording anything.
+pub(crate) fn lookup_in(st: &State, evidence: &Evidence, sees: &dyn Fn(&Host) -> bool) -> Lookup {
+    if evidence.fingerprints.is_empty() {
+        return Lookup::Unidentified;
+    }
+    match match_machine(st, evidence, sees) {
+        MachineMatch::Fingerprint { hosts, ambiguous: true, .. } => Lookup::Ambiguous { hosts: hosts.into_iter().map(|i| st.hosts[i].clone()).collect() },
+        MachineMatch::Fingerprint { hosts, settled, .. } => {
+            let host = &st.hosts[hosts[0]];
+            if let (Some(reported), Some(stored)) = (&evidence.machine_name, &host.machine_name) {
+                if !same_name(stored, reported) {
+                    return Lookup::NameDiffers { host: host.clone(), change: NameChange { stored: stored.clone(), reported: reported.clone() } };
+                }
+            }
+            if settled {
+                Lookup::Known { host: host.clone() }
+            } else {
+                Lookup::Ambiguous { hosts: hosts.into_iter().map(|i| st.hosts[i].clone()).collect() }
+            }
+        }
+        MachineMatch::KeyChanged(i) => Lookup::KeyChanged { host: st.hosts[i].clone() },
+        // The first connection of a record that was added by its address: `observe` gives it its fingerprints.
+        MachineMatch::Added(i) => Lookup::Known { host: st.hosts[i].clone() },
+        MachineMatch::Nothing => Lookup::Unknown,
+    }
+}
+
 /// [`Registry::observe`] on the state; a new host starts in `workspace`.
 pub(crate) fn observe_in(st: &mut State, now: &str, evidence: &Evidence, sees: &dyn Fn(&Host) -> bool, workspace: Option<&str>) -> Observation {
     let i = match match_machine(st, evidence, sees) {
-        MachineMatch::Fingerprint { hosts, ambiguous: true } => return Observation::Ambiguous { hosts: hosts.into_iter().map(|i| st.hosts[i].clone()).collect() },
+        MachineMatch::Fingerprint { hosts, ambiguous: true, .. } => return Observation::Ambiguous { hosts: hosts.into_iter().map(|i| st.hosts[i].clone()).collect() },
         MachineMatch::Fingerprint { hosts, .. } => hosts[0],
         MachineMatch::KeyChanged(i) => return Observation::KeyChanged { host: st.hosts[i].clone() },
         MachineMatch::Added(i) => return identify_added(st, i, evidence, now),
@@ -680,6 +716,15 @@ impl Registry {
             return Ok(Observation::Unidentified);
         }
         self.mutate(|st, now| Ok(observe_in(st, now, evidence, &everything, None)))
+    }
+
+    /// What [`Registry::observe`] would answer for `evidence`, read-only: nothing is recorded (no address, no
+    /// fingerprint, no name, no change), and the evidence's secret-looking name is dropped as `observe` drops it. For a
+    /// caller that only needs to know which record a live connection is (the sessions panel), every second. It matches
+    /// against every host (the panel is not an agent's view); an agent's view asks [`View::recognise`].
+    pub fn lookup(&self, evidence: &Evidence) -> Lookup {
+        let evidence = &evidence.without_secret_name();
+        self.read(|st| lookup_in(st, evidence, &everything))
     }
 
     /// Only rule 3 of the matching: gives an added record its fingerprints when `evidence` is its first connection and

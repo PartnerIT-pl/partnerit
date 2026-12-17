@@ -416,6 +416,37 @@ impl Observation {
     }
 }
 
+/// What [`crate::Registry::lookup`] found: the answer [`crate::Registry::observe`] would give, without recording
+/// anything. Only [`Lookup::Known`] says that the connection is to the record; every other answer is a question that a
+/// person has not answered, and a caller must not claim anything the record says (its names, systems or workspaces).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    /// This record: the fingerprint is known, the name is the same or one side has none, and when several records share
+    /// the fingerprint, the name or the address told them apart.
+    Known { host: Host },
+    /// The fingerprint is known but the machine reports another name than the record's: a clone of the machine or a
+    /// renamed one. `observe` would record nothing and ask.
+    NameDiffers { host: Host, change: NameChange },
+    /// Several records share the fingerprint and nothing (name, address) tells which one this is.
+    Ambiguous { hosts: Vec<Host> },
+    /// No known fingerprint, but a record with this name was reached at this address: a reinstalled machine or another one.
+    KeyChanged { host: Host },
+    /// Nothing matches: `observe` would create a record.
+    Unknown,
+    /// The evidence has no fingerprint, so nothing can be told.
+    Unidentified,
+}
+
+impl Lookup {
+    /// The record, when the answer is certain.
+    pub fn known(self) -> Option<Host> {
+        match self {
+            Lookup::Known { host } => Some(host),
+            _ => None,
+        }
+    }
+}
+
 /// What [`crate::Registry::identify`] found for fingerprints another channel read from a host (for example the SSH host
 /// keys of a Windows machine, read through its RDP session).
 #[derive(Debug, Clone, PartialEq, Eq)]

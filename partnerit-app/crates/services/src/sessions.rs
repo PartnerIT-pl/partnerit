@@ -84,7 +84,7 @@ use partnerit_identity::ConversationId;
 use crate::vnc::VncLayer;
 use partnerit_rdp_tools::{RdpManager, SessionInfo as RdpSessionInfo};
 use partnerit_ssh::{Fail, ForwardInfo, SessionInfo, SshManager};
-use partnerit_systems::Registry;
+use partnerit_systems::{Evidence, Registry};
 use crate::workspaces::{Places, WorkspaceRef};
 use partnerit_vnc_tools::{SessionInfo as VncSessionInfo, VncManager};
 use partnerit_web_tools::{SessionInfo as WebSessionInfo, WebManager};
@@ -354,23 +354,26 @@ fn last_view(l: &partnerit_ssh::LastCommand, busy: bool) -> LastView {
 }
 
 /// The host label and the names of the systems of a session, from the registry's record of its host.
+///
+/// The record is found by the registry's own rule for a connection ([`Registry::lookup`], what `observe` would answer),
+/// not by "the first host with this fingerprint or address": two clones share the key, and only the machine name and the
+/// address tell them apart. Only a certain answer gives the record's name, systems and workspaces. For every open
+/// question (another machine name, several clones, a changed key, an unknown machine) the row says only what the
+/// session itself knows: the name its shell reported, else the address it connects to, because the record's words would
+/// claim a machine nobody confirmed. A person's own session names the host the person chose.
 fn place(ssh: &SshManager, systems: Option<&Registry>, i: &SessionInfo) -> (String, Vec<String>, Option<String>) {
     let (_, target_host) = target_parts(&i.target);
-    let from_shell = i.identity.as_deref().and_then(identity_parts).map(|(_, m)| m.to_string());
-    let record = systems.zip(ssh.host_evidence(&i.name)).and_then(|(reg, ev)| {
-        reg.hosts().into_iter().find(|h| {
-            // Only hosts: a cluster's record holds the address of its API server, which may be this host's.
-            h.is_host()
-                && (h.fingerprints.iter().any(|f| ev.fingerprints.iter().any(|e| e.kind == f.kind && e.value == f.value)) || h.addresses.iter().any(|a| a.address == ev.address))
-        })
-    });
+    let from_shell = i.identity.as_deref().and_then(identity_parts).map(|(_, m)| m);
+    let evidence = systems.and_then(|_| ssh.host_evidence(&i.name));
+    let chosen = i.person.as_ref().and_then(|p| p.host_id.as_deref());
+    place_in(systems, evidence.as_ref(), chosen, from_shell, target_host)
+}
+
+fn place_in(systems: Option<&Registry>, evidence: Option<&Evidence>, chosen: Option<&str>, from_shell: Option<&str>, target_host: &str) -> (String, Vec<String>, Option<String>) {
+    let record = systems.zip(evidence).and_then(|(reg, ev)| reg.lookup(ev).known());
     // A person session has no host evidence before the hand-over (job-w646.3): the host the person chose names it.
-    let record = record.or_else(|| systems.zip(i.person.as_ref().and_then(|p| p.host_id.as_deref())).and_then(|(reg, id)| reg.host(id)));
-    let host = record
-        .as_ref()
-        .and_then(|h| h.shown_name().map(str::to_string))
-        .or(from_shell)
-        .unwrap_or_else(|| target_host.to_string());
+    let record = record.or_else(|| systems.zip(chosen).and_then(|(reg, id)| reg.host(id)));
+    let host = record.as_ref().and_then(|h| h.shown_name().map(str::to_string)).or_else(|| from_shell.map(str::to_string)).unwrap_or_else(|| target_host.to_string());
     let names = record.as_ref().zip(systems).map(|(h, reg)| system_names(reg, &h.id)).unwrap_or_default();
     (host, names, record.map(|h| h.id))
 }
@@ -948,5 +951,137 @@ mod tests {
         assert_eq!(system_names(&registry, &host.id), ["Billing", "Shop"]);
         registry.unassign(&host.id, &billing.id).unwrap();
         assert_eq!(system_names(&registry, &host.id), ["Shop"]);
+    }
+
+    // ---- the host of a session: the registry's rule for a connection, not the first record with the key or the address
+
+    mod placing {
+        use super::*;
+        use partnerit_systems::{Fingerprint, FingerprintKind, HostEdit, Observation};
+
+        fn key(n: u8) -> Vec<Fingerprint> {
+            vec![Fingerprint::new(FingerprintKind::SshHostKey, "SHA256", &format!("SHA256:fakeCloneKey{n}")).unwrap()]
+        }
+
+        fn ev(host: &str, name: Option<&str>, n: u8) -> Evidence {
+            Evidence::new(host, 22, name, key(n))
+        }
+
+        fn registry() -> (tempfile::TempDir, Registry) {
+            let dir = tempfile::tempdir().unwrap();
+            let r = Registry::open(&dir.path().join("systems")).unwrap();
+            (dir, r)
+        }
+
+        /// Two machines that share a key, recorded in the given order.
+        fn clones(r: &Registry, first: &Evidence, second: &Evidence) -> (partnerit_systems::Host, partnerit_systems::Host) {
+            let Observation::New { host: a } = r.observe(first).unwrap() else { panic!("expected a new host") };
+            let b = r.create_host(second).unwrap();
+            (a, b)
+        }
+
+        fn label(r: &Registry, e: &Evidence, shell: Option<&str>, target: &str) -> (String, Vec<String>, Option<String>) {
+            place_in(Some(r), Some(e), None, shell, target)
+        }
+
+        #[test]
+        fn clones_with_a_shared_key_are_told_apart_in_both_orders_of_the_records() {
+            let demeter = ev("demeter.example.test", Some("demeter"), 1);
+            let dev = ev("demeter-dev.example.test", Some("demeter-dev"), 1);
+            for (first, second) in [(&demeter, &dev), (&dev, &demeter)] {
+                let (_dir, r) = registry();
+                let (a, b) = clones(&r, first, second);
+                let shop = r.create_system("Shop", "shop", None, "alice.example").unwrap();
+                let lab = r.create_system("Lab", "lab", None, "alice.example").unwrap();
+                let (demeter_id, dev_id) = if first.machine_name.as_deref() == Some("demeter") { (&a.id, &b.id) } else { (&b.id, &a.id) };
+                r.assign(demeter_id, &shop.id).unwrap();
+                r.assign(dev_id, &lab.id).unwrap();
+                let before = r.hosts();
+                let (name, systems, id) = label(&r, &demeter, Some("demeter"), "demeter.example.test");
+                assert_eq!((name.as_str(), systems, id.as_deref()), ("demeter", vec!["Shop".to_string()], Some(demeter_id.as_str())));
+                let (name, systems, id) = label(&r, &dev, Some("demeter-dev"), "demeter-dev.example.test");
+                assert_eq!((name.as_str(), systems, id.as_deref()), ("demeter-dev", vec!["Lab".to_string()], Some(dev_id.as_str())));
+                assert_eq!(r.hosts(), before, "asking records nothing");
+            }
+        }
+
+        #[test]
+        fn a_machine_that_reports_another_name_is_not_the_record_with_its_key() {
+            let (_dir, r) = registry();
+            let Observation::New { host } = r.observe(&ev("demeter.example.test", Some("demeter"), 1)).unwrap() else { panic!() };
+            let shop = r.create_system("Shop", "shop", None, "alice.example").unwrap();
+            r.assign(&host.id, &shop.id).unwrap();
+            let before = r.hosts();
+            // The name difference is unanswered: nothing of the record may be claimed, the row says what the session knows.
+            let (name, systems, id) = label(&r, &ev("demeter-new.example.test", Some("demeter-new"), 1), Some("demeter-new"), "demeter-new.example.test");
+            assert_eq!((name.as_str(), systems, id), ("demeter-new", Vec::<String>::new(), None));
+            // Without a name from the shell, the address it connects to.
+            let (name, systems, id) = label(&r, &ev("demeter-new.example.test", Some("demeter-new"), 1), None, "demeter-new.example.test");
+            assert_eq!((name.as_str(), systems, id), ("demeter-new.example.test", Vec::<String>::new(), None));
+            assert_eq!(r.hosts(), before, "nothing recorded: no address, no key");
+        }
+
+        #[test]
+        fn clones_that_cannot_be_told_apart_and_a_changed_key_claim_nothing() {
+            let (_dir, r) = registry();
+            let (a, _) = clones(&r, &ev("demeter.example.test", Some("demeter"), 1), &ev("demeter-dev.example.test", Some("demeter-dev"), 1));
+            let shop = r.create_system("Shop", "shop", None, "alice.example").unwrap();
+            r.assign(&a.id, &shop.id).unwrap();
+            // The machine reported no name and was never reached at this address: it may be either record.
+            let (name, systems, id) = label(&r, &ev("third.example.test", None, 1), None, "third.example.test");
+            assert_eq!((name.as_str(), systems, id), ("third.example.test", Vec::<String>::new(), None));
+            // The same address under the same name but another key: a reinstalled machine or another one.
+            let (name, systems, id) = label(&r, &ev("demeter.example.test", Some("demeter"), 2), Some("demeter"), "demeter.example.test");
+            assert_eq!((name.as_str(), systems, id), ("demeter", Vec::<String>::new(), None));
+            // A machine nobody knows.
+            let (name, _, id) = label(&r, &ev("new.example.test", Some("newhost"), 3), Some("newhost"), "new.example.test");
+            assert_eq!((name.as_str(), id), ("newhost", None));
+        }
+
+        #[test]
+        fn a_clone_that_kept_the_name_is_the_record_and_both_addresses_carry_its_name() {
+            // What the registry does today (crate documentation): name and key equal, another address: the same machine
+            // reached at a second address. The rows differ by their `target`, which the page shows.
+            let (_dir, r) = registry();
+            let Observation::New { host } = r.observe(&ev("demeter.example.test", Some("demeter"), 1)).unwrap() else { panic!() };
+            let clone = ev("10.0.0.7", Some("demeter"), 1);
+            let Observation::Known { address_added: true, .. } = r.observe(&clone).unwrap() else { panic!("merged by name and key") };
+            assert_eq!(r.hosts().len(), 1);
+            let (a, _, ia) = label(&r, &ev("demeter.example.test", Some("demeter"), 1), Some("demeter"), "demeter.example.test");
+            let (b, _, ib) = label(&r, &clone, Some("demeter"), "10.0.0.7");
+            assert_eq!((a.as_str(), b.as_str()), ("demeter", "demeter"));
+            assert_eq!((ia.as_deref(), ib.as_deref()), (Some(host.id.as_str()), Some(host.id.as_str())));
+        }
+
+        #[test]
+        fn a_host_reached_by_two_addresses_is_one_record() {
+            let (_dir, r) = registry();
+            let Observation::New { host } = r.observe(&ev("web01.example.test", Some("web01"), 4)).unwrap() else { panic!() };
+            // The qualified name is the same name as the short one.
+            let second = ev("web01.internal.example.test", Some("web01.internal.example.test"), 4);
+            assert!(matches!(r.observe(&second).unwrap(), Observation::Known { address_added: true, .. }));
+            let (name, _, id) = label(&r, &second, Some("web01.internal.example.test"), "web01.internal.example.test");
+            assert_eq!((name.as_str(), id.as_deref()), ("web01", Some(host.id.as_str())));
+        }
+
+        #[test]
+        fn a_name_a_person_gave_wins() {
+            let (_dir, r) = registry();
+            let Observation::New { host } = r.observe(&ev("web01.example.test", Some("web01"), 5)).unwrap() else { panic!() };
+            r.edit_host(&host.id, &HostEdit { name: Some(Some("Shop frontend".into())), ..Default::default() }, false).unwrap();
+            let (name, _, id) = label(&r, &ev("web01.example.test", Some("web01"), 5), Some("web01"), "web01.example.test");
+            assert_eq!((name.as_str(), id.as_deref()), ("Shop frontend", Some(host.id.as_str())));
+            // A person-given name is not the machine's own: the clone under another name does not inherit it.
+            let (name, _, id) = label(&r, &ev("web02.example.test", Some("web02"), 5), Some("web02"), "web02.example.test");
+            assert_eq!((name.as_str(), id), ("web02", None));
+        }
+
+        #[test]
+        fn a_person_session_names_the_host_the_person_chose() {
+            let (_dir, r) = registry();
+            let Observation::New { host } = r.observe(&ev("web01.example.test", Some("web01"), 6)).unwrap() else { panic!() };
+            let (name, _, id) = place_in(Some(&r), None, Some(&host.id), None, "web01.example.test");
+            assert_eq!((name.as_str(), id.as_deref()), ("web01", Some(host.id.as_str())));
+        }
     }
 }
