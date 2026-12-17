@@ -72,6 +72,7 @@
     "core_error": "The PartnerIT core reported an error: {detail}",
     "terminal_not_found": "This terminal no longer exists.",
     "not_available": "This function is not available in this build.",
+    "unknown_command": "The core this window uses is an older build and cannot do this yet. Nothing was changed. Update partnerit-core on the core's computer, then try again.",
     "unknown": "Unexpected error ({detail}).",
     "login_required": "Login required.",
     "not_logged_in": "Login required.",

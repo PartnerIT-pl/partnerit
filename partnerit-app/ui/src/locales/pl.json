@@ -73,6 +73,7 @@
     "core_error": "Rdzeń PartnerIT zgłosił błąd: {detail}",
     "terminal_not_found": "Ten terminal już nie istnieje.",
     "not_available": "Ta funkcja nie jest dostępna w tej wersji.",
+    "unknown_command": "Rdzeń, z którym łączy się to okno, jest starszy i jeszcze tego nie potrafi. Nic nie zostało zmienione. Zaktualizuj partnerit-core na komputerze rdzenia i spróbuj ponownie.",
     "unknown": "Nieoczekiwany błąd ({detail}).",
     "not_logged_in": "Wymagane logowanie.",
     "ticket_expired": "Logowanie wygasło i właśnie się odnawia. Do tego czasu nie można zaczynać nowej pracy.",
