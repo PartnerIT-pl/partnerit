@@ -719,9 +719,12 @@ export const chosenPaths = ['/home/demo/Documents/tenant-import-2026-12.csv', '/
 /** The display sessions of the core (preview `display=…`): the Claude Code conversation's, and the person's own. */
 export const DISPLAY_AGENT = 'display-conv-demo-0001'
 export const DISPLAY_PERSON = 'display-person'
+
+/** Two cloned machines that report one name, at addresses of their own (`clones=1`). */
+export const clones: SessionRow[] = ['192.0.2.21', '192.0.2.22'].map((address, i) => ({ ...sessions[0], name: `ssh-${7 + i}`, target: `demo-admin@${address}:22`, host: 'template-01', systems: [], system_assigned: false, jobs: [], last_command: null }))
 export const displays: DisplayView[] = [
-  { name: DISPLAY_AGENT, owner: 'conversation', conversation: 'conv-demo-0001', display: ':7', width: 1024, height: 640, state: 'active', started_ms: now - 12 * 60_000, programs: [{ terminal: 'term-display-1', program: 'gedit' }, { terminal: 'term-display-2', program: 'firefox' }] },
-  { name: DISPLAY_PERSON, owner: 'person', conversation: null, display: ':5', width: 1280, height: 800, state: 'active', started_ms: now - 50 * 60_000, programs: [] },
+  { name: DISPLAY_AGENT, owner: 'conversation', conversation: 'conv-demo-0001', display: ':7', width: 1024, height: 640, state: 'active', windows: 'some', started_ms: now - 12 * 60_000, programs: [{ terminal: 'term-display-1', program: 'gedit' }, { terminal: 'term-display-2', program: 'firefox' }] },
+  { name: DISPLAY_PERSON, owner: 'person', conversation: null, display: ':5', width: 1280, height: 800, state: 'active', windows: 'none', started_ms: now - 50 * 60_000, programs: [] },
 ]
 
 /** The downloads the web session keeps on the core (preview `desktop=web-downloads`). */

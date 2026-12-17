@@ -24,6 +24,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiError, DisplayView } from '../api'
 import type { DesktopSession } from '../desktop-session'
+import { emptyDisplayText, isEmptyDisplay } from '../display'
 import { keysOf, withKeys } from '../keyboard'
 import { errorText } from '../text'
 import DesktopEnd from './ui/DesktopEnd.vue'
@@ -47,10 +48,12 @@ const props = defineProps<{
   known: boolean
   /** Unique within the page, for element ids. */
   idBase: string
+  /** The tab of the agent whose programs these are is open: an empty display leads to it. */
+  agentTab?: boolean
   /** Moving failed: shown under the bar. */
   problem: ApiError | null
 }>()
-const emit = defineEmits<{ move: []; close: []; reopen: [] }>()
+const emit = defineEmits<{ move: []; close: []; reopen: []; agent: [] }>()
 const { t, te } = useI18n()
 const state = props.desktop.state
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -72,6 +75,9 @@ watch(
     if (now === 'active' && refusedDisconnected.value) emit('reopen')
   },
 )
+
+/** No program has a window: the picture is black, so words stand over it. */
+const empty = computed(() => phase.value === 'running' && isEmptyDisplay(props.view))
 
 /** The core is linked over WSS: the window can open its Windows session over Remote Desktop. */
 const windowsOffered = computed(() => windowsSessionOffered(props.desktop.core))
@@ -179,6 +185,13 @@ defineExpose({ chrome, focusBar })
         ></canvas>
       </div>
       <LinkState v-if="phase !== 'ended'" variant="mark" :core="desktop.core" />
+      <div v-if="empty" class="desktop-overlay display-empty" data-testid="display-empty">
+        <div class="display-empty-text" role="status">
+          <p class="display-empty-title">{{ t('display.empty.title') }}</p>
+          <p>{{ emptyDisplayText(t, view) }}</p>
+        </div>
+        <button v-if="agentTab" type="button" class="btn btn-sm" data-testid="display-empty-agent" @click="emit('agent')"><Icon name="terminal" />{{ t('display.empty.toAgent') }}</button>
+      </div>
       <div v-if="phase === 'starting'" class="desktop-overlay">
         <LoadingState :label="t('display.opening', { label })" :text="t('display.opening', { label })" />
       </div>

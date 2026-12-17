@@ -136,7 +136,7 @@ import { agentOf, services } from './services'
 import { tools } from './tools'
 import type { setupI18n } from './i18n'
 import type { TerminalSession } from './terminal-session'
-import { closeTab, openAgentTab, openTab, workspace, type Tab } from './workspace'
+import { activate, closeTab, openAgentTab, openTab, workspace, type Tab } from './workspace'
 import { pressBeside, pressInRowMenu, pressTool, toolInMenu } from './selftest-menu'
 import { rdpCase } from './selftest-rdp'
 import { vncCase } from './selftest-vnc'
@@ -1845,6 +1845,20 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (label !== tr('agent.guard.notGuardedShort')) throw new Error(`the tab label reads "${label}"`)
       pid2 = await waitFor('the second stand-in pid', () => standInPid(unguarded))
       return `"${bar.textContent?.trim()}"; tab "${label}"`
+    })
+
+    await step("an agent's card in the Sessions panel is named like its tab, and Show goes to its terminal", async () => {
+      if (!byId('sessions-panel')?.getClientRects().length) pressTool('sessions-entry')
+      const card = await waitFor("the first agent's card", () => document.querySelector<HTMLElement>(`[data-testid=sessions-agent][data-terminal="${guarded.session.id}"]`))
+      const name = card.querySelector('[data-testid=sessions-agent-name]')?.textContent?.trim()
+      if (name !== tabTitle(guarded)) throw new Error(`the card is named "${name}", the tab "${tabTitle(guarded)}"`)
+      const first = card.querySelector<HTMLButtonElement>('.actions button')
+      if (first?.dataset.testid !== 'agent-show') throw new Error(`the first button is ${first?.dataset.testid}`)
+      first.click()
+      await waitFor("the agent's tab to be shown", () => workspace.activeKey === guarded.key, 3000)
+      pressTool('sessions-entry')
+      activate(unguarded.key)
+      return `"${name}"`
     })
 
     await step('after a gap in the link the host the core recorded meanwhile waits for a system, and the agents are still there', async () => {

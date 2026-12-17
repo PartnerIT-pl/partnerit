@@ -19,6 +19,8 @@ import { useI18n } from 'vue-i18n'
 import { coreTag } from '../cores'
 import { withdraw } from '../notify'
 import { side, view } from '../panels'
+import { services, sessionOf } from '../services'
+import { namedWithAddress } from '../session-title'
 import { answerQuestion, handover, questionKey, type HandoverQuestion } from '../person-sessions'
 import { watchCard } from '../scroll-ends'
 import { errorText } from '../text'
@@ -55,6 +57,8 @@ const where = computed(() => {
   const tag = coreTag(t, props.q.core)
   return [t(`sessions.kind.${props.q.protocol}`), props.q.target, tag ? t('cores.tag.line', { core: tag }) : null].filter(Boolean).join(' · ')
 })
+/** The session as its card and its tab name it. */
+const session = computed(() => namedWithAddress(props.q.session, sessionOf(props.q.session, props.q.protocol, props.q.core ?? null), services.sessions))
 const gets = computed(() => (te(`person.question.gets.${props.q.inherits}`) ? t(`person.question.gets.${props.q.inherits}`) : t('person.question.gets.shell')))
 
 function takeFocus(): void {
@@ -122,7 +126,7 @@ const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choi
 <template>
   <section ref="box" class="handover" :class="`handover-${place}`" :aria-labelledby="`${id}-title`" :aria-describedby="`${id}-gets`" data-testid="handover" :data-place="place" :data-protocol="q.protocol" :data-session="q.session">
     <div class="handover-card">
-      <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="agent" /><span>{{ t('person.question.title', { agent, session: q.session }) }}</span></component>
+      <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="agent" /><span>{{ t('person.question.title', { agent, session }) }}</span></component>
       <p class="muted handover-where" data-testid="handover-where">{{ where }}</p>
       <p v-if="q.until" class="handover-time"><TimeLeft :until="q.until" testid="handover-time" /></p>
       <div v-if="q.purpose" class="handover-purpose">

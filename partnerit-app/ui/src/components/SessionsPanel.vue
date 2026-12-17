@@ -30,6 +30,12 @@
 // display and size, how many programs the agents started in it, its state (a disconnected or locked Windows session is said in words), and where it is shown
 // now (a tab, a separate window, or nowhere). "Show" opens it where the person chose for its programs before, a tab
 // the first time; moving it is done in the view itself.
+// An empty display (no program has a window on it, `windows` none) is no card: with every agent of a remote core there is
+// one, black, beside the sessions the person looks for. All of them are one closed line under the cards, not hidden: it
+// says where a program that should have a window would appear. A display becomes a card when a program opens a window.
+// A card is titled with the machine's name, and with the address beside it when that does not plainly belong to the name
+// or two cards have the same (session-title.ts). An agent's card is titled like its tab, with the tab's number, and its
+// first button shows that tab.
 // Who has control is said once in a row, by its badge (session-control.ts `controlOf`): the person, the agent by its name,
 // or nobody yet. Under it, quieter, why: the agents are paused and since when, the agent that waits and how long it keeps
 // the session, or whose session it is. What an SSH shell is doing (busy, blocked) stands beside the badge as a fact of
@@ -53,10 +59,10 @@ import { withKeys } from '../keyboard'
 import { announce } from '../notify'
 import { closeSide, showView } from '../panels'
 import { askedInPage, displayPlaceOf, finishAskedInPage, isDesktopKind, readWebStatus, services, type ControlKind } from '../services'
-import { displayLabel, displayOwner, programNames, showDisplay } from '../display'
+import { displayLabel, displayOwner, isEmptyDisplay, programNames, showDisplay } from '../display'
 import type { DisplayView } from '../api'
 import { errorText, formatTime } from '../text'
-import { activate, displayTab, openDesktopTab, openPersonView, openSessionTab, personTabOf, workspace } from '../workspace'
+import { activate, displayTab, openDesktopTab, openPersonView, openSessionTab, personTabOf, startedTabOf } from '../workspace'
 import { connectUi } from '../access'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { linkDown } from '../link'
@@ -66,6 +72,7 @@ import { delegated, isPerson, personApi, personState, questionFor, questionKey, 
 import { holderWords } from '../person-text'
 import { controlOf, shellOf, type SessionControl } from '../session-control'
 import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../session-wait'
+import { addressBeside, agentTitle, namedWithAddress } from '../session-title'
 import ConnectQuestion from './ConnectQuestion.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
 import { connectAsks, connectKey } from '../workspace-questions'
@@ -331,6 +338,18 @@ function placeOf(v: DisplayView): { icon: IconName; text: string; place: string 
   return { icon: 'dot', text: t('display.row.notShown'), place: 'none' }
 }
 
+const displayCards = computed(() => services.displays.filter((v) => !isEmptyDisplay(v)))
+const emptyDisplays = computed(() => services.displays.filter(isEmptyDisplay))
+
+const agentTabOf = (a: AgentView) => startedTabOf(a.terminal, a.core ?? null)
+/** An agent's terminal, in whichever workspace its tab is; the keyboard goes there. */
+function showAgent(a: AgentView): void {
+  const tab = agentTabOf(a)
+  if (!tab) return
+  activate(tab.key)
+  requestAnimationFrame(() => tab.session.focus())
+}
+
 const showDisplayRow = (v: DisplayView) => act(() => showDisplay(t, v))
 
 /** Whether the control of a session can change hands: not once it ended, and not while the person holds their own. */
@@ -353,7 +372,7 @@ function whichText(s: SessionRow): string {
 }
 
 function askDisconnect(s: SessionRow): void {
-  confirming.value = { name: s.name, host: s.host || s.name, which: whichText(s), kind: s.kind, tunnelled: Boolean(s.vnc?.tunnelled), core: s.core ?? null }
+  confirming.value = { name: s.name, host: namedWithAddress(s.host || s.name, s, services.sessions), which: whichText(s), kind: s.kind, tunnelled: Boolean(s.vnc?.tunnelled), core: s.core ?? null }
 }
 
 async function disconnect(): Promise<void> {
@@ -420,7 +439,7 @@ async function handOver(): Promise<void> {
     <!-- The sessions and agents are the active core's: one line names it, when things name their core (cores.ts
          `coreTag`), instead of the same name on every row. -->
     <p v-if="listCore" class="panel-core" data-testid="sessions-core" :data-core="app.state?.active_core"><Icon name="server" /><span>{{ t('cores.tag.line', { core: listCore }) }}</span></p>
-    <EmptyState v-if="!rows.length && !services.displays.length" icon="sessions" testid="sessions-none">
+    <EmptyState v-if="!rows.length && !displayCards.length" icon="sessions" testid="sessions-none">
       {{ t('sessions.none') }}
       <template #action>
         <button type="button" class="btn" aria-haspopup="dialog" data-testid="sessions-connect" @click="connectUi.picker = true"><Icon name="plug" />{{ t('shell.connect') }}</button>
@@ -451,11 +470,12 @@ async function handOver(): Promise<void> {
       :data-core="s.core"
       :data-name="s.name"
       :data-kind="s.kind"
-      :aria-labelledby="`${rowId(s)}-host ${rowId(s)}-kind`"
+      :aria-labelledby="`${rowId(s)}-host ${rowId(s)}-address ${rowId(s)}-kind`"
     >
       <div class="entry-line">
         <Icon :name="KIND_ICON[s.kind]" class="session-kind" />
         <h4 :id="`${rowId(s)}-host`" class="session-host" data-testid="session-host">{{ s.host }}</h4>
+        <span v-if="addressBeside(s, services.sessions)" :id="`${rowId(s)}-address`" class="session-address" data-testid="session-address">{{ addressBeside(s, services.sessions) }}</span>
         <span :id="`${rowId(s)}-kind`" class="visually-hidden">{{ t(`sessions.kind.${s.kind}`) }}</span>
       </div>
       <p class="meta session-id">
@@ -582,7 +602,7 @@ async function handOver(): Promise<void> {
 
     <!-- The display sessions of the core: the desktops of programs with a graphical interface. -->
     <article
-      v-for="v in services.displays"
+      v-for="v in displayCards"
       :key="itemKey(v.core, `display:${v.name}`)"
       class="entry session"
       data-testid="display-row"
@@ -620,12 +640,24 @@ async function handOver(): Promise<void> {
       </div>
     </article>
 
+    <details v-if="emptyDisplays.length" class="session-details displays-empty" data-testid="displays-empty" :data-count="emptyDisplays.length">
+      <summary>{{ t('display.empty.summary', { n: emptyDisplays.length }) }}</summary>
+      <p class="muted">{{ t('display.empty.hint') }}</p>
+      <ul>
+        <li v-for="v in emptyDisplays" :key="itemKey(v.core, `display:${v.name}`)" data-testid="display-empty-row" :data-name="v.name">
+          <span class="displays-empty-name"><span>{{ displayLabel(t, v) }}</span> <span class="muted">{{ t('display.row.display', { display: v.display }) }}</span></span>
+          <button type="button" class="btn btn-sm" :aria-label="t('display.empty.show', { name: displayLabel(t, v) })" data-testid="display-show" @click="showDisplayRow(v)">{{ t('sessions.show') }}</button>
+        </li>
+      </ul>
+    </details>
+
     <h3 class="panel-section-title">{{ t('sessions.agents') }}</h3>
     <p v-if="!services.agents.length" class="muted" data-testid="sessions-agents-none">{{ t('sessions.agentsNone') }}</p>
     <article v-for="a in services.agents" :key="itemKey(a.core, a.terminal)" class="entry agent-row" data-testid="sessions-agent" :data-core="a.core" :data-terminal="a.terminal" :data-ended="a.ended">
       <div class="entry-line">
-        <Icon name="agent" />
-        <strong>{{ t(`agent.cli.${a.cli}`) }}</strong>
+        <CliMark :cli="a.cli" />
+        <strong data-testid="sessions-agent-name">{{ agentTitle(t, a.cli, a.directory) }}</strong>
+        <span v-if="agentTabOf(a)" class="muted" data-testid="sessions-agent-tab">{{ t('sessions.agentTab', { tab: agentTabOf(a)!.number }) }}</span>
       </div>
       <!-- The whole path, wrapped: the bar above the agent's terminal shows it on one line and may cut it. -->
       <p class="agent-directory" data-testid="sessions-agent-directory" :data-directory="a.current_directory">
@@ -651,6 +683,7 @@ async function handOver(): Promise<void> {
       </section>
       <p v-if="a.used.length" class="meta">{{ t('sessions.agentUsed', { tools: a.used.join(', ') }) }}</p>
       <div class="actions">
+        <button v-if="agentTabOf(a)" type="button" class="btn btn-sm" data-testid="agent-show" @click="showAgent(a)"><Icon name="terminal" />{{ t('sessions.show') }}</button>
         <button type="button" class="btn btn-sm" data-testid="agent-audit" @click="showAudit({ conversation: a.conversation })"><Icon name="list" />{{ t('sessions.audit') }}</button>
       </div>
     </article>
@@ -682,7 +715,7 @@ async function handOver(): Promise<void> {
       <form class="modal-body" data-testid="takeover-dialog" @submit.prevent="handOver()">
         <div class="modal-head">
           <Icon name="agent" />
-          <h2 id="takeover-title">{{ t('rdp.takeover.title', { name: handing.name }) }}</h2>
+          <h2 id="takeover-title">{{ t('rdp.takeover.title', { name: namedWithAddress(handing.name, handing, services.sessions) }) }}</h2>
         </div>
         <p id="takeover-text">{{ t('rdp.takeover.text') }}</p>
         <fieldset class="choice-list">

@@ -64,6 +64,7 @@ import { workspaceOf } from '../workspace-text'
 import { askingOf } from '../ssh-questions'
 import { connectUi } from '../access'
 import { waitingKeys } from '../session-wait'
+import { agentTitle, namedWithAddress } from '../session-title'
 import { delegated, heldByPerson, personRow, questionFor, type HandoverQuestion } from '../person-sessions'
 import { MENU_ID } from '../focus-return'
 import AccessEntryDialog from './AccessEntryDialog.vue'
@@ -88,23 +89,24 @@ const strip = computed(() => stripTabs())
 const cliName = (tab: AnyTab) => (isDesktop(tab) || !tab.agent ? '' : t(`agent.cli.${tab.agent}`))
 /** An agent's tab is named after the folder it was started in, which tells three tabs of one CLI apart, then the CLI.
  *  The folder is the one of the start, so the name stays while the agent works in others (the tooltip says where). */
-function agentTitle(tab: Tab): string {
+function agentTabTitle(tab: Tab): string {
   const directory = started(tab) ? (agentOf(tab.session.id, tab.session.core)?.directory ?? endOf(tab)?.directory) : undefined
-  const folder = directory?.split(/[\\/]/).filter(Boolean).pop()
-  return folder ? t('agent.tabTitle', { folder, cli: cliName(tab) }) : cliName(tab)
+  return tab.agent ? agentTitle(t, tab.agent, directory) : ''
 }
 const title = (tab: AnyTab): string =>
   isDesktop(tab)
     ? tab.kind === 'display'
       ? displayLabel(t, displaySeen(tab.name, tab.desktop.core))
-      : t(tab.kind === 'web' ? 'web.view.title' : 'rdp.view.title', { name: tab.name })
+      : t(tab.kind === 'web' ? 'web.view.title' : 'rdp.view.title', { name: tab.kind === 'web' ? tab.name : named(tab.kind, tab.name, tab.desktop.core) })
     : tab.person
-      ? (tab.person.name ?? tab.person.host)
+      ? (tab.person.name ? named('ssh', tab.person.name, tab.session.core) : tab.person.host)
       : tab.view
-        ? t('sessions.view.title', { name: tab.view })
+        ? t('sessions.view.title', { name: named('ssh', tab.view, tab.session.core) })
         : tab.agent
-          ? agentTitle(tab)
+          ? agentTabTitle(tab)
           : t('terminal.tabTitle', { n: tab.number })
+/** A session's name, with its address where the Sessions panel shows it (session-title.ts). */
+const named = (kind: 'ssh' | 'rdp' | 'vnc' | 'display', name: string, core: string | null) => namedWithAddress(name, sessionOf(name, kind, core), services.sessions)
 /** A long title in two parts: the end is the last eight characters of the name with what the title adds in brackets. */
 function longTitle(tab: AnyTab): { start: string; end: string } | null {
   const whole = title(tab)

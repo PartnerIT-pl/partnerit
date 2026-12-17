@@ -2290,6 +2290,44 @@
   place-items: center;
 }
 
+/* An empty display is black: the words stand on a surface of their own, not on the picture. */
+.display-empty {
+  align-content: safe center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  /* The display under it stays the person's: only the button takes the pointer. */
+  pointer-events: none;
+}
+
+.display-empty > .btn {
+  pointer-events: auto;
+}
+
+/* The stage keeps its least height in a short window and its middle is then out of sight. */
+@media (height < 40em) {
+  .display-empty {
+    align-content: start;
+  }
+}
+
+.display-empty-text {
+  max-inline-size: 30rem;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  text-align: center;
+}
+
+.display-empty-text > p {
+  margin: 0;
+}
+
+.display-empty-title {
+  font-weight: var(--weight-strong);
+}
+
 .desktop-actions {
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-2);
@@ -3622,6 +3660,37 @@
   font-weight: var(--weight-strong);
   line-height: var(--leading-tight);
   overflow-wrap: anywhere;
+}
+
+/* The address beside a name it does not plainly belong to: a fact of the connection, quieter than the name. */
+.session-address {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.displays-empty ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.displays-empty li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  padding-block: var(--space-1);
+}
+
+.displays-empty-name {
+  flex: 1 1 10rem;
+  min-inline-size: 0;
+}
+
+.displays-empty-name > .muted {
+  display: block;
 }
 
 .session-note {

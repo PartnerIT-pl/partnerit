@@ -13,7 +13,7 @@
 import { listen } from '@tauri-apps/api/event'
 import { api, DISPLAY_PLACE_EVENT, type DisplayPlace, type DisplayShown, type DisplayView } from './api'
 import { agentsFor, services } from './services'
-import { closeTab, displayTab, openDesktopTab, workspace } from './workspace'
+import { closeTab, displayTab, openDesktopTab, startedTabOf, type Tab } from './workspace'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 
@@ -26,18 +26,34 @@ export function programNames(view: DisplayView | undefined): string[] {
   return [...new Set((view?.programs ?? []).map((p) => p.program).filter(Boolean))]
 }
 
-/** Whose programs a display session shows: "Your programs", "Programs of Claude Code, tab 2", "Programs of an agent". */
+/** The open tab of the agent whose display session it is. */
+export function agentTabOfDisplay(view: DisplayView | undefined): Tab | undefined {
+  const agent = agentOfDisplay(view)
+  return agent?.terminal ? startedTabOf(agent.terminal, view?.core ?? null) : undefined
+}
+
+/** No program has a window on the display: its picture is black. A core that cannot tell says nothing. */
+export const isEmptyDisplay = (view: DisplayView | undefined) => view?.windows === 'none' && view.state === 'active'
+
+/** What an empty display is for, under "No program has a window here now". */
+export function emptyDisplayText(t: T, view: DisplayView | undefined): string {
+  if (view?.owner === 'person') return t('display.empty.person')
+  const agent = agentOfDisplay(view)
+  return agent ? t('display.empty.agent', { agent: t(`agent.cli.${agent.cli}`) }) : t('display.empty.other')
+}
+
+/** Whose programs a display session shows: "Your graphical programs", "Graphical programs of Claude Code, tab 2". */
 export function displayOwner(t: T, view: DisplayView | undefined): string {
   if (view?.owner === 'person') return t('display.label.person')
   const agent = agentOfDisplay(view)
   if (!agent) return t('display.label.other')
-  const tab = agent.terminal ? workspace.tabs.find((x) => x.session.id === agent.terminal && x.session.core === (view?.core ?? null)) : undefined
+  const tab = agentTabOfDisplay(view)
   return tab ? t('display.label.agentTab', { agent: t(`agent.cli.${agent.cli}`), tab: tab.number }) : t('display.label.agent', { agent: t(`agent.cli.${agent.cli}`) })
 }
 
 /**
  * The stable name of a display session's programs: the first program's file name, else whose programs they are
- * ("Your programs", "Programs of Claude Code"). The choice of a tab or a window is remembered under it, and a separate
+ * ("Your graphical programs", "Graphical programs of Claude Code"). The choice of a tab or a window is remembered under it, and a separate
  * window is titled with it.
  */
 export function displayProgram(t: T, view: DisplayView | undefined): string {

@@ -6,9 +6,9 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type ApiError } from '../api'
 import { coreTag } from '../cores'
-import { displayLabel, sizeOf } from '../display'
+import { agentTabOfDisplay, displayLabel, sizeOf } from '../display'
 import { displayOf, displaySeen, displaysKnown } from '../services'
-import { closeTab, renewDesktop, type DesktopTab } from '../workspace'
+import { activate, closeTab, renewDesktop, type DesktopTab } from '../workspace'
 import DisplayStage from './DisplayStage.vue'
 
 const props = defineProps<{ tab: DesktopTab; active: boolean }>()
@@ -18,7 +18,15 @@ const view = computed(() => displayOf(props.tab.name, core))
 // Each linked core's list is kept: a tab tells from its own core's list that its session ended.
 const known = computed(() => displaysKnown(core))
 const label = computed(() => displayLabel(t, displaySeen(props.tab.name, core)))
+const agentTab = computed(() => agentTabOfDisplay(view.value))
 const problem = ref<ApiError | null>(null)
+
+function toAgent(): void {
+  const tab = agentTab.value
+  if (!tab) return
+  activate(tab.key)
+  requestAnimationFrame(() => tab.session.focus())
+}
 
 async function move(): Promise<void> {
   problem.value = null
@@ -50,6 +58,8 @@ async function move(): Promise<void> {
       :known="known"
       :id-base="`display-${tab.key}`"
       :problem="problem"
+      :agent-tab="Boolean(agentTab)"
+      @agent="toAgent()"
       @move="move()"
       @close="closeTab(tab.key)"
       @reopen="renewDesktop(tab)"

@@ -120,6 +120,8 @@
 //                         save=1 saves the first through the system's save dialog (answered at once)
 //   display=tab|disconnected|ended  the display session of the Claude Code conversation in a tab: running, refused while
 //                         its Windows session is disconnected, or just ended (panel=sessions lists both display sessions)
+//   windows=none          with display=tab: no program has a window on that display; the event `preview-window` opens one
+//   clones=1              two more sessions, to cloned machines that report one name
 //   display=window|window-disconnected|window-ended  the page of a separate window of that display session
 //   cores=windows         the local core and a Windows computer linked over WSS, in use (with display=disconnected or
 //                         window-disconnected: its display session is disconnected, and the window can open the Windows
@@ -310,7 +312,11 @@ const displayWindow = displayParam?.startsWith('window') ?? false
 const displayState = displayWindow ? (displayParam!.slice(7) || 'running') : (displayParam ?? '')
 let displays: DisplayView[] = empty
   ? []
-  : F.displays.map((v) => (v.name === F.DISPLAY_AGENT && displayState === 'disconnected' ? { ...v, state: 'disconnected' as const } : v))
+  : F.displays.map((v) => (v.name === F.DISPLAY_AGENT && displayState === 'disconnected' ? { ...v, state: 'disconnected' as const } : v.name === F.DISPLAY_AGENT && q.get('windows') === 'none' ? { ...v, windows: 'none' as const, programs: [] } : v))
+window.addEventListener('preview-window', () => {
+  displays = displays.map((v) => ({ ...v, windows: 'some' as const }))
+  void emit('display_sessions', displays)
+})
 /** winsession=…: the Windows session of a WSS core opened over Remote Desktop (see the head of this file). */
 const winParam = q.get('winsession') ?? ''
 /** The window's setting of the core chosen last per host (`connect_core_get`, `connect_core_set`). */
@@ -541,6 +547,7 @@ const kbMock = kbPreview(q, standalone, targetsMock)
 const workspacesMock = workspacesPreview(q, standalone)
 const issuesMock = issuesPreview(q)
 agents = workspacesMock.markAgents(agents)
+if (q.get('clones')) sessions = [...F.clones, ...sessions]
 sessions = workspacesMock.markSessions(sessions)
 if (q.get('outside') === '1') webPrompts = webPrompts.map((x) => ({ ...x, outside: outsideView }))
 /** The direct connections: the ways into a host and the person's own sessions; their parameters are in access-mock.ts. */

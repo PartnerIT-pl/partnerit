@@ -828,7 +828,8 @@
       "web": "Adres, cel, karty",
       "tunnel": "Adres i końce tunelu"
     },
-    "takeBack": "Odbierz agentowi"
+    "takeBack": "Odbierz agentowi",
+    "agentTab": "karta {tab}"
   },
   "audit": {
     "entry": "Audyt",
@@ -3405,10 +3406,10 @@
   "display": {
     "kind": "Sesja graficzna",
     "label": {
-      "person": "Twoje programy",
-      "agent": "Programy: {agent}",
-      "agentTab": "Programy: {agent}, karta {tab}",
-      "other": "Programy agenta",
+      "person": "Twoje programy graficzne",
+      "agent": "Programy graficzne agenta {agent}",
+      "agentTab": "Programy graficzne agenta {agent}, karta {tab}",
+      "other": "Programy graficzne agenta",
       "programsMore": "{names} i jeszcze {n}"
     },
     "onCore": "Rdzeń: {core}",
@@ -3438,6 +3439,16 @@
       "inTab": "Widoczna w karcie",
       "inWindow": "Widoczna w osobnym oknie",
       "notShown": "Niewidoczna"
+    },
+    "empty": {
+      "title": "Żaden program nie ma tu teraz okna.",
+      "agent": "Tu pojawią się programy z interfejsem graficznym, które uruchomi {agent}.",
+      "person": "Tu pojawią się programy z interfejsem graficznym, które uruchomisz.",
+      "other": "Tu pojawią się programy z interfejsem graficznym, które uruchomi agent.",
+      "toAgent": "Przejdź do terminala agenta",
+      "summary": "Ekrany bez okien: {n}",
+      "hint": "Każdy czeka na programy z interfejsem graficznym. Gdy któryś program otworzy okno, jego ekran pojawi się wyżej jako karta.",
+      "show": "Pokaż: {name}"
     }
   },
   "windowsSession": {

@@ -828,7 +828,8 @@
       "web": "Address, purpose, tabs",
       "tunnel": "Address and ends of the tunnel"
     },
-    "takeBack": "Take back from the agent"
+    "takeBack": "Take back from the agent",
+    "agentTab": "tab {tab}"
   },
   "audit": {
     "entry": "Audit",
@@ -1353,14 +1354,14 @@
       "file": "File",
       "tool": "Tool: {tool}",
       "before": {
-        "command": "{tool} was given the command",
-        "file": "{tool} was to use the file",
-        "read": "{tool} was to read the file"
+        "command": "The tool {tool} was given the command",
+        "file": "The tool {tool} was to use the file",
+        "read": "The tool {tool} was to read the file"
       },
       "after": {
-        "command": "{tool} ran the command",
-        "file": "{tool} used the file",
-        "read": "{tool} read the file"
+        "command": "The tool {tool} ran the command",
+        "file": "The tool {tool} used the file",
+        "read": "The tool {tool} read the file"
       }
     },
     "excerpt": {
@@ -3405,10 +3406,10 @@
   "display": {
     "kind": "Display session",
     "label": {
-      "person": "Your programs",
-      "agent": "Programs of {agent}",
-      "agentTab": "Programs of {agent}, tab {tab}",
-      "other": "Programs of an agent",
+      "person": "Your graphical programs",
+      "agent": "Graphical programs of {agent}",
+      "agentTab": "Graphical programs of {agent}, tab {tab}",
+      "other": "Graphical programs of an agent",
       "programsMore": "{names} and {n} more"
     },
     "onCore": "Core: {core}",
@@ -3438,6 +3439,16 @@
       "inTab": "Shown in a tab",
       "inWindow": "Shown in a separate window",
       "notShown": "Not shown"
+    },
+    "empty": {
+      "title": "No program has a window here now.",
+      "agent": "Programs with a graphical interface that {agent} starts appear here.",
+      "person": "Programs with a graphical interface that you start appear here.",
+      "other": "Programs with a graphical interface that the agent starts appear here.",
+      "toAgent": "Go to the agent's terminal",
+      "summary": "Displays without a window: {n}",
+      "hint": "Each is ready for programs with a graphical interface. It becomes a card above when a program opens a window.",
+      "show": "Show {name}"
     }
   },
   "windowsSession": {

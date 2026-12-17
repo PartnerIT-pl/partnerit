@@ -1623,6 +1623,8 @@ export interface DisplayView {
   started_ms: number
   /** The programs started in it: the core's terminal and the executable's file name. */
   programs: DisplayProgram[]
+  /** Whether a program has a window on the display; null or absent when the core cannot tell. */
+  windows?: 'none' | 'some' | null
 }
 
 /** Where a display session is shown. */

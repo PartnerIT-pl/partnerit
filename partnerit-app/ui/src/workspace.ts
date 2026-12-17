@@ -361,6 +361,11 @@ export function tabOfTerminal(terminal: string, core: string | null): Tab | unde
   return workspace.tabs.find((t) => t.session.id === terminal && t.session.core === core)
 }
 
+/** The same for a drawing: a tab's terminal has no id before it starts, and only the state says when it has (reactive). */
+export function startedTabOf(terminal: string, core: string | null): Tab | undefined {
+  return workspace.tabs.find((t) => t.session.state.status !== 'starting' && t.session.id === terminal && t.session.core === core)
+}
+
 /** The tab that is shown, if any. */
 export function activeTab(): Tab | undefined {
   return workspace.tabs.find((t) => t.key === workspace.activeKey)
