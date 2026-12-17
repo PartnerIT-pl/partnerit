@@ -986,21 +986,21 @@ mod tests {
 
         #[test]
         fn clones_with_a_shared_key_are_told_apart_in_both_orders_of_the_records() {
-            let demeter = ev("demeter.example.test", Some("demeter"), 1);
-            let dev = ev("demeter-dev.example.test", Some("demeter-dev"), 1);
-            for (first, second) in [(&demeter, &dev), (&dev, &demeter)] {
+            let alder = ev("alder.example.test", Some("alder"), 1);
+            let dev = ev("alder-dev.example.test", Some("alder-dev"), 1);
+            for (first, second) in [(&alder, &dev), (&dev, &alder)] {
                 let (_dir, r) = registry();
                 let (a, b) = clones(&r, first, second);
                 let shop = r.create_system("Shop", "shop", None, "alice.example").unwrap();
                 let lab = r.create_system("Lab", "lab", None, "alice.example").unwrap();
-                let (demeter_id, dev_id) = if first.machine_name.as_deref() == Some("demeter") { (&a.id, &b.id) } else { (&b.id, &a.id) };
-                r.assign(demeter_id, &shop.id).unwrap();
+                let (alder_id, dev_id) = if first.machine_name.as_deref() == Some("alder") { (&a.id, &b.id) } else { (&b.id, &a.id) };
+                r.assign(alder_id, &shop.id).unwrap();
                 r.assign(dev_id, &lab.id).unwrap();
                 let before = r.hosts();
-                let (name, systems, id) = label(&r, &demeter, Some("demeter"), "demeter.example.test");
-                assert_eq!((name.as_str(), systems, id.as_deref()), ("demeter", vec!["Shop".to_string()], Some(demeter_id.as_str())));
-                let (name, systems, id) = label(&r, &dev, Some("demeter-dev"), "demeter-dev.example.test");
-                assert_eq!((name.as_str(), systems, id.as_deref()), ("demeter-dev", vec!["Lab".to_string()], Some(dev_id.as_str())));
+                let (name, systems, id) = label(&r, &alder, Some("alder"), "alder.example.test");
+                assert_eq!((name.as_str(), systems, id.as_deref()), ("alder", vec!["Shop".to_string()], Some(alder_id.as_str())));
+                let (name, systems, id) = label(&r, &dev, Some("alder-dev"), "alder-dev.example.test");
+                assert_eq!((name.as_str(), systems, id.as_deref()), ("alder-dev", vec!["Lab".to_string()], Some(dev_id.as_str())));
                 assert_eq!(r.hosts(), before, "asking records nothing");
             }
         }
@@ -1008,31 +1008,31 @@ mod tests {
         #[test]
         fn a_machine_that_reports_another_name_is_not_the_record_with_its_key() {
             let (_dir, r) = registry();
-            let Observation::New { host } = r.observe(&ev("demeter.example.test", Some("demeter"), 1)).unwrap() else { panic!() };
+            let Observation::New { host } = r.observe(&ev("alder.example.test", Some("alder"), 1)).unwrap() else { panic!() };
             let shop = r.create_system("Shop", "shop", None, "alice.example").unwrap();
             r.assign(&host.id, &shop.id).unwrap();
             let before = r.hosts();
             // The name difference is unanswered: nothing of the record may be claimed, the row says what the session knows.
-            let (name, systems, id) = label(&r, &ev("demeter-new.example.test", Some("demeter-new"), 1), Some("demeter-new"), "demeter-new.example.test");
-            assert_eq!((name.as_str(), systems, id), ("demeter-new", Vec::<String>::new(), None));
+            let (name, systems, id) = label(&r, &ev("alder-new.example.test", Some("alder-new"), 1), Some("alder-new"), "alder-new.example.test");
+            assert_eq!((name.as_str(), systems, id), ("alder-new", Vec::<String>::new(), None));
             // Without a name from the shell, the address it connects to.
-            let (name, systems, id) = label(&r, &ev("demeter-new.example.test", Some("demeter-new"), 1), None, "demeter-new.example.test");
-            assert_eq!((name.as_str(), systems, id), ("demeter-new.example.test", Vec::<String>::new(), None));
+            let (name, systems, id) = label(&r, &ev("alder-new.example.test", Some("alder-new"), 1), None, "alder-new.example.test");
+            assert_eq!((name.as_str(), systems, id), ("alder-new.example.test", Vec::<String>::new(), None));
             assert_eq!(r.hosts(), before, "nothing recorded: no address, no key");
         }
 
         #[test]
         fn clones_that_cannot_be_told_apart_and_a_changed_key_claim_nothing() {
             let (_dir, r) = registry();
-            let (a, _) = clones(&r, &ev("demeter.example.test", Some("demeter"), 1), &ev("demeter-dev.example.test", Some("demeter-dev"), 1));
+            let (a, _) = clones(&r, &ev("alder.example.test", Some("alder"), 1), &ev("alder-dev.example.test", Some("alder-dev"), 1));
             let shop = r.create_system("Shop", "shop", None, "alice.example").unwrap();
             r.assign(&a.id, &shop.id).unwrap();
             // The machine reported no name and was never reached at this address: it may be either record.
             let (name, systems, id) = label(&r, &ev("third.example.test", None, 1), None, "third.example.test");
             assert_eq!((name.as_str(), systems, id), ("third.example.test", Vec::<String>::new(), None));
             // The same address under the same name but another key: a reinstalled machine or another one.
-            let (name, systems, id) = label(&r, &ev("demeter.example.test", Some("demeter"), 2), Some("demeter"), "demeter.example.test");
-            assert_eq!((name.as_str(), systems, id), ("demeter", Vec::<String>::new(), None));
+            let (name, systems, id) = label(&r, &ev("alder.example.test", Some("alder"), 2), Some("alder"), "alder.example.test");
+            assert_eq!((name.as_str(), systems, id), ("alder", Vec::<String>::new(), None));
             // A machine nobody knows.
             let (name, _, id) = label(&r, &ev("new.example.test", Some("newhost"), 3), Some("newhost"), "new.example.test");
             assert_eq!((name.as_str(), id), ("newhost", None));
@@ -1043,13 +1043,13 @@ mod tests {
             // What the registry does today (crate documentation): name and key equal, another address: the same machine
             // reached at a second address. The rows differ by their `target`, which the page shows.
             let (_dir, r) = registry();
-            let Observation::New { host } = r.observe(&ev("demeter.example.test", Some("demeter"), 1)).unwrap() else { panic!() };
-            let clone = ev("10.0.0.7", Some("demeter"), 1);
+            let Observation::New { host } = r.observe(&ev("alder.example.test", Some("alder"), 1)).unwrap() else { panic!() };
+            let clone = ev("10.0.0.7", Some("alder"), 1);
             let Observation::Known { address_added: true, .. } = r.observe(&clone).unwrap() else { panic!("merged by name and key") };
             assert_eq!(r.hosts().len(), 1);
-            let (a, _, ia) = label(&r, &ev("demeter.example.test", Some("demeter"), 1), Some("demeter"), "demeter.example.test");
-            let (b, _, ib) = label(&r, &clone, Some("demeter"), "10.0.0.7");
-            assert_eq!((a.as_str(), b.as_str()), ("demeter", "demeter"));
+            let (a, _, ia) = label(&r, &ev("alder.example.test", Some("alder"), 1), Some("alder"), "alder.example.test");
+            let (b, _, ib) = label(&r, &clone, Some("alder"), "10.0.0.7");
+            assert_eq!((a.as_str(), b.as_str()), ("alder", "alder"));
             assert_eq!((ia.as_deref(), ib.as_deref()), (Some(host.id.as_str()), Some(host.id.as_str())));
         }
 
