@@ -11,6 +11,8 @@ export type KbDialog =
   | { kind: 'host-form'; host: HostRow | null; systemId: string | null }
   | { kind: 'system-delete'; system: SystemRow }
   | { kind: 'host-delete'; host: HostRow }
+  /** A host reached at several addresses, one of which is another machine. */
+  | { kind: 'address-split'; host: HostRow }
   /** A context or a profile to link (`system`: the one it is added from; `context`: a linked one whose cluster is not certain). */
   | { kind: 'target-link'; system: Pick<SystemHead, 'id' | 'name'> | null; context: { context: string; config: string } | null }
   /** A cluster or an account to put in a system (`placement` null), or the part of it that belongs to one to change. */

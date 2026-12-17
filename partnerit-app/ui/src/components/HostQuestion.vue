@@ -1,0 +1,120 @@
+<script setup lang="ts">
+// "Is this the same machine?" (host-questions.ts) in the session's card and on the page of the host it names. What the
+// session shows and what is known stand under each other, fact by fact, since the person decides by the difference; with
+// several known hosts each is a choice with its own facts. Each answer says what follows from it. Neither is the
+// recommended one: the window does not know, and a wrong "the same" mixes two machines' records.
+import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { answerHostQuestion, hostQuestionKey, hostQuestions, type HostAnswer, type HostCandidate, type HostQuestion } from '../host-questions'
+import { kbErrorText } from '../kb-text'
+import { announce } from '../notify'
+import Icon from './ui/Icon.vue'
+
+const props = defineProps<{ q: HostQuestion; place: 'panel' | 'page' }>()
+const { t, te } = useI18n()
+const key = computed(() => hostQuestionKey(props.q))
+const id = computed(() => `host-question-${props.place}-${key.value}`.replace(/[^a-zA-Z0-9_-]/g, '-'))
+const several = computed(() => props.q.kind === 'ambiguous')
+const known = computed(() => props.q.candidates[0])
+const chosen = ref('')
+const missing = ref(false)
+const busy = computed(() => hostQuestions.sending !== null)
+const problem = computed(() => (hostQuestions.problems[key.value] ? kbErrorText(t, te, hostQuestions.problems[key.value]!) : null))
+const nameOf = (c: HostCandidate) => c.name ?? c.machine_name ?? c.addresses[0] ?? c.short_id
+/** The machine name under which the host is known, with the name a person gave it when that is another one. */
+const namesOf = (c: HostCandidate) => (c.machine_name && c.name && c.name !== c.machine_name ? t('hostQuestion.named', { name: c.name, machine: c.machine_name }) : nameOf(c))
+const list = (items: string[]) => items.join(', ')
+const box = ref<HTMLElement | null>(null)
+
+async function answer(how: HostAnswer): Promise<void> {
+  const host = how === 'this_one' ? chosen.value : (known.value?.host_id ?? '')
+  missing.value = how === 'this_one' && !chosen.value
+  if (missing.value) {
+    box.value?.querySelector<HTMLInputElement>('input[type=radio]')?.focus()
+    return
+  }
+  // The question leaves with its buttons: the keyboard stays at its card, or at the page's heading.
+  const { protocol: kind, session: name } = props.q
+  const { place } = props
+  const near = () =>
+    place === 'page'
+      ? document.querySelector<HTMLElement>('#kb-detail-title')
+      : [...document.querySelectorAll<HTMLElement>('[data-testid=session-row]')].find((r) => r.dataset.kind === kind && r.dataset.name === name)?.querySelector<HTMLElement>('.session-actions button')
+  if (await answerHostQuestion(props.q, host, how)) {
+    announce(t('hostQuestion.done'))
+    requestAnimationFrame(() => {
+      if (document.activeElement && document.activeElement !== document.body) return
+      near()?.focus()
+    })
+  }
+}
+</script>
+
+<template>
+  <section ref="box" class="handover handover-panel host-question" :aria-labelledby="`${id}-title`" data-testid="host-question" :data-place="place" :data-kind="q.kind">
+    <div class="handover-card">
+      <component :is="place === 'panel' ? 'h5' : 'h4'" :id="`${id}-title`" class="handover-title"><Icon name="question" /><span>{{ t('hostQuestion.title') }}</span></component>
+      <p v-if="place === 'page'" class="muted handover-where">{{ t('hostQuestion.session', { session: q.session, target: q.target }) }}</p>
+      <p>{{ t(`hostQuestion.why.${q.kind}`) }}</p>
+      <p v-if="q.kind === 'key_changed'" class="message" data-tone="warning" data-testid="host-question-warning"><Icon name="alert" /><span>{{ t('hostQuestion.other') }}</span></p>
+      <!-- The two values of a fact stand under each other from the same edge: one differing letter is seen at once. -->
+      <table v-if="!several && known" class="host-question-facts">
+        <tbody>
+          <tr>
+            <th scope="rowgroup" rowspan="2">{{ t('hostQuestion.name') }}</th>
+            <th scope="row">{{ t('hostQuestion.now') }}</th>
+            <td data-testid="host-question-reported">{{ q.reported.machine_name ?? t('hostQuestion.noName') }}</td>
+          </tr>
+          <tr>
+            <th scope="row">{{ t('hostQuestion.known') }}</th>
+            <td data-testid="host-question-known">{{ namesOf(known) }}</td>
+          </tr>
+        </tbody>
+        <tbody>
+          <tr>
+            <th scope="rowgroup" rowspan="2">{{ t('hostQuestion.address') }}</th>
+            <th scope="row">{{ t('hostQuestion.now') }}</th>
+            <td>{{ q.reported.address }}</td>
+          </tr>
+          <tr>
+            <th scope="row">{{ t('hostQuestion.known') }}</th>
+            <td><span v-for="a in known.addresses" :key="a" class="host-question-address">{{ a }}</span><template v-if="!known.addresses.length">–</template></td>
+          </tr>
+        </tbody>
+        <tbody>
+          <tr>
+            <th scope="row">{{ t('hostQuestion.systems') }}</th>
+            <th scope="row">{{ t('hostQuestion.known') }}</th>
+            <td>{{ list(known.systems) || t('hostQuestion.noSystem') }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <template v-else>
+        <p>{{ t('hostQuestion.nowLine', { name: q.reported.machine_name ?? t('hostQuestion.noName'), address: q.reported.address }) }}</p>
+        <fieldset class="choice-list" :aria-describedby="missing ? `${id}-missing` : undefined">
+          <legend>{{ t('hostQuestion.which') }}</legend>
+          <label v-for="c in q.candidates" :key="c.host_id" class="choice" data-testid="host-question-candidate" :data-id="c.host_id">
+            <input v-model="chosen" type="radio" :name="`${id}-which`" :value="c.host_id" @change="missing = false" />
+            <span class="choice-text">
+              <span>{{ namesOf(c) }}</span>
+              <span class="muted choice-detail">{{ list(c.addresses) }} · {{ list(c.systems) || t('hostQuestion.noSystem') }}</span>
+            </span>
+          </label>
+          <p v-if="missing" :id="`${id}-missing`" class="field-error" role="alert"><Icon name="alert" />{{ t('hostQuestion.choose') }}</p>
+        </fieldset>
+      </template>
+      <p class="muted">{{ t('hostQuestion.until') }}</p>
+      <p v-if="problem" class="message" data-tone="warning" role="alert" data-testid="host-question-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+      <div class="host-question-answers">
+        <div>
+          <button type="button" class="btn" :aria-disabled="busy" :aria-describedby="`${id}-same`" data-testid="host-question-same" @click="answer(several ? 'this_one' : 'same_machine')">{{ t(several ? 'hostQuestion.thisOne' : 'hostQuestion.same') }}</button>
+          <span :id="`${id}-same`" class="muted">{{ t(`hostQuestion.means.${q.kind}`) }}</span>
+        </div>
+        <div>
+          <button type="button" class="btn" :aria-disabled="busy" :aria-describedby="`${id}-another`" data-testid="host-question-another" @click="answer('another_machine')">{{ t('hostQuestion.another') }}</button>
+          <span :id="`${id}-another`" class="muted">{{ t('hostQuestion.means.another') }}</span>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>

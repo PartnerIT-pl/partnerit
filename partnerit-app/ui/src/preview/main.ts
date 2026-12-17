@@ -547,6 +547,8 @@ const kbMock = kbPreview(q, standalone, targetsMock)
 const workspacesMock = workspacesPreview(q, standalone)
 const issuesMock = issuesPreview(q)
 agents = workspacesMock.markAgents(agents)
+/** hostq=name_differs|ambiguous|key_changed  whether the machine of ssh-1 is a known host; hostqerr=<code> refuses the answer */
+let hostQuestions = F.hostQuestions.filter((x) => x.kind === q.get('hostq'))
 if (q.get('clones')) sessions = [...F.clones, ...sessions]
 sessions = workspacesMock.markSessions(sessions)
 if (q.get('outside') === '1') webPrompts = webPrompts.map((x) => ({ ...x, outside: outsideView }))
@@ -744,6 +746,14 @@ mockIPC(
     const accessAnswer = accessMock.handle(cmd, args)
     if (accessAnswer) return accessAnswer.value
     switch (cmd) {
+      case 'host_questions':
+        return hostQuestions
+      case 'host_question_answer':
+        if (q.get('hostqerr')) throw { code: q.get('hostqerr') }
+        hostQuestions = hostQuestions.filter((x) => x.session !== args.session)
+        return { state: 'answered', host_id: args.hostId, short_id: String(args.hostId).slice(0, 8), created: args.answer === 'another_machine' }
+      case 'host_address_split':
+        return { host_id: args.hostId, short_id: String(args.hostId).slice(0, 8), address: args.address }
       case 'get_locale':
         return q.get('lang') ?? 'en'
       case 'desktop_theme_get':

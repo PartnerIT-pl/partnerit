@@ -2,6 +2,7 @@
 import { services } from './services'
 import { asApiError, shownCore, type AgentView, type ApiError } from './api'
 import { notify } from './notify'
+import { prefixTakenText } from './kb-text'
 import { hasWorkspaces, pathText, rowById, workspacePath, workspacesApi } from './workspace-scope'
 
 type T = (key: string, named?: Record<string, unknown>) => string
@@ -11,6 +12,7 @@ export function workspaceErrorText(t: T, te: (key: string) => boolean, e: ApiErr
     const named = Array.isArray(e.data?.systems) ? e.data.systems.flatMap((s) => (typeof s === 'string' ? [s] : typeof s?.name === 'string' ? [s.name] : [])) : []
     return t('workspaces.errors.host_follows_systems', { systems: named.join(', ') || '…' })
   }
+  if (e.code === 'registry_prefix_taken') return prefixTakenText(t, e)
   // The depth of the tree and the number of workspaces have limits of their own.
   if (e.code === 'workspace_limit' && typeof e.data?.what === 'string' && e.data.what.startsWith('levels')) return t('workspaces.errors.depth', { n: Number(e.data.most) })
   const key = `workspaces.errors.${e.code}`

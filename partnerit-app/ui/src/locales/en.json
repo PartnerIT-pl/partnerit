@@ -1104,7 +1104,9 @@
       "host_workspace_changed": "Host moved to another workspace",
       "agent_launch_workspace": "Agent started in a workspace",
       "workspace_connect_requested": "Connection outside the workspace: person asked",
-      "workspace_connect_answered": "Connection outside the workspace: answer"
+      "workspace_connect_answered": "Connection outside the workspace: answer",
+      "host_question_answered": "Answered whether a machine is a known host",
+      "host_address_split": "Address made a separate host"
     },
     "route": {
       "tool_result": "result of a tool",
@@ -1614,7 +1616,7 @@
         "nameSecret": "The name looks like a secret, so it was not stored. Choose another name.",
         "nameRefused": "This name was not accepted. Use 1 to 100 characters without control characters.",
         "prefix": "The prefix has 2 to 12 characters: lower-case letters a to z and digits, starting with a letter.",
-        "prefixTaken": "Another system of this workstation uses the prefix {prefix}.",
+        "prefixTaken": "Another system here already has the prefix {prefix}. Within one workspace every prefix is used once.",
         "area": "The system group has up to 63 characters: lower-case letters, digits, - and _, starting with a letter or a digit.",
         "system": "Choose a system."
       },
@@ -1701,7 +1703,7 @@
       "registry_unknown_system": "The server no longer knows this system. Ask the server again.",
       "registry_unknown_host": "This host is no longer in the registry.",
       "registry_invalid": "The server's description of this system did not pass a check, for example because it holds a secret. Nothing was changed.",
-      "registry_prefix_taken": "Another system of this workstation uses the prefix {prefix}.",
+      "registry_prefix_taken": "Another system here already has the prefix {prefix}. Within one workspace every prefix is used once.",
       "registry_error": "The registry could not be changed. Nothing was lost; try again.",
       "system_name_mismatch": "The name you typed is not the system's name. Type it exactly as shown; nothing was deleted.",
       "system_not_found": "This system no longer exists: it may have been deleted elsewhere. The list has been read again.",
@@ -1710,7 +1712,11 @@
       "registry_not_a_host": "This is a cluster or a cloud account, not a host. Nothing was changed.",
       "system_prefix_fixed": "The prefix cannot change: the identifiers of this system's issues start with it.",
       "host_name_mismatch": "The name you typed is not the host's name. Type it exactly as shown; nothing was deleted.",
-      "host_session_open": "This host has open sessions. End them first; nothing was deleted."
+      "host_session_open": "This host has open sessions. End them first; nothing was deleted.",
+      "prefixHeld": "The system {system} already has the prefix {prefix} there, and within one workspace every prefix is used once. Nothing was changed. Change one of the prefixes first.",
+      "host_question_gone": "This question is closed: the session has ended, or it was answered elsewhere.",
+      "host_question_changed": "The question has changed meanwhile. Read it again and answer once more.",
+      "host_answer_invalid": "The core does not accept this answer to the question."
     }
   },
   "kb": {
@@ -4457,5 +4463,47 @@
       "moved": "{name}: from “{from}” to “{to}”",
       "deleted": "{name}; its content moved to “{to}”"
     }
+  },
+  "hostQuestion": {
+    "title": "Is this the same machine?",
+    "session": "Session {session}, connected to {target}.",
+    "why": {
+      "name_differs": "The machine has the key of a known host but gives another name. It may be a clone of that host, or the same host with a new name.",
+      "ambiguous": "Several known hosts have the key of this machine, and neither its name nor its address says which one it is.",
+      "key_changed": "The machine has the address and the name of a known host, but another key. The host may have been installed again."
+    },
+    "other": "A changed key can also mean that a different machine answers at this address. If nobody installed the host again, check that first.",
+    "now": "This session",
+    "known": "Known host",
+    "name": "Name",
+    "address": "Address",
+    "systems": "Systems",
+    "noName": "gives no name",
+    "noSystem": "no system",
+    "named": "{name} (machine name {machine})",
+    "nowLine": "This session: {name}, address {address}.",
+    "which": "Which of them is it?",
+    "choose": "Choose a host first, or answer that it is another machine.",
+    "until": "Until you answer, nothing is recorded for this session, and agents of a workspace cannot use the machine.",
+    "same": "The same machine",
+    "another": "Another machine",
+    "thisOne": "It is the chosen host",
+    "means": {
+      "name_differs": "The known host takes the new name.",
+      "key_changed": "The known host takes the new key.",
+      "ambiguous": "It takes this address; the others lose it.",
+      "another": "It becomes a new host of its own."
+    },
+    "done": "Answered. The session now shows the right host."
+  },
+  "addressSplit": {
+    "open": "An address is another machine…",
+    "title": "Another machine among the addresses of {name}",
+    "text": "A cloned machine that kept its name and its key looks like one host with several addresses. Choose the address that is another machine.",
+    "which": "Address of the other machine",
+    "choose": "Choose an address first.",
+    "after": "The address moves to a new host with the same name and key. The systems, notes and facts stay with this host.",
+    "ok": "Make it a separate host",
+    "done": "{address} is a host of its own now. Give it a name and a system."
   }
 }

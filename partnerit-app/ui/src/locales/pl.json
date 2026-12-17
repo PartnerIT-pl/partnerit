@@ -1104,7 +1104,9 @@
       "host_workspace_changed": "Zmieniono obszar roboczy hosta",
       "agent_launch_workspace": "Agent uruchomiony w obszarze roboczym",
       "workspace_connect_requested": "Połączenie poza obszarem roboczym: pytanie do osoby",
-      "workspace_connect_answered": "Połączenie poza obszarem roboczym: odpowiedź"
+      "workspace_connect_answered": "Połączenie poza obszarem roboczym: odpowiedź",
+      "host_question_answered": "Odpowiedziano, czy maszyna to znany host",
+      "host_address_split": "Adres wydzielono jako osobnego hosta"
     },
     "route": {
       "tool_result": "wynik narzędzia",
@@ -1614,7 +1616,7 @@
         "nameSecret": "Nazwa wygląda na sekret, więc nie została zapisana. Wybierz inną.",
         "nameRefused": "Ta nazwa nie została przyjęta. Użyj od 1 do 100 znaków bez znaków sterujących.",
         "prefix": "Prefiks ma od 2 do 12 znaków: małe litery od a do z i cyfry, na początku litera.",
-        "prefixTaken": "Inny system na tej stacji ma już prefiks {prefix}.",
+        "prefixTaken": "Inny system ma tu już prefiks {prefix}. W jednym obszarze roboczym każdy prefiks występuje tylko raz.",
         "area": "Nazwa grupy systemów ma do 63 znaków: małe litery, cyfry, - i _, na początku litera albo cyfra.",
         "system": "Wybierz system."
       },
@@ -1701,7 +1703,7 @@
       "registry_unknown_system": "Serwer nie zna już tego systemu. Zapytaj serwer ponownie.",
       "registry_unknown_host": "Tego hosta nie ma już w rejestrze.",
       "registry_invalid": "Opis systemu z serwera nie przeszedł kontroli, na przykład dlatego, że zawiera sekret. Nic nie zostało zmienione.",
-      "registry_prefix_taken": "Inny system na tej stacji ma już prefiks {prefix}.",
+      "registry_prefix_taken": "Inny system ma tu już prefiks {prefix}. W jednym obszarze roboczym każdy prefiks występuje tylko raz.",
       "registry_error": "Nie udało się zmienić rejestru. Nic nie przepadło; spróbuj ponownie.",
       "system_name_mismatch": "Wpisana nazwa nie jest nazwą systemu. Wpisz ją dokładnie tak, jak wyżej; nic nie zostało usunięte.",
       "system_not_found": "Ten system już nie istnieje: mógł zostać usunięty gdzie indziej. Lista została odczytana ponownie.",
@@ -1710,7 +1712,11 @@
       "registry_not_a_host": "To klaster albo konto w chmurze, a nie host. Nic nie zmieniono.",
       "system_prefix_fixed": "Prefiksu nie można zmienić: zaczynają się od niego identyfikatory zadań tego systemu.",
       "host_name_mismatch": "Wpisana nazwa nie jest nazwą hosta. Wpisz ją dokładnie tak, jak wyżej; nic nie zostało usunięte.",
-      "host_session_open": "Z tym hostem są otwarte sesje. Najpierw je zakończ; nic nie zostało usunięte."
+      "host_session_open": "Z tym hostem są otwarte sesje. Najpierw je zakończ; nic nie zostało usunięte.",
+      "prefixHeld": "Prefiks {prefix} ma tam już system {system}, a w jednym obszarze roboczym każdy prefiks występuje tylko raz. Nic nie zmieniono. Najpierw zmień jeden z prefiksów.",
+      "host_question_gone": "Tego pytania już nie ma: sesja się zakończyła albo odpowiedziano na nie gdzie indziej.",
+      "host_question_changed": "Pytanie się w międzyczasie zmieniło. Przeczytaj je jeszcze raz i odpowiedz ponownie.",
+      "host_answer_invalid": "Rdzeń nie przyjmuje takiej odpowiedzi na to pytanie."
     }
   },
   "kb": {
@@ -4457,5 +4463,47 @@
       "moved": "{name}: z „{from}” do „{to}”",
       "deleted": "{name}; zawartość przeniesiona do „{to}”"
     }
+  },
+  "hostQuestion": {
+    "title": "Czy to ta sama maszyna?",
+    "session": "Sesja {session}, połączona z {target}.",
+    "why": {
+      "name_differs": "Maszyna ma klucz znanego hosta, ale podaje inną nazwę. To może być klon tego hosta albo ten sam host pod nową nazwą.",
+      "ambiguous": "Kilka znanych hostów ma klucz tej maszyny, a jej nazwa i adres nie mówią, który to z nich.",
+      "key_changed": "Maszyna ma adres i nazwę znanego hosta, ale inny klucz. Być może hosta zainstalowano od nowa."
+    },
+    "other": "Zmieniony klucz może też znaczyć, że pod tym adresem odpowiada inna maszyna. Jeśli nikt nie instalował hosta od nowa, najpierw to sprawdź.",
+    "now": "Ta sesja",
+    "known": "Znany host",
+    "name": "Nazwa",
+    "address": "Adres",
+    "systems": "Systemy",
+    "noName": "nie podaje nazwy",
+    "noSystem": "bez systemu",
+    "named": "{name} (nazwa maszyny: {machine})",
+    "nowLine": "Ta sesja: {name}, adres {address}.",
+    "which": "Który to z nich?",
+    "choose": "Najpierw wybierz hosta albo odpowiedz, że to inna maszyna.",
+    "until": "Dopóki nie odpowiesz, nic się dla tej sesji nie zapisuje, a agenci z obszaru roboczego nie mogą używać tej maszyny.",
+    "same": "Ta sama maszyna",
+    "another": "Inna maszyna",
+    "thisOne": "To wybrany host",
+    "means": {
+      "name_differs": "Znany host przejmie nową nazwę.",
+      "key_changed": "Znany host przejmie nowy klucz.",
+      "ambiguous": "Przejmie ten adres, a pozostałe go stracą.",
+      "another": "Powstanie dla niej osobny, nowy host."
+    },
+    "done": "Odpowiedź zapisana. Sesja pokazuje teraz właściwego hosta."
+  },
+  "addressSplit": {
+    "open": "Jeden z adresów to inna maszyna…",
+    "title": "Inna maszyna wśród adresów hosta {name}",
+    "text": "Sklonowana maszyna, która zachowała nazwę i klucz, wygląda jak jeden host z kilkoma adresami. Wybierz adres, pod którym jest inna maszyna.",
+    "which": "Adres innej maszyny",
+    "choose": "Najpierw wybierz adres.",
+    "after": "Adres przejdzie do nowego hosta o tej samej nazwie i z tym samym kluczem. Systemy, notatki i fakty zostaną przy obecnym hoście.",
+    "ok": "Utwórz osobnego hosta",
+    "done": "{address} to teraz osobny host. Nadaj mu nazwę i wybierz system."
   }
 }

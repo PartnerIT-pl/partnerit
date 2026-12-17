@@ -716,6 +716,8 @@
     "system_changed": "Zmiana systemu",
     "host_added": "Dodanie hosta",
     "host_changed": "Zmiana hosta",
+    "host_question_answered": "Odpowiedziano, czy maszyna to znany host",
+    "host_address_split": "Adres wydzielono jako osobnego hosta",
     "host_deleted": "Usunięcie hosta",
     "tools_start_failed": "Narzędzia nie uruchomiły się",
     "access_checked": "Sprawdzono sposób dostępu",

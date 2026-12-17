@@ -1,6 +1,7 @@
 // PREVIEW-ONLY: fake data for the development preview (preview.html). Hosts are under example.test, names and hashes
 // are visibly fake, and nothing here is a credential. scripts/check-no-preview.mjs fails the build if the marker
 // `PREVIEW-ONLY` or these values reach dist/.
+import { WEB01 } from './kb-fixtures'
 import type { DisplayView,
   PersonView,
   InstallKind,
@@ -1253,3 +1254,14 @@ export const INSTALL_OUTPUT: Record<string, string[]> = {
   stop_old_core: ['the core stopped'],
   verify: ['found /usr/bin/partnerit-core', 'expected /usr/bin/partnerit-core', 'same yes', `partnerit-core ${INSTALL_VERSION}`],
 }
+
+/** "Is this the same machine?" (`hostq=…`), about the session ssh-1; the known host is web01 of the Systems view. */
+const knownWeb = { host_id: WEB01, short_id: WEB01.slice(0, 8), name: 'web01.example.test', machine_name: 'web01.example.test', addresses: ['192.0.2.10', 'web01.example.test'], systems: ['Shop', 'Billing'] }
+export const hostQuestions = [
+  { protocol: 'ssh', session: 'ssh-1', target: 'demo-admin@192.0.2.21:22', kind: 'name_differs', reported: { machine_name: 'web02.example.test', address: '192.0.2.21' }, candidates: [knownWeb] },
+  { protocol: 'ssh', session: 'ssh-1', target: 'demo-admin@192.0.2.21:22', kind: 'key_changed', reported: { machine_name: 'web01.example.test', address: '192.0.2.10' }, candidates: [knownWeb] },
+  {
+    protocol: 'ssh', session: 'ssh-1', target: 'demo-admin@192.0.2.21:22', kind: 'ambiguous', reported: { machine_name: null, address: '192.0.2.21' },
+    candidates: [knownWeb, { host_id: 'demo-host-clone', short_id: 'demo-hos', name: 'Shop web, second', machine_name: 'web01.example.test', addresses: ['192.0.2.11'], systems: [] }],
+  },
+]

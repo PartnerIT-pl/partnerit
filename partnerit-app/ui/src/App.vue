@@ -41,6 +41,7 @@ import { initTools } from './tools'
 import { initLink } from './link'
 import { resetAccess } from './access'
 import { initConnectAttempts, resetConnectAttempts } from './connect-attempt'
+import { initHostQuestions, resetHostQuestions } from './host-questions'
 import { handover, initPersonSessions, questionKey, resetPersonSessions, type HandoverQuestion } from './person-sessions'
 import { agentTab, holderWords, readinessWords } from './person-text'
 
@@ -94,6 +95,8 @@ onMounted(async () => {
       }),
       showConnectAsk,
     )
+    // Whether a session's machine is a host that is known (host-questions.ts).
+    await initHostQuestions().catch(() => {})
     await initPersonSessions(
       {
         asks: (agent, session) => t('person.toast.asks', { agent, session }),
@@ -154,6 +157,7 @@ watch(
       resetAccess()
       resetPersonSessions()
       resetConnectAsks()
+      resetHostQuestions()
       resetConnectAttempts()
       void resetWorkspace()
     }

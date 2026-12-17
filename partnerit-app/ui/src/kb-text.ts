@@ -10,9 +10,17 @@ import { agentName } from './who-text'
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
 
+/** A prefix is unique within its workspace. `held_by`: the system that has it where a system was to go. */
+export function prefixTakenText(t: T, e: ApiError): string {
+  const prefix = String(e.data?.prefix ?? '')
+  const holder = (e.data?.held_by as { name?: string } | undefined)?.name
+  return holder ? t('registry.errors.prefixHeld', { prefix, system: holder }) : t('registry.errors.registry_prefix_taken', { prefix })
+}
+
 /** The sentence for an error of the registry or of the knowledge base. `detail` (English) is never shown: the
  *  catalogue says the same in the user's language. */
 export function kbErrorText(t: T, te: Te, e: ApiError): string {
+  if (e.code === 'registry_prefix_taken') return prefixTakenText(t, e)
   const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Record<string, unknown>
   for (const group of ['registry.errors', 'kb.errors']) {
     const key = `${group}.${e.code}`

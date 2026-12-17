@@ -46,7 +46,7 @@
 // it is handed over (and the existing pause for a short intervention), Disconnect. There is no "Hand over" for
 // it: a hand-over starts only with an agent's request.
 // What waits for the person comes first, in a group of its own with its number (session-wait.ts: the same as the Sessions
-// button counts): an agent's question for a session, a request the person does in the page, a session an agent paused and
+// button counts): whether a session's machine is a known host (HostQuestion.vue), an agent's question for a session, a request the person does in the page, a session an agent paused and
 // left to them. Each says at its top what is needed and from whom. Opening the panel puts the keyboard on that group's
 // heading. A row does not change its place while the keyboard or the pointer is in the list: until then a session that
 // begins or stops waiting keeps its place, the heading counts it and says when it stands further down, and it moves once
@@ -75,6 +75,8 @@ import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../ses
 import { addressBeside, agentTitle, namedWithAddress } from '../session-title'
 import ConnectQuestion from './ConnectQuestion.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
+import HostQuestion from './HostQuestion.vue'
+import { hostQuestionOf } from '../host-questions'
 import { connectAsks, connectKey } from '../workspace-questions'
 import { workspaceOf } from '../workspace-text'
 import CodeText from './ui/CodeText.vue'
@@ -483,6 +485,7 @@ async function handOver(): Promise<void> {
         <span v-if="s.account" data-testid="session-account">{{ t('sessions.account', { account: s.account }) }}</span>
       </p>
       <HandoverQuestion v-if="questionFor(s.kind, s.name, s.core)" :key="`q:${s.core}:${s.kind}:${s.name}`" :q="questionFor(s.kind, s.name, s.core)!" place="panel" />
+      <HostQuestion v-if="hostQuestionOf(s.kind, s.name, s.core)" :key="`h:${s.core}:${s.kind}:${s.name}`" :q="hostQuestionOf(s.kind, s.name, s.core)!" place="panel" />
       <p v-if="needText(s, c)" class="message" data-tone="info" :data-testid="s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? 'session-asked' : 'session-need'"><Icon name="message" /><span>{{ needText(s, c) }}</span></p>
       <!-- A web session's page: its title, where its browser runs when that is this computer, a dialog that waits. -->
       <template v-if="s.kind === 'web' && s.web">

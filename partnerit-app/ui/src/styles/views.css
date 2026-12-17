@@ -4360,6 +4360,64 @@
   background: var(--surface-2);
 }
 
+/* "Is this the same machine?": for each fact the session's value and the known host's, one under the other. */
+.host-question > .handover-card {
+  max-inline-size: 44rem;
+}
+
+.host-question-facts {
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.host-question-facts :is(th, td) {
+  padding: 0 var(--space-3) 0 0;
+  text-align: start;
+  vertical-align: top;
+}
+
+.host-question-facts th {
+  color: var(--text-muted);
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+.host-question-facts td {
+  inline-size: 100%;
+  padding-inline-end: 0;
+  overflow-wrap: anywhere;
+}
+
+.host-question-facts tbody + tbody > tr:first-child > * {
+  padding-block-start: var(--space-2);
+}
+
+.host-question-address {
+  display: block;
+}
+
+.host-question-answers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.host-question-answers > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  align-items: center;
+}
+
+.host-question-answers .btn {
+  flex: none;
+}
+
+.host-question-answers span {
+  flex: 1 1 14rem;
+  font-size: var(--text-sm);
+}
+
 @media (forced-colors: active) {
   .handover-tab > .handover-card,
   .handover-panel > .handover-card {

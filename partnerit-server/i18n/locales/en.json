@@ -716,6 +716,8 @@
     "system_changed": "System changed",
     "host_added": "Host added",
     "host_changed": "Host changed",
+    "host_question_answered": "Answered whether a machine is a known host",
+    "host_address_split": "Address made a separate host",
     "host_deleted": "Host deleted",
     "tools_start_failed": "The tools did not start",
     "access_checked": "Way in checked",

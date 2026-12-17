@@ -49,6 +49,8 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
   let failed = false
   let systems: Omit<SystemRow, 'hosts'>[] = mode === 'empty' ? [] : [...structuredClone(K.systems), ...clouds.systems]
   let hosts: HostRow[] = mode === 'empty' ? [] : structuredClone(K.hosts)
+  // kbaddresses=2: web01 is reached at two addresses, one of which may be another machine.
+  if (q.get('kbaddresses')) hosts = hosts.map((h) => (h.host_id === K.WEB01 ? { ...h, addresses: [...h.addresses, '192.0.2.21:22'] } : h))
   const switches = new Map<string, { disabled: string[]; off: boolean }>([
     [`system:${K.SHOP}`, { disabled: ['linux.updates'], off: false }],
     [`system:${K.BILLING}`, { disabled: ['linux.updates', 'linux.accounts'], off: false }],

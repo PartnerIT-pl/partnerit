@@ -780,6 +780,10 @@ const VIEWS = [
   ['kb-form-host-edit', 'view=kb&kbsel=web01&kbform=host-edit'],
   ['kb-form-host-edit-added', 'view=kb&kbadded=1&kbsel=intra01&kbform=host-edit'],
   ['kb-host-added', 'view=kb&kbform=host-added'],
+  ['hostq-name', 'tab=1&panel=sessions&hostq=name_differs'],
+  ['hostq-key', 'tab=1&panel=sessions&hostq=key_changed'],
+  ['hostq-ambiguous', 'tab=1&panel=sessions&hostq=ambiguous'],
+  ['hostq-page', 'view=kb&kbsel=web01&hostq=key_changed'],
   ['kb-hostdel-open', 'view=kb&kbsel=web01&kbhostdel=open'],
   ['kb-hostdel-wrong', 'view=kb&kbsel=web01&kbhostdel=wrong'],
   ['kb-hostdel-sessions', 'view=kb&kbsel=web01&kbhostdel=open&hostsession=1'],
@@ -2890,6 +2894,43 @@ async function keyChecks(mode, extra) {
   // line that says it opens, the picture comes back, and "Close the connection" hands the keyboard to the bar. In a
   // separate window the password question is asked there, and Escape cancels it quietly. A refusal is said in place and
   // put away from the keyboard. Only a WSS core is offered it.
+  await group(mode, 'is this the same machine', async (ok) => {
+    const at = (id) => `document.querySelector('[data-testid="${id}"]')`
+    const asked = () => evaluate(`window.__preview.calls.filter((c) => c.cmd === 'host_question_answer').map((c) => c.args.hostId.slice(0, 8) + ':' + c.args.kind + ':' + c.args.answer).join()`)
+    await open('tab=1&panel=sessions&hostq=name_differs')
+    const before = await evaluate(`Number(${at('sessions-count')}?.textContent ?? ${at('sessions-waiting-title')}.textContent.match(/\\d+/)[0])`)
+    ok(await evaluate(`Boolean(${at('sessions-waiting')}?.querySelector('[data-name=ssh-1] [data-testid=host-question]'))`), 'the question stands in the card of its session, among what waits')
+    ok(await evaluate(`!${at('host-question')}.contains(document.activeElement)`), 'it does not take the keyboard')
+    ok(await evaluate(`${at('host-question-reported')}.textContent === 'web02.example.test' && ${at('host-question-known')}.textContent === 'web01.example.test'`), 'the reported name stands beside the known one')
+    await evaluate(`${at('host-question-another')}.focus(); ${at('host-question-another')}.click()`)
+    await sleep(300)
+    ok((await asked()) === '0c2d4e6f:name_differs:another_machine', `"Another machine" is sent (${await asked()})`)
+    ok(await evaluate(`!${at('host-question')} && document.activeElement !== document.body`), `the question goes and the keyboard stays in the panel (${before} waited)`)
+    await open('tab=1&panel=sessions&hostq=ambiguous')
+    await evaluate(`${at('host-question-same')}.click()`)
+    await sleep(100)
+    ok((await asked()) === '' && (await evaluate(`document.activeElement.type === 'radio'`)), 'without a chosen host nothing is sent and the choice has the keyboard')
+    await evaluate(`document.querySelectorAll('[data-testid=host-question-candidate] input')[1].click(); ${at('host-question-same')}.click()`)
+    await sleep(200)
+    ok((await asked()) === 'demo-hos:ambiguous:this_one', `the chosen host is sent (${await asked()})`)
+    await open('tab=1&panel=sessions&hostq=key_changed&hostqerr=host_question_changed')
+    ok(await evaluate(`Boolean(${at('host-question-warning')})`), 'a changed key carries the warning about another machine')
+    await evaluate(`${at('host-question-same')}.click()`)
+    await sleep(200)
+    ok(await evaluate(`${at('host-question-problem')}?.textContent.includes('changed meanwhile')`), 'a refused answer says why, and the question stays')
+    await open('view=kb&kbsel=web01&hostq=key_changed&kbaddresses=2')
+    ok(await evaluate(`Boolean(document.querySelector('.kb-detail [data-testid=host-question][data-place=page]'))`), "the host's page shows the question of its session")
+    await evaluate(`${at('kb-item-menu')}.click()`)
+    await sleep(150)
+    await evaluate(`${at('kb-address-split')}.click()`)
+    await sleep(200)
+    await evaluate(`${at('address-split-ok')}.click()`)
+    await sleep(100)
+    ok(await evaluate(`Boolean(document.querySelector('#address-split-missing')) && !window.__preview.calls.some((c) => c.cmd === 'host_address_split')`), 'an address has to be chosen before it is split off')
+    await evaluate(`document.querySelectorAll('[data-testid=address-split-address] input')[1].click(); ${at('address-split-ok')}.click()`)
+    await sleep(300)
+    ok(await evaluate(`window.__preview.calls.some((c) => c.cmd === 'host_address_split' && c.args.address === '192.0.2.21:22') && !${at('address-split')}`), 'the chosen address is split off and the dialog goes')
+  })
   await group(mode, 'names and places in the sessions panel', async (ok) => {
     await open('tab=1&display=tab&windows=none&panel=sessions')
     const at = (id) => `document.querySelector('[data-testid="${id}"]')`

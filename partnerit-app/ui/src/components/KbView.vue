@@ -66,6 +66,9 @@ import WorkspaceScopeLine from './WorkspaceScopeLine.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
+import HostAddressSplit from './HostAddressSplit.vue'
+import HostQuestion from './HostQuestion.vue'
+import { hostQuestionKey, hostQuestionsAbout } from '../host-questions'
 import RowMenu, { type RowAction } from './ui/RowMenu.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
@@ -226,6 +229,7 @@ const actions = computed<RowAction[]>(() => {
     { label: t('kb.host.edit'), icon: 'sliders', testid: 'kb-host-edit', dialog: true, run: () => openKbDialog({ kind: 'host-form', host, systemId: null }) },
     { label: t(host.system_ids.length ? 'kb.detail.add' : 'kb.detail.choose'), icon: 'layers', testid: 'kb-host-place', dialog: true, run: () => openHostDialog(host) },
     ...(host.system_ids.length ? [] : moveAction({ host })),
+    ...(host.addresses.length > 1 ? [{ label: t('addressSplit.open'), icon: 'copy' as const, testid: 'kb-address-split', dialog: true, run: () => openKbDialog({ kind: 'address-split', host }) }] : []),
     { label: t('kb.hostDelete.open'), icon: 'trash', testid: 'kb-host-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'host-delete', host }) },
   ]
 })
@@ -292,6 +296,14 @@ async function systemDeleted(r: SystemDeleted): Promise<void> {
   if (what) parts.push(t(`kb.delete.${what}`))
   notify({ key: `system-deleted-${r.system}`, tone: 'info', icon: 'check', title: t('kb.delete.done', { name }), text: parts.join(' ') || undefined, timeout: 12000, testid: 'toast-system-deleted' })
   await toList()
+}
+
+/** The address is a host of its own now: its page is shown, since it has a name and a system to get. */
+async function addressSplit(hostId: string, address: string): Promise<void> {
+  closeKbDialog()
+  await reloadKb()
+  follow({ kind: 'host', id: hostId })
+  kb.status = { tone: 'info', text: t('addressSplit.done', { address }) }
 }
 
 async function hostDeleted(r: HostDeleted, name: string): Promise<void> {
@@ -528,6 +540,9 @@ watch(() => kb.unassigned, pruneWaiting)
           </div>
         </div>
 
+        <template v-if="selHost">
+          <HostQuestion v-for="q in hostQuestionsAbout(selHost.host_id)" :key="hostQuestionKey(q)" :q="q" place="page" />
+        </template>
         <AccessList v-if="selHost" :key="selHost.host_id" :host="selHost" />
         <template v-if="selTarget">
           <TargetWays :key="`w${selTarget.record_id}`" :target="selTarget" />
@@ -552,6 +567,7 @@ watch(() => kb.unassigned, pruneWaiting)
     <HostForm v-else-if="d.kind === 'host-form'" :host="d.host" :system-id="d.systemId" @cancel="closeKbDialog()" @saved="hostSaved" @show="(id: string) => follow({ kind: 'host', id })" />
     <SystemDeleteConfirm v-else-if="d.kind === 'system-delete'" :system="d.system" @cancel="closeKbDialog()" @deleted="systemDeleted" />
     <HostDelete v-else-if="d.kind === 'host-delete'" :host="d.host" @cancel="closeKbDialog()" @deleted="hostDeleted" />
+    <HostAddressSplit v-else-if="d.kind === 'address-split'" :host="d.host" @cancel="closeKbDialog()" @split="addressSplit" />
     <TargetLink v-else-if="d.kind === 'target-link'" :system="d.system" :context="d.context" @cancel="closeKbDialog()" @linked="targetLinked" @placed="(row, system) => targetPlaced(row, system, true)" />
     <TargetPlace v-else-if="d.kind === 'target-place'" :target="d.target" :placement="d.placement" @cancel="closeKbDialog()" @saved="targetPlaced" />
     <WorkspaceMove v-else-if="d.kind === 'workspace-move'" :system="d.system" :host="d.host" @cancel="closeKbDialog()" @moved="workspaceMoved" />

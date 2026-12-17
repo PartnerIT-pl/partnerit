@@ -101,6 +101,8 @@ export const AUDIT_KINDS = [
   'system_changed',
   'host_added',
   'host_changed',
+  'host_question_answered',
+  'host_address_split',
   'host_deleted',
   'tools_start_failed',
   // The kinds below were named in job-7qhx.20; `check:i18n` reads the kinds the application writes from its sources.
