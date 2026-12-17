@@ -34,3 +34,7 @@ export function isMe(user: string | null): boolean {
 
 /** A user as the records name them. A long generated id is cut to its start; a name is read whole (job-22h). */
 export const personWords = (t: T, user: string | null): string => (isMe(user) ? t('audit.who.user') : user!.length > 16 ? user!.slice(0, 8) : user!)
+
+/** A user in a sentence, "Created by …": the signed-in one by the account's name, as the incidents say it, or "You" when
+ *  the account has none (the standalone work mode). */
+export const personByName = (t: T, user: string | null): string => (isMe(user) && app.state?.account?.name) || personWords(t, user)

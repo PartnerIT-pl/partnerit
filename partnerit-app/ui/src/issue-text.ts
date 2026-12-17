@@ -7,7 +7,7 @@ import type { IconName } from './components/ui/Icon.vue'
 import type { Actor, DbInfo, IssueRow } from './issues-api'
 import { stateOf } from './issues'
 import { errorText } from './text'
-import { agentName } from './who-text'
+import { agentName, personByName } from './who-text'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
@@ -36,8 +36,9 @@ export function hostWord(host: IssueRow['host']): string | null {
   return row ? hostName(row) : (host.name ?? host.short_id)
 }
 
-/** A person by name, an agent by its CLI and its tab or conversation. */
-export const actorWord = (t: T, te: Te, a: Actor): string => (a.kind === 'agent' && a.conversation ? agentName(t, te, a.cli, a.conversation) : a.name)
+/** A person by name (the database keeps the account's id), an agent by its CLI and its tab or conversation. */
+export const actorWord = (t: T, te: Te, a: Actor): string =>
+  a.kind === 'agent' && a.conversation ? agentName(t, te, a.cli, a.conversation) : a.kind === 'person' ? personByName(t, a.name) : a.name
 
 /** The state of a row, for its mark. */
 export const markOf = (r: Parameters<typeof stateOf>[0]) => ({ state: stateOf(r), icon: stateIcon(stateOf(r)) })
