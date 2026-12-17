@@ -28,7 +28,8 @@ use crate::evidence::{Excerpt, Missing, Subject};
 pub enum Route {
     /// Result of an SSH/RDP/VNC tool of the application.
     ToolResult,
-    /// A command sent through a tool (refused).
+    /// A command or a text an agent sent through a tool; [`Incident::command`] says what became of it. Until 2026-12-17 such a
+    /// command was always refused.
     Command,
     /// A tool of Claude Code itself (read refused, or result replaced through the post-tool hook).
     ClaudeCodeTool,
@@ -91,8 +92,7 @@ pub enum Origin {
     Hook { cli: String, event: String },
 }
 
-/// Where in the carrier: the marker's place in the redacted text (or nothing, for a refused command whose rule
-/// gives no range).
+/// Where in the carrier: the marker's place in the redacted text (or nothing, for a command).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
     pub origin: Origin,
@@ -136,6 +136,35 @@ impl std::fmt::Display for StateError {
 }
 
 impl std::error::Error for StateError {}
+
+/// What became of the command that carried the secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandOutcome {
+    /// It was sent.
+    Ran,
+    /// It waits for the person's approval. The incident stays as it is when they decide: the approval's own records say
+    /// whether it ran.
+    Held,
+    /// It was refused, and not because of the secret.
+    Refused,
+    /// An outcome a later version names.
+    #[serde(other)]
+    Other,
+}
+
+impl CommandOutcome {
+    /// What the secret reached. The model wrote the command, so it has the value in every case.
+    pub fn reached(self) -> Reached {
+        let host = match self {
+            CommandOutcome::Ran => Reach::Yes,
+            CommandOutcome::Refused => Reach::No,
+            CommandOutcome::Held | CommandOutcome::Other => Reach::Unknown,
+        };
+        // A shell's history, a log of the program, the agent's own transcript: not known.
+        Reached { model: Reach::Yes, host, disk: Reach::Unknown }
+    }
+}
 
 /// One incident.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +210,10 @@ pub struct Incident {
     /// Why there is no `excerpt`. Records of earlier versions have neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excerpt_missing: Option<Missing>,
+    /// What became of the command, for a secret in a command or a typed text. Records of earlier versions do not have it:
+    /// their command was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandOutcome>,
 }
 
 fn one() -> u32 {
@@ -226,10 +259,11 @@ impl Incident {
             subject: None,
             excerpt_missing: excerpt.as_ref().and_then(|e| e.as_ref().err().copied()),
             excerpt: excerpt.and_then(Result::ok),
+            command: None,
         }
     }
 
-    /// From a refused command. The command was not sent, so it has no marker and no position in a redacted text;
+    /// From a command. It has no marker and no position in a redacted text;
     /// pass the correlation key when the rule gave a range (`RedactionContext::correlation_of`).
     pub fn from_command(secret: &CommandSecret, correlation: Option<CorrelationKey>, o: Occurrence) -> Incident {
         Incident {
@@ -251,6 +285,7 @@ impl Incident {
             subject: None,
             excerpt: None,
             excerpt_missing: None,
+            command: None,
         }
     }
 

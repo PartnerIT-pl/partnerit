@@ -13,6 +13,8 @@
 //!   person's decision in a window), `no_answer` (nobody decided in time), `agent_ended`, `end_all` (the person ended
 //!   everything on the core), `end_of_login`, `no_operator_window` (the window detached), `session_changed` (approved,
 //!   then withdrawn because the session changed before the call was repeated).
+//! - `incident` (absent in most holds): the command has a secret on it, `command` shows a marker in its place, and the
+//!   person sees the value with `incident_evidence({id: incident})`, as long as that incident is open.
 //! - A decision on a hold that no longer waits fails with `approval_ended` and `{state, reason, ended_ms}`; one the core
 //!   does not know (any more) with `approval_not_found`. A decision sent as the answer of the link's question has no
 //!   answer of its own: the state in `approvals-ended` is the result.
@@ -292,6 +294,7 @@ mod tests {
             forced: false,
             rule: None,
             risks: vec!["remove".into()],
+            incident: None,
         };
         let st = match session {
             Some(_) => fx.svc.hold(&spec, Report::default()),

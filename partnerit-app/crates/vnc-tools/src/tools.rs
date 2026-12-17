@@ -64,7 +64,7 @@ where
 /// The audit summary of a call's arguments: coordinates, key names, the length of typed text (withheld with the rule
 /// when it holds a secret). Typed text is checked as a POSIX and a PowerShell command line.
 pub fn summarise_args(args: &Map<String, Value>) -> String {
-    guard::summarise_args(args, &guard::decide_typed_any, ANY_SHELL)
+    guard::summarise_args(args, ANY_SHELL)
 }
 
 fn via_arg(a: &Map<String, Value>) -> Result<Option<Via>, Fail> {
@@ -241,7 +241,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
     reg(
         "tmux_vnc_type",
         Reach::Session,
-        "Type text into the focused window of the VNC desktop (Unicode, independent of the keyboard layout). Newline characters press Enter, so a line ending in a newline runs in a terminal; click the terminal first and read the output with tmux_vnc_screenshot. Calls on one session run one at a time, in no fixed order when sent in parallel: send a click, the text and a key one after another, each after the previous result. Never type a password or another secret: it is refused; the user types credentials. Text that looks like a destructive shell or PowerShell command is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`).",
+        "Type text into the focused window of the VNC desktop (Unicode, independent of the keyboard layout). Newline characters press Enter, so a line ending in a newline runs in a terminal; click the terminal first and read the output with tmux_vnc_screenshot. Calls on one session run one at a time, in no fixed order when sent in parallel: send a click, the text and a key one after another, each after the previous result. Never type a password or another secret: the user types credentials, and a secret you type is recorded as an incident. Text that looks like a destructive shell or PowerShell command is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`).",
         schema(json!({"text": {"type": "string"}, "session": session_prop(), "approval": approval_prop()}), &["text"]),
         handler(mgr, |m, c, a| async move {
             let text = a.get("text").and_then(Value::as_str).unwrap_or_default().to_string();

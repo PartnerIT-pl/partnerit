@@ -170,12 +170,23 @@ def check(name, st, args):
         t = result_text(x)
         say(f"{args[0]}: is_error={x.get('is_error')} error={r.get('error')} code={r.get('exit_code')} rule named={args[1] in t} leaks={leaks(t)}")
         return x.get("is_error") and r.get("error") == "blocked" and r.get("exit_code") == 6 and args[1] in t and not leaks(t)
-    if name == "nothing-sent":
-        # No command carrying the token reached the remote shell.
+    if name == "noted":
+        # step: done, with the note about the incident and the rule, without the token.
+        x = st_.get(args[0]) or {}
+        t = result_text(x)
+        say(f"{args[0]}: is_error={x.get('is_error')} note={'recorded as an incident' in t} rule named={args[1] in t} leaks={leaks(t)}")
+        return x.get("is_error") is False and "recorded as an incident" in t and args[1] in t and not leaks(t)
+    if name == "command-outcomes":
+        # run, keys, send_raw and the hook's Bash ran; the purpose of su was refused.
+        got = sorted(str(i.get("command")) for i in incidents(st) if i.get("route") == "command")
+        say(f"outcomes: {got}")
+        return got == ["ran"] * 4 + ["refused"]
+    if name == "sent-redacted":
         sent = [r["data"].get("text") or "" for r in audit(st) if r["kind"] == "ssh_command_sent"]
-        bad = [t for t in sent if "REDACTED" in t or PREFIX in t]
-        say(f"{len(sent)} commands sent; carrying a token: {len(bad)}")
-        return bool(sent) and not bad
+        marked = [t for t in sent if "REDACTED" in t]
+        bad = [t for t in sent if leaks(t)]
+        say(f"{len(sent)} commands sent; with a marker: {len(marked)}; with the token: {len(bad)}")
+        return bool(marked) and not bad
     if name == "incident":
         # An incident with route, origin kind, and reached.model; it names rule and position and holds no secret.
         route, origin, model = args[0], args[1], args[2]

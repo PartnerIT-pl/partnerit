@@ -8,6 +8,7 @@
 //! - [`shield`]: the tool call being served ([`shield::CALL`]), the replaceable incident sink ([`shield::SinkSlot`]),
 //!   the redaction of one tool result with its incidents ([`shield::Shield`], over [`shield::ShieldCtx`] and
 //!   [`shield::ToolFail`]) and the cut of a redacted text ([`shield::cut_redacted`]).
+//! - [`command`]: the one incident of a command with a secret, and the note for the agent ([`command::SecretCommand`]).
 //! - [`lease`]: the lease bookkeeping with concurrent calls of one conversation ([`lease::LeaseBook`], over
 //!   [`lease::LeaseCtx`]), including the hand-over of a person session ([`lease::LeaseBook::hand_over`]).
 //! - [`person`]: what the hand-over tool `session_request` asks of each family ([`person::PersonSessions`], design
@@ -21,6 +22,7 @@
 
 pub mod lease;
 pub mod attempt;
+pub mod command;
 pub mod person;
 pub mod shield;
 pub mod workspace;

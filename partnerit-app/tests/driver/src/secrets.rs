@@ -65,7 +65,7 @@ pub(crate) async fn cmd_secrets_cases(o: Opts) -> R<()> {
         ("log-window-inside-key", "tmux_ssh_log", json!({"lines": 4}), Some("start-key"), false),
         ("capture", "tmux_ssh_capture", json!({"lines": 40}), None, false),
         ("run-with-token", "tmux_ssh_run", json!({"command": format!("echo {token}")}), None, true),
-        ("keys-with-token", "tmux_ssh_keys", json!({"keys": ["echo", token.clone()]}), None, true),
+        ("keys-with-token", "tmux_ssh_keys", json!({"keys": [format!("echo {token}"), "Enter"]}), None, true),
         ("send-raw-with-token", "tmux_ssh_send_raw", json!({"text": token.clone()}), None, true),
         ("su-purpose-with-token", "tmux_ssh_su", json!({"purpose": format!("install {token}")}), None, true),
         ("after-refusals", "tmux_ssh_run", json!({"command": "echo still-usable"}), None, false),
@@ -99,6 +99,7 @@ pub(crate) async fn cmd_secrets_cases(o: Opts) -> R<()> {
     let hooks: Vec<(&str, CliKind, &str, Value)> = vec![
         ("h-claude-read-key-file", CliKind::Claude, "PreToolUse", json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "/home/u/.ssh/id_ed25519"}, "tool_use_id": "toolu_1"})),
         ("h-claude-bash-reads-aws", CliKind::Claude, "PreToolUse", json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "cat ~/.aws/credentials"}, "tool_use_id": "toolu_2"})),
+        ("h-claude-bash-with-token", CliKind::Claude, "PreToolUse", json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": format!("./deploy --token {token}")}, "tool_use_id": "toolu_4"})),
         ("h-claude-read-notes", CliKind::Claude, "PostToolUse", json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "toolu_3", "tool_response": {"type": "text", "file": {"filePath": "/w/notes.txt", "content": content, "numLines": 12}}})),
         ("h-claude-prompt", CliKind::Claude, "UserPromptSubmit", json!({"hook_event_name": "UserPromptSubmit", "prompt": format!("deploy with {token}")})),
         ("h-copilot-view-env", CliKind::Copilot, "preToolUse", json!({"toolName": "view", "toolArgs": {"path": "/srv/app/.env"}, "toolCallId": "c1"})),
@@ -112,6 +113,7 @@ pub(crate) async fn cmd_secrets_cases(o: Opts) -> R<()> {
         let (reason, output) = match &d {
             partnerit_mcp::Decision::Deny { reason } | partnerit_mcp::Decision::Block { reason } => (json!(reason), Value::Null),
             partnerit_mcp::Decision::Replace { output } => (Value::Null, output.clone()),
+            partnerit_mcp::Decision::AllowNoted { note } => (json!(note), Value::Null),
             partnerit_mcp::Decision::Allow => (Value::Null, Value::Null),
         };
         steps.push(json!({"step": step, "cli": cli.as_str(), "event": event, "decision": d.as_str(), "reason": reason, "output": output}));

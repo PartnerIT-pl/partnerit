@@ -223,7 +223,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
     reg(
         "tmux_rdp_type",
         Reach::Session,
-        "Type text into the active window of the remote desktop (Unicode, independent of the keyboard layout). Newline characters press Enter. Never type a password or another secret: it is refused; the user types credentials. Text that looks like a destructive PowerShell command is held for the user's approval (see tmux_rdp_exec). For commands prefer tmux_rdp_exec.",
+        "Type text into the active window of the remote desktop (Unicode, independent of the keyboard layout). Newline characters press Enter. Never type a password or another secret: the user types credentials, and a secret you type is recorded as an incident. Text that looks like a destructive PowerShell command is held for the user's approval (see tmux_rdp_exec). For commands prefer tmux_rdp_exec.",
         schema(json!({"text": {"type": "string"}, "session": session_prop(), "approval": approval_prop()}), &["text"]),
         handler(mgr, |m, c, a| async move {
             let text = a.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -248,7 +248,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
     reg(
         "tmux_rdp_exec",
         Reach::Session,
-        "Run a PowerShell command on the Windows server through the application's PowerShell worker in the RDP session, and return its output (as text) and exit code. Prefer this to reading the screen. The worker keeps its state between calls (current directory, variables), like one console. A destructive or risky command (Stop-Service, Remove-Item -Recurse, Restart-Computer, ...) is not sent: it is held for the user's approval with its measured impact, and the result is the error held_for_approval with an approval id. Then call approval_wait with that id; if it reports approved, repeat this exact call with `approval` set to the id. Commands containing secrets are refused. On a time limit the command may still run: read <job>.out later with tmux_rdp_read.",
+        "Run a PowerShell command on the Windows server through the application's PowerShell worker in the RDP session, and return its output (as text) and exit code. Prefer this to reading the screen. The worker keeps its state between calls (current directory, variables), like one console. A destructive or risky command (Stop-Service, Remove-Item -Recurse, Restart-Computer, ...) is not sent: it is held for the user's approval with its measured impact, and the result is the error held_for_approval with an approval id. Then call approval_wait with that id; if it reports approved, repeat this exact call with `approval` set to the id. Keep passwords and other secrets out of the command (let the program read a file or a variable the user prepared): a command with one is recorded as an incident. On a time limit the command may still run: read <job>.out later with tmux_rdp_read.",
         schema(
             json!({
                 "command": {"type": "string", "description": "The PowerShell command"},

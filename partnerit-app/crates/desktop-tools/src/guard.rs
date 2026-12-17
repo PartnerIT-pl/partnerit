@@ -5,14 +5,14 @@
 //! [`decide_typed_any`]: VNC does not tell which system the desktop runs, so typed text is checked as a possible
 //! command line of both a POSIX shell and PowerShell.
 //!
-//! The functions that check a single field take the shells whose secret rules apply (`&[CommandShell]`): RDP passes
-//! PowerShell only (as before the move), VNC passes both.
+//! A secret does not stop a call (owner's decision, 2026-12-17; the original's `guard_ps` refuses it): the text is judged
+//! as if it were not there, and one incident records it ([`partnerit_tool_common::command`]). The exception is typed text that is
+//! nothing but a secret ([`bare_secret`]). [`secret_in`] and [`written`] take the shells whose secret rules apply
+//! (`&[CommandShell]`): RDP passes PowerShell only (as before the move), VNC passes both.
 
-use crate::ctx::{DesktopCtx, Transport};
-use crate::shield::{origin, subject};
-use partnerit_audit::{Reach, Reached};
-use partnerit_classify::guard::{assess_powershell, assess_typed_text, keys_guard, label_guard, Assessment, Refusal};
-use partnerit_secrets::{command_secret, incident_id, CommandSecret, CommandShell, Detected, Occurrence, Route, SecretFormat};
+use crate::ctx::Transport;
+use partnerit_classify::guard::{assess_powershell, assess_typed_text, keys_guard, label_guard, Assessment};
+use partnerit_secrets::{command_secret, redact_command, CommandSecret, CommandShell};
 use serde_json::{json, Map, Value};
 
 /// The shells of the RDP tools: PowerShell (Windows).
@@ -23,7 +23,7 @@ pub const ANY_SHELL: &[CommandShell] = &[CommandShell::Posix, CommandShell::Powe
 /// Why the guard stops a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
-    /// A credential: the rule identifier only.
+    /// A credential where none may be typed or stored ([`bare_secret`], a file's content): the rule identifier only.
     Secret(String),
     /// Destructive or risky: it needs the user's approval.
     NeedsApproval {
@@ -88,37 +88,20 @@ impl Block {
 
 /// `guard_ps` with the classifier of `assessRdp`, for `exec` and `type` of the RDP tools.
 pub fn decide_powershell(text: &str) -> Option<Block> {
-    let assessed = assess_powershell(text, false);
-    if !matches!(assessed, Assessment::Refused(Refusal::Secret(_))) {
-        if let Some(c) = command_secret(text, CommandShell::PowerShell) {
-            return Some(Block::Secret(c.rule));
-        }
-    }
-    match assessed {
+    match assess_powershell(text, false) {
         Assessment::Pass => None,
-        Assessment::Refused(Refusal::Secret(r)) => Some(Block::Secret(r.as_str().to_string())),
         Assessment::Refused(r) => Some(Block::NeedsApproval { rule: Some(r.rule().as_str().to_string()), risks: Vec::new() }),
         Assessment::Hold { risks, .. } => Some(Block::NeedsApproval { rule: None, risks: risks.iter().map(|r| r.kind()).collect() }),
     }
 }
 
 /// Typed text on a desktop whose system is unknown (the VNC tools): checked as a POSIX command line and as
-/// PowerShell, and held when either set of rules holds it. The secret rules of both come first, so a secret is
-/// refused even when the other set would only hold the text. The POSIX side is the check of text typed into a terminal
-/// as it is (`assess_typed_text`, what the SSH tools use for `send_raw`): a secret, a destructive pattern, or a risk
-/// the classifier recognises; the "exit of the login shell" rule of `run` does not apply to a desktop's terminal.
+/// PowerShell, and held when either set of rules holds it. The POSIX side is the check of text typed into a terminal
+/// as it is (`assess_typed_text`, what the SSH tools use for `send_raw`): a destructive pattern, or a risk the classifier
+/// recognises; the "exit of the login shell" rule of `run` does not apply to a desktop's terminal.
 pub fn decide_typed_any(text: &str) -> Option<Block> {
     let ps = decide_powershell(text);
-    if matches!(ps, Some(Block::Secret(_))) {
-        return ps;
-    }
     let posix = assess_typed_text(text);
-    if let Some(r) = posix.secret {
-        return Some(Block::Secret(r.as_str().to_string()));
-    }
-    if let Some(c) = command_secret(text, CommandShell::Posix) {
-        return Some(Block::Secret(c.rule));
-    }
     let (mut rule, mut risks) = match ps {
         Some(Block::NeedsApproval { rule, risks }) => (rule, risks),
         _ => (None, Vec::new()),
@@ -135,87 +118,72 @@ pub fn decide_typed_any(text: &str) -> Option<Block> {
     (rule.is_some() || !risks.is_empty()).then_some(Block::NeedsApproval { rule, risks })
 }
 
-fn secret_in(text: &str, shells: &[CommandShell]) -> Option<CommandSecret> {
+/// The secret in a text for a session.
+pub fn secret_in(text: &str, shells: &[CommandShell]) -> Option<CommandSecret> {
     shells.iter().find_map(|s| command_secret(text, *s))
 }
 
-/// The key check of `cmd_key` (`alt+F4`, `ctrl+alt+Delete`, `super+l`); a secret typed as key names is refused too.
-pub fn decide_keys(keys: &[String], shells: &[CommandShell]) -> Option<Block> {
-    let joined = keys.join(" ");
-    if let Some(c) = secret_in(&joined, shells) {
-        return Some(Block::Secret(c.rule));
+/// The form of a command or a label that is written anywhere: its secrets replaced, also those only the drivers' rules know.
+pub fn written(text: &str, shells: &[CommandShell]) -> String {
+    redact_command(text, shells).text
+}
+
+/// Typed text that is nothing but a secret is no command, it fills a field. The application cannot see which one on a
+/// desktop, and what goes into a password field comes from the person only, so it is refused.
+pub fn bare_secret(text: &str, shells: &[CommandShell]) -> Option<Block> {
+    let secret = secret_in(text, shells)?;
+    let red = redact_command(text, shells);
+    let mut rest = String::new();
+    let mut at = 0;
+    for m in &red.secrets {
+        rest.push_str(&red.text[at..m.redacted.start]);
+        at = m.redacted.end;
     }
+    rest.push_str(&red.text[at..]);
+    let rest = rest.trim();
+    // A token's own prefix (`ghp_`) can stand in front of the marker.
+    let bare = !red.withheld && !red.secrets.is_empty() && rest.len() <= 12 && rest.chars().all(|c| c.is_ascii_alphanumeric() || "_-.\"'".contains(c));
+    bare.then_some(Block::Secret(secret.rule))
+}
+
+/// The key check of `cmd_key` (`alt+F4`, `ctrl+alt+Delete`, `super+l`).
+pub fn decide_keys(keys: &[String]) -> Option<Block> {
     let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
     keys_guard(&refs, false).err().map(|r| Block::NeedsApproval { rule: Some(r.rule().as_str().to_string()), risks: Vec::new() })
 }
 
 /// `guard_label` for `click`.
-pub fn decide_label(label: &str, shells: &[CommandShell]) -> Option<Block> {
-    if let Some(c) = secret_in(label, shells) {
-        return Some(Block::Secret(c.rule));
-    }
+pub fn decide_label(label: &str) -> Option<Block> {
     label_guard(label, false).err().map(|r| Block::NeedsApproval { rule: Some(r.rule().as_str().to_string()), risks: Vec::new() })
-}
-
-/// A secret in text the agent sent: it reached the model (the agent wrote it), not the host (nothing was sent), not a
-/// disk (only the rule is recorded).
-pub const COMMAND_REACH: Reached = Reached { model: Reach::Yes, host: Reach::No, disk: Reach::No };
-
-/// The incident of a refused text (`field`: `command`, `text`, `keys`, `label`, `content`).
-pub fn command_incident(ctx: &DesktopCtx, rule: &str, text: &str, field: &str, tool: &str, shells: &[CommandShell]) -> Detected {
-    let found = shells.iter().find_map(|s| command_secret(text, *s).filter(|c| c.rule == rule));
-    let secret = found.unwrap_or_else(|| CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None, format: SecretFormat::Unknown });
-    let correlation = secret.range.clone().and_then(|r| ctx.correlation_of(text, r));
-    let (who, where_) = ctx.incident_parties(None);
-    Detected::from_command(
-        &secret,
-        text,
-        correlation,
-        Occurrence {
-            id: incident_id(),
-            who,
-            where_,
-            at: time::OffsetDateTime::now_utc(),
-            route: Route::Command,
-            origin: origin(tool),
-            field: Some(field.to_string()),
-            reached: COMMAND_REACH,
-        },
-    )
-    .about(subject())
 }
 
 /// The audit summary of a tool's arguments (`partnerit_mcp::ArgSummary`): coordinates, key names and labels as they are;
 /// the typed text only as its length (the original logged `TEKST (<n> znaków)`); a command as it is, but replaced by
-/// the rule when the guard finds a secret in it; a file's content only as its size. `decide_text` is the family's
-/// check of typed text and commands; `shells` the secret rules of labels and keys.
-pub fn summarise_args(args: &Map<String, Value>, decide_text: &dyn Fn(&str) -> Option<Block>, shells: &[CommandShell]) -> String {
+/// the rule when it has a secret in it (the summary is cut, and a cut could leave half a value); a file's content only as
+/// its size. `shells`: whose secret rules apply.
+pub fn summarise_args(args: &Map<String, Value>, shells: &[CommandShell]) -> String {
     let mut a = args.clone();
+    let withheld = |t: &str| secret_in(t, shells).map(|s| format!("[withheld: secret, rule {}]", s.rule));
     if let Some(t) = a.get("text").and_then(Value::as_str) {
         let n = t.chars().count();
-        let v = match decide_text(t) {
-            Some(Block::Secret(rule)) => format!("[typed text withheld: secret, rule {rule}; {n} characters]"),
-            _ => format!("[typed text: {n} characters]"),
+        let v = match secret_in(t, shells) {
+            Some(s) => format!("[typed text withheld: secret, rule {}; {n} characters]", s.rule),
+            None => format!("[typed text: {n} characters]"),
         };
         a.insert("text".into(), json!(v));
     }
-    if let Some(c) = a.get("command").and_then(Value::as_str) {
-        if let Some(Block::Secret(rule)) = decide_text(c) {
-            a.insert("command".into(), json!(format!("[withheld: secret, rule {rule}]")));
+    for key in ["command", "label"] {
+        if let Some(w) = a.get(key).and_then(Value::as_str).and_then(withheld) {
+            a.insert(key.into(), json!(w));
         }
     }
     if let Some(c) = a.get("content").and_then(Value::as_str) {
         a.insert("content".into(), json!(format!("[{} bytes]", c.len())));
     }
-    if let Some(l) = a.get("label").and_then(Value::as_str) {
-        if let Some(Block::Secret(rule)) = decide_label(l, shells) {
-            a.insert("label".into(), json!(format!("[withheld: secret, rule {rule}]")));
-        }
-    }
     if let Some(keys) = a.get("keys").and_then(Value::as_array) {
-        let ks: Vec<String> = keys.iter().filter_map(Value::as_str).map(str::to_string).collect();
-        if let Some(Block::Secret(rule)) = decide_keys(&ks, shells) {
-            a.insert("keys".into(), json!(format!("[withheld: secret, rule {rule}]")));
+        let ks: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
+        if let Some(w) = withheld(&ks.join(" ")) {
+            a.insert("keys".into(), json!(w));
         }
     }
     let mut s = Value::Object(a).to_string();
@@ -249,21 +217,36 @@ mod tests {
         assert!(matches!(decide_typed_any("rm -rf /tmp/partnerit-vnc/x\n"), Some(Block::NeedsApproval { .. })));
         assert!(matches!(decide_typed_any("echo stop-service partnerit-cancel >> /tmp/partnerit-vnc/held.txt\n"), Some(Block::NeedsApproval { .. })));
         assert!(matches!(decide_typed_any("Remove-Item C:\\x -Recurse -Force"), Some(Block::NeedsApproval { .. })));
-        // Secrets of either set are refused.
-        assert!(matches!(decide_typed_any(&format!("echo {}", fake_token())), Some(Block::Secret(_))));
-        assert!(matches!(decide_typed_any("net user admin Fake-Pass-1"), Some(Block::Secret(_))));
-        assert!(matches!(decide_typed_any("export API_TOKEN=fake-not-secret-e2e-0001"), Some(Block::Secret(_))));
+        // A secret of either set changes nothing, and hides no other reason.
+        for (secret, held) in [(format!("echo {}", fake_token()), "; rm -rf /x"), ("net user admin Fake-Pass-1 ".into(), "; Stop-Service W3SVC"), ("export API_TOKEN=fake-not-secret-e2e-0001".into(), "; rm -rf /x")] {
+            assert!(secret_in(&secret, ANY_SHELL).is_some(), "{secret}");
+            assert_eq!(decide_typed_any(&secret), None, "{secret}");
+            assert_eq!(bare_secret(&secret, ANY_SHELL), None, "{secret}");
+            let both = format!("{secret}{held}");
+            assert!(matches!(decide_typed_any(&both), Some(Block::NeedsApproval { .. })), "{both}");
+            let w = written(&both, ANY_SHELL);
+            assert!(w.contains("[REDACTED:") && w.ends_with(held) && !w.contains(&fake_token()) && !w.contains("Fake-Pass-1") && !w.contains("e2e-0001"), "{w}");
+        }
+    }
+
+    /// Nothing but a secret can be meant for a password field.
+    #[test]
+    fn a_bare_secret_is_not_typed() {
+        for t in [fake_token(), format!(" {}\n", fake_token())] {
+            assert!(matches!(bare_secret(&t, ANY_SHELL), Some(Block::Secret(_))), "{t}");
+        }
+        assert_eq!(bare_secret("hello", ANY_SHELL), None);
     }
 
     #[test]
-    fn keys_and_labels_with_both_shells() {
-        assert_eq!(decide_keys(&["ctrl+c".into()], ANY_SHELL), None);
-        assert!(matches!(decide_keys(&["alt+F4".into()], ANY_SHELL), Some(Block::NeedsApproval { .. })));
-        assert_eq!(decide_label("OK", ANY_SHELL), None);
-        assert!(matches!(decide_label("Delete all", ANY_SHELL), Some(Block::NeedsApproval { .. })));
+    fn keys_and_labels() {
+        assert_eq!(decide_keys(&["ctrl+c".into()]), None);
+        assert!(matches!(decide_keys(&["alt+F4".into()]), Some(Block::NeedsApproval { .. })));
+        assert_eq!(decide_label("OK"), None);
+        assert!(matches!(decide_label("Delete all"), Some(Block::NeedsApproval { .. })));
         let mut a = Map::new();
         a.insert("text".into(), json!(format!("echo {}", fake_token())));
-        let s = summarise_args(&a, &decide_typed_any, ANY_SHELL);
+        let s = summarise_args(&a, ANY_SHELL);
         assert!(!s.contains(&fake_token()) && s.contains("withheld"));
     }
 }

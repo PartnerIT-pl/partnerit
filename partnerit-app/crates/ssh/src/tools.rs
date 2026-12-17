@@ -142,7 +142,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
     reg(
         "tmux_ssh_run",
         Reach::Session,
-        "Run one shell command on the server in the SSH session and return its output and exit code. The command must finish by itself (no editors, pagers or prompts: use flags like --no-pager, -y only when the user agreed). A destructive or risky command (deleting, git reset --hard, stopping services, migrations, ...) is not sent: it is held for the user's approval with its measured impact, and the result is the error held_for_approval with an approval id. Then call approval_wait with that id; if it reports approved, repeat this exact call with `approval` set to the id. Commands containing secrets are refused. For long jobs use tmux_ssh_start. Refuses when the terminal is not at a free shell prompt.",
+        "Run one shell command on the server in the SSH session and return its output and exit code. The command must finish by itself (no editors, pagers or prompts: use flags like --no-pager, -y only when the user agreed). A destructive or risky command (deleting, git reset --hard, stopping services, migrations, ...) is not sent: it is held for the user's approval with its measured impact, and the result is the error held_for_approval with an approval id. Then call approval_wait with that id; if it reports approved, repeat this exact call with `approval` set to the id. Keep passwords and other secrets out of the command (let the program read a file or a variable the user prepared): a command with one is recorded as an incident. For long jobs use tmux_ssh_start. Refuses when the terminal is not at a free shell prompt.",
         schema(
             json!({
                 "command": {"type": "string", "description": "The shell command"},
@@ -206,7 +206,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
     reg(
         "tmux_ssh_send_raw",
         Reach::Session,
-        "Type text and Enter into the session's terminal without the shell-prompt check: to answer a program's question (y/n, a menu choice). Never use it for passwords; secrets are refused. Destructive or risky text is held for the user's approval (see tmux_ssh_run).",
+        "Type text and Enter into the session's terminal without the shell-prompt check: to answer a program's question (y/n, a menu choice). Never use it for passwords; at a password prompt text with a secret is refused, and the user answers. Destructive or risky text is held for the user's approval (see tmux_ssh_run).",
         schema(json!({"text": {"type": "string", "description": "The text to type"}, "session": session_prop(), "approval": approval_prop()}), &["text"]),
         handler(mgr, |m, c, a| async move {
             let text = a.get("text").and_then(Value::as_str).unwrap_or_default().to_string();

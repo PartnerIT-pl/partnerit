@@ -52,9 +52,9 @@ pub const GUARD_FAILED: &str = "Approval gate: the guard failed, so the command 
 pub const APPROVAL_NOT_VALID: &str = "Approval {id} is not valid for this call: {why}. The command was NOT run. Do not retry unless the user asks for it.";
 
 /// Refusals outright (the drivers' guard messages). `{rule}` is the rule identifier: the rule's
-/// expression is not shown, as in the audit log.
+/// expression is not shown, as in the audit log. The drivers' text for a secret on the command line is gone: such a command
+/// is not refused (`partnerit_classify::guard`), its answer carries `partnerit_secrets::secret_note`.
 pub const REFUSED_LOGIN_SHELL: &str = "BLOCKED: this command would end the login shell and so disconnect the SSH session (rule {rule}). To end a script, run it as a background job instead.";
-pub const REFUSED_SECRET: &str = "BLOCKED (secret on the command line, rule {rule}): the command would end up in the terminal scrollback and the shell history on the server. Ask the user to type the credentials in the session themselves. (If this is not a secret but a sed/grep pattern for masking, write the value as a regular expression, for example password=[^ ]* ; a literal after '=' always blocks.)";
 pub const REFUSED_DESTRUCTIVE: &str = "BLOCKED (irreversible operation, rule {rule}). If the user deliberately wants this, repeat the call with force; it will then wait for the user's approval.";
 pub const REFUSED_LABEL: &str = "BLOCKED: the label of the element looks irreversible (rule {rule}). If the user deliberately wants this, repeat the call with force; it will then wait for the user's approval.";
 pub const REFUSED_KEYS: &str = "BLOCKED: this key combination closes a window or opens the security screen (rule {rule}). Repeat with force if the user deliberately wants it; it will then wait for the user's approval.";
@@ -141,7 +141,6 @@ pub fn for_status(status: &Status) -> String {
 pub fn refused(refusal: Refusal) -> String {
     let template = match refusal {
         Refusal::LoginShellExit(_) => REFUSED_LOGIN_SHELL,
-        Refusal::Secret(_) => REFUSED_SECRET,
         Refusal::Destructive(_) => REFUSED_DESTRUCTIVE,
         Refusal::DestructiveLabel(_) => REFUSED_LABEL,
         Refusal::DangerousKeys(_) => REFUSED_KEYS,

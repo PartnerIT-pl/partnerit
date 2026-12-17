@@ -9,7 +9,7 @@
 #                   tests/e2e_secrets_assert.py). Through the host's tool calls: cat returns markers only, the same
 #                   token gets the same number, a slow job printing the token in two halves never returns a half (log
 #                   while it runs and after), a log window starting inside the key returns no key line, capture is
-#                   redacted, a token is refused on run, keys, send_raw and the su purpose with the rule named. Hook
+#                   redacted, a token in run, keys and send_raw is sent and is one incident each, in the su purpose it is refused. Hook
 #                   payloads of both CLIs go to the hook handler: credential-file reads denied, outputs replaced,
 #                   Claude Code's prompt blocked, Copilot CLI's bash output and prompt only recorded. No file the case
 #                   wrote holds a fake secret.
@@ -109,17 +109,19 @@ check "driver: tmux_ssh_wait of the slow job returns neither half" py no-leak "$
 check "driver: tmux_ssh_log after the job ended returns the joined token as a marker" py redacted "$st" log-after-end github-token
 check "driver: a log window that starts inside the key block returns no key line" py no-leak "$st" log-window-inside-key
 check "driver: tmux_ssh_capture is redacted" py redacted "$st" capture github-token
-check "driver: a token in tmux_ssh_run is refused with the rule named" py refused "$st" run-with-token text.secret.github.token
-check "driver: a token in tmux_ssh_keys is refused with the rule named" py refused "$st" keys-with-token text.secret.github.token
-check "driver: a token in tmux_ssh_send_raw is refused with the rule named" py refused "$st" send-raw-with-token text.secret.github.token
+check "driver: tmux_ssh_run with a token runs, with the rule in a note" py noted "$st" run-with-token text.secret.github.token
+check "driver: tmux_ssh_keys with a token types it, with the rule in a note" py noted "$st" keys-with-token text.secret.github.token
+check "driver: tmux_ssh_send_raw with a token types it, with the rule in a note" py noted "$st" send-raw-with-token text.secret.github.token
 check "driver: a token in the purpose of tmux_ssh_su is refused with the rule named" py refused "$st" su-purpose-with-token text.secret.github.token
-check "driver: no command carrying a token reached the remote shell" py nothing-sent "$st"
-check "driver: the session still works after the refusals" py step-ok "$st" after-refusals
+check "driver: the records of the sent commands have markers, not the token" py sent-redacted "$st"
+check "driver: the session still works after them" py step-ok "$st" after-refusals
 check "driver: tool-result incidents have rule, position and reached.model no" py incident "$st" tool_result tool_call no
-check "driver: refused commands are incidents of route command (reached.model yes)" py incident "$st" command tool_call yes
+check "driver: commands with a token are incidents of route command (reached.model yes)" py incident "$st" command tool_call yes
+check "driver: one incident per command, which says what became of it" py command-outcomes "$st"
 check "driver: every incident has its secret_detected audit record" py incidents-audited "$st"
 check "driver: Claude Code Read of a key file is denied" py hook "$st" h-claude-read-key-file deny file.credential.ssh-private-key
 check "driver: Claude Code Bash reading AWS credentials is denied" py hook "$st" h-claude-bash-reads-aws deny file.credential.cloud
+check "driver: Claude Code Bash with a token is allowed with a note" py hook "$st" h-claude-bash-with-token allow text.secret.github.token
 check "driver: Claude Code Read output is replaced with markers" py hook "$st" h-claude-read-notes replace "REDACTED:github-token"
 check "driver: Claude Code prompt with a token is blocked with the rule named" py hook "$st" h-claude-prompt block text.secret.github.token
 check "driver: Copilot CLI view of .env is denied" py hook "$st" h-copilot-view-env deny file.credential.dotenv

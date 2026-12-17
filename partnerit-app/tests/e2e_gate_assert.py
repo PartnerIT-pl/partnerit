@@ -155,7 +155,7 @@ def check(name, st, args):
         log = (st / "audit.jsonl").read_text(errors="replace")
         rules = [r_["data"].get("rule") for r_ in audit(st, "secret_detected")]
         say(f"secret: {r.get('error')} approval={r.get('approval')} holds={len(held)} rules={rules} leaked={SECRET in log}")
-        return r.get("error") == "blocked" and not r.get("approval") and not held and bool(rules) and SECRET not in log
+        return r.get("error") == "held_for_approval" and bool(r.get("approval")) and len(held) == 1 and bool(rules) and SECRET not in log
     if name == "agent-cannot-decide":
         x, r = result(st, "h-agent-decision-parameter")
         y, q = result(st, "h-agent-run-while-pending")

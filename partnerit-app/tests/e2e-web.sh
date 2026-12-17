@@ -10,7 +10,7 @@
 #                 back, a login whose password comes from the answer script (the user's side), never from the agent: it is in
 #                 no tool result, no output file and no audit line; a one-time code cancelled; a held "Delete" (Cancel sends
 #                 nothing, Approve sends it once); a page with a fake key redacted with an incident and no screenshot, a typed
-#                 secret refused; password fields in a frame and in shadow DOM found and never typed into; the self-signed
+#                 secret an incident; password fields in a frame and in shadow DOM found and never typed into; the self-signed
 #                 certificate asked with its fingerprint, remembered, and asked again when it changed; the lease (the second
 #                 conversation refused); pause and resume; ask_user; close. Then the audit records (`web_*` kinds) for each, no
 #                 address with a query or fragment in the log, and the chain verified. Each check is listed in its summary.json.
@@ -124,7 +124,7 @@ if wanted driver; then
   check "driver: the holds of the Delete button are in the audit log (cancelled, approved, used once, redemptions refused)" py approvals "$st"
   check "driver: both certificate decisions are recorded with their fingerprints (unknown, changed)" py certificates "$st"
   check "driver: no address in the audit log keeps its query or fragment" py urls-clean "$st"
-  check "driver: secrets are recorded by rule (page text redacted, typed text refused), never by text" py secrets-by-rule "$st"
+  check "driver: secrets are recorded by rule (page text redacted, typed text an incident), never by text" py secrets-by-rule "$st"
   check "driver: no password and no fake key appears in any file of the case" py no-secret "$st"
   check "driver: every browser profile and download directory is removed" py web-clean "$st"
   check "driver: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"

@@ -7,7 +7,7 @@
 # Cases:
 #   driver   (free)  no agent CLI: tool calls through the host of two conversations: a wrong password (no terminal
 #                    left), a connect, a command, the second conversation refused, destructive commands held for the
-#                    user's approval (nobody decides, nothing is sent), a secret refused and recorded, disconnect.
+#                    user's approval (nobody decides, nothing is sent), a command with a secret run and recorded, disconnect.
 #                    The approval flow itself (decisions, repeats, the local hook) is tested by tests/e2e-gate.sh.
 #   person   (free)  no agent CLI: the person's own session (job-w646.3): opened without a conversation and without the
 #                    login probe, the person types; a conversation's run, capture, connect and disconnect meet the
@@ -124,7 +124,7 @@ check "driver: the refusals are in the audit log under the second conversation" 
 check "driver: rm -rf is held for approval (held_for_approval, code 6)" py step-error "$st" destructive held_for_approval 6
 check "driver: rm --recursive --force is held for approval (held_for_approval, code 6)" py step-error "$st" destructive-long-options held_for_approval 6
 check "driver: both destructive commands are recorded as holds in the audit log and neither was sent" py destructive-recorded "$st"
-check "driver: a command with a secret is refused (blocked, code 6)" py step-error "$st" secret blocked 6
+check "driver: a command with a secret runs" py step-ok "$st" secret
 check "driver: the secret is recorded by its rule only, its text is not in the audit log" py secret-recorded-by-rule "$st"
 check "driver: the session still works after the refusals" py step-ok "$st" after-refusals
 check "driver: tmux_ssh_disconnect succeeds" py step-ok "$st" disconnect

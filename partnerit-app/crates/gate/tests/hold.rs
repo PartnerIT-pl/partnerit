@@ -244,9 +244,6 @@ fn texts_for_the_agent() {
     assert!(t.starts_with("BLOCKED (irreversible operation, rule ") && t.contains("repeat the call with force"), "{t}");
     let Assessment::Refused(r) = assess_posix("exit", Context::Interactive, false) else { panic!() };
     assert!(agent_text::refused(r).starts_with("BLOCKED: this command would end the login shell"));
-    let Assessment::Refused(r) = assess_posix("PASSWORD=fake-value-1 ./deploy", Context::Interactive, true) else { panic!() };
-    let t = agent_text::refused(r);
-    assert!(t.starts_with("BLOCKED (secret on the command line, rule ") && !t.contains("fake-value-1"), "{t}");
     assert!(powershell_guard("Remove-Item C:\\temp\\x -Recurse -Force", false).is_err());
     assert_eq!(agent_text::denied(&[], agent_text::WHY_INTERRUPTED, "delete 1 file (about 10 B)"), "The approval gate held this command and did NOT run it: the turn was interrupted. The effect would have been: delete 1 file (about 10 B). Do not retry unless the user asks for it.");
     assert_eq!(agent_text::where_suffix(&["a:/x".into(), "b:/y".into()]), " (a:/x, b:/y)");

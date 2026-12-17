@@ -342,6 +342,8 @@ where
             let decision = hook(&host, &mut reader, pre, check, peer.pid).await;
             let answer = match decision {
                 crate::hooks::Decision::Allow => json!({"v": 1, "decision": "allow", "reason": null}),
+                // The bridge reads the note in the field it has had since protocol 1.
+                crate::hooks::Decision::AllowNoted { note } => json!({"v": 1, "decision": "allow", "reason": note}),
                 crate::hooks::Decision::Deny { reason } => json!({"v": 1, "decision": "deny", "reason": reason}),
                 crate::hooks::Decision::Block { reason } => json!({"v": 1, "decision": "block", "reason": reason}),
                 // The replacement output in the CLI's shape; the bridge wraps it (work package 6.2).

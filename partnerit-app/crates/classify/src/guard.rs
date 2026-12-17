@@ -5,8 +5,13 @@
 //! `rdpDriverBlocks`, `rdpDestructive`, `blast-radius.mjs:491-523`), plus the approval part of
 //! `assessTmux`/`assessRdp` (`586-712`) for text that arrives as a tool argument.
 //!
-//! What `force` changes, as in the drivers: it lifts the destructive checks only. A secret and,
-//! for an interactive command, an `exit`/`logout` of the login shell are refused even with force.
+//! What `force` changes, as in the drivers: it lifts the destructive checks only. An
+//! `exit`/`logout` of the login shell is refused even with force (an interactive command).
+//!
+//! Deliberate difference since 2026-12-17 (owner's decision): the drivers refuse a command with a
+//! secret on it, these guards do not look for one. The command is judged as if the secret were not
+//! there, and the caller records it as an incident (`partnerit_secrets::command_secret`). In the
+//! drivers the secret check also stood in front of the destructive one and hid its answer.
 
 use partnerit_patterns::{gui, posix, powershell, RuleId};
 
@@ -30,8 +35,6 @@ pub enum Context {
 pub enum Refusal {
     /// Would end the login shell and so the SSH session (interactive commands only).
     LoginShellExit(RuleId),
-    /// Looks like a credential on the command line.
-    Secret(RuleId),
     /// Irreversible; allowed with `force`.
     Destructive(RuleId),
     /// A GUI element whose label looks irreversible; allowed with `force`.
@@ -48,7 +51,7 @@ impl Refusal {
 
     pub fn rule(self) -> RuleId {
         match self {
-            Refusal::LoginShellExit(r) | Refusal::Secret(r) | Refusal::Destructive(r) | Refusal::DestructiveLabel(r) | Refusal::DangerousKeys(r) => r,
+            Refusal::LoginShellExit(r) | Refusal::Destructive(r) | Refusal::DestructiveLabel(r) | Refusal::DangerousKeys(r) => r,
         }
     }
 }
@@ -63,9 +66,6 @@ pub fn posix_guard(command: &str, context: Context, force: bool) -> Result<(), R
     if context == Context::Interactive && posix::is_login_shell_exit(command) {
         return Err(Refusal::LoginShellExit(partnerit_patterns::rules(partnerit_patterns::upstream::PatternSet::TmuxLoginShell)[0]));
     }
-    if let Some(rule) = posix::secret_hit(command) {
-        return Err(Refusal::Secret(rule));
-    }
     if force {
         return Ok(());
     }
@@ -76,10 +76,10 @@ pub fn posix_guard(command: &str, context: Context, force: bool) -> Result<(), R
 }
 
 /// `tmuxDriverBlocks(sub, inner, force)`: whether `tmux.sh <sub>` would refuse (`run` is the
-/// interactive context, anything else a job).
+/// interactive context, anything else a job), its secret check included.
 pub fn tmux_driver_blocks(sub: &str, inner: &str, force: bool) -> bool {
     let context = if sub == "run" { Context::Interactive } else { Context::Job };
-    posix_guard(inner, context, force).is_err()
+    posix::secret_hit(inner).is_some() || posix_guard(inner, context, force).is_err()
 }
 
 /// `guard_ps` of `rdp.sh` (for `exec` and `type`).
@@ -89,9 +89,6 @@ pub fn tmux_driver_blocks(sub: &str, inner: &str, force: bool) -> bool {
 /// text, another pipeline stage, or a command after a single `&`
 /// (`partnerit_patterns::powershell::destructive_hit`).
 pub fn powershell_guard(text: &str, force: bool) -> Result<(), Refusal> {
-    if let Some(rule) = powershell::secret_hit(text) {
-        return Err(Refusal::Secret(rule));
-    }
     if force {
         return Ok(());
     }
@@ -101,9 +98,9 @@ pub fn powershell_guard(text: &str, force: bool) -> Result<(), Refusal> {
     }
 }
 
-/// `rdpDriverBlocks(text, force)`.
+/// `rdpDriverBlocks(text, force)`, the driver's secret check included.
 pub fn rdp_driver_blocks(text: &str, force: bool) -> bool {
-    powershell_guard(text, force).is_err()
+    powershell::secret_hit(text).is_some() || powershell_guard(text, force).is_err()
 }
 
 /// `rdpDestructive(text)`: the "irreversible without --force" part of `guard_ps`.
@@ -140,10 +137,6 @@ pub enum Assessment<R> {
 }
 
 /// `assessTmux` for `run`/`start` with the inner command as an argument.
-///
-/// Deliberate difference: with force, the original still holds a command that contains a secret
-/// (with the text hidden) and lets the driver refuse it afterwards; here the tool is the driver,
-/// so the secret is refused at once and nothing is shown for approval.
 pub fn assess_posix(command: &str, context: Context, force: bool) -> Assessment<PosixRisk> {
     if let Err(refusal) = posix_guard(command, context, force) {
         return Assessment::Refused(refusal);
@@ -157,8 +150,7 @@ pub fn assess_posix(command: &str, context: Context, force: bool) -> Assessment<
     }
 }
 
-/// `assessRdp` for `exec`/`type` with the PowerShell text as an argument (same difference as
-/// [`assess_posix`] for secrets with force).
+/// `assessRdp` for `exec`/`type` with the PowerShell text as an argument.
 pub fn assess_powershell(text: &str, force: bool) -> Assessment<PsRisk> {
     if text.is_empty() {
         return Assessment::Pass;
@@ -180,19 +172,18 @@ pub fn assess_powershell(text: &str, force: bool) -> Assessment<PsRisk> {
 /// no guard there, so the original holds it for a decision instead of refusing (`assessTmux`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypedText {
-    pub secret: Option<RuleId>,
     pub destructive: Option<RuleId>,
     pub risks: Vec<PosixRisk>,
 }
 
 impl TypedText {
     pub fn needs_decision(&self) -> bool {
-        self.secret.is_some() || self.destructive.is_some() || !self.risks.is_empty()
+        self.destructive.is_some() || !self.risks.is_empty()
     }
 }
 
 pub fn assess_typed_text(text: &str) -> TypedText {
-    TypedText { secret: posix::secret_hit(text), destructive: posix::destructive_rule(text), risks: classify_line_code(text) }
+    TypedText { destructive: posix::destructive_rule(text), risks: classify_line_code(text) }
 }
 
 fn classify_line_code(text: &str) -> Vec<PosixRisk> {
@@ -237,9 +228,12 @@ mod tests {
             Assessment::Hold { forced: true, risks } => assert!(matches!(&risks[0], PosixRisk::Remove { targets, .. } if targets == &["/var/x"])),
             other => panic!("{other:?}"),
         }
-        let secret = assess_posix("PASSWORD=tajne1 ./deploy", Context::Interactive, true);
-        assert!(matches!(secret, Assessment::Refused(Refusal::Secret(r)) if r.as_str() == "posix.secret.credential-assignment"));
-        assert!(!format!("{secret:?}").contains("tajne1"));
+        // A secret changes nothing (deliberate difference), and it hides nothing either.
+        assert_eq!(assess_posix("PASSWORD=tajne1 ./deploy", Context::Interactive, false), Assessment::Pass);
+        assert!(matches!(assess_posix("PASSWORD=tajne1 rm -rf /var/x", Context::Interactive, false), Assessment::Refused(Refusal::Destructive(_))));
+        assert!(matches!(assess_posix("PASSWORD=tajne1 ./x; exit", Context::Interactive, false), Assessment::Refused(Refusal::LoginShellExit(_))));
+        assert!(matches!(assess_posix("TOKEN=tajne1 git reset --hard", Context::Interactive, false), Assessment::Hold { forced: false, .. }));
+        assert!(tmux_driver_blocks("run", "PASSWORD=tajne1 ./deploy", true), "the original refuses it");
         assert!(matches!(assess_posix("rm -rf build", Context::Interactive, false), Assessment::Hold { forced: false, .. }));
     }
 
@@ -250,7 +244,8 @@ mod tests {
         assert!(assess_typed_text("rm -rf dane").needs_decision());
         assert!(assess_typed_text("rm -rf /").destructive.is_some());
         assert_eq!(assess_typed_text("git reset --hard").risks[0].kind(), "git-reset");
-        assert!(assess_typed_text("TOKEN=abc123").secret.is_some());
+        assert!(!assess_typed_text("TOKEN=abc123").needs_decision());
+        assert!(assess_typed_text("TOKEN=abc123 rm -rf dane").needs_decision());
     }
 
     // Ported from "rdp: exec/type zbieżne z guard_ps" and "rdp: click, key i inne --force".
@@ -278,9 +273,9 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(assess_powershell("Get-Date", true), Assessment::Hold { forced: true, risks: vec![] });
-        let secret = assess_powershell("net user bob Tajne123", true);
-        assert!(matches!(secret, Assessment::Refused(Refusal::Secret(_))));
-        assert!(!format!("{secret:?}").contains("Tajne123"));
+        assert_eq!(assess_powershell("net user bob Tajne123", false), Assessment::Pass);
+        assert!(matches!(assess_powershell("net user bob Tajne123; Stop-Service W3SVC", false), Assessment::Refused(Refusal::Destructive(_))));
+        assert!(rdp_driver_blocks("net user bob Tajne123", true), "the original refuses it");
         assert!(label_guard("Usuń", false).is_err());
         assert!(label_guard("Usuń", true).is_ok());
         assert!(label_guard("OK", false).is_ok());
@@ -288,7 +283,7 @@ mod tests {
         assert!(keys_guard(&["alt+F4"], false).unwrap_err().force_overrides());
         assert!(keys_guard(&["Return"], false).is_ok());
         assert!(keys_guard(&["ctrl+alt+Delete"], true).is_ok());
-        assert!(!Refusal::Secret(partnerit_patterns::PS_REMOVE_RULE).force_overrides());
+        assert!(!Refusal::LoginShellExit(partnerit_patterns::PS_REMOVE_RULE).force_overrides());
     }
 
     fn refused_destructive<R>(a: &Assessment<R>) -> bool {

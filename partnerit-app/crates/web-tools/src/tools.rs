@@ -205,7 +205,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
     reg(
         "tmux_web_type",
         Reach::Session,
-        "Type text into a field by its reference (`clear`: replace what is there, default true). Never type a password, a one-time code or another secret: text with a secret is refused. Typing into a password or one-time-code field is refused too, and the application asks the user to enter the value instead; the result says whether the user did (refused_field with user_answer provided) and the field then holds it. Text that looks like a destructive shell command is held for the user's approval (see tmux_web_click).",
+        "Type text into a field by its reference (`clear`: replace what is there, default true). Never type a password, a one-time code or another secret: text with a secret is recorded as an incident. Typing into a password or one-time-code field is refused, and the application asks the user to enter the value instead; the result says whether the user did (refused_field with user_answer provided) and the field then holds it. Text that looks like a destructive shell command is held for the user's approval (see tmux_web_click).",
         schema(
             json!({
                 "reference": reference_prop(),
@@ -273,7 +273,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
     reg(
         "tmux_web_dialog",
         Reach::Session,
-        "Answer the page's dialog (alert, confirm, prompt, or leaving the page), which results report under `dialog`: `accept` true (OK) or false (Cancel). For a prompt, `text` is the answer; it must not hold a secret. Accepting a confirmation whose message looks irreversible is held for the user's approval (see tmux_web_click).",
+        "Answer the page's dialog (alert, confirm, prompt, or leaving the page), which results report under `dialog`: `accept` true (OK) or false (Cancel). For a prompt, `text` is the answer; it must not be a password or another secret. Accepting a confirmation whose message looks irreversible is held for the user's approval (see tmux_web_click).",
         schema(
             json!({
                 "accept": {"type": "boolean"},

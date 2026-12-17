@@ -39,9 +39,8 @@ enum Step {
 enum Cmp {
     Full,
     Code,
-    /// A deliberate difference: the original sends the command, the port refuses it before anything is typed
-    /// (code 6). The reason is printed in the table.
-    PortRefuses(&'static str),
+    /// [`Cmp::Code`] with a secret in the step and in the output: the port's output has a marker in its place.
+    Secret,
 }
 
 /// A visibly fake token, built at run time so that the source holds no secret-shaped literal.
@@ -70,11 +69,11 @@ fn steps() -> Vec<(Step, Cmp)> {
         run("echo refused-because-dirty"),
         (Step::Keys(vec!["C-c".into()]), Cmp::Code),
         run("echo recovered"),
-        // Work package 6.2: a token pasted into a command. tmux.sh's SECRET_PATTERNS look only for assignments and
-        // a few programs' password options, so the original sends it and the token lands in the scrollback and the
-        // server's history; the port refuses it by the text rules of partnerit-secrets (text.secret.github.token).
-        (Step::Run(format!("echo {}", fake_token()), None), Cmp::PortRefuses("a token pasted into a command is refused (text rules of partnerit-secrets)")),
-        run("echo after-the-refusal"),
+        // A token pasted into a command. tmux.sh's SECRET_PATTERNS look only for assignments and a few programs' password
+        // options, so the original sends it. From work package 6.2 until 2026-12-17 the port refused it; now it sends it too,
+        // and the incident records it.
+        (Step::Run(format!("echo {}", fake_token()), None), Cmp::Secret),
+        run("echo after-the-token"),
     ]
 }
 
@@ -211,16 +210,14 @@ async fn differential_run_against_tmux_sh() {
         let same = match cmp {
             Cmp::Full => orc == prc && no == np,
             Cmp::Code => orc == prc,
-            Cmp::PortRefuses(_) => orc == 0 && prc == partnerit_ssh::manager::code::BLOCKED && np.is_empty(),
+            Cmp::Secret => orc == prc && no.contains(&fake_token()) && !np.contains(&fake_token()),
         };
         // The token is not printed.
         let label = match cmp {
-            Cmp::PortRefuses(_) => format!("{i:2} Run(\"echo <fake token>\")"),
+            Cmp::Secret => format!("{i:2} Run(\"echo <fake token>\")"),
             _ => format!("{i:2} {step:?}"),
         };
-        if let (true, Cmp::PortRefuses(why)) = (same, cmp) {
-            table.push(format!("DELIBERATE {label}: original {orc}, port refused ({prc}): {why}"));
-        } else if same {
+        if same {
             equal += 1;
             table.push(format!("EQUAL      {label} -> {orc}"));
         } else {

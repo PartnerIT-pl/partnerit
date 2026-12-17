@@ -101,6 +101,12 @@ impl HookEventKind {
 pub enum Decision {
     /// Let it proceed (the bridge prints nothing).
     Allow,
+    /// Let a tool call run and tell the model something about it (pre-tool events; since 2026-12-17). The bridge prints the
+    /// note for Claude Code and Codex CLI (`additionalContext`); the other CLIs have no such channel and get a plain allow.
+    AllowNoted {
+        /// Message for the model (English).
+        note: String,
+    },
     /// Refuse a tool call (pre-tool events).
     Deny {
         /// Message for the model (English).
@@ -124,7 +130,7 @@ impl Decision {
     /// `allow`, `deny`, `block` or `replace`.
     pub fn as_str(&self) -> &'static str {
         match self {
-            Decision::Allow => "allow",
+            Decision::Allow | Decision::AllowNoted { .. } => "allow",
             Decision::Deny { .. } => "deny",
             Decision::Block { .. } => "block",
             Decision::Replace { .. } => "replace",

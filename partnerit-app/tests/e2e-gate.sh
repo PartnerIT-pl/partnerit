@@ -8,7 +8,7 @@
 # Cases:
 #   gate-driver (free)  no agent CLI (driver subcommand gate-cases): SSH holds for run, start and send_raw with the
 #                    measured file count; Cancel; Approve; a repeat with another command, conversation or session;
-#                    single use; a changed session (cd) ending an approval; a time-out; a secret that is never held; the
+#                    single use; a changed session (cd) ending an approval; a time-out; a command with a secret that is held without its value; the
 #                    agent's side cannot decide; and the local
 #                    hook through the real hook bridge (the driver's hook-bridge subcommand) (held, cancelled, held again, approved, passes once)
 #   <cli>-gate  (paid)  the agent connects, runs rm -rf on one directory (the script approves: the agent waits with
@@ -135,7 +135,7 @@ check "driver: Approve: a second use of the id is refused" py step-error "$st" b
 check "driver: Approve: the directory is gone from the container" py container "$st" /tmp/partnerit-gate/b/build false
 check "driver: tmux_ssh_start is held with the file count, approved, and the job removes the directory" py start-flow "$st" $FILES
 check "driver: tmux_ssh_send_raw with rm -rf is held unmeasured (typed without the guard), cancelled, nothing typed" py raw-flow "$st"
-check "driver: a command with a secret is refused (blocked) and not held; the secret is not in the audit log" py secret "$st"
+check "driver: a risky command with a secret is held once, with an incident; the secret is not in the audit log" py secret "$st"
 check "driver: approval_wait takes no decision parameter, and a repeat with a pending id is refused" py agent-cannot-decide "$st"
 check "driver: no MCP tool can decide (the tools are the SSH tools, partnerit_status and approval_wait)" py tools "$st"
 check "driver: nobody decides: approval_wait reports timed_out after the limit, and the repeat is refused" py timeout "$st"

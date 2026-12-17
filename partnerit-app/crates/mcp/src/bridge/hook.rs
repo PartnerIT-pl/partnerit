@@ -24,6 +24,9 @@
 //! pre-tool and prompt hook commands so that a bridge that cannot run at all exits 2 (`partnerit-agents`); every
 //! answer the bridge itself gives is printed here.
 //!
+//! An allowed pre-tool event can carry a note for the model (`reason` of an `allow`; since 2026-12-17, a command with a secret on its line):
+//! printed as `additionalContext` for Claude Code and Codex CLI, dropped for the others, which have no channel for it.
+//!
 //! Post-tool events (work package 6.2): when the application answers `replace` with an `output`, the bridge prints
 //! it as the CLI's replacement of the tool output: Claude Code `{"hookSpecificOutput":{"hookEventName":"PostToolUse",
 //! "updatedToolOutput":<output>}}`, Copilot CLI `{"modifiedResult":<output>}` (the forms spike 0.4 verified). Codex
@@ -206,6 +209,16 @@ fn allowance(cli: Cli, kind: Kind) -> Option<String> {
     match (cli, kind) {
         (Cli::OpenCode, Kind::PreTool | Kind::Prompt) => Some(json!({"decision": "allow"}).to_string()),
         _ => None,
+    }
+}
+
+/// An allowed tool call with a note for the model. Claude Code and Codex CLI read `additionalContext` beside no decision of
+/// the hook, so their own permission rules still apply (a `permissionDecision` of `allow` would skip them). The other CLIs have
+/// no such field.
+fn noted(cli: Cli, kind: Kind, note: &str) -> Option<String> {
+    match (cli, kind) {
+        (Cli::Claude | Cli::Codex, Kind::PreTool) => Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}}).to_string()),
+        _ => allowance(cli, kind),
     }
 }
 
@@ -649,6 +662,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ! {
     };
     let reason = answer.reason.unwrap_or_default();
     match (answer.decision.as_str(), kind) {
+        ("allow", _) if !reason.is_empty() => finish(noted(cli, kind, &reason), None),
         ("allow", _) => finish(allowance(cli, kind), None),
         ("deny", Kind::PreTool) | ("block", Kind::Prompt) => {
             let reason = if reason.is_empty() { "Denied by the PartnerIT application.".to_string() } else { reason };

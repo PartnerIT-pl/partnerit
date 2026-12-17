@@ -42,14 +42,14 @@
 # refused or unpaused attempts did not; nothing is left).
 #
 # The audit case (work package 1.8b) runs the audit view against the same kind of container, free: a connect, a command,
-# a destructive command held and cancelled, and a command with a fake secret (assembled at run time from parts) that is
-# refused; then the view's list, filters, expanded row, secret row, live update, the sessions panel's Audit action and
+# a destructive command held and cancelled, and a command with a fake secret (assembled at run time from parts) that
+# runs and is an incident; then the view's list, filters, expanded row, secret row, live update, the sessions panel's Audit action and
 # the integrity line. Afterwards the script checks what the page counted against the log file (the rows of the session
 # filter and of the kind filter, the secret rule), that the fake secret is in no file of the run, and that the head the
 # integrity line showed is the head of the file's chain as the independent Node verifier of crates/audit computes it.
 #
 # The incidents case (work package 5.5) runs the incidents inbox against the same kind of container, free: a command with a
-# fake secret (assembled at run time from parts) is refused and a command whose output holds another one is redacted; the
+# fake secret (assembled at run time from parts) runs and is an incident, and a command whose output holds another one is redacted; the
 # inbox lists both (the first, a value with a correct checksum, shows the sentence about a valid format under its rule;
 # the second, of unknown format, shows none), a new one appears while the view is open, Confirm and Dismiss decide them with the user's name; a new
 # process of the window (incidents-after) still has both, refuses a second decision, and after the logout refuses every
@@ -683,10 +683,9 @@ check(a["session_rows"] < a["unfiltered_rows"], "the session filter narrowed the
 k = sum(1 for r in recs if r["seq"] <= a["kinds_max_seq"] and r["kind"] in a["kinds"])
 check(k == a["kinds_rows"] and k > 0, f"kinds {', '.join(a['kinds'])}: the page listed {a['kinds_rows']} rows, the log has {k}")
 secret = [r for r in recs if r["kind"] == "secret_detected" and r["data"].get("route") == "command"]
-blocked = [r for r in recs if r["kind"] == "ssh_command_blocked" and r["data"].get("rule") == a["secret_rule"]]
+marked = [r for r in recs if r["kind"] == "ssh_command_sent" and "[REDACTED:" in (r["data"].get("text") or "")]
 check(any(r["data"].get("rule") == a["secret_rule"] for r in secret) and a["secret_route"] == "command", f"a secret_detected record of route command with the rule {a['secret_rule']} is in the log")
-check(len(blocked) >= 1, "the refused command is recorded as blocked with the same rule")
-check(not any("text" in r["data"] or "command" in r["data"] for r in blocked), "the blocked record carries no command text")
+check(len(marked) >= 1, "the command with the secret is recorded as sent, with a marker in the value's place")
 sys.exit(0 if ok else 1)
 PY
   prefix="$WORK/audit-prefix.jsonl"

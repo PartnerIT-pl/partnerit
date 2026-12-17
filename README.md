@@ -539,7 +539,8 @@ unfinished stays open with a note for the next conversation.
 
 **SSH.** `ssh` runs in one of the core's terminals; the questions of `ssh` and `su` (password, code, host key) appear
 on the tab of the session that caused it, over its terminal, and name who asks. One conversation holds a session at a
-time (others get a twin session or wait); commands with secrets are refused before they are sent. The terminal
+time (others get a twin session or wait); a command with a secret runs, or waits for your approval when it is risky, and becomes an
+incident. The terminal
 protocol is tested on bash, zsh, dash, mksh, ksh93 and BusyBox ash; fish and tcsh are refused with a request to switch
 to bash. The view of a session keeps the session's size (220 columns by 50 rows): in a smaller tab it scrolls, with the arrow
 keys, Page Up and Down, Home and End while it is read-only; after **Take control** (Ctrl+Shift+D) those keys go to the session, the view follows
@@ -651,9 +652,10 @@ manages them, GitOps sources, host names, storage classes, EKS clusters, resourc
 its hosts. The pages change nothing, and the server contacts no cluster and no account. An operator sees only the systems they
 may read; the others are counted.
 
-**Secrets.** `partnerit-secrets` has 57 rules for keys, tokens, passwords in configuration, URLs and command lines,
+**Secrets.** `partnerit-secrets` has 62 rules for keys, tokens, passwords in configuration, URLs and command lines,
 Kubernetes `Secret` objects, Cisco and Juniper configurations, SNMP communities, SQL account statements, Redis and
-PowerShell. Next to them run 505 rules of the [Kingfisher](https://github.com/mongodb/kingfisher) catalog, which know the
+PowerShell. It also recognises a password given to a program on its standard input (`echo … | sudo -S`, `chpasswd`) or in
+an option that does not say so (`openssl -k`, `ldapsearch -w`, `psexec -p`). Next to them run 505 rules of the [Kingfisher](https://github.com/mongodb/kingfisher) catalog, which know the
 token and key formats of single providers (cloud, CI, payment, chat and AI services); where both find the same value,
 our own rule names it. Nothing is sent anywhere to check a finding. `catalog-exclusions.tsv` in that crate lists the
 catalog's rules that do not run, with the reasons (noise, duplicates, identifiers that are not secret, rules about file
@@ -689,6 +691,12 @@ configs) are denied; their own tools' output is redacted (verified for Claude Co
 other Copilot CLI tools are only detected). A Claude Code prompt with a secret is blocked, a Copilot CLI one only
 detected. A tool output over 4 MiB is withheld from the model. The visible terminal shows output unredacted.
 
+A secret in a command that an agent sends does not stop the command, in a session or in the agent's own shell: it runs, waits for
+your approval or is refused as it would without the secret, and one incident records it. Claude Code, Codex CLI and the session tools also
+tell the agent how to pass the value more safely next time. Records, the server and the approval question have a marker in the
+value's place. Still refused: a secret in a note, an issue, the clipboard or a file for a session, text at a password prompt of a
+terminal, and, on a remote desktop, typed text that is nothing but a secret. Password fields of web pages are yours to fill.
+
 The Incidents view says what was found, where and who saw it, for example "GitHub token in a command on
 web-01.example.test. Claude Code, tab 2 saw it." (an agent is named by its tab, and by the start of its conversation's id
 once the tab is closed). Under it stand the tool and the file or command it worked on, and the lines in which the value
@@ -711,8 +719,8 @@ or PartnerIT itself) and on which server, then what happened and how it ended; a
 names that instead. Choose the agent, the server and the time (the last hour, today, yesterday, 7 days or an exact range) at the top; text, session, kind and outcome are under "More
 filters". A choice takes effect at once, the filters in effect stay in sight, and "Clear filters" removes them all. Open a
 row for every field of its record and its JSON. The hash chain is verified when the view opens: "Verified" at the top opens
-the result and "Check again", and a failed check is a warning over the list. A detected secret is shown by its rule and route, and a
-blocked command or clipboard text by the kind of secret in it, never with text. A
+the result and "Check again", and a failed check is a warning over the list. A detected secret is shown by its rule and route, a
+command with a marker in the secret's place, and a blocked text by the kind of secret in it, never with text. A
 record of an SSH, RDP, VNC or web session names the server it is about (its host, for SSH and web also a port that is not the usual one;
 never a user name, path or query), so the log can be filtered by server; records written before 2026-12-16 name none. Every
 kind of record the application writes has a name in English and Polish, and a record that says something was refused or

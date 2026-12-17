@@ -29,10 +29,10 @@ use partnerit_credentials::Secret;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::command::{command_secret, CommandSecret, CommandShell};
-use crate::context::{marker, CorrelationKey, RedactedHit, RedactionContext};
+use crate::command::{CommandSecret, CommandShell};
+use crate::context::{CorrelationKey, RedactedHit, RedactionContext};
 use crate::detect::{markers, Hit};
-use crate::incident::{Incident, Occurrence};
+use crate::incident::{CommandOutcome, Incident, Occurrence};
 
 /// Lines shown before and after the line of the value.
 const LINES_AROUND: usize = 3;
@@ -189,7 +189,7 @@ pub struct Excerpt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Missing {
-    /// The rule refuses the whole command and does not say which part of it is the secret, and the redaction did not settle it.
+    /// The rule does not say which part of the command is the secret.
     NoRange,
     /// The output was too large to check; the application never saw it.
     NotChecked,
@@ -321,54 +321,19 @@ fn cleaned(text: &str, values: &[Replaced<'_>]) -> Result<String, Missing> {
     Ok(text)
 }
 
-/// The excerpt of a refused command: the command with its value replaced. Only with the value's range.
-fn command_excerpt(command: &str, range: &Range<usize>, kind: &str) -> Result<Excerpt, Missing> {
-    let mut ctx = RedactionContext::new();
-    let value = command.as_bytes().get(range.clone()).filter(|_| command.is_char_boundary(range.start) && command.is_char_boundary(range.end)).ok_or(Missing::Unreliable)?;
-    let red = ctx.redact(command);
-    let found = red.hits.into_iter().find(|h| h.original.start <= range.start && range.end <= h.original.end).and_then(|h| h.shown);
-    let e = match found {
-        Some(s) => s.excerpt?,
-        // A value only the rules for commands know (in an argument they decoded): replaced here, then the rest.
-        None => {
-            let (n, _) = ctx.number(value);
-            let own = marker(kind, n);
-            let replaced = Zeroizing::new([&command[..range.start], &own, &command[range.end..]].concat());
-            let red = ctx.redact(&replaced);
-            let mut start = range.start;
-            for h in red.hits.iter().filter(|h| h.original.end <= range.start) {
-                start = start + h.redacted.len() - h.original.len();
-            }
-            let mut values: Vec<Replaced<'_>> = vec![Replaced::new(value, own.clone())];
-            values.extend(red.hits.iter().take(MAX_SHOWN).map(|h| Replaced::new(&replaced.as_bytes()[h.original.clone()], h.marker())));
-            let line = 1 + newlines(red.text.as_bytes().get(..start).ok_or(Missing::Unreliable)?);
-            excerpt(&red.text, start..start + own.len(), line, &markers(red.text.as_bytes()), &values)?
-        }
-    };
-    // The text rules do not know everything the rules for command lines refuse.
-    if refused_command(&e.text) { Err(Missing::Unreliable) } else { Ok(e) }
-}
-
-/// The excerpt of a command that a rule without a range refused, and the value's place when there can be only one.
-///
-/// The rule sees that there is a secret and not where. Where the text rules replaced something and no command rule refuses
-/// the result any more, the secret was in what they replaced, because nothing else changed. Otherwise nothing is stored.
-fn unplaced_excerpt(command: &str) -> Result<(Excerpt, Option<Range<usize>>), Missing> {
-    let red = RedactionContext::new().redact(command);
-    if red.hits.is_empty() || refused_command(&red.text) {
-        return Err(Missing::NoRange);
+/// The excerpt of a command: the command with its values replaced, around the value at `range`.
+fn command_excerpt(command: &str, range: &Range<usize>) -> Result<Excerpt, Missing> {
+    let red = RedactionContext::new().redact_command(command, SHELLS);
+    if red.withheld {
+        return Err(Missing::Unreliable);
     }
-    let place = if let [only] = red.hits.as_slice() { Some(only.original.clone()) } else { None };
-    let first = red.hits.into_iter().next().and_then(|h| h.shown).ok_or(Missing::NoRange)?;
-    Ok((first.excerpt?, place))
+    let own = red.secrets.iter().find(|m| m.original.start <= range.start && range.start < m.original.end).ok_or(Missing::Unreliable)?;
+    let values: Vec<Replaced<'_>> = red.secrets.iter().take(MAX_SHOWN).map(|m| Replaced::new(&command.as_bytes()[m.original.clone()], m.marker.clone())).collect();
+    let line = 1 + newlines(&red.text.as_bytes()[..own.redacted.start]);
+    excerpt(&red.text, own.redacted.clone(), line, &markers(red.text.as_bytes()), &values)
 }
 
-/// Whether a rule for command lines, of either shell, refuses a redacted text. The markers are read without their type: its
-/// words (`token`, `password`) are what those rules look for.
-fn refused_command(text: &str) -> bool {
-    let neutral = outside(text).collect::<Vec<_>>().join("[REDACTED]");
-    [CommandShell::Posix, CommandShell::PowerShell].into_iter().any(|s| command_secret(&neutral, s).is_some())
-}
+const SHELLS: &[CommandShell] = &[CommandShell::Posix, CommandShell::PowerShell];
 
 // ---- what the tool worked on
 
@@ -388,13 +353,13 @@ pub struct Subject {
 }
 
 impl Subject {
-    /// `None` for an empty text, and for one the rules for command lines still refuse after the redaction: those rules do not
-    /// say where the value is, so it could be there.
+    /// `None` for an empty text, and for one in which a rule for command lines sees a secret and not where it is.
     pub fn new(kind: SubjectKind, text: &str) -> Option<Subject> {
-        let red = crate::redact(text.trim()).text.replace('\0', "\u{FFFD}");
-        if red.is_empty() || refused_command(&red) {
+        let red = crate::redact_command(text.trim(), SHELLS);
+        if red.text.is_empty() || red.withheld {
             return None;
         }
+        let red = red.text.replace('\0', "\u{FFFD}");
         let text = match red.char_indices().nth(MAX_SUBJECT_CHARS) {
             None => red,
             Some(_) => red.chars().take(MAX_SUBJECT_CHARS - 1).chain(['…']).collect(),
@@ -434,22 +399,21 @@ impl Detected {
         Detected { incident: Incident::from_hit(hit, o), evidence: hit.shown.as_ref().and_then(|s| s.evidence.clone()) }
     }
 
-    /// From a refused command or typed text ([`Incident::from_command`]).
+    /// From a command or typed text ([`Incident::from_command`]).
     pub fn from_command(secret: &CommandSecret, text: &str, correlation: Option<CorrelationKey>, o: Occurrence) -> Detected {
         let mut incident = Incident::from_command(secret, correlation, o);
-        let mut place = secret.range.clone();
-        let excerpt = match &secret.range {
-            Some(r) => command_excerpt(text, r, &secret.kind),
-            None => unplaced_excerpt(text).map(|(e, found)| {
-                place = found;
-                e
-            }),
-        };
-        match excerpt {
+        match secret.range.as_ref().ok_or(Missing::NoRange).and_then(|r| command_excerpt(text, r)) {
             Ok(e) => incident.excerpt = Some(e),
             Err(why) => incident.excerpt_missing = Some(why),
         }
-        Detected { incident, evidence: Some(Evidence::of(text, place)) }
+        Detected { incident, evidence: Some(Evidence::of(text, secret.range.clone())) }
+    }
+
+    /// Says what became of the command ([`CommandOutcome`]) and what the secret reached by it.
+    pub fn with_outcome(mut self, outcome: CommandOutcome) -> Detected {
+        self.incident.command = Some(outcome);
+        self.incident.reached = outcome.reached();
+        self
     }
 
     /// Says on what the tool worked. A subject that has the secret in it, where no rule sees it, is left out.

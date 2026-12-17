@@ -124,6 +124,9 @@ pub struct HoldSpec {
     pub rule: Option<String>,
     /// The risk kinds the classifier found (`remove`, `git-reset`, ...).
     pub risks: Vec<String>,
+    /// The incident of the secret in the command, when it has one: `display` shows a marker in its place, and the person
+    /// who decides finds the value with the incident (the window's `incident_evidence`), never in the hold.
+    pub incident: Option<String>,
 }
 
 /// Where a hold came from ([`Panel::origin`]).
@@ -133,6 +136,8 @@ pub struct HoldOrigin {
     pub origin: String,
     /// The agent's working directory, for a hold of its own shell.
     pub cwd: Option<PathBuf>,
+    /// [`HoldSpec::incident`].
+    pub incident: Option<String>,
 }
 
 /// The user's choice in the approval panel.
@@ -262,6 +267,7 @@ struct Meta {
     via: Option<DecisionSource>,
     /// The agent's working directory of a local hold (shown in the panel).
     cwd: Option<PathBuf>,
+    incident: Option<String>,
     /// When the hold stopped waiting (or its approval was withdrawn), in milliseconds since the epoch.
     ended_ms: Option<u64>,
 }
@@ -421,7 +427,7 @@ impl Approvals {
         match e.kind {
             GateEventKind::Requested => {
                 self.append(&ctx, Event::ApprovalRequested { approval_id: id.clone(), command: e.command.clone(), impact_summary: e.summary.clone() })?;
-                let m = meta.unwrap_or(Meta { origin: String::new(), forced: false, rule: None, risks: Vec::new(), via: None, cwd: None, ended_ms: None });
+                let m = meta.unwrap_or(Meta { origin: String::new(), forced: false, rule: None, risks: Vec::new(), via: None, cwd: None, incident: None, ended_ms: None });
                 self.custom(&ctx, "approval_hold", json!({"approval_id": id, "origin": m.origin, "forced": m.forced, "rule": m.rule, "risks": m.risks}))
             }
             GateEventKind::Measured => self.custom(&ctx, "approval_measured", json!({"approval_id": id, "impact_summary": e.summary})),
@@ -450,7 +456,7 @@ impl Approvals {
     }
 
     fn remember(&self, id: &ApprovalId, spec: &HoldSpec, cwd: Option<PathBuf>) {
-        let m = Meta { origin: spec.origin.clone(), forced: spec.forced, rule: spec.rule.clone(), risks: spec.risks.clone(), via: None, cwd, ended_ms: None };
+        let m = Meta { origin: spec.origin.clone(), forced: spec.forced, rule: spec.rule.clone(), risks: spec.risks.clone(), via: None, cwd, incident: spec.incident.clone(), ended_ms: None };
         self.meta.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), m);
     }
 
@@ -749,7 +755,7 @@ impl Panel {
     /// Where a hold came from, for the panel: the caller's origin (`ssh run`, `local shell`, ...) and, for a hold of
     /// the agent's own shell, its working directory. Added in work package 1.7c.
     pub fn origin(&self, id: &ApprovalId) -> Option<HoldOrigin> {
-        self.svc.meta_of(id).map(|m| HoldOrigin { origin: m.origin, cwd: m.cwd })
+        self.svc.meta_of(id).map(|m| HoldOrigin { origin: m.origin, cwd: m.cwd, incident: m.incident })
     }
 
     /// The login ended: every pending hold is cancelled, recorded as decided by the application

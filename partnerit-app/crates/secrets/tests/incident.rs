@@ -113,7 +113,7 @@ fn same_secret_twice_in_one_context_shares_the_correlation_key() {
 fn command_check_reuses_the_driver_rules_and_adds_text_rules() {
     let c = command_secret("sshpass -p Fk9Q ssh admin@host", CommandShell::Posix).unwrap();
     assert_eq!(c.rule, "posix.secret.sshpass");
-    assert_eq!(c.range, None);
+    assert_eq!(c.range, Some(11..15), "the value, which the driver's rule does not tell");
     let c = command_secret("$p = ConvertTo-SecureString 'Fk9Q' -AsPlainText -Force", CommandShell::PowerShell).unwrap();
     assert!(c.rule.starts_with("ps.secret."), "{}", c.rule);
     let jwt = common::expand("curl -H 'X-Session: {{JWT}}' https://example.test/");
@@ -146,6 +146,21 @@ fn audit_event_carries_rule_and_route_only() {
     let json = serde_json::to_string(&serde_json::json!({ "event": format!("{:?}", i.audit_event()) })).unwrap();
     assert!(json.contains("text.secret.config.password"));
     assert!(!json.contains("Fk9Q"));
+}
+
+/// What a command became is a field an older record lacks, and a word an older program may not know.
+#[test]
+fn a_command_outcome_is_optional_and_open() {
+    use partnerit_secrets::CommandOutcome;
+    let c = command_secret("sshpass -p Fk9Q ssh admin@host", CommandShell::Posix).unwrap();
+    let i = Incident::from_command(&c, None, Occurrence { route: Route::Command, ..occurrence(at()) });
+    let mut v = serde_json::to_value(&i).unwrap();
+    assert!(v.get("command").is_none());
+    assert_eq!(serde_json::from_value::<Incident>(v.clone()).unwrap().command, None);
+    for (word, outcome) in [("ran", CommandOutcome::Ran), ("held", CommandOutcome::Held), ("refused", CommandOutcome::Refused), ("from-the-future", CommandOutcome::Other)] {
+        v["command"] = serde_json::json!(word);
+        assert_eq!(serde_json::from_value::<Incident>(v.clone()).unwrap().command, Some(outcome));
+    }
 }
 
 /// The text rules reach commands through [`command_secret`], in both shells: what the driver rules do not know (SQL in

@@ -269,6 +269,10 @@ impl Compiled {
         self.rules.iter().find(|(_, e)| e.is_match(text)).map(|(id, _)| *id)
     }
 
+    fn all(&self, text: &str) -> Vec<RuleId> {
+        self.rules.iter().filter(|(_, e)| e.is_match(text)).map(|(id, _)| *id).collect()
+    }
+
     fn any(&self, text: &str) -> bool {
         self.first(text).is_some()
     }
@@ -364,6 +368,11 @@ pub mod posix {
     pub fn secret_hit(text: &str) -> Option<RuleId> {
         compiled(PatternSet::TmuxSecret).first(text)
     }
+
+    /// Every secret expression that matches, in the driver's order.
+    pub fn secret_hits(text: &str) -> Vec<RuleId> {
+        compiled(PatternSet::TmuxSecret).all(text)
+    }
 }
 
 /// PowerShell text sent to a remote desktop (`rdp.sh exec|type`).
@@ -412,6 +421,11 @@ pub mod powershell {
     /// First secret expression that matches (`SECRET_PATTERNS` of `rdp.sh`).
     pub fn secret_hit(text: &str) -> Option<RuleId> {
         compiled(PatternSet::RdpSecret).first(text)
+    }
+
+    /// Every secret expression that matches, in the driver's order.
+    pub fn secret_hits(text: &str) -> Vec<RuleId> {
+        compiled(PatternSet::RdpSecret).all(text)
     }
 
     /// `DESTRUCTIVE_ALLOW`: whether `shutdown /a` or `-WhatIf` occurs in `text`. In the driver a

@@ -8,7 +8,7 @@
 #   driver        (free)  no agent CLI: `partnerit-test-driver vnc-cases`, the tools through the host with two conversations.
 #                 Direct (tests/vnc, ports 5901 with VNC authentication and 5902 without): a direct connection to the
 #                 container's non-loopback bridge address (allowed, not encrypted), a wrong password, connect, the screenshot grid, a click, typing and keys, destructive lines
-#                 held (Cancel sends nothing, Approve sends it once), secrets refused, the lease, pause and resume,
+#                 held (Cancel sends nothing, Approve sends it once), a secret recorded as an incident, the lease, pause and resume,
 #                 disconnect and end_all. Through an SSH tunnel (tests/vnc-ssh, VNC only on the container's loopback):
 #                 host key and SSH password, the VNC password, a screenshot and typing, the local end as a private Unix socket,
 #                 disconnect, the SSH end killed, a wrong SSH password. Each check is listed in its summary.json.

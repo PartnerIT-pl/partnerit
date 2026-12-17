@@ -7,7 +7,7 @@
 # Cases:
 #   driver        (free)  no agent CLI: `partnerit-test-driver rdp-cases`, the tools through the host with two conversations:
 #                 connect (scripted certificate answer and password), the screenshot grid, a click, typing and keys, a
-#                 destructive line held (Cancel sends nothing, Approve sends it once), secrets refused, the PowerShell
+#                 destructive line held (Cancel sends nothing, Approve sends it once), a secret recorded as an incident, the PowerShell
 #                 worker's protocol with the stand-in worker (tests/xrdp/standin-worker.sh): exec, time limit, busy
 #                 worker, log, a held exec, redaction; put/read and path escapes; the lease and the user's takeover;
 #                 pause and resume; disconnect and end_all leave nothing. Each check is listed in its summary.json.

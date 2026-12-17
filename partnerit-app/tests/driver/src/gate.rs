@@ -153,7 +153,7 @@ pub(crate) async fn cmd_gate_cases(o: Opts) -> R<()> {
     let ie = id(&k.call("e-raw-held", &c1, "tmux_ssh_send_raw", json!({"text": "rm -rf /tmp/partnerit-gate/e"})).await);
     k.call("e-wait", &c1, "approval_wait", wait(&ie, 20)).await;
 
-    // A secret is refused and never held.
+    // A risky command with a secret is held like any other; nothing shows or records the value.
     k.call("secret", &c1, "tmux_ssh_run", run("API_TOKEN=fake-not-secret-gate-0001 rm -rf /tmp/partnerit-gate/a/build")).await;
 
     // The agent's side cannot decide: no tool takes a decision, a run with a pending id is refused.

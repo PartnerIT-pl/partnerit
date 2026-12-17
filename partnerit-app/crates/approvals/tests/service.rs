@@ -57,6 +57,7 @@ fn spec(cmd: &str, conv: &str, session: Option<&str>) -> HoldSpec {
         forced: false,
         rule: None,
         risks: vec!["remove".into()],
+        incident: None,
     }
 }
 

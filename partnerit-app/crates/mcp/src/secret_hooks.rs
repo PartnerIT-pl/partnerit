@@ -17,6 +17,12 @@
 //! MCP tool), `unknown` where the output was replaced in a shape not verified (Claude Code `Bash`, `Grep`, ...; Codex's
 //! other tools such as `apply_patch`), `yes` where it was only detected.
 //!
+//! A secret on the line of a shell command (pre-tool, every CLI) does not deny it (owner's decision, 2026-12-17): the command
+//! runs, is held or is denied as it would be without the secret, and one incident says which ([`SecretHooks::command`]).
+//! Claude Code and Codex CLI also give the model a note; Copilot CLI, OpenCode and Pi have no channel for a note beside
+//! an allowed call, so there the incident is all. The same secret in the command's own output is replaced as above and is no
+//! second incident.
+//!
 //! A post-tool event too large for the application to check (over `MAX_HOOK_EVENT`) is withheld by the bridge itself
 //! and announced without its content; it becomes one incident with the rule [`UNCHECKED_TOO_LARGE`]
 //! ([`SecretHooks::unchecked`]).
@@ -40,7 +46,7 @@ use partnerit_audit::{Reach, Reached};
 use partnerit_classify::{secret_output, SecretOutput};
 use partnerit_identity::ConversationId;
 use partnerit_secrets::{
-    credential_file, credential_file_in_command, incident_id, CommandSecret, CommandShell, CredentialFile, Detected, Evidence, HitGroups, Incident, Missing,
+    credential_file, credential_file_in_command, incident_id, CommandSecret, CorrelationKey, CredentialFile, Detected, Evidence, HitGroups, Incident, Missing,
     Occurrence, Origin, RedactionContext, Route, SecretFormat, Subject, SubjectKind, Where, Who,
 };
 use serde_json::{json, Map, Value};
@@ -124,6 +130,8 @@ struct Conversation {
     redaction: RedactionContext,
     /// The shells in the background that print a secret, by what names them.
     tasks: Vec<(String, SecretOutput)>,
+    /// Secrets that a command line had, and so are incidents already.
+    sent: Vec<CorrelationKey>,
 }
 
 impl Conversation {
@@ -243,17 +251,26 @@ impl SecretHooks {
         Outcome { decision: Some(Decision::Deny { reason: credential_denial(&c) }), incidents: found, rules: vec![c.rule.to_string()] }
     }
 
-    /// A shell command the local approval gate refused for a secret on its line (`partnerit_mcp::approvals`): the
-    /// incident only (the gate made the decision).
-    pub fn command_refused(&self, who: &Who, cli: CliKind, tool: &str, command: &str, rule: &str) -> Detected {
-        // The gate names the rule only. The place, where a rule has one, is found again; the rest of the incident is as it was.
-        let range = [CommandShell::Posix, CommandShell::PowerShell].into_iter().find_map(|s| partnerit_secrets::command_secret(command, s).filter(|c| c.rule == rule)?.range);
-        let secret = CommandSecret { rule: rule.to_string(), kind: "credential".into(), range, format: SecretFormat::Unknown };
-        let reached = Reached { model: Reach::Yes, host: Reach::No, disk: Reach::No };
-        let mut d = Detected::from_command(&secret, command, None, occurrence(who, cli, "pre_tool", Some("command"), reached))
-            .about(Subject::new(SubjectKind::Command, command));
-        d.incident.agent_tool = tool_name(tool);
-        d
+    /// Pre-tool: the incident of a secret on a shell command's line, `None` without one. The host sets its outcome
+    /// (`Detected::with_outcome`) when the decision is known. Nothing is decided here.
+    pub fn command(&self, conversation: &ConversationId, who: &Who, cli: CliKind, tool: &ToolUse) -> Option<Detected> {
+        let command = tool.command.as_deref()?;
+        let secret = crate::approvals::shells(line_dialect(tool)).iter().find_map(|s| partnerit_secrets::command_secret(command, *s))?;
+        let correlation = {
+            let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
+            let c = map.entry(conversation.as_str().to_string()).or_default();
+            let mut keys: Vec<CorrelationKey> = c.redaction.redact(command).hits.into_iter().map(|h| h.correlation).collect();
+            let marks = partnerit_secrets::redact_command(command, crate::approvals::shells(line_dialect(tool))).secrets;
+            keys.extend(marks.into_iter().filter_map(|m| c.redaction.correlation_of(command, m.original)));
+            keys.retain(|k| !c.sent.contains(k));
+            c.sent.extend(keys);
+            secret.range.clone().and_then(|r| c.redaction.correlation_of(command, r))
+        };
+        let reached = Reached { model: Reach::Yes, host: Reach::No, disk: Reach::Unknown };
+        let at = Occurrence { route: Route::Command, ..occurrence(who, cli, "pre_tool", Some("command"), reached) };
+        let mut d = Detected::from_command(&secret, command, correlation, at).about(Subject::new(SubjectKind::Command, command));
+        d.incident.agent_tool = tool_name(&tool.tool);
+        Some(d)
     }
 
     /// Post-tool (and post-tool failure): the output is scanned; on a hit it is replaced where the CLI allows it.
@@ -304,6 +321,12 @@ impl SecretHooks {
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let event = if failed { "post_tool_failure" } else { "post_tool" };
         let (mut incidents, rules) = incidents(groups, who, cli, event, reached);
+        {
+            let map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(c) = map.get(conversation.as_str()) {
+                incidents.retain(|d| !d.incident.correlation.as_ref().is_some_and(|k| c.sent.contains(k)));
+            }
+        }
         with_tool(&mut incidents, &tool.tool, Subject::of_arguments(&arguments(tool, &tool_input(payload))));
         Outcome { decision: replacement.map(|output| Decision::Replace { output }), incidents, rules }
     }
@@ -566,17 +589,22 @@ mod tests {
         let d = h.pre_tool(&Who::default(), CliKind::Claude, &tool_use(&p), &p).incidents.remove(0);
         assert_eq!((d.incident.excerpt_missing, d.incident.subject), (Some(Missing::NothingRead), Subject::new(SubjectKind::Command, "cat .env")));
         assert_eq!(d.evidence.unwrap().expose(), "cat .env");
-        // The gate's refusal: with and without the place of the value.
-        let c = format!("rm -rf /w && deploy {t}");
-        let rule = partnerit_secrets::command_secret(&c, CommandShell::Posix).unwrap().rule;
-        let d = h.command_refused(&Who::default(), CliKind::Claude, "Bash", &c, &rule);
+        // A command with a secret on its line, and the same secret in what it prints.
+        let sent = |c: &str| {
+            let p = json!({"tool_name": "Bash", "tool_input": {"command": c}, "tool_response": {"stdout": format!("deployed with {t}"), "stderr": ""}});
+            (h.command(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p)), p)
+        };
+        let (d, p) = sent(&format!("rm -rf /w && deploy {t}"));
+        let d = d.unwrap();
+        assert_eq!((d.incident.route, d.incident.agent_tool.as_deref()), (Route::Command, Some("Bash")));
         assert_eq!(d.incident.excerpt.unwrap().text, "rm -rf /w && deploy ghp_[REDACTED:github-token:1]");
         assert!(d.evidence.unwrap().value().is_some());
-        let c = "rm -rf /w && sshpass -p Fk9Q-EXAMPLE-ST ssh u@h.example";
-        let rule = partnerit_secrets::command_secret(c, CommandShell::Posix).unwrap().rule;
-        let d = h.command_refused(&Who::default(), CliKind::Claude, "Bash", c, &rule);
-        assert_eq!((d.incident.excerpt_missing, &d.incident.subject), (Some(Missing::NoRange), &None));
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false);
+        assert!(o.incidents.is_empty() && matches!(&o.decision, Some(Decision::Replace { output }) if !output.to_string().contains(&t)), "{o:?}");
+        let d = sent("rm -rf /w && sshpass -p Fk9Q-EXAMPLE-ST ssh u@h.example").0.unwrap();
+        assert!(d.incident.excerpt.as_ref().is_some_and(|x| x.text.starts_with("rm -rf /w && sshpass -p [REDACTED:")), "{:?}", d.incident);
         assert!(!serde_json::to_string(&d.incident).unwrap().contains("Fk9Q"));
+        assert!(sent("rm -rf /w").0.is_none());
         // Too large to check.
         let i = h.unchecked(&Who::default(), CliKind::Claude, "post_tool", &OversizedNotice { tool: "Read".into(), ..Default::default() });
         assert_eq!((i.agent_tool.as_deref(), i.excerpt_missing), (Some("Read"), Some(Missing::NotChecked)));

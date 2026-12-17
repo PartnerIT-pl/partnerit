@@ -1,6 +1,7 @@
 //! The application side of agent launches: the tool registry, the launch register, the hook policy and the audit
 //! records. [`crate::server`] puts it on a Unix socket.
 
+use crate::approvals::written;
 use crate::clusters::ClusterKnowledge;
 use crate::hooks::{
     tool_output, tool_use, Basis, Decision, HookEventKind, OutputFilter, PassOutputs, PassPrompts, PreToolPolicy,
@@ -596,6 +597,8 @@ impl Host {
         if let Some(p) = &parsed {
             self.note_directory(&conversation, cli, p);
         }
+        let mut command_secret: Option<partnerit_secrets::Detected> = None;
+        let mut reported = false;
         let decision = match (&parsed, kind) {
             (None, k) => {
                 data.insert("basis".into(), json!("unreadable"));
@@ -608,13 +611,14 @@ impl Host {
             (Some(p), HookEventKind::PreTool) => {
                 let tool = tool_use(p);
                 let pd = self.pre_tool.decide(cli, &tool);
+                let dialect = crate::hooks::line_dialect(&tool);
                 data.insert("tool".into(), json!(tool.tool));
                 if let Some(id) = &tool.call_id {
                     data.insert("call_id".into(), json!(id));
                 }
                 if let Some(cmd) = &tool.command {
-                    // Free text: the audit writer redacts it before it is hashed and written.
-                    data.insert("command".into(), json!(cmd));
+                    // The audit writer knows the text rules only, so the secrets of the drivers' rules are replaced here.
+                    data.insert("command".into(), json!(written(cmd, dialect)));
                 }
                 data.insert("basis".into(), json!(pd.basis.as_str()));
                 match &pd.basis {
@@ -622,7 +626,8 @@ impl Host {
                         data.insert("programs".into(), json!(p));
                     }
                     Basis::CannotTell(r) => {
-                        data.insert("unseen".into(), json!(r));
+                        // The reasons quote the command.
+                        data.insert("unseen".into(), json!(r.iter().map(|r| written(r, dialect)).collect::<Vec<_>>()));
                     }
                     _ => {}
                 }
@@ -633,13 +638,18 @@ impl Host {
                 audit_fields(&secret, &mut data);
                 let denied = secret.decision.clone();
                 self.record_incidents(secret.incidents);
+                // A secret on the line decides nothing; what becomes of the command is known below.
+                command_secret = self.secrets.command(&conversation, &who, cli, &tool);
+                if let Some(d) = &command_secret {
+                    data.insert("command_secret".into(), json!(d.incident.rule));
+                }
                 // The command runs where the CLI is: the event's own `cwd`. A payload without one (none of the captured
                 // payloads lacks it) falls back to the launch's last known directory instead of leaving the hold
                 // unmeasured.
                 let cwd = tool.cwd.clone().or_else(|| self.launches.directory(&conversation));
                 // Before the approval gate: the person is not asked about a command that does not say its cluster.
                 let correction = match (&denied, &pd.decision, &tool.command, self.clusters.get()) {
-                    (None, Decision::Allow, Some(cmd), Some(c)) => c.correct(cmd, crate::hooks::line_dialect(&tool), cwd.as_deref(), &self.launches.scope(&conversation)),
+                    (None, Decision::Allow, Some(cmd), Some(c)) => c.correct(cmd, dialect, cwd.as_deref(), &self.launches.scope(&conversation)),
                     _ => None,
                 };
                 match (denied, &pd.decision, &tool.command, self.approvals.get()) {
@@ -653,7 +663,8 @@ impl Host {
                         Decision::Deny { reason: c.message }
                     }
                     (None, Decision::Allow, Some(cmd), Some(approvals)) => {
-                        self.local_gate(approvals, &conversation, cli, &tool.tool, (cmd, crate::hooks::line_dialect(&tool)), cwd.as_deref(), &mut data).unwrap_or(pd.decision)
+                        let incident = command_secret.as_ref().map(|d| d.incident.id.clone());
+                        self.local_gate(approvals, &conversation, (cmd, dialect), cwd.as_deref(), incident, &mut reported, &mut data).unwrap_or(pd.decision)
                     }
                     _ => pd.decision,
                 }
@@ -702,12 +713,17 @@ impl Host {
             (Some(_), _) => Decision::Allow,
         };
         data.insert("decision".into(), json!(decision.as_str()));
+        let held = data.get("gate").is_some_and(|g| g == "held");
         let recorded = self.audit.append(&ctx, Event::AgentHook { fields: data });
         // Every decision is an audit record: when the record cannot be written, events that fail closed are refused.
         let decision = if recorded.is_err() && kind.fails_closed() {
             Decision::refuse(kind, "Denied by the PartnerIT application: its audit log could not be written.")
         } else {
             decision
+        };
+        let decision = match command_secret {
+            Some(found) => self.command_with_secret(found, reported, held, decision),
+            None => decision,
         };
         self.emit(HostEvent::Hook { conversation: conversation.clone(), kind, decision: decision.as_str() });
         if kind == HookEventKind::SessionStart && parsed.is_some() {
@@ -779,37 +795,60 @@ impl Host {
         }
     }
 
-    /// The approval gate's part of a pre-tool decision; `None` leaves the program rule's decision.
+    /// Records the incident of a shell command with a secret on its line, with what became of the command, and adds the note for
+    /// the agent. The call that repeats a held command belongs to the incident of the hold.
+    fn command_with_secret(&self, found: partnerit_secrets::Detected, reported: bool, held: bool, decision: Decision) -> Decision {
+        use partnerit_secrets::CommandOutcome;
+        let note = partnerit_secrets::secret_note(&found.incident.rule);
+        if !reported {
+            let outcome = match &decision {
+                Decision::Allow => CommandOutcome::Ran,
+                _ if held => CommandOutcome::Held,
+                _ => CommandOutcome::Refused,
+            };
+            let mut found = found.with_outcome(outcome);
+            if outcome == CommandOutcome::Ran {
+                // It ran on the agent's own computer; whether it sent the value anywhere is not known.
+                found.incident.reached.host = partnerit_audit::Reach::Unknown;
+            }
+            self.record_incidents(vec![found]);
+        }
+        match decision {
+            Decision::Allow => Decision::AllowNoted { note },
+            Decision::Deny { reason } => Decision::Deny { reason: format!("{reason}\n{note}") },
+            other => other,
+        }
+    }
+
+    /// The approval gate's part of a pre-tool decision; `None` leaves the program rule's decision. `reported` is set when an
+    /// earlier call with this command made the incident of its secret.
+    #[allow(clippy::too_many_arguments)]
     fn local_gate(
         &self,
         approvals: &Arc<partnerit_approvals::Approvals>,
         conversation: &ConversationId,
-        cli: CliKind,
-        tool: &str,
         (command, dialect): (&str, partnerit_classify::Dialect),
         cwd: Option<&str>,
+        incident: Option<String>,
+        reported: &mut bool,
         data: &mut Map<String, Value>,
     ) -> Option<Decision> {
-        use crate::approvals::{local_gate_on, secret_message, LocalGate};
+        use crate::approvals::{local_gate_on, LocalGate};
         let clusters = || self.clusters.get().map(|c| c.clusters(command, dialect, cwd)).unwrap_or_default();
-        match local_gate_on(approvals, conversation.as_str(), command, dialect, cwd, clusters) {
+        match local_gate_on(approvals, conversation.as_str(), command, dialect, cwd, incident, clusters) {
             LocalGate::Pass => None,
             LocalGate::Approved { approval } => {
+                *reported = true;
                 data.insert("gate".into(), json!("approved"));
                 data.insert("approval".into(), json!(approval));
                 None
             }
-            LocalGate::Held { approval, risks, message } => {
+            LocalGate::Held { approval, risks, message, again } => {
                 data.insert("gate".into(), json!("held"));
                 data.insert("approval".into(), json!(approval));
                 data.insert("risks".into(), json!(risks));
+                *reported = again;
                 Some(Decision::Deny { reason: self.for_agent(message, &self.launches.scope(conversation)) })
-            }
-            LocalGate::Secret { rule } => {
-                data.insert("gate".into(), json!("refused_secret"));
-                data.insert("rule".into(), json!(rule));
-                self.record_incidents(vec![self.secrets.command_refused(&self.who(conversation), cli, tool, command, &rule)]);
-                Some(Decision::Deny { reason: secret_message(&rule) })
             }
             LocalGate::NoOperatorWindow { risks, message } => {
                 data.insert("gate".into(), json!("refused_no_operator_window"));
@@ -910,6 +949,67 @@ mod tests {
             }
         }
         assert_eq!(finished, vec![(Some(STATUS_TOOL.to_string()), true), (None, false)]);
+    }
+
+    /// A secret on the line of a shell command, with every CLI: the decision is the one without it, one incident says what became of
+    /// the command, and neither it nor the records have the value (the writer here redacts nothing by itself).
+    #[tokio::test]
+    async fn a_shell_command_with_a_secret_is_one_incident_with_its_outcome() {
+        use partnerit_secrets::{CommandOutcome, Incident};
+        #[derive(Default)]
+        struct Sink(std::sync::Mutex<Vec<Incident>>);
+        impl IncidentSink for Sink {
+            fn record(&self, i: Incident) {
+                self.0.lock().unwrap().push(i);
+            }
+        }
+        const VALUE: &str = "fake-not-secret-hook-3";
+        for cli in [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode, CliKind::Pi] {
+            let dir = tempfile::tempdir().unwrap();
+            let host = host(dir.path());
+            let sink = Arc::new(Sink::default());
+            host.set_incident_sink(sink.clone());
+            let (approvals, panel) = partnerit_approvals::Approvals::new(host.audit.clone(), partnerit_approvals::Config::new(Arc::new(crate::PassThroughRedactor), None));
+            host.enable_approvals(approvals.into()).unwrap();
+            let launch = host.register_launch(&ConversationId::native("conv-fake-secret-command").unwrap(), cli).unwrap();
+            let ask = |command: String| {
+                let p = match cli {
+                    CliKind::Copilot => json!({"toolName": "bash", "toolArgs": {"command": command}}),
+                    CliKind::OpenCode => json!({"tool_name": "shell", "tool_input": {"command": command}}),
+                    CliKind::Pi => json!({"tool_name": "bash", "tool_input": {"command": command}}),
+                    _ => json!({"tool_name": "Bash", "tool_input": {"command": command}}),
+                };
+                let d = host.handle_hook(launch.hook_key(), cli, "PreToolUse", p.to_string().as_bytes());
+                assert!(!format!("{d:?}").contains(VALUE), "{d:?}");
+                d
+            };
+            let last = || sink.0.lock().unwrap().last().cloned().unwrap();
+            let count = || sink.0.lock().unwrap().len();
+
+            assert!(matches!(ask(format!("docker login -u fake -p {VALUE} registry.example.test; curl -u fake:{VALUE} https://h.example.test/")), Decision::AllowNoted { note } if note.contains("recorded as an incident")));
+            assert_eq!((count(), last().command, last().reached.host), (1, Some(CommandOutcome::Ran), partnerit_audit::Reach::Unknown), "{cli:?}");
+            assert_eq!((last().route, last().who.conversation.as_ref().map(|c| c.as_str().to_string())), (partnerit_secrets::Route::Command, Some("conv-fake-secret-command".into())));
+
+            let risky = || format!("echo {VALUE} | sudo -S rm -rf build");
+            let d = ask(risky());
+            assert!(matches!(&d, Decision::Deny { reason } if reason.contains("approval_wait") && reason.contains("recorded as an incident")), "{d:?}");
+            assert_eq!((count(), last().command), (2, Some(CommandOutcome::Held)));
+            let hold = panel.pending().remove(0);
+            assert_eq!(panel.origin(&hold.id).unwrap().incident.as_deref(), Some(last().id.as_str()));
+            ask(risky());
+            panel.decide(&hold.id, partnerit_approvals::PanelDecision::Approve).unwrap();
+            assert!(matches!(ask(risky()), Decision::AllowNoted { .. }), "approved");
+            assert_eq!(count(), 2, "one command is one incident");
+
+            // Refused for another reason: as without the secret.
+            assert!(matches!(ask(format!("sshpass -p {VALUE} ssh root@h.example.test")), Decision::Deny { reason } if reason.contains("MCP tools")));
+            assert_eq!((count(), last().command, last().reached.host), (3, Some(CommandOutcome::Refused), partnerit_audit::Reach::No));
+            assert!(matches!(ask("echo $PASSWORD".into()), Decision::Allow));
+
+            assert!(!serde_json::to_string(&*sink.0.lock().unwrap()).unwrap().contains(VALUE));
+            let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+            assert!(!log.contains(VALUE) && log.contains("\"command_secret\":"), "{cli:?}: {log}");
+        }
     }
 
     struct FakeClusters;

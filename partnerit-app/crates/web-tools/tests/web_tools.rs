@@ -603,7 +603,7 @@ async fn password_field_is_refused_and_asked_and_the_login_completes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn secrets_on_the_page_are_redacted_and_typed_secrets_refused() {
+async fn secrets_on_the_page_are_redacted_and_typed_secrets_are_incidents() {
     skip_without_browser!();
     let fx = Fx::new().await;
     let a = conv("conversation-a-1111");
@@ -628,15 +628,23 @@ async fn secrets_on_the_page_are_redacted_and_typed_secrets_refused() {
         Err(f) => f,
     };
     assert_eq!(f.kind, "secret_on_page");
-    // Typing a fake secret: refused, with an incident; nothing typed.
+    // Typing a fake secret into a plain field: typed, with one incident, also when the page shows it back.
     fx.ok(fx.m.navigate(&a, None, &fx.c.url("/login")).await);
     let snap = fx.snapshot(&a).await;
     let comment = reference(&snap, "textbox", "Comment");
     let before = fx.incidents.0.lock().unwrap().len();
-    let f = fx.err(fx.m.type_text(&a, None, &comment, &format!("aws_secret_access_key = {SECRET_KEY}"), true, None).await);
-    assert_eq!(f.kind, "blocked_secret", "{}", f.message);
-    assert_eq!(fx.incidents.0.lock().unwrap().len(), before + 1);
-    assert!(!line_with(&fx.snapshot(&a).await, "textbox", "Comment").contains("value="));
+    let v = fx.ok(fx.m.type_text(&a, None, &comment, &format!("aws_secret_access_key = {SECRET_KEY}"), true, None).await);
+    assert!(v["notes"].to_string().contains("recorded as an incident"), "{v}");
+    assert!(line_with(&fx.snapshot(&a).await, "textbox", "Comment").contains("[REDACTED:"));
+    {
+        let inc = fx.incidents.0.lock().unwrap();
+        assert_eq!(inc.len(), before + 1);
+        let i = serde_json::to_value(&inc[before]).unwrap();
+        assert_eq!((i["route"].as_str(), i["command"].as_str()), (Some("command"), Some("ran")), "{i}");
+    }
+    // Emptied again for the picture below.
+    let snap = fx.snapshot(&a).await;
+    fx.ok(fx.m.type_text(&a, None, &reference(&snap, "textbox", "Comment"), "none", true, None).await);
     // A screenshot of a page without one works.
     let (v, png) = fx.m.screenshot(&a, None, None).await.unwrap();
     assert!(png.starts_with(b"\x89PNG"), "{v}");

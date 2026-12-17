@@ -156,13 +156,22 @@ async fn destructive_commands_are_held_measured_decided_and_redeemed_once() {
     err_of(m.keys(&c1, None, &k, Some(ik.as_str())).await, "approval_not_valid");
     assert_eq!(m.run(&c1, None, "echo back", None, None).await.unwrap()["output"].as_str().unwrap().trim(), "back");
 
-    // ---- a secret is refused and never held.
-    let before = panel.pending().len();
-    let f = err_of(m.run(&c1, None, "API_TOKEN=fake-not-secret-gate-0001 rm -rf /tmp/partnerit-gate/s/build", None, None).await, "blocked");
-    assert!(!f.message.contains("fake-not-secret-gate-0001"));
-    assert_eq!(panel.pending().len(), before);
+    // ---- a secret beside the risk changes nothing: held, shown without the value, approved, run; one incident.
+    let before = fx.audit_records("secret_detected").len();
+    let t = "API_TOKEN=fake-not-secret-gate-0001 rm -rf /tmp/partnerit-gate/s/build";
+    let f = err_of(m.run(&c1, None, t, None, None).await, "held_for_approval");
+    assert!(f.message.contains("recorded as an incident") && !f.message.contains("fake-not-secret-gate-0001"), "{}", f.message);
+    let it = id_of(&f);
+    let pending = panel.pending().into_iter().find(|s| s.id == it).unwrap();
+    assert!(pending.command.contains("[REDACTED:") && pending.summary.starts_with(&format!("delete {FILES} files")), "{pending:?}");
+    assert!(!format!("{pending:?}").contains("fake-not-secret-gate-0001"), "{pending:?}");
+    assert!(panel.origin(&it).unwrap().incident.is_some(), "the window finds the value with the incident");
+    assert_eq!(id_of(&err_of(m.run(&c1, None, t, None, None).await, "held_for_approval")), it, "the waiting hold");
+    panel.decide(&it, PanelDecision::Approve).unwrap();
+    m.run(&c1, None, t, None, Some(it.as_str())).await.unwrap();
+    assert!(!exists(&sshd, "/tmp/partnerit-gate/s/build"));
+    assert_eq!(fx.audit_records("secret_detected").len(), before + 1);
     assert!(!fx.audit_text().contains("fake-not-secret-gate-0001"));
-    assert!(exists(&sshd, "/tmp/partnerit-gate/s/build"));
 
     // ---- a server without `base64`: held with "could not be measured", still decidable.
     sshd.exec("mv /usr/bin/base64 /usr/bin/base64.off");

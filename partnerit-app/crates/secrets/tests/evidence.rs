@@ -2,8 +2,8 @@
 
 use partnerit_audit::{Reach, Reached};
 use partnerit_secrets::{
-    command_secret, CommandSecret, CommandShell, Detected, Evidence, Excerpt, Gone, HitGroups, Incident, IncidentSink, IncidentStore, Missing, Occurrence, Origin, Redaction,
-    RedactionContext, Route, SecretFormat, Subject, SubjectKind, Where, Who, MAX_EXCERPT_BYTES, MAX_HELD, MAX_SUBJECT_CHARS,
+    command_secret, CommandShell, Detected, Evidence, Excerpt, Gone, HitGroups, Incident, IncidentSink, IncidentStore, Missing, Occurrence, Origin, Redaction,
+    RedactionContext, Route, Subject, SubjectKind, Where, Who, MAX_EXCERPT_BYTES, MAX_HELD, MAX_SUBJECT_CHARS,
 };
 use time::OffsetDateTime;
 
@@ -168,9 +168,9 @@ fn a_nul_keeps_the_marker_in_its_place_on_the_server() {
 }
 
 #[test]
-fn refused_commands() {
+fn commands() {
     let refused = |c: &str| {
-        let s = command_secret(c, CommandShell::Posix).expect("refused");
+        let s = command_secret(c, CommandShell::Posix).expect("a secret");
         Detected::from_command(&s, c, None, occurrence("i"))
     };
     // The rule says where the value is.
@@ -180,8 +180,14 @@ fn refused_commands() {
     assert!(e.expose() == format!("deploy {t} --to prod") && t.ends_with(&valued(&e)));
     let x = d.incident.excerpt.expect("an excerpt");
     assert_eq!((x.text.as_str(), marked(&x).as_str()), ("deploy ghp_[REDACTED:github-token:1] --to prod", "[REDACTED:github-token:1]"));
-    // The rule knows only that there is one: the person sees the command, nothing is stored of it.
-    let c = "sshpass -p Fk9Q-EXAMPLE-ST ssh u@h.example";
+    // A driver's rule, whose value this crate finds again.
+    let d = refused("sshpass -p Fk9Q-EXAMPLE-ST ssh u@h.example");
+    assert!(d.incident.rule.starts_with("posix."), "{}", d.incident.rule);
+    assert_eq!(valued(d.evidence.as_ref().unwrap()), "Fk9Q-EXAMPLE-ST");
+    let x = d.incident.excerpt.expect("an excerpt");
+    assert!(x.text.starts_with("sshpass -p [REDACTED:") && x.text.ends_with(" ssh u@h.example"), "{}", x.text);
+    // The place is not known: the person sees the command, nothing is stored of it.
+    let c = "sshpass $OPTS -p Fk9Q-EXAMPLE-ST ssh u@h.example";
     let d = refused(c);
     assert!(d.incident.rule.starts_with("posix."), "{}", d.incident.rule);
     assert_eq!((d.incident.excerpt, d.incident.excerpt_missing), (None, Some(Missing::NoRange)));
@@ -193,14 +199,19 @@ fn refused_commands() {
     assert!(d.incident.rule.starts_with("posix."), "{}", d.incident.rule);
     assert_eq!((d.incident.excerpt.unwrap().text.as_str(), d.incident.excerpt_missing), ("export TOKEN=[REDACTED:github-token:1]; deploy", None));
     assert!(t.ends_with(&valued(&d.evidence.unwrap())));
-    // With a second secret that only the command rule knows, the rest is not safe.
+    // A second secret is replaced too; where its place is not known, the rest is not safe.
     let d = refused(&format!("export TOKEN={t}; sshpass -p Fk9Q-EXAMPLE-ST ssh u@h.example"));
+    assert!(!d.incident.excerpt.expect("an excerpt").text.contains("Fk9Q"));
+    let d = refused(&format!("export TOKEN={t}; sshpass $OPTS -p Fk9Q-EXAMPLE-ST ssh u@h.example"));
     assert_eq!((d.incident.excerpt, d.incident.excerpt_missing), (None, Some(Missing::NoRange)));
-    // A place in the command that only a rule for commands names: the whole argument is replaced.
-    let c = "run QUJDREVGR0hJSktMTU5PUA== then stop";
-    let s = CommandSecret { rule: "posix.secret.fake".into(), kind: "credential".into(), range: Some(4..28), format: SecretFormat::Unknown };
-    let x = Detected::from_command(&s, c, None, occurrence("i")).incident.excerpt.expect("an excerpt");
-    assert_eq!((x.text.as_str(), marked(&x).as_str()), ("run [REDACTED:credential:1] then stop", "[REDACTED:credential:1]"));
+    // An encoded command is one value: the whole argument is replaced. (It says `$p = ConvertTo-SecureString 'Fk9Q-EXAMPLE-ST' -AsPlainText -Force`.)
+    let encoded = "JABwACAAPQAgAEMAbwBuAHYAZQByAHQAVABvAC0AUwBlAGMAdQByAGUAUwB0AHIAaQBuAGcAIAAnAEYAawA5AFEALQBFAFgAQQBNAFAATABFAC0AUwBUACcAIAAtAEEAcwBQAGwAYQBpAG4AVABlAHgAdAAgAC0ARgBvAHIAYwBlAA==";
+    let c = format!("powershell -EncodedCommand {encoded}");
+    let s = command_secret(&c, CommandShell::PowerShell).expect("a secret");
+    let x = Detected::from_command(&s, &c, None, occurrence("i")).incident.excerpt.expect("an excerpt");
+    // A marker from an earlier result is no secret, although `-token:` can be a parameter.
+    assert_eq!(command_secret("echo ghp_[REDACTED:github-token:1]; Get-Service x", CommandShell::PowerShell), None);
+    assert!(x.text.starts_with("powershell -EncodedCommand [REDACTED:") && x.text.ends_with(']'), "{}", x.text);
 }
 
 #[test]
@@ -208,7 +219,8 @@ fn a_subject_is_redacted_bounded_and_left_out_where_it_is_not_safe() {
     let t = one();
     let s = Subject::new(SubjectKind::Command, &format!("curl -d @{t} https://h.example")).unwrap();
     assert!(!s.text.contains(&t[4..]) && s.text.contains("[REDACTED:github-token:1]"));
-    assert_eq!(Subject::new(SubjectKind::Command, "sshpass -p Fk9Q-EXAMPLE-ST ssh u@h.example"), None, "the rule does not say where the value is");
+    assert!(!Subject::new(SubjectKind::Command, "sshpass -p Fk9Q-EXAMPLE-ST ssh u@h.example").unwrap().text.contains("Fk9Q"));
+    assert_eq!(Subject::new(SubjectKind::Command, "sshpass $OPTS -p Fk9Q-EXAMPLE-ST ssh u@h.example"), None, "the rule does not say where the value is");
     assert_eq!(Subject::new(SubjectKind::File, "  "), None);
     let long = Subject::new(SubjectKind::File, &"ż/".repeat(MAX_SUBJECT_CHARS)).unwrap();
     assert!(long.text.chars().count() == MAX_SUBJECT_CHARS && long.text.ends_with('…'));
@@ -233,7 +245,7 @@ fn records_of_earlier_and_later_versions_load() {
     let mut v = serde_json::to_value(first(&one()).incident).unwrap();
     v["excerpt_missing"] = "a_reason_of_the_future".into();
     assert_eq!(serde_json::from_value::<Incident>(v.clone()).unwrap().excerpt_missing, Some(Missing::Other));
-    for k in ["excerpt", "excerpt_missing", "subject", "agent_tool"] {
+    for k in ["excerpt", "excerpt_missing", "subject", "agent_tool", "command"] {
         v.as_object_mut().unwrap().remove(k);
     }
     let dir = tempfile::tempdir().unwrap();

@@ -380,11 +380,14 @@ pub(crate) async fn cmd_vnc_cases(o: Opts) -> R<()> {
     let incidents_before = std::fs::read_to_string(o.state.join("incidents.jsonl")).unwrap_or_default().lines().count();
     let v = k.call("secret-type", &c1, "tmux_vnc_type", json!({"text": format!("echo {token}\n")})).await;
     let l = k.call("secret-label", &c1, "tmux_vnc_click", json!({"x": 400, "y": 300, "label": format!("token {token}")})).await;
+    let b = k.call("secret-bare", &c1, "tmux_vnc_type", json!({"text": token.clone()})).await;
     let incidents_after = std::fs::read_to_string(o.state.join("incidents.jsonl")).unwrap_or_default().lines().count();
     k.check(
-        "secret: refused by rule in typed text and a click label, with incidents",
-        [&v, &l].iter().all(|x| err_kind(x) == "blocked_secret" && x["exit_code"] == 6) && v["rule"].as_str().is_some() && incidents_after >= incidents_before + 2,
-        json!({"type": v["rule"], "label": l["rule"], "incidents": [incidents_before, incidents_after]}),
+        "secret: typed in a command and given as a click label with a note, refused when nothing else is typed; one incident each",
+        [&v, &l].iter().all(|x| err_kind(x).is_empty() && x["notes"].to_string().contains("recorded as an incident"))
+            && err_kind(&b) == "blocked_secret" && b["exit_code"] == 6 && b["rule"].as_str().is_some()
+            && incidents_after == incidents_before + 3,
+        json!({"type": v["notes"], "label": l["notes"], "bare": b["rule"], "incidents": [incidents_before, incidents_after]}),
     );
 
     // ---- a second conversation

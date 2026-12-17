@@ -33,7 +33,7 @@ use partnerit_classify::SecretOutput;
 use partnerit_secrets::{incident_id, CorrelationKey, Detected, HitGroups, Occurrence, Origin, Redaction, Route};
 use serde_json::Value;
 
-pub(crate) use partnerit_tool_common::shield::{cut_redacted, origin, subject, CallInfo, ShieldCtx, SinkSlot, ToolFail, CALL, TOOL_RESULT_REACH};
+pub(crate) use partnerit_tool_common::shield::{cut_redacted, subject, CallInfo, ShieldCtx, SinkSlot, ToolFail, CALL, TOOL_RESULT_REACH};
 
 /// Extra log lines read above the asked window: a 4096-bit RSA key in PEM or OpenSSH form is about 50 lines, so its
 /// `BEGIN` line is inside the lead when the window starts in its body. A block that starts further up is not seen

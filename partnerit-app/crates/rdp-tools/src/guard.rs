@@ -2,10 +2,9 @@
 //! `cmd_key` of `rdp.sh`, through `partnerit-classify`, plus the secret rules of `partnerit-secrets`.
 //!
 //! What is refused (nothing is sent, the refusal is recorded in the audit log):
-//! - `exec`, `type`: a credential (the driver's PowerShell secret patterns, and since work package 6.2 the text rules
-//!   of `partnerit-secrets`: a pasted key, token or JWT). Always, with or without approval. Only the rule's identifier is
-//!   recorded, and the refusal is an incident (route `command`);
-//! - `put`: the same secret rules on the file's content (the original copied any file; see the manager);
+//! - `type`: text that is nothing but a credential ([`shared::bare_secret`]): it can be meant for a password field;
+//! - `put`: a credential in the file's content (the driver's PowerShell secret patterns and the text rules of `partnerit-secrets`), an
+//!   incident of the route `command` (the original copied any file; see the manager);
 //! - `exec`, `type`: a destructive PowerShell command (`DESTRUCTIVE_PATTERNS`, removal with `-Recurse`/`-Force` on an
 //!   absolute path or behind a pipe) or one the blast-radius classifier marks as risky (`psClassify`), unless the user
 //!   approved exactly this call;
@@ -16,19 +15,18 @@
 //! - there is no `force`: in the original those calls passed with `--force`, and blast-radius held every forced call
 //!   for the human's approval (`assessRdp`). Here the approval id is the only way through;
 //! - a refusal message names the rule, never the text;
-//! - a secret the driver's patterns do not know is refused too (the original typed it).
+//! - a command or typed text with a secret in it is not refused (owner's decision, 2026-12-17): it is judged as if the secret
+//!   were not there, and one incident records it. `guard_ps` refused it.
 //!
 //! The decisions themselves moved to `partnerit-desktop-tools` (`partnerit_desktop_tools::guard`) in work package 3.2, so the VNC
 //! tools use the same code; this module keeps the RDP choices (PowerShell rules only) and the RDP-only checks.
 
 use partnerit_classify::guard::{assess_powershell, Assessment, Refusal};
 use partnerit_desktop_tools::guard as shared;
-use partnerit_secrets::{command_secret, CommandShell, Detected};
+use partnerit_secrets::CommandSecret;
 use serde_json::{Map, Value};
 
-use crate::audit::RdpCtx;
-
-pub use partnerit_desktop_tools::guard::{decide_powershell, Block, COMMAND_REACH};
+pub use partnerit_desktop_tools::guard::{decide_keys, decide_label, decide_powershell, Block};
 
 /// The risks of a destructive PowerShell text as the gate measures them (the original held it only with `--force`;
 /// its risks come from the forced assessment).
@@ -43,24 +41,19 @@ pub fn powershell_risks(text: &str) -> (bool, Vec<partnerit_classify::PsRisk>) {
     }
 }
 
-/// The key check of `cmd_key` (`alt+F4`, `ctrl+alt+Delete`, `super+l`); a secret typed as key names is refused too.
-pub fn decide_keys(keys: &[String]) -> Option<Block> {
-    shared::decide_keys(keys, shared::POWERSHELL)
+/// The secret in a text for the session: of the driver's PowerShell rules or the text rules.
+pub fn secret_in(text: &str) -> Option<CommandSecret> {
+    shared::secret_in(text, shared::POWERSHELL)
 }
 
-/// `guard_label` for `click`.
-pub fn decide_label(label: &str) -> Option<Block> {
-    shared::decide_label(label, shared::POWERSHELL)
+/// [`shared::written`] with the PowerShell rules.
+pub fn written(text: &str) -> String {
+    shared::written(text, shared::POWERSHELL)
 }
 
-/// The secret check of a file's content for `put`: the rule, when a secret was found.
-pub fn content_secret(text: &str) -> Option<String> {
-    command_secret(text, CommandShell::PowerShell).map(|c| c.rule).or_else(|| partnerit_secrets::scan(text).first().map(|h| h.rule().id().to_string()))
-}
-
-/// The incident of a refused text (`field`: `command`, `text`, `keys`, `label`, `content`).
-pub(crate) fn command_incident(ctx: &RdpCtx, rule: &str, text: &str, field: &str, tool: &str) -> Detected {
-    shared::command_incident(ctx, rule, text, field, tool, shared::POWERSHELL)
+/// The decision about typed text.
+pub fn decide_typed(text: &str) -> Option<Block> {
+    shared::bare_secret(text, shared::POWERSHELL).or_else(|| decide_powershell(text))
 }
 
 /// The audit summary of a tool's arguments (`partnerit_mcp::ArgSummary`): coordinates, key names and labels as they are;
@@ -68,7 +61,7 @@ pub(crate) fn command_incident(ctx: &RdpCtx, rule: &str, text: &str, field: &str
 /// SSH tools record commands, but replaced by the rule when the guard finds a secret in it; a file's content only as
 /// its size.
 pub fn summarise_args(args: &Map<String, Value>) -> String {
-    shared::summarise_args(args, &decide_powershell, shared::POWERSHELL)
+    shared::summarise_args(args, shared::POWERSHELL)
 }
 
 #[cfg(test)]
@@ -90,8 +83,16 @@ mod tests {
         assert!(matches!(decide_powershell("echo stop-service partnerit-demo > /tmp/partnerit-rdp/held.txt"), Some(Block::NeedsApproval { .. })));
         let (forced, risks) = powershell_risks("Stop-Service partnerit-demo");
         assert!(forced || !risks.is_empty());
-        assert!(matches!(decide_powershell(&format!("echo {}", fake_token())), Some(Block::Secret(_))));
-        assert!(matches!(decide_powershell("net user admin Fake-Pass-1"), Some(Block::Secret(_))));
+        // A secret changes no decision, hides no other reason and is in no copy.
+        for c in [format!("echo {}", fake_token()), "net user admin Fake-Pass-1".to_string()] {
+            assert_eq!(decide_typed(&c), None, "{c}");
+            let risky = format!("{c}; Stop-Service partnerit-demo");
+            assert!(matches!(decide_powershell(&risky), Some(Block::NeedsApproval { rule: Some(_), .. })), "{risky}");
+            assert!(!powershell_risks(&risky).1.is_empty(), "measured as without the secret");
+            assert!(secret_in(&risky).is_some());
+            assert_eq!(secret_in(&written(&risky)), None, "{}", written(&risky));
+        }
+        assert!(matches!(decide_typed(&fake_token()), Some(Block::Secret(_))), "nothing but a secret can be meant for a password field");
         // The allow list: -WhatIf.
         assert_eq!(decide_powershell("Stop-Service partnerit-demo -WhatIf"), None);
     }
@@ -125,7 +126,7 @@ mod tests {
         c.insert("command".into(), json!("Get-Date"));
         c.insert("content".into(), json!("abc"));
         assert_eq!(summarise_args(&c), r#"{"command":"Get-Date","content":"[3 bytes]"}"#);
-        assert!(content_secret(&format!("token: {t}\n")).is_some());
-        assert_eq!(content_secret("plain text\n"), None);
+        assert!(secret_in(&format!("token: {t}\n")).is_some());
+        assert_eq!(secret_in("plain text\n"), None);
     }
 }

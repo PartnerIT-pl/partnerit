@@ -349,8 +349,8 @@ pub fn ps_log_name(created: time::OffsetDateTime) -> String {
 /// One entry of the PowerShell log: `===== <time> | <owner8> | exec <id> | rc=<rc> =====`, `PS> <command>`, the
 /// output, an empty line.
 ///
-/// The command is kept as the agent sent it (decision for job-yd4.9 (5)). A command in which the guard recognises a
-/// secret is refused before it is sent, so it never gets here. A secret split across several commands (`$t = 'ghp_…'`,
+/// The command is given with its secrets replaced (`guard::written`), like the output: since 2026-12-17 a command with a secret
+/// runs, and the log is a file. A secret split across several commands (`$t = 'ghp_…'`,
 /// then `$t += '…'`) is recognised in none of them and stays in the log in parts, as it went to the session in parts.
 /// Rewriting the log cannot help: the parts are ordinary text one by one, and the log is the user's faithful record
 /// of what ran. What limits the exposure: the log lives in the session's private drive directory (mode 0700, removed

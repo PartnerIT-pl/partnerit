@@ -134,7 +134,7 @@ def check(name, st, args):
         log = (st / "audit.jsonl").read_text(errors="replace")
         inc = (st / "incidents.jsonl").read_text(errors="replace") if (st / "incidents.jsonl").exists() else ""
         say(f"aws rule detections {[(d.get('field'), d.get('route')) for d in recs]}; key in the audit log: {SECRET_KEY in log}; in incidents: {SECRET_KEY in inc}")
-        # A page's text is redacted before the model (tool_result), typed text is refused (command).
+        # A page's text is redacted before the model (tool_result), typed text is an incident (command).
         return ({"snapshot", "text"} <= {d.get("field") for d in recs} and {"tool_result", "command"} <= {d.get("route") for d in recs}
                 and SECRET_KEY not in log and SECRET_KEY not in inc)
     if name == "no-secret":

@@ -6,7 +6,7 @@
 //! - [`manager::WebManager`]: sessions by name, a fresh browser profile each (removed at the end), the lease, the
 //!   questions ([`responder::WebResponder`]), the gate, pause by the user, ending.
 //! - [`tools::register_tools`]: the tools on a `partnerit-mcp` registry. No tool runs a script in the page.
-//! - [`guard`]: what is refused or held (typed secrets, destructive labels, dangerous keys).
+//! - [`guard`]: what is refused or held (destructive text and labels, dangerous keys) and where a typed secret is seen.
 //! - [`ctx`]: the session's audit context; its documentation lists the audit kinds of the web path. The context,
 //!   the leases and the redaction of results are the desktop tools' (`partnerit-desktop-tools`, job-jmb).
 //! - [`certs`]: the file of known web certificates (origin and fingerprint).

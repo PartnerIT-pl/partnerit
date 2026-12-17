@@ -32,7 +32,10 @@ use partnerit_desktop_tools::{code, now_ms, shown, valid_session_name, Fail};
 use partnerit_gate::report::{Note, Outcome, Report, Section, UnmeasuredAction};
 use partnerit_identity::ConversationId;
 use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
-use partnerit_secrets::{IncidentSink, SecretFormat};
+use partnerit_desktop_tools::gate::SecretCall;
+use partnerit_desktop_tools::guard::{written, ANY_SHELL};
+use partnerit_secrets::IncidentSink;
+use partnerit_tool_common::command::{asks_for_password, refused, Sent};
 use partnerit_web::{
     origin_and_path, origin_of, ElementInfo, KeyPress, LaunchOptions, Navigated, OptionChoice, SessionEvent, SessionOptions, SweepReport, UserInput,
     WebError, WebSession,
@@ -302,6 +305,8 @@ struct GateCall<'a> {
     origin: String,
     tab: String,
     element: Option<(String, String)>,
+    /// The secret in `text`.
+    secret: Option<&'a SecretCall>,
 }
 
 /// What `tmux_web_wait` waits for.
@@ -1531,8 +1536,10 @@ impl WebManager {
     // ---- the approval gate
 
     fn refuse_secret(&self, s: &Session, who: &ConversationId, call: &GateCall<'_>, rule: &str) -> Fail {
-        let secret = guard::text_secret(call.text).filter(|c| c.rule == rule).unwrap_or(partnerit_secrets::CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None, format: SecretFormat::Unknown });
-        self.incidents.record(guard::text_incident(&s.ctx, &secret, call.text, call.field, &format!("tmux_web_{}", call.tool)));
+        // With `call.secret` the call's own incident says it was refused.
+        if let (None, Some(secret)) = (call.secret, guard::text_secret(call.text)) {
+            refused(&*s.ctx, &self.incidents, Sent { tool: &format!("tmux_web_{}", call.tool), field: call.field, text: call.text, who: Some(who), approved: false }, &secret);
+        }
         record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "web_input_blocked", json!({"tool": call.tool, "category": "secret", "rule": rule}));
         Fail::new(
             code::BLOCKED,
@@ -1554,7 +1561,7 @@ impl WebManager {
     }
 
     /// The guard and the approval gate for one call, after the lease and before anything is done (as the RDP tools'
-    /// gate). A secret is refused whatever the approval says. With `approval`, it is redeemed for exactly this call
+    /// gate). A secret where none may go is refused whatever the approval says. With `approval`, it is redeemed for exactly this call
     /// (tool, origin, element, what is done), conversation and session, and only while nothing else was done in the
     /// session (by an agent or the user) and it is not paused. Without it, a call that needs approval is held with a
     /// picture of the element, and returned as `held_for_approval`.
@@ -1591,8 +1598,12 @@ impl WebManager {
             )).with("session", json!(s.name())));
         };
         if let Some(st) = a.existing(&call.exact, who.as_str(), Some(&key)) {
+            if let Some(w) = call.secret {
+                w.held(true);
+            }
             return Err(self.held_fail(s, call, &st));
         }
+        // The text the agent types stands in it with its secrets replaced already (`type_text`).
         let display = a.redact(&call.display);
         let label = a.redact(&call.label);
         let report = Report {
@@ -1607,7 +1618,7 @@ impl WebManager {
             }],
         };
         let sends = s.ctx.sends();
-        let spec = HoldSpec { display, exact: call.exact.clone(), conversation: who.as_str().to_string(), session: Some(key), origin: format!("web {}", call.tool), forced: rule.is_some(), rule, risks };
+        let spec = HoldSpec { display, exact: call.exact.clone(), conversation: who.as_str().to_string(), session: Some(key), origin: format!("web {}", call.tool), forced: rule.is_some(), rule, risks, incident: call.secret.and_then(|w| w.incident_id()) };
         // The picture is taken before the hold is announced, so the approval panel finds it at once (job-1re). The
         // application's own read: not counted as input.
         let picture = match &call.picture {
@@ -1617,6 +1628,9 @@ impl WebManager {
         let mut pictures = self.pictures.lock().unwrap_or_else(|p| p.into_inner());
         match a.hold(&spec, report) {
             Ok(st) => {
+                if let Some(w) = call.secret {
+                    w.held(false);
+                }
                 let id = st.id.as_str().to_string();
                 self.markers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), sends);
                 if let Some(png) = picture {
@@ -1862,6 +1876,7 @@ impl WebManager {
                 origin: origin.clone(),
                 tab: el.tab.clone(),
                 element: Some((el.role.clone(), el.name.clone())),
+                secret: None,
             };
             let _g = self.gated(&s, who, &call, guard::decide_label(&el.name), approval).await?;
             self.not_paused(&s)?;
@@ -1877,11 +1892,11 @@ impl WebManager {
     }
 
     /// `tmux_web_type`: text into a field (`clear` replaces what is there). A password or one-time-code field is refused
-    /// and the user is asked instead; a secret in the text is refused with an incident; text a shell would run
-    /// destructively is held.
+    /// and the user is asked instead; a secret in the text is an incident; text a shell would run destructively is held.
     pub async fn type_text(&self, who: &ConversationId, name: Option<&str>, reference: &str, text: &str, clear: bool, approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let sh = self.shield(&s, who, "tmux_web_type");
+        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, "tmux_web_type", "text", text, approval, ANY_SHELL);
         let r = async {
             let t = self.lease(&s, who, self.settings.question_timeout + Duration::from_secs(60))?;
             self.alive(&s, Some(who))?;
@@ -1897,18 +1912,23 @@ impl WebManager {
                 field: "text",
                 text,
                 exact: exact("type", &origin, Some(&el), &format!("{clear}\n{text}")),
-                display: format!("type {} into {} on {}", serde_json::to_string(text).unwrap_or_default(), describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
+                display: format!("type {} into {} on {}", serde_json::to_string(&written(text, ANY_SHELL)).unwrap_or_default(), describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
                 picture: Some(reference.to_string()),
                 action: UnmeasuredAction::TypeIntoWebPage,
                 label: el.name.clone(),
                 origin: origin.clone(),
                 tab: el.tab.clone(),
                 element: Some((el.role.clone(), el.name.clone())),
+                secret: secret.as_ref(),
             };
             let _g = self.gated(&s, who, &call, guard::decide_text(text), approval).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
-            let out = match s.web.type_text(reference, text, clear).await {
+            let typed = s.web.type_text(reference, text, clear).await;
+            if let (Some(w), false) = (&secret, matches!(typed, Err(WebError::RefusedField(_)))) {
+                w.ran();
+            }
+            let out = match typed {
                 Err(WebError::RefusedField(_)) => {
                     // It became a password field while this call waited. The question must not hold the session.
                     drop(_g);
@@ -1922,6 +1942,7 @@ impl WebManager {
             Ok(v)
         }
         .await;
+        let r = SecretCall::answer(secret, r);
         self.done(sh, r)
     }
 
@@ -1960,6 +1981,7 @@ impl WebManager {
                 origin: origin.clone(),
                 tab: el.tab.clone(),
                 element: Some((el.role.clone(), el.name.clone())),
+                secret: None,
             };
             let _g = self.gated(&s, who, &call, guard::decide_label(&opt.label), approval).await?;
             self.not_paused(&s)?;
@@ -2052,6 +2074,7 @@ impl WebManager {
                 origin: origin.clone(),
                 tab: tab.clone(),
                 element: target.as_ref().map(|e| (e.role.clone(), e.name.clone())),
+                secret: None,
             };
             let _g = self.gated(&s, who, &call, block, approval).await?;
             self.not_paused(&s)?;
@@ -2078,6 +2101,7 @@ impl WebManager {
     pub async fn dialog(&self, who: &ConversationId, name: Option<&str>, accept: bool, text: Option<&str>, approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let sh = self.shield(&s, who, "tmux_web_dialog");
+        let secret = text.filter(|_| accept).and_then(|text| partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, "tmux_web_dialog", "prompt_text", text, approval, ANY_SHELL));
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(60))?;
             self.alive(&s, Some(who))?;
@@ -2089,7 +2113,11 @@ impl WebManager {
             let mut block = None;
             if accept {
                 if let Some(t) = text {
-                    block = guard::decide_text(t);
+                    // A script dialog has no password field to recognise; its question says what it wants.
+                    block = match &secret {
+                        Some(w) if asks_for_password(&d.message) => Some(Block::Secret(w.rule().to_string())),
+                        _ => guard::decide_text(t),
+                    };
                 }
                 if block.is_none() && matches!(d.kind.as_str(), "confirm" | "beforeunload") {
                     block = guard::decide_label(&d.message);
@@ -2108,10 +2136,14 @@ impl WebManager {
                 origin: origin.clone(),
                 tab: tab.clone(),
                 element: None,
+                secret: secret.as_ref(),
             };
             let _g = self.gated(&s, who, &call, block, approval).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
+            if let (Some(w), Some(_)) = (&secret, text) {
+                w.ran();
+            }
             s.web.answer_dialog(&tab, accept, text).map_err(|e| self.fail(&s, e))?;
             record(&self.audit, &s.ctx, "web_dialog", json!({"kind": d.kind, "outcome": if accept { "accepted" } else { "dismissed" }, "by": "agent", "text_length": text.map(|t| t.chars().count())}));
             let mut v = json!({"dialog": d.kind, "answer": answer});
@@ -2119,6 +2151,7 @@ impl WebManager {
             Ok(v)
         }
         .await;
+        let r = SecretCall::answer(secret, r);
         self.done(sh, r)
     }
 
@@ -2213,6 +2246,7 @@ impl WebManager {
                     origin: s.ctx.host(),
                     tab: s.current_tab(),
                     element: None,
+                    secret: None,
                 };
                 return Err(self.refuse_secret(&s, who, &call, &secret.rule));
             }

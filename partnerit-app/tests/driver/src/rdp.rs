@@ -450,11 +450,17 @@ pub(crate) async fn cmd_rdp_cases(o: Opts) -> R<()> {
     // ---- secrets
     let v = k.call("secret-type", &c1, "tmux_rdp_type", json!({"text": format!("echo {token}")})).await;
     let e = k.call("secret-exec", &c1, "tmux_rdp_exec", json!({"command": format!("Write-Output {token}")})).await;
+    let b = k.call("secret-bare", &c1, "tmux_rdp_type", json!({"text": token.clone()})).await;
     let p = k.call("secret-put", &c1, "tmux_rdp_put", json!({"file": "x.txt", "content": format!("token={token}\n")})).await;
     k.check(
-        "secret: refused by rule in type, exec and put",
-        [&v, &e, &p].iter().all(|x| err_kind(x) == "blocked_secret" && x["exit_code"] == 6) && v["rule"].as_str().is_some(),
-        json!({"type": v["rule"], "exec": e["rule"], "put": p["error"]}),
+        "secret: a command with one is typed and run with a note, and the result has no value",
+        [&v, &e].iter().all(|x| err_kind(x).is_empty() && x["notes"].to_string().contains("recorded as an incident") && !x.to_string().contains(&token)),
+        json!({"type": v["notes"], "exec": e["notes"]}),
+    );
+    k.check(
+        "secret: refused by rule when nothing else is typed (it can be a password field) and in a file's content",
+        [&b, &p].iter().all(|x| err_kind(x) == "blocked_secret" && x["exit_code"] == 6) && b["rule"].as_str().is_some(),
+        json!({"bare": b["rule"], "put": p["error"]}),
     );
 
     // ---- the worker: exec, redaction, log, a held exec, time limit, a busy worker

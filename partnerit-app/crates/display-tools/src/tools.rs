@@ -50,7 +50,7 @@ where
 /// The audit summary of a call's arguments: coordinates, key names, the command, the length of typed text (withheld
 /// with the rule when it holds a secret). Typed text and commands are checked as a POSIX and a PowerShell command line.
 pub fn summarise_args(args: &Map<String, Value>) -> String {
-    guard::summarise_args(args, &guard::decide_typed_any, ANY_SHELL)
+    guard::summarise_args(args, ANY_SHELL)
 }
 
 /// Registers the tools on `registry`. Each call writes one audit record with the summary of its arguments
@@ -77,7 +77,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<
     reg(
         "tmux_display_run",
         Reach::NoTarget,
-        "Start a program with a graphical interface in this conversation's display session. `command` is a command line of the core's shell, for example `xterm` or `python3 app.py`; it runs in a terminal of the application that the user sees (what the program prints is shown there, not returned here) with the display's variables, so its window appears in the display session; add `&` or use a program that detaches only when you want to keep the terminal free. The command is checked like text typed into a terminal: a secret on the command line is refused, a destructive or risky command is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`). Opens the display session when it is not open yet. The result says whether the terminal's program ended at once (a program that is not installed ends with exit code 127); take a screenshot to see the window. The program ends with the display session.",
+        "Start a program with a graphical interface in this conversation's display session. `command` is a command line of the core's shell, for example `xterm` or `python3 app.py`; it runs in a terminal of the application that the user sees (what the program prints is shown there, not returned here) with the display's variables, so its window appears in the display session; add `&` or use a program that detaches only when you want to keep the terminal free. The command is checked like text typed into a terminal: a destructive or risky command is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`). Keep passwords and other secrets off the command line (let the program read a file or a variable the user prepared): a command with one is recorded as an incident. Opens the display session when it is not open yet. The result says whether the terminal's program ended at once (a program that is not installed ends with exit code 127); take a screenshot to see the window. The program ends with the display session.",
         schema(json!({"command": {"type": "string", "description": "The command line to start"}, "approval": approval_prop()}), &["command"]),
         handler(mgr, |m, c, a| async move {
             let command = need(&a, "command")?.to_string();
@@ -140,7 +140,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<
     reg(
         "tmux_display_type",
         Reach::NoTarget,
-        "Type text into the focused window of the display session (Unicode, independent of the keyboard layout). Newline characters press Enter, so a line ending in a newline runs in a terminal; click the window first. Calls of this conversation run one at a time, in no fixed order when sent in parallel: send a click, the text and a key one after another, each after the previous result. Never type a password or another secret: it is refused; the user types credentials in the application's view of the display session. Text that looks like a destructive command is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`).",
+        "Type text into the focused window of the display session (Unicode, independent of the keyboard layout). Newline characters press Enter, so a line ending in a newline runs in a terminal; click the window first. Calls of this conversation run one at a time, in no fixed order when sent in parallel: send a click, the text and a key one after another, each after the previous result. Never type a password or another secret: the user types credentials in the application's view of the display session, and a secret you type is recorded as an incident. Text that looks like a destructive command is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`).",
         schema(json!({"text": {"type": "string"}, "approval": approval_prop()}), &["text"]),
         handler(mgr, |m, c, a| async move {
             let text = a.get("text").and_then(Value::as_str).unwrap_or_default().to_string();

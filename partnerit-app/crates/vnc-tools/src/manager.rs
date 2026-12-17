@@ -25,7 +25,7 @@ use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
 use partnerit_approvals::Approvals;
 use partnerit_audit::{Event, Writer};
 use partnerit_desktop_tools::ctx::{event, record, record_with};
-use partnerit_desktop_tools::gate::{Gate, GateCall};
+use partnerit_desktop_tools::gate::{Gate, GateCall, SecretCall};
 use partnerit_desktop_tools::grid::{self, Region};
 use partnerit_desktop_tools::guard::{self, Block, ANY_SHELL};
 use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
@@ -1142,6 +1142,7 @@ impl VncManager {
             "type" => "tmux_vnc_type",
             _ => "tmux_vnc_key",
         });
+        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_vnc_{tool}"), field, text, approval, ANY_SHELL);
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
@@ -1150,9 +1151,9 @@ impl VncManager {
             let g = self.action_for_gate(&s, &block, approval).await?;
             // The human may have taken control while this call waited.
             self.not_paused(&s)?;
-            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text, approval, what: "typed or clicked" };
+            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text, approval, what: "typed or clicked", shells: ANY_SHELL, secret: secret.as_ref() };
             let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
-            self.gate.gui(&self.audit, &self.incidents, &call, block, ANY_SHELL, || s.paused(), Some(s.server()), age, &mut sh).await?;
+            self.gate.gui(&self.audit, &call, block, || s.paused(), Some(s.server()), age, &mut sh).await?;
             // Only reached without a lock when the gate let a call through that `action_for_gate` expected it to hold,
             // which it does not do; taken here then, as before.
             let _g = match g {
@@ -1160,6 +1161,9 @@ impl VncManager {
                 None => self.action(&s).await?,
             };
             s.ctx.note_send();
+            if let Some(w) = &secret {
+                w.ran();
+            }
             let mut v = send(s.clone()).await.map_err(|e| self.input_fail(&s, e))?;
             v["session"] = json!(s.name());
             if let Some(id) = approval {
@@ -1171,6 +1175,7 @@ impl VncManager {
             Ok(v)
         }
         .await;
+        let r = SecretCall::answer(secret, r);
         self.done(sh, r)
     }
 
@@ -1197,7 +1202,7 @@ impl VncManager {
             other => return Err(Fail::usage(format!("button must be left, right, middle or double (got '{}')", shown(other)))),
         };
         let label = label.unwrap_or_default().to_string();
-        let block = guard::decide_label(&label, ANY_SHELL);
+        let block = guard::decide_label(&label);
         let text = format!("{x} {y} {button} {label}");
         self.input(who, Some(&s.name()), "click", "label", &text, block, approval, move |s| async move {
             s.vnc.mouse_move(x, y).await?;
@@ -1247,7 +1252,7 @@ impl VncManager {
         if let Some(c) = text.chars().find(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r')) {
             return Err(Fail::usage(format!("the text holds a control character (U+{:04X}) that cannot be typed; for keys use tmux_vnc_key", c as u32)));
         }
-        let block = guard::decide_typed_any(text);
+        let block = guard::bare_secret(text, ANY_SHELL).or_else(|| guard::decide_typed_any(text));
         let owned = text.to_string();
         let n = text.chars().count();
         self.input(who, name, "type", "text", text, block, approval, move |s| async move {
@@ -1264,7 +1269,7 @@ impl VncManager {
             return Err(Fail::usage(format!("parameter `keys` is required: {}", partnerit_desktop_tools::keys::accepted())));
         }
         let combos = names.iter().map(|k| keys::parse(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?;
-        let block = guard::decide_keys(names, ANY_SHELL);
+        let block = guard::decide_keys(names);
         let joined = names.join(" ");
         let list = names.to_vec();
         self.input(who, name, "key", "keys", &joined, block, approval, move |s| async move {

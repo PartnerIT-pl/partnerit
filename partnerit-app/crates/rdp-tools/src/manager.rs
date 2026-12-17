@@ -37,7 +37,7 @@ use crate::worker::{self, Share, StartStep, WorkerStart, WorkerState};
 use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
 use partnerit_approvals::Approvals;
 use partnerit_audit::{Event, Writer};
-use partnerit_desktop_tools::gate::{Gate, GateCall};
+use partnerit_desktop_tools::gate::{Gate, GateCall, SecretCall};
 use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
 use partnerit_desktop_tools::shield::{cut_redacted, Shield, SinkSlot};
 use partnerit_desktop_tools::{shown, valid_session_name, Transport};
@@ -1042,19 +1042,31 @@ impl RdpManager {
     // ---- the approval gate
 
     /// The guard and the approval gate for one call, after the lease and before anything is sent (see `partnerit-ssh`'s
-    /// `approval_gate`). A secret is refused whatever the approval says. With `approval`, it is redeemed for exactly
+    /// `approval_gate`). Typed text that is nothing but a secret is refused whatever the approval says. With `approval`, it is redeemed for exactly
     /// this tool, text, conversation and session, and only while nothing else was sent to the session and it was not
     /// paused since the hold (the original blocked the session until the decision; here it stays free meanwhile, and
     /// typed text would land wherever the focus moved). Without it, a call that needs approval is held, measured
     /// (`exec` read-only through the worker; GUI input is not measurable) and returned as `held_for_approval`.
+    /// `secret`: the incident of a secret in the text.
     #[allow(clippy::too_many_arguments)]
-    async fn gate(&self, s: &Arc<RdpSession>, who: &ConversationId, tool: &'static str, field: &str, text: &str, block: Option<Block>, approval: Option<&str>, sh: &mut Shield) -> Result<(), Fail> {
+    async fn gate(
+        &self,
+        s: &Arc<RdpSession>,
+        who: &ConversationId,
+        tool: &'static str,
+        field: &str,
+        text: &str,
+        block: Option<Block>,
+        approval: Option<&str>,
+        secret: Option<&SecretCall>,
+        sh: &mut Shield,
+    ) -> Result<(), Fail> {
         // The parts are `partnerit_desktop_tools::gate` since work package 3.2; the order and the texts are unchanged. RDP
         // keeps its own measurement (the worker for `exec`), so it does not use the shared `Gate::gui`.
         let what = if tool == "exec" { "sent" } else { "typed or clicked" };
-        let call = GateCall { transport: Transport::Rdp, ctx: &s.ctx, who, tool, field, text, approval, what };
+        let call = GateCall { transport: Transport::Rdp, ctx: &s.ctx, who, tool, field, text, approval, what, shells: partnerit_desktop_tools::guard::POWERSHELL, secret };
         if let Some(Block::Secret(rule)) = &block {
-            return Err(self.gate.refuse_secret(&self.audit, &self.incidents, &call, rule, partnerit_desktop_tools::guard::POWERSHELL));
+            return Err(self.gate.refuse_secret(&self.audit, &call, rule));
         }
         if let Some(id) = approval {
             return self.gate.redeem(&call, id, || s.paused()).await;
@@ -1066,7 +1078,7 @@ impl RdpManager {
         if let Some(f) = self.gate.existing(&call) {
             return Err(f);
         }
-        let display = a.redact(text);
+        let display = guard::written(text);
         let server = Some(s.server());
         let (item, forced) = match tool {
             "exec" => {
@@ -1306,6 +1318,7 @@ impl RdpManager {
             "type" => "tmux_rdp_type",
             _ => "tmux_rdp_key",
         });
+        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_rdp_{tool}"), field, text, approval, partnerit_desktop_tools::guard::POWERSHELL);
         let r = async {
             // Typed text goes one character at a time (`partnerit_rdp::TYPE_DELAY`, job-yd4.3): the reservation covers it.
             let typing = if tool == "type" { partnerit_rdp::TYPE_DELAY.checked_mul(u32::try_from(text.chars().count()).unwrap_or(u32::MAX)).unwrap_or(Duration::MAX) } else { Duration::ZERO };
@@ -1316,7 +1329,7 @@ impl RdpManager {
             let g = self.action_for_gate(&s, &block, approval).await?;
             // The human may have taken control while this call waited.
             self.not_paused(&s)?;
-            self.gate(&s, who, tool, field, text, block, approval, &mut sh).await?;
+            self.gate(&s, who, tool, field, text, block, approval, secret.as_ref(), &mut sh).await?;
             // Only reached without a lock when the gate let a call through that `action_for_gate` expected it to hold,
             // which it does not do; taken here then, as before.
             let _g = match g {
@@ -1324,6 +1337,9 @@ impl RdpManager {
                 None => self.action(&s).await?,
             };
             s.ctx.note_send();
+            if let Some(w) = &secret {
+                w.ran();
+            }
             let mut v = send(s.clone()).await.map_err(|e| self.input_fail(&s, e))?;
             v["session"] = json!(s.name());
             if let Some(id) = approval {
@@ -1335,6 +1351,7 @@ impl RdpManager {
             Ok(v)
         }
         .await;
+        let r = SecretCall::answer(secret, r);
         self.done(sh, r)
     }
 
@@ -1409,7 +1426,7 @@ impl RdpManager {
         if text.is_empty() {
             return Err(Fail::usage("parameter `text` is required"));
         }
-        let block = guard::decide_powershell(text);
+        let block = guard::decide_typed(text);
         let owned = text.to_string();
         let n = text.chars().count();
         self.input(who, name, "type", "text", text, block, approval, move |s| async move {
@@ -1568,11 +1585,24 @@ impl RdpManager {
     pub async fn exec(&self, who: &ConversationId, name: Option<&str>, command: &str, timeout: Option<Duration>, approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_rdp_exec");
-        let r = self.exec_on(&s, who, command, timeout, approval, &mut sh).await;
+        let (tool, field, text) = ("exec", "command", command);
+        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_rdp_{tool}"), field, text, approval, partnerit_desktop_tools::guard::POWERSHELL);
+        let r = self.exec_on(&s, who, command, timeout, approval, secret.as_ref(), &mut sh).await;
+        let r = SecretCall::answer(secret, r);
         self.done(sh, r)
     }
 
-    async fn exec_on(&self, s: &Arc<RdpSession>, who: &ConversationId, command: &str, timeout: Option<Duration>, approval: Option<&str>, sh: &mut Shield) -> Result<Value, Fail> {
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_on(
+        &self,
+        s: &Arc<RdpSession>,
+        who: &ConversationId,
+        command: &str,
+        timeout: Option<Duration>,
+        approval: Option<&str>,
+        secret: Option<&SecretCall>,
+        sh: &mut Shield,
+    ) -> Result<Value, Fail> {
         if command.trim().is_empty() {
             return Err(Fail::usage("parameter `command` is required"));
         }
@@ -1585,7 +1615,7 @@ impl RdpManager {
         // is a read of its heartbeat file.
         let g = self.action_for_gate(s, &block, approval).await?;
         self.not_paused(s)?;
-        self.gate(s, who, "exec", "command", command, block, approval, sh).await?;
+        self.gate(s, who, "exec", "command", command, block, approval, secret, sh).await?;
         let st = s.share.alive().await;
         let WorkerState::Running(beat) = st else {
             return Err(Fail::new(
@@ -1605,6 +1635,9 @@ impl RdpManager {
             notes.push(format!("The worker is busy with job {b}: this job waits in the queue and runs after it (the time limit of {} s counts from now).", tmo.as_secs()));
         }
         s.ctx.note_send();
+        if let Some(w) = secret {
+            w.ran();
+        }
         let id = worker::new_job_id();
         let run = match self.run_job(s, who, &id, command, tmo, false, None).await {
             Ok(r) => r,
@@ -1619,7 +1652,7 @@ impl RdpManager {
             }
         };
         let red = sh.text("output", &out);
-        let entry = worker::ps_log_entry(&now_text(), who.id8(), &id, &run.exit_code.to_string(), command, &red);
+        let entry = worker::ps_log_entry(&now_text(), who.id8(), &id, &run.exit_code.to_string(), &guard::written(command), &red);
         self.append_ps_log(s, &entry);
         let (output, cut) = cut_redacted(red, MAX_OUTPUT_BYTES);
         if cut {
@@ -1651,7 +1684,8 @@ impl RdpManager {
         let _t = self.lease(&s, who, timeout + Duration::from_secs(30))?;
         self.connected(&s)?;
         self.not_paused(&s)?;
-        if let Some(block) = guard::decide_powershell(command) {
+        // These commands are the application's own: one with a secret is a defect, not an agent's choice.
+        if let Some(block) = guard::secret_in(command).map(|c| Block::Secret(c.rule)).or_else(|| guard::decide_powershell(command)) {
             let why = match &block {
                 Block::Secret(rule) => format!("it looks like it holds a secret (rule {rule})"),
                 Block::NeedsApproval { rule: Some(rule), .. } => format!("the guard would hold it for approval (rule {rule})"),
@@ -1675,7 +1709,7 @@ impl RdpManager {
         let id = worker::new_job_id();
         let run = self.run_job(&s, who, &id, command, timeout, false, Some((tool, label))).await?;
         let red = partnerit_secrets::redact(run.output.as_deref().unwrap_or("")).text;
-        self.append_ps_log(&s, &worker::ps_log_entry(&now_text(), who.id8(), &id, &run.exit_code.to_string(), command, &red));
+        self.append_ps_log(&s, &worker::ps_log_entry(&now_text(), who.id8(), &id, &run.exit_code.to_string(), &guard::written(command), &red));
         Ok(LabelledExec { exit_code: run.exit_code, output: run.output })
     }
 
@@ -1692,7 +1726,7 @@ impl RdpManager {
     #[allow(clippy::too_many_arguments)]
     async fn run_job(&self, s: &RdpSession, who: &ConversationId, id: &str, command: &str, tmo: Duration, internal: bool, label: Option<(&str, &str)>) -> Result<JobResult, Fail> {
         s.share.submit(id, who.as_str(), command).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The job could not be written to the share: {e}. Nothing was sent.")))?;
-        let shown_cmd = if internal { "(impact measurement of the approval gate, read-only)" } else { command };
+        let shown_cmd = if internal { "(impact measurement of the approval gate, read-only)".to_string() } else { guard::written(command) };
         let labelled = |mut v: Value| {
             if let Some((tool, l)) = label {
                 v["tool"] = json!(tool);
@@ -1784,8 +1818,10 @@ impl RdpManager {
             }
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
-            if let Some(rule) = guard::content_secret(content) {
-                self.incidents.record(guard::command_incident(&s.ctx, &rule, content, "content", "tmux_rdp_put"));
+            if let Some(secret) = guard::secret_in(content) {
+                let call = partnerit_tool_common::command::Sent { tool: "tmux_rdp_put", field: "content", text: content, who: Some(who), approved: false };
+                partnerit_tool_common::command::refused(&*s.ctx, &self.incidents, call, &secret);
+                let rule = secret.rule;
                 record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_input_blocked", json!({"tool": "put", "category": "secret", "rule": rule}));
                 return Err(Fail::new(code::BLOCKED, "blocked_secret", format!("BLOCKED (secret in the content, rule {rule}): nothing was written. Credentials go to the server only through the user.")));
             }

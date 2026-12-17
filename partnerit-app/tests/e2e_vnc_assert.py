@@ -95,7 +95,7 @@ def check(name, st, args):
                 and any(d.get("tunnelled") for d in connected) and any(d.get("tunnelled") is False for d in connected)
                 and len(ended) >= 4 and all(d.get("reason") for d in ended)
                 and any("SSH tunnel ended" in d.get("reason", "") for d in ended)
-                # A secret is a vnc_input_blocked record; a hold through the gate is an approval request of the tool.
+                # Text that is nothing but a secret is a vnc_input_blocked record; a hold through the gate is an approval request of the tool.
                 and "secret" in {d.get("category") for d in blocked}
                 and any((r.get("session") or "").startswith("vnc-") for r in audit(st) if r["kind"] == "approval_requested")
                 and "vnc_paused" in kinds and "vnc_resumed" in kinds and "vnc_lease_refused" in kinds

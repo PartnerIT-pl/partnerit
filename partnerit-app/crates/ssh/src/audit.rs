@@ -13,7 +13,7 @@
 //! | `ssh_command_sent` | `RUN`, `KLAWISZE`, `SUROWE`, `START-ZADANIA` | session, send kind, text (redacted), internal |
 //! | `ssh_command_result` | `WYNIK rc=… linii=…` | session, exit code, lines |
 //! | (both, added in 4.2) | — | plus `tool` and `label` for a command another layer sent for an agent (`kb_collect`, the collector id) |
-//! | `ssh_command_blocked` | `BLOKADA` | session, send kind, category, rule; the command only when it is not a secret |
+//! | `ssh_command_blocked` | `BLOKADA` | session, send kind, category, rule; the command, redacted |
 //! | `ssh_refused` | `ODMOWA` | session, reason |
 //! | `ssh_terminal_dirty` / `ssh_terminal_clean` | `PANEL-BRUDNY` / `PANEL-CZYSTY` | session, reason |
 //! | `ssh_shell` | `POWŁOKA` | session, message |
@@ -111,6 +111,10 @@ pub struct SessionCtx {
     /// result ([`crate::shield::Shield`]) or by a cut of the terminal ([`crate::shield::cut_tail`]): one detected
     /// secret is one incident for the session's life, whichever path sees it first (job-5d5.8).
     reported: Mutex<Vec<(String, partnerit_secrets::CorrelationKey)>>,
+    /// The commands with a secret that this session reported.
+    commands: partnerit_tool_common::command::CommandLog,
+    /// The calls that are about to send a secret: the send kind, the text and the flag the observer sets when it goes out.
+    awaited: Mutex<Vec<(SendKind, String, Arc<AtomicBool>)>>,
     /// What the last command typed into the session prints, when that is a secret: a full-screen program hides the line
     /// that says so (job-cdhm).
     prints: Mutex<Option<SecretOutput>>,
@@ -188,6 +192,8 @@ impl SessionCtx {
             pending_result_label: Mutex::new(None),
             screen: OnceLock::new(),
             reported: Mutex::new(Vec::new()),
+            commands: Default::default(),
+            awaited: Mutex::new(Vec::new()),
             prints: Mutex::new(None),
         }
     }
@@ -207,12 +213,31 @@ impl SessionCtx {
 
     /// `true` the first time this session reports this secret, by any path; `false` after.
     pub(crate) fn first_report(&self, rule: &str, key: &partnerit_secrets::CorrelationKey) -> bool {
+        if self.commands.known(key) {
+            return false;
+        }
         let mut seen = self.reported.lock().unwrap_or_else(|p| p.into_inner());
         if seen.iter().any(|(r, k)| r == rule && k == key) {
             return false;
         }
         seen.push((rule.to_string(), key.clone()));
         true
+    }
+
+    /// Sets `flag` when `text` is sent.
+    pub(crate) fn await_send(&self, kind: SendKind, text: &str, flag: Arc<AtomicBool>) {
+        let mut a = self.awaited.lock().unwrap_or_else(|p| p.into_inner());
+        // A call that ended without sending dropped its flag.
+        a.retain(|(_, _, f)| Arc::strong_count(f) > 1);
+        a.push((kind, text.to_string(), flag));
+    }
+
+    fn note_awaited(&self, kind: SendKind, text: &str) {
+        let mut a = self.awaited.lock().unwrap_or_else(|p| p.into_inner());
+        a.retain(|(_, _, f)| Arc::strong_count(f) > 1);
+        if let Some(i) = a.iter().position(|(k, t, _)| *k == kind && t == text) {
+            a.remove(i).2.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Labels the next `Sent` event of exactly `text` (see the field); `None` clears it.
@@ -245,7 +270,7 @@ impl SessionCtx {
 
     fn note_last(&self, kind: &str, text: &str) {
         let actor = self.actor.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        let text = summary(&self.redact(text).text);
+        let text = summary(&crate::guard::written(text));
         *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(LastCommand { kind: kind.to_string(), text, conversation: actor, at_ms: now_ms(), exit_code: None });
     }
 
@@ -436,8 +461,8 @@ impl Observer for AuditObserver {
                     self.ctx.note_last(crate::guard::kind_name(*kind), text);
                     self.ctx.note_prints(*kind, text);
                 }
-                // Free text: the writer redacts it. The guard has already refused text with a secret rule.
-                let mut data = json!({"send": crate::guard::kind_name(*kind), "text": text, "internal": internal});
+                self.ctx.note_awaited(*kind, text);
+                let mut data = json!({"send": crate::guard::kind_name(*kind), "text": crate::guard::written(text), "internal": internal});
                 if let Some(l) = self.ctx.take_label_for(text) {
                     data["tool"] = json!(l.tool);
                     data["label"] = json!(l.label);
@@ -495,6 +520,20 @@ impl AskpassObserver for AskpassAudit {
             "fingerprint": ev.fingerprint, "reason": ev.reason,
         });
         let _ = self.audit.append(&ctx, Event::Unknown { kind: "askpass_prompt".into(), data });
+    }
+}
+
+impl partnerit_tool_common::command::CommandCtx for SessionCtx {
+    fn command_log(&self) -> &partnerit_tool_common::command::CommandLog {
+        &self.commands
+    }
+
+    fn correlation_of(&self, text: &str, range: std::ops::Range<usize>) -> Option<partnerit_secrets::CorrelationKey> {
+        SessionCtx::correlation_of(self, text, range)
+    }
+
+    fn parties(&self, who: Option<&ConversationId>) -> (partnerit_secrets::Who, partnerit_secrets::Where) {
+        self.incident_parties(who)
     }
 }
 

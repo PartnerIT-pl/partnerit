@@ -13,7 +13,7 @@
 //! - No pause: the person types into a display session at any time through the window's view (a password of a
 //!   program reaches it as input events and is recorded nowhere); the agent's calls are one at a time.
 //! - `tmux_display_run` starts a program from a command line in a terminal of the core that the person sees; the command
-//!   is checked like typed text (a secret is refused, a destructive command or a risk is held for the approval) and
+//!   is checked like typed text (a destructive command or a risk is held for the approval, a secret is an incident) and
 //!   its text is in the audit record unless it holds a secret.
 //! - Exit codes are those of the RDP and VNC tools (`partnerit_desktop_tools::code`).
 
@@ -21,7 +21,7 @@ use crate::backend::{Desktop, DisplayBackend, Refusal};
 use partnerit_approvals::Approvals;
 use partnerit_audit::{Event, Writer};
 use partnerit_desktop_tools::ctx::{event, record};
-use partnerit_desktop_tools::gate::{Gate, GateCall};
+use partnerit_desktop_tools::gate::{Gate, GateCall, SecretCall};
 use partnerit_desktop_tools::grid::{self, Region};
 use partnerit_desktop_tools::guard::{self, Block, ANY_SHELL};
 use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
@@ -532,16 +532,20 @@ impl DisplayManager {
             Err(f) => return self.done(self.bare_shield(who, tool_name(tool)), Err(f)),
         };
         let mut sh = self.shield(&s, who, tool_name(tool));
+        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_display_{tool}"), field, text, approval, ANY_SHELL);
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
-            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text, approval, what };
+            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text, approval, what, shells: ANY_SHELL, secret: secret.as_ref() };
             let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
             let server = format!("display session {} ({})", s.name(), s.desktop.label);
-            self.gate.gui(&self.audit, &self.incidents, &call, block, ANY_SHELL, || false, Some(server), age, &mut sh).await?;
+            self.gate.gui(&self.audit, &call, block, || false, Some(server), age, &mut sh).await?;
             let _g = self.action(&s).await?;
             self.connected(&s)?;
             s.ctx.note_send();
+            if let Some(w) = &secret {
+                w.ran();
+            }
             let mut v = send(s.clone()).await?;
             v["session"] = json!(s.name());
             if let Some(id) = approval {
@@ -553,12 +557,13 @@ impl DisplayManager {
             Ok(v)
         }
         .await;
+        let r = SecretCall::answer(secret, r);
         self.done(sh, r)
     }
 
     /// `tmux_display_run`: starts `command` in a terminal of the core, with this conversation's display, so that the
-    /// program appears in it. Checked as typed text on a desktop of unknown system: a secret is refused, a destructive
-    /// command or a risk is held for the user's approval. The result never holds the program's output.
+    /// program appears in it. Checked as typed text on a desktop of unknown system: a destructive command or a risk
+    /// is held for the user's approval; a secret is recorded as an incident. The result never holds the program's output.
     pub async fn run(&self, who: &ConversationId, command: &str, approval: Option<&str>) -> Result<Value, Fail> {
         if command.trim().is_empty() {
             return Err(Fail::usage("parameter `command` is required: the command line of the program to start"));
@@ -584,7 +589,7 @@ impl DisplayManager {
                 &self.audit,
                 &s.ctx,
                 "display_program_started",
-                json!({"command": owned, "terminal": program.terminal, "exit_code": program.exit_code, "approved": approval.is_some()}),
+                json!({"command": guard::written(&owned, ANY_SHELL), "terminal": program.terminal, "exit_code": program.exit_code, "approved": approval.is_some()}),
             );
             let mut v = json!({
                 "started": true, "terminal": program.terminal,
@@ -609,7 +614,7 @@ impl DisplayManager {
             other => return Err(Fail::usage(format!("button must be left, right, middle or double (got '{}')", partnerit_desktop_tools::shown(other)))),
         };
         let label = label.unwrap_or_default().to_string();
-        let block = guard::decide_label(&label, ANY_SHELL);
+        let block = guard::decide_label(&label);
         let text = format!("{x} {y} {button} {label}");
         let button = button.to_string();
         self.input(who, "click", "label", &text, block, approval, "typed or clicked", move |s| async move {
@@ -636,7 +641,7 @@ impl DisplayManager {
         if let Some(c) = text.chars().find(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r')) {
             return Err(Fail::usage(format!("the text holds a control character (U+{:04X}) that cannot be typed; for keys use tmux_display_key", c as u32)));
         }
-        let block = guard::decide_typed_any(text);
+        let block = guard::bare_secret(text, ANY_SHELL).or_else(|| guard::decide_typed_any(text));
         let owned = text.to_string();
         let n = text.chars().count();
         self.input(who, "type", "text", text, block, approval, "typed or clicked", move |s| async move {
@@ -653,7 +658,7 @@ impl DisplayManager {
             return Err(Fail::usage(format!("parameter `keys` is required: {}", partnerit_desktop_tools::keys::accepted())));
         }
         let combos = names.iter().map(|k| partnerit_vnc_tools::keys::parse(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?;
-        let block = guard::decide_keys(names, ANY_SHELL);
+        let block = guard::decide_keys(names);
         let joined = names.join(" ");
         let list = names.to_vec();
         self.input(who, "key", "keys", &joined, block, approval, "typed or clicked", move |s| async move {

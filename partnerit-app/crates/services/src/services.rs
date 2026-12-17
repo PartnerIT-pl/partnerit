@@ -1713,6 +1713,9 @@ pub struct HoldView {
     /// Time left before the hold is refused, when this was sent; the page counts down.
     pub remaining_ms: u64,
     pub sections: Vec<SectionView>,
+    /// The incident of the secret that `command` shows as a marker (`incident_evidence` shows the value).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incident: Option<String>,
 }
 
 /// The hold without who asks, which [`HoldViews`] adds.
@@ -1724,6 +1727,7 @@ pub fn hold_view(
     vnc: &[partnerit_vnc_tools::SessionInfo],
     web: &[partnerit_web_tools::SessionInfo],
 ) -> HoldView {
+    let incident = origin.as_ref().and_then(|o| o.incident.clone());
     let origin = match (&s.session, origin) {
         (Some(key), _) if key.starts_with("web-") => {
             match web.iter().find(|i| i.key == *key) {
@@ -1764,6 +1768,7 @@ pub fn hold_view(
         forced: s.forced,
         measuring: s.measuring,
         summary: s.summary.clone(),
+        incident,
         remaining_ms: s.remaining.as_millis() as u64,
         sections: s
             .report
@@ -1988,8 +1993,9 @@ mod tests {
 
         let gone = hold_view(&status(Some("ssh-9")), None, &[session(3)], &[], &[], &[]);
         assert_eq!(gone.origin, OriginView::Ssh { session: "ssh-9".into(), target: None });
-        let local = hold_view(&status(None), Some(partnerit_approvals::HoldOrigin { origin: "local shell".into(), cwd: Some("/w".into()) }), &[], &[], &[], &[]);
+        let local = hold_view(&status(None), Some(partnerit_approvals::HoldOrigin { origin: "local shell".into(), cwd: Some("/w".into()), incident: Some("inc-1".into()) }), &[], &[], &[], &[]);
         assert_eq!(local.origin, OriginView::Local { directory: Some("/w".into()) });
+        assert_eq!((local.incident.as_deref(), gone.incident), (Some("inc-1"), None));
     }
 
     #[tokio::test]
@@ -2008,6 +2014,7 @@ mod tests {
             forced: false,
             rule: None,
             risks: Vec::new(),
+            incident: None,
         };
         let expired = svc.hold(&spec, Report::default()).unwrap().id;
         tokio::time::sleep(Duration::from_millis(300)).await;

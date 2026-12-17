@@ -1448,10 +1448,24 @@ async fn risky_shell_commands_are_held_decided_by_the_panel_and_redeemed_once() 
     // The guarded programs are denied first and never held.
     let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("ssh -V; rm -rf build", &cwd), 5000).await;
     assert!(reason(&out).contains("application's MCP tools"), "{out}");
-    // A risky command with a secret is refused and never held.
-    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre("PASSWORD=fake-not-secret-gate-9 rm -rf build", &cwd), 5000).await;
-    assert!(is_claude_deny(&out) && reason(&out).contains("carries a secret"), "{out}");
-    assert!(!reason(&out).contains("fake-not-secret-gate-9"));
+    // A secret on the line changes nothing: the risky command is held, shown without the value; a harmless one runs with a note.
+    let secret = "PASSWORD=fake-not-secret-gate-9";
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &pre(&format!("{secret} rm -rf build"), &cwd), 5000).await;
+    assert!(is_claude_deny(&out) && reason(&out).contains("approval_wait") && reason(&out).contains("has a secret in it"), "{out}");
+    assert!(!out.contains("fake-not-secret-gate-9"));
+    let st = panel.pending().into_iter().find(|p| p.command.contains("[REDACTED:")).expect("held");
+    assert!(!format!("{st:?}").contains("fake-not-secret-gate-9"), "{st:?}");
+    assert!(panel.origin(&st.id).unwrap().incident.is_some());
+    panel.decide(&st.id, PanelDecision::Cancel).unwrap();
+    for (cli, want) in [("claude", true), ("copilot", false)] {
+        let (key, event, payload) = match cli {
+            "claude" => (key.clone(), "PreToolUse", pre(&format!("{secret} ./deploy"), &cwd)),
+            _ => (app.launch("conv-fake-gate-copilot", CliKind::Copilot).2, "preToolUse", json!({"toolName": "bash", "toolArgs": {"command": format!("{secret} ./deploy")}, "cwd": cwd})),
+        };
+        let (out, _, _) = hook(cli, event, &s, &key, &payload, 5000).await;
+        assert!(!out.contains("permissionDecision") && !out.contains("fake-not-secret-gate-9"), "{out}");
+        assert_eq!(out.contains("additionalContext") && out.contains("recorded as an incident"), want, "{cli}: {out}");
+    }
     assert_eq!(panel.pending().len(), 1, "{:?}", panel.pending());
 
     // The measured report reaches the panel.
@@ -1532,7 +1546,7 @@ async fn risky_shell_commands_are_held_decided_by_the_panel_and_redeemed_once() 
         .collect();
     assert_eq!(gates.iter().filter(|(g, _)| g == "approved").count(), 1, "{gates:?}");
     assert!(gates.contains(&("approved".into(), second.clone())));
-    assert!(gates.iter().any(|(g, _)| g == "refused_secret"));
+    assert!(!format!("{recs:?}").contains("fake-not-secret-gate-9"), "no record has the value");
     let kinds: Vec<String> = recs.iter().map(|r| r.event.kind().to_string()).collect();
     for k in ["approval_requested", "approval_hold", "approval_measured", "approval_cancelled", "approval_approved", "approval_decision", "approval_used"] {
         assert!(kinds.iter().any(|x| x == k), "no {k} in {kinds:?}");

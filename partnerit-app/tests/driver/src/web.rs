@@ -282,7 +282,7 @@ pub(crate) async fn cmd_web_cases(o: Opts) -> R<()> {
         json!({"wait": w, "repeat": r1, "second": r2}),
     );
 
-    // ---- a page with a fake key: redacted, incident, no picture; a typed secret refused
+    // ---- a page with a fake key: redacted, incident, no picture; a typed secret is an incident
     let before = incident_count(&o.state);
     k.call("navigate-secret", &c1, "tmux_web_navigate", json!({"url": format!("{origin}/secret")})).await;
     let st = text_of(&k.call("snapshot-secret", &c1, "tmux_web_snapshot", json!({})).await);
@@ -301,9 +301,9 @@ pub(crate) async fn cmd_web_cases(o: Opts) -> R<()> {
     let v = k.call("type-secret", &c1, "tmux_web_type", json!({"reference": comment, "text": format!("aws_secret_access_key = {SECRET_KEY}")})).await;
     let after = incident_count(&o.state);
     k.check(
-        "secret: text with a secret is refused by rule, with an incident; nothing is typed",
-        err_kind(&v) == "blocked_secret" && v["exit_code"] == 6 && after > before,
-        json!({"rule": v["rule"], "incidents": [before, after]}),
+        "secret: text with a secret is typed into a plain field, with one incident and a note",
+        err_kind(&v).is_empty() && v["notes"].to_string().contains("recorded as an incident") && !v.to_string().contains(SECRET_KEY) && after == before + 1,
+        json!({"notes": v["notes"], "incidents": [before, after]}),
     );
     let (v, _, images) = k.call_full("screenshot-clean", &c1, "tmux_web_screenshot", json!({})).await;
     k.check(

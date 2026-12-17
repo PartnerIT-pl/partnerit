@@ -903,7 +903,9 @@ impl partnerit_display_tools::DisplayBackend for ToolBackend {
                 return Ok(partnerit_display_tools::Program { terminal: t.address, exit_code: ended });
             }
             let core = self.manager.core_now().map_err(failed)?;
-            if !self.layer.note_program(&session.name, &t.address, command) {
+            // The name is shown and recorded; with `TOKEN=x` alone, or a value with a space, it would be a piece of a secret.
+            let named = partnerit_secrets::redact_command(command, &[partnerit_secrets::CommandShell::Posix, partnerit_secrets::CommandShell::PowerShell]).text;
+            if !self.layer.note_program(&session.name, &t.address, &named) {
                 // The session ended while the program started: the program ends like the others.
                 core.remove(&t.address);
                 crate::terminals::discard(&core, &t.address).await;
@@ -1576,11 +1578,14 @@ r.mainloop()
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 assert!(!out.join("deleted").exists(), "a held click was sent");
 
-                // A secret is refused outright; a program that is not installed is reported.
-                let f = tools.type_text(&c, "export API_TOKEN=fake-not-secret-e2e-0001", None).await.expect_err("a secret is refused");
+                // A command with a secret runs; text that is nothing but one is not typed; a program that is not installed is reported.
+                let v = tools.type_text(&c, "export API_TOKEN=fake-not-secret-e2e-0001", None).await.expect("typed");
+                assert!(v["notes"].to_string().contains("recorded as an incident"), "{v}");
+                let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "e2eDisplayCase01"].concat();
+                let f = tools.type_text(&c, &token, None).await.expect_err("a bare secret is refused");
                 assert_eq!(f.kind, "blocked_secret", "{}", f.message);
-                let f = tools.run(&c, "echo token=fake-not-secret-e2e-0002", None).await.expect_err("a secret on the command line is refused");
-                assert_eq!(f.kind, "blocked_secret", "{}", f.message);
+                let v = tools.run(&c, "echo token=fake-not-secret-e2e-0002", None).await.expect("a command with a secret runs");
+                assert!(v["notes"].to_string().contains("recorded as an incident") && !v.to_string().contains("e2e-0002"), "{v}");
                 let v = tools.run(&c, "sleep 0.3; exit 3", None).await.expect("a command that ends at once");
                 assert_eq!(v["exit_code"], 3, "{v}");
                 // One that ends before the window attaches to its terminal answers with its exit code too (not an error).
@@ -1608,7 +1613,7 @@ r.mainloop()
             for kind in ["display_opened", "display_program_started", "display_closed", "display_input_blocked", "session_opened", "session_closed"] {
                 assert!(log.contains(&format!("\"kind\":\"{kind}\"")), "{kind} is not in the audit log:\n{log}");
             }
-            assert!(!log.contains("fake-not-secret-e2e-000"), "a secret reached the audit log");
+            assert!(!log.contains("fake-not-secret-e2e-000") && !log.contains("e2eDisplayCase01"), "a secret reached the audit log");
             assert!(log.contains("\"started_by\":\"tool\"") && log.contains("python3"), "the opening and the program's command are recorded");
         }
     }

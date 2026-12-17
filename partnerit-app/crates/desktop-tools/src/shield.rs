@@ -6,7 +6,9 @@
 use crate::ctx::{DesktopCtx, Transport};
 use crate::fail::Fail;
 use partnerit_audit::{Reach, Reached};
-use partnerit_secrets::{Redaction, Where};
+use partnerit_identity::ConversationId;
+use partnerit_secrets::{CorrelationKey, Redaction, Where, Who};
+use partnerit_tool_common::command::{CommandCtx, CommandLog};
 use serde_json::Value;
 
 pub use partnerit_tool_common::shield::{cut_redacted, origin, subject, CallInfo, ShieldCtx, SinkSlot, ToolFail, CALL, TOOL_RESULT_REACH};
@@ -23,6 +25,11 @@ impl ShieldCtx for DesktopCtx {
         DesktopCtx::redact(self, text)
     }
 
+    /// A secret of a command that is an incident already is not another one when the result shows it.
+    fn first_report(&self, _rule: &str, key: &CorrelationKey) -> bool {
+        !self.commands.known(key)
+    }
+
     /// The session's place now: a web page's origin changes with a navigation during the call. For RDP and VNC the
     /// host is fixed, so this is the place the shield was made with.
     fn current_where(&self) -> Option<Where> {
@@ -37,6 +44,20 @@ impl ShieldCtx for DesktopCtx {
     }
 }
 
+impl CommandCtx for DesktopCtx {
+    fn command_log(&self) -> &CommandLog {
+        &self.commands
+    }
+
+    fn correlation_of(&self, text: &str, range: std::ops::Range<usize>) -> Option<CorrelationKey> {
+        DesktopCtx::correlation_of(self, text, range)
+    }
+
+    fn parties(&self, who: Option<&ConversationId>) -> (Who, Where) {
+        self.incident_parties(who)
+    }
+}
+
 impl ToolFail for Fail {
     fn parts_mut(&mut self) -> (&mut String, &mut Value) {
         (&mut self.message, &mut self.data)
@@ -46,7 +67,6 @@ impl ToolFail for Fail {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use partnerit_secrets::Who;
 
     #[test]
     fn results_are_redacted_and_cut_outside_markers() {

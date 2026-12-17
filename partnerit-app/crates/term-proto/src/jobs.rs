@@ -172,6 +172,11 @@ pub fn valid_job_id(id: &str) -> bool {
     id.strip_prefix("job-").is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
+/// The form in which a job's command stands in the line typed into the terminal.
+pub fn payload(cmd: &str) -> String {
+    base64(format!("{cmd}\n").as_bytes())
+}
+
 fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -227,7 +232,7 @@ impl TermSession {
             self.cfg.observer.event(&SessionEvent::Refused { reason: &reason });
             TermError::Blocked { reason }
         })?;
-        let b64 = base64(format!("{cmd}\n").as_bytes());
+        let b64 = payload(cmd);
         if b64.len() > MAX_B64 {
             return Err(TermError::Usage(format!(
                 "the command is too long to send in one line ({} B after base64). Put it in a script on the far side and start \"bash /path/script.sh\".",

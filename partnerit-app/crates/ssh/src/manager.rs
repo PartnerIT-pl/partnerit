@@ -41,6 +41,7 @@ use partnerit_audit::{Event, Writer};
 use partnerit_core_client::{AttachOptions, Client, HistoryPolicy, RunSpec};
 use partnerit_identity::ConversationId;
 use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
+use partnerit_tool_common::command::{SecretCommand, Sent};
 use partnerit_tool_common::lease::LeaseBook;
 use partnerit_tool_common::workspace::{GateSlot, Passage};
 use partnerit_term_proto::{Baseline, ModelStatus, PaneState, PromptPatterns, RunOptions, SessionConfig, TermError, TermSession};
@@ -719,6 +720,35 @@ impl SshManager {
         let r = sh.result(r);
         sh.finish(&self.incidents);
         r
+    }
+
+    /// Follows a call that sends a secret, for its one incident; `None` for a text without one. Made before the call's
+    /// first check: the model has the value whatever becomes of the call.
+    fn watch(&self, s: &SshSession, who: &ConversationId, kind: SendKind, text: &str, approval: Option<&str>) -> Option<Watch> {
+        let field = match kind {
+            SendKind::Run | SendKind::Start => "command",
+            SendKind::Keys => "keys",
+            SendKind::Raw => "text",
+        };
+        let call = Sent { tool: &format!("tmux_ssh_{}", kind_name(kind)), field, text, who: Some(who), approved: approval.is_some() };
+        let w = SecretCommand::watch(&s.ctx, &self.incidents, call, crate::guard::secret_in(text))?;
+        s.ctx.await_send(kind, text, w.sent_flag());
+        if kind == SendKind::Start {
+            w.also_as(&partnerit_term_proto::jobs::payload(text));
+        }
+        Some(w)
+    }
+
+    /// `keys` and `send_raw` answer whatever waits in the terminal. A password that a program asks for comes from the
+    /// person's window only, so a text with a secret is not typed there (the port's own rule; `run` needs a free prompt).
+    fn refuse_at_password_prompt(&self, s: &SshSession, kind: SendKind, watch: &Option<Watch>) -> Result<(), Fail> {
+        let Some(w) = watch else { return Ok(()) };
+        if !partnerit_tool_common::command::asks_for_password(&s.term.pane_state().last_line) {
+            return Ok(());
+        }
+        let b = Block::Secret(w.rule().to_string());
+        SshGuard::record(&self.audit, &s.ctx.audit_context(), &s.name(), kind, "", &b);
+        Err(Fail::new(code::BLOCKED, "blocked", b.message()).with("session", json!(s.name())))
     }
 
     /// The options `ssh` is started with, before `--` (the original's `-p` and `ServerAliveInterval`, then the
@@ -1414,7 +1444,7 @@ impl SshManager {
             Err(e) => return Err(self.early_failure(ctx, target, &address, launch, &e.to_string(), failed).await),
         };
         let mut cfg = self.settings.term.clone();
-        cfg.pre_send = Arc::new(SshGuard { audit: self.audit.clone(), ctx: ctx.clone(), incidents: self.incidents.clone() });
+        cfg.pre_send = Arc::new(SshGuard { audit: self.audit.clone(), ctx: ctx.clone() });
         cfg.observer = Arc::new(AuditObserver { audit: self.audit.clone(), ctx: ctx.clone() });
         let term = match TermSession::open(self.client.clone(), att, sub, cols, rows, cfg).await {
             Ok(t) => t,
@@ -1640,18 +1670,30 @@ impl SshManager {
     pub async fn run(&self, who: &ConversationId, name: Option<&str>, command: &str, timeout: Option<Duration>, approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_ssh_run");
-        let r = self.run_on(&s, who, command, timeout, approval, &mut sh).await;
+        let watch = self.watch(&s, who, SendKind::Run, command, approval);
+        let r = self.run_on(&s, who, command, timeout, approval, &mut sh, &watch).await;
+        let r = SecretCommand::answer(watch, r);
         self.done(sh, r).map(|v| self.after_send(&s, v))
     }
 
-    async fn run_on(&self, s: &Arc<SshSession>, who: &ConversationId, command: &str, timeout: Option<Duration>, approval: Option<&str>, sh: &mut Shield) -> Result<Value, Fail> {
+    #[allow(clippy::too_many_arguments)]
+    async fn run_on(
+        &self,
+        s: &Arc<SshSession>,
+        who: &ConversationId,
+        command: &str,
+        timeout: Option<Duration>,
+        approval: Option<&str>,
+        sh: &mut Shield,
+        watch: &Option<Watch>,
+    ) -> Result<Value, Fail> {
         let s = s.clone();
         let timeout = timeout.unwrap_or(self.settings.term.default_timeout);
         self.refuse_if_paused(&s, who, "tmux_ssh_run")?;
         let t = self.lease(&s, who, timeout)?;
         self.ensure_ready(&s).await?;
         let op = self.operation(&s).await?;
-        self.approval_gate(&s, who, SendKind::Run, command, approval, sh).await?;
+        self.approval_gate(&s, who, SendKind::Run, command, approval, sh, watch).await?;
         let r = s.term.run(command, RunOptions { timeout: Some(timeout), force: false }).await;
         s.ctx.set_permit(None);
         drop(op);
@@ -1704,6 +1746,14 @@ impl SshManager {
     pub async fn run_labelled(&self, who: &ConversationId, name: &str, command: &str, timeout: Duration, tool: &'static str, label: &str) -> Result<LabelledOutput, Fail> {
         let s = self.resolve(who, Some(name))?;
         let r = async {
+            // These commands are the application's own: one with a secret is a defect, not an agent's choice.
+            if let Some(found) = crate::guard::secret_in(command) {
+                let b = Block::Secret(found.rule.clone());
+                let call = Sent { tool, field: "command", text: command, who: Some(who), approved: false };
+                partnerit_tool_common::command::refused(&*s.ctx, &self.incidents, call, &found);
+                SshGuard::record(&self.audit, &s.ctx_for(who).audit_context(), &s.name(), SendKind::Run, "", &b);
+                return Err(Fail::new(code::BLOCKED, "blocked", b.message()).with("session", json!(s.name())));
+            }
             self.refuse_if_paused(&s, who, tool)?;
             let _t = self.lease(&s, who, timeout)?;
             self.ensure_ready(&s).await?;
@@ -1751,7 +1801,7 @@ impl SshManager {
     ///   already exists, its id is returned again; otherwise the command is measured read-only in this session (as
     ///   internal commands, visible in the terminal and the audit log) and held. The result is the error
     ///   `held_for_approval` with the approval id. Nothing of the command is sent.
-    /// - Everything else (no risk, a secret, the login-shell exit) goes on to the guard, which refuses what it must.
+    /// - Everything else (no risk, the login-shell exit) goes on to the guard, which refuses what it must.
     ///
     /// The approval is also bound to the state of the session the measurement saw. In the original the hook blocked
     /// the session until the decision, so nothing could change in between; here the session is free while the agent
@@ -1764,7 +1814,20 @@ impl SshManager {
     /// Otherwise the approval is withdrawn (`session_changed`, recorded, nothing sent, not retryable) and the agent is
     /// told to ask again. The application's own internal lines (measurement, the job tools' reads, status probes) and
     /// `approval_wait` do not move the count.
-    async fn approval_gate(&self, s: &Arc<SshSession>, who: &ConversationId, kind: SendKind, text: &str, approval: Option<&str>, sh: &mut Shield) -> Result<(), Fail> {
+    ///
+    /// `watch`: the incident of a secret in the text. A hold is its incident; the hold names it, so the person who
+    /// decides can see the value the command shows as a marker.
+    #[allow(clippy::too_many_arguments)]
+    async fn approval_gate(
+        &self,
+        s: &Arc<SshSession>,
+        who: &ConversationId,
+        kind: SendKind,
+        text: &str,
+        approval: Option<&str>,
+        sh: &mut Shield,
+        watch: &Option<Watch>,
+    ) -> Result<(), Fail> {
         let key = s.ctx.session_key();
         let exact = format!("ssh {}\n{text}", kind_name(kind));
         if let Some(id) = approval {
@@ -1793,9 +1856,12 @@ impl SshManager {
         let Some(Block::NeedsApproval { rule, risks }) = crate::guard::decide(kind, text) else { return Ok(()) };
         let Some(a) = self.approvals.get() else { return Ok(()) };
         if let Some(st) = a.existing(&exact, who.as_str(), Some(&key)) {
+            if let Some(w) = watch {
+                w.held(true);
+            }
             return Err(held(s, &st));
         }
-        let display = a.redact(text);
+        let display = crate::guard::written(text);
         let origin = format!("ssh {}", kind_name(kind));
         let (item, forced) = match kind {
             SendKind::Run | SendKind::Start => {
@@ -1848,9 +1914,12 @@ impl SshManager {
                 sec.server = Some(place.clone());
             }
         }
-        let spec = HoldSpec { display, exact, conversation: who.as_str().to_string(), session: Some(key), origin, forced, rule, risks };
+        let spec = HoldSpec { display, exact, conversation: who.as_str().to_string(), session: Some(key), origin, forced, rule, risks, incident: watch.as_ref().and_then(|w| w.incident_id()) };
         match a.hold(&spec, report) {
             Ok(st) => {
+                if let Some(w) = watch {
+                    w.held(false);
+                }
                 self.markers.lock().unwrap_or_else(|p| p.into_inner()).insert(st.id.as_str().to_string(), Marker { sends, dir });
                 Err(held(s, &st))
             }
@@ -2011,13 +2080,15 @@ impl SshManager {
     pub async fn keys(&self, who: &ConversationId, name: Option<&str>, keys: &[String], approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_ssh_keys");
+        // The guard sees the keys joined with single spaces (`partnerit_term_proto::TermSession::keys`).
+        let text = keys.join(" ");
+        let watch = self.watch(&s, who, SendKind::Keys, &text, approval);
         let r = async {
             self.refuse_if_paused(&s, who, "tmux_ssh_keys")?;
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
-            // The guard sees the keys joined with single spaces (`partnerit_term_proto::TermSession::keys`).
-            let text = keys.join(" ");
             let op = self.gate_operation(&s, SendKind::Keys, &text, approval).await?;
-            self.approval_gate(&s, who, SendKind::Keys, &text, approval, &mut sh).await?;
+            self.refuse_at_password_prompt(&s, SendKind::Keys, &watch)?;
+            self.approval_gate(&s, who, SendKind::Keys, &text, approval, &mut sh, &watch).await?;
             let r = s.term.keys(keys, s.baseline_for(who)).await;
             s.ctx.set_permit(None);
             drop(op);
@@ -2031,6 +2102,7 @@ impl SshManager {
             }
         }
         .await;
+        let r = SecretCommand::answer(watch, r);
         self.done(sh, r).map(|v| self.after_send(&s, v))
     }
 
@@ -2038,12 +2110,14 @@ impl SshManager {
     pub async fn send_raw(&self, who: &ConversationId, name: Option<&str>, text: &str, approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_ssh_send_raw");
+        let watch = self.watch(&s, who, SendKind::Raw, text, approval);
         let r = async {
             self.refuse_if_paused(&s, who, "tmux_ssh_send_raw")?;
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
             self.ensure_ready(&s).await?;
             let op = self.gate_operation(&s, SendKind::Raw, text, approval).await?;
-            self.approval_gate(&s, who, SendKind::Raw, text, approval, &mut sh).await?;
+            self.refuse_at_password_prompt(&s, SendKind::Raw, &watch)?;
+            self.approval_gate(&s, who, SendKind::Raw, text, approval, &mut sh, &watch).await?;
             let r = s.term.send_raw(text, s.baseline_for(who)).await;
             s.ctx.set_permit(None);
             drop(op);
@@ -2057,6 +2131,7 @@ impl SshManager {
             }
         }
         .await;
+        let r = SecretCommand::answer(watch, r);
         self.done(sh, r).map(|v| self.after_send(&s, v))
     }
 
@@ -2064,17 +2139,19 @@ impl SshManager {
     pub async fn start(&self, who: &ConversationId, name: Option<&str>, command: &str, approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_ssh_start");
-        let r = self.start_on(&s, who, command, approval, &mut sh).await;
+        let watch = self.watch(&s, who, SendKind::Start, command, approval);
+        let r = self.start_on(&s, who, command, approval, &mut sh, &watch).await;
+        let r = SecretCommand::answer(watch, r);
         self.done(sh, r).map(|v| self.after_send(&s, v))
     }
 
-    async fn start_on(&self, s: &Arc<SshSession>, who: &ConversationId, command: &str, approval: Option<&str>, sh: &mut Shield) -> Result<Value, Fail> {
+    async fn start_on(&self, s: &Arc<SshSession>, who: &ConversationId, command: &str, approval: Option<&str>, sh: &mut Shield, watch: &Option<Watch>) -> Result<Value, Fail> {
         let s = s.clone();
         self.refuse_if_paused(&s, who, "tmux_ssh_start")?;
         let _t = self.lease(&s, who, self.settings.term.job_timeout)?;
         self.ensure_ready(&s).await?;
         let op = self.operation(&s).await?;
-        self.approval_gate(&s, who, SendKind::Start, command, approval, sh).await?;
+        self.approval_gate(&s, who, SendKind::Start, command, approval, sh, watch).await?;
         let r = s.term.job_start(who, command, false).await;
         s.ctx.set_permit(None);
         drop(op);
@@ -2087,7 +2164,7 @@ impl SshManager {
                     target: s.target.label(),
                     conversation: who.clone(),
                     started_ms: now_ms(),
-                    command: summary(&s.ctx.redact(command).text),
+                    command: summary(&crate::guard::written(command)),
                     state: "RUNNING".into(),
                     ended: false,
                 });
@@ -2318,8 +2395,10 @@ impl SshManager {
         let s = self.resolve(who, name)?;
         // The purpose is shown in the password window and recorded: it must not carry a secret (work package 6.2).
         if let Some(p) = purpose {
-            if let Some(Block::Secret(rule)) = crate::guard::decide(SendKind::Raw, p) {
-                self.incidents.record(crate::guard::command_incident(&s.ctx, &rule, p, "purpose", "tmux_ssh_su"));
+            if let Some(found) = crate::guard::secret_in(p) {
+                let call = Sent { tool: "tmux_ssh_su", field: "purpose", text: p, who: Some(who), approved: false };
+                partnerit_tool_common::command::refused(&*s.ctx, &self.incidents, call, &found);
+                let rule = &found.rule;
                 return Err(Fail::new(
                     code::BLOCKED,
                     "blocked",
@@ -2556,6 +2635,9 @@ fn held(s: &SshSession, st: &ApprovalStatus) -> Fail {
         .with("state", json!(st.state))
         .with("impact", json!(st.summary))
 }
+
+/// The call that sends a secret ([`SshManager::watch`]).
+type Watch = SecretCommand<SessionCtx>;
 
 /// Types the gate's measurement lines into the session as the application's own internal commands: through the same
 /// guard as every command (a measurement line must pass it as harmless), recorded in the audit log as internal.

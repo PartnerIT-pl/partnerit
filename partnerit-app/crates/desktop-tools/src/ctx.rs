@@ -67,6 +67,8 @@ pub struct DesktopCtx {
     sends: AtomicU64,
     /// Numbers the secrets redacted from this session's tool results.
     redaction: Mutex<partnerit_secrets::RedactionContext>,
+    /// The commands with a secret that this session reported.
+    pub(crate) commands: partnerit_tool_common::command::CommandLog,
 }
 
 impl DesktopCtx {
@@ -87,6 +89,7 @@ impl DesktopCtx {
             host: Mutex::new(host.to_string()),
             sends: AtomicU64::new(0),
             redaction: Mutex::new(partnerit_secrets::RedactionContext::new()),
+            commands: Default::default(),
         }
     }
 

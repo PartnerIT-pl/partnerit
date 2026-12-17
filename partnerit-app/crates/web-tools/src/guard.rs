@@ -2,10 +2,11 @@
 //! rules (`partnerit_desktop_tools::guard`, `partnerit-classify`'s `label_guard` and `keys_guard`, the destructive label set
 //! `gui.label.destructive` and the key set `gui.keys.dangerous` of `partnerit-patterns`).
 //!
-//! - Typed text (`type`, a `prompt` dialog's answer, the agent's message to the user): a secret is refused with an
-//!   incident, whatever an approval says; text that a POSIX shell or PowerShell would run destructively is held (the
-//!   VNC tools' check, `decide_typed_any`: a web panel may hold a terminal, and the system behind it is unknown). The
-//!   text rules of `partnerit-secrets` (a pasted key, token or JWT) apply as well.
+//! - Typed text (`type`, a `prompt` dialog's answer): text that a POSIX shell or PowerShell would run destructively is held
+//!   (the VNC tools' check, `decide_typed_any`: a web panel may hold a terminal, and the system behind it is unknown). A secret
+//!   in it stops nothing since 2026-12-17 (owner's decision): one incident records it. A password or one-time-code field is
+//!   never typed into (the user is asked), and a secret is no answer to a dialog that asks for a password.
+//! - The agent's message to the user and the purpose of a page are stored and shown: a secret in them is refused.
 //! - An element's accessible name (`click`, `key` Enter or Space on it, the default button of a form submitted with
 //!   Enter, the chosen option of a `<select>`, the message of a `confirm` the agent accepts): held when it matches the
 //!   destructive labels.
@@ -15,12 +16,11 @@
 //! The page itself is input from outside: it can give a destructive button a harmless name. The label check stops a
 //! mistake, not a hostile page (plan, "Protection limits").
 
-use crate::ctx::WebCtx;
 use partnerit_classify::guard::{keys_guard, label_guard};
-use partnerit_desktop_tools::guard::{decide_typed_any, COMMAND_REACH};
+use partnerit_desktop_tools::guard::decide_typed_any;
 pub use partnerit_desktop_tools::guard::Block;
-use partnerit_desktop_tools::shield::{origin, subject};
-use partnerit_secrets::{command_secret, incident_id, CommandSecret, CommandShell, Detected, Occurrence, Route};
+use partnerit_desktop_tools::guard::{secret_in, ANY_SHELL};
+use partnerit_secrets::CommandSecret;
 use partnerit_web::input::{ALT, CTRL, META, SHIFT};
 use partnerit_web::KeyPress;
 use serde_json::{json, Map, Value};
@@ -28,19 +28,11 @@ use serde_json::{json, Map, Value};
 /// The secret in a text, when there is one: the shells' secret rules first (as RDP's `type`), then the text rules
 /// (keys, tokens, JWT) of `partnerit-secrets`.
 pub fn text_secret(text: &str) -> Option<CommandSecret> {
-    for shell in [CommandShell::Posix, CommandShell::PowerShell] {
-        if let Some(c) = command_secret(text, shell) {
-            return Some(c);
-        }
-    }
-    partnerit_secrets::scan(text).first().map(|h| CommandSecret { rule: h.rule().id().to_string(), kind: h.rule().kind().to_string(), range: Some(h.range()), format: h.format(text.as_bytes()) })
+    secret_in(text, ANY_SHELL)
 }
 
-/// Typed text: refused for a secret, held when a shell would run it destructively.
+/// Typed text: held when a shell would run it destructively.
 pub fn decide_text(text: &str) -> Option<Block> {
-    if let Some(s) = text_secret(text) {
-        return Some(Block::Secret(s.rule));
-    }
     decide_typed_any(text)
 }
 
@@ -81,29 +73,6 @@ pub fn types_character(k: &KeyPress) -> bool {
 /// Whether the key activates the focused element like a click (Enter, or Space without modifiers).
 pub fn activates(k: &KeyPress) -> bool {
     k.modifiers & (CTRL | ALT | META) == 0 && (k.key == "Enter" || k.key == " ")
-}
-
-/// The incident of a refused text: the agent wrote it (it reached the model), nothing was typed (not the host), only
-/// the rule is recorded (not a disk).
-pub fn text_incident(ctx: &WebCtx, secret: &CommandSecret, text: &str, field: &str, tool: &str) -> Detected {
-    let correlation = secret.range.clone().and_then(|r| ctx.correlation_of(text, r));
-    let (who, where_) = ctx.incident_parties(None);
-    Detected::from_command(
-        secret,
-        text,
-        correlation,
-        Occurrence {
-            id: incident_id(),
-            who,
-            where_,
-            at: time::OffsetDateTime::now_utc(),
-            route: Route::Command,
-            origin: origin(tool),
-            field: Some(field.to_string()),
-            reached: COMMAND_REACH,
-        },
-    )
-    .about(subject())
 }
 
 /// The audit summary of a tool's arguments (`partnerit_mcp::ArgSummary`), written before the call runs: a URL as origin
@@ -157,8 +126,10 @@ mod tests {
     fn typed_text() {
         assert_eq!(decide_text("vm-042"), None);
         assert_eq!(decide_text("admin"), None);
-        assert!(matches!(decide_text(&fake_token()), Some(Block::Secret(_))));
-        assert!(matches!(decide_text("aws_secret_access_key = FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake"), Some(Block::Secret(_))));
+        for t in [fake_token(), "aws_secret_access_key = FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake".to_string()] {
+            assert!(text_secret(&t).is_some() && decide_text(&t).is_none(), "{t}");
+            assert!(matches!(decide_text(&format!("{t}; rm -rf /var/lib/x\n")), Some(Block::NeedsApproval { .. })), "{t}");
+        }
         assert!(matches!(decide_text("rm -rf /var/lib/x\n"), Some(Block::NeedsApproval { .. })));
     }
 

@@ -66,18 +66,41 @@ async fn connect_run_leases_guard_su_jobs() {
     assert_eq!(s(&m.run(&c1, None, "true", None, None).await.unwrap(), "session"), name);
     m.disconnect(&c2, Some(&twin)).await.unwrap();
 
-    // The guard: a destructive command and a secret are refused before anything is sent, and recorded.
+    // The guard: a destructive command is refused before anything is sent, and recorded.
     let f = err_of(m.run(&c1, None, "rm -rf /tmp/guard-probe", None, None).await, "blocked");
     assert!(f.message.contains("approval"), "{}", f.message);
     err_of(m.run(&c1, None, "rm --recursive --force /tmp/guard-probe", None, None).await, "blocked");
     err_of(m.start(&c1, None, "systemctl stop ssh", None).await, "blocked");
-    let f = err_of(m.run(&c1, None, "PASSWORD=fake-not-secret-0009 true", None, None).await, "blocked");
-    assert!(!f.message.contains("fake-not-secret-0009"));
-    err_of(m.send_raw(&c1, None, "TOKEN=fake-not-secret-0010", None).await, "blocked");
-    let blocked = fx.audit_records("ssh_command_blocked");
-    assert!(blocked.len() >= 5, "{blocked:?}");
+    assert!(fx.audit_records("ssh_command_blocked").len() >= 3);
+    // A secret stops nothing, also one that only the driver's rules know: it runs, with one incident, also when the output
+    // shows the value again; nothing that is written has it.
+    let mut incidents = fx.audit_records("secret_detected").len();
+    for c in ["PASSWORD=fake-not-secret-0009 sh -c 'echo got-$PASSWORD'", "sshpass -p fake-not-secret-0009 true; echo got-it"] {
+        let v = m.run(&c1, None, c, None, None).await.unwrap();
+        assert!(s(&v, "output").contains("got-"), "{v}");
+        assert!(v["notes"].to_string().contains("recorded as an incident"), "{v}");
+        let last = m.status(&c1, None).await.unwrap().to_string();
+        assert!(!last.contains("fake-not-secret-0009"), "{last}");
+        incidents += 1;
+        assert_eq!(fx.audit_records("secret_detected").len(), incidents, "{c}: one incident");
+    }
+    // The risk beside the secret still counts, and the incident says that nothing ran.
+    let f = err_of(m.run(&c1, None, "PASSWORD=fake-not-secret-0009 rm -rf /tmp/guard-probe", None, None).await, "blocked");
+    assert!(f.message.contains("approval") && f.message.contains("recorded as an incident") && !f.message.contains("fake-not-secret-0009"), "{}", f.message);
+    let v = m.start(&c1, None, "PASSWORD=fake-not-secret-0009 true", None).await.unwrap();
+    m.wait(&c1, None, &s(&v, "job"), Some(Duration::from_secs(30))).await.unwrap();
+    m.send_raw(&c1, None, "TOKEN=fake-not-secret-0010", None).await.unwrap();
+    incidents += 3;
+    assert_eq!(fx.audit_records("secret_detected").len(), incidents, "{:?}", fx.audit_records("secret_detected"));
+    m.keys(&c1, None, &["C-c".to_string()], None).await.unwrap();
+    // At a password prompt nothing with a secret is typed.
+    err_of(m.run(&c1, None, "read -rsp 'Password: ' x", Some(Duration::from_secs(2)), None).await, "timeout");
+    let f = err_of(m.send_raw(&c1, None, "TOKEN=fake-not-secret-0010", None).await, "blocked");
+    assert!(f.message.contains("password"), "{}", f.message);
+    assert_eq!(fx.audit_records("secret_detected").len(), incidents + 1);
+    m.keys(&c1, None, &["C-c".to_string()], None).await.unwrap();
     assert!(!fx.audit_text().contains("fake-not-secret-0009") && !fx.audit_text().contains("fake-not-secret-0010"));
-    assert!(!fx.audit_records("secret_detected").is_empty());
+    assert!(m.job_records().iter().all(|j| !format!("{j:?}").contains("fake-not-secret")));
     assert_eq!(s(&m.run(&c1, None, "echo still-fine", None, None).await.unwrap(), "output").trim(), "still-fine");
 
     // A timeout leaves the terminal blocked; run refuses until C-c brings the prompt back.
@@ -93,8 +116,8 @@ async fn connect_run_leases_guard_su_jobs() {
     let v = m.wait(&c1, None, &job, Some(Duration::from_secs(30))).await.unwrap();
     assert_eq!(v["exit_code"], 0, "{v}");
     assert!(s(&m.log(&c1, None, &job, 10).await.unwrap(), "log").contains("job-done"));
-    assert_eq!(m.jobs(&c1, None).await.unwrap()["jobs"].as_array().unwrap().len(), 1);
-    assert_eq!(m.job_records().len(), 1);
+    assert_eq!(m.jobs(&c1, None).await.unwrap()["jobs"].as_array().unwrap().len(), 2);
+    assert_eq!(m.job_records().len(), 2);
 
     // su: the password comes from the window; the result is root, the history silenced.
     script.push(PromptKind::SuPassword, Answer::Text(ROOT_PASSWORD));

@@ -14,8 +14,9 @@
 //! sent in the session since the hold (a send counter, `partnerit_ssh`'s `approval_gate`), a local approval has no such
 //! counter: the application does not see what the agent's shell ran between the hold and the repeat (commands that pass
 //! the hook unheld are not reported back, and a shell can change state without a tool call), so the binding to the
-//! working directory the CLI reports is the strongest check available here. A risky command with a secret on its line is refused, not
-//! held: a secret is never shown for approval (plan, secret leak table).
+//! working directory the CLI reports is the strongest check available here. A secret on the line of a risky command does not
+//! stop the hold (owner's decision, 2026-12-17; it was refused before): the person sees the command with a marker in its place, and
+//! the incident of the command has the value.
 
 use crate::registry::{CallContext, Reach, Registry, RegistryError, ToolError, ToolOutput, ToolSpec};
 use partnerit_approvals::{Approvals, HoldError, HoldSpec, State, Status};
@@ -24,7 +25,7 @@ use partnerit_classify::posix::PosixRisk;
 use partnerit_classify::Dialect;
 use partnerit_gate::agent_text;
 use partnerit_gate::measure::{name_clusters, ClusterName};
-use partnerit_secrets::{command_secret, CommandShell};
+use partnerit_secrets::{redact_command, CommandShell};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -108,9 +109,8 @@ pub enum LocalGate {
     /// The user approved exactly this command earlier; this call uses the approval.
     Approved { approval: String },
     /// Held for the user's decision (a new hold, or the one that already waits for this command).
-    Held { approval: String, risks: Vec<String>, message: String },
-    /// A risky command with a secret on its line: refused, not held.
-    Secret { rule: String },
+    /// `again`: the latter.
+    Held { approval: String, risks: Vec<String>, message: String, again: bool },
     /// No operator window is attached: refused, not held, with what the classifier found (`message` says why).
     NoOperatorWindow { risks: Vec<String>, message: String },
     /// The hold could not be recorded: refused (fail closed).
@@ -125,27 +125,23 @@ fn local_exact(command: &str, cwd: Option<&str>) -> String {
 /// The local gate for a shell command of the agent (`cwd` from the hook payload, `dialect` from
 /// [`crate::hooks::line_dialect`]).
 pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str, dialect: Dialect, cwd: Option<&str>) -> LocalGate {
-    local_gate_on(approvals, conversation, command, dialect, cwd, Vec::new)
+    local_gate_on(approvals, conversation, command, dialect, cwd, None, Vec::new)
 }
 
 /// [`local_gate`], with what is known of the clusters that held commands act on. `clusters` is asked only for a command that
-/// is held anyway, and decides nothing.
+/// is held anyway, and decides nothing. `incident`: that of a secret on the line (`HoldSpec::incident`).
 pub fn local_gate_on(
     approvals: &Arc<Approvals>,
     conversation: &str,
     command: &str,
     dialect: Dialect,
     cwd: Option<&str>,
+    incident: Option<String>,
     clusters: impl FnOnce() -> Vec<(CloudRisk, ClusterName)>,
 ) -> LocalGate {
     let risks = partnerit_classify::guard::assess_local_in(command, dialect);
     if risks.is_empty() {
         return LocalGate::Pass;
-    }
-    // The driver's rules, then those of `partnerit-secrets`, as for a command in an SSH session.
-    let shells: &[CommandShell] = if dialect == Dialect::Windows { &[CommandShell::Posix, CommandShell::PowerShell] } else { &[CommandShell::Posix] };
-    if let Some(found) = shells.iter().find_map(|s| command_secret(command, *s)) {
-        return LocalGate::Secret { rule: found.rule };
     }
     let exact = local_exact(command, cwd);
     if let Some(id) = approvals.redeem_matching(&exact, conversation, None) {
@@ -158,7 +154,8 @@ pub fn local_gate_on(
     let mut known = partnerit_gate::measure::cloud_report(command, &clouds);
     name_clusters(&mut known, &clouds, &clusters);
     let advice = agent_text::cloud_advice(&known);
-    let held = |st: &Status| LocalGate::Held {
+    let held = |st: &Status, again: bool| LocalGate::Held {
+        again,
         approval: st.id.as_str().to_string(),
         risks: kinds.clone(),
         message: format!(
@@ -167,10 +164,10 @@ pub fn local_gate_on(
         ),
     };
     if let Some(st) = approvals.existing(&exact, conversation, None) {
-        return held(&st);
+        return held(&st, true);
     }
     let spec = HoldSpec {
-        display: approvals.redact(command),
+        display: approvals.redact(&written(command, dialect)),
         exact,
         conversation: conversation.to_string(),
         session: None,
@@ -178,21 +175,23 @@ pub fn local_gate_on(
         forced: false,
         rule: None,
         risks: kinds.clone(),
+        incident,
     };
     match approvals.hold_local_on(&spec, command, risks, cwd.map(PathBuf::from), clusters) {
-        Ok(st) => held(&st),
+        Ok(st) => held(&st, false),
         Err(e @ HoldError::NoOperatorWindow { .. }) => LocalGate::NoOperatorWindow { risks: kinds, message: format!("Denied by the PartnerIT application ({}: none). {}", partnerit_approvals::operator::FIELD, e.agent_text()) },
         Err(e) => LocalGate::Failed { message: format!("Denied by the PartnerIT application: the command needs the user's approval, but {e}. Nothing ran.") },
     }
 }
 
-/// The denial text for a risky local command with a secret.
-pub fn secret_message(rule: &str) -> String {
-    format!(
-        "Denied by the PartnerIT application: this command would change or delete data and it carries a secret on \
-         its command line (rule {rule}), so it is not shown to the user for approval. Do not put credentials on a command \
-         line; ask the user to run it themselves."
-    )
+/// Whose rules find a secret on a line of the agent's own shell.
+pub(crate) fn shells(dialect: Dialect) -> &'static [CommandShell] {
+    if dialect == Dialect::Windows { &[CommandShell::Posix, CommandShell::PowerShell] } else { &[CommandShell::Posix] }
+}
+
+/// The command as it is shown and recorded: its secrets replaced, also those only the drivers' rules know.
+pub(crate) fn written(command: &str, dialect: Dialect) -> String {
+    redact_command(command, shells(dialect)).text
 }
 
 #[cfg(test)]
@@ -228,16 +227,29 @@ mod tests {
         let steps = operator.refused_steps();
         assert_eq!((steps.len(), steps[0].kind.as_str(), steps[0].conversation.as_deref()), (1, "approval", Some("conv-a")));
         assert!(matches!(local_gate(&approvals, "conv-a", "ls -la", Dialect::Posix, None), LocalGate::Pass), "a harmless command needs nobody");
-        // job-0ab0: a secret that only the rules of `partnerit-secrets` know is refused too, not held.
+    }
+
+    /// A secret on the line changes nothing about the hold; the person and the records see a marker.
+    #[tokio::test]
+    async fn a_risky_command_with_a_secret_is_held_without_the_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(NoRedaction), Arc::new(SystemClock)).unwrap());
+        let (approvals, panel) = Approvals::new(audit, Config::new(Arc::new(NoRedaction), None));
+        let approvals = Arc::new(approvals);
         for (command, dialect) in [
             ("echo fake-not-secret-5 | sudo -S rm -rf build", Dialect::Posix),
+            ("sshpass -p fake-not-secret-5 ssh u@h.example.test; rm -rf build", Dialect::Posix),
             (r"git reset --hard; net use \\fs01\x fake-not-secret-5 /user:fake", Dialect::Windows),
         ] {
-            match local_gate(&approvals, "conv-a", command, dialect, Some("/tmp")) {
-                LocalGate::Secret { rule } => assert!(rule.starts_with("text.secret.") && !secret_message(&rule).contains("fake-not-secret-5"), "{rule}"),
-                other => panic!("{command}: {other:?}"),
-            }
+            let gate = |incident: Option<&str>| local_gate_on(&approvals, "conv-a", command, dialect, None, incident.map(str::to_string), Vec::new);
+            let LocalGate::Held { approval, message, again: false, .. } = gate(Some("inc-1")) else { panic!("{command}") };
+            assert!(matches!(gate(Some("inc-2")), LocalGate::Held { approval: a, again: true, .. } if a == approval), "the waiting hold");
+            let st = panel.pending().into_iter().find(|s| s.id.as_str() == approval).unwrap();
+            assert!(st.command.contains("[REDACTED:"), "{}", st.command);
+            assert!(!format!("{st:?}{message}").contains("fake-not-secret-5"), "{st:?}");
+            assert_eq!(panel.origin(&st.id).unwrap().incident.as_deref(), Some("inc-1"));
         }
+        assert!(!std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap().contains("fake-not-secret-5"));
     }
 
     /// job-7qhx.15: after an expiry the agent is told that nothing ran, never to repeat the call as an approved one; a

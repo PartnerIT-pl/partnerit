@@ -1,5 +1,5 @@
 //! The approval gate of desktop input, moved from `partnerit-rdp-tools`' manager (`gate`, `held`; see `partnerit-ssh`'s
-//! `approval_gate`). A secret is refused whatever the approval says. With `approval`, it is redeemed for exactly this
+//! `approval_gate`). Typed text that is nothing but a secret is refused whatever the approval says. With `approval`, it is redeemed for exactly this
 //! tool, text, conversation and session, and only while nothing else was sent to the session and it was not paused
 //! since the hold (the original blocked the session until the decision; here it stays free meanwhile, and typed text
 //! would land wherever the focus moved). Without it, a call that needs approval is held and returned as
@@ -11,8 +11,9 @@
 
 use crate::ctx::{record_with, DesktopCtx, Transport};
 use crate::fail::{code, Fail};
-use crate::guard::{command_incident, Block};
+use crate::guard::{secret_in, written, Block};
 use crate::shield::{Shield, SinkSlot};
+use partnerit_tool_common::command::{SecretCommand, Sent};
 use partnerit_approvals::{Approvals, HoldSpec, State as ApprovalState, Status as ApprovalStatus};
 use partnerit_audit::Writer;
 use partnerit_gate::report::{Note, Report, UnmeasuredAction};
@@ -22,6 +23,16 @@ use partnerit_secrets::CommandShell;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// The call that sends a secret: its one incident (`partnerit_tool_common::command`).
+pub type SecretCall = SecretCommand<DesktopCtx>;
+
+/// Follows a call that sends a secret; `None` for a text without one. Made before the call's first check, so a call that
+/// ends early is recorded too.
+#[allow(clippy::too_many_arguments)]
+pub fn watch(ctx: &Arc<DesktopCtx>, incidents: &Arc<SinkSlot>, who: &ConversationId, tool: &str, field: &str, text: &str, approval: Option<&str>, shells: &[CommandShell]) -> Option<SecretCall> {
+    SecretCommand::watch(ctx, incidents, Sent { tool, field, text, who: Some(who), approved: approval.is_some() }, secret_in(text, shells))
+}
 
 /// One call through the gate.
 pub struct GateCall<'a> {
@@ -36,6 +47,10 @@ pub struct GateCall<'a> {
     pub approval: Option<&'a str>,
     /// `typed or clicked`, `sent`: for the refusal texts.
     pub what: &'a str,
+    /// Whose secret rules apply to `text`.
+    pub shells: &'a [CommandShell],
+    /// The secret in `text`.
+    pub secret: Option<&'a SecretCall>,
 }
 
 impl GateCall<'_> {
@@ -104,10 +119,10 @@ impl Gate {
         self.approvals.get()
     }
 
-    /// A secret: an incident and a `<prefix>_input_blocked` record with the rule only; the error names the rule.
-    pub fn refuse_secret(&self, audit: &Writer, incidents: &SinkSlot, call: &GateCall<'_>, rule: &str, shells: &[CommandShell]) -> Fail {
+    /// A secret that may not be typed: a `<prefix>_input_blocked` record with the rule only; the error names the rule. The
+    /// incident is the one of `call.secret`.
+    pub fn refuse_secret(&self, audit: &Writer, call: &GateCall<'_>, rule: &str) -> Fail {
         let ctx = call.ctx;
-        incidents.record(command_incident(ctx, rule, call.text, call.field, &call.transport.tool(call.tool), shells));
         record_with(audit, &ctx.context_for(call.who), &ctx.name(), &call.blocked_kind(), json!({"tool": call.tool, "category": "secret", "rule": rule}));
         Fail::new(code::BLOCKED, "blocked_secret", Block::Secret(rule.to_string()).message(call.transport, call.what))
             .with("session", json!(ctx.name()))
@@ -136,18 +151,22 @@ impl Gate {
         Ok(())
     }
 
-    /// Needs approval but the gate is not available: refused, recorded with the text (it is not a secret).
+    /// Needs approval but the gate is not available: refused, recorded with the redacted text.
     pub fn refuse_without_gate(&self, audit: &Writer, call: &GateCall<'_>, rule: Option<String>, risks: Vec<String>) -> Fail {
         let ctx = call.ctx;
         let b = Block::NeedsApproval { rule: rule.clone(), risks: risks.clone() };
-        record_with(audit, &ctx.context_for(call.who), &ctx.name(), &call.blocked_kind(), json!({"tool": call.tool, "category": "needs_approval", "rule": rule, "risks": risks, "text": call.text}));
+        record_with(audit, &ctx.context_for(call.who), &ctx.name(), &call.blocked_kind(), json!({"tool": call.tool, "category": "needs_approval", "rule": rule, "risks": risks, "text": written(call.text, call.shells)}));
         Fail::new(code::BLOCKED, "blocked", b.message(call.transport, call.what)).with("session", json!(ctx.name()))
     }
 
     /// An earlier hold of exactly this call that is still open, as the held result.
     pub fn existing(&self, call: &GateCall<'_>) -> Option<Fail> {
         let a = self.approvals.get()?;
-        a.existing(&call.exact(), call.who.as_str(), Some(&call.ctx.session_key())).map(|st| held(&call.ctx.name(), &st))
+        let st = a.existing(&call.exact(), call.who.as_str(), Some(&call.ctx.session_key()))?;
+        if let Some(w) = call.secret {
+            w.held(true);
+        }
+        Some(held(&call.ctx.name(), &st))
     }
 
     /// The hold item of GUI input: not measurable, with the clicked label and the age of the last screenshot.
@@ -176,9 +195,12 @@ impl Gate {
                 *it = sh.text("approval_report", it);
             }
         }
-        let spec = HoldSpec { display, exact: call.exact(), conversation: call.who.as_str().to_string(), session: Some(call.ctx.session_key()), origin: call.origin(), forced, rule, risks };
+        let spec = HoldSpec { display, exact: call.exact(), conversation: call.who.as_str().to_string(), session: Some(call.ctx.session_key()), origin: call.origin(), forced, rule, risks, incident: call.secret.and_then(|w| w.incident_id()) };
         match a.hold(&spec, report) {
             Ok(st) => {
+                if let Some(w) = call.secret {
+                    w.held(false);
+                }
                 self.markers.lock().unwrap_or_else(|p| p.into_inner()).insert(st.id.as_str().to_string(), sends);
                 held(&call.ctx.name(), &st)
             }
@@ -191,17 +213,15 @@ impl Gate {
     pub async fn gui(
         &self,
         audit: &Writer,
-        incidents: &SinkSlot,
         call: &GateCall<'_>,
         block: Option<Block>,
-        shells: &[CommandShell],
         paused: impl Fn() -> bool,
         server: Option<String>,
         last_screenshot_age: Option<u64>,
         sh: &mut Shield,
     ) -> Result<(), Fail> {
         if let Some(Block::Secret(rule)) = &block {
-            return Err(self.refuse_secret(audit, incidents, call, rule, shells));
+            return Err(self.refuse_secret(audit, call, rule));
         }
         if let Some(id) = call.approval {
             return self.redeem(call, id, paused).await;
@@ -213,7 +233,7 @@ impl Gate {
         if let Some(f) = self.existing(call) {
             return Err(f);
         }
-        let display = a.redact(call.text);
+        let display = written(call.text, call.shells);
         let forced = rule.is_some();
         let item = Self::gui_item(call, &display, server, risks.clone(), last_screenshot_age);
         let sends = call.ctx.sends();
