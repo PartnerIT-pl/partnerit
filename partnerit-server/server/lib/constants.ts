@@ -48,6 +48,10 @@ export const SYNC_TOO_LARGE_DRAIN_MS = 1500
 /** Requests per device per window on the intake and state routes; above it the answer is 429 with Retry-After. */
 export const SYNC_RATE_LIMIT_REQUESTS = 240
 export const SYNC_RATE_LIMIT_WINDOW_SECONDS = 60
+
+/** Token and authorization requests of one client address: so many until there is none for the window (server/lib/auth.ts). */
+export const OAUTH_RATE_LIMIT_REQUESTS = 300
+export const OAUTH_RATE_LIMIT_WINDOW_SECONDS = 10
 /** Read side: default and largest page. */
 export const SYNC_DEFAULT_PAGE = 100
 export const SYNC_MAX_PAGE = 500

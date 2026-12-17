@@ -19,6 +19,8 @@ import {
   DELEGATION_MAX_PER_MINUTE,
   INVITATION_SECONDS,
   MIN_PASSWORD_LENGTH,
+  OAUTH_RATE_LIMIT_REQUESTS,
+  OAUTH_RATE_LIMIT_WINDOW_SECONDS,
   REFRESH_TOKEN_SECONDS,
   RESOURCE_ID,
   SCOPES,
@@ -271,6 +273,13 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
     resources: [{ identifier: RESOURCE_ID, name: 'PartnerIT API', accessTokenTtl: DEFAULT_TICKET_SECONDS }],
     resourceSeedMode: 'insertOnly',
     enforcePerClientResources: false,
+    // Per client address. The library's 20 and 30 are too few here: its counter starts again only after a minute without
+    // any request, and a whole office or the cores of a jumphost share one address. What these endpoints take (a one-time
+    // code, a refresh token) cannot be guessed, so the limit is against a flood only.
+    rateLimit: {
+      token: { window: OAUTH_RATE_LIMIT_WINDOW_SECONDS, max: OAUTH_RATE_LIMIT_REQUESTS },
+      authorize: { window: OAUTH_RATE_LIMIT_WINDOW_SECONDS, max: OAUTH_RATE_LIMIT_REQUESTS },
+    },
     // Devices are created by /device/register only; no user may create or edit OAuth clients.
     clientPrivileges: () => false,
     // TOTP is mandatory: a user who has a password but no enrolled TOTP is sent to the setup page instead of getting a code.
