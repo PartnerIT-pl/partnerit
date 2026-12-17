@@ -39,7 +39,23 @@ pub(crate) struct Process {
     pub timeout: Duration,
 }
 
-/// The whole environment of a `bd` process. Nothing else is passed on.
+/// A path without Windows' extended-length prefix (`\\?\C:\x` is `C:\x`), which the data root has there because
+/// `canonicalize` gives it. The guard compares paths in that form; `bd` cannot open a database whose `BEADS_DIR` has it
+/// ("open db: '//' does not exist", seen on Windows 11 with bd 1.3.4). Other paths are returned as they are. The same
+/// rule as `plain_path` of partnerit-agents, which this crate does not depend on.
+fn plain(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// The whole environment of a `bd` process. Nothing else is passed on. The paths are given without Windows'
+/// extended-length prefix ([`plain`]).
 ///
 /// - `BEADS_DIR`: the database; see the module documentation.
 /// - `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`, `TMPDIR`/`TEMP`/`TMP`: inside the application's directory; `bd`
@@ -59,6 +75,7 @@ pub(crate) fn environment(
     path: Option<OsString>,
     system_root: Option<OsString>,
 ) -> Vec<(OsString, OsString)> {
+    let (home, beads_dir, workdir) = (&plain(home), &plain(beads_dir), &plain(workdir));
     let tmp = home.join("tmp");
     let config = home.join(".config");
     let mut v: Vec<(OsString, OsString)> = vec![
@@ -126,7 +143,7 @@ impl Process {
         );
         let mut cmd = Command::new(self.bd.path());
         cmd.args(args)
-            .current_dir(workdir)
+            .current_dir(plain(workdir))
             .env_clear()
             .envs(env)
             .stdin(Stdio::null())
@@ -177,6 +194,28 @@ fn drain(r: &mut impl Read) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bd_gets_no_extended_length_paths() {
+        assert_eq!(plain(Path::new(r"\\?\C:\Users\User\beads")), PathBuf::from(r"C:\Users\User\beads"));
+        assert_eq!(plain(Path::new(r"\\?\UNC\srv\share\x")), PathBuf::from(r"\\srv\share\x"));
+        assert_eq!(plain(Path::new(r"\\?\Volume{0}\x")), PathBuf::from(r"\\?\Volume{0}\x"));
+        assert_eq!(plain(Path::new("/home/a/beads")), PathBuf::from("/home/a/beads"));
+
+        let root = r"\\?\C:\Users\User\beads";
+        let env = environment(
+            &PathBuf::from(format!(r"{root}\.bd-home")),
+            &PathBuf::from(format!(r"{root}\systems\x\.beads")),
+            &PathBuf::from(format!(r"{root}\systems\x")),
+            "a",
+            None,
+            None,
+        );
+        for (name, value) in &env {
+            assert!(!value.to_string_lossy().contains(r"\\?\"), "{name:?} has the prefix: {value:?}");
+        }
+        assert!(env.contains(&("BEADS_DIR".into(), r"C:\Users\User\beads\systems\x\.beads".into())));
+    }
 
     #[test]
     fn the_environment_holds_only_allowed_names_and_none_of_the_callers_beads_variables() {
