@@ -983,10 +983,18 @@
   font-size: var(--text-xs);
 }
 
-/* Where the window is too short for it (200 % text in an 800x600 window), the menu scrolls. */
+/* Where the window is too short for it (200 % text in an 800x600 window), the menu scrolls. A shadow at the end that has
+   more says so: scrollbars are hidden until they move on some systems. The covers scroll with the entries and hide the
+   shadow at either end. */
 .tool-menu {
   max-block-size: min(40rem, 80%);
   overflow-y: auto;
+  background:
+    linear-gradient(var(--surface) 40%, transparent) top / 100% 2.5rem no-repeat local,
+    linear-gradient(transparent, var(--surface) 60%) bottom / 100% 2.5rem no-repeat local,
+    linear-gradient(var(--border-strong), transparent) top / 100% 0.5rem no-repeat scroll,
+    linear-gradient(transparent, var(--border-strong)) bottom / 100% 0.5rem no-repeat scroll,
+    var(--surface);
 }
 
 /* The panel or the view that is open. */

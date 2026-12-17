@@ -410,6 +410,36 @@ details.kb-collector-groups > .kb-collectors {
   padding-block: var(--space-1);
 }
 
+/* In a wide window the buttons of the rows stand in one column right after the longest name, not at the far end of the
+   pane, where they would part from what they act on. */
+@media (width >= 80em) {
+  @supports (grid-template-columns: subgrid) {
+    .kb-detail .kb-placement-list {
+      display: grid;
+      grid-template-columns: minmax(0, max-content) minmax(max-content, 1fr);
+      column-gap: var(--space-6);
+    }
+
+    /* A way into a host has long lines under its name: they wrap before they part the buttons from it. */
+    .kb-detail .access-list {
+      grid-template-columns: fit-content(36rem) minmax(max-content, 1fr);
+    }
+
+    .kb-detail .kb-placement-list > li {
+      display: grid;
+      grid-column: 1 / -1;
+      grid-template-columns: subgrid;
+      column-gap: var(--space-6);
+    }
+
+    .kb-detail .kb-placement-list > li > :nth-child(n + 2) {
+      grid-column: 2;
+      justify-content: flex-start;
+      justify-self: start;
+    }
+  }
+}
+
 .kb-placement + .kb-placement {
   border-block-start: var(--border-width) solid var(--border);
 }
@@ -1358,13 +1388,6 @@ details.kb-collector-groups > .kb-collectors {
   align-items: flex-start;
   justify-content: space-between;
   padding-block: var(--space-2);
-}
-
-/* The actions stand at the far end: the row under the pointer says which name they belong to. */
-@media (hover: hover) {
-  .access-entry:hover {
-    background: var(--surface-2);
-  }
 }
 
 .access-entry + .access-entry {
