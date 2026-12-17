@@ -24,6 +24,7 @@ use partnerit_classify::posix::PosixRisk;
 use partnerit_classify::Dialect;
 use partnerit_gate::agent_text;
 use partnerit_gate::measure::{name_clusters, ClusterName};
+use partnerit_secrets::{command_secret, CommandShell};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -141,8 +142,10 @@ pub fn local_gate_on(
     if risks.is_empty() {
         return LocalGate::Pass;
     }
-    if let Some(rule) = partnerit_classify::guard::assess_typed_text(command).secret {
-        return LocalGate::Secret { rule: rule.as_str().to_string() };
+    // The driver's rules, then those of `partnerit-secrets`, as for a command in an SSH session.
+    let shells: &[CommandShell] = if dialect == Dialect::Windows { &[CommandShell::Posix, CommandShell::PowerShell] } else { &[CommandShell::Posix] };
+    if let Some(found) = shells.iter().find_map(|s| command_secret(command, *s)) {
+        return LocalGate::Secret { rule: found.rule };
     }
     let exact = local_exact(command, cwd);
     if let Some(id) = approvals.redeem_matching(&exact, conversation, None) {
@@ -225,6 +228,16 @@ mod tests {
         let steps = operator.refused_steps();
         assert_eq!((steps.len(), steps[0].kind.as_str(), steps[0].conversation.as_deref()), (1, "approval", Some("conv-a")));
         assert!(matches!(local_gate(&approvals, "conv-a", "ls -la", Dialect::Posix, None), LocalGate::Pass), "a harmless command needs nobody");
+        // job-0ab0: a secret that only the rules of `partnerit-secrets` know is refused too, not held.
+        for (command, dialect) in [
+            ("echo fake-not-secret-5 | sudo -S rm -rf build", Dialect::Posix),
+            (r"git reset --hard; net use \\fs01\x fake-not-secret-5 /user:fake", Dialect::Windows),
+        ] {
+            match local_gate(&approvals, "conv-a", command, dialect, Some("/tmp")) {
+                LocalGate::Secret { rule } => assert!(rule.starts_with("text.secret.") && !secret_message(&rule).contains("fake-not-secret-5"), "{rule}"),
+                other => panic!("{command}: {other:?}"),
+            }
+        }
     }
 
     /// job-7qhx.15: after an expiry the agent is told that nothing ran, never to repeat the call as an approved one; a

@@ -12,6 +12,8 @@
 //! - A **block** rule may span lines. Its trigger is the literal start of the match; the expression starts with `\A`
 //!   and is applied to the text from the trigger on. Every block expression bounds its own extent (a body that stops
 //!   at `--`, base64-only lines, the next `<`), so a search never runs to the end of a large text.
+//! - A **words** rule is code (`cmdline.rs`) that reads a command word by word. It has triggers like a line rule and runs on
+//!   the same lines; whole texts are also read across lines.
 //! - The **Kubernetes** rule is code (`k8s.rs`): it needs the structure of the YAML or JSON document.
 //!
 //! The secret is the first participating capture group whose name is not `k`; a rule without groups hides its whole
@@ -27,6 +29,8 @@ pub(crate) enum Shape {
     Line,
     /// Anchored at a trigger, may span lines. `word_start`: the trigger must not follow a letter, digit or `_`.
     Block { word_start: bool },
+    /// One line at a time, like [`Shape::Line`], read by `cmdline.rs` instead of an expression.
+    Words(crate::cmdline::Form),
     /// The structural rule for Kubernetes `Secret` objects.
     Kubernetes,
     /// Found by the command that printed it (`output.rs`). Not in [`RULES`]; it has no expression.
@@ -65,6 +69,8 @@ pub(crate) enum Check {
     /// expression, not code that builds the statement, and not the words `username and password` read as a command
     /// (see `validate::admin_literal`).
     AdminLiteral,
+    /// The value of an option for a password: not where openssl finds it (`-password env:PW`, `file:`, `fd:`).
+    OptionPassword,
     /// [`Check::AdminLiteral`], and not a prompt or the name of the setting (see `validate::redis_prompt_or_name`).
     RedisAnswer,
 }
@@ -138,6 +144,10 @@ const fn line(
     check: Check,
 ) -> Rule {
     Rule { id, kind, description, triggers, shape: Shape::Line, pattern, check, min_len: 3, trim_comma: false }
+}
+
+const fn words(id: &'static str, description: &'static str, triggers: &'static [&'static str], form: crate::cmdline::Form) -> Rule {
+    Rule { id, kind: "password", description, triggers, shape: Shape::Words(form), pattern: "", check: Check::AdminLiteral, min_len: 3, trim_comma: false }
 }
 
 const fn block(
@@ -790,7 +800,21 @@ pub(crate) static RULES: &[Rule] = &[
         "The password argument of net use … /user:… (scripts, doskey history).",
         &["net use", "net.exe use"],
         r#"(?i)\bnet(?:\.exe)? use [^\n|]*?/u(?:ser)?:\S+\s+(?:"([^"]+)"|([^\s/*"][^\s]*))"#,
-        Check::None,
+        // As for `net user`: `$cred.Password` and the words of a sentence are no password.
+        Check::AdminLiteral,
+    ),
+    line(
+        "text.secret.windows.net-use-share",
+        "password",
+        "The password argument of net use behind the share: net use [Z:] \\\\server\\share <password> /user:….",
+        &["net use", "net  use", "net.exe use"],
+        // The next word that is no option. Not one expression with the rule above: the search for `/user:` in the rest of the
+        // line would start again behind every match of this form.
+        concat!(
+            r#"(?i)\bnet(?:\.exe)? {1,2}use\s+(?:(?:[a-z]:|\*)\s+)?(?:"\\\\[^"\n]+"|'\\\\[^'\n]+'|\\\\[^\s"']+)"#,
+            r#"(?:\s+/[^\s"]+)*\s+(?:"([^"]+)"|'([^']+)'|([^\s/*"'|&;<>()][^\s"'|&;<>]*))"#
+        ),
+        Check::AdminLiteral,
     ),
     line(
         "text.secret.windows.net-user",
@@ -825,6 +849,17 @@ pub(crate) static RULES: &[Rule] = &[
         r#"(?i)\bcmdkey(?:\.exe)?["']?\s[^\n|]*?[/-]p(?:ass)?:(?:"([^"]+)"|'([^']+)'|([^\s"'|&;]+))"#,
         Check::AdminLiteral,
     ),
+    line(
+        "text.secret.windows.set-password",
+        "password",
+        "The literal password in a call of SetPassword (ADSI) or of the constructor NetworkCredential (.NET).",
+        &["setpassword", "networkcredential"],
+        concat!(
+            r#"(?i)(?:\.setpassword\(\s*(?:'([^']+)'|"([^"$]+)")\s*\)|["']setpassword["']\s*,\s*@?\(?\s*(?:'([^']+)'|"([^"$]+)")"#,
+            r#"|\bnetworkcredential(?:\(|\s*-argumentlist\s+|\]::new\()\s*(?:'[^']*'|"[^"]*"|[^\s,"'()]+)\s*,\s*(?:'([^']+)'|"([^"$]+)"))"#
+        ),
+        Check::AdminLiteral,
+    ),
     // --- Command lines seen in output (ps, history, scripts, crontab) ------------------------------------------
     line(
         "text.secret.cmdline.sshpass",
@@ -856,7 +891,7 @@ pub(crate) static RULES: &[Rule] = &[
         "The value of a --password / -Password / --db-password option, -pw (PuTTY tools) or openssl -passin pass:.",
         &["password", "passwd", "passphrase", "-pw", "pass:"],
         r#"(?i)(?:(?:^|\s)--?(?:[a-z0-9]+[-_])*(?:password|passwd|passphrase)(?:=|\s+)(?:"([^"]*)"|'([^']*)'|([^\s"'-][^\s"']*))|(?:^|\s)-pw\s+(?:"([^"]*)"|'([^']*)'|([^\s"'-][^\s"']*))|-pass(?:in|out)?\s+pass:([^\s"']+))"#,
-        Check::None,
+        Check::OptionPassword,
     ),
     line(
         "text.secret.cmdline.token-option",
@@ -865,6 +900,27 @@ pub(crate) static RULES: &[Rule] = &[
         &["token", "key", "secret"],
         r#"(?i)(?:^|\s)--?(?:[a-z0-9]+[-_])*(?:token|api[-_]?key|secret[-_]?key|access[-_]?key|client[-_]?secret|auth[-_]?key)(?:=|\s+)(?:"([^"]*)"|'([^']*)'|([^\s"'-][^\s"']*))"#,
         Check::ConfigReference,
+    ),
+    words(
+        "text.secret.cmdline.stdin-password",
+        "A password written on the command line and given to a program on its standard input (echo … | sudo -S, chpasswd, passwd --stdin, docker login --password-stdin).",
+        // The programs that write it, the here-string, and the two readers behind a bare literal of PowerShell.
+        &["echo", "printf", "write-output", "yes", "<<<", "stdin", "sudo"],
+        crate::cmdline::Form::Input,
+    ),
+    words(
+        "text.secret.cmdline.program-password",
+        "A password in an option or argument of a program that its name does not give away (openssl -k, ldapsearch -w, htpasswd -b, psexec -p, schtasks /rp).",
+        crate::cmdline::NAMES,
+        crate::cmdline::Form::Argument,
+    ),
+    line(
+        "text.secret.cmdline.expect-send",
+        "password",
+        "The password an expect script sends after the prompt for it, on one line.",
+        &["assword", "assphrase"],
+        r#"(?i)ass(?:word|phrase)[^\n]{0,60}?\bsend(?:\s+--)?\s+\\?["{]([^"${}\[\]\\]+)\\{1,2}[rn]"#,
+        Check::AdminLiteral,
     ),
     // --- Generic assignments (last: specific formats above win an overlap) -------------------------------------
     with_comma(line(

@@ -41,6 +41,7 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
                 })
         }
         Check::RedisAnswer => admin_literal(value) && !redis_prompt_or_name(value),
+        Check::OptionPassword => ![&b"env:"[..], b"file:", b"fd:"].iter().any(|p| value.starts_with(p)),
         Check::AdminLiteral => {
             admin_literal(value) && !key.is_some_and(is_username_prose) && (key != Some(&b"6"[..]) || cisco_type6(value))
         }

@@ -107,7 +107,11 @@
 //! | `windows.secure-string` | password | the literal of `ConvertTo-SecureString … -AsPlainText`, before it, after it or piped in | a double-quoted string that only interpolates variables |
 //! | `windows.cmdkey` | password | `cmdkey … /pass:x` | none known |
 //! | `windows.unattend` | password | `<Password><Value>…` / `<AdministratorPassword>` of unattend.xml | none known |
-//! | `windows.net-use`, `windows.net-user` | password | `net use … /user:x pass`, `net user name pass` (options in any place) | none known (`*` and `/options` are not values) |
+//! | `windows.net-use`, `windows.net-use-share`, `windows.net-user` | password | `net use … /user:x pass`, `net use \\s\share pass /user:x`, `net user name pass` (options in any place) | none known (`*` and `/options` are not values) |
+//! | `windows.set-password` | password | `.SetPassword('x')`, `NetworkCredential('user', 'x')` | an example in documentation |
+//! | `cmdline.stdin-password` | password | a literal given to a program on its standard input: `echo x \| sudo -S`, `sudo -S … <<< x`, `chpasswd <<EOF`, `passwd --stdin`, `docker login --password-stdin` (`cmdline.rs`) | another text for `sudo -S` on a host that asks for no password |
+//! | `cmdline.program-password` | password | a literal in an option or argument that does not say so: `openssl enc -k x`, `ldapsearch -w x`, `docker login -p x`, `htpasswd -b f u x`, `psexec -p x`, `schtasks /rp x` (`cmdline.rs`) | documentation with an example value |
+//! | `cmdline.expect-send` | password | `expect "*assword*" { send "x\r" }` on one line | an answer that is no password right after the prompt for one |
 //! | `cmdline.sshpass`, `cmdline.mysql`, `cmdline.curl-user` | password | `sshpass -p`, `mysql -p…`, `curl -u user:pass` seen in `ps`, history, scripts | `mysql … -p<db-name>`-like misuse |
 //! | `cmdline.password-option`, `cmdline.token-option` | password, token | `--password x`, `-Password x`, `-pw x`, `-passin pass:x`, `--token x`, `--api-key=x` | an option named like a credential that takes a non-secret value |
 //! | `config.password` | password | `password=…`, `DB_PASS: …`, `"password": "…"`, `$db_password = '…'`; here and in the next two rules also literals of source code behind a type (`PASSWORD: &str = "…"`, `password string = "…"`, `char password[] = "…"`) or with a prefix (`b"…"`, `r#"…"#`, `` `…` ``; between backticks with white space a command or a template is told from a literal, see `validate::spaced_literal`) | a variable assigned a literal that is not a password (`passwd: files`, sudoers' `NOPASSWD:`, names of variables and about 200 words of documentation and code as whole values are excluded, and so are bare values with the shape of source code: types, paths, calls, members; also for the next two rules. One bare word stays reported) |
@@ -132,6 +136,7 @@
 //! 100 MiB, and eight threads at once 160 MiB (`catalog/mod.rs`, `Compiled`).
 
 mod catalog;
+mod cmdline;
 mod command;
 mod context;
 mod decode;

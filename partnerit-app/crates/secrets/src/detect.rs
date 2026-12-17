@@ -102,8 +102,10 @@ impl Engine {
         let mut always = Vec::new();
         let mut k8s = usize::MAX;
         for (i, r) in RULES.iter().enumerate() {
-            let compiled = if r.shape == Shape::Kubernetes {
-                k8s = i;
+            let compiled = if matches!(r.shape, Shape::Kubernetes | Shape::Words(_)) {
+                if r.shape == Shape::Kubernetes {
+                    k8s = i;
+                }
                 Compiled { re: None, secret_groups: vec![], key_group: None }
             } else {
                 let re = Regex::new(r.pattern).unwrap_or_else(|e| panic!("rule {}: {e}", r.id));
@@ -209,7 +211,7 @@ impl Engine {
             while s <= text.len() {
                 let e = memchr::memchr(b'\n', &text[s..]).map_or(text.len(), |i| s + i);
                 for (rule, r) in RULES.iter().enumerate() {
-                    if r.shape == Shape::Line && !r.triggers.is_empty() {
+                    if matches!(r.shape, Shape::Line | Shape::Words(_)) && !r.triggers.is_empty() {
                         line_jobs.push((rule, s, e));
                     }
                 }
@@ -221,6 +223,14 @@ impl Engine {
         }
         for (rule, ls, le) in line_jobs {
             let line = &text[ls..le];
+            if let Shape::Words(form) = RULES[rule].shape {
+                let mut found = Vec::new();
+                crate::cmdline::line(form, line, &mut found);
+                for r in found {
+                    self.accept_range(rule, text, r.start + ls, r.end + ls, None, &mut out);
+                }
+                continue;
+            }
             let re = self.rules[rule].re.as_ref().expect("line rule");
             let mut from = 0;
             while let Some(caps) = re.captures_at(line, from) {
@@ -253,6 +263,19 @@ impl Engine {
         }
         drop_marker_overlaps(text, &mut out);
         merge(out)
+    }
+
+    /// What a command over several lines holds ([`crate::cmdline::across`]). Not for a stream, which cuts at the line.
+    fn across(&self, text: &[u8]) -> Vec<Hit> {
+        let mut found = Vec::new();
+        crate::cmdline::across(text, &mut found);
+        let mut out = Vec::new();
+        for (form, r) in found {
+            let rule = RULES.iter().position(|x| x.shape == Shape::Words(form)).expect("a rule for each form");
+            self.accept_range(rule, text, r.start, r.end, None, &mut out);
+        }
+        drop_marker_overlaps(text, &mut out);
+        out
     }
 
     /// What a match of the rule captured as the value.
@@ -433,6 +456,11 @@ pub(crate) fn join(own: Vec<Hit>, decoded: Vec<Hit>) -> Vec<Hit> {
 /// catalog findings become one hit, named by the rule the catalog ranks first.
 fn plain(text: &[u8], contexts: &mut Vec<(usize, usize)>) -> Vec<Hit> {
     let mut own = engine().scan_with_contexts(text, true, contexts);
+    let across = engine().across(text);
+    if !across.is_empty() {
+        own.extend(across);
+        own = merge(own);
+    }
     let markers = markers(text);
     let mut found = crate::catalog::catalog().hits(text, &markers);
     if !found.is_empty() {

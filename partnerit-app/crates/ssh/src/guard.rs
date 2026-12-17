@@ -346,6 +346,26 @@ mod tests {
         assert!(!s.contains(&t), "{s}");
     }
 
+    /// job-0ab0: the refusal has the form of every other one and never the value; without a literal nothing is refused.
+    #[test]
+    fn a_password_for_a_program_is_refused_on_every_send_kind() {
+        for (cmd, rule) in [
+            ("echo fake-not-secret-5 | sudo -S id", "text.secret.cmdline.stdin-password"),
+            ("chpasswd <<EOF\nfake:fake-not-secret-5\nEOF", "text.secret.cmdline.stdin-password"),
+            ("openssl enc -aes-256-cbc -k fake-not-secret-5 -in a", "text.secret.cmdline.program-password"),
+        ] {
+            for kind in [SendKind::Run, SendKind::Start, SendKind::Keys, SendKind::Raw] {
+                let b = decide(kind, cmd);
+                assert!(matches!(&b, Some(Block::Secret(r)) if r == rule), "{kind:?}: {b:?}");
+                assert!(!b.unwrap().message().contains("fake-not-secret-5"));
+            }
+            assert!(!summarise_args(&json!({"command": cmd}).as_object().unwrap().clone()).contains("fake-not-secret-5"));
+        }
+        for cmd in ["echo \"$PW\" | sudo -S id", "echo y | sudo -S apt-get install nginx", "sudo chpasswd < accounts.txt", "openssl enc -aes-256-cbc -pass file:/run/pw -in a"] {
+            assert!(!matches!(decide(SendKind::Run, cmd), Some(Block::Secret(_))), "{cmd}");
+        }
+    }
+
     /// The approval gate types its measurement lines through this guard: none of them may look like a secret.
     #[tokio::test]
     async fn the_gates_measurement_lines_pass() {
