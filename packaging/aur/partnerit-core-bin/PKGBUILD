@@ -13,7 +13,7 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/PartnerIT-pl/partnerit'
 license=('AGPL-3.0-only')
 depends=('glibc')
-optdepends=('tigervnc: display sessions for programs with a graphical interface (Xvnc)' 'polkit: lets the front listener start the core of an account')
+optdepends=('tigervnc: display sessions for programs with a graphical interface (Xvnc)' 'xorg-xrandr: sizes a display session to its programs' 'polkit: lets the front listener start the core of an account')
 backup=('etc/partnerit-core/core.toml')
 # Restarts the running cores on an upgrade (post_upgrade); scripts/aur.sh puts the file next to this one.
 install=partnerit-core.install

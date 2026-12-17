@@ -116,8 +116,9 @@ priority = "optional"
 extended-description = "The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC and web sessions, agents, the approval gate, the audit log) and serves the link to a PartnerIT window. The PartnerIT window needs this package; install it alone on a jump host, where windows start the core over SSH (partnerit-core stdio). No service is enabled."
 depends = "libc6"
 # Display sessions for programs with a graphical interface run TigerVNC's Xvnc; without it they are refused with the
-# reason. The front listener starts an account's core through polkit.
-recommends = "tigervnc-standalone-server, polkitd"
+# reason. The core sizes a display to its programs with xrandr (x11-xserver-utils). The front listener starts an
+# account's core through polkit.
+recommends = "tigervnc-standalone-server, x11-xserver-utils, polkitd"
 # The front listener's units are plain assets, installed disabled: no `systemd-units` section, which would enable and
 # start them. The postinst creates the front's user, reloads systemd's unit files and, on an upgrade, restarts the running
 # cores (packaging/restart-cores.sh).
@@ -170,3 +171,5 @@ glibc = "*"
 # it they are refused with the reason.
 [package.metadata.generate-rpm.recommends]
 tigervnc-server = "*"
+# Sizes a display to its programs.
+xrandr = "*"
