@@ -405,6 +405,9 @@ let agents: AgentView[] = empty
       if (a.terminal === 'term-agent-2' && agentParam.has('waiting')) a = { ...a, ...F.waitingCopilot }
       return a
     })
+// tabset=…,claude-long: an agent whose directory has a long name, which is its tab's title.
+const longAgent = agents.find((a) => a.cli === 'claude')
+if (longAgent && q.get('tabset')?.includes('claude-long')) agents.push({ ...longAgent, terminal: 'term-agent-long', conversation: 'conv-demo-long', directory: '/home/operator/projects/customer-portal-backend', current_directory: '/home/operator/projects/customer-portal-backend' })
 /** How many more times the next answered text question is asked again (what ssh does after a wrong password). */
 let askAgain = dialog === 'again' ? 1 : 0
 const standalone = q.get('mode') === 'standalone'
@@ -971,7 +974,7 @@ mockIPC(
       case 'terminal_open':
         return { id: `term-shell-${++terminals}` }
       case 'agent_start': {
-        const r = args.request as { cli: string }
+        const r = args.request as { cli: string; directory?: string }
         const third = r.cli === thirdCli
         const state = F.agentClis(null).find((c) => c.cli === r.cli)!
         const err = q.get('agenterror') ?? ''
@@ -985,7 +988,7 @@ mockIPC(
             data: { name: state.name, command: state.command, outside_path: err === 'outside' ? `/home/operator/.nvm/versions/node/v22.12.0/bin/${state.command}` : null },
           }
         if (third && err === 'tools') throw { code: 'tools_failed', data: F.toolsFailures.audit_locked }
-        return agents.find((a) => a.cli === r.cli) ?? F.agents[0]
+        return agents.find((a) => a.cli === r.cli && (a.terminal === 'term-agent-long') === Boolean(r.directory?.includes('customer-portal'))) ?? agents.find((a) => a.cli === r.cli) ?? F.agents[0]
       }
       case 'session_view':
         return { terminal: `term-view-${String(args.name)}`, cols: 220, rows: 50 }
