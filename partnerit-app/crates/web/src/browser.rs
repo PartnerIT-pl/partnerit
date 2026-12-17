@@ -193,9 +193,9 @@ pub(crate) const PREFERENCES: &str = r#"{"credentials_enable_service":false,"pro
 /// local-browser mode).
 ///
 /// Why (job-h4x9): some sites treat `HeadlessChrome` as a robot and give it no session cookie. Measured on
-/// 2026-12-15 with Chromium 156 on the jumphost test image: the login page of https://elogin.put.poznan.pl answered a
+/// 2026-12-15 with Chromium 156 on the jumphost test image: the login page of a single sign-on site answered a
 /// `HeadlessChrome` user agent (and `curl`) without a `Set-Cookie`, and the same request with `Chrome` in its place
-/// with its session cookie `elogin`. Without that cookie the login form cannot be sent, and the page asks the person
+/// with its session cookie. Without that cookie the login form cannot be sent, and the page asks the person
 /// to allow cookies, although the browser keeps cookies (the launch switches and preferences change nothing: a test
 /// page's cookies survived a redirect round-trip with them and without them). The web sessions are the person's
 /// browser in the managed network, so the browser reports itself as the browser it is. The client hints
