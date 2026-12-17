@@ -3035,7 +3035,8 @@
 
 .view-intro {
   margin: 0;
-  max-inline-size: var(--measure);
+  /* One or two lines in a wide window: the list under it is what the view is for. */
+  max-inline-size: 110ch;
   font-size: var(--text-sm);
 }
 

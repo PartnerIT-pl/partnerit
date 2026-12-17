@@ -1356,7 +1356,22 @@ export interface Incident {
   occurrences: number
   format: SecretFormat
   cli: AgentCli | null
+  /** The agent's own tool (`Read`, `Bash`); a tool of the application is in `location.origin`. Older incidents have none of
+   *  the fields below. */
+  agent_tool?: string
+  /** What the tool worked on, redacted. */
+  subject?: { kind: 'file' | 'command'; text: string }
+  /** The redacted lines around the marker. Places count UTF-16 units: `text.slice(start, end)`. */
+  excerpt?: { text: string; marker: { start: number; end: number }; first_line: number; cut_start: boolean; cut_end: boolean }
+  /** Why there is no `excerpt`: no_range, not_checked, nothing_read, unreliable, too_many, other, or a later version's. */
+  excerpt_missing?: string
 }
+
+/** The original lines of an open incident (`incident_evidence`). They hold the secret: they go into the component that
+ *  draws them and nowhere else, not into a store, a log or an error's text. */
+export type IncidentEvidence =
+  | { state: 'available'; excerpt: string; value: { start: number; end: number } | null; value_cut: boolean; cut_start: boolean; cut_end: boolean; first_line: number }
+  | { state: 'unavailable'; reason: 'not_kept' | 'decided' | 'signed_out' | 'limit' | 'earlier_run' | (string & {}) }
 
 export interface IncidentCounts {
   /** Of the workspace that was asked for, else of everything. */
@@ -1545,6 +1560,9 @@ export const api = {
   incidentsCounts: () => invoke<IncidentCounts>('incidents_counts'),
   incidentConfirm: (id: string) => invoke<Incident>('incident_confirm', { id }),
   incidentDismiss: (id: string) => invoke<Incident>('incident_dismiss', { id }),
+  /** The original lines of an open incident; the core records in the audit log that the person looked, once per incident.
+   *  An older core does not know it and refuses. */
+  incidentEvidence: (id: string) => invoke<IncidentEvidence>('incident_evidence', { id }),
   /** Takes back the decision made at `decidedAt` (the incident's `state.at`); the incident is open again. Errors:
    *  `incident_not_found`, `incident_decision_changed` (taken back already, or decided again since). */
   incidentReopen: (id: string, decidedAt: string) => invoke<Incident>('incident_reopen', { id, decidedAt }),

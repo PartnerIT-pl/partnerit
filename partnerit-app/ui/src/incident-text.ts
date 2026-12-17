@@ -1,6 +1,6 @@
 // An incident in words: one sentence that says what was found and where, one that says who saw it and where else it went,
-// and whether it calls for attention. The record holds the rule, the route and what was reached, never the secret, so
-// nothing here can show one.
+// which tool did what with which file or command, and whether it calls for attention. The record never holds the secret,
+// so nothing here can show one (the original lines are in IncidentEvidence.vue alone).
 import type { Incident } from './api'
 import { audit } from './audit'
 import { agentName, cliWords } from './who-text'
@@ -56,6 +56,20 @@ export function reachWords(t: T, te: Te, i: Incident): string {
   // An agent's CLI may keep what its own tool gave it, or the prompt, in the files of its session.
   else if (i.reached.disk === 'unknown') out.push(t(i.location.origin.kind === 'hook' ? 'incidents.went.maybeFiles' : 'incidents.went.maybeDisk'))
   return out.join(' ')
+}
+
+/** The secret was in what the tool was given, before it ran. */
+export const beforeRun = (i: Incident): boolean => i.route === 'command' || (i.location.origin.kind === 'hook' && /^pre/i.test(i.location.origin.event))
+
+/** "Read read the file", "tmux_ssh_run was to run this command"; empty when the record names neither tool nor subject.
+ *  The subject's own text stands after it. */
+export function didWords(t: T, i: Incident): string {
+  const tool = i.agent_tool ?? (i.location.origin.kind === 'tool_call' ? i.location.origin.tool : null)
+  const kind = i.subject?.kind
+  if (!tool) return kind ? t(`incidents.did.${kind}`) : ''
+  if (!kind) return t('incidents.did.tool', { tool })
+  const reads = kind === 'file' && /^(read|view|grep|read_file|notebookread)$/i.test(tool)
+  return t(`incidents.did.${beforeRun(i) ? 'before' : 'after'}.${reads ? 'read' : kind}`, { tool })
 }
 
 /** Whether an open incident is marked for attention (owner's decision, docs/design/ux-decisions.md 9): a likely secret,

@@ -691,14 +691,19 @@ detected. A tool output over 4 MiB is withheld from the model. The visible termi
 
 The Incidents view says what was found, where and who saw it, for example "GitHub token in a command on
 web-01.example.test. Claude Code, tab 2 saw it." (an agent is named by its tab, and by the start of its conversation's id
-once the tab is closed). You decide "Real secret" or "Not a leak"; each button says what follows.
+once the tab is closed). Under it stand the tool and the file or command it worked on, and the lines in which the value
+was found, with their numbers and the value marked and readable, so you can tell whether it is a real password and which
+one. You decide "Real secret" or "Not a leak"; each button says what follows. The original lines are only in the core's
+memory and only while the incident is open: they are written nowhere, the server never gets them, and the audit log
+records once per incident that you looked. After the decision, after you sign out, after the core restarts and for the
+incidents before the 200 newest, the same place shows the redacted lines and says why the value is missing.
 The incident then leaves the open list, and in its place the view says what to do next (change the secret) and offers Undo.
 Under "All" every decided incident has Undo. A decision and its undoing are both in the audit log. Details shows the rule,
-the tool and the rest of the record, and "Show in the audit" opens the audit on the minutes around it.
+the route and the rest of the record, and "Show in the audit" opens the audit on the minutes around it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-incidents-dark.png">
-  <img alt="The Incidents view with All selected. Each incident is a sentence with who saw it: an output of a Copilot CLI tool too large to check; an AWS secret access key in a command's output on web-01.example.test, seen twice, marked for attention, with the decisions Real secret and Not a leak and what follows from each; and a GitHub token already decided to be a real secret, with Undo" src="branding/screenshot-incidents-light.png" width="720">
+  <img alt="The Incidents view with All selected. An output of a Copilot CLI tool was too large to check; an AWS secret access key stood in a command's output on web-01.example.test: the command, six numbered lines of its output with the made-up value marked, who saw it, and the decisions Real secret and Not a leak with what follows from each; a GitHub token was already decided to be a real secret" src="branding/screenshot-incidents-light.png" width="720">
 </picture>
 
 **Audit view.** This workstation's audit records, newest first, with live updates. Each row says when, who (an agent, you

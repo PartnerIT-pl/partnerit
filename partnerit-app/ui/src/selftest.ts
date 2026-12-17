@@ -61,7 +61,8 @@
 //            panel's Audit action, and the integrity line (its count goes to the report for the script's own check)
 //   incidents  start with the stored login; the incidents inbox against the local sshd container, free (no agent): through
 //            the test-only direct call a command with a fake secret (assembled here from parts) is refused and a command
-//            whose output holds another one is redacted; the inbox lists both with their rule and without any secret text
+//            whose output holds another one is redacted; the inbox lists both with their rule, each value stands in
+//            the original lines of its open incident and nowhere else in the page, and goes with the decision
 //            (a second incident appears while the view is open), the first shows the sentence about a valid format (its
 //            value has a correct checksum, made here) and the second none (unknown format), Confirm and Dismiss change their state with the user's
 //            name, a second decision is refused
@@ -1359,13 +1360,21 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     const out: Record<string, unknown> = {}
     report.incidents = out
     let name = ''
+    /** The page without the one place that may hold a secret: the original lines in the row of an open incident. */
     const noSecret = (where: string) => {
-      const html = document.documentElement.outerHTML
+      const page = document.documentElement.cloneNode(true) as HTMLElement
+      for (const e of page.querySelectorAll('[data-testid=incident-row][data-state=open] [data-testid=incident-evidence][data-state=original] [data-testid=incident-excerpt]')) e.remove()
+      const html = page.outerHTML
       for (const x of [token1, token2, stem, pieces.slice(0, 2).join('')]) {
         if (html.includes(x)) throw new Error(`a fake secret is in the page (${where})`)
       }
       const state = JSON.stringify({ inbox, services })
       if (state.includes(stem) || state.includes(token2)) throw new Error(`a fake secret is in the page state (${where})`)
+    }
+    /** The marked value of an incident as the person reads it, without the words for screen readers. */
+    const shownValue = (id: string | undefined) => {
+      const marks = [...(incidentRows().find((r) => r.dataset.id === id)?.querySelectorAll('[data-testid=incident-value]') ?? [])]
+      return marks.map((m) => [...m.childNodes].filter((n) => !(n instanceof HTMLElement && n.classList.contains('visually-hidden'))).map((n) => n.textContent).join('')).join('\n')
     }
     const entryCount = () => byId('bar-incidents-count')?.textContent?.trim() ?? ''
 
@@ -1379,7 +1388,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `session ${name}`
     })
 
-    await step('the inbox lists it with its rule, who, where, what it reached and its state, and no secret text', async () => {
+    await step('the inbox lists it with its rule, who, where, what it reached and its state, the value stands in its lines and nowhere else', async () => {
       pressTool('incidents-entry')
       await waitFor('the incidents view', incidentsShown)
       const row = await waitFor('the incident row', () => (incidentRows().length === 1 ? incidentRows()[0] : null))
@@ -1406,6 +1415,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const sentence = (hint.textContent ?? '').replace(/\s+/g, ' ').trim()
       const expected = `${tr('incidents.format.valid')} ${tr('incidents.formatNote.valid')}`.replace(/\s+/g, ' ').trim()
       if (sentence !== expected) throw new Error(`the format sentence reads "${sentence}", the catalogue says "${expected}"`)
+      await waitFor('the value in the original lines', () => shownValue(row.dataset.id) === token1)
+      const did = incidentCell(row, 'incident-did')
+      if (did !== tr('incidents.did.before.command', { tool: 'tmux_ssh_run' })) throw new Error(`what the tool did reads "${did}"`)
       noSecret('the inbox with one incident')
       out.first = { id: row.dataset.id, rule }
       return `${rule}; ${who}; ${where}; ${reached}; format ${hint.dataset.format}`
@@ -1425,6 +1437,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (newest.querySelector('[data-testid=incident-format]')) throw new Error('the incident of a value of unknown format has a format sentence')
       if (rows[1].querySelector('[data-testid=incident-format]')?.getAttribute('data-format') !== 'valid') throw new Error('the first incident lost its format sentence')
       await waitFor('two open incidents on the entry', () => entryCount() === '2')
+      await waitFor('the second value in its original lines', () => shownValue(newest.dataset.id) === token2)
       noSecret('the inbox with two incidents')
       out.second = { id: newest.dataset.id, rule: newest.dataset.rule }
       return `${String(newest.dataset.rule)}, newest first`
@@ -1447,6 +1460,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const prefix = tr('incidents.state.confirmed', { by: myLabel(), at: '§' }).split('§')[0]
       if (!me() || !incidentCell(after, 'incident-state').startsWith(prefix)) throw new Error(`the state reads "${incidentCell(after, 'incident-state')}", expected "${prefix}…"`)
       if (after.querySelector('[data-testid=incident-confirm]')) throw new Error('a decided incident still offers Confirm')
+      if (document.documentElement.outerHTML.includes(token1)) throw new Error('the value of a decided incident is still in the page')
       return incidentCell(after, 'incident-state')
     })
 

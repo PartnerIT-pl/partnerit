@@ -181,7 +181,7 @@
   }
 }
 
-/* ---- incidents: one entry each, the sentence at the start and the decision at the end */
+/* ---- incidents: one entry each, read downwards: what was found, the lines, who saw it, the decision */
 
 .incident-list {
   margin: 0;
@@ -198,20 +198,6 @@
 /* Positioned: the words for screen readers in it are placed against the entry, not the window, which would then scroll. */
 .incident-row {
   position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-3) var(--space-5);
-  align-items: start;
-}
-
-/* Beside each other while the sentence keeps a readable width, else under it. The decision ends where the heading's
-   buttons do, and the sentence has all the room before it; every decision starts on one line down the list. */
-@supports (container-type: inline-size) {
-  @container table (width >= 60em) {
-    :root:not(.no-enhance) .incident-row {
-      grid-template-columns: minmax(0, 1fr) clamp(20rem, 33cqi, 32rem);
-    }
-  }
 }
 
 .incident-main,
@@ -251,6 +237,105 @@
   max-inline-size: var(--measure);
 }
 
+/* What was found: which tool did what, the lines around the value, one sentence when something is missing. */
+.incident-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-block: var(--space-1);
+}
+
+.incident-evidence > p {
+  margin: 0;
+}
+
+.incident-did > code {
+  white-space: pre-wrap;
+}
+
+.incident-note {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  max-inline-size: var(--measure);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.incident-note > .icon {
+  flex: none;
+  margin-block-start: calc((1lh - 1em) / 2);
+}
+
+/* The lines as they stood in the file, the command or the output. The numbers are not a part of what is copied. */
+.excerpt {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  padding-block: var(--space-2);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.excerpt-line {
+  display: contents;
+}
+
+.excerpt-number {
+  padding-inline: var(--space-3) var(--space-2);
+  border-inline-end: var(--border-width) solid var(--border);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  user-select: none;
+}
+
+.excerpt code {
+  min-block-size: 1lh;
+  padding-inline: var(--space-3);
+  background: none;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+
+/* The value: a fill, a frame and weight, so it is found without the colour too. */
+.excerpt-value {
+  padding: 0 0.15em;
+  border: var(--border-width) solid var(--warning);
+  border-block-end-width: 2px;
+  border-radius: 2px;
+  background: var(--warning-soft);
+  color: var(--text);
+  font-weight: var(--weight-strong);
+  unicode-bidi: isolate;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.excerpt-cut,
+.excerpt .visually-hidden {
+  user-select: none;
+}
+
+.excerpt-cut {
+  color: var(--text-muted);
+}
+
+/* The code of a character that is not seen by itself (a control character, a direction mark). */
+.unseen {
+  margin-inline: 0.1em;
+  padding-inline: 0.2em;
+  border: var(--border-width) dashed var(--border-strong);
+  border-radius: 2px;
+  color: var(--text-muted);
+  font-size: 0.85em;
+  font-weight: 400;
+}
+
 /* The quiet buttons start at the text's own edge. */
 .incident-main .incident-more {
   margin-inline-start: calc(-1 * var(--space-2));
@@ -273,18 +358,22 @@
 
 .incident-decide {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+  align-items: center;
+  margin-block: var(--space-2) var(--space-1);
 }
 
-/* A decision and what follows from it. Both buttons are as wide, so the two sentences start on one line. */
+/* A decision and what follows from it; the two stand beside each other where the window has the room. */
 .incident-choice {
-  display: grid;
-  grid-template-columns: minmax(9rem, max-content) minmax(0, 1fr);
-  gap: var(--space-1) var(--space-3);
+  display: flex;
+  flex: 0 1 auto;
+  gap: var(--space-2);
   align-items: center;
-  inline-size: 100%;
+}
+
+.incident-choice > .btn {
+  flex: none;
 }
 
 .incident-choice p {

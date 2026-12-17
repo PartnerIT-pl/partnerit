@@ -49,6 +49,8 @@
 //                         what is shown after the confirmation (also with screen=login)
 //   menu=account|tools
 //   incact=details|confirm|dismiss  with view=incidents: the first incident that is a secret unfolded, or decided so
+//   incevidence=gone|old|strange|noplace|cut  the original lines: not held any more, unknown to an older core, with a long
+//                         line and unseen characters, without the value's place, only the beginning of the value
 //   increfuse=1           every decision on an incident is refused
 //   toast=hold|incident|sync|notice
 //   toast=ended|ended-late|ended-many  a held command ended without the person's decision: nobody answered in time, the
@@ -388,6 +390,8 @@ let linkPrompts: SshLinkQuestion[] = dialog?.startsWith('link-') && F.linkQuesti
 let vncPrompts: VncQuestion[] =dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []
 /** The CLI of the third tab (`agentcli=`). */
 const thirdCli: AgentCli = (['codex', 'opencode', 'pi'] as const).find((c) => c === q.get('agentcli')) ?? 'copilot'
+/** Decided once: the core holds the original text no more, also after the decision is taken back. */
+const decidedOnce = new Set<string>()
 let incidents: Incident[] = empty
   ? []
   : structuredClone(q.get('incquiet') === '1' ? [F.incidents[0], ...F.incidentsWithFormat.filter((i) => i.format === 'invalid')] : q.get('incformat') === 'all' ? [...F.incidents.slice(0, 1), ...F.incidentsWithFormat, ...F.incidents.slice(1)] : F.incidents).map((i) =>
@@ -1369,8 +1373,23 @@ mockIPC(
         const state = cmd === 'incident_confirm' ? 'confirmed' : 'dismissed'
         if (q.get('increfuse') === '1') throw { code: 'incident_decided', data: null }
         incidents = incidents.map((i) => (i.id === args.id ? { ...i, state: { state, by: F.ACCOUNT, at: new Date().toISOString() } } : i))
+        decidedOnce.add(String(args.id))
         void emit('incidents', counts())
         return incidents.find((i) => i.id === args.id)
+      }
+      case 'incident_evidence': {
+        const how = q.get('incevidence')
+        const i = incidents.find((x) => x.id === args.id)
+        if (how === 'old') throw { code: 'unknown_command', data: { detail: 'not shown to the person' } }
+        if (how === 'gone') return { state: 'unavailable', reason: 'earlier_run' }
+        if (i?.state.state !== 'open' || decidedOnce.has(String(args.id))) return { state: 'unavailable', reason: 'decided' }
+        const value = F.evidenceValues[String(args.id)]
+        if (!i.excerpt || !value) return { state: 'unavailable', reason: 'not_kept' }
+        // `strange`: a long line, a value of two lines, and characters that are not seen.
+        const v = how === 'strange' ? `${value}\n\u202Esecond\u200Bline` : value
+        const { text, marker } = i.excerpt
+        const before = `${how === 'strange' ? `\u001b[31mred\u001b[0m ${'a-long-line-without-a-space/'.repeat(14)}\r\n` : ''}${text.slice(0, marker.start)}`
+        return { state: 'available', excerpt: before + v + text.slice(marker.end), value: how === 'noplace' ? null : { start: before.length, end: before.length + v.length }, value_cut: how === 'cut', cut_start: how === 'strange', cut_end: how === 'cut', first_line: i.excerpt.first_line }
       }
       case 'incident_reopen': {
         const decided = incidents.find((i) => i.id === args.id)

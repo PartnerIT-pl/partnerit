@@ -960,6 +960,7 @@
       "incident_confirmed": "Decyzja o incydencie: prawdziwy sekret",
       "incident_dismissed": "Decyzja o incydencie: to nie wyciek",
       "incident_reopened": "Cofnięcie decyzji o incydencie",
+      "incident_evidence_shown": "Obejrzano fragment incydentu",
       "work_mode_changed": "Zmiana trybu pracy",
       "kb_settings_changed": "Zmiana ustawień zbierania wiedzy",
       "system_deleted": "Usunięcie systemu",
@@ -1272,7 +1273,7 @@
     "entry": "Incydenty",
     "title": "Incydenty",
     "close": "Zamknij",
-    "intro": "Sekrety wykryte tam, gdzie mógł je zobaczyć agent lub gdzie mogły trafić do dziennika, oraz wyniki zbyt duże, żeby je sprawdzić. Treść sekretu nigdy nie jest zapisywana. Każdą decyzję można cofnąć.",
+    "intro": "Sekrety, które mógł zobaczyć agent lub dziennik, także w poleceniach wykonanych przez agenta, oraz wyniki zbyt duże, żeby je sprawdzić. Oryginalny fragment otwartego incydentu jest tylko w pamięci rdzenia i nigdy nie trafia na serwer, a audyt zapisuje, że go obejrzano. Każdą decyzję można cofnąć.",
     "filter": {
       "label": "Pokaż",
       "open": "Otwarte",
@@ -1346,6 +1347,53 @@
       "prompt": "w Twoim prompcie",
       "localCall": "w wywołaniu własnego narzędzia agenta",
       "localOutput": "w wyniku własnego narzędzia agenta"
+    },
+    "did": {
+      "command": "Polecenie",
+      "file": "Plik",
+      "tool": "Narzędzie: {tool}",
+      "before": {
+        "command": "Narzędzie {tool} otrzymało polecenie",
+        "file": "Narzędzie {tool} miało użyć pliku",
+        "read": "Narzędzie {tool} miało odczytać plik"
+      },
+      "after": {
+        "command": "Narzędzie {tool} wykonało polecenie",
+        "file": "Narzędzie {tool} użyło pliku",
+        "read": "Narzędzie {tool} odczytało plik"
+      }
+    },
+    "excerpt": {
+      "line": "Tekst, w którym go znaleziono, wiersz {n}",
+      "lines": "Tekst, w którym go znaleziono, wiersze od {from} do {to}",
+      "value": {
+        "start": "początek możliwego sekretu",
+        "end": "koniec możliwego sekretu"
+      },
+      "marker": {
+        "start": "początek znacznika w miejscu sekretu",
+        "end": "koniec znacznika"
+      },
+      "noPlace": "Reguła nie wskazuje, która część tego tekstu jest sekretem.",
+      "valueCut": "Widać tylko początek sekretu."
+    },
+    "gone": {
+      "not_kept": "Wartości nie widać: oryginalny tekst nie został zachowany.",
+      "decided": "Wartości już nie widać, bo decyzja w tym incydencie zapadła.",
+      "signed_out": "Wartości nie widać: po jej wykryciu nastąpiło wylogowanie.",
+      "limit": "Wartości nie widać: oryginalny tekst mają tylko najnowsze incydenty.",
+      "earlier_run": "Wartości nie widać: wykryto ją przed ostatnim uruchomieniem rdzenia, a oryginalny tekst nigdy nie jest zapisywany.",
+      "failed": "Wartości nie widać: rdzeń nie podał oryginalnego tekstu.",
+      "other": "Wartości nie widać: oryginalny tekst jest niedostępny."
+    },
+    "missing": {
+      "no_range": "Nie ma fragmentu: reguła nie wskazuje, która część polecenia jest sekretem.",
+      "not_checked": "Nie ma fragmentu: wynik był zbyt duży, żeby go sprawdzić.",
+      "nothing_read": "Nie ma fragmentu: PartnerIT nie pozwolił odczytać pliku, więc nic nie odczytano.",
+      "unreliable": "Nie ma fragmentu: PartnerIT nie mógł się upewnić, że nie zawiera sekretu.",
+      "too_many": "Nie ma fragmentu: tekst zawierał zbyt wiele sekretów.",
+      "old": "Nie ma fragmentu: ten incydent zapisała wcześniejsza wersja PartnerIT.",
+      "other": "Nie ma fragmentu."
     },
     "saw": {
       "yes": "{agent} zna tę treść.",

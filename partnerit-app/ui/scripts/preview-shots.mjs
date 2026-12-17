@@ -616,6 +616,8 @@ const VIEWS = [
   ['incidents-all', 'view=incidents&incfilter=all'],
   ['incidents-format', 'view=incidents&incfilter=all&incformat=all'],
   ['incidents-details', 'view=incidents&incact=details'],
+  ['incidents-gone', 'view=incidents&incformat=all&incevidence=gone'],
+  ['incidents-strange', 'view=incidents&incformat=all&incevidence=strange'],
   ['incidents-confirmed', 'view=incidents&incact=confirm'],
   ['incidents-confirmed-all', 'view=incidents&incfilter=all&incact=confirm'],
   ['incidents-dismissed', 'view=incidents&incact=dismiss'],
@@ -2212,11 +2214,24 @@ async function keyChecks(mode, extra) {
     const marked = await evaluate(`[...document.querySelectorAll('[data-testid=incident-row]')].map((r) => r.dataset.rule + '=' + r.dataset.attention)`)
     ok(marked.includes('hook.unchecked.too-large=false') && marked.includes('token.npm=false') && marked.includes('token.github=true'), 'only a likely secret is marked for attention, not an example or an output too large', JSON.stringify(marked))
     ok(await evaluate(`[...document.querySelectorAll('[data-testid=incident-confirm], [data-testid=incident-dismiss]')].every((b) => { const c = document.getElementById(b.getAttribute('aria-describedby').split(' ')[1]); return c && c.textContent.trim() && c.getClientRects().length })`), 'each decision has its consequence beside it, in sight', 'missing')
+    // What was found stands in the row: the original lines with the value marked, asked for only where they are in sight.
+    const asked = () => evaluate(`window.__preview.calls.filter((c) => c.cmd === 'incident_evidence').map((c) => c.args.id)`)
+    const inSight = await evaluate(`[...document.querySelectorAll('[data-testid=incident-evidence]')].filter((e) => { const r = e.getBoundingClientRect(), b = document.querySelector('[data-testid=incidents-view] .table-region').getBoundingClientRect(); return r.bottom > b.top + 24 && r.top < Math.min(b.bottom, innerHeight) - 24 }).map((e) => e.closest('[data-id]').dataset.id)`)
+    const first = await asked()
+    ok(first.length > 0 && JSON.stringify([...first].sort()) === JSON.stringify([...inSight].sort()) && inSight.length < (await ids()).length, 'the original lines are asked for once, only for the incidents in sight', `${JSON.stringify(first)}, in sight ${JSON.stringify(inSight)}`)
+    const lines = (id) => evaluate(`(() => { const e = document.querySelector('[data-id="${id}"] [data-testid=incident-evidence]'); if (!e) return null; const m = [...e.querySelectorAll('mark')]; const c = m.map((x) => x.cloneNode(true)); c.forEach((x) => x.querySelectorAll('.visually-hidden').forEach((y) => y.remove())); return { state: e.dataset.state, gone: e.dataset.gone, value: c.map((x) => x.textContent).join('|'), heard: m.map((x) => x.textContent).join(''), did: e.querySelector('[data-testid=incident-did]')?.textContent.trim(), number: e.querySelector('.excerpt-number')?.textContent, note: e.querySelector('[data-testid=incident-note]')?.textContent.trim() } })()`)
+    const held = await lines('inc-demo-0006')
+    ok(held.state === 'original' && held.value === 'made_up_value_for_the_preview' && /start of the possible secret.*end of the possible secret/.test(held.heard) && held.did === 'Read read the file /home/fake-user/projects/demo-site/.env.local' && held.number === '1', 'an open incident shows the tool, the file and the value, with words where it starts and ends', JSON.stringify(held))
+    await evaluate(`document.querySelector('[data-id="inc-demo-0002"]').scrollIntoView()`)
+    await sleep(300)
+    ok((await asked()).includes('inc-demo-0002') && (await lines('inc-demo-0002')).value === 'made-up/value+for/the+preview', 'one that comes into sight is asked for then', JSON.stringify(await asked()))
+    await evaluate(`document.querySelector('[data-testid=incidents-view] .table-region').scrollTop = 0`)
     const before = await ids()
     const id = before[1]
     const press = async (sel) => { await evaluate(`document.querySelector(${JSON.stringify(sel)}).focus()`); await key('Enter'); await sleep(300) }
     await press(`[data-id="${id}"] [data-testid=incident-confirm]`)
     ok(!(await ids()).includes(id) && (await ids()).length === before.length - 1, 'a decided incident leaves the open list', JSON.stringify(await ids()))
+    ok(!(await evaluate(`document.documentElement.outerHTML.includes('made_up_value_for_the_preview')`)), 'and its value is nowhere in the page any more', 'still there')
     ok(await evaluate(`document.querySelector('[data-testid=incident-decided]').contains(document.activeElement)`), 'the keyboard goes on from the notice in its place', await active())
     ok((await shown('incident-next')) && (await evaluate(`document.querySelector('[data-testid=incident-decided]').nextElementSibling.dataset.id`)) === before[2], 'the notice stands where the incident was and says the next step', 'not there')
     await key('Tab')
@@ -2231,11 +2246,22 @@ async function keyChecks(mode, extra) {
     ok(!(await shown('incident-decided')) && (await evaluate(`document.querySelector('[data-id="${id}"]').dataset.state`)) === 'dismissed', 'under All the incident itself says how it was decided', 'not shown')
     await press(`[data-id="${id}"] [data-testid=incident-undo]`)
     ok((await evaluate(`document.querySelector('[data-id="${id}"]').dataset.state`)) === 'open', 'and offers Undo', 'still decided')
+    ok((await lines(id)).state === 'redacted' && (await lines(id)).gone === 'decided' && (await lines(id)).value === '[REDACTED:github-token:1]', 'the value does not come back with Undo: the marker stands there and a sentence says why', JSON.stringify(await lines(id)))
     await press(`[data-id="${id}"] [data-testid=incident-details-toggle]`)
     ok(await evaluate(`document.querySelector('[data-id="${id}"] [data-testid=incident-rule]').getClientRects().length > 0`), 'Details shows the rule and the rest of the record', 'not shown')
     await press(`[data-id="${id}"] [data-testid=incident-audit]`)
     await waitFor(`document.querySelector('[data-testid=audit-view]').getClientRects().length`)
     ok((await evaluate(`document.querySelector('[data-testid=audit-filter-state]').dataset.applied`)) === '2', 'Show in the audit opens the audit on the session and the minutes around it', await evaluate(`document.querySelector('[data-testid=audit-filter-state]').dataset.applied`))
+    for (const [how, gone, says] of [['gone', 'earlier_run', 'before the core was last started'], ['old', 'failed', 'did not give']]) {
+      await open(`view=incidents&incformat=all&incevidence=${how}${extra}`)
+      await waitFor(`document.querySelector('[data-id="inc-demo-0006"] [data-gone]')`)
+      const e = await lines('inc-demo-0006')
+      ok(e.state === 'redacted' && e.gone === gone && e.note.includes(says) && !(await evaluate(`document.body.textContent.includes('not shown to the person')`)), `without the original (${how}) the redacted lines and the reason`, JSON.stringify(e))
+    }
+    await open(`view=incidents&incformat=all&incevidence=strange${extra}`)
+    await waitFor(`document.querySelector('[data-state=original]')`)
+    ok((await lines('inc-demo-0006')).value === 'made_up_value_for_the_preview|U+202EsecondU+200Bline' && (await evaluate(`[...document.querySelector('[data-id="inc-demo-0006"]').querySelectorAll('.unseen')].map((x) => x.textContent).join()`)) === 'U+001B,U+001B,U+202E,U+200B', 'characters that are not seen are shown as their codes', JSON.stringify(await lines('inc-demo-0006')))
+    ok(await evaluate(`[...document.querySelectorAll('.excerpt')].every((e) => e.scrollWidth <= e.clientWidth + 1)`), 'a long line wraps in the excerpt', 'wider')
     await open(`view=incidents&increfuse=1${extra}`)
     await waitFor(`document.querySelectorAll('[data-testid=incident-row]').length > 0`)
     const all = (await ids()).length

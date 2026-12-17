@@ -960,6 +960,7 @@
       "incident_confirmed": "Incident decided: real secret",
       "incident_dismissed": "Incident decided: not a leak",
       "incident_reopened": "Incident decision undone",
+      "incident_evidence_shown": "Incident excerpt viewed",
       "work_mode_changed": "Work mode changed",
       "kb_settings_changed": "Knowledge base collection settings changed",
       "system_deleted": "System deleted",
@@ -1272,7 +1273,7 @@
     "entry": "Incidents",
     "title": "Incidents",
     "close": "Close",
-    "intro": "Secrets that turned up where an agent or a log could see them, and outputs that were too large to check. The secret itself is never stored. Every decision can be undone.",
+    "intro": "Secrets that an agent or a log could see, also in commands an agent ran, and outputs too large to check. The original lines of an open incident are only in the core's memory and never go to the server; the audit records that you looked. Every decision can be undone.",
     "filter": {
       "label": "Show",
       "open": "Open",
@@ -1346,6 +1347,53 @@
       "prompt": "in your prompt",
       "localCall": "in a call of the agent's own tool",
       "localOutput": "in the output of the agent's own tool"
+    },
+    "did": {
+      "command": "Command",
+      "file": "File",
+      "tool": "Tool: {tool}",
+      "before": {
+        "command": "{tool} was given the command",
+        "file": "{tool} was to use the file",
+        "read": "{tool} was to read the file"
+      },
+      "after": {
+        "command": "{tool} ran the command",
+        "file": "{tool} used the file",
+        "read": "{tool} read the file"
+      }
+    },
+    "excerpt": {
+      "line": "The text it was found in, line {n}",
+      "lines": "The text it was found in, lines {from} to {to}",
+      "value": {
+        "start": "start of the possible secret",
+        "end": "end of the possible secret"
+      },
+      "marker": {
+        "start": "start of the mark in the place of the secret",
+        "end": "end of the mark"
+      },
+      "noPlace": "The rule does not say which part of this text is the secret.",
+      "valueCut": "Only the beginning of the secret is shown."
+    },
+    "gone": {
+      "not_kept": "The value is not shown: the original text was not kept.",
+      "decided": "The value is not shown any more, because the incident was decided.",
+      "signed_out": "The value is not shown: you signed out after it was found.",
+      "limit": "The value is not shown: only the newest incidents keep the original text.",
+      "earlier_run": "The value is not shown: it was found before the core was last started, and the original text is never stored.",
+      "failed": "The value is not shown: the core did not give the original text.",
+      "other": "The value is not shown: the original text is not available."
+    },
+    "missing": {
+      "no_range": "There is no text to show: the rule does not say which part of the command is the secret.",
+      "not_checked": "There is no text to show: the output was too large to check.",
+      "nothing_read": "There is no text to show: the file was not read, because PartnerIT refused it.",
+      "unreliable": "There is no text to show: PartnerIT could not make sure that it is free of the secret.",
+      "too_many": "There is no text to show: it held too many secrets.",
+      "old": "There is no text to show: an earlier version of PartnerIT recorded this incident.",
+      "other": "There is no text to show."
     },
     "saw": {
       "yes": "{agent} saw it.",

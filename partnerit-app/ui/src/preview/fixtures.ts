@@ -477,6 +477,21 @@ export const auditFacets: AuditFacets = {
 
 // ---- incidents
 
+/** The redacted lines around a marker: it stands at the end of line `at` (from 0) of `lines`, the first being line `first`. */
+function around(type: string, lines: string[], at: number, first: number): Pick<Incident, 'excerpt'> {
+  const marker = `[REDACTED:${type}:1]`
+  const start = lines.slice(0, at + 1).join('\n').length
+  return { excerpt: { text: lines.map((l, i) => (i === at ? l + marker : l)).join('\n'), marker: { start, end: start + marker.length }, first_line: first, cut_start: false, cut_end: false } }
+}
+
+/** What the core holds of the open ones, in memory: visibly made-up values. `incevidence=` in main.ts. */
+export const evidenceValues: Record<string, string> = {
+  'inc-demo-0002': 'made-up/value+for/the+preview',
+  'inc-demo-0004': 'made.up.value',
+  'inc-demo-0005': 'example-not-a-token',
+  'inc-demo-0006': 'made_up_value_for_the_preview',
+}
+
 export const incidents: Incident[] = [
   // Not a detection: an output of an agent's own tool that was too large to check.
   {
@@ -484,18 +499,21 @@ export const incidents: Incident[] = [
     detected_at: iso(30_000), route: 'copilot_tool', rule: 'hook.unchecked.too-large', secret_type: 'unchecked', marker: null,
     location: { origin: { kind: 'hook', event: 'post_tool', cli: 'copilot' }, field: null, line: null, offset: null },
     reached: { model: 'unknown', host: 'no', disk: 'no' }, state: { state: 'open' }, occurrences: 1, format: 'unknown', cli: 'copilot',
+    agent_tool: 'bash', subject: { kind: 'command', text: 'journalctl --since yesterday' }, excerpt_missing: 'not_checked',
   },
   {
     id: 'inc-demo-0002', who: { user: ACCOUNT, conversation: 'conv-demo-0001' }, where: { system: 'Demo shop', host: 'web-01.example.test', session: 'ssh-1' },
     detected_at: iso(120_000), route: 'tool_result', rule: 'cloud.aws.secret-key', secret_type: 'aws-secret-key', marker: '[REDACTED:aws-secret-key:1]',
     location: { origin: { kind: 'tool_call', tool: 'tmux_ssh_run', call_id: 'call-fake-2' }, field: 'output', line: 12, offset: 4 },
     reached: { model: 'no', host: 'yes', disk: 'no' }, state: { state: 'open' }, occurrences: 2, format: 'unknown', cli: 'claude',
+    subject: { kind: 'command', text: 'cat /etc/shop/app.env' }, ...around('aws-secret-key', ['# storage of the product pictures', 'S3_BUCKET=demo-shop-pictures', 'S3_REGION=eu-central-1', 'S3_SECRET=', 'S3_PUBLIC=false', 'CACHE_TTL=3600'], 3, 9),
   },
   {
     id: 'inc-demo-0001', who: { user: ACCOUNT, conversation: 'conv-demo-0001' }, where: { system: 'Demo shop', host: 'web-01.example.test', session: 'ssh-1' },
     detected_at: iso(3_600_000), route: 'command', rule: 'token.github', secret_type: 'github-token', marker: null,
     location: { origin: { kind: 'tool_call', tool: 'tmux_ssh_run', call_id: 'call-fake-1' }, field: 'command', line: null, offset: null },
     reached: { model: 'yes', host: 'no', disk: 'no' }, state: { state: 'confirmed', by: ACCOUNT, at: iso(3_000_000) }, occurrences: 1, format: 'unknown', cli: 'claude',
+    subject: { kind: 'command', text: 'deploy --to web-01 --token [REDACTED:github-token:1]' }, ...around('github-token', ['deploy --to web-01 --token '], 0, 1),
   },
 ]
 
@@ -507,7 +525,13 @@ export const incidentsWithFormat: Incident[] = (
     ['inc-demo-0005', 'token.npm', 'npm-token', 'invalid', 60_000],
     ['inc-demo-0004', 'text.secret.jwt.token', 'jwt', 'expired', 90_000],
   ] as const
-).map(([id, rule, secret_type, format, ago]) => ({ ...incidents[1], id, rule, secret_type, format, detected_at: iso(ago), marker: `[REDACTED:${secret_type}:1]`, occurrences: 1 }))
+).map(([id, rule, secret_type, format, ago]) => ({
+  ...incidents[1], id, rule, secret_type, format, detected_at: iso(ago), marker: `[REDACTED:${secret_type}:1]`, occurrences: 1,
+  // The agent's own tool read a file of this computer.
+  where: { system: null, host: null, session: null }, route: 'claude_code_tool', location: { origin: { kind: 'hook', event: 'post_tool', cli: 'claude' }, field: null, line: 2, offset: 4 },
+  agent_tool: 'Read', subject: { kind: 'file', text: `/home/fake-user/projects/demo-site/${format === 'invalid' ? 'docs/tokens-example.md' : '.env.local'}` },
+  ...around(secret_type, ['# local settings', format === 'expired' ? 'SESSION=' : 'TOKEN=', 'PORT=5173'], 1, 1),
+}))
 
 /** Fake terminal output, so the screenshots show what a terminal looks like. */
 export const SHELL_OUTPUT = [

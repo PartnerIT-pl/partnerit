@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // The incidents inbox: the secrets that were detected on this workstation (src-tauri/src/inbox.rs), newest first, with
-// the person's decision on each open one. The data never holds the secret, so the page shows what the record holds. Like
-// the audit view it covers the terminals at full width; Escape or Close goes back.
+// the person's decision on each open one. The records never hold the secret; the original lines of an open one come apart
+// from them and live in IncidentEvidence.vue alone. Like the audit view it covers the terminals at full width; Escape or Close goes back.
 //
-// An incident is read as a sentence (incident-text.ts): what was found and where, then who saw it. Beside it stand the
-// two decisions, each with what follows from it; neither is stressed, because the window does not know the answer. The
+// An incident is read as a sentence (incident-text.ts): what was found and where, then the
+// lines it stood in with the value marked (IncidentEvidence.vue), then who saw it. Right under that stand
+// the two decisions, each with what follows from it; neither is stressed, because the window does not know the answer. The
 // rule, the tool and the rest of the record are behind Details (job-7qhx.22).
 //
 // A decision asks nothing first, because it can be taken back. The incident leaves the open list, and in its place stays
@@ -24,6 +25,7 @@ import { services } from '../services'
 import { errorText } from '../text'
 import { useViewFlow } from '../view-flow'
 import { returnFocus } from '../focus-return'
+import IncidentEvidence from './IncidentEvidence.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -257,6 +259,7 @@ onBeforeUnmount(() => closeInbox())
               <h3 :id="`incident-${i.id}`" data-focus tabindex="-1" data-testid="incident-what">
                 <template v-if="needsAttention(i)"><Icon name="alert" /><span class="visually-hidden">{{ `${t('incidents.attention')} ` }}</span></template>{{ what(i) }}
               </h3>
+              <IncidentEvidence :incident="i" :shown="inbox.open" />
               <p data-testid="incident-saw">{{ reachWords(t, te, i) }}</p>
               <p class="incident-when">
                 <time :datetime="i.detected_at" data-testid="incident-time">{{ when(i.detected_at) }}</time><template v-if="i.occurrences > 1">{{ ` · ${t('incidents.times', { n: i.occurrences })}` }}</template>
@@ -265,6 +268,17 @@ onBeforeUnmount(() => closeInbox())
                 <Icon name="info" />
                 <span>{{ t(`incidents.format.${formatHint(i)}`) }} <span class="format-note">{{ t(`incidents.formatNote.${formatHint(i)}`) }}</span></span>
               </p>
+              <div v-if="i.state.state === 'open'" class="incident-decide" role="group" :aria-label="t('incidents.decide')">
+                <div v-for="d in ['confirm', 'dismiss'] as const" :key="d" class="incident-choice">
+                  <button type="button" class="btn" :aria-describedby="`incident-${i.id} incident-${i.id}-${d}`" :data-testid="`incident-${d}`" @click="onDecide(i, d)">{{ choice(i, d, 'name') }}</button>
+                  <p :id="`incident-${i.id}-${d}`">{{ choice(i, d, 'then') }}</p>
+                </div>
+              </div>
+              <div v-else class="incident-decide">
+                <p class="incident-state" data-testid="incident-state"><Icon name="check" /><span>{{ state(i) }}</span></p>
+                <p v-if="inbox.last?.id === i.id && i.state.state === 'confirmed'" data-testid="incident-next">{{ t('incidents.next') }}</p>
+                <button type="button" class="btn btn-sm" :aria-describedby="`incident-${i.id}`" data-testid="incident-undo" @click="onUndo(i, decidedAt(i))">{{ t('incidents.undo') }}</button>
+              </div>
               <div class="actions incident-more">
                 <button type="button" class="btn btn-sm btn-quiet" :aria-expanded="Boolean(unfolded[i.id])" :aria-controls="`incident-${i.id}-details`" :aria-describedby="`incident-${i.id}`" data-testid="incident-details-toggle" @click="unfolded[i.id] = !unfolded[i.id]">
                   <Icon :name="unfolded[i.id] ? 'chevronDown' : 'chevronRight'" />{{ t('incidents.details') }}
@@ -280,17 +294,6 @@ onBeforeUnmount(() => closeInbox())
                 <template v-if="i.who.conversation"><dt>{{ t('incidents.col.conversation') }}</dt><dd><code>{{ i.who.conversation }}</code></dd></template>
                 <dt>{{ t('incidents.col.id') }}</dt><dd><code>{{ i.id }}</code></dd>
               </dl>
-            </div>
-            <div v-if="i.state.state === 'open'" class="incident-decide" role="group" :aria-label="t('incidents.decide')">
-              <div v-for="d in ['confirm', 'dismiss'] as const" :key="d" class="incident-choice">
-                <button type="button" class="btn" :aria-describedby="`incident-${i.id} incident-${i.id}-${d}`" :data-testid="`incident-${d}`" @click="onDecide(i, d)">{{ choice(i, d, 'name') }}</button>
-                <p :id="`incident-${i.id}-${d}`">{{ choice(i, d, 'then') }}</p>
-              </div>
-            </div>
-            <div v-else class="incident-decide">
-              <p class="incident-state" data-testid="incident-state"><Icon name="check" /><span>{{ state(i) }}</span></p>
-              <p v-if="inbox.last?.id === i.id && i.state.state === 'confirmed'" data-testid="incident-next">{{ t('incidents.next') }}</p>
-              <button type="button" class="btn btn-sm" :aria-describedby="`incident-${i.id}`" data-testid="incident-undo" @click="onUndo(i, decidedAt(i))">{{ t('incidents.undo') }}</button>
             </div>
           </li>
         </template>
