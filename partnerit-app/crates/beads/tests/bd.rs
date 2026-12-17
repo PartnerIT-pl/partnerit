@@ -17,7 +17,7 @@ use std::{
 #[cfg_attr(not(unix), allow(unused_imports))]
 use partnerit_beads::{
     guard, Beads, Config, Database, Error, Filter, IssueUpdate, JournalBreak, JournalEvent, JournalPrune, JournalRead,
-    NewIssue, Position, Target, VerifiedBd,
+    MovePlan, MoveStep, MoveSteps, NewIssue, Position, Target, VerifiedBd,
 };
 
 const SYSTEM_A: &str = "0a1b2c3d-0000-4000-8000-000000000001";
@@ -668,4 +668,220 @@ fn the_writes_are_counted_and_told_after_the_database_is_released() {
     // A clone of the library shares the count and the hook.
     let clone = fx.beads.clone();
     assert_eq!(clone.changes(), before + 3);
+}
+
+
+// ---- renaming a prefix and moving issues
+
+/// The caller's part of a move, as the registry is in the application: a flag that outlives an interruption.
+#[derive(Default)]
+struct Steps {
+    switched: std::sync::atomic::AtomicBool,
+    carried: std::sync::atomic::AtomicBool,
+}
+
+impl MoveSteps for Steps {
+    fn switched(&self, _: &serde_json::Value) -> bool {
+        self.switched.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn switch(&self, _: &serde_json::Value) -> Result<(), String> {
+        self.switched.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    fn carry_over(&self, _: &serde_json::Value) -> Result<(), String> {
+        self.carried.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn ids_of(db: &Database) -> Vec<String> {
+    let mut v: Vec<String> = db.list(&Filter { all: true, ..Default::default() }).unwrap().into_iter().map(|i| i.id).collect();
+    v.sort();
+    v
+}
+
+/// Three issues in `a`: `one` (labelled, with a comment), `two` (depends on `one`, closed afterwards is not possible while
+/// blocked, so it stays open) and `three` (independent). Returns their identifiers.
+fn three_issues(fx: &Fixture, a: &Database) -> [String; 3] {
+    let one = a.create(&NewIssue { labels: vec!["red".into()], ..new_issue("one") }).unwrap().id;
+    let two = a.create(&new_issue("two")).unwrap().id;
+    let three = a.create(&new_issue("three")).unwrap().id;
+    a.note(&one, "a note on one").unwrap();
+    fx.raw_bd(a, &["comments", "add", &one, "a comment on one"]);
+    a.dep_add(&two, &one, None).unwrap();
+    a.close(&three, "done").unwrap();
+    [one, two, three]
+}
+
+#[test]
+fn a_prefix_is_renamed_with_its_issues_and_the_old_identifiers_still_lead_to_them() {
+    let Some(fx) = Fixture::new() else { return };
+    let a = fx.db_from_template(SYSTEM_A, "tp");
+    let [one, two, three] = three_issues(&fx, &a);
+    let pairs = a.rename_prefix("np").unwrap();
+    assert_eq!(pairs.len(), 3);
+    let again = fx.beads.existing(Target::system(SYSTEM_A).unwrap()).unwrap().unwrap();
+    assert_eq!(again.prefix(), "np");
+    let new = |old: &str| format!("np-{}", old.strip_prefix("tp-").unwrap());
+    assert_eq!(ids_of(&again), { let mut v = vec![new(&one), new(&two), new(&three)]; v.sort(); v });
+    // The link, the comment, the label and the closed state came along.
+    let two_now = again.show(&new(&two)).unwrap();
+    assert_eq!(two_now.title, "two");
+    let exported = again.issue_lines().unwrap();
+    let line = exported.iter().find(|v| v["id"] == new(&two)).unwrap();
+    assert_eq!(line["dependencies"][0]["depends_on_id"], new(&one));
+    assert!(exported.iter().find(|v| v["id"] == new(&one)).unwrap()["comments"].as_array().is_some_and(|c| !c.is_empty()));
+    assert_eq!(again.show(&new(&three)).unwrap().status, "closed");
+    // The old identifiers lead to the new ones.
+    let t = Target::system(SYSTEM_A).unwrap();
+    let r = fx.beads.resolve_id(&t, &one);
+    assert_eq!((r.id.as_str(), r.changed, r.moved), (new(&one).as_str(), true, false));
+    assert_eq!(again.former_prefixes().into_iter().collect::<Vec<_>>(), vec!["tp".to_string()]);
+    // A second rename leads on: old -> middle -> last.
+    again.rename_prefix("zz").unwrap();
+    assert_eq!(fx.beads.resolve_id(&t, &one).id, format!("zz-{}", one.strip_prefix("tp-").unwrap()));
+    // The prefix returns: the live identifier wins over the alias, and the alias is gone.
+    let back = fx.beads.existing(t.clone()).unwrap().unwrap();
+    back.rename_prefix("tp").unwrap();
+    let r = fx.beads.resolve_id(&t, &one);
+    assert_eq!((r.id.as_str(), r.changed), (one.as_str(), false));
+    assert!(back.show(&one).is_ok());
+    // A prefix of the general database is refused and nothing changes.
+    let general = fx.beads.database(Target::General, "gg").unwrap();
+    general.create(&new_issue("g")).unwrap();
+    assert!(matches!(back.rename_prefix("gg"), Err(Error::PrefixTaken { .. })));
+    assert!(matches!(back.rename_prefix("A"), Err(Error::InvalidPrefix { .. })));
+    assert_eq!(ids_of(&back).len(), 3);
+}
+
+#[test]
+fn the_events_of_a_rename_are_a_deletion_and_a_creation_for_each_issue() {
+    let Some(fx) = Fixture::new() else { return };
+    let a = fx.db_from_template(SYSTEM_A, "tp");
+    let one = a.create(&new_issue("one")).unwrap().id;
+    a.rename_prefix("np").unwrap();
+    let JournalRead::Events { events, .. } = a.journal_read(None).unwrap() else { panic!("a break") };
+    let ops: Vec<(String, String)> = events.iter().map(|e| (e.op.clone(), e.issue_id.clone())).collect();
+    let new = format!("np-{}", one.strip_prefix("tp-").unwrap());
+    assert!(ops.contains(&("delete".to_string(), one.clone())) && ops.contains(&("create".to_string(), new)), "{ops:?}");
+}
+
+fn moved_pair(fx: &Fixture) -> (Database, Database, [String; 3]) {
+    let a = fx.db_from_template(SYSTEM_A, "tp");
+    let issues = three_issues(fx, &a);
+    let b = fx.db(SYSTEM_B, "nb");
+    (a, b, issues)
+}
+
+fn plan(ids: &[&String], stop_after: Option<MoveStep>) -> MovePlan {
+    MovePlan {
+        from: Target::system(SYSTEM_A).unwrap(),
+        to: Target::system(SYSTEM_B).unwrap(),
+        to_prefix: "nb".into(),
+        ids: ids.iter().map(|s| s.to_string()).collect(),
+        payload: serde_json::json!({ "hosts": ["x"] }),
+        stop_after,
+    }
+}
+
+#[test]
+fn issues_move_with_their_text_comments_state_labels_and_links_and_the_old_ids_lead_on() {
+    let Some(fx) = Fixture::new() else { return };
+    let (a, _, [one, two, three]) = moved_pair(&fx);
+    let steps = Steps::default();
+    // `three` (closed) and `one` with `two` move; `one` is depended on by `two`, both move: the link stays.
+    let out = fx.beads.move_issues(&plan(&[&one, &two, &three], None), &steps).unwrap();
+    assert_eq!(out.pairs.len(), 3);
+    assert!(steps.switched.load(std::sync::atomic::Ordering::SeqCst) && steps.carried.load(std::sync::atomic::Ordering::SeqCst));
+    let b = fx.beads.existing(Target::system(SYSTEM_B).unwrap()).unwrap().unwrap();
+    assert_eq!(b.prefix(), "nb");
+    assert!(ids_of(&a).is_empty());
+    let new = |old: &str| format!("nb-{}", old.strip_prefix("tp-").unwrap());
+    let lines = b.issue_lines().unwrap();
+    let l1 = lines.iter().find(|v| v["id"] == new(&one)).unwrap();
+    assert_eq!(l1["title"], "one");
+    assert_eq!(l1["labels"][0], "red");
+    assert_eq!(l1["comments"][0]["issue_id"], new(&one));
+    let l2 = lines.iter().find(|v| v["id"] == new(&two)).unwrap();
+    assert_eq!(l2["dependencies"][0]["depends_on_id"], new(&one));
+    assert_eq!(lines.iter().find(|v| v["id"] == new(&three)).unwrap()["status"], "closed");
+    // The old identifier leads to the new one in the other database.
+    let r = fx.beads.resolve_id(&Target::system(SYSTEM_A).unwrap(), &one);
+    assert_eq!((r.target, r.id, r.moved), (Target::system(SYSTEM_B).unwrap(), new(&one), true));
+    // The target renamed afterwards: the chain leads to the end.
+    b.rename_prefix("nc").unwrap();
+    let r = fx.beads.resolve_id(&Target::system(SYSTEM_A).unwrap(), &one);
+    assert_eq!(r.id, format!("nc-{}", one.strip_prefix("tp-").unwrap()));
+    assert_eq!(fs::read_dir(fx.beads.root().join("moves")).map(|d| d.count()).unwrap_or(0), 0, "the journal is gone");
+}
+
+#[test]
+fn a_move_leaves_what_it_was_not_given_and_says_what_was_linked() {
+    let Some(fx) = Fixture::new() else { return };
+    let (a, _, [one, two, three]) = moved_pair(&fx);
+    // `one` moves, `two` (depends on it) stays, `three` stays.
+    let out = fx.beads.move_issues(&plan(&[&one], None), &Steps::default()).unwrap();
+    assert_eq!(out.left_links, vec![(two.clone(), one.clone())]);
+    let mut left = vec![two.clone(), three.clone()];
+    left.sort();
+    assert_eq!(ids_of(&a), left);
+    let comments = a.issue_lines().unwrap().into_iter().find(|v| v["id"] == two.as_str()).unwrap()["comments"].to_string();
+    assert!(comments.contains(&one) && comments.contains("moved to another system"), "{comments}");
+    // `two` moves later, its link to `one` (already in the target) is lost with a reading note on the moved issue.
+    let out = fx.beads.move_issues(&plan(&[&two], None), &Steps::default()).unwrap();
+    assert!(out.lost_links.is_empty(), "the link was removed with the first move: {out:?}");
+}
+
+#[test]
+fn an_interrupted_move_is_finished_or_undone_by_the_next_start_at_every_step() {
+    for step in [MoveStep::Journal, MoveStep::Copied, MoveStep::Verified, MoveStep::Aliased, MoveStep::Switched, MoveStep::CarriedOver] {
+        let Some(fx) = Fixture::new() else { return };
+        let (a, _, [one, two, three]) = moved_pair(&fx);
+        let steps = Steps::default();
+        let err = fx.beads.move_issues(&plan(&[&one, &two, &three], Some(step)), &steps).unwrap_err();
+        assert!(err.to_string().contains("interrupted"), "{step:?}: {err}");
+        let problems = fx.beads.recover_interrupted(&steps);
+        assert!(problems.is_empty(), "{step:?}: {problems:?}");
+        let b = fx.beads.existing(Target::system(SYSTEM_B).unwrap()).unwrap();
+        let in_b = b.as_ref().map(ids_of).unwrap_or_default();
+        let switched = matches!(step, MoveStep::Switched | MoveStep::CarriedOver);
+        if switched {
+            assert!(ids_of(&a).is_empty() && in_b.len() == 3, "{step:?}: finished: {:?} {in_b:?}", ids_of(&a));
+            assert_eq!(fx.beads.resolve_id(&Target::system(SYSTEM_A).unwrap(), &one).moved, true);
+        } else {
+            assert_eq!(ids_of(&a).len(), 3, "{step:?}: undone");
+            assert!(in_b.is_empty(), "{step:?}: nothing half done in the target: {in_b:?}");
+            let r = fx.beads.resolve_id(&Target::system(SYSTEM_A).unwrap(), &one);
+            assert_eq!((r.id.as_str(), r.changed), (one.as_str(), false), "{step:?}");
+        }
+        // Nothing is left to recover, and a repeated move now works.
+        assert!(fx.beads.recover_interrupted(&steps).is_empty());
+        if !switched {
+            fx.beads.move_issues(&plan(&[&one, &two, &three], None), &Steps::default()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_failing_switch_leaves_nothing_half_done() {
+    struct Fails;
+    impl MoveSteps for Fails {
+        fn switched(&self, _: &serde_json::Value) -> bool {
+            false
+        }
+        fn switch(&self, _: &serde_json::Value) -> Result<(), String> {
+            Err("the registry refused".into())
+        }
+        fn carry_over(&self, _: &serde_json::Value) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let Some(fx) = Fixture::new() else { return };
+    let (a, _, [one, two, three]) = moved_pair(&fx);
+    let err = fx.beads.move_issues(&plan(&[&one, &two, &three], None), &Fails).unwrap_err();
+    assert!(err.to_string().contains("the registry refused"), "{err}");
+    assert_eq!(ids_of(&a).len(), 3);
+    let b = fx.beads.existing(Target::system(SYSTEM_B).unwrap()).unwrap();
+    assert!(b.map(|b| ids_of(&b)).unwrap_or_default().is_empty());
+    assert_eq!(fx.beads.resolve_id(&Target::system(SYSTEM_A).unwrap(), &one).changed, false);
 }

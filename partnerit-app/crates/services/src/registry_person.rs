@@ -22,16 +22,17 @@
 //!   name). With `can_go_on` the same call with `another: true` adds a second record; without it the person first has to
 //!   give a `machineName` that differs from the names of `hosts`, because the first connection could not tell the records
 //!   apart. Errors: `registry_invalid` (`data.field`: `address`, `machine name`, `host name`), `registry_unknown_system`.
-//! - `registry_system_edit_info {system}` → `{system:SystemHead, prefix_editable, prefix_reason, issues_prefix}`: whether
-//!   the prefix can change, before the form is shown. The identifiers of the issues start with the prefix and the issue
-//!   database never renames them, so it can change only while the system has no issue database on this core.
-//!   `prefix_reason`: `null` (it can), `issues` (there is a database, with the prefix `issues_prefix`) or `unknown` (the
-//!   issue databases are not available in this core now, so nobody can tell).
-//! - `registry_system_update {system, name?, prefix?, area?}` → `{system:SystemHead, document_error}`. `area: ""` takes the
+//! - `registry_system_edit_info {system}` → `{system:SystemHead, prefix_editable, prefix_reason, issues_prefix, issues_follow}`:
+//!   whether the prefix can change, before the form is shown. It can also when the system has issues: they get the new
+//!   prefix (`issues_follow: true`, `issues_prefix` is the prefix of the database now) and the old identifiers stay findable
+//!   (an agent that uses one is told the new one). `prefix_reason` is `null` (it can) or `unknown` (the issue databases are
+//!   not available in this core now, so nobody can tell).
+//! - `registry_system_update {system, name?, prefix?, area?}` → `{system:SystemHead, document_error, issues_renamed}`
+//!   (`issues_renamed`: how many issues got a new identifier). `area: ""` takes the
 //!   system out of its area (its issues stay; the area's own issue database stays with the area). Errors:
-//!   `system_not_found`, `registry_invalid`, `registry_prefix_taken`, `system_prefix_fixed` (`data.reason`: `issues` or
-//!   `unknown`, `data.issues_prefix`). A prefix that differs from the database's (a registry restored from a copy) may be
-//!   set back to it. `registry_system_rename` stays and changes the name only.
+//!   `system_not_found`, `registry_invalid`, `registry_prefix_taken` (also `data.held_by` for a system of the workspace),
+//!   `system_prefix_fixed` (`data.reason`: `unknown`), `system_prefix_rename_failed` (`data.detail`; nothing changed).
+//!   `registry_system_rename` stays and changes the name only.
 //! - `registry_host_update {hostId, name?, machineName?, address?, port?, systemIds?, another?}` → `{state:"changed",
 //!   host:HostRow, document_error}` or `{state:"similar", …}` as above. `name` is the name shown (`""`: the machine's own
 //!   again); `systemIds` is the whole list (`[]`: no system). `address` (with `port`) and `machineName` can change only
@@ -193,6 +194,8 @@ pub struct SystemEditInfo {
     pub prefix_editable: bool,
     pub prefix_reason: Option<&'static str>,
     pub issues_prefix: Option<String>,
+    /// There is an issue database, whose issues get the new prefix.
+    pub issues_follow: bool,
 }
 
 fn system_of(registry: &Registry, id: &str) -> Result<System, ApiError> {
@@ -204,34 +207,48 @@ pub fn system_edit_info(s: &Stores<'_>, system: &str) -> Result<SystemEditInfo, 
     let existing = s.beads.map(|b| BeadsTarget::system(&system.id).and_then(|t| b.existing(t)));
     let (prefix_reason, issues_prefix) = match existing {
         Some(Ok(None)) => (None, None),
-        Some(Ok(Some(db))) => (Some("issues"), Some(db.prefix().to_string())),
+        Some(Ok(Some(db))) => (None, Some(db.prefix().to_string())),
         Some(Err(_)) | None => (Some("unknown"), None),
     };
-    Ok(SystemEditInfo { system: head_of(&system, &Places::of(s.registry)), prefix_editable: prefix_reason.is_none(), prefix_reason, issues_prefix })
+    let issues_follow = issues_prefix.is_some();
+    Ok(SystemEditInfo { system: head_of(&system, &Places::of(s.registry)), prefix_editable: prefix_reason.is_none(), prefix_reason, issues_prefix, issues_follow })
 }
 
-/// The system before the edit and the answer.
-pub fn system_update(s: &Stores<'_>, system: &str, name: Option<String>, prefix: Option<String>, area: Option<String>) -> Result<(System, System, Option<String>), ApiError> {
+/// The system before the edit, the answer, a problem with the documents and how many issues got a new identifier.
+pub fn system_update(s: &Stores<'_>, system: &str, name: Option<String>, prefix: Option<String>, area: Option<String>) -> Result<(System, System, Option<String>, usize), ApiError> {
     let before = system_of(s.registry, system)?;
     let prefix = prefix.map(|p| p.trim().to_string()).filter(|p| *p != before.prefix);
     if let Some(p) = &prefix {
         let info = system_edit_info(s, system)?;
-        if !info.prefix_editable && info.issues_prefix.as_ref() != Some(p) {
+        if !info.prefix_editable {
             return Err(ApiError::with("system_prefix_fixed", json!({ "reason": info.prefix_reason, "issues_prefix": info.issues_prefix })));
         }
-        // The prefix may belong to another issue database (the general one, an area's, one of a system that is gone): the
-        // system could then never get its own. This creates nothing.
+        // The prefix may belong to another issue database (the general one, an area's): the system could then never get
+        // its own. This creates nothing.
         if let (Some(b), Ok(t)) = (s.beads, BeadsTarget::system(&before.id)) {
-            match b.database(t, p) {
-                Ok(_) | Err(partnerit_beads::Error::InvalidName { .. }) => {}
+            match b.prefix_available(&t, p) {
+                Ok(()) | Err(partnerit_beads::Error::InvalidPrefix { .. }) => {}
                 Err(_) => return Err(ApiError::with("registry_prefix_taken", json!({ "prefix": p }))),
             }
         }
     }
-    let (before, after) = s.registry.edit_system(&before.id, &SystemEdit { name, prefix, area: cleared(area) }).map_err(error)?;
+    let (before, after) = s.registry.edit_system(&before.id, &SystemEdit { name, prefix: prefix.clone(), area: cleared(area) }).map_err(error)?;
+    // The issues follow the prefix. When they cannot, the registry goes back: the two never differ.
+    let mut renamed = 0;
+    if let (Some(p), Some(b), Ok(t)) = (&prefix, s.beads, BeadsTarget::system(&after.id)) {
+        if let Ok(Some(db)) = b.existing(t) {
+            match db.rename_prefix(p) {
+                Ok(pairs) => renamed = pairs.len(),
+                Err(e) => {
+                    let _ = s.registry.edit_system(&before.id, &SystemEdit { name: Some(before.name.clone()), prefix: Some(before.prefix.clone()), area: Some(before.area.clone()) });
+                    return Err(ApiError::with("system_prefix_rename_failed", json!({ "detail": e.to_string() })));
+                }
+            }
+        }
+    }
     // The hosts' documents name their systems too.
     let problem = if after == before { None } else { documents(s, None, std::slice::from_ref(&after.id)).or_else(|| hosts_documents(s, &after.id)) };
-    Ok((before, after, problem))
+    Ok((before, after, problem, renamed))
 }
 
 fn hosts_documents(s: &Stores<'_>, system: &str) -> Option<String> {
@@ -523,16 +540,17 @@ pub async fn registry_system_edit_info(services: &Arc<Services>, system: String)
 pub struct SystemUpdated {
     pub system: SystemHead,
     pub document_error: Option<String>,
+    pub issues_renamed: usize,
 }
 
 /// Edits the name, the prefix and the area of a system.
 pub async fn registry_system_update(services: &Arc<Services>, system: String, name: Option<String>, prefix: Option<String>, area: Option<String>) -> Result<SystemUpdated, ApiError> {
     with(services, move |services, running, s, _| {
-        let (before, after, document_error) = system_update(s, &system, name, prefix, area)?;
+        let (before, after, document_error, issues_renamed) = system_update(s, &system, name, prefix, area)?;
         if let Some(data) = system_edits(&before, &after) {
             note_change(services, running, s, SYSTEM_CHANGED, Some(&after.id), None, data);
         }
-        Ok(SystemUpdated { system: head_of(&after, &Places::of(s.registry)), document_error })
+        Ok(SystemUpdated { system: head_of(&after, &Places::of(s.registry)), document_error, issues_renamed })
     })
     .await
 }
@@ -684,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prefix_changes_only_while_there_are_no_issues() {
+    fn a_prefix_changes_also_when_there_are_issues_and_they_follow_it() {
         let f = fixture_with_issues();
         let shop = system(&f, "Shop", "shop", Some("retail"));
         let update = |prefix: &str| system_update(&f.stores(), &shop.id, None, Some(prefix.into()), None);
@@ -694,15 +712,21 @@ mod tests {
         f.beads.as_ref().unwrap().database(BeadsTarget::General, "general").unwrap().ensure_created().unwrap();
         assert_eq!(code(update("general")).0, "registry_prefix_taken");
 
-        let db = f.beads.as_ref().unwrap().database(BeadsTarget::system(&shop.id).unwrap(), "web").unwrap();
-        db.ensure_created().unwrap();
+        let beads = f.beads.as_ref().unwrap();
+        let db = beads.database(BeadsTarget::system(&shop.id).unwrap(), "web").unwrap();
+        let issue = db.create(&partnerit_beads::NewIssue { title: "first".into(), ..Default::default() }).unwrap();
         let info = system_edit_info(&f.stores(), &shop.id).unwrap();
-        assert_eq!((info.prefix_editable, info.prefix_reason, info.issues_prefix.as_deref()), (false, Some("issues"), Some("web")));
-        let (c, d) = code(update("shop"));
-        assert_eq!((c, d["reason"].as_str(), d["issues_prefix"].as_str()), ("system_prefix_fixed", Some("issues"), Some("web")));
+        assert_eq!((info.prefix_editable, info.prefix_reason, info.issues_prefix.as_deref(), info.issues_follow), (true, None, Some("web"), true));
+        let (_, after, _, renamed) = update("shop").unwrap();
+        assert_eq!((after.prefix.as_str(), renamed), ("shop", 1));
+        let target = BeadsTarget::system(&shop.id).unwrap();
+        let now = beads.existing(target.clone()).unwrap().unwrap();
+        let moved = format!("shop-{}", issue.id.strip_prefix("web-").unwrap());
+        assert_eq!((now.prefix(), now.show(&moved).unwrap().title.as_str()), ("shop", "first"));
+        assert_eq!(beads.resolve_id(&target, &issue.id).id, moved);
         // The other fields stay editable, and a form that sends the prefix back unchanged is no change of it.
-        let (before, after, problem) = system_update(&f.stores(), &shop.id, Some("Shop front".into()), Some("web".into()), Some(String::new())).unwrap();
-        assert_eq!((after.name.as_str(), after.prefix.as_str(), after.area.as_deref(), problem), ("Shop front", "web", None, None));
+        let (before, after, problem, renamed) = system_update(&f.stores(), &shop.id, Some("Shop front".into()), Some("shop".into()), Some(String::new())).unwrap();
+        assert_eq!((after.name.as_str(), after.prefix.as_str(), after.area.as_deref(), problem, renamed), ("Shop front", "shop", None, None, 0));
         let data = system_edits(&before, &after).unwrap();
         assert_eq!((&data["changed"], &data["before"]), (&json!(["area", "name"]), &json!({"area": "retail", "name": "Shop"})));
         assert_eq!(system_edits(&after, &after), None);

@@ -323,6 +323,7 @@ impl Tool {
         let scoped = view.workspace().is_some();
         let (target, prefix) = self.resolve(&view, call.system)?;
         let mut argv = call.argv.clone();
+        let (target, prefix, notes) = self.follow_ids(&view, target, prefix, &subcommand, &mut argv, scoped)?;
         if let Some(host) = call.host {
             let flag = match subcommand.as_str() {
                 "create" => "labels",
@@ -370,7 +371,50 @@ impl Tool {
             tokio::task::spawn_blocking(move || db.run(&argv)).await
         };
         let output = output.map_err(|e| fail("internal", format!("the bd run was interrupted: {e}")))?.map_err(|e| lib_error(&e, scoped))?;
-        Ok(ToolOutput::text(render(&output, self.options.max_output)))
+        let mut text = render(&output, self.options.max_output);
+        for note in notes {
+            text.push_str(&format!("\n[{note}]"));
+        }
+        Ok(ToolOutput::text(text))
+    }
+
+    /// Identifiers an agent still uses after their prefix was changed or their issue was moved lead to the issue: the call
+    /// runs with the identifier it has now, in the database that holds it when the agent sees that one. An issue that
+    /// went to a system outside the workspace is only said to have left it: no name, prefix or identifier of the other
+    /// side. Returns the target, its prefix and the notes that tell the new identifiers.
+    fn follow_ids(&self, view: &View, target: Target, prefix: String, subcommand: &str, argv: &mut [String], scoped: bool) -> Result<(Target, String, Vec<String>), ToolError> {
+        if !ID_COMMANDS.contains(&subcommand) {
+            return Ok((target, prefix, Vec::new()));
+        }
+        let words = subcommand.split(' ').count();
+        let mut dest = target.clone();
+        let mut notes = Vec::new();
+        for i in id_positions(argv, words) {
+            let r = self.beads.resolve_id(&target, &argv[i]);
+            if !r.changed {
+                continue;
+            }
+            if r.moved {
+                let sees = match &r.target {
+                    Target::System(id) => view.systems().iter().any(|s| s.id == *id),
+                    _ => !scoped,
+                };
+                if !sees {
+                    return Err(fail("moved_out_of_workspace", format!("The issue {} was moved out of this workspace. Nothing was run.", shown(&argv[i]))));
+                }
+                if dest != target && dest != r.target {
+                    return Err(fail("invalid_argument", "The issues named in one call are in different systems now. Nothing was run. Make one call for each system."));
+                }
+                dest = r.target.clone();
+            }
+            notes.push(format!("the issue {} is now {}", shown(&argv[i]), r.id));
+            argv[i] = r.id;
+        }
+        if dest == target {
+            return Ok((target, prefix, notes));
+        }
+        let prefix = self.beads.existing(dest.clone()).map_err(|e| lib_error(&e, scoped))?.map(|d| d.prefix().to_string()).unwrap_or(prefix);
+        Ok((dest, prefix, notes))
     }
 
     /// The target and the prefix of its database.
@@ -400,7 +444,12 @@ impl Tool {
             }
             return existing_or(target, area_prefix(area));
         }
-        let found = view.find_systems(system);
+        let mut found = view.find_systems(system);
+        if found.is_empty() {
+            // A prefix the system had before it was changed leads to the system, when the agent sees it.
+            let formerly = self.beads.systems_formerly(&system.to_ascii_lowercase());
+            found = view.systems().into_iter().filter(|s| formerly.contains(&s.id)).collect();
+        }
         if found.len() > 1 {
             // A prefix is unique within a workspace only: never the first of several.
             let list = found.iter().map(|s| format!("{} ({}, workspace {}, id {})", s.prefix, s.name, view.workspace_name_of(s).unwrap_or_else(|| "none".into()), s.id)).collect::<Vec<_>>().join("; ");
@@ -589,6 +638,34 @@ const ID_COMMANDS: &[&str] = &[
     "show", "update", "note", "close", "reopen", "comment", "unclaim", "defer", "undefer", "children", "dep add",
     "dep remove", "dep relate", "dep unrelate", "dep list", "dep tree", "link", "label add", "label remove",
 ];
+
+/// The positions of the arguments after the subcommand words that are plain (neither a flag nor the value of one) and look
+/// like an issue identifier.
+fn id_positions(argv: &[String], words: usize) -> Vec<usize> {
+    let mut found = Vec::new();
+    let (mut ended, mut skip_value) = (false, false);
+    for (i, token) in argv.iter().enumerate().skip(words) {
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
+        if !ended && token == "--" {
+            ended = true;
+            continue;
+        }
+        if !ended && token.starts_with('-') && token.len() > 1 {
+            let body = token.trim_start_matches('-');
+            if !body.contains('=') && !BOOLEAN_FLAGS.contains(&body) {
+                skip_value = true;
+            }
+            continue;
+        }
+        if looks_like_issue_id(token) {
+            found.push(i);
+        }
+    }
+    found
+}
 
 fn looks_like_issue_id(s: &str) -> bool {
     s.len() <= 64

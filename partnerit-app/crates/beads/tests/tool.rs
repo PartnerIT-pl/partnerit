@@ -435,3 +435,59 @@ async fn a_prefix_used_by_two_systems_is_refused_with_both_and_the_id_names_one(
         assert!(!err && text.contains(title) && !text.contains(other), "{text}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_former_identifier_leads_to_the_issue_after_a_rename_or_a_move_and_leaks_nothing() {
+    use partnerit_beads::{MovePlan, MoveSteps, Target};
+    struct Nothing;
+    impl MoveSteps for Nothing {
+        fn switched(&self, _: &Value) -> bool {
+            false
+        }
+        fn switch(&self, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn carry_over(&self, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let _gate = GATE.lock().await;
+    let Some(fx) = fixture(None) else { return };
+    let (w1, w2) = (fx.systems.create_workspace("Client X", None, "user-test").unwrap(), fx.systems.create_workspace("Client Y", None, "user-test").unwrap());
+    let one = fx.systems.create_system("Alder", "alder", None, "user-test").unwrap();
+    fx.systems.set_system_workspace(&one.id, Some(&w1.id)).unwrap();
+    let two = fx.systems.create_system("Birch", "birch", None, "user-test").unwrap();
+    fx.systems.set_system_workspace(&two.id, Some(&w2.id)).unwrap();
+    let (inside, free) = (conv("former-inside"), conv("former-free"));
+    fx.host.register_launch_in(&inside, CliKind::Claude, Some(w1.id.clone())).unwrap();
+    let (text, err) = fx.call(&free, CliKind::Claude, json!({"system": one.id, "args": ["create", "--title=to find again"]})).await;
+    assert!(!err, "{text}");
+    let old_id = serde_json::from_str::<Value>(&text).unwrap()["id"].as_str().unwrap().to_string();
+    let hash = old_id.strip_prefix("alder-").unwrap().to_string();
+
+    // A rename: the registry and the database change together; the old id and the old prefix still work.
+    fx.systems.edit_system(&one.id, &partnerit_systems::SystemEdit { prefix: Some("elder".into()), ..Default::default() }).unwrap();
+    fx.beads.existing(Target::system(&one.id).unwrap()).unwrap().unwrap().rename_prefix("elder").unwrap();
+    for system in ["elder", "alder"] {
+        let (text, err) = fx.call(&inside, CliKind::Claude, json!({"system": system, "args": ["show", &old_id]})).await;
+        assert!(!err && text.contains("to find again") && text.contains(&format!("the issue {old_id} is now elder-{hash}")), "{system}: {text}");
+    }
+    let (text, err) = fx.call(&inside, CliKind::Claude, json!({"system": "elder", "args": ["note", &old_id, "written with the old id"]})).await;
+    assert!(!err, "{text}");
+    let (text, _) = fx.call(&inside, CliKind::Claude, json!({"system": "elder", "args": ["show", &format!("elder-{hash}")]})).await;
+    assert!(text.contains("written with the old id") && !text.contains("is now"), "{text}");
+
+    // A move into a system of another workspace: the one who cannot see it is only told that the issue left.
+    let new_id = format!("elder-{hash}");
+    let plan = MovePlan { from: Target::system(&one.id).unwrap(), to: Target::system(&two.id).unwrap(), to_prefix: "birch".into(), ids: vec![new_id.clone()], payload: json!({}), stop_after: None };
+    fx.beads.move_issues(&plan, &Nothing).unwrap();
+    let (text, err) = fx.call(&inside, CliKind::Claude, json!({"system": "elder", "args": ["show", &old_id]})).await;
+    assert!(err && text.contains("moved out of this workspace") && !text.contains("birch") && !text.contains("Birch") && !text.contains("Client Y"), "{text}");
+    // One that sees both reads and writes with the old id, and is told the new one.
+    let (text, err) = fx.call(&free, CliKind::Claude, json!({"system": "elder", "args": ["show", &old_id]})).await;
+    assert!(!err && text.contains("to find again") && text.contains(&format!("is now birch-{hash}")), "{text}");
+    let (text, err) = fx.call(&free, CliKind::Claude, json!({"system": two.id, "args": ["close", &format!("birch-{hash}"), "--reason=done"]})).await;
+    assert!(!err, "direct: {text}");
+    let (text, err) = fx.call(&free, CliKind::Claude, json!({"system": "elder", "args": ["reopen", &old_id]})).await;
+    assert!(!err && text.contains(&format!("is now birch-{hash}")), "{text}");
+}

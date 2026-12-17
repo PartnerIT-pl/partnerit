@@ -30,7 +30,7 @@ use crate::{
 pub(crate) const META_FILE: &str = "partnerit-beads.json";
 const HOME_DIR: &str = ".bd-home";
 /// File in the data root that serialises the claim of a prefix between processes (see `ensure_initialized`).
-const PREFIX_LOCK: &str = ".prefix.lock";
+pub(crate) const PREFIX_LOCK: &str = ".prefix.lock";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -50,24 +50,24 @@ impl Config {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct Meta {
-    format: u32,
-    prefix: String,
-    kind: String,
+pub(crate) struct Meta {
+    pub(crate) format: u32,
+    pub(crate) prefix: String,
+    pub(crate) kind: String,
 }
 
-struct DbState {
+pub(crate) struct DbState {
     /// Writers take it exclusively (the write queue: one `bd` writer per database at a time, which also means the
     /// application is the only writer of its own process), readers share it.
-    lock: RwLock<()>,
+    pub(crate) lock: RwLock<()>,
 }
 
-struct Inner {
-    root: PathBuf,
-    process: Process,
+pub(crate) struct Inner {
+    pub(crate) root: PathBuf,
+    pub(crate) process: Process,
     states: Mutex<HashMap<Target, Arc<DbState>>>,
     /// Serialises creation of databases, so two systems cannot take the same prefix at the same moment.
-    init_lock: Mutex<()>,
+    pub(crate) init_lock: Mutex<()>,
     /// The write queue of the whole root (see [`crate::queue`]).
     queue: WriteQueue,
     /// Counts the successful writes of this process (`bd` commands that changed a database, deletions of a database).
@@ -82,7 +82,7 @@ pub type ChangeHook = Arc<dyn Fn(u64) + Send + Sync>;
 /// The set of databases below one data root.
 #[derive(Clone)]
 pub struct Beads {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl Beads {
@@ -129,7 +129,7 @@ impl Beads {
         *self.inner.on_change.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(hook));
     }
 
-    fn note_change(inner: &Inner) {
+    pub(crate) fn note_change(inner: &Inner) {
         let n = inner.changes.fetch_add(1, Ordering::SeqCst) + 1;
         let hook = inner.on_change.read().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(hook) = hook {
@@ -150,6 +150,14 @@ impl Beads {
         }
         self.check_prefix_free(prefix, &dir, target.kind())?;
         Ok(self.handle(target, prefix.to_string(), dir))
+    }
+
+    /// Whether the system or area of `target` could have the prefix `prefix`: it is valid and no database that may not
+    /// share it has it (see the prefix rule). Creates nothing; the database's own current prefix is no obstacle.
+    pub fn prefix_available(&self, target: &Target, prefix: &str) -> Result<()> {
+        validate_prefix(prefix)?;
+        let dir = self.dir_of(target)?;
+        self.check_prefix_free(prefix, &dir, target.kind())
     }
 
     /// A handle for a database that already exists, with the prefix it has; `None` when there is none yet.
@@ -202,11 +210,11 @@ impl Beads {
         Ok(true)
     }
 
-    fn dir_of(&self, target: &Target) -> Result<PathBuf> {
+    pub(crate) fn dir_of(&self, target: &Target) -> Result<PathBuf> {
         guard::resolve_inside(&self.inner.root, &self.inner.root.join(target.relative_dir()))
     }
 
-    fn handle(&self, target: Target, prefix: String, dir: PathBuf) -> Database {
+    pub(crate) fn handle(&self, target: Target, prefix: String, dir: PathBuf) -> Database {
         let state = self
             .inner
             .states
@@ -219,7 +227,7 @@ impl Beads {
     }
 
     /// Every database directory that exists below the root, with its prefix.
-    fn known_databases(&self) -> Vec<(String, PathBuf, String)> {
+    pub(crate) fn known_databases(&self) -> Vec<(String, PathBuf, String)> {
         let mut dirs = vec![self.inner.root.join("general")];
         for sub in ["systems", "areas"] {
             if let Ok(entries) = fs::read_dir(self.inner.root.join(sub)) {
@@ -232,7 +240,7 @@ impl Beads {
     /// The prefix of a system's database is unique within its workspace, which the registry checks (the databases are in
     /// directories named by the system's identifier, so two never meet). The general database and the areas keep a prefix
     /// that is unique everywhere: two systems may share a prefix, a system may not share one with them.
-    fn check_prefix_free(&self, prefix: &str, own_dir: &Path, own_kind: &str) -> Result<()> {
+    pub(crate) fn check_prefix_free(&self, prefix: &str, own_dir: &Path, own_kind: &str) -> Result<()> {
         match self.known_databases().into_iter().find(|(p, d, kind)| p == prefix && d != own_dir && (own_kind != "system" || kind != "system")) {
             Some((_, d, _)) => Err(Error::PrefixTaken {
                 prefix: prefix.to_string(),
@@ -243,7 +251,7 @@ impl Beads {
     }
 }
 
-fn read_meta(dir: &Path) -> Option<Meta> {
+pub(crate) fn read_meta(dir: &Path) -> Option<Meta> {
     serde_json::from_slice(&fs::read(dir.join(META_FILE)).ok()?).ok()
 }
 
@@ -276,10 +284,10 @@ pub struct RunOutput {
 /// One database. Cheap to clone; every handle of the same target shares the same lock.
 #[derive(Clone)]
 pub struct Database {
-    inner: Arc<Inner>,
-    state: Arc<DbState>,
-    target: Target,
-    prefix: String,
+    pub(crate) inner: Arc<Inner>,
+    pub(crate) state: Arc<DbState>,
+    pub(crate) target: Target,
+    pub(crate) prefix: String,
     pub(crate) dir: PathBuf,
     /// Overrides the actor of the library's configuration for the runs of this handle (see [`Database::as_actor`]).
     actor: Option<String>,
@@ -533,7 +541,7 @@ impl Database {
     }
 
     /// Creates the database at the first write. The caller holds the write lock.
-    fn ensure_initialized(&self) -> Result<()> {
+    pub(crate) fn ensure_initialized(&self) -> Result<()> {
         if self.exists() {
             return Ok(());
         }
