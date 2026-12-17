@@ -20,6 +20,7 @@ import { coreTag } from '../cores'
 import { withdraw } from '../notify'
 import { side, view } from '../panels'
 import { answerQuestion, handover, questionKey, type HandoverQuestion } from '../person-sessions'
+import { watchCard } from '../scroll-ends'
 import { errorText } from '../text'
 import { focusActiveTerminal, workspace } from '../workspace'
 import { holderWords } from '../person-text'
@@ -110,6 +111,9 @@ onMounted(() => {
   sight.observe(heading()!)
 })
 onBeforeUnmount(() => sight?.disconnect())
+let stopCard: (() => void) | null = null
+onMounted(() => (stopCard = watchCard(box.value!.querySelector<HTMLElement>('.handover-card')!)))
+onBeforeUnmount(() => stopCard?.())
 watch(() => [side(), view(), workspace.activeKey], () => requestAnimationFrame(onScreen), { flush: 'post' })
 
 const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choice, props.q.share_lines_max > 0 ? share.value : 0)

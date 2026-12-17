@@ -8,6 +8,7 @@ import { issueErrorText } from '../issue-text'
 import { tookChange, type IssueRefOf } from '../issues'
 import { issuesApi } from '../issues-api'
 import { announce } from '../notify'
+import { showRefusal } from '../scroll-ends'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -51,7 +52,7 @@ async function save(): Promise<void> {
           <textarea id="issue-close-reason" v-model="reason" class="input" rows="3" name="issue-close-reason" autofocus :aria-describedby="describedby" :aria-invalid="invalid" data-testid="issue-close-reason-input" @input="error = null" @keydown.ctrl.enter.prevent="save()" />
         </template>
       </FormField>
-      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="issue-closing-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+      <p v-if="problem" class="message" data-tone="danger" role="alert" @vue:mounted="showRefusal" data-testid="issue-closing-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">
         <button type="button" class="btn" data-testid="issue-closing-cancel" @click="emit('done')">{{ t('issues.cancel') }}</button>
         <button type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="issue-closing-ok">{{ t('issues.closing.ok') }}</button>

@@ -1692,6 +1692,17 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`document.activeElement?.getAttribute('role') === 'tab' && document.activeElement.getAttribute('aria-selected') === 'true'`), 'after closing, the keyboard is on the tab that is now selected', await active())
   })
 
+  // Whether the bar takes a second row must not depend on what the second row changes: it would flip for ever.
+  await group(mode, 'the top bar settles at 200 % text', async (ok) => {
+    for (const [query, width] of [['tab=2', 1200], ['tab=2&ws=tree', 1280], ['tab=1&ws=tree&wssel=client', 1400]]) {
+      await setup({ width, height: 800, scale: 2 })
+      await open(`${query}${extra}`)
+      await sleep(300)
+      const flips = await evaluate(`new Promise((done) => { let n = 0; new MutationObserver((all) => (n += all.length)).observe(document.querySelector('.topbar'), { attributes: true, attributeFilter: ['data-cramped'] }); setTimeout(() => done(n), 400) })`)
+      ok(flips === 0, `at ${width} px (${query}) the bar keeps its rows`, `${flips} changes in 400 ms`)
+    }
+    await setup({})
+  })
   await group(mode, 'the crowded tab strip', async (ok) => {
     // A small window with tabs of every kind: the arrows walk the whole strip, and the tab they select is always whole
     // in view and clear of the fades at the strip's ends.

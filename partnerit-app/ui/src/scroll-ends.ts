@@ -105,3 +105,37 @@ export function watchScrollEnds(root: HTMLElement): () => void {
     root.removeEventListener('input', onFocus)
   }
 }
+
+/** The question of an agent on its tab or in the side panel (`.handover-card`): its answers stay in view while the question
+ *  scrolls under them, in the card or with the panel. `data-more` says that a part of it is still below the answers. */
+export function watchCard(card: HTMLElement): () => void {
+  let frame = 0
+  const measure = () => {
+    frame = 0
+    const row = card.querySelector(':scope > .actions')
+    const below = card.scrollHeight - card.clientHeight - card.scrollTop > 4 || (!!row && card.getBoundingClientRect().bottom - row.getBoundingClientRect().bottom > 4)
+    if (below) card.dataset.more = 'row'
+    else delete card.dataset.more
+  }
+  const soon = () => {
+    frame ||= requestAnimationFrame(measure)
+  }
+  const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(soon) : null
+  for (const e of [card, ...card.children]) sizes?.observe(e)
+  // The side panel scrolls around the card, and its height is the window's.
+  document.addEventListener('scroll', soon, { capture: true, passive: true })
+  window.addEventListener('resize', soon)
+  soon()
+  return () => {
+    cancelAnimationFrame(frame)
+    sizes?.disconnect()
+    document.removeEventListener('scroll', soon, { capture: true })
+    window.removeEventListener('resize', soon)
+  }
+}
+
+/** For `@vue:mounted` of the message that says why a dialog's action was refused: it is above the docked row of actions,
+ *  so in a low window it would come in under the row, unseen. */
+export function showRefusal(message: { el: unknown }): void {
+  if (message.el instanceof HTMLElement) message.el.scrollIntoView({ block: 'nearest' })
+}

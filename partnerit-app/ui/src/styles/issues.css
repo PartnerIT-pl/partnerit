@@ -533,6 +533,16 @@
 .workspace-menu {
   max-block-size: min(32rem, 80%);
   overflow-y: auto;
+  scroll-padding-block-end: 3rem;
+}
+
+/* The way to the dialog stays in view under a long list of workspaces. */
+.workspace-menu-foot {
+  position: sticky;
+  inset-block-end: calc(-1 * var(--space-1));
+  margin-block-end: calc(-1 * var(--space-1));
+  padding-block-end: var(--space-1);
+  background: var(--surface);
 }
 
 .workspace-item {
@@ -554,22 +564,19 @@
 }
 
 .workspace-line {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
-  align-items: center;
   margin: 0;
   overflow-wrap: anywhere;
 }
 
+/* The sentence flows as text, so the mark stays with its first word and the button follows its last, also when it wraps. */
 .workspace-line > .icon {
-  flex: none;
+  margin-inline-end: var(--space-2);
+  vertical-align: text-bottom;
   color: var(--accent);
 }
 
-.workspace-line > span {
-  flex: 0 1 auto;
-  min-inline-size: 0;
+.workspace-line > .btn {
+  margin-inline-start: var(--space-2);
 }
 
 /* ---- the open issues on the page of a system or a host (OpenIssues.vue) */

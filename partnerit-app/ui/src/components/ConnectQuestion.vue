@@ -11,6 +11,7 @@ import { useI18n } from 'vue-i18n'
 import { coreTag } from '../cores'
 import { side, view } from '../panels'
 import { holderWords } from '../person-text'
+import { watchCard } from '../scroll-ends'
 import { errorText } from '../text'
 import { focusActiveTerminal, workspace } from '../workspace'
 import { answerConnectAsk, connectAsks, connectKey, withdrawConnectAsk, type ConnectQuestion } from '../workspace-questions'
@@ -26,7 +27,12 @@ const key = computed(() => connectKey(props.q))
 const id = computed(() => `connect-ask-${props.place}-${props.q.core ?? ''}-${props.q.id}`.replace(/[^a-zA-Z0-9_-]/g, '-'))
 const sending = computed(() => connectAsks.sending.includes(key.value))
 const problem = computed(() => (connectAsks.problems[key.value] ? errorText(t, te, connectAsks.problems[key.value]!) : null))
-const protocol = computed(() => (te(`sessions.kind.${props.q.protocol}`) ? t(`sessions.kind.${props.q.protocol}`) : props.q.protocol))
+const protocol = computed(() => {
+  const p = props.q.protocol
+  if (p === 'kubernetes') return t('targets.kind.cluster')
+  if (p === 'cloud') return t('targets.kind.account')
+  return te(`sessions.kind.${p}`) ? t(`sessions.kind.${p}`) : p
+})
 /** The way: the protocol, the address as the agent gave it (it may have none), the account and the core. */
 const where = computed(() => {
   const tag = coreTag(t, props.q.core)
@@ -77,6 +83,9 @@ onMounted(() => {
   sight.observe(heading()!)
 })
 onBeforeUnmount(() => sight?.disconnect())
+let stopCard: (() => void) | null = null
+onMounted(() => (stopCard = watchCard(box.value!.querySelector<HTMLElement>('.handover-card')!)))
+onBeforeUnmount(() => stopCard?.())
 watch(() => [side(), view(), workspace.activeKey], () => requestAnimationFrame(onScreen), { flush: 'post' })
 </script>
 

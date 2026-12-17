@@ -17,6 +17,7 @@ import { ui } from '../panels'
 import { choose, chosen, pathText, reloadWorkspaces, rowById, scope, tree, within, WORKSPACE_DEPTH_MAX, WORKSPACE_NAME_MAX, workspacesApi, type WorkspaceDeleteInfo, type WorkspaceRow } from '../workspace-scope'
 import { agentInWorkspace, workspaceErrorText } from '../workspace-text'
 import EmptyState from './ui/EmptyState.vue'
+import { showRefusal } from '../scroll-ends'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -164,7 +165,7 @@ const contents = (w: { systems: number; hosts: number }) => [w.systems ? t('work
         <p class="field-hint">{{ t('workspaces.manage.hint') }}</p>
         <p v-if="scope.shared" class="field-hint" data-testid="workspaces-shared">{{ t('workspaces.manage.shared') }}</p>
         <p v-if="done" class="message" data-tone="info" role="status" data-testid="workspaces-done"><Icon name="check" /><span>{{ done }}</span></p>
-        <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="workspaces-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+        <p v-if="problem" class="message" data-tone="danger" role="alert" @vue:mounted="showRefusal" data-testid="workspaces-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
         <EmptyState v-if="!scope.rows.length" icon="workspace" testid="workspaces-none">{{ t('workspaces.manage.none') }}</EmptyState>
         <ScrollArea v-else :label="t('workspaces.title')">
           <ul class="workspace-rows" data-testid="workspace-rows">
@@ -206,7 +207,7 @@ const contents = (w: { systems: number; hosts: number }) => [w.systems ? t('work
           </template>
         </FormField>
         <p v-if="scope.shared" class="field-hint">{{ t('workspaces.manage.shared') }}</p>
-        <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="workspace-form-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+        <p v-if="problem" class="message" data-tone="danger" role="alert" @vue:mounted="showRefusal" data-testid="workspace-form-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
         <div class="actions">
           <button type="button" class="btn" data-testid="workspace-form-cancel" @click="leave()">{{ t('workspaces.form.cancel') }}</button>
           <button type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="workspace-form-save">{{ t(f.id ? 'workspaces.form.save' : 'workspaces.manage.add') }}</button>
@@ -218,7 +219,7 @@ const contents = (w: { systems: number; hosts: number }) => [w.systems ? t('work
           <Icon name="trash" />
           <h2 id="workspaces-title">{{ t('workspaces.delete.title', { name: info.workspace.name }) }}</h2>
         </div>
-        <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="workspace-delete-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+        <p v-if="problem" class="message" data-tone="danger" role="alert" @vue:mounted="showRefusal" data-testid="workspace-delete-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
         <ScrollArea :label="t('workspaces.delete.what')">
           <div class="stack" data-testid="workspace-delete-what">
             <template v-if="info.systems.length || info.hosts.length || info.children.length">

@@ -13,6 +13,7 @@ import { notify } from '../notify'
 import { showIssue } from '../panels'
 import { hostName } from '../registry'
 import { systemInScope } from '../workspace-scope'
+import { showRefusal } from '../scroll-ends'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -206,7 +207,7 @@ function reveal(made: IssueDetail): void {
           </template>
         </FormField>
       </ScrollArea>
-      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="issue-form-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+      <p v-if="problem" class="message" data-tone="danger" role="alert" @vue:mounted="showRefusal" data-testid="issue-form-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">
         <button type="button" class="btn" data-testid="issue-form-cancel" @click="leave()">{{ t('issues.cancel') }}</button>
         <button type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="issue-form-save">{{ issue ? t('issues.form.save') : t('issues.form.create') }}</button>

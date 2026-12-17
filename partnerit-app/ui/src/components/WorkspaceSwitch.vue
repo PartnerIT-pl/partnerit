@@ -73,9 +73,11 @@ watch(
         <Icon :name="chosen?.id === w.id ? 'check' : 'dot'" class="core-menu-mark" /><span class="workspace-item-name">{{ w.name }}</span>
       </button>
     </div>
-    <hr aria-hidden="true" class="menu-rule" />
-    <button type="button" class="menu-item" data-menu-item role="menuitem" aria-haspopup="dialog" data-testid="workspace-manage" @click="manage()">
-      <Icon name="sliders" /><span>{{ t('workspaces.manage.open') }}</span>
-    </button>
+    <div class="workspace-menu-foot">
+      <hr aria-hidden="true" class="menu-rule" />
+      <button type="button" class="menu-item" data-menu-item role="menuitem" aria-haspopup="dialog" data-testid="workspace-manage" @click="manage()">
+        <Icon name="sliders" /><span>{{ t('workspaces.manage.open') }}</span>
+      </button>
+    </div>
   </MenuButton>
 </template>

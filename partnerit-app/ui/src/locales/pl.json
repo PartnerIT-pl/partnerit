@@ -304,13 +304,13 @@
         "title": "Samodzielnie",
         "account": "Bez konta i bez logowania",
         "server": "Bez serwera: nic nie jest synchronizowane",
-        "data": "Dziennik audytu, incydenty i zgłoszenia zostają na tym komputerze"
+        "data": "Dziennik audytu, incydenty i zadania zostają na tym komputerze"
       },
       "server": {
         "title": "Wielostanowiskowo (z serwerem)",
         "account": "Logujesz się na serwerze swojej organizacji",
         "server": "Twoja praca jest synchronizowana z serwerem",
-        "data": "Kierownik widzi incydenty, dziennik audytu i zgłoszenia"
+        "data": "Kierownik widzi incydenty, dziennik audytu i zadania"
       },
       "missing": "Wybierz jeden z dwóch trybów.",
       "continue": "Dalej",
@@ -323,7 +323,7 @@
     "confirm": {
       "title": "Zmienić tryb pracy na „{mode}”?",
       "ends": "Wszystkie terminale, sesje i agenci zakończą pracę, a aplikacja uruchomi się ponownie.",
-      "data": "Każdy tryb ma własne dane: dziennik audytu, incydenty, bazę wiedzy i zgłoszenia. Nic, co zapisano w trybie samodzielnym, nigdy nie trafia na serwer.",
+      "data": "Każdy tryb ma własne dane: dziennik audytu, incydenty, bazę wiedzy i zadania. Nic, co zapisano w trybie samodzielnym, nigdy nie trafia na serwer.",
       "next": {
         "standalone": "Po ponownym uruchomieniu aplikacja otworzy się bez logowania.",
         "server": "Po ponownym uruchomieniu aplikacja poprosi o zalogowanie na serwerze organizacji."
@@ -1233,7 +1233,7 @@
     "streams": "Oczekujące w strumieniach",
     "stream": {
       "audit": "Dziennik audytu",
-      "beads": "Zgłoszenia",
+      "beads": "Zadania",
       "incidents": "Incydenty",
       "kb": "Baza wiedzy",
       "registry": "Hosty i systemy"
@@ -1542,7 +1542,7 @@
         "name": "Nazwa systemu",
         "nameHint": "Dla ludzi, np. „Sklep” albo „Rozliczenia”. Do 100 znaków.",
         "prefix": "Prefiks",
-        "prefixHint": "Początek identyfikatorów zgłoszeń systemu: od 2 do 12 małych liter i cyfr, np. sklep.",
+        "prefixHint": "Początek identyfikatorów zadań systemu: od 2 do 12 małych liter i cyfr, np. sklep.",
         "area": "Grupa systemów",
         "areaHint": "Systemy z tą samą grupą mają wspólne zadania i opis, na przykład handel. Małe litery, cyfry, - i _.",
         "system": "System",
@@ -1654,10 +1654,10 @@
       "registry_error": "Nie udało się zmienić rejestru. Nic nie przepadło; spróbuj ponownie.",
       "system_name_mismatch": "Wpisana nazwa nie jest nazwą systemu. Wpisz ją dokładnie tak, jak wyżej; nic nie zostało usunięte.",
       "system_not_found": "Ten system już nie istnieje: mógł zostać usunięty gdzie indziej. Lista została odczytana ponownie.",
-      "system_busy": "Rdzeń wykonuje teraz polecenie na bazie zgłoszeń tego systemu. Nic nie zostało usunięte; spróbuj ponownie, gdy polecenie się zakończy.",
+      "system_busy": "Rdzeń wykonuje teraz polecenie na bazie zadań tego systemu. Nic nie zostało usunięte; spróbuj ponownie, gdy polecenie się zakończy.",
       "registry_host_identified": "Połączenie rozpoznało już tego hosta, więc adresu i nazwy maszyny nie można zmienić ręcznie.",
       "registry_not_a_host": "To klaster albo konto w chmurze, a nie host. Nic nie zmieniono.",
-      "system_prefix_fixed": "Prefiksu nie można zmienić: zaczynają się od niego identyfikatory zgłoszeń tego systemu.",
+      "system_prefix_fixed": "Prefiksu nie można zmienić: zaczynają się od niego identyfikatory zadań tego systemu.",
       "host_name_mismatch": "Wpisana nazwa nie jest nazwą hosta. Wpisz ją dokładnie tak, jak wyżej; nic nie zostało usunięte.",
       "host_session_open": "Z tym hostem są otwarte sesje. Najpierw je zakończ; nic nie zostało usunięte."
     }
@@ -1954,7 +1954,7 @@
       "lone": "To, co nie należy do żadnego innego systemu, trafi do grupy „Bez systemu”: {n}.",
       "loneNone": "Każdy z nich należy też do innego systemu i tam zostaje.",
       "knowledge": "Jego baza wiedzy: dokument ARCHITECTURE.md, fakty, notatki i ustawienia zbierania.",
-      "issues": "Jego baza zgłoszeń (Beads) ze wszystkimi zgłoszeniami.",
+      "issues": "Jego baza zadań (Beads) ze wszystkimi zadaniami.",
       "server": "Również na serwerze, więc żaden inny komputer nie przywróci tego systemu.",
       "final": "Usunięcia systemu nie da się cofnąć.",
       "field": "Aby potwierdzić, wpisz nazwę systemu: {name}",
@@ -1965,9 +1965,9 @@
       "ok": "Usuń system",
       "done": "Usunięto system „{name}”",
       "doneHosts": "Wyjęte z niego hosty i klastry: {n}. Te, które nie należą do innego systemu, są w grupie „Bez systemu”.",
-      "doneBoth": "Usunięto jego bazę wiedzy i bazę zgłoszeń.",
+      "doneBoth": "Usunięto jego bazę wiedzy i bazę zadań.",
       "doneKnowledge": "Usunięto jego bazę wiedzy.",
-      "doneIssues": "Usunięto jego bazę zgłoszeń.",
+      "doneIssues": "Usunięto jego bazę zadań.",
       "hostLeadServer": "PartnerIT usunie jego wpis na tym komputerze i na serwerze:",
       "hostLeadLocal": "PartnerIT usunie jego wpis na tym komputerze:"
     },
@@ -2001,8 +2001,8 @@
       "save": "Zapisz system",
       "added": "Dodano system {name}.",
       "changed": "Zmieniono system {name}.",
-      "prefixIssues": "Prefiksu nie można zmienić: zaczynają się od niego identyfikatory zgłoszeń tego systemu.",
-      "prefixUnknown": "Prefiksu nie można teraz zmienić, bo rdzeń nie może odczytać baz zgłoszeń.",
+      "prefixIssues": "Prefiksu nie można zmienić: zaczynają się od niego identyfikatory zadań tego systemu.",
+      "prefixUnknown": "Prefiksu nie można teraz zmienić, bo rdzeń nie może odczytać baz zadań.",
       "similar": "Istnieje już system o tej samej albo podobnej nazwie. Nic jeszcze nie dodano.",
       "another": "Dodaj jako osobny system"
     },
@@ -2050,9 +2050,9 @@
       "openSessions": "Pokaż sesje",
       "knowledge": "Znika to, co o nim wiadomo: fakty {facts}, notatki {notes}, drogi dostępu {ways}.",
       "systems": "Znika z systemów: {systems}; same systemy zostają.",
-      "issues": "Zgłoszenia o nim zostają, już bez nazwy hosta: {n}.",
-      "noIssues": "Żadne zgłoszenie go nie dotyczy.",
-      "issuesUnknown": "Nie można teraz odczytać bazy zgłoszeń. Zgłoszenia o tym hoście i tak zostają.",
+      "issues": "Zadania o nim zostają, już bez nazwy hosta: {n}.",
+      "noIssues": "Żadne zadanie go nie dotyczy.",
+      "issuesUnknown": "Nie można teraz odczytać bazy zadań. Zadania o tym hoście i tak zostają.",
       "stays": "Sama maszyna, dziennik audytu i zaufane klucze SSH zostają bez zmian. Następne połączenie z nią znów ją tu doda.",
       "field": "Aby potwierdzić, wpisz nazwę hosta: {name}",
       "notYet": "Najpierw wpisz nazwę {name}: host zostanie usunięty dopiero wtedy, gdy nazwa się zgadza.",
@@ -4047,9 +4047,9 @@
         "cluster": "Tego nie da się cofnąć. Sam klaster zostaje nietknięty.",
         "account": "Tego nie da się cofnąć. Samo konto zostaje nietknięte."
       },
-      "issues": "Zgłoszenia na ten temat zostają, już bez nazwy: {n}.",
-      "noIssues": "Żadne zgłoszenie go nie dotyczy.",
-      "issuesUnknown": "Nie można teraz odczytać bazy zgłoszeń. Zgłoszenia i tak zostają.",
+      "issues": "Zadania na ten temat zostają, już bez nazwy: {n}.",
+      "noIssues": "Żadne zadanie go nie dotyczy.",
+      "issuesUnknown": "Nie można teraz odczytać bazy zadań. Zadania i tak zostają.",
       "stays": {
         "cluster": "Klaster, to, co w nim działa, Twoja konfiguracja kubectl i dziennik audytu zostają bez zmian.",
         "account": "Konto, jego zasoby, Twoja konfiguracja AWS i dziennik audytu zostają bez zmian."

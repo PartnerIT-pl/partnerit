@@ -302,9 +302,11 @@ function settleStrip(): void {
 }
 // The bar is cramped when the tools on one row, the account and the strip's floor do not fit side by side: then the
 // strip takes a row of its own and the tools wrap only if their row is still too short (views.css). Measured from the widths of the tools themselves, which do
-// not change when they wrap, so the bar leaves the cramped state as soon as one row fits again.
+// not change when they wrap, so the bar leaves the cramped state when one row fits again.
 const topbar = ref<HTMLElement | null>(null)
 const cramped = ref(false)
+/** The width of the list of tabs when it was last shown. */
+let listWidth = 0
 /** The width of a flex container's items laid on one row, with its gaps and padding. */
 function rowWidth(el: HTMLElement): number {
   const s = getComputedStyle(el)
@@ -324,9 +326,17 @@ function settleBar(): void {
   const account = bar.querySelector<HTMLElement>('.account')?.offsetWidth ?? 0
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
   const floor = Math.min(10 * rem, room / 2, strip.scrollWidth)
-  // The list of tabs stands beside the strip as soon as the tabs do not all fit; with one or two tabs it never does.
-  const list = overflowing.value ? (bar.querySelector<HTMLElement>('.tab-list')?.offsetWidth ?? 0) : 0
-  cramped.value = floor + list + rowWidth(tools) + account + 2 * gap > room + 0.5
+  const others = rowWidth(tools) + account + 2 * gap
+  // The list of tabs stands beside the strip as soon as the tabs do not all fit. A cramped bar has a whole row for them and
+  // may not show the list, so there the question is whether they would fit on the single row: asked of the cramped row,
+  // the answer would undo itself and the bar would change its rows for ever.
+  listWidth = bar.querySelector<HTMLElement>('.tab-list')?.offsetWidth || listWidth
+  const tabs = [...strip.querySelectorAll<HTMLElement>('.tab')].map((el) => el.getBoundingClientRect())
+  const tabsWidth = tabs.length ? Math.max(...tabs.map((b) => b.right)) - Math.min(...tabs.map((b) => b.left)) : 0
+  const listed = overflowing.value || (cramped.value && others + tabsWidth > room)
+  // The paddings of the two layouts differ by less than 1rem: a cramped bar becomes one row only with that much to spare.
+  const spare = cramped.value ? rem : -0.5
+  cramped.value = floor + (listed ? listWidth || 2.5 * rem : 0) + others > room - spare
 }
 const settleSoon = () =>
   requestAnimationFrame(() =>
