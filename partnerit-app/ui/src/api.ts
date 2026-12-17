@@ -290,7 +290,7 @@ export interface CoreX11Notice {
 
 /** What "end all and stop" ended, by kind, before the core stopped (`core_end_all_and_stop`). */
 export interface EndAllAndStopResult {
-  ended: { agents: number; ssh: number; rdp: number; vnc: number; web: number; display: number; holds: number }
+  ended: { agents: number; ssh: number; rdp: number; vnc: number; web: number; display: number; programs?: number; holds: number }
   stopping: true
 }
 
@@ -1625,6 +1625,11 @@ export interface DisplayView {
   programs: DisplayProgram[]
   /** Whether a program has a window on the display; null or absent when the core cannot tell. */
   windows?: 'none' | 'some' | null
+  /** The programs with a window that run now. Absent from an older core. */
+  running?: { program: string; terminal: string | null }[]
+  /** The agent of this display has ended and its programs run on (agent-programs.ts): `kept` once the person left them
+   *  running; the display is then the person's. */
+  left?: { cli: AgentCli; conversation: string; ended_ms: number; kept: boolean } | null
 }
 
 /** Where a display session is shown. */

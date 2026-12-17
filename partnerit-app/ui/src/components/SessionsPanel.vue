@@ -51,7 +51,7 @@
 // heading. A row does not change its place while the keyboard or the pointer is in the list: until then a session that
 // begins or stops waiting keeps its place, the heading counts it and says when it stands further down, and it moves once
 // the person has left the list or opens the panel again.
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { timeOfDay } from '../datetime'
 import { api, asApiError, type AgentView, type SessionHolder, type SessionRow, type TunnelEnds } from '../api'
@@ -76,6 +76,7 @@ import { addressBeside, agentTitle, namedWithAddress } from '../session-title'
 import ConnectQuestion from './ConnectQuestion.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
 import HostQuestion from './HostQuestion.vue'
+import { decidePrograms, leftDisplays, leftKey, runningNames, type ProgramsAnswer } from '../agent-programs'
 import { hostQuestionOf } from '../host-questions'
 import { connectAsks, connectKey } from '../workspace-questions'
 import { workspaceOf } from '../workspace-text'
@@ -173,12 +174,13 @@ let pointerIn = false
 /** The rows that stand in the group "Waiting for you"; it follows what waits, but not under the person's hands. */
 const placed = ref(new Set(waitingSessions().map(sessionKey)))
 const loose = computed(() => looseQuestions())
+const left = computed(() => leftDisplays())
 const waitingCount = computed(() => waitingKeys().length)
 const groups = computed(() => {
   const first = rows.value.filter(({ s }) => placed.value.has(sessionKey(s)))
   const rest = rows.value.filter(({ s }) => !placed.value.has(sessionKey(s)))
   return [
-    { id: 'waiting' as const, rows: first, shown: first.length > 0 || loose.value.length > 0 || connectAsks.questions.length > 0 },
+    { id: 'waiting' as const, rows: first, shown: first.length > 0 || loose.value.length > 0 || connectAsks.questions.length > 0 || left.value.length > 0 },
     { id: 'other' as const, rows: rest, shown: rest.length > 0 },
   ].filter((g) => g.shown)
 })
@@ -190,7 +192,7 @@ function place(): void {
   const next = waitingSessions().map(sessionKey)
   if (next.length !== placed.value.size || next.some((k) => !placed.value.has(k))) placed.value = new Set(next)
 }
-const inHand = () => services.sessionsOpen && ((pointerIn && list.value !== null) || confirming.value !== null || handing.value !== null || Boolean(list.value?.contains(document.activeElement)))
+const inHand = () => services.sessionsOpen && ((pointerIn && list.value !== null) || confirming.value !== null || handing.value !== null || endingOf.value !== null || Boolean(list.value?.contains(document.activeElement)))
 /** Asked again after the focus has arrived where it goes: between two buttons of the list nothing has it. */
 const placeWhenLeft = () => requestAnimationFrame(() => !inHand() && place())
 function onPointer(inside: boolean): void {
@@ -211,6 +213,8 @@ watch(
     // An agent's question has a notification that is read out; the others are said here.
     const fresh = waitingSessions().find((s) => now.includes(sessionKey(s)) && !before.includes(sessionKey(s)) && !questionFor(s.kind, s.name, s.core))
     if (fresh) announce(t('sessions.wait.announce', { host: fresh.host || fresh.name }))
+    const stayed = leftDisplays().find((v) => now.includes(leftKey(v)) && !before.includes(leftKey(v)))
+    if (stayed) announce(t('programs.announce', { agent: t(`agent.cli.${stayed.left!.cli}`), programs: runningNames(t, stayed.running ?? []) }))
   },
 )
 
@@ -340,8 +344,45 @@ function placeOf(v: DisplayView): { icon: IconName; text: string; place: string 
   return { icon: 'dot', text: t('display.row.notShown'), place: 'none' }
 }
 
-const displayCards = computed(() => services.displays.filter((v) => !isEmptyDisplay(v)))
+const displayCards = computed(() => services.displays.filter((v) => !isEmptyDisplay(v) && !(v.left && !v.left.kept)))
 const emptyDisplays = computed(() => services.displays.filter(isEmptyDisplay))
+
+/** The display whose programs are being closed; and the kept one whose end is asked about first. */
+const deciding = ref<string | null>(null)
+const endingOf = ref<DisplayView | null>(null)
+async function decide(v: DisplayView, decision: ProgramsAnswer): Promise<void> {
+  if (deciding.value) return
+  deciding.value = decision === 'end' ? v.name : ''
+  problem.value = null
+  try {
+    const done = await decidePrograms(v, decision)
+    announce(t(done.decision === 'keep' ? 'programs.kept' : 'programs.ended', { n: done.programs }))
+  } catch (e) {
+    const err = asApiError(e)
+    // They ended by themselves meanwhile: the card goes with the next list.
+    if (!(err.code === 'session_failed' && err.data?.kind === 'no_session')) problem.value = errorText(t, te, err)
+  } finally {
+    deciding.value = null
+  }
+  decided = v.name
+  void keepKeyboard()
+}
+/** The card that was answered goes with its buttons, or stands among the others, when the next list comes: the keyboard
+ *  then goes to the card, or to the panel's first button, unless the person has moved on. */
+let decided: string | null = null
+async function keepKeyboard(): Promise<void> {
+  await nextTick()
+  if (decided === null || (document.activeElement && document.activeElement !== document.body)) return
+  const card = [...document.querySelectorAll<HTMLElement>('[data-testid=display-row]')].find((r) => r.dataset.name === decided)
+  decided = null
+  ;(card?.querySelector<HTMLElement>('button') ?? document.querySelector<HTMLElement>('[data-testid=sessions-close]'))?.focus()
+}
+watch(() => services.displays, () => void keepKeyboard())
+function endKept(): void {
+  const v = endingOf.value
+  endingOf.value = null
+  if (v) void decide(v, 'end')
+}
 
 const agentTabOf = (a: AgentView) => startedTabOf(a.terminal, a.core ?? null)
 /** An agent's terminal, in whichever workspace its tab is; the keyboard goes there. */
@@ -441,7 +482,7 @@ async function handOver(): Promise<void> {
     <!-- The sessions and agents are the active core's: one line names it, when things name their core (cores.ts
          `coreTag`), instead of the same name on every row. -->
     <p v-if="listCore" class="panel-core" data-testid="sessions-core" :data-core="app.state?.active_core"><Icon name="server" /><span>{{ t('cores.tag.line', { core: listCore }) }}</span></p>
-    <EmptyState v-if="!rows.length && !displayCards.length" icon="sessions" testid="sessions-none">
+    <EmptyState v-if="!rows.length && !displayCards.length && !left.length" icon="sessions" testid="sessions-none">
       {{ t('sessions.none') }}
       <template #action>
         <button type="button" class="btn" aria-haspopup="dialog" data-testid="sessions-connect" @click="connectUi.picker = true"><Icon name="plug" />{{ t('shell.connect') }}</button>
@@ -461,6 +502,19 @@ async function handOver(): Promise<void> {
       </article>
       <article v-for="q in connectAsks.questions" :key="`connect:${connectKey(q)}`" class="entry session" data-testid="session-connect-ask">
         <ConnectQuestion :q="q" place="panel" />
+      </article>
+      <!-- An agent has ended and programs it started still run: the same two answers as before closing its tab. -->
+      <article v-for="v in left" :key="leftKey(v)" class="entry session" data-testid="display-left" :data-name="v.name" :aria-labelledby="`left-${v.name}-label`">
+        <div class="entry-line">
+          <Icon name="appWindow" class="session-kind" />
+          <h4 :id="`left-${v.name}-label`" class="session-host">{{ displayLabel(t, v) }}</h4>
+        </div>
+        <p>{{ t('programs.left', { agent: t('audit.who.agent', { cli: t(`agent.cli.${v.left!.cli}`), id: v.left!.conversation.slice(0, 8) }), time: clock(v.left!.ended_ms) }) }}</p>
+        <div class="actions">
+          <button type="button" class="btn btn-sm" data-testid="display-left-show" @click="showDisplayRow(v)"><Icon name="appWindow" />{{ t('sessions.show') }}</button>
+          <button type="button" class="btn btn-sm" :aria-disabled="deciding !== null" data-testid="display-left-keep" @click="decide(v, 'keep')">{{ t('programs.keep') }}</button>
+          <button type="button" class="btn btn-sm" :aria-disabled="deciding !== null" data-testid="display-left-end" @click="decide(v, 'end')">{{ deciding === v.name ? t('programs.ending') : t('programs.end') }}</button>
+        </div>
       </article>
     </template>
     <article
@@ -622,7 +676,7 @@ async function handOver(): Promise<void> {
       </div>
       <p class="meta">
         <span>{{ t('display.kind') }}</span>
-        <span v-if="programNames(v).length" data-testid="display-row-owner">{{ displayOwner(t, v) }}</span>
+        <span v-if="v.left || programNames(v).length" data-testid="display-row-owner">{{ displayOwner(t, v) }}</span>
         <span data-testid="display-row-size">{{ t('rdp.row.desktop', { width: v.width, height: v.height }) }}</span>
         <span>{{ t('display.row.display', { display: v.display }) }}</span>
         <span v-if="v.programs.length" data-testid="display-row-programs">{{ t('display.row.programs', { n: v.programs.length }) }}</span>
@@ -638,6 +692,7 @@ async function handOver(): Promise<void> {
       <div class="session-actions">
         <div class="actions">
           <button type="button" class="btn btn-sm" data-testid="display-show" @click="showDisplayRow(v)"><Icon name="appWindow" />{{ t('sessions.show') }}</button>
+          <button v-if="v.left" type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="display-programs-end" @click="endingOf = v">{{ t('programs.end') }}</button>
         </div>
         <RowMenu v-if="v.owner === 'conversation' && v.conversation" :of="displayLabel(t, v)" :actions="[{ label: t('sessions.audit'), icon: 'list', testid: 'display-audit', run: () => showAudit({ conversation: v.conversation! }) }]" testid="display-menu" />
       </div>
@@ -709,6 +764,21 @@ async function handOver(): Promise<void> {
         <div class="actions">
           <button type="button" class="btn" autofocus data-testid="confirm-cancel" @click="confirming = null">{{ t('sessions.confirm.cancel') }}</button>
           <button type="button" class="btn btn-danger" data-testid="confirm-ok" @click="disconnect()">{{ t('sessions.confirm.ok') }}</button>
+        </div>
+      </div>
+    </ModalDialog>
+
+    <!-- Programs the person kept: closing them may lose work, so it asks first, as Disconnect does. -->
+    <ModalDialog v-if="endingOf" labelledby="programs-end-title" describedby="programs-end-text" @cancel="endingOf = null" @dismissed="endingOf = null">
+      <div class="modal-body" data-testid="confirm-programs-end">
+        <div class="modal-head">
+          <Icon name="power" />
+          <h2 id="programs-end-title">{{ t('programs.endTitle', { programs: runningNames(t, endingOf.running ?? []) }) }}</h2>
+        </div>
+        <p id="programs-end-text">{{ t('programs.endText') }}</p>
+        <div class="actions">
+          <button type="button" class="btn" autofocus @click="endingOf = null">{{ t('sessions.confirm.cancel') }}</button>
+          <button type="button" class="btn btn-danger" data-testid="confirm-programs-ok" @click="endKept()">{{ t('programs.end') }}</button>
         </div>
       </div>
     </ModalDialog>

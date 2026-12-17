@@ -313,6 +313,13 @@ const displayState = displayWindow ? (displayParam!.slice(7) || 'running') : (di
 let displays: DisplayView[] = empty
   ? []
   : F.displays.map((v) => (v.name === F.DISPLAY_AGENT && displayState === 'disconnected' ? { ...v, state: 'disconnected' as const } : v.name === F.DISPLAY_AGENT && q.get('windows') === 'none' ? { ...v, windows: 'none' as const, programs: [] } : v))
+/** programs=running|left|kept  programs of the Claude Code agent with a window: they run beside it, it has ended and they
+ *  wait for the person's answer, or the person left them running. progerr=1 refuses the answer. */
+const programsParam = q.get('programs')
+const RUNNING = [{ program: 'gimp', terminal: null }, { program: 'python3', terminal: 'term-display-1' }]
+const left = (kept: boolean) => ({ cli: 'claude' as const, conversation: 'conv-demo-0001', ended_ms: Date.now() - 2 * 60_000, kept })
+if (programsParam)
+  displays = displays.map((v) => (v.name !== F.DISPLAY_AGENT ? v : { ...v, running: RUNNING, ...(programsParam === 'running' ? {} : { left: left(programsParam === 'kept'), ...(programsParam === 'kept' ? { owner: 'person' as const, conversation: null } : {}) }) }))
 window.addEventListener('preview-window', () => {
   displays = displays.map((v) => ({ ...v, windows: 'some' as const }))
   void emit('display_sessions', displays)
@@ -746,6 +753,12 @@ mockIPC(
     const accessAnswer = accessMock.handle(cmd, args)
     if (accessAnswer) return accessAnswer.value
     switch (cmd) {
+      case 'agent_programs':
+        return args.terminal === 'term-agent-1' && programsParam === 'running' ? { display: F.DISPLAY_AGENT, programs: RUNNING } : { display: null, programs: [] }
+      case 'display_programs_decide':
+        displays = args.decision === 'end' ? displays.filter((v) => v.name !== args.name) : displays.map((v) => (v.name === args.name ? { ...v, owner: 'person' as const, conversation: null, left: left(true) } : v))
+        setTimeout(() => void emit('display_sessions', displays), 30)
+        return { decision: args.decision, programs: RUNNING.length }
       case 'host_questions':
         return hostQuestions
       case 'host_question_answer':
@@ -963,6 +976,11 @@ mockIPC(
         return null
       case 'terminal_resize':
       case 'terminal_close':
+        // Only the answer about the agent's programs, as with the questions above.
+        if (args.programs) calls.push({ cmd, args: { programs: args.programs } })
+        if (args.programs === 'end') await new Promise((r) => setTimeout(r, 400))
+        if (args.programs && q.get('progerr')) throw { code: 'core_link_lost' }
+        return null
       case 'login_start':
         if (q.get('problem')) throw { code: q.get('problem'), data: { detail: 'the window could not be created: no display' } }
         return null

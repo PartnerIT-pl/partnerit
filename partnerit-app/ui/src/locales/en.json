@@ -270,7 +270,8 @@
     "not_paused": "The session is handed to an agent, so your keys reach it only while you have control. Take control, or take the session back.",
     "ssh_client_missing": "The OpenSSH client (ssh) was not found on the computer of the PartnerIT core, so the SSH connection could not be opened. Install the OpenSSH client, version 8.4 or later: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package.",
     "ssh_client_unsupported": "The ssh on the computer of the PartnerIT core is not an OpenSSH client 8.4 or later, which PartnerIT needs to pass ssh's password questions to you. Update the OpenSSH client: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package.",
-    "incident_decision_changed": "This decision was already undone or changed. The list now shows what stands."
+    "incident_decision_changed": "This decision was already undone or changed. The list now shows what stands.",
+    "display_not_left": "The agent of these programs still runs."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -1026,6 +1027,8 @@
       "display_input_blocked": "Display input blocked",
       "display_opened": "Display session opened",
       "display_program_started": "Program started on the display",
+      "display_programs_left": "Agent's programs left running",
+      "display_programs_ended": "Agent's programs closed",
       "file_transfer": "File transferred",
       "kb_collected": "Facts collected from a host, a cluster or an account",
       "kb_local_command": "Command run by the core to read a cluster or an account",
@@ -2904,7 +2907,8 @@
         "vnc": "VNC sessions: {n}",
         "web": "web sessions: {n}",
         "display": "display sessions: {n}",
-        "holds": "commands refused: {n}"
+        "holds": "commands refused: {n}",
+        "programs": "programs: {n}"
       }
     },
     "install": {
@@ -4505,5 +4509,23 @@
     "after": "The address moves to a new host with the same name and key. The systems, notes and facts stay with this host.",
     "ok": "Make it a separate host",
     "done": "{address} is a host of its own now. Give it a name and a system."
+  },
+  "programs": {
+    "title": "Leave the programs running?",
+    "text": "Closing this tab ends {agent}. Programs that it started still run:",
+    "after": "Programs left running are yours: the Sessions and agents panel shows them, and you can close them there.",
+    "unnamed": "a program without a name",
+    "back": "Back",
+    "end": "Close the programs",
+    "keep": "Leave running",
+    "ending": "Closing the programs…",
+    "left": "{agent} ended at {time}, and these programs of it still run. Leave them running?",
+    "from": "Yours, started by {agent}",
+    "kept": "The programs stay running: {n}. They are yours now.",
+    "ended": "Programs closed: {n}.",
+    "among": "with the programs on them: {programs}",
+    "endTitle": "Close {programs}?",
+    "endText": "Work that has not been saved in the programs is lost.",
+    "announce": "{agent} has ended and its programs still run: {programs}. The Sessions and agents panel asks what to do with them."
   }
 }

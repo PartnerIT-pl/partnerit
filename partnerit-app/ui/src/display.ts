@@ -33,7 +33,7 @@ export function agentTabOfDisplay(view: DisplayView | undefined): Tab | undefine
 }
 
 /** No program has a window on the display: its picture is black. A core that cannot tell says nothing. */
-export const isEmptyDisplay = (view: DisplayView | undefined) => view?.windows === 'none' && view.state === 'active'
+export const isEmptyDisplay = (view: DisplayView | undefined) => view?.windows === 'none' && view.state === 'active' && !view.left
 
 /** What an empty display is for, under "No program has a window here now". */
 export function emptyDisplayText(t: T, view: DisplayView | undefined): string {
@@ -44,6 +44,7 @@ export function emptyDisplayText(t: T, view: DisplayView | undefined): string {
 
 /** Whose programs a display session shows: "Your graphical programs", "Graphical programs of Claude Code, tab 2". */
 export function displayOwner(t: T, view: DisplayView | undefined): string {
+  if (view?.left) return t('programs.from', { agent: t('audit.who.agent', { cli: t(`agent.cli.${view.left.cli}`), id: view.left.conversation.slice(0, 8) }) })
   if (view?.owner === 'person') return t('display.label.person')
   const agent = agentOfDisplay(view)
   if (!agent) return t('display.label.other')
@@ -66,7 +67,8 @@ export function displayProgram(t: T, view: DisplayView | undefined): string {
 
 /** The name of a display session on screen (its tab, its row, its bar): the programs started in it, else its owner. */
 export function displayLabel(t: T, view: DisplayView | undefined): string {
-  const names = programNames(view)
+  // After its agent has ended a display is what still runs on it.
+  const names = view?.left ? [...new Set((view.running ?? []).map((p) => p.program).filter(Boolean))] : programNames(view)
   if (!names.length) return displayOwner(t, view)
   if (names.length <= 2) return names.join(', ')
   return t('display.label.programsMore', { names: names.slice(0, 2).join(', '), n: names.length - 2 })

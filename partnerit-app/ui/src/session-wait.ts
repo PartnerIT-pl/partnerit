@@ -1,5 +1,6 @@
 // What of the sessions waits for the person, in one place: the Sessions button counts it and the Sessions panel lists it
 // first, so the number and the list always agree. Which session waits is said by `waitsForPerson` (session-control.ts).
+import { leftDisplays, leftKey } from './agent-programs'
 import { itemKey } from './cores'
 import type { SessionRow } from './api'
 import { hostQuestionOf } from './host-questions'
@@ -19,6 +20,6 @@ export function looseQuestions(): HandoverQuestion[] {
   return handover.questions.filter((q) => !rows.has(itemKey(q.core, `${q.protocol}:${q.session}`)))
 }
 
-/** The keys of everything that waits, without duplicates: the sessions, the questions without a row, and the agents that
- *  wait to connect outside their workspace. */
-export const waitingKeys = (): string[] => [...waitingSessions().map(sessionKey), ...looseQuestions().map((q) => `question:${questionKey(q)}`), ...connectAsks.questions.map((q) => `connect:${connectKey(q)}`)]
+/** The keys of everything that waits, without duplicates: the sessions, the questions without a row, the agents that
+ *  wait to connect outside their workspace, and the programs an ended agent left running. */
+export const waitingKeys = (): string[] => [...waitingSessions().map(sessionKey), ...looseQuestions().map((q) => `question:${questionKey(q)}`), ...connectAsks.questions.map((q) => `connect:${connectKey(q)}`), ...leftDisplays().map(leftKey)]

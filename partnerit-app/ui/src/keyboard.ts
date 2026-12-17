@@ -6,7 +6,8 @@
 // toolbar, account, side panel, main area, status bar), as in other desktop applications. Escape closes the overlay
 // that has the keyboard and gives it back to where it came from (or to the terminal). No shortcut decides an approval.
 // While a modal dialog is open, no shortcut runs: the dialog has the keyboard.
-import { closeTab, activateNeighbour, desktopControllable, focusActiveTerminal, openTab, toggleDesktopControl, workspace } from './workspace'
+import { closeTabByPerson } from './agent-programs'
+import { activateNeighbour, desktopControllable, focusActiveTerminal, openTab, toggleDesktopControl, workspace } from './workspace'
 import { side, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
 import { connectFromHere } from './access'
@@ -28,7 +29,7 @@ const only = (e: KeyboardEvent, ctrl: boolean, shift: boolean) => e.ctrlKey === 
 const ctrlShift = (code: string) => (e: KeyboardEvent) => only(e, true, true) && e.code === code
 
 function closeActiveTab(): void {
-  if (workspace.activeKey !== null) void closeTab(workspace.activeKey)
+  if (workspace.activeKey !== null) void closeTabByPerson(workspace.activeKey)
 }
 
 function switchTab(step: 1 | -1): void {

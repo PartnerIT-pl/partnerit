@@ -3497,6 +3497,16 @@
   margin: 0;
 }
 
+/* The programs an agent leaves: their names are what the question is about. */
+.programs-names {
+  font-weight: var(--weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.entry[data-testid='display-left'] > .actions {
+  margin-block-start: var(--space-1);
+}
+
 .entry .hold-summary {
   display: none;
   margin-block-end: var(--space-1);

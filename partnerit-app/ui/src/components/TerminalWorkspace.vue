@@ -67,6 +67,8 @@ import { waitingKeys } from '../session-wait'
 import { agentTitle, namedWithAddress } from '../session-title'
 import { delegated, heldByPerson, personRow, questionFor, type HandoverQuestion } from '../person-sessions'
 import { MENU_ID } from '../focus-return'
+import { closeTabByPerson, closing } from '../agent-programs'
+import AgentProgramsDialog from './AgentProgramsDialog.vue'
 import AccessEntryDialog from './AccessEntryDialog.vue'
 import AskAgentDialog from './AskAgentDialog.vue'
 import ConnectAddressDialog from './ConnectAddressDialog.vue'
@@ -237,8 +239,9 @@ function onTabKey(e: KeyboardEvent): void {
   const tab = el && tabOf(el)
   if (!tab) return
   e.preventDefault()
-  void closeTab(tab.key).then(() => {
-    tablist.value?.querySelector<HTMLElement>('[aria-selected=true]')?.focus()
+  void closeTabByPerson(tab.key).then(() => {
+    // A question about its programs has the keyboard now.
+    if (!closing.ask) tablist.value?.querySelector<HTMLElement>('[aria-selected=true]')?.focus()
   })
 }
 
@@ -254,7 +257,7 @@ function onTabWheel(e: WheelEvent): void {
 function onTabAux(e: MouseEvent, tab: AnyTab): void {
   if (e.button !== 1) return
   e.preventDefault()
-  void closeTab(tab.key)
+  void closeTabByPerson(tab.key)
 }
 
 // More tabs than fit: the strip is marked, so its end is drawn as an edge (components.css), and the selected tab is
@@ -713,7 +716,7 @@ watch(
             aria-hidden="true"
             :title="withKeys(t('terminal.close'), 'closeTab')"
             :data-testid="`close-${tab.key}`"
-            @click.stop="closeTab(tab.key)"
+            @click.stop="closeTabByPerson(tab.key)"
           ><Icon name="x" /></span>
         </div>
       </div>
@@ -876,6 +879,7 @@ watch(
     <StatusBar />
     <AgentStart v-if="ui.agentStartOpen" @close="closeAgentStart()" />
     <IssueDialogs />
+    <AgentProgramsDialog />
     <WorkspacesDialog v-if="ui.workspacesOpen" />
     <ShortcutsDialog v-if="ui.shortcutsOpen" @close="ui.shortcutsOpen = false" />
     <!-- The direct connections (design direct-connect.md 15): one dialog at a time, each keyed so it opens fresh. -->

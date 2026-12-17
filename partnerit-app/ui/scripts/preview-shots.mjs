@@ -780,6 +780,8 @@ const VIEWS = [
   ['kb-form-host-edit', 'view=kb&kbsel=web01&kbform=host-edit'],
   ['kb-form-host-edit-added', 'view=kb&kbadded=1&kbsel=intra01&kbform=host-edit'],
   ['kb-host-added', 'view=kb&kbform=host-added'],
+  ['programs-left', 'tab=1&panel=sessions&programs=left'],
+  ['programs-kept', 'tab=1&panel=sessions&programs=kept&scroll=display'],
   ['hostq-name', 'tab=1&panel=sessions&hostq=name_differs'],
   ['hostq-key', 'tab=1&panel=sessions&hostq=key_changed'],
   ['hostq-ambiguous', 'tab=1&panel=sessions&hostq=ambiguous'],
@@ -2894,6 +2896,48 @@ async function keyChecks(mode, extra) {
   // line that says it opens, the picture comes back, and "Close the connection" hands the keyboard to the bar. In a
   // separate window the password question is asked there, and Escape cancels it quietly. A refusal is said in place and
   // put away from the keyboard. Only a WSS core is offered it.
+  await group(mode, 'the programs an agent leaves', async (ok) => {
+    const at = (id) => `document.querySelector('[data-testid="${id}"]')`
+    const sent = (cmd) => evaluate(`window.__preview.calls.filter((c) => c.cmd === '${cmd}' && (c.args.programs || c.args.decision)).map((c) => c.args.programs ?? c.args.decision).join()`)
+    const tabs = () => evaluate(`document.querySelectorAll('[role=tab]').length`)
+    const agentTab = `[...document.querySelectorAll('[role=tab]')].find((x) => x.textContent.includes('demo-site'))`
+    await open('tab=1&programs=running')
+    const n = await tabs()
+    await evaluate(`${agentTab}.click()`)
+    await key('W', CTRL | SHIFT)
+    await sleep(250)
+    ok(await evaluate(`${at('agent-programs-list')}?.textContent === 'gimp, python3'`), 'closing the tab of an agent whose programs run asks first and names them')
+    ok(await evaluate(`document.activeElement === ${at('agent-programs-keep')}`), 'leaving them running has the keyboard')
+    await key('Escape')
+    await sleep(200)
+    ok((await tabs()) === n && (await evaluate(`!${at('agent-programs')}`)) && (await sent('terminal_close')) === '', 'Escape goes back and the agent goes on')
+    await evaluate(`${agentTab}.focus()`)
+    await key('Delete')
+    await sleep(250)
+    await evaluate(`${at('agent-programs-end')}.click()`)
+    await sleep(100)
+    ok(await evaluate(`${at('agent-programs-back')}.disabled`), 'while the programs are being closed nothing can be pressed')
+    await sleep(600)
+    ok((await sent('terminal_close')) === 'end' && (await tabs()) === n - 1 && (await evaluate(`!${at('agent-programs')}`)), 'the answer goes with the close and the tab goes')
+    ok(await evaluate(`document.activeElement !== document.body`), 'and the keyboard has a place')
+    await open('tab=1')
+    await evaluate(`${agentTab}.focus()`)
+    await key('Delete')
+    await sleep(250)
+    ok((await tabs()) === n - 1 && (await evaluate(`!${at('agent-programs')}`)), 'an agent without programs closes without a question')
+    await open('tab=1&panel=sessions&programs=left')
+    ok(await evaluate(`Boolean(${at('sessions-waiting')}?.querySelector('[data-testid=display-left]')) && !${at('agent-programs')} && !${at('display-row')}`), 'programs of an agent that ended by itself wait in the panel, without a dialog and without a second card')
+    await evaluate(`${at('display-left-keep')}.focus(); ${at('display-left-keep')}.click()`)
+    await sleep(300)
+    ok((await sent('display_programs_decide')) === 'keep' && (await evaluate(`!${at('display-left')} && ${at('display-row-owner')}.textContent.startsWith('Yours, started by Claude Code')`)), "kept, they are the person's, and the card says which agent started them")
+    ok(await evaluate(`Boolean(document.activeElement.closest('[data-testid=sessions-panel]'))`), 'the keyboard stays in the panel')
+    await evaluate(`${at('display-programs-end')}.click()`)
+    await sleep(200)
+    ok(await evaluate(`${at('confirm-programs-end')}.textContent.includes('gimp, python3')`), 'closing kept programs asks first')
+    await evaluate(`${at('confirm-programs-ok')}.click()`)
+    await sleep(300)
+    ok((await sent('display_programs_decide')) === 'keep,end' && (await evaluate(`!${at('display-row')}`)), 'and then closes them')
+  })
   await group(mode, 'is this the same machine', async (ok) => {
     const at = (id) => `document.querySelector('[data-testid="${id}"]')`
     const asked = () => evaluate(`window.__preview.calls.filter((c) => c.cmd === 'host_question_answer').map((c) => c.args.hostId.slice(0, 8) + ':' + c.args.kind + ':' + c.args.answer).join()`)

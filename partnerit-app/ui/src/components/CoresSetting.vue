@@ -285,8 +285,8 @@ function openStop(row: CoreRow): void {
 
 /** What "end all and stop" ended, in words: "agents: 1, SSH sessions: 2"; the kinds with none are left out. */
 function endedText(result: EndAllAndStopResult): string {
-  const KINDS = ['agents', 'ssh', 'rdp', 'vnc', 'web', 'display', 'holds'] as const
-  return KINDS.filter((k) => result.ended[k] > 0)
+  const KINDS = ['agents', 'ssh', 'rdp', 'vnc', 'web', 'display', 'programs', 'holds'] as const
+  return KINDS.filter((k) => (result.ended[k] ?? 0) > 0)
     .map((k) => t(`cores.stop.count.${k}`, { n: result.ended[k] }))
     .join(', ')
 }

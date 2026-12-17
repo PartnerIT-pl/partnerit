@@ -12,6 +12,8 @@ import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow, type EndAllAndStopResult } from '../api'
 import { coreAddress, coreErrorText, namedText } from '../cores'
+import { runningNames } from '../agent-programs'
+import { displaysOf } from '../services'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -27,6 +29,8 @@ const ENDS = ['agents', 'terminals', 'desktops', 'display', 'holds'] as const
 const busy = ref(false)
 const problem = ref<string | null>(null)
 const cancelButton = ref<HTMLButtonElement | null>(null)
+/** The programs on its displays: an agent's, left or kept ones, the person's. */
+const running = computed(() => displaysOf(props.core.id).flatMap((v) => v.running ?? []))
 const address = computed(() => coreAddress(props.core))
 
 function cancel(): void {
@@ -61,7 +65,7 @@ async function stop(): Promise<void> {
           <p v-if="address" class="core-remove-address"><span class="muted">{{ t('cores.remove.address') }}</span> <span class="core-literal">{{ address }}</span></p>
           <p>{{ t('cores.stop.ends') }}</p>
           <ul class="core-stop-list" data-testid="core-stop-list">
-            <li v-for="k in ENDS" :key="k">{{ t(`cores.stop.what.${k}`) }}</li>
+            <li v-for="k in ENDS" :key="k">{{ t(`cores.stop.what.${k}`) }}<span v-if="k === 'display' && running.length" data-testid="core-stop-programs">{{ ' ' + t('programs.among', { programs: runningNames(t, running) }) }}</span></li>
           </ul>
           <p>{{ t('cores.stop.then') }}</p>
           <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('cores.stop.lost') }}</span></p>

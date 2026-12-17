@@ -744,6 +744,8 @@
     "display_input_blocked": "Display input blocked",
     "display_opened": "Display session opened",
     "display_program_started": "Program started on the display",
+    "display_programs_left": "Agent's programs left running",
+    "display_programs_ended": "Agent's programs closed",
     "file_transfer": "File transferred",
     "kb_collected": "Facts collected from a host, a cluster or an account",
     "kb_local_command": "Command run by the core to read a cluster or an account",

@@ -139,6 +139,8 @@ export const AUDIT_KINDS = [
   'display_input_blocked',
   'display_opened',
   'display_program_started',
+  'display_programs_left',
+  'display_programs_ended',
   // file
   'file_transfer',
   // kb

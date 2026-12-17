@@ -744,6 +744,8 @@
     "display_input_blocked": "Zablokowane wejście wyświetlacza",
     "display_opened": "Sesja wyświetlacza otwarta",
     "display_program_started": "Uruchomiono program na wyświetlaczu",
+    "display_programs_left": "Pozostawiono programy agenta",
+    "display_programs_ended": "Zamknięto programy agenta",
     "file_transfer": "Przesłano plik",
     "kb_collected": "Zebrano fakty o hoście, klastrze lub koncie",
     "kb_local_command": "Polecenie rdzenia odczytujące klaster lub konto",

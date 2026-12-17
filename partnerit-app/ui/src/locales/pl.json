@@ -270,7 +270,8 @@
     "not_paused": "Sesja jest przekazana agentowi, więc Twoje klawisze docierają do niej tylko wtedy, gdy Ty nią sterujesz. Przejmij kontrolę albo odbierz sesję.",
     "ssh_client_missing": "Na komputerze rdzenia PartnerIT nie ma klienta OpenSSH (ssh), więc nie udało się otworzyć połączenia SSH. Zainstaluj klienta OpenSSH w wersji 8.4 lub nowszej: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji.",
     "ssh_client_unsupported": "ssh na komputerze rdzenia PartnerIT nie jest klientem OpenSSH w wersji 8.4 lub nowszej, a tylko taki pozwala PartnerIT przekazywać Ci pytania ssh o hasło. Zaktualizuj klienta OpenSSH: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji.",
-    "incident_decision_changed": "Tę decyzję już cofnięto albo zmieniono. Lista pokazuje aktualny stan."
+    "incident_decision_changed": "Tę decyzję już cofnięto albo zmieniono. Lista pokazuje aktualny stan.",
+    "display_not_left": "Agent, który uruchomił te programy, nadal działa."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -1026,6 +1027,8 @@
       "display_input_blocked": "Zablokowane wejście wyświetlacza",
       "display_opened": "Sesja wyświetlacza otwarta",
       "display_program_started": "Uruchomiono program na wyświetlaczu",
+      "display_programs_left": "Pozostawiono programy agenta",
+      "display_programs_ended": "Zamknięto programy agenta",
       "file_transfer": "Przesłano plik",
       "kb_collected": "Zebrano fakty o hoście, klastrze lub koncie",
       "kb_local_command": "Polecenie rdzenia odczytujące klaster lub konto",
@@ -2904,7 +2907,8 @@
         "vnc": "sesje VNC: {n}",
         "web": "sesje przeglądarki: {n}",
         "display": "sesje graficzne: {n}",
-        "holds": "odrzucone polecenia: {n}"
+        "holds": "odrzucone polecenia: {n}",
+        "programs": "programy: {n}"
       }
     },
     "install": {
@@ -4505,5 +4509,23 @@
     "after": "Adres przejdzie do nowego hosta o tej samej nazwie i z tym samym kluczem. Systemy, notatki i fakty zostaną przy obecnym hoście.",
     "ok": "Utwórz osobnego hosta",
     "done": "{address} to teraz osobny host. Nadaj mu nazwę i wybierz system."
+  },
+  "programs": {
+    "title": "Pozostawić programy włączone?",
+    "text": "Zamknięcie tej karty kończy pracę agenta {agent}. Uruchomione przez niego programy nadal działają:",
+    "after": "Pozostawione programy będą Twoje: zobaczysz je i zamkniesz w panelu Sesje i agenci.",
+    "unnamed": "program bez nazwy",
+    "back": "Wróć",
+    "end": "Zamknij programy",
+    "keep": "Pozostaw włączone",
+    "ending": "Zamykanie programów…",
+    "left": "Agent {agent} zakończył pracę o {time}, a te jego programy nadal działają. Pozostawić je włączone?",
+    "from": "Twoje, uruchomił je agent {agent}",
+    "kept": "Programy działają dalej: {n}. Teraz są Twoje.",
+    "ended": "Zamknięte programy: {n}.",
+    "among": "razem z działającymi na nich programami: {programs}",
+    "endTitle": "Zamknąć programy: {programs}?",
+    "endText": "Niezapisana praca w tych programach przepadnie.",
+    "announce": "Agent {agent} zakończył pracę, a jego programy nadal działają: {programs}. Panel Sesje i agenci pyta, co z nimi zrobić."
   }
 }
