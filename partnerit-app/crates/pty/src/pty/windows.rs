@@ -405,6 +405,22 @@ impl Ident {
     pub fn of(_pid: i32) -> Option<Ident> {
         None
     }
+
+    pub fn pid(&self) -> i32 {
+        0
+    }
+
+    pub fn alive(&self) -> bool {
+        false
+    }
+
+    pub fn session(&self) -> Option<i32> {
+        None
+    }
+
+    pub fn signal(&self, _stop: Stop) -> bool {
+        false
+    }
 }
 
 pub fn session_members(_sid: i32) -> Vec<Ident> {

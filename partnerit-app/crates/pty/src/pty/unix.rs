@@ -242,14 +242,17 @@ impl Master {
     }
 }
 
-/// Sends `stop` to process group `pgid`. False when there is no such group.
-pub fn signal_group(pgid: i32, stop: Stop) -> bool {
-    let sig = match stop {
+fn signal_number(stop: Stop) -> libc::c_int {
+    match stop {
         Stop::Hangup => libc::SIGHUP,
         Stop::Terminate => libc::SIGTERM,
         Stop::Kill => libc::SIGKILL,
-    };
-    pgid > 1 && unsafe { libc::killpg(pgid, sig) } == 0
+    }
+}
+
+/// Sends `stop` to process group `pgid`. False when there is no such group.
+pub fn signal_group(pgid: i32, stop: Stop) -> bool {
+    pgid > 1 && unsafe { libc::killpg(pgid, signal_number(stop)) } == 0
 }
 
 /// One process, exactly: its pid and its start time (clock ticks since boot). A pid can be reused by another
@@ -300,6 +303,56 @@ impl Ident {
     #[cfg(target_os = "linux")]
     fn in_session(&self, sid: i32) -> bool {
         matches!(stat_of(self.pid), Some((_, s, start)) if s == sid && start == self.start)
+    }
+
+    pub fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    /// This very process still runs (a zombie does not).
+    #[cfg(target_os = "linux")]
+    pub fn alive(&self) -> bool {
+        matches!(stat_of(self.pid), Some((state, _, start)) if start == self.start && state != 'Z' && state != 'X')
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn alive(&self) -> bool {
+        Ident::of(self.pid) == Some(*self)
+    }
+
+    /// The session this very process is in (Linux; elsewhere `None`).
+    #[cfg(target_os = "linux")]
+    pub fn session(&self) -> Option<i32> {
+        stat_of(self.pid).filter(|(_, _, start)| *start == self.start).map(|(_, sid, _)| sid)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn session(&self) -> Option<i32> {
+        None
+    }
+
+    /// Sends `stop` to this very process alone, never to another one that got its number. On Linux the process is held
+    /// by a pidfd while it is compared, so the number cannot change hands in between (a kernel without pidfds compares
+    /// and then signals at once). False when the process is gone or may not be signalled.
+    pub fn signal(&self, stop: Stop) -> bool {
+        if self.pid <= 1 {
+            return false;
+        }
+        let sig = signal_number(stop);
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: plain system calls; the descriptor is owned from the moment it is returned.
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid as libc::c_long, 0 as libc::c_long) };
+            if fd >= 0 {
+                let fd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+                return self.alive()
+                    && unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd() as libc::c_long, sig as libc::c_long, std::ptr::null::<libc::siginfo_t>(), 0 as libc::c_long) } == 0;
+            }
+            if io::Error::last_os_error().raw_os_error() != Some(libc::ENOSYS) {
+                return false;
+            }
+        }
+        self.alive() && unsafe { libc::kill(self.pid, sig) } == 0
     }
 
     /// `<pid>:<start>`, the form of the session records (`crate::sessions`).
@@ -498,6 +551,21 @@ mod tests {
             }
             kill_session(self.sid, &self.anchors);
         }
+    }
+
+    /// A signal reaches exactly the process that was identified: not one with the same number and another start.
+    #[test]
+    fn a_signal_goes_to_the_identified_process_alone() {
+        let mut child = new_session("exec sleep 30");
+        let me = Ident::of(child.id() as i32).unwrap();
+        assert!(me.alive() && wait_until(|| me.session() == Some(me.pid())));
+        let other = Ident { pid: me.pid, start: me.start + 1 };
+        assert!(!other.alive() && other.session().is_none() && !other.signal(Stop::Kill));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(me.alive(), "a process that only has the number was not touched");
+        assert!(me.signal(Stop::Terminate) && wait_until(|| !me.alive()));
+        child.wait().unwrap();
+        assert!(!me.signal(Stop::Kill), "gone");
     }
 
     /// The number of a finished leader now belongs to an unrelated session leader (a shell or terminal of the user):

@@ -24,8 +24,12 @@
 //! views and the end of a session belong to the session manager of the services (`partnerit-services`, `display.rs`).
 
 pub mod rfb;
+#[cfg(all(target_os = "linux", feature = "test-program"))]
+pub mod test_program;
 #[cfg(windows)]
 mod win;
+#[cfg(target_os = "linux")]
+mod xclients;
 #[cfg(target_os = "linux")]
 mod xvnc;
 
@@ -35,6 +39,7 @@ pub use win::{connect_pipe, WindowsSource};
 #[cfg(target_os = "linux")]
 pub use xvnc::{find_xvnc, XvncSource};
 
+use partnerit_pty::pty::Ident;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -96,15 +101,41 @@ pub trait RfbSource: Send + Sync {
     fn sweep(&self, root: &Path) -> Vec<PathBuf>;
 }
 
-/// The answer of [`RunningDisplay::look_at_windows`].
+/// What a look says about the windows of a display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowsLook {
-    /// At least one window counts; the box that holds them.
+    /// At least one window counts; the box that holds them: the size the desktop needs to show every window (the right
+    /// and bottom edges of the top-level windows measured from the desktop's origin; spike 9.16a: no window manager, so a
+    /// program's window sits at (0,0) and the box is exact).
     Extent(u16, u16),
     /// The look succeeded and the display has no window.
     None,
     /// The source cannot tell, or the look failed.
     Unknown,
+}
+
+/// A program with a window on a display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Client {
+    /// Its process. `None` when the server cannot tell it, when it is another account's, and when the process that
+    /// connected has ended and left its connection to another one: nobody may be signalled for such a program.
+    pub process: Option<Ident>,
+    /// The file name of its program; empty when it is not known. Never a window's title.
+    pub name: String,
+}
+
+/// One look at a display ([`RunningDisplay::look`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub windows: WindowsLook,
+    /// The programs whose windows count, each process once. Empty while `windows` is [`WindowsLook::Unknown`].
+    pub programs: Vec<Client>,
+}
+
+impl Look {
+    pub fn unknown() -> Look {
+        Look { windows: WindowsLook::Unknown, programs: Vec::new() }
+    }
 }
 
 /// One running display.
@@ -135,21 +166,15 @@ pub trait RunningDisplay: Send + Sync {
         Err("this display source cannot change the desktop's size".into())
     }
 
-    /// What the windows of the programs in this display look like now: [`WindowsLook::Extent`] with the size the
-    /// desktop needs to show every window (the right and bottom edges of their top-level windows measured from the
-    /// desktop's origin; spike 9.16a: no window manager, so a program's window sits at (0,0) and the box is exact),
-    /// [`WindowsLook::None`] when the look succeeded and no window counts, [`WindowsLook::Unknown`] when this source
-    /// cannot tell or the look failed. Blocking: it may run a helper program; call it outside an async runtime's workers.
-    fn look_at_windows(&self) -> WindowsLook {
-        WindowsLook::Unknown
+    /// Looks at the windows of the programs in this display and at whose they are. Blocking, at most a few seconds: call
+    /// it outside an async runtime's workers. The default is a source that cannot tell ([`WindowsLook::Unknown`]).
+    fn look(&self) -> Look {
+        Look::unknown()
     }
 
-    /// The box of [`RunningDisplay::look_at_windows`]; `None` while there is no window and when this source cannot tell.
-    fn windows_extent(&self) -> Option<(u16, u16)> {
-        match self.look_at_windows() {
-            WindowsLook::Extent(w, h) => Some((w, h)),
-            WindowsLook::None | WindowsLook::Unknown => None,
-        }
+    /// Whether this source can look at all; when it cannot, [`RunningDisplay::look`] always says it does not know.
+    fn can_look(&self) -> bool {
+        false
     }
 
     /// Stops the server and removes the display's directory. Bounded (a few seconds); harmless to call again.

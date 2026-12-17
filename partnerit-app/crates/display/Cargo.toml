@@ -6,7 +6,14 @@ license.workspace = true
 publish.workspace = true
 description = "The RFB sources of the core's display sessions: a desktop the core owns for programs with a graphical interface, read by the core's own VNC client"
 
+[features]
+# Test-only: src/test_program.rs, a small X program for the tests of this crate, of the services and of the core. Turned on
+# by their dev-dependencies alone.
+test-program = []
+
 [dependencies]
+# The identity of a process (pid and start time) of the programs on a display.
+partnerit-pty = { path = "../pty" }
 # The cookie of an Xvnc display (16 random bytes); the version the services use.
 getrandom = "0.3"
 # The RFB server of the capture source (src/rfb.rs) on any byte stream.
@@ -15,6 +22,11 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "m
 [target.'cfg(unix)'.dependencies]
 # The pipe of `-displayfd`, the child's file descriptor 3, its own session and the stop signal.
 libc = "=0.2.191"
+
+# The question to the X server about the windows and the programs of a display (src/xclients.rs): pure Rust, the version
+# arboard already brings. `res`: the X-Resource extension, which tells the process of a client.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13.2", default-features = false, features = ["res"] }
 
 # Windows: the capture source (src/win): the owner-only named pipe, Desktop Duplication through DXGI and Direct3D 11
 # (the COM interfaces from `windows`, the version already in the lock file), and the session's state.
@@ -35,3 +47,4 @@ windows = { version = "=0.62.2", features = [
 tempfile = "=3.27.0"
 # The capture source's RFB server read by the core's own VNC client (tests/rfb.rs).
 partnerit-vnc = { path = "../vnc" }
+partnerit-display = { path = ".", features = ["test-program"] }

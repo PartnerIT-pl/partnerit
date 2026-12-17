@@ -4,7 +4,8 @@
 //! SKIP and passes. The X server chooses a free display number itself (`-displayfd`): nobody's own display is touched.
 #![cfg(target_os = "linux")]
 
-use partnerit_display::{find_xvnc, Endpoint, RfbSource, StartRequest, XvncSource};
+use partnerit_display::{find_xvnc, test_program, Endpoint, Look, RfbSource, RunningDisplay, StartRequest, WindowsLook, XvncSource};
+use partnerit_pty::pty::{Ident, Stop};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,94 @@ fn a_display_runs_on_its_private_socket_takes_only_its_cookie_and_stops_cleanly(
     assert!(!display.alive());
     assert!(!dir.exists(), "the stop removes the directory");
     display.stop();
+}
+
+/// The X program of the tests below: this test binary run again. It does nothing in an ordinary run.
+#[test]
+fn the_x_program_helper() {
+    test_program::run_if_asked();
+}
+
+/// Looks until `good` holds; the last look.
+fn look_until(display: &dyn RunningDisplay, good: impl Fn(&Look) -> bool) -> Look {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let look = display.look();
+        if good(&look) || Instant::now() > deadline {
+            return look;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_look_tells_the_windows_and_the_processes_they_belong_to() {
+    let Some(source) = xvnc() else { return };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("display-look");
+    let display = source.start(&StartRequest { dir: &dir, name: "PartnerIT test", width: 640, height: 480, person: false }).unwrap();
+    assert!(display.can_look());
+    let env = display.child_env();
+    let start = |what: &str| {
+        let file = root.path().join(format!("{what}.pid"));
+        let child = test_program::command("", what, &env, &file).spawn().unwrap();
+        let pid = test_program::wait_pid(&file);
+        assert_eq!(pid, child.id() as i32);
+        (child, pid)
+    };
+    let nothing = Look { windows: WindowsLook::None, programs: vec![] };
+    assert_eq!(display.look(), nothing, "an empty display: the look's own connection is no program");
+
+    // A client without a window and one with a helper window of 10x10 do not count.
+    let (mut quiet, _) = start("none");
+    let (mut small, _) = start("small");
+    assert_eq!(display.look(), nothing);
+
+    let (mut program, pid) = start("window");
+    let look = display.look();
+    assert_eq!(look.windows, WindowsLook::Extent(240, 160));
+    assert_eq!(look.programs.len(), 1, "{look:?}");
+    assert_eq!(look.programs[0].process, Ident::of(pid), "the program's pid and start time");
+    let file = std::env::current_exe().unwrap();
+    assert_eq!(look.programs[0].name, file.file_name().unwrap().to_string_lossy());
+
+    // A look is cheap on the kept connection.
+    let t = Instant::now();
+    for _ in 0..50 {
+        assert_eq!(display.look(), look);
+    }
+    println!("50 looks in {:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+
+    assert!(look.programs[0].process.unwrap().signal(Stop::Terminate));
+    program.wait().unwrap();
+    assert_eq!(look_until(&*display, |l| *l == nothing), nothing);
+
+    // A server that does not answer (stopped): the look says it cannot tell within its limit, also when it has to
+    // connect anew, and the next one works when the server goes on.
+    let server = Ident::of(std::fs::read_to_string(dir.join("pid")).unwrap().split_whitespace().next().unwrap().parse().unwrap()).unwrap();
+    unsafe { kill(server.pid(), 19) };
+    for _ in 0..2 {
+        let t = Instant::now();
+        assert_eq!(display.look(), Look::unknown());
+        assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    }
+    unsafe { kill(server.pid(), 18) };
+    assert_eq!(look_until(&*display, |l| *l == nothing), nothing);
+
+    // A server that goes ends the looks at once, and the programs lose their display.
+    assert!(server.signal(Stop::Kill));
+    quiet.wait().unwrap();
+    small.wait().unwrap();
+    let t = Instant::now();
+    assert_eq!(display.look(), Look::unknown());
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    display.stop();
+    assert_eq!(display.look(), Look::unknown());
+}
+
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 #[test]

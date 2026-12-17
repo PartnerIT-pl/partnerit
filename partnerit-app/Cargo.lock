@@ -3973,11 +3973,14 @@ version = "0.2.8"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
+ "partnerit-display",
  "partnerit-pipe",
+ "partnerit-pty",
  "partnerit-vnc",
  "tempfile",
  "tokio",
  "windows",
+ "x11rb",
 ]
 
 [[package]]

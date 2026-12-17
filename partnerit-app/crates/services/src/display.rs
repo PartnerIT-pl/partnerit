@@ -614,7 +614,7 @@ impl DisplayLayer {
                     continue;
                 }
                 let probe = s.clone();
-                let look = crate::rt::spawn_blocking(move || probe.display.look_at_windows()).await.unwrap_or(WindowsLook::Unknown);
+                let look = crate::rt::spawn_blocking(move || probe.display.look()).await.map_or(WindowsLook::Unknown, |l| l.windows);
                 let verdict = match look {
                     WindowsLook::Extent(..) => Verdict::Some,
                     WindowsLook::None => Verdict::Empty,
@@ -1251,11 +1251,6 @@ mod tests {
             false
         }
 
-        /// The window lister of the source (`x11-utils`) is installed; without it every look fails and `windows` stays null.
-        fn lister() -> bool {
-            Command::new("xwininfo").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
-        }
-
         async fn wait_red(s: &DisplaySession) -> bool {
             let deadline = Instant::now() + Duration::from_secs(15);
             while Instant::now() < deadline {
@@ -1284,13 +1279,7 @@ mod tests {
                 let session = layer.session(&name).unwrap();
                 let dir = root.path().join("display").join(&name);
                 assert!(dir.join("rfb.sock").exists());
-                if lister() {
-                    assert!(wait_windows(&layer, &name, "none").await, "an empty display says none: {:?}", layer.list());
-                } else {
-                    println!("SKIP: xwininfo is not installed; checking that the looks that fail leave `windows` null");
-                    tokio::time::sleep(Duration::from_millis(3500)).await;
-                    assert_eq!(layer.list()[0].windows, None);
-                }
+                assert!(wait_windows(&layer, &name, "none").await, "an empty display says none: {:?}", layer.list());
 
                 // The program gets only the session's variables (and PATH): it appears in the frame of the VNC client.
                 let mut program = Command::new("python3");
@@ -1301,8 +1290,16 @@ mod tests {
                 let mut program = program.spawn().unwrap();
                 assert!(wait_red(&session).await, "the program's window is not in the frame");
                 assert_eq!(layer.list().len(), 1);
-                if lister() {
-                    assert!(wait_windows(&layer, &name, "some").await, "a display with a window says some: {:?}", layer.list());
+                assert!(wait_windows(&layer, &name, "some").await, "a display with a window says some: {:?}", layer.list());
+                // The display is sized to the program's window (240x160, below the smallest size it takes).
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while session.vnc().size() != AUTO_MIN && Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                if Command::new("xrandr").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok() {
+                    assert_eq!(session.vnc().size(), AUTO_MIN, "the display follows the window's size");
+                } else {
+                    println!("SKIP of the size: xrandr is not installed");
                 }
 
                 // The same conversation gets the same display session.
