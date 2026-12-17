@@ -42,7 +42,7 @@ pub const LINKED_ACCOUNT_KIND: &str = "kb_account_linked";
 const CHECK_BUDGET: Duration = Duration::from_secs(12);
 /// A profile whose last check failed is tried again after this time.
 const RETRY: Duration = Duration::from_secs(60);
-/// Most `aws` processes of one collection (design: 40).
+/// Most `aws` processes of one collection (design: 40). A scope has no size limit, so a part that reads a place at a time (a namespace, a region) raises this by what it needs ([`Run::allow`]); the time of the collection still ends it, and what was not read is reported.
 const MAX_COMMANDS: usize = 40;
 
 /// What a live check of one profile found.
@@ -146,11 +146,17 @@ struct Run<'a> {
     /// Why nothing more runs.
     stopped: Option<Trouble>,
     out_of_budget: bool,
+    max_commands: usize,
 }
 
 impl<'a> Run<'a> {
     fn new(by: Asker<'a>, record: Option<&'a Host>, budget: Duration) -> Self {
-        Run { by, record, until: Instant::now() + budget, commands: Vec::new(), stopped: None, out_of_budget: false }
+        Run { by, record, until: Instant::now() + budget, commands: Vec::new(), stopped: None, out_of_budget: false, max_commands: MAX_COMMANDS }
+    }
+
+    /// Room for `more` commands on top of those that ran: a scope with many places needs one or two for each.
+    fn allow(&mut self, more: usize) {
+        self.max_commands = self.max_commands.max(self.commands.len() + more);
     }
 
     /// `None` when the run is over; the reason is in the run.
@@ -159,7 +165,7 @@ impl<'a> Run<'a> {
             return None;
         }
         let left = self.until.saturating_duration_since(Instant::now());
-        if left < Duration::from_secs(1) || self.commands.len() >= MAX_COMMANDS {
+        if left < Duration::from_secs(1) || self.commands.len() >= self.max_commands {
             self.out_of_budget = true;
             return None;
         }
@@ -411,10 +417,9 @@ impl KnowledgeLayer {
             view = self.ask_to_link(by, &mut scope, CLOUD, &hosts).await?;
         }
         let name = req.name.or(p.alias.as_deref()).unwrap_or(&named.profile.name);
-        let (record, created) = match view.add_account(&evidence, name, req.adder).map_err(|e| Refusal::new("registry_error", e.to_string()))? {
+        let (record, created) = match view.add_account(&evidence, name, req.adder).map_err(|e| Refusal::new("registry_error", crate::tools::registry_failure(&e)))? {
             AccountAddition::Created(h) => (h, true),
             AccountAddition::Known(h) => (h, false),
-            AccountAddition::LimitReached => return Err(Refusal::new("limit_reached", "This conversation has added the most accounts one conversation may add. Nothing was recorded. Do not retry; tell the person which accounts are missing.")),
         };
         // The profile was linked to another account before.
         for old in self.linked_profiles().into_iter().filter(|l| l.profile == named.profile.name && l.record != record.id) {
@@ -650,28 +655,47 @@ impl KnowledgeLayer {
     async fn read_resources(&self, run: &mut Run<'_>, reach: &aws_kb::Reach<'_>, account: &Host, plans: &[(Vec<String>, Vec<(String, String)>)], entry: &mut CollectorReport) {
         let mut reads: BTreeMap<String, aws_kb::RegionRead> = BTreeMap::new();
         let mut troubles = Vec::<Trouble>::new();
+        run.allow(plans.iter().map(|(r, t)| r.len() * aws_kb::tag_chunks(t).count()).sum());
         for (regions, tags) in plans.iter().filter(|(_, t)| !t.is_empty()) {
             for region in regions {
                 let r = reads.entry(region.clone()).or_insert_with(|| aws_kb::RegionRead { region: region.clone(), complete: true, resources: BTreeMap::new() });
                 let there = aws_kb::Reach { region, ..*reach };
-                let Some(args) = there.resources(tags) else {
-                    r.complete = false;
-                    continue;
-                };
-                let Some(a) = run.ask(self, aws_kb::AWS_RESOURCES, args).await else {
-                    r.complete = false;
-                    continue;
-                };
-                match a.text().map(|t| aws_kb::parse_arns(&t)) {
-                    Ok(Some((arns, more))) => {
-                        r.add(&arns, tags);
-                        r.complete &= !more;
+                // The tagging API takes at most 50 tag filters in a request and a request asks for resources that have
+                // all of them: a larger scope is asked in several requests, and a resource counts when each found it.
+                let mut found: Option<std::collections::BTreeSet<String>> = None;
+                let mut read = true;
+                for chunk in aws_kb::tag_chunks(tags) {
+                    let Some(args) = there.resources(chunk) else {
+                        read = false;
+                        break;
+                    };
+                    let Some(a) = run.ask(self, aws_kb::AWS_RESOURCES, args).await else {
+                        read = false;
+                        break;
+                    };
+                    match a.text().map(|t| aws_kb::parse_arns(&t)) {
+                        Ok(Some((arns, more))) => {
+                            r.complete &= !more;
+                            let arns: std::collections::BTreeSet<String> = arns.into_iter().collect();
+                            found = Some(match found {
+                                None => arns,
+                                Some(before) => before.intersection(&arns).cloned().collect(),
+                            });
+                        }
+                        Ok(None) => {
+                            read = false;
+                            break;
+                        }
+                        Err(t) => {
+                            read = false;
+                            troubles.push(t);
+                            break;
+                        }
                     }
-                    Ok(None) => r.complete = false,
-                    Err(t) => {
-                        r.complete = false;
-                        troubles.push(t);
-                    }
+                }
+                match found {
+                    Some(arns) if read => r.add(&arns.into_iter().collect::<Vec<_>>(), tags),
+                    _ => r.complete = false,
                 }
             }
         }

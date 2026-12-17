@@ -15,7 +15,7 @@
 //!   cluster's identity is not confirmed); for a cluster or an account `same_machine_name` is always null: its name is a label
 //! (an older server sends neither field: a record is then a machine matched by fingerprint).
 //!
-//! GET /api/sync/registry/systems/<system id>?page=1&limit=500&notes_page=1&notes_limit=500&agent_facts_page=1&agent_facts_limit=500
+//! GET /api/sync/registry/systems/<system id>?page=1&limit=500&notes_page=1&notes_limit=20&agent_facts_page=1&agent_facts_limit=50
 //! 200 {"v":1,"system":{"system_id","name","prefix","area","collision","first_seen_at","last_seen_at"},
 //!      "hosts":[{"host_id","machine_name","addresses":["host:port"],"fingerprints":[{"kind","algorithm","value"}],"last_seen_at",
 //!                "reachable_from":[{"instance","host","account","last_connected_at"}]}],
@@ -49,10 +49,11 @@ use crate::transport::TransportError;
 pub const LOOKUP_MAX_FINGERPRINTS: usize = 20;
 /// The largest page of facts the server gives.
 pub const FACTS_MAX_PAGE: u32 = 500;
-/// The largest page of notes the server gives.
-pub const NOTES_MAX_PAGE: u32 = 500;
-/// The largest page of agents' facts the server gives.
-pub const AGENT_FACTS_MAX_PAGE: u32 = 500;
+/// The page of notes a download asks for. A note may take 200 000 bytes and a page of the server's answer is read in one piece, so a
+/// page holds few notes (20 of the largest size are about 4 MB); the number of pages is raised to match (`MAX_NOTE_PAGES` of the feed).
+pub const NOTES_MAX_PAGE: u32 = 20;
+/// The page of agents' facts a download asks for: the basis of a fact may take 200 000 bytes, so the page is small as that of notes.
+pub const AGENT_FACTS_MAX_PAGE: u32 = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireFingerprint {

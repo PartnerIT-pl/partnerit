@@ -33,7 +33,7 @@ pub const LINKED_KIND: &str = "kb_cluster_linked";
 const CHECK_BUDGET: Duration = Duration::from_secs(12);
 /// A context whose last check failed is tried again after this time.
 const RETRY: Duration = Duration::from_secs(60);
-/// Most `kubectl` processes of one collection. The design says 40; a scope may hold 32 namespaces, and each needs two.
+/// Most `kubectl` processes of one collection. A scope has no size limit, so a part that reads a place at a time (a namespace, a region) raises this by what it needs ([`Run::allow`]); the time of the collection still ends it, and what was not read is reported.
 const MAX_COMMANDS: usize = 80;
 /// Longest text of the rights of a binding (the knowledge base accepts 1000 bytes).
 const MAX_RIGHTS: usize = 1000;
@@ -176,11 +176,17 @@ struct Run<'a> {
     /// Why nothing more runs.
     stopped: Option<Trouble>,
     out_of_budget: bool,
+    max_commands: usize,
 }
 
 impl<'a> Run<'a> {
     fn new(by: Asker<'a>, record: Option<&'a Host>, budget: Duration) -> Self {
-        Run { by, record, until: Instant::now() + budget, commands: Vec::new(), stopped: None, out_of_budget: false }
+        Run { by, record, until: Instant::now() + budget, commands: Vec::new(), stopped: None, out_of_budget: false, max_commands: MAX_COMMANDS }
+    }
+
+    /// Room for `more` commands on top of those that ran: a scope with many places needs one or two for each.
+    fn allow(&mut self, more: usize) {
+        self.max_commands = self.max_commands.max(self.commands.len() + more);
     }
 
     /// `None` when the run is over; the reason is in the run.
@@ -189,7 +195,7 @@ impl<'a> Run<'a> {
             return None;
         }
         let left = self.until.saturating_duration_since(Instant::now());
-        if left < Duration::from_secs(1) || self.commands.len() >= MAX_COMMANDS {
+        if left < Duration::from_secs(1) || self.commands.len() >= self.max_commands {
             self.out_of_budget = true;
             return None;
         }
@@ -496,7 +502,7 @@ impl KnowledgeLayer {
         if let Recognised::Outside(hosts) = view.recognise_cluster(&evidence) {
             view = self.ask_to_link(by, &mut scope, KUBERNETES, &hosts).await?;
         }
-        let registry = |e: partnerit_systems::Error| Refusal::new("registry_error", e.to_string());
+        let registry = |e: partnerit_systems::Error| Refusal::new("registry_error", crate::tools::registry_failure(&e));
         let name = req.name.unwrap_or(&named.context.name);
         let provider = req.provider.or_else(|| provider_of(p.versions.distribution));
         let (record, created) = match req.decision {
@@ -527,7 +533,6 @@ impl KnowledgeLayer {
                     return Err(Refusal::new("cluster_ambiguous", format!("It cannot be told whether this cluster is {}. Nothing was recorded. The person decides it in PartnerIT.", labels(&hosts))).undecided(u));
                 }
                 ClusterAddition::Found(ClusterObservation::Unknown) => return Err(Refusal::new("registry_error", "The registry gave no answer.")),
-                ClusterAddition::LimitReached => return Err(Refusal::new("limit_reached", "This conversation has added the most clusters one conversation may add. Nothing was recorded. Do not retry; tell the person which clusters are missing.")),
             },
         };
         // The context was linked to another cluster before.
@@ -682,6 +687,7 @@ impl KnowledgeLayer {
                         let argocd = self.kb.facts(&cluster.id).iter().any(|f| f.key == "k8s.api[argoproj.io].kinds");
                         let mut parsed = ParseResult { collector: def.id.into(), complete: true, facts: vec![], unparsed: vec![], secrets: vec![] };
                         let (mut read, mut troubles) = (Vec::new(), Vec::new());
+                        run.allow(2 * wanted.len());
                         for ns in &wanted {
                             let Some(a) = run.ask(self, def.id, reach.workloads(ns)).await else { break };
                             // Some of the four kinds may be closed to the account: the others are in the output.
@@ -831,6 +837,7 @@ impl KnowledgeLayer {
         let gateway = self.kb.facts(&cluster.id).iter().any(|f| f.key == "k8s.api[gateway.networking.k8s.io].kinds" && matches!(&f.value, Value::List(l) if l.iter().any(|k| k == "httproutes")));
         let mut parsed = ParseResult { collector: k8s::K8S_ENTRY.into(), complete: true, facts: vec![], unparsed: vec![], secrets: vec![] };
         let (mut read, mut troubles) = (Vec::new(), Vec::new());
+        run.allow(2 * wanted.len());
         for ns in wanted {
             let Some(ingresses) = run.ask(self, k8s::K8S_ENTRY, reach.ingresses(ns)).await else { break };
             let ingresses = Some(ingresses);

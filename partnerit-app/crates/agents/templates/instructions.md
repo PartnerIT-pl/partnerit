@@ -234,7 +234,7 @@ only when your tool list has them. A `session` argument names a session of any c
    Create a system when your source names it or describes it clearly, your work or the next task needs it, and no
    system there is the same one. Ask the user instead when you cannot tell where one system ends and another begins,
    what it is called, or whether it is one of the similar systems or hosts the tool lists (`similar_system`,
-   `similar_host`, `host_ambiguous`, `address_in_use`), and when the tool answers `limit_reached`. Repeat a refused
+   `similar_host`, `host_ambiguous`, `address_in_use`). Repeat a refused
    call with `another_system` or `another_host` only when you know that yours is a different one. The user is told of
    every addition. A host added like this is marked as not connected yet; its first connection to the same address and
    port completes the record and still asks the user about the host key or certificate. You cannot rename or delete a

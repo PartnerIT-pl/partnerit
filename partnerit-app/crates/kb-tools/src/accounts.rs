@@ -22,19 +22,16 @@ use serde_json::{json, Map, Value as Json};
 
 use crate::aws::{aws_message, LinkedAccountSystem, LinkedProfile};
 use crate::aws_check::{AccountRequest, LinkedAccount, ProfileCheck, ProfileLink};
-use crate::clusters::{how_arg, others_text, MAX_CLUSTERS_PER_CONVERSATION};
+use crate::clusters::{how_arg, others_text};
 use crate::collect::Caller;
 use crate::kube::{Asker, Trouble};
 use crate::layer::{age_text, parse_ts, KnowledgeLayer, FULL_DIGESTS};
 use crate::reader::{granted, granted_refusal, granted_text, CLOUD, OUTSIDE};
 use crate::targets::{command, few, label_of, name};
-use crate::tools::{author_of, caller, fail, output, str_arg, system_list};
+use crate::tools::{author_of, caller, fail, output, registry_failure, str_arg, system_list};
 
 /// Most accounts and profiles that `kb_targets` lists.
 const LISTED: usize = 50;
-/// Most regions and tags a placement holds (the registry's own limit).
-const MOST_REGIONS: usize = 8;
-const MOST_TAGS: usize = 8;
 
 /// What a placement would give a system.
 struct Wanted {
@@ -128,16 +125,15 @@ impl KnowledgeLayer {
         known.truncate(LISTED);
         let list = if known.is_empty() { "none".to_string() } else { known.join(", ") };
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        fail("unknown_account", format!("There is no cloud account {:?}. Known accounts: {list}{more}. kb_targets lists the profiles of this core; kb_add_cloud_account links one.", name(given)))
+        fail("unknown_account", format!("There is no cloud account {:?}. Known accounts: {list}{more}. kb_targets lists the profiles of this core; kb_add_cloud_account links one. Nothing was changed.", name(given)))
     }
 
     // ---- arguments
 
-    fn list_arg(a: &Map<String, Json>, key: &str, most: usize) -> Result<Vec<String>, ToolError> {
+    fn list_arg(a: &Map<String, Json>, key: &str) -> Result<Vec<String>, ToolError> {
         match a.get(key) {
             None | Some(Json::Null) => Ok(Vec::new()),
-            Some(Json::Array(items)) if items.len() <= most => items.iter().map(|i| i.as_str().map(|s| s.trim().to_string()).ok_or_else(|| fail("usage", format!("`{key}` must be a list of names")))).collect(),
-            Some(Json::Array(_)) => Err(fail("invalid_argument", format!("`{key}` holds at most {most} entries. Nothing was changed."))),
+            Some(Json::Array(items)) => items.iter().map(|i| i.as_str().map(|s| s.trim().to_string()).ok_or_else(|| fail("usage", format!("`{key}` must be a list of names")))).collect(),
             Some(_) => Err(fail("usage", format!("`{key}` must be a list of names"))),
         }
     }
@@ -145,9 +141,8 @@ impl KnowledgeLayer {
     fn tags_arg(a: &Map<String, Json>) -> Result<BTreeMap<String, String>, ToolError> {
         match a.get("tags") {
             None | Some(Json::Null) => Ok(BTreeMap::new()),
-            Some(Json::Object(m)) if m.len() <= MOST_TAGS => m.iter().map(|(k, v)| v.as_str().map(|v| (k.trim().to_string(), v.trim().to_string())).ok_or_else(|| fail("usage", "`tags` must be an object of tag keys and values, both text"))).collect(),
-            Some(Json::Object(_)) => Err(fail("invalid_argument", format!("`tags` holds at most {MOST_TAGS} tags. Nothing was changed."))),
-            Some(_) => Err(fail("usage", "`tags` must be an object of tag keys and values, both text")),
+            Some(Json::Object(m)) => m.iter().map(|(k, v)| v.as_str().map(|v| (k.trim().to_string(), v.trim().to_string())).ok_or_else(|| fail("usage", "`tags` must be an object whose keys and values are all text, for example {\"Project\": \"shop\"}; a value of another type was sent. Nothing was changed. Send the tags as text"))).collect(),
+            Some(_) => Err(fail("usage", "`tags` must be an object whose keys and values are all text, for example {\"Project\": \"shop\"}; a value of another type was sent. Nothing was changed. Send the tags as text")),
         }
     }
 
@@ -155,7 +150,7 @@ impl KnowledgeLayer {
     /// collectors could not use is refused here, before anything is contacted.
     fn account_scope(&self, ctx: &CallContext, view: &View, a: &Map<String, Json>, system: &str) -> Result<Wanted, ToolError> {
         let system = view.find_system(system).ok_or_else(|| self.unknown_system(&ctx.conversation, view, system))?;
-        let regions = Self::list_arg(a, "regions", MOST_REGIONS)?;
+        let regions = Self::list_arg(a, "regions")?;
         let tags = Self::tags_arg(a)?;
         let whole = a.get("whole_account").and_then(Json::as_bool).unwrap_or(false);
         let named = !regions.is_empty() || !tags.is_empty();
@@ -167,7 +162,7 @@ impl KnowledgeLayer {
         }
         match (named, whole) {
             (false, false) => Err(fail("scope_required", format!("Say which part of the account belongs to the system {}: give `regions` and `tags`, or `whole_account` true when the account serves only this system. Nothing was changed. When you cannot tell, ask the user.", system_list(std::slice::from_ref(&system))))),
-            (true, true) => Err(fail("usage", "give `regions` and `tags`, or `whole_account`, not both")),
+            (true, true) => Err(fail("usage", "`regions` or `tags` and `whole_account` were all given: naming parts and taking the whole account contradict each other. Nothing was changed. Give `regions` and `tags`, or `whole_account` true, not both")),
             _ => Ok(Wanted { system, scope: PlacementScope { regions, tags, ..PlacementScope::default() } }),
         }
     }
@@ -191,7 +186,7 @@ impl KnowledgeLayer {
     fn add_account_place(&self, ctx: &CallContext, view: &View, account: &Host, w: &Wanted, how: &str) -> Result<Option<&'static str>, ToolError> {
         let registry = |e: RegistryError| match e {
             RegistryError::Invalid { .. } => fail("invalid_argument", format!("{e}. Nothing was added to the system.")),
-            e => fail("registry_error", e.to_string()),
+            e => fail("registry_error", registry_failure(&e)),
         };
         let person = "Only the user changes this, in PartnerIT: ask them.";
         let data = || json!({"system": w.system.prefix, "account": name(&label_of(account)), "regions": w.scope.regions, "tags": w.scope.tags, "how": how, "agent": author_of(ctx), "call_id": ctx.call_id});
@@ -204,14 +199,14 @@ impl KnowledgeLayer {
         // Systems outside the workspace count too: they are not named.
         let hidden = self.shared_outside(view, &now);
         if w.scope.is_empty() && !placed && (hidden || !now.systems.is_empty()) {
-            return Err(fail("shared_account", format!("The account {} belongs to other systems too: {}. A system cannot get all of it from an agent: give its `regions` and `tags`. {person}", name(&label_of(&now)), others_text(&self.systems_of(&now, view), hidden))));
+            return Err(fail("shared_account", format!("The account {} belongs to other systems too: {}. A system cannot get all of it from an agent: give its `regions` and `tags`. Nothing was changed. {person}", name(&label_of(&now)), others_text(&self.systems_of(&now, view), hidden))));
         }
         let done = if !placed && view.place(&account.id, &w.system.id, &w.scope).map_err(registry)? {
             self.audit_addition(ctx, "kb_account_placed", Some(&w.system.id), Some(&account.id), data());
             Some("placed")
         } else if w.scope.is_empty() {
             if !now.scope(&w.system.id).is_empty() {
-                return Err(fail("scope_is_limited", format!("The system {} has named regions or tags of this account already. Giving it the whole account is not an addition. {person}", w.system.prefix)));
+                return Err(fail("scope_is_limited", format!("The system {} has named regions or tags of this account already. Giving it the whole account is not an addition, because an agent only adds to a scope and never replaces it. Nothing was changed. {person}", w.system.prefix)));
             }
             None
         } else {
@@ -228,7 +223,7 @@ impl KnowledgeLayer {
                     return Err(fail("would_narrow", format!("The system {} names its regions and tags already. A tag it does not name yet, or a region next to none, would take resources away from it, and an agent only adds: it can add regions to a system that names regions. Nothing was changed. {person}", w.system.prefix)));
                 }
                 ScopeChange::OtherTagValue(k) => {
-                    return Err(fail("other_tag_value", format!("The system {} has another value of the tag {:?}. Nothing was changed. {person}", w.system.prefix, name(&k))));
+                    return Err(fail("other_tag_value", format!("The system {} has another value of the tag {:?}, and an agent cannot change a value that is set: another value would take resources away from the system. Nothing was changed. {person}", w.system.prefix, name(&k))));
                 }
             }
         };
@@ -250,12 +245,12 @@ impl KnowledgeLayer {
         // Everything that can be refused without AWS comes first: nothing is contacted or recorded then.
         let wanted = match str_arg(&a, "system") {
             Some(s) => Some(self.account_scope(&ctx, &view, &a, s)?),
-            None if ["regions", "tags", "whole_account"].iter().any(|k| a.contains_key(*k)) => return Err(fail("usage", "`regions`, `tags` and `whole_account` say what belongs to a system: give `system` too")),
+            None if ["regions", "tags", "whole_account"].iter().any(|k| a.contains_key(*k)) => return Err(fail("usage", "`regions`, `tags` and `whole_account` say what belongs to a system, and no `system` was given, so they have nothing to apply to. Nothing was changed. Give `system` too, or leave them out")),
             None => None,
         };
         let who = caller(&ctx);
         let agent = author_of(&ctx);
-        let req = ProfileLink { profile, region: str_arg(&a, "region"), name: str_arg(&a, "name"), adder: Some(Adder { agent: &agent, why: how, limit: MAX_CLUSTERS_PER_CONVERSATION }) };
+        let req = ProfileLink { profile, region: str_arg(&a, "region"), name: str_arg(&a, "name"), adder: Some(Adder { agent: &agent, why: how }) };
         let before = self.linked_profiles().iter().any(|l| l.profile == profile && l.state.as_deref() == Some("ok") && req.region.is_none_or(|r| l.region.as_deref() == Some(r)));
         let linked: LinkedAccount = self.link_profile(Asker::Agent(&who), &req).await.map_err(|r| fail(&r.code, r.message))?;
         if view.standing(&linked.record.id).is_none() {
@@ -288,7 +283,7 @@ impl KnowledgeLayer {
     /// `kb_set_scope` with `account`.
     pub(crate) async fn set_account_scope(&self, ctx: &CallContext, a: &Map<String, Json>, system: &str, given: &str, how: &str) -> Result<ToolOutput, ToolError> {
         if ["namespaces", "whole_cluster"].iter().any(|k| a.contains_key(*k)) {
-            return Err(fail("usage", "`namespaces` and `whole_cluster` belong to a cluster; an account has `regions`, `tags` and `whole_account`"));
+            return Err(fail("usage", "`namespaces` and `whole_cluster` describe the part of a cluster, and they came with an account, which has `regions`, `tags` and `whole_account` instead. Nothing was changed. Use the arguments of an account"));
         }
         let view = self.view(ctx);
         let account = self.find_account(&view, given).ok_or_else(|| self.unknown_account(&view, given))?;
@@ -414,7 +409,7 @@ impl KnowledgeLayer {
     /// `kb_collect` with `account`.
     pub(crate) async fn collect_for_account(&self, ctx: &CallContext, given: &str, a: &Map<String, Json>, collectors: Option<Vec<String>>, refresh: bool) -> Result<ToolOutput, ToolError> {
         if ["session", "protocol", "cluster", "context"].iter().any(|k| a.contains_key(*k)) {
-            return Err(fail("usage", "give `account`, `cluster` or `session`, not several: an account is read by the core with its own aws"));
+            return Err(fail("usage", "`account`, `cluster` and `session` each name what to read, and more than one was given, but an account is read by the core with its own aws, so the call is unclear. Nothing was run. Give one of them"));
         }
         let view = self.view(ctx);
         let account = self.find_account(&view, given).ok_or_else(|| self.unknown_account(&view, given))?;

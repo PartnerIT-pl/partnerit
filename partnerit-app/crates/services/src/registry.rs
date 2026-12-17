@@ -1120,8 +1120,8 @@ mod tests {
         use partnerit_feed::partnerit_systems::{HostAddition, SystemAddition};
         let f = fixture();
         let agent = "claude:conv-example";
-        let SystemAddition::Created(s) = f.registry.create_system_by_agent("Shop", "shop", None, agent, "The user's shop.", false, 10).unwrap() else { panic!() };
-        let HostAddition::Created(h) = f.registry.add_host_by_agent("web01.example.test", 22, Some("web01"), agent, "From the inventory.", false, 50).unwrap() else { panic!() };
+        let SystemAddition::Created(s) = f.registry.create_system_by_agent("Shop", "shop", None, agent, "The user's shop.", false).unwrap() else { panic!() };
+        let HostAddition::Created(h) = f.registry.add_host_by_agent("web01.example.test", 22, Some("web01"), agent, "From the inventory.", false).unwrap() else { panic!() };
         f.registry.assign(&h.id, &s.id).unwrap();
         let row = &systems_list(&f.registry)[0];
         assert_eq!(row.system.created_by, agent);

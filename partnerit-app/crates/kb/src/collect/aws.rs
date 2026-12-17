@@ -34,8 +34,16 @@ pub const MAX_PROFILES: usize = 100;
 pub const MAX_EKS: usize = 10;
 /// Most resources kept of one region (the command asks for as many; more is "incomplete").
 pub const MAX_RESOURCES: usize = 100;
-/// Most tags in one filter of the tagging API (a scope names at most 8).
-const MAX_FILTERS: usize = 8;
+/// Most tag filters of one `get-resources` request: the tagging API refuses more than 50 keys in `TagFilters`
+/// (API reference of GetResources). A scope with more tags is read in several requests of at most this many tags each
+/// ([`tag_chunks`]); a resource belongs to the scope only when every request found it, because the filters of one request
+/// all have to match.
+pub const MAX_TAG_FILTERS: usize = 50;
+
+/// The tags of one scope in the groups that each fit one request ([`MAX_TAG_FILTERS`]).
+pub fn tag_chunks(tags: &[(String, String)]) -> impl Iterator<Item = &[(String, String)]> {
+    tags.chunks(MAX_TAG_FILTERS)
+}
 
 /// One collector of an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,10 +151,10 @@ impl Reach<'_> {
         self.run(&["eks", "describe-cluster"], &["--name", name, "--query", "cluster.{arn: arn, version: version, endpoint: endpoint, created: createdAt}"])
     }
 
-    /// A3, for one system's tags: a resource has all of them. `None` when a tag cannot be written safely into the
-    /// argument, or when there is none (without a filter the call returns every resource that has or had a tag).
+    /// A3, for tags of one system (at most [`MAX_TAG_FILTERS`]; see [`tag_chunks`]): a resource has all of them. `None` when a tag
+    /// cannot be written safely into the argument, when there are more than the API takes, or when there is none (without a filter the call returns every resource that has or had a tag).
     pub fn resources(&self, tags: &[(String, String)]) -> Option<Vec<String>> {
-        if tags.is_empty() || tags.len() > MAX_FILTERS || tags.iter().any(|(k, v)| !filter_word(k) || !filter_word(v)) {
+        if tags.is_empty() || tags.len() > MAX_TAG_FILTERS || tags.iter().any(|(k, v)| !filter_word(k) || !filter_word(v)) {
             return None;
         }
         let filters: Vec<String> = tags.iter().map(|(k, v)| format!("Key={k},Values={v}")).collect();

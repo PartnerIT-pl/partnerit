@@ -96,8 +96,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use time::{OffsetDateTime, UtcOffset};
 
 pub use cluster::{
-    cluster_address, AccountAddition, AccountEvidence, Adder, AmbiguityReason, ClusterAddition, ClusterEvidence, ClusterObservation, PlacementScope, ProductionMark, Provider, ScopeChange, MAX_SCOPE_NAMESPACES,
-    MAX_SCOPE_REGIONS, MAX_SCOPE_TAGS,
+    cluster_address, AccountAddition, AccountEvidence, Adder, AmbiguityReason, ClusterAddition, ClusterEvidence, ClusterObservation, PlacementScope, ProductionMark, Provider, ScopeChange,
 };
 pub use error::{Error, Result};
 pub use model::{
@@ -463,29 +462,23 @@ fn written_down(host: &str, port: u16, machine_name: Option<&str>) -> Result<Evi
     Ok(evidence)
 }
 
-/// How many records of `kind` an agent has added.
-fn added_by(st: &State, kind: RecordKind, agent: &str) -> usize {
-    st.hosts.iter().filter(|h| h.kind == kind && h.added_by_agent.as_ref().is_some_and(|a| a.agent == agent)).count()
-}
-
 /// A host an agent adds without a connection, with its arguments checked.
 pub(crate) struct NewHost {
     evidence: Evidence,
     agent: String,
     why: String,
     another: bool,
-    limit: usize,
 }
 
 impl NewHost {
-    pub(crate) fn checked(host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<NewHost> {
-        Ok(NewHost { evidence: written_down(host, port, machine_name)?, agent: validate_text("agent", agent)?, why: validate_why(why)?, another, limit })
+    pub(crate) fn checked(host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool) -> Result<NewHost> {
+        Ok(NewHost { evidence: written_down(host, port, machine_name)?, agent: validate_text("agent", agent)?, why: validate_why(why)?, another })
     }
 }
 
 /// [`Registry::add_host_by_agent`] on the state. Only the hosts the caller `sees` are compared and returned.
 pub(crate) fn add_host_in(st: &mut State, now: &str, new: NewHost, sees: &dyn Fn(&Host) -> bool, workspace: Option<&str>) -> HostAddition {
-    let NewHost { evidence, agent, why, another, limit } = new;
+    let NewHost { evidence, agent, why, another } = new;
     let there: Vec<&Host> = st.hosts.iter().filter(|h| h.is_host() && h.has_address(&evidence.address) && sees(h)).collect();
     let name_is = |h: &Host| match (&h.machine_name, &evidence.machine_name) {
         (Some(a), Some(b)) => Some(same_name(a, b)),
@@ -504,9 +497,6 @@ pub(crate) fn add_host_in(st: &mut State, now: &str, new: NewHost, sees: &dyn Fn
             return HostAddition::Similar(similar);
         }
     }
-    if added_by(st, RecordKind::Host, &agent) >= limit {
-        return HostAddition::LimitReached;
-    }
     HostAddition::Created(create_host_in(st, &evidence, now, Some(AddedByAgent { agent, at: now.to_string(), why }), workspace))
 }
 
@@ -518,15 +508,14 @@ pub(crate) struct NewSystem<'a> {
     agent: String,
     why: String,
     another: bool,
-    limit: usize,
 }
 
 impl<'a> NewSystem<'a> {
-    pub(crate) fn checked(name: &str, prefix: &'a str, area: Option<&'a str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<NewSystem<'a>> {
+    pub(crate) fn checked(name: &str, prefix: &'a str, area: Option<&'a str>, agent: &str, why: &str, another: bool) -> Result<NewSystem<'a>> {
         let name = validate_system_name(name)?;
         validate_prefix(prefix)?;
         area.map(validate_area).transpose()?;
-        Ok(NewSystem { name, prefix, area, agent: validate_text("agent", agent)?, why: validate_why(why)?, another, limit })
+        Ok(NewSystem { name, prefix, area, agent: validate_text("agent", agent)?, why: validate_why(why)?, another })
     }
 }
 
@@ -538,9 +527,6 @@ pub(crate) fn add_system_in(st: &mut State, now: &str, new: NewSystem<'_>, sees:
         if !similar.is_empty() {
             return Ok(SystemAddition::Similar(similar));
         }
-    }
-    if st.systems.iter().filter(|s| s.added_by_agent.as_ref().is_some_and(|a| a.agent == new.agent)).count() >= new.limit {
-        return Ok(SystemAddition::LimitReached);
     }
     let added = AddedByAgent { agent: new.agent.clone(), at: now.to_string(), why: new.why };
     create_system_in(st, now, new.name, new.prefix, new.area, new.agent, Some(added), workspace).map(SystemAddition::Created)
@@ -850,12 +836,11 @@ impl Registry {
     /// who added it and why, and no fingerprint. Nothing is guessed: an address a host has already gives that host, and
     /// what could be the same machine (the same host at another port, the same machine name) is returned unless
     /// `another` says it is another machine. Only machines are compared: an API server at `10.0.0.5:6443` says nothing
-    /// about the host at `10.0.0.5:22`. `limit` bounds the hosts of one agent (`agent` is `<cli>:<conversation
-    /// id>`), counted in the registry, so a restart does not reset it. All in one step, so two calls at once make one
+    /// about the host at `10.0.0.5:22`. `agent` is `<cli>:<conversation id>`. An agent may add any number of hosts: only the questions about similar records
+    /// guard it. All in one step, so two calls at once make one
     /// record.
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_host_by_agent(&self, host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<HostAddition> {
-        let new = NewHost::checked(host, port, machine_name, agent, why, another, limit)?;
+    pub fn add_host_by_agent(&self, host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool) -> Result<HostAddition> {
+        let new = NewHost::checked(host, port, machine_name, agent, why, another)?;
         self.mutate(|st, now| Ok(add_host_in(st, now, new, &everything, None)))
     }
 
@@ -1103,10 +1088,9 @@ impl Registry {
 
     /// An agent creates a system: the checks of [`Registry::create_system`], and the systems with the same or a similar
     /// name are returned instead unless `another` says it is another one. `agent` (`<cli>:<conversation id>`) is recorded
-    /// as the creator with `why`; `limit` bounds the systems of one agent, counted in the registry.
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_system_by_agent(&self, name: &str, prefix: &str, area: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<SystemAddition> {
-        let new = NewSystem::checked(name, prefix, area, agent, why, another, limit)?;
+    /// as the creator with `why`.
+    pub fn create_system_by_agent(&self, name: &str, prefix: &str, area: Option<&str>, agent: &str, why: &str, another: bool) -> Result<SystemAddition> {
+        let new = NewSystem::checked(name, prefix, area, agent, why, another)?;
         self.mutate(|st, now| add_system_in(st, now, new, &|_| true, None))
     }
 

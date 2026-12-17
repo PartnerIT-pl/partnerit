@@ -7,7 +7,7 @@ export type ModelItem = typeof syncItem.$inferSelect
 
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** A non-empty string cut to `max` characters, or null. Numbers are written as text. */
+/** A non-empty string cut to `max` characters (`Infinity`: not cut), or null. Numbers are written as text. */
 export function clip(value: unknown, max = 200): string | null {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
   return typeof value === 'string' && value.length > 0 ? value.slice(0, max) : null

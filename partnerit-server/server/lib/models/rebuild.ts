@@ -10,8 +10,8 @@ import {
 import { applyItems, type Conn } from './apply'
 import type { ModelItem } from './util'
 
-/** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. */
-export const MODELS_VERSION = 18
+/** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. 19: notes and scopes are kept whole (they were cut to 8000 characters, 50 references, 32 namespaces, 8 regions and 8 tags). */
+export const MODELS_VERSION = 19
 const STATE_NAME = 'sync-models'
 const PAGE = 500
 

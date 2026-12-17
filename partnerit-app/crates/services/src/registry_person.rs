@@ -149,7 +149,6 @@ pub fn system_add(s: &Stores<'_>, name: &str, prefix: &str, area: Option<&str>, 
             let places = Places::of(s.registry);
             Ok(SystemAdded::Similar { systems: list.iter().map(|x| head_of(x, &places)).collect() })
         }
-        SystemAddition::LimitReached => Err(ApiError::new("registry_error")), // a person has no limit
     }
 }
 

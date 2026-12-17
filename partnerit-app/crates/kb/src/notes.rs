@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use crate::changes::{ChangeEvent, UNASSIGNED_SYSTEM_ID};
 use crate::error::{invalid, Error, Result};
 use crate::kb::{clean_key, line, notes_dir, short_text, Inner, Kb, NoteInput};
-use crate::model::{check_uuid, Note, NoteKind, Target, MAX_NOTE_BYTES, MAX_NOTE_REFS, PERSON_AUTHOR_PREFIX};
+use crate::model::{check_uuid, json_bytes, Note, NoteKind, Target, NOTE_ITEM_BYTES, PERSON_AUTHOR_PREFIX};
 use crate::store::{self, NOTES};
 
 /// The basis of a person's note that gives none: the document says where every note comes from.
@@ -67,19 +67,30 @@ pub(crate) fn check(input: &NoteInput) -> Result<Checked> {
             return Err(Error::SecretInNote { rule: hit.rule().id().to_string() });
         }
     }
-    if text.is_empty() || text.len() > MAX_NOTE_BYTES {
-        return Err(invalid("note text", text, "must be 1 to 4000 bytes"));
+    if text.is_empty() {
+        return Err(invalid("note text", text, "must not be empty"));
     }
-    if basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
-        return Err(invalid("note basis", basis, "must say how it was seen or what it rests on, in 1 to 4000 bytes"));
+    if basis.is_empty() {
+        return Err(invalid("note basis", basis, "must say how it was seen or what it rests on"));
     }
     if author.is_empty() || author.chars().count() > 100 || author.chars().any(char::is_control) {
         return Err(invalid("note author", author, "must be 1 to 100 characters without control characters"));
     }
-    if input.refs.len() > MAX_NOTE_REFS {
-        return Err(invalid("note references", "", "at most 20 fact keys"));
+    let size = note_bytes(text, basis, &refs);
+    if size > NOTE_ITEM_BYTES {
+        return Err(too_big("note", size));
     }
     Ok(Checked { text: text.to_string(), basis: basis.to_string(), author: author.to_string(), refs })
+}
+
+/// The size a note takes in the form that is stored and sent: see [`NOTE_ITEM_BYTES`].
+pub(crate) fn note_bytes(text: &str, basis: &str, refs: &[String]) -> usize {
+    json_bytes(text).saturating_add(json_bytes(basis)).saturating_add(refs.iter().map(|r| json_bytes(r)).sum())
+}
+
+/// The refusal of what takes more than [`NOTE_ITEM_BYTES`].
+pub(crate) fn too_big(what: &'static str, size: usize) -> Error {
+    Error::TooBig { what, size, most: NOTE_ITEM_BYTES }
 }
 
 /// What two versions of a note that is not deleted are compared by (see the module).

@@ -25,7 +25,7 @@ fn ev(host: &str, port: u16, name: Option<&str>, fp: Fingerprint) -> Evidence {
 }
 
 fn add(r: &Registry, host: &str, port: u16, name: Option<&str>) -> HostAddition {
-    r.add_host_by_agent(host, port, name, AGENT, WHY, false, 50).unwrap()
+    r.add_host_by_agent(host, port, name, AGENT, WHY, false).unwrap()
 }
 
 fn added(r: &Registry, host: &str, port: u16, name: Option<&str>) -> Host {
@@ -122,7 +122,7 @@ fn an_rdp_certificate_comes_first_and_the_ssh_key_is_told_as_for_every_host() {
 #[test]
 fn a_known_machine_at_an_added_address_is_the_records_machine() {
     let (_d, r) = open();
-    let SystemAddition::Created(s) = r.create_system_by_agent("Shop", "shop", None, AGENT, WHY, false, 10).unwrap() else { panic!() };
+    let SystemAddition::Created(s) = r.create_system_by_agent("Shop", "shop", None, AGENT, WHY, false).unwrap() else { panic!() };
     let Observation::New { host: known } = r.observe(&ev("10.0.0.5", 22, Some("web01"), ssh("k1"))).unwrap() else { panic!() };
     let h = added(&r, "shop.example.test", 22, None);
     r.assign(&h.id, &s.id).unwrap();
@@ -154,12 +154,12 @@ fn candidates_are_returned_and_never_chosen() {
     assert!(matches!(add(&r, "web01.example.test", 3389, None), HostAddition::Similar(l) if l.len() == 1 && l[0].id == a.id));
     assert!(matches!(add(&r, "10.0.0.9", 22, Some("WEB01.example.test")), HostAddition::Similar(l) if l.len() == 1));
     assert_eq!(r.hosts().len(), 1);
-    assert!(matches!(r.add_host_by_agent("10.0.0.9", 22, Some("web01"), AGENT, WHY, true, 50).unwrap(), HostAddition::Created(_)));
+    assert!(matches!(r.add_host_by_agent("10.0.0.9", 22, Some("web01"), AGENT, WHY, true).unwrap(), HostAddition::Created(_)));
     // Two records at one address (made by the person's decision) are listed.
     r.create_host(&ev("10.0.0.9", 22, Some("other"), ssh("k"))).unwrap();
     assert!(matches!(add(&r, "10.0.0.9", 22, None), HostAddition::SameAddress(l) if l.len() == 2));
 
-    let create = |name: &str, prefix: &str, another: bool| r.create_system_by_agent(name, prefix, None, AGENT, WHY, another, 10);
+    let create = |name: &str, prefix: &str, another: bool| r.create_system_by_agent(name, prefix, None, AGENT, WHY, another);
     assert!(matches!(create("Web shop", "shop", false).unwrap(), SystemAddition::Created(s) if s.created_by == AGENT));
     for similar in ["web-shop", "Web shop test", "Web shap", "Shop"] {
         assert!(matches!(create(similar, "other", false).unwrap(), SystemAddition::Similar(l) if l.len() == 1), "{similar}");
@@ -170,17 +170,19 @@ fn candidates_are_returned_and_never_chosen() {
 }
 
 #[test]
-fn the_limit_counts_the_agents_own_records_also_after_a_restart() {
+fn an_agent_adds_many_systems_and_hosts_without_a_limit() {
     let (dir, r) = open();
-    for i in 0..3 {
-        assert!(matches!(r.add_host_by_agent(&format!("10.0.0.{i}"), 22, None, AGENT, WHY, false, 3).unwrap(), HostAddition::Created(_)));
+    for i in 0..60 {
+        assert!(matches!(r.add_host_by_agent(&format!("10.0.0.{i}"), 22, None, AGENT, WHY, false).unwrap(), HostAddition::Created(_)), "host {i}");
+    }
+    for i in 0..15 {
+        let (name, prefix) = (format!("Unrelated {}", ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november", "oscar"][i]), format!("sys{}", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o"][i]));
+        assert!(matches!(r.create_system_by_agent(&name, &prefix, None, AGENT, WHY, false).unwrap(), SystemAddition::Created(_)), "system {i}");
     }
     drop(r);
     let r = Registry::open(dir.path()).unwrap();
-    assert_eq!(r.add_host_by_agent("10.0.1.1", 22, None, AGENT, WHY, false, 3).unwrap(), HostAddition::LimitReached);
-    assert!(matches!(r.add_host_by_agent("10.0.0.1", 22, None, AGENT, WHY, false, 3).unwrap(), HostAddition::Known(_)), "a known host is still found");
-    assert!(matches!(r.add_host_by_agent("10.0.1.1", 22, None, "claude:conv-example-2", WHY, false, 3).unwrap(), HostAddition::Created(_)));
-    assert!(matches!(r.create_system_by_agent("A", "aa", None, AGENT, WHY, false, 0).unwrap(), SystemAddition::LimitReached));
+    assert!(matches!(r.add_host_by_agent("10.0.1.1", 22, None, AGENT, WHY, false).unwrap(), HostAddition::Created(_)), "also after a restart");
+    assert!(matches!(r.add_host_by_agent("10.0.0.1", 22, None, AGENT, WHY, false).unwrap(), HostAddition::Known(_)), "a known host is still found");
 }
 
 #[test]
@@ -188,15 +190,15 @@ fn bad_values_and_secrets_are_refused_without_a_trace() {
     let (_d, r) = open();
     let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
     for (host, port) in [("", 22), ("a b", 22), ("root@web01", 22), ("https://web01", 22), ("web01", 0), ("web01/x", 22)] {
-        assert!(matches!(r.add_host_by_agent(host, port, None, AGENT, WHY, false, 50), Err(Error::Invalid { .. })), "{host}:{port}");
+        assert!(matches!(r.add_host_by_agent(host, port, None, AGENT, WHY, false), Err(Error::Invalid { .. })), "{host}:{port}");
     }
     for (name, why) in [(Some(token.as_str()), WHY), (None, token.as_str()), (None, "two\nlines"), (None, " ")] {
-        let e = r.add_host_by_agent("web01", 22, name, AGENT, why, false, 50).unwrap_err();
+        let e = r.add_host_by_agent("web01", 22, name, AGENT, why, false).unwrap_err();
         assert!(!e.to_string().contains(&token), "{e}");
     }
-    let e = r.create_system_by_agent("Shop", "shop", None, AGENT, &token, false, 10).unwrap_err();
+    let e = r.create_system_by_agent("Shop", "shop", None, AGENT, &token, false).unwrap_err();
     assert!(!e.to_string().contains(&token), "{e}");
-    assert!(matches!(r.create_system_by_agent("Shop", "Bad Prefix", None, AGENT, WHY, false, 10), Err(Error::Invalid { .. })));
+    assert!(matches!(r.create_system_by_agent("Shop", "Bad Prefix", None, AGENT, WHY, false), Err(Error::Invalid { .. })));
     assert!(r.hosts().is_empty() && r.systems().is_empty() && r.last_change() == 0);
     assert!(matches!(added(&r, "[2001:db8::1]", 22, None).addresses[0].address.as_str(), "[2001:db8::1]:22"));
 }

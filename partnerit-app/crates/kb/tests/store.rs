@@ -349,3 +349,33 @@ fn invalid_input_is_refused() {
     kb.add_note(&Target::area("web").unwrap(), None, &note("All shops share the load balancer.", "the systems' documents")).unwrap();
     assert!(dir.path().join("areas/web/notes.jsonl").exists());
 }
+
+#[test]
+fn a_long_note_with_many_references_is_kept_whole_up_to_the_size_of_a_queue_item() {
+    use partnerit_kb::{json_bytes, NOTE_ITEM_BYTES};
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-17T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    let host = Target::host(HOST_A).unwrap();
+    // More than the old 4000 bytes and 20 references, and a basis as long.
+    let long = NoteInput { kind: NoteKind::Conclusion, text: "word ".repeat(20_000), basis: "rests on ".repeat(5_000), author: "claude:conv-example".into(), refs: (0..45).map(|i| format!("service[unit-{i}]")).collect() };
+    let stored = kb.add_note(&host, None, &long).unwrap();
+    assert_eq!((stored.text.len(), stored.basis.len(), stored.refs.len()), (long.text.trim().len(), long.basis.trim().len(), 45));
+    drop(kb);
+    let kb = open(dir.path(), &clock);
+    assert_eq!(kb.notes(&host)[0].text, long.text.trim(), "also after a restart");
+
+    // The ceiling counts the text as it is written in a JSON line: a line break takes two bytes there.
+    let at_most = |k: usize| NoteInput { kind: NoteKind::Observation, text: format!("{}z", "a\n".repeat(k)), basis: "b".into(), author: "claude:conv-example".into(), refs: vec![] };
+    let k = (NOTE_ITEM_BYTES - 6) / 3;
+    assert!(json_bytes(&at_most(k).text) + 3 <= NOTE_ITEM_BYTES);
+    kb.add_note(&host, None, &at_most(k)).unwrap();
+    let Err(e) = kb.add_note(&host, None, &at_most(k + 1)) else { panic!("above the ceiling") };
+    assert!(matches!(e, Error::TooBig { size, most, .. } if size > NOTE_ITEM_BYTES && most == NOTE_ITEM_BYTES), "{e}");
+    let message = e.to_string();
+    assert!(message.contains("200000") && message.contains("Nothing was stored") && message.contains("split"), "{message}");
+    // The basis of a fact has the same ceiling.
+    let fact = |basis: String| partnerit_kb::AgentFactInput { subject: partnerit_kb::Subject::Service, name: Some("nginx".into()), key: None, value: "running".into(), basis, protocol: "ssh".into(), session: None, author: "claude:conv-example".into() };
+    kb.add_agent_fact(HOST_A, None, &fact("x".repeat(100_000))).unwrap();
+    assert!(matches!(kb.add_agent_fact(HOST_A, None, &fact("x".repeat(NOTE_ITEM_BYTES))), Err(Error::TooBig { .. })));
+}

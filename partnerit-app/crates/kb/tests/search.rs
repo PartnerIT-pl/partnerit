@@ -90,7 +90,7 @@ fn digest_for_a_known_and_an_unknown_system() {
     assert!(d.contains("Notes: 1. Newest:\n  - 2026-12-08 conclusion by user:7: nginx terminates TLS for the shop."));
     assert_eq!(d, kb.system_digest(&Target::system(SYSTEM).unwrap(), &cat, 4096).unwrap(), "stable");
     let short = kb.system_digest(&Target::system(SYSTEM).unwrap(), &cat, 300).unwrap();
-    assert!(short.len() <= 300 && short.ends_with("(digest truncated)"));
+    assert!(short.len() <= 300 && short.contains("(digest cut: 300 of "));
 
     let unknown = kb.system_digest(&Target::system(SYSTEM_2).unwrap(), &Catalog::default(), 4096).unwrap();
     assert!(unknown.contains("Nothing is known yet: no collector has run, no agent recorded a fact and there are no notes."), "{unknown}");
@@ -111,7 +111,7 @@ fn tool_functions() {
 
     let r = kb_system(&kb, &cat, &KbSystemArgs { system: Some(SYSTEM.into()), host: None, max_bytes: Some(2000) }).unwrap();
     assert_eq!(r.document_id, format!("system:{SYSTEM}"));
-    assert!(r.document_truncated && r.document.len() < 2100);
+    assert!(r.document_truncated && r.document.len() < 2400 && r.document.contains("(document cut: the first 2000 of "));
     assert!(r.digest.starts_with("System \"Example shop\""));
     assert!(kb_system(&kb, &cat, &KbSystemArgs { system: None, host: None, max_bytes: None }).is_err());
 

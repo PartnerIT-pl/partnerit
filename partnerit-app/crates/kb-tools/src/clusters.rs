@@ -13,17 +13,14 @@ use partnerit_mcp::{CallContext, ToolError, ToolOutput};
 use partnerit_systems::{Adder, Error as RegistryError, Host, RecordKind, ScopeChange, System, View};
 use serde_json::{json, Map, Value};
 
-use crate::add::MAX_HOSTS_PER_CONVERSATION;
 use crate::collect::Caller;
 use crate::kube::{Asker, LinkedContext};
 use crate::kube_check::{ClusterRequest, ContextCheck, LinkRequest};
 use crate::layer::{age_text, parse_ts, KnowledgeLayer, FULL_DIGESTS};
 use crate::reader::{granted, granted_refusal, granted_text, KUBERNETES, OUTSIDE};
 use crate::targets::{label_of, name, state_advice};
-use crate::tools::{author_of, caller, fail, output, str_arg, system_list};
+use crate::tools::{author_of, caller, fail, output, registry_failure, str_arg, system_list};
 
-/// Most clusters one conversation may add: the same number as hosts, because a person's kubeconfig is the only source.
-pub const MAX_CLUSTERS_PER_CONVERSATION: usize = MAX_HOSTS_PER_CONVERSATION;
 /// Most records and contexts that `kb_targets` lists.
 const LISTED: usize = 50;
 /// No further cluster of a system is checked when this time has passed: the CLIs wait about a minute for a tool.
@@ -34,7 +31,7 @@ const MAX_HOW: usize = 500;
 pub(crate) fn how_arg(a: &Map<String, Value>) -> Result<&str, ToolError> {
     let how = str_arg(a, "how").ok_or_else(|| fail("usage", "parameter `how` is required: where you found it, or how you know that it belongs to the system, one line"))?;
     if how.len() > MAX_HOW || how.contains(['\n', '\r']) {
-        return Err(fail("invalid_argument", format!("`how` must be one line of at most {MAX_HOW} characters. Nothing was changed.")));
+        return Err(fail("invalid_argument", format!("`how` has {} bytes{}, and it must be one line of at most {MAX_HOW} bytes: it is shown to the user in a list and recorded in the audit log, where a longer text or a line break is cut or garbled. Nothing was changed. Write one short line", how.len(), if how.contains(['\n', '\r']) { " with a line break" } else { "" })));
     }
     Ok(how)
 }
@@ -42,8 +39,8 @@ pub(crate) fn how_arg(a: &Map<String, Value>) -> Result<&str, ToolError> {
 fn namespaces_arg(a: &Map<String, Value>) -> Result<Vec<String>, ToolError> {
     match a.get("namespaces") {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => items.iter().map(|i| i.as_str().map(|s| s.trim().to_string()).ok_or_else(|| fail("usage", "`namespaces` must be a list of names"))).collect(),
-        Some(_) => Err(fail("usage", "`namespaces` must be a list of names")),
+        Some(Value::Array(items)) => items.iter().map(|i| i.as_str().map(|s| s.trim().to_string()).ok_or_else(|| fail("usage", "`namespaces` must be a list of namespace names as text, for example [\"shop\", \"shop-jobs\"]; another type was sent. Nothing was changed. Send a list of text"))).collect(),
+        Some(_) => Err(fail("usage", "`namespaces` must be a list of namespace names as text, for example [\"shop\", \"shop-jobs\"]; another type was sent. Nothing was changed. Send a list of text")),
     }
 }
 
@@ -83,7 +80,7 @@ impl KnowledgeLayer {
         known.truncate(LISTED);
         let list = if known.is_empty() { "none".to_string() } else { known.join(", ") };
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        fail("unknown_cluster", format!("There is no cluster {:?}. Known clusters: {list}{more}. kb_targets lists the contexts of this core; kb_add_cluster links one.", name(given)))
+        fail("unknown_cluster", format!("There is no cluster {:?}. Known clusters: {list}{more}. kb_targets lists the contexts of this core; kb_add_cluster links one. Nothing was changed.", name(given)))
     }
 
     /// The scope a call asks for. The whole cluster only when the call says so: an agent cannot narrow it again.
@@ -93,7 +90,7 @@ impl KnowledgeLayer {
         let whole = a.get("whole_cluster").and_then(Value::as_bool).unwrap_or(false);
         match (namespaces.is_empty(), whole) {
             (true, false) => Err(fail("namespaces_required", format!("Say which part of the cluster belongs to the system {}: give `namespaces`, or `whole_cluster` true when the cluster serves only this system. Nothing was changed. When you cannot tell, ask the user.", system_list(std::slice::from_ref(&system))))),
-            (false, true) => Err(fail("usage", "give `namespaces` or `whole_cluster`, not both")),
+            (false, true) => Err(fail("usage", "`namespaces` and `whole_cluster` were both given: naming namespaces and taking the whole cluster contradict each other. Nothing was changed. Give `namespaces`, or `whole_cluster` true, not both")),
             _ => Ok(Wanted { system, scope: PlacementScope::namespaces(namespaces) }),
         }
     }
@@ -102,7 +99,7 @@ impl KnowledgeLayer {
     fn add_place(&self, ctx: &CallContext, view: &View, cluster: &Host, w: &Wanted, how: &str) -> Result<Option<&'static str>, ToolError> {
         let registry = |e: RegistryError| match e {
             RegistryError::Invalid { .. } => fail("invalid_argument", format!("{e}. Nothing was added to the system.")),
-            e => fail("registry_error", e.to_string()),
+            e => fail("registry_error", registry_failure(&e)),
         };
         let person = "Only the user changes this, in PartnerIT: ask them.";
         let data = || json!({"system": w.system.prefix, "cluster": name(&label_of(cluster)), "namespaces": w.scope.namespaces, "how": how, "agent": author_of(ctx), "call_id": ctx.call_id});
@@ -115,14 +112,14 @@ impl KnowledgeLayer {
         // Systems outside the workspace count too: they are not named.
         let hidden = self.shared_outside(view, &now);
         if w.scope.is_empty() && !placed && (hidden || !now.systems.is_empty()) {
-            return Err(fail("shared_cluster", format!("The cluster {} belongs to other systems too: {}. A system cannot get all of it from an agent: give the `namespaces` of this system. {person}", name(&label_of(&now)), others_text(&self.systems_of(&now, view), hidden))));
+            return Err(fail("shared_cluster", format!("The cluster {} belongs to other systems too: {}. A system cannot get all of it from an agent: give the `namespaces` of this system. Nothing was changed. {person}", name(&label_of(&now)), others_text(&self.systems_of(&now, view), hidden))));
         }
         let done = if !placed && view.place(&cluster.id, &w.system.id, &w.scope).map_err(registry)? {
             self.audit_addition(ctx, "kb_cluster_placed", Some(&w.system.id), Some(&cluster.id), data());
             Some("placed")
         } else if w.scope.is_empty() {
             if !now.scope(&w.system.id).is_empty() {
-                return Err(fail("scope_is_limited", format!("The system {} has named namespaces of this cluster: {}. Giving it the whole cluster is not an addition. {person}", w.system.prefix, now.scope(&w.system.id).namespaces.join(", "))));
+                return Err(fail("scope_is_limited", format!("The system {} has named namespaces of this cluster: {}. Giving it the whole cluster is not an addition, because an agent only adds to a scope and never replaces it. Nothing was changed. {person}", w.system.prefix, now.scope(&w.system.id).namespaces.join(", "))));
             }
             None
         } else {
@@ -167,7 +164,7 @@ impl KnowledgeLayer {
     pub(crate) async fn tool_targets(&self, ctx: CallContext, a: Map<String, Value>) -> Result<ToolOutput, ToolError> {
         self.refuse_secrets(&ctx, "kb_targets", &a)?;
         if !self.has_kube() && !self.has_aws() {
-            return Err(fail("unavailable", "This core has no access to kubeconfig files or to the AWS files."));
+            return Err(fail("unavailable", "This core has no access to kubeconfig files or to the AWS files, so there is nothing to list or link here. Nothing was changed. Tell the user to check the core in PartnerIT, or to use another core."));
         }
         let mut who = caller(&ctx);
         if self.has_kube() {
@@ -303,7 +300,7 @@ impl KnowledgeLayer {
         // Everything that can be refused without the cluster comes first: nothing is contacted or recorded then.
         let wanted = match str_arg(&a, "system") {
             Some(s) => Some(self.wanted_scope(&ctx, &view, &a, s)?),
-            None if a.contains_key("namespaces") || a.contains_key("whole_cluster") => return Err(fail("usage", "`namespaces` and `whole_cluster` say what belongs to a system: give `system` too")),
+            None if a.contains_key("namespaces") || a.contains_key("whole_cluster") => return Err(fail("usage", "`namespaces` and `whole_cluster` say what belongs to a system, and no `system` was given, so they have nothing to apply to. Nothing was changed. Give `system` too, or leave them out")),
             None => None,
         };
         let who = caller(&ctx);
@@ -313,7 +310,7 @@ impl KnowledgeLayer {
             config: str_arg(&a, "kubeconfig"),
             name: str_arg(&a, "name"),
             provider: None,
-            adder: Some(Adder { agent: &agent, why: how, limit: MAX_CLUSTERS_PER_CONVERSATION }),
+            adder: Some(Adder { agent: &agent, why: how }),
             decision: None,
         };
         let before = self.linked_contexts().iter().any(|l| l.context == context && req.config.is_none_or(|c| c == l.config) && l.state.as_deref() == Some("ok"));
@@ -354,12 +351,12 @@ impl KnowledgeLayer {
         let system = str_arg(&a, "system").ok_or_else(|| fail("usage", "parameter `system` is required: the prefix or id of the system"))?;
         if let Some(account) = str_arg(&a, "account") {
             if a.contains_key("cluster") {
-                return Err(fail("usage", "give `cluster` or `account`, not both"));
+                return Err(fail("usage", "`cluster` and `account` were both given, but a call is about one record, so it is unclear which one is meant. Nothing was changed. Give `cluster` or `account`, not both"));
             }
             return self.set_account_scope(&ctx, &a, system, account, how).await;
         }
         if ["regions", "tags", "whole_account"].iter().any(|k| a.contains_key(*k)) {
-            return Err(fail("usage", "`regions`, `tags` and `whole_account` belong to an account: give `account` instead of `cluster`"));
+            return Err(fail("usage", "`regions`, `tags` and `whole_account` describe the part of a cloud account, and they came with `cluster`, which has `namespaces` and `whole_cluster` instead. Nothing was changed. Give `account` instead of `cluster`"));
         }
         let given = str_arg(&a, "cluster").ok_or_else(|| fail("usage", "parameter `cluster` (or `account`) is required: the name as kb_targets shows it, its id or its short id"))?;
         let view = self.view(&ctx);
@@ -405,7 +402,7 @@ impl KnowledgeLayer {
     /// `kb_collect` with `cluster`.
     pub(crate) async fn collect_for_agent(&self, ctx: &CallContext, given: &str, a: &Map<String, Value>, collectors: Option<Vec<String>>, refresh: bool) -> Result<ToolOutput, ToolError> {
         if a.contains_key("session") || a.contains_key("protocol") {
-            return Err(fail("usage", "give `cluster` or `session`, not both: a cluster is read by the core with its own kubectl"));
+            return Err(fail("usage", "`cluster` and `session` were both given, but a cluster is read by the core with its own kubectl and a session reads a host over its own channel, so the call is unclear. Nothing was run. Give `cluster` or `session`, not both"));
         }
         let view = self.view(ctx);
         let cluster = self.find_cluster(&view, given).ok_or_else(|| self.unknown_cluster(&view, given))?;

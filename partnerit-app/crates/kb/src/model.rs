@@ -19,10 +19,19 @@ pub const MAX_KEY_BYTES: usize = 200;
 /// Most current facts of one host. A run that would add more new keys records the first ones (in key order) and
 /// reports how many it dropped.
 pub const MAX_CURRENT_FACTS_PER_HOST: usize = 5000;
-/// Longest note text and longest note basis, in bytes.
-pub const MAX_NOTE_BYTES: usize = 4000;
-/// Most references of one note.
-pub const MAX_NOTE_REFS: usize = 20;
+/// The most a note takes, in bytes: its text, its basis and its references together, each as it is written in a JSON
+/// line ([`json_bytes`]). The only ceiling of a note, and it comes from the transport: a note travels to the server in
+/// one item of the synchronisation queue, which holds at most 256 KiB (`partnerit_sync::MAX_ITEM_BYTES`), and the
+/// feeder replaces an item above 240 KiB by a stub that carries no text (`partnerit_feed::ITEM_LIMIT`). 200 000 bytes
+/// leave 40 KiB for the rest of the item (identifiers, times, the author). `partnerit-feed` tests that the margin holds.
+/// The basis of a fact is held to the same size.
+pub const NOTE_ITEM_BYTES: usize = 200_000;
+/// The size of `s` in a JSON line, quotation marks included: a line break takes two bytes there and a control character
+/// six, so the size in the file or on the wire can be several times the length of the text.
+pub fn json_bytes(s: &str) -> usize {
+    serde_json::to_string(s).map_or(usize::MAX, |j| j.len())
+}
+
 /// The end of a value that was cut.
 pub const TRUNCATED_MARK: &str = "…[truncated]";
 

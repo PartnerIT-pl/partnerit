@@ -51,12 +51,7 @@ use crate::error::{invalid, Error, Result};
 use crate::model::{address_host, format_address, looks_like_secret, validate_machine_name, validate_text, validate_why, AddedByAgent, AddressRecord, ChangeKind, Fingerprint, FingerprintKind, Host, RecordKind};
 use crate::store::State;
 use crate::workspace::put_host;
-use crate::{added_by, check_uuid, host_index, index_of_kind, merge_fingerprints, new_uuid, push_change, push_record, system_index, touch_address, Registry};
-
-/// Most namespaces, regions and tags of one scope.
-pub const MAX_SCOPE_NAMESPACES: usize = 32;
-pub const MAX_SCOPE_REGIONS: usize = 8;
-pub const MAX_SCOPE_TAGS: usize = 8;
+use crate::{check_uuid, host_index, index_of_kind, merge_fingerprints, new_uuid, push_change, push_record, system_index, touch_address, Registry};
 
 /// A cloud provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -135,15 +130,6 @@ impl PlacementScope {
             regions: list(&self.regions),
             tags: self.tags.iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect(),
         };
-        if out.namespaces.len() > MAX_SCOPE_NAMESPACES {
-            return bad("scope", "holds at most 32 namespaces");
-        }
-        if out.regions.len() > MAX_SCOPE_REGIONS {
-            return bad("scope", "holds at most 8 regions");
-        }
-        if out.tags.len() > MAX_SCOPE_TAGS {
-            return bad("scope", "holds at most 8 tags");
-        }
         if out.namespaces.iter().any(|n| !word(n, 63)) {
             return bad("namespace", "must be 1 to 63 lower-case letters, digits and '-', as Kubernetes names it");
         }
@@ -371,7 +357,6 @@ pub enum ClusterAddition {
     Created(Host),
     /// The cluster matched something (never [`ClusterObservation::Unknown`]); no record was created.
     Found(ClusterObservation),
-    LimitReached,
 }
 
 /// What [`Registry::add_account`] did.
@@ -379,20 +364,18 @@ pub enum ClusterAddition {
 pub enum AccountAddition {
     Created(Host),
     Known(Host),
-    LimitReached,
 }
 
-/// The agent that adds a record: `<cli>:<conversation id>`, its reason, and how many records of the kind it may add.
+/// The agent that adds a record: `<cli>:<conversation id>` and its reason.
 #[derive(Debug, Clone, Copy)]
 pub struct Adder<'a> {
     pub agent: &'a str,
     pub why: &'a str,
-    pub limit: usize,
 }
 
 impl Adder<'_> {
-    fn checked(&self) -> Result<(String, String, usize)> {
-        Ok((validate_text("agent", self.agent)?, validate_why(self.why)?, self.limit))
+    fn checked(&self) -> Result<(String, String)> {
+        Ok((validate_text("agent", self.agent)?, validate_why(self.why)?))
     }
 }
 
@@ -548,7 +531,7 @@ fn create_cluster_in(st: &mut State, now: &str, ev: &ClusterEvidence, name: &str
 /// The label of a record somebody adds, and who adds it.
 pub(crate) struct NewRecord {
     name: String,
-    by: Option<(String, String, usize)>,
+    by: Option<(String, String)>,
 }
 
 impl NewRecord {
@@ -556,12 +539,8 @@ impl NewRecord {
         Ok(NewRecord { name: validate_machine_name(name)?, by: by.as_ref().map(Adder::checked).transpose()? })
     }
 
-    fn over_limit(&self, st: &State, kind: RecordKind) -> bool {
-        self.by.as_ref().is_some_and(|(agent, _, limit)| added_by(st, kind, agent) >= *limit)
-    }
-
     fn mark(self, now: &str) -> (String, Option<AddedByAgent>) {
-        (self.name, self.by.map(|(agent, why, _)| AddedByAgent { agent, at: now.to_string(), why }))
+        (self.name, self.by.map(|(agent, why)| AddedByAgent { agent, at: now.to_string(), why }))
     }
 }
 
@@ -570,9 +549,6 @@ pub(crate) fn add_cluster_in(st: &mut State, now: &str, evidence: &ClusterEviden
     match observe_in(st, evidence, now) {
         ClusterObservation::Unknown => {}
         found => return ClusterAddition::Found(found),
-    }
-    if new.over_limit(st, RecordKind::Cluster) {
-        return ClusterAddition::LimitReached;
     }
     let (name, added) = new.mark(now);
     ClusterAddition::Created(create_cluster_in(st, now, evidence, &name, provider, added, workspace))
@@ -586,9 +562,6 @@ pub(crate) fn account_index(st: &State, evidence: &AccountEvidence) -> Option<us
 pub(crate) fn add_account_in(st: &mut State, now: &str, evidence: &AccountEvidence, new: NewRecord, workspace: Option<&str>) -> AccountAddition {
     if let Some(i) = account_index(st, evidence) {
         return AccountAddition::Known(st.hosts[i].clone());
-    }
-    if new.over_limit(st, RecordKind::CloudAccount) {
-        return AccountAddition::LimitReached;
     }
     let (name, added_by_agent) = new.mark(now);
     let host = Host {

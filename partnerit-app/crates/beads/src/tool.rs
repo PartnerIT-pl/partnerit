@@ -195,7 +195,9 @@ fn parse<'a>(args: &'a Map<String, Value>) -> Result<Call<'a>, ToolError> {
         .and_then(Value::as_array)
         .ok_or_else(|| fail("invalid_argument", "parameter `args` is required: the bd subcommand and its arguments as an array of strings, for example [\"list\", \"--status=open\"]"))?;
     if list.is_empty() || list.len() > MAX_ARGS {
-        return Err(fail("invalid_argument", format!("`args` must hold 1 to {MAX_ARGS} strings (got {})", list.len())));
+        let got = list.len();
+        let why = if got == 0 { "a call needs at least the bd subcommand" } else { "one call is one bd command, and a longer command line is refused so that it stays reviewable" };
+        return Err(fail("invalid_argument", format!("`args` holds {got} strings and must hold 1 to {MAX_ARGS}: {why}. Nothing was run. Send one bd command with fewer arguments, and split the work into several calls.")));
     }
     let mut argv = Vec::with_capacity(list.len());
     for (i, item) in list.iter().enumerate() {
@@ -217,11 +219,12 @@ fn parse<'a>(args: &'a Map<String, Value>) -> Result<Call<'a>, ToolError> {
         }
     }
     if argv.iter().map(String::len).sum::<usize>() > MAX_ARGS_BYTES {
-        return Err(fail("invalid_argument", format!("`args` is too long: at most {MAX_ARGS_BYTES} bytes in total")));
+        let total: usize = argv.iter().map(String::len).sum();
+        return Err(fail("invalid_argument", format!("`args` takes {total} bytes in all and the most is {MAX_ARGS_BYTES}: a command line longer than that is refused so that one call stays reviewable. Nothing was run. Write the long text in several shorter calls, for example one comment each.")));
     }
     let host = match args.get("host") {
         None => None,
-        Some(v) => Some(v.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| fail("invalid_argument", "parameter `host` must be a short host id"))?),
+        Some(v) => Some(v.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| fail("invalid_argument", "parameter `host` must be the id or short id of a host, as text. Nothing was run. kb_system and kb_search show host ids"))?),
     };
     Ok(Call { system, argv, host })
 }
@@ -332,7 +335,7 @@ impl Tool {
                 _ => {
                     return Err(fail(
                         "invalid_argument",
-                        "`host` is used with create and update (the issue gets the label host:<id>) and with list, ready, search, count, blocked and stale (only the issues of that host)",
+                        format!("`host` cannot be used with `bd {subcommand}`: it applies to create and update (the issue gets the label host:<id>) and to list, ready, search, count, blocked and stale (only the issues of that host). Nothing was run. Leave `host` out, or use one of those subcommands"),
                     ))
                 }
             };
@@ -370,7 +373,7 @@ impl Tool {
         } else {
             tokio::task::spawn_blocking(move || db.run(&argv)).await
         };
-        let output = output.map_err(|e| fail("internal", format!("the bd run was interrupted: {e}")))?.map_err(|e| lib_error(&e, scoped))?;
+        let output = output.map_err(|e| fail("internal", format!("the bd run was interrupted inside PartnerIT ({e}), which is not caused by your arguments. A write may or may not have been applied: read the issue back before you repeat it, and tell the user when it happens again")))?.map_err(|e| lib_error(&e, scoped))?;
         let mut text = render(&output, self.options.max_output);
         for note in notes {
             text.push_str(&format!("\n[{note}]"));
@@ -437,7 +440,7 @@ impl Tool {
             return existing_or(Target::General, general_prefix().to_string());
         }
         if let Some(area) = system.strip_prefix("area:") {
-            let target = Target::area(area).map_err(|e| fail("invalid_argument", e.to_string()))?;
+            let target = Target::area(area).map_err(|e| fail("invalid_argument", format!("{e}. Nothing was run. Use `area:<id>` with an area that kb_system or the user names")))?;
             if !view.has_area(area) {
                 // The same words for an area that does not exist and for one with a system outside the workspace.
                 return Err(fail("unknown_area", format!("There is no area {:?} that is wholly in your workspace. Nothing was run. Use a system of your workspace.", shown(area))));
@@ -585,7 +588,7 @@ fn cut(mut s: String, max: usize) -> String {
 /// workspace.
 fn lib_error(e: &Error, scoped: bool) -> ToolError {
     match e {
-        Error::NotAllowed(m) => fail("not_allowed", m.clone()),
+        Error::NotAllowed(m) => fail("not_allowed", format!("{m}{} Nothing was run, so nothing was changed.", if m.ends_with('.') { "" } else { "." })),
         Error::NoDatabase(_) => fail(
             "no_database",
             "Nothing has been recorded for this target yet: its database is created by the first write (a create). There are no issues to read.",
@@ -595,12 +598,13 @@ fn lib_error(e: &Error, scoped: bool) -> ToolError {
             let code = code.map_or("none (killed by a signal)".to_string(), |c| c.to_string());
             fail("bd_failed", format!("bd {subcommand} failed with exit code {code}: {}", text.trim()))
         }
-        Error::TimedOut { .. } => fail("timed_out", e.to_string()),
+        Error::TimedOut { subcommand, seconds } => fail("timed_out", format!("bd {subcommand} did not finish within {seconds} s and was stopped, because one call may not hold the database longer. A write may have been applied in part: read the issue back before you repeat it. Narrow the command, for example with --limit or one issue id")),
         // The library names the target that has the prefix, which may be a system outside the workspace.
-        Error::PrefixTaken { prefix, .. } if scoped => fail("prefix_conflict", format!("The prefix {prefix:?} is taken by another database. Tell the user.")),
-        Error::PrefixTaken { .. } | Error::PrefixMismatch { .. } | Error::InvalidPrefix { .. } => fail("prefix_conflict", e.to_string()),
-        Error::InvalidName { .. } => fail("invalid_argument", e.to_string()),
-        other => fail("bd_error", other.to_string()),
+        Error::PrefixTaken { prefix, .. } if scoped => fail("prefix_conflict", format!("The prefix {prefix:?} is taken by another database, so two systems cannot share it. Nothing was run. Tell the user.")),
+        Error::PrefixTaken { .. } | Error::PrefixMismatch { .. } | Error::InvalidPrefix { .. } => fail("prefix_conflict", format!("{e}. Issue identifiers are made of the prefix, so it must be unique and stay the same. Nothing was run. Tell the user")),
+        Error::InvalidName { .. } => fail("invalid_argument", format!("{e}. Nothing was run. Send the value in the form the reason names")),
+        Error::Busy(_) => fail("bd_error", format!("{e}. Nothing was changed by this call. Try again in a few seconds")),
+        other => fail("bd_error", format!("{other}. PartnerIT could not run bd or read its answer, which is not caused by your arguments. A write may or may not have been applied: read the issue back before you repeat it, and tell the user when it happens again")),
     }
 }
 
@@ -858,5 +862,31 @@ mod tests {
             let p = area_prefix(a);
             crate::validate_prefix(&p).unwrap_or_else(|e| panic!("{a}: {p}: {e}"));
         }
+    }
+
+    #[test]
+    fn a_refusal_gives_its_reason_says_nothing_was_run_and_what_to_do() {
+        let many: Vec<String> = (0..70).map(|i| format!("a{i}")).collect();
+        let long = vec!["x".repeat(MAX_ARGS_BYTES + 1)];
+        let refusals = [
+            parse(&m(json!({"system": "web1", "args": []}))).err(),
+            parse(&m(json!({"system": "web1", "args": many}))).err(),
+            parse(&m(json!({"system": "web1", "args": long}))).err(),
+            parse(&m(json!({"system": "web1", "args": ["list"], "host": 5}))).err(),
+            Some(lib_error(&Error::NotAllowed("bd subcommand \"sql\" is not allowed. Allowed subcommands: list.".into()), false)),
+            Some(lib_error(&Error::TimedOut { subcommand: "list".into(), seconds: 30 }, false)),
+            Some(lib_error(&Error::Busy("web1".into()), false)),
+            Some(lib_error(&Error::Parse { subcommand: "list".into(), detail: "x".into() }, false)),
+            Some(lib_error(&Error::InvalidName { what: "area", value: "a b".into(), reason: "must be letters" }, false)),
+        ];
+        for e in refusals {
+            let e = e.expect("refused");
+            let text = e.message.to_lowercase();
+            assert!(text.len() > 80, "too short to explain: {e:?}");
+            assert!(text.contains("nothing was") || text.contains("read the issue back") || text.contains("try again"), "does not say what happened to the data: {e:?}");
+        }
+        // The size of the call and the limit are named.
+        let e = parse(&m(json!({"system": "web1", "args": ["x".repeat(MAX_ARGS_BYTES + 1)]}))).err().unwrap().message;
+        assert!(e.contains(&format!("{} bytes", MAX_ARGS_BYTES + 1)) && e.contains(&MAX_ARGS_BYTES.to_string()), "{e}");
     }
 }

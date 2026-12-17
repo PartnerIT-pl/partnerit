@@ -110,12 +110,13 @@ pub fn kb_system<'a>(kb: &Kb, catalog: impl Into<Sight<'a>>, args: &KbSystemArgs
     let max = args.max_bytes.unwrap_or(DEFAULT_DOCUMENT_BYTES).max(1024);
     let document_truncated = document.len() > max;
     if document_truncated {
+        let total = document.len();
         let mut end = max;
         while !document.is_char_boundary(end) {
             end -= 1;
         }
         document.truncate(end);
-        document.push_str("\n…(document truncated)");
+        document.push_str(&format!("\n…(document cut: the first {end} of {total} bytes are shown because `max_bytes` was {max}; the notes are at the end. Ask again with `max_bytes` of {total} or more to read the rest; kb_search finds one note or fact by its words)"));
     }
     Ok(KbSystemResult { document_id: target.document_id(), digest: kb.system_digest(&target, catalog, DEFAULT_DIGEST_BYTES)?, document, document_truncated })
 }

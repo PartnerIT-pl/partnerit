@@ -65,6 +65,8 @@ fn map_kb(e: KbError) -> ApiError {
         KbError::NoteChanged { revision, .. } => ApiError::with("kb_note_changed", json!({ "revision": revision })),
         // The reason without the refused text: it is the person's own, and the page still has it.
         KbError::Invalid { what, reason, .. } => detail("kb_invalid", format!("{what}: {reason}")),
+        // The size is the person's own to shorten; the message names it and the most.
+        e @ KbError::TooBig { .. } => detail("kb_invalid", e),
         e => kb_error(e),
     }
 }

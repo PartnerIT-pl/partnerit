@@ -23,7 +23,7 @@
 //!
 //! Limits: a text value is at most [`MAX_TEXT_BYTES`] bytes, a list [`MAX_LIST_ITEMS`] items of
 //! [`MAX_LIST_ITEM_BYTES`] bytes, a key [`MAX_KEY_BYTES`] bytes (longer ones are cut and the cut is reported); a host
-//! keeps at most [`MAX_CURRENT_FACTS_PER_HOST`] current facts; a note is at most [`MAX_NOTE_BYTES`] bytes. The
+//! keeps at most [`MAX_CURRENT_FACTS_PER_HOST`] current facts; a note is at most [`NOTE_ITEM_BYTES`] bytes with its basis and references (the size of one synchronisation item). The
 //! history in `facts.jsonl` is not compacted: it grows by the facts that change.
 //!
 //! Names and roles of systems and hosts, and the systems each host is placed in, are not owned here: the caller passes
@@ -63,7 +63,7 @@ pub use notes::{person_author, PersonNoteInput};
 pub use kb::{AgentFactInput, AgentFactOutcome, CollectorRun, ConnectionInput, ConnectionOutcome, DocumentWrite, HostHoldings, Kb, NoteInput, PersonFactInput, RunOutcome, StoredDocument};
 pub use model::{
     short_id, AgentFact, Catalog, Confidence, Fact, Gone, HostInfo, Note, NoteKind, Origin, Record, Run, Subject, SystemInfo, Target, Value, is_channel_name, AGENT_SOURCE, CONNECTION_COLLECTOR_PREFIX, KNOWN_CHANNELS, PERSON_AUTHOR_PREFIX, is_connection_collector,
-    MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_LIST_ITEMS, MAX_LIST_ITEM_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS, MAX_TEXT_BYTES, TRUNCATED_MARK,
+    MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_LIST_ITEMS, MAX_LIST_ITEM_BYTES, NOTE_ITEM_BYTES, MAX_TEXT_BYTES, json_bytes, TRUNCATED_MARK,
 };
 pub use render::NOTES_MARKER;
 pub use search::{HitKind, Scope, SearchHit, SystemRef, DEFAULT_SEARCH_LIMIT, EXCERPT_CHARS, MAX_SEARCH_LIMIT};

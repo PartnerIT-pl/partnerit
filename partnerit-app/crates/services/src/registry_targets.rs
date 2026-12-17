@@ -12,7 +12,7 @@
 //!
 //! `scope` is `{namespaces?, regions?, tags?, whole?}`. A cluster has namespaces, an account regions and tags. An empty scope
 //! is the whole record, so it must be said: `whole: true` and no parts. A scope without `whole` and without parts is
-//! `target_scope_required`; both together are `target_scope_invalid`. At most 32 namespaces, 8 regions, 8 tags.
+//! `target_scope_required`; both together are `target_scope_invalid`.
 //! `registry_host_assign` refuses a cluster or an account (`registry_scope_required`), so a record is never placed with an empty
 //! scope by accident.
 //!

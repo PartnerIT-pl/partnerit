@@ -518,14 +518,15 @@ pub(crate) fn digest(inner: &Inner, catalog: Sight<'_>, target: &Target, max_byt
 
 /// Cuts at a character boundary, marking the cut.
 fn bound(text: String, max_bytes: usize) -> String {
-    const MARK: &str = "\n…(digest truncated)";
     let max = max_bytes.max(200);
     if text.len() <= max {
         return text;
     }
-    let mut end = max - MARK.len();
+    let total = text.len();
+    let mark = format!("\n…(digest cut: {max} of {total} bytes are shown; the document of the same call and kb_search hold the rest)");
+    let mut end = max.saturating_sub(mark.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{MARK}", &text[..end])
+    format!("{}{mark}", &text[..end])
 }

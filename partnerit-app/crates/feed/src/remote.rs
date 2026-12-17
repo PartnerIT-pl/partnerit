@@ -40,10 +40,10 @@ use serde::Serialize;
 pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Pages of facts an attach downloads at most ([`partnerit_sync::FACTS_MAX_PAGE`] each).
 pub const MAX_FACT_PAGES: u32 = 40;
-/// Pages of notes an attach downloads at most ([`NOTES_MAX_PAGE`] each).
-pub const MAX_NOTE_PAGES: u32 = 40;
+/// Pages of notes an attach downloads at most ([`NOTES_MAX_PAGE`] each): the 20 000 notes that 40 pages of 500 held before.
+pub const MAX_NOTE_PAGES: u32 = 1000;
 /// Pages of agents' facts an attach downloads at most ([`AGENT_FACTS_MAX_PAGE`] each).
-pub const MAX_AGENT_FACT_PAGES: u32 = 40;
+pub const MAX_AGENT_FACT_PAGES: u32 = 400;
 
 /// What the server knows about a host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

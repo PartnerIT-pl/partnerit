@@ -25,7 +25,7 @@ export function agentFactRow(item: ModelItem, p: Record<string, unknown>, system
   const factId = clip(fact.id) ?? clip(p.fact_id)
   const hostId = clip(fact.host_id) ?? clip(p.host_id)
   const key = clip(fact.key, 500)
-  const basis = clip(fact.basis, 8000)
+  const basis = clip(fact.basis, Infinity)
   const author = clip(fact.author, 200)
   const channel = typeof fact.protocol === 'string' && CHANNEL.test(fact.protocol) ? fact.protocol : null
   if (!factId || !hostId || !key || !basis || !author || !channel) return null

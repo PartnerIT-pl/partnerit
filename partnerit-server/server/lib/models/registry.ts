@@ -79,14 +79,13 @@ export const FINGERPRINT_RECORD_KIND: Record<string, RecordKind> = {
 /** The id the registry uses for "the whole record" in the production marks, and for "no system" elsewhere. */
 export const RECORD_LEVEL = '00000000-0000-0000-0000-000000000000'
 
-/** The scope of a placement as stored: sorted, without repeats, at most 32 namespaces, 8 regions and 8 tags (as the application checks it). */
+/** The scope of a placement as stored: sorted, without repeats, as many namespaces, regions and tags as it names (the application sets no number). */
 export interface ScopeValue {
   namespaces: string[]
   regions: string[]
   tags: Record<string, string>
 }
 
-export const MAX_SCOPE = { namespaces: 32, regions: 8, tags: 8 } as const
 const WORD = (max: number) => new RegExp(`^[a-z0-9]([a-z0-9-]{0,${max - 2}}[a-z0-9])?$`)
 const NAMESPACE = WORD(63)
 const REGION = WORD(40)
@@ -94,22 +93,21 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 
 /**
  * The named fields of a scope, each value checked and cut: a value that is not of the shape (or looks like a secret) is left out, the
- * lists are cut to their limits. Never throws, and takes nothing but `namespaces`, `regions` and `tags`.
+ * lists are not cut: the size of the item that carries them is the only bound. Never throws, and takes nothing but `namespaces`, `regions` and `tags`.
  */
 export function scopeOf(value: unknown): ScopeValue {
   const out: ScopeValue = { namespaces: [], regions: [], tags: {} }
   if (!isRecord(value)) return out
-  const words = (list: unknown, shape: RegExp, max: number) => {
+  const words = (list: unknown, shape: RegExp) => {
     if (!Array.isArray(list)) return []
     const kept = new Set<string>()
-    for (const w of list.slice(0, 200)) if (typeof w === 'string' && shape.test(w) && findSecret(w) === null) kept.add(w)
-    return [...kept].sort().slice(0, max)
+    for (const w of list) if (typeof w === 'string' && shape.test(w) && findSecret(w) === null) kept.add(w)
+    return [...kept].sort()
   }
-  out.namespaces = words(value.namespaces, NAMESPACE, MAX_SCOPE.namespaces)
-  out.regions = words(value.regions, REGION, MAX_SCOPE.regions)
+  out.namespaces = words(value.namespaces, NAMESPACE)
+  out.regions = words(value.regions, REGION)
   if (isRecord(value.tags)) {
     for (const [k, v] of Object.entries(value.tags).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      if (Object.keys(out.tags).length >= MAX_SCOPE.tags) break
       const key = k.trim()
       if (typeof v !== 'string' || key.length === 0 || key.length > 128 || v.length > 256 || CONTROL.test(key) || CONTROL.test(v)) continue
       if (findSecret(key) !== null || findSecret(v) !== null || findSecret(`${key}=${v}`) !== null) continue

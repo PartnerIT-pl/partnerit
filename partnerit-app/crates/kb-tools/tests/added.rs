@@ -281,12 +281,57 @@ async fn refusals_name_the_candidates_and_leave_nothing_behind() {
     assert!(!std::fs::read_to_string(&w.fx.audit_path).unwrap().contains(&secret));
     assert_eq!((w.systems.systems().len(), w.systems.hosts().len()), (2, 2));
 
-    // The limit of one conversation; another conversation goes on.
-    for i in w.systems.systems().len()..partnerit_kb_tools::add::MAX_SYSTEMS_PER_CONVERSATION {
-        w.ok("kb_add_system", json!({"name": format!("{i} unlike {}", "x".repeat(i * 3)), "prefix": format!("lim{i}"), "why": HOW})).await;
+    let World { fx, layer, .. } = w;
+    drop(layer);
+    fx.finish().await;
+}
+
+/// No quantity limit (owner's decision, 2026-12-17): one conversation adds more than ten systems and fifty hosts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_conversation_adds_any_number_of_systems_and_hosts() {
+    let w = world(Script::new()).await;
+    let names = ["Orion", "Pegasus", "Quasar", "Nebula", "Vortex", "Zenith", "Harbor", "Meadow", "Granite", "Lantern", "Cobalt", "Tundra"];
+    for (i, name) in names.iter().enumerate() {
+        w.ok("kb_add_system", json!({"name": name, "prefix": format!("lim{i}"), "why": HOW})).await;
     }
-    let text = w.refused("kb_add_system", json!({"name": "One more", "prefix": "more", "why": HOW}), "limit_reached").await;
-    assert!(text.contains("10 systems"), "{text}");
+    assert_eq!(w.systems.systems().len(), 12);
+    for i in 0..55 {
+        w.ok("kb_add_host", json!({"address": format!("bulk{i:02}.example.test"), "port": 22, "machine_name": format!("zq{i}-{}", "w".repeat(i)), "how": HOW})).await;
+    }
+    assert_eq!(w.systems.hosts().len(), 55);
+    let World { fx, layer, .. } = w;
+    drop(layer);
+    fx.finish().await;
+}
+
+/// Every refusal of the adding tools says what was wrong, whether anything was recorded, and what to do instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_of_the_adding_tools_gives_its_reason() {
+    let w = world(Script::new()).await;
+    w.ok("kb_add_system", json!({"name": "Web shop", "prefix": "shop", "why": HOW})).await;
+    w.ok("kb_add_host", json!({"address": "web01.example.test", "port": 22, "system": "shop", "how": HOW})).await;
+    let cases = [
+        ("kb_add_system", json!({"name": "Web shop", "prefix": "shop2", "why": HOW}), "similar_system"),
+        ("kb_add_system", json!({"name": "Mail", "prefix": "shop", "why": HOW}), "prefix_taken"),
+        ("kb_add_system", json!({"name": "Mail", "prefix": "Bad Prefix", "why": HOW}), "invalid_argument"),
+        ("kb_add_system", json!({"name": "Mail", "prefix": "mail", "why": "x".repeat(600)}), "invalid_argument"),
+        ("kb_add_host", json!({"address": "web01.example.test", "port": 2222, "system": "shop", "how": HOW}), "similar_host"),
+        ("kb_add_host", json!({"address": "not a host", "port": 22, "how": HOW}), "invalid_argument"),
+        ("kb_add_host", json!({"address": "db01.example.test", "port": 22, "system": "nothing", "how": HOW}), "unknown_system"),
+        ("kb_note", json!({"host": "nothing", "kind": "observation", "text": "t", "basis": "b"}), "unknown_host"),
+        ("kb_note", json!({"system": "shop", "kind": "observation", "text": "t".repeat(300_000), "basis": "b"}), "invalid_argument"),
+    ];
+    for (tool, args, code) in cases {
+        let text = w.refused(tool, args, code).await;
+        let lower = text.to_lowercase();
+        assert!(text.len() > 70 && lower.contains("nothing was"), "{tool} {code}: {text}");
+    }
+    // A note too large names its size, the most, why, and that nothing was stored.
+    let text = w.refused("kb_note", json!({"system": "shop", "kind": "observation", "text": "t".repeat(300_000), "basis": "b"}), "invalid_argument").await;
+    assert!(text.contains("300") && text.contains("200000") && text.contains("256 KiB") && text.contains("Nothing was stored") && text.contains("split"), "{text}");
+    // And the same note a little below the ceiling is stored, with more than the old 20 references.
+    let refs: Vec<String> = (0..30).map(|i| format!("service[unit-{i}]")).collect();
+    w.ok("kb_note", json!({"system": "shop", "kind": "observation", "text": "t".repeat(150_000), "basis": "b".repeat(20_000), "refs": refs})).await;
     let World { fx, layer, .. } = w;
     drop(layer);
     fx.finish().await;

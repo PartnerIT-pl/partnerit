@@ -44,7 +44,12 @@ fn every_command_only_reads_and_names_its_profile_and_region() {
         assert!(REACH.resources(&[("Project".into(), bad.into())]).is_none(), "{bad:?}");
         assert!(REACH.resources(&[(bad.into(), "x".into())]).is_none(), "{bad:?}");
     }
-    assert!(REACH.resources(&(0..9).map(|i| (format!("k{i}"), "v".to_string())).collect::<Vec<_>>()).is_none());
+    // The tagging API takes at most 50 tag filters in one request (its API reference): more are asked in several requests.
+    let tags = |n: usize| (0..n).map(|i| (format!("k{i}"), "v".to_string())).collect::<Vec<_>>();
+    assert!(REACH.resources(&tags(50)).is_some());
+    assert!(REACH.resources(&tags(51)).is_none());
+    let chunks: Vec<usize> = aws::tag_chunks(&tags(120)).map(<[_]>::len).collect();
+    assert_eq!(chunks, [50, 50, 20], "a scope of 120 tags is read in three requests");
 }
 
 const CONFIG: &str = "\

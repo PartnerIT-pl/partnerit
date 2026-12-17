@@ -811,8 +811,7 @@ reason) and `kb_add_host` (address and port, optional machine name and system, w
 notes, facts and issues for it in the same conversation. What an agent in a workspace adds is in that workspace. `kb_add_host` also places a known host in a system. You are
 not asked, but told: a notification, the count on Systems until you open the view, and a record in the audit log; the
 Systems view shows which agent added the entry, when and why. An agent cannot rename or delete a system, delete or merge
-hosts, or take a host out of a system. When a similar system or host exists the tool refuses and lists it, and one conversation can add at most 10
-systems and 50 hosts. A host nobody has connected to, added by an agent or by you, is marked "Not connected yet". Its first connection to the same address and port
+hosts, or take a host out of a system. When a similar system or host exists the tool refuses and lists it; there is no limit on how many systems or hosts one conversation adds. A host nobody has connected to, added by an agent or by you, is marked "Not connected yet". Its first connection to the same address and port
 completes the same record with the host key or certificate, so its notes stay; that connection still asks you about the
 unknown key as always. When a machine with another name answers at the address, it becomes a host of its own and the
 added one keeps waiting.

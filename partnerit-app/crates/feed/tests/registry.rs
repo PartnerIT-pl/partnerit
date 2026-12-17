@@ -251,8 +251,8 @@ fn an_added_host_is_sent_without_fingerprints_and_gets_them_at_its_first_connect
     let dir = tempfile::tempdir().unwrap();
     let r = Arc::new(Registry::open(&dir.path().join("systems")).unwrap());
     let agent = "claude:conv-example";
-    let partnerit_systems::SystemAddition::Created(s) = r.create_system_by_agent("Shop", "shop", None, agent, "A reason that stays here.", false, 10).unwrap() else { panic!() };
-    let partnerit_systems::HostAddition::Created(h) = r.add_host_by_agent("web01.example.test", 22, None, agent, "A reason that stays here.", false, 50).unwrap() else { panic!() };
+    let partnerit_systems::SystemAddition::Created(s) = r.create_system_by_agent("Shop", "shop", None, agent, "A reason that stays here.", false).unwrap() else { panic!() };
+    let partnerit_systems::HostAddition::Created(h) = r.add_host_by_agent("web01.example.test", 22, None, agent, "A reason that stays here.", false).unwrap() else { panic!() };
     r.assign(&h.id, &s.id).unwrap();
     let fp = Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", FP).unwrap();
     r.observe(&Evidence::new("web01.example.test", 22, Some("web01"), vec![fp])).unwrap();

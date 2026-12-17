@@ -158,7 +158,7 @@ const s = scopeOf({
   namespaces: ['shop', 'Bad Name', 'a'.repeat(64), ...Array.from({ length: 40 }, (_, i) => `ns-${String(i).padStart(2, '0')}`)], regions: ['eu-central-1', 'x'.repeat(41)],
   tags: { Project: 'shop', ['k'.repeat(129)]: 'v', ctl: 'a\nb', Secret: `Bearer ${'A'.repeat(30)}` }, token: 'must-not-be-kept', extra: { a: 1 },
 })
-check(s.namespaces.length === 32 && !s.namespaces.includes('Bad Name') && !s.namespaces.includes('a'.repeat(64)), 'a scope keeps at most 32 namespaces, each a Kubernetes name')
+check(s.namespaces.length === 41 && !s.namespaces.includes('Bad Name') && !s.namespaces.includes('a'.repeat(64)), 'a scope keeps every namespace that is a Kubernetes name, however many there are')
 check(JSON.stringify(s.regions) === '["eu-central-1"]' && JSON.stringify(s.tags) === '{"Project":"shop"}', 'a scope drops a region that is too long and a tag with a long key, a control character or a secret')
 check(!('token' in s) && !('extra' in s), 'a scope takes the named fields only')
 check(JSON.stringify(scopeOf('x')) === '{"namespaces":[],"regions":[],"tags":{}}' && JSON.stringify(scopeOf({ namespaces: 'shop' })) === '{"namespaces":[],"regions":[],"tags":{}}', 'a scope of the wrong shape is the whole record')

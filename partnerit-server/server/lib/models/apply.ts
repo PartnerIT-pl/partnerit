@@ -306,9 +306,9 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
         const documentId = clip(note?.document_id) ?? clip(p.document_id)
         if (!note || !noteId || !documentId) break
         const row: NoteRow = {
-          noteId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, documentId, kind: clip(note.kind, 32), text: clip(note.text, 8000),
-          basis: clip(note.basis, 8000), author: clip(note.author), createdAt: when(note.created_at) ?? seen,
-          refs: Array.isArray(note.refs) ? note.refs.map((r) => clip(r, 500)).filter((r) => r !== null).slice(0, 50) : [],
+          noteId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, documentId, kind: clip(note.kind, 32), text: clip(note.text, Infinity),
+          basis: clip(note.basis, Infinity), author: clip(note.author), createdAt: when(note.created_at) ?? seen,
+          refs: Array.isArray(note.refs) ? note.refs.map((r) => clip(r, Infinity)).filter((r) => r !== null) : [],
           revision: Math.max(0, int(note.revision) ?? 0), editedAt: when(note.edited_at), deletedAt: when(note.deleted_at) ?? (item.kind === 'note_deleted' ? seen : null),
         }
         if (row.deletedAt) Object.assign(row, { text: null, basis: null, refs: [] })

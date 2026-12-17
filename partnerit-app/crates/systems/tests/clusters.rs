@@ -210,7 +210,7 @@ fn an_accounts_scope_is_regions_and_tags() {
 }
 
 #[test]
-fn a_scope_has_limits_belongs_to_its_kind_and_holds_no_secret() {
+fn a_scope_belongs_to_its_kind_has_well_formed_names_and_holds_no_secret() {
     let (_d, r) = registry();
     let shop = r.create_system("Example shop", "shop", None, "user-fake").unwrap().id;
     let c = cluster(&r, &ev(SERVER, Some(UID_A), None), "c");
@@ -220,7 +220,6 @@ fn a_scope_has_limits_belongs_to_its_kind_and_holds_no_secret() {
     let region = PlacementScope { regions: vec!["eu-west-1".into()], ..Default::default() };
     let tag = |v: &str| PlacementScope { tags: [("owner".to_string(), v.to_string())].into(), ..Default::default() };
     for (host, bad) in [
-        (&c.id, PlacementScope::namespaces((0..33).map(|i| format!("ns-{i}")))),
         (&c.id, PlacementScope::namespaces(["Not_A_Namespace"])),
         (&c.id, region.clone()),
         (&a.id, PlacementScope::namespaces(["shop"])),
@@ -233,6 +232,25 @@ fn a_scope_has_limits_belongs_to_its_kind_and_holds_no_secret() {
     assert!(matches!(r.place(&h.id, &shop, &PlacementScope::default()), Err(Error::WrongKind { .. })));
     assert!(r.hosts_of(&shop).unwrap().is_empty(), "a refused placement leaves nothing behind");
     r.place(&a.id, &shop, &region).unwrap();
+}
+
+#[test]
+fn a_scope_has_no_limit_on_how_many_namespaces_regions_and_tags_it_names() {
+    let (_d, r) = registry();
+    let shop = r.create_system("Example shop", "shop", None, "user-fake").unwrap().id;
+    let c = cluster(&r, &ev(SERVER, Some(UID_A), None), "c");
+    let a = account(&r, "000000000001", "a");
+    r.place(&c.id, &shop, &PlacementScope::namespaces((0..60).map(|i| format!("ns-{i:02}")))).unwrap();
+    assert_eq!(r.host(&c.id).unwrap().scope(&shop).namespaces.len(), 60, "more than the old 32");
+    assert!(matches!(r.extend_scope(&c.id, &shop, &PlacementScope::namespaces((60..100).map(|i| format!("ns-{i:02}")))).unwrap(), ScopeChange::Extended(s) if s.namespaces.len() == 100));
+    let wide = PlacementScope {
+        regions: (1..=14).map(|i| format!("eu-west-{i}")).collect(),
+        tags: (0..30).map(|i| (format!("tag{i:02}"), format!("value-{i}"))).collect(),
+        ..Default::default()
+    };
+    r.place(&a.id, &shop, &wide).unwrap();
+    let kept = r.host(&a.id).unwrap().scope(&shop);
+    assert_eq!((kept.regions.len(), kept.tags.len()), (14, 30), "more than the old 8 and 8");
 }
 
 #[test]
@@ -274,7 +292,7 @@ fn the_functions_for_machines_neither_see_nor_change_the_other_kinds() {
     assert!(r.clones().is_empty() && r.added_duplicates(&h.id, "web.example:22").is_empty());
     // Nor does a record an agent adds by address find the cluster.
     cluster(&r, &ev("https://api.example:22", Some(UID_B), None), "node");
-    let added = r.add_host_by_agent("api.example", 22, Some("node"), "claude:fake", "seen in a config", false, 5).unwrap();
+    let added = r.add_host_by_agent("api.example", 22, Some("node"), "claude:fake", "seen in a config", false).unwrap();
     assert!(matches!(added, HostAddition::Created { .. }), "{added:?}");
     let cluster_key = Fingerprint::cluster(UID_A).unwrap();
     assert!(matches!(r.add_fingerprints(&c.id, &h.fingerprints), Err(Error::WrongKind { .. })));
@@ -292,14 +310,16 @@ fn the_functions_for_machines_neither_see_nor_change_the_other_kinds() {
 }
 
 #[test]
-fn an_agents_limit_counts_each_kind_alone() {
+fn an_agent_adds_clusters_and_accounts_without_a_limit() {
     let (_d, r) = registry();
-    let by = Adder { agent: "claude:fake", why: "the context of the repository", limit: 1 };
+    let by = Adder { agent: "claude:fake", why: "the context of the repository" };
     let ClusterAddition::Created(c) = r.add_cluster(&ev(SERVER, Some(UID_A), None), "one", None, Some(by)).unwrap() else { panic!() };
     assert_eq!(c.added_by_agent.unwrap().agent, "claude:fake");
-    assert_eq!(r.add_cluster(&ev(MOVED, Some(UID_B), None), "two", None, Some(by)).unwrap(), ClusterAddition::LimitReached);
-    let id = AccountEvidence::new(Provider::Aws, "aws", "000000000001").unwrap();
-    assert!(matches!(r.add_account(&id, "acc", Some(by)).unwrap(), AccountAddition::Created(_)));
+    assert!(matches!(r.add_cluster(&ev(MOVED, Some(UID_B), None), "two", None, Some(by)).unwrap(), ClusterAddition::Created(_)));
+    for i in 0..60u32 {
+        let id = AccountEvidence::new(Provider::Aws, "aws", &format!("{:012}", 100 + i)).unwrap();
+        assert!(matches!(r.add_account(&id, &format!("acc{i}"), Some(by)).unwrap(), AccountAddition::Created(_)), "account {i}");
+    }
 }
 
 #[test]

@@ -437,16 +437,16 @@ fn a_session_with_a_machine_outside_is_recognised_and_records_nothing() {
 fn what_an_agent_adds_starts_in_its_workspace_and_only_what_it_sees_is_compared() {
     let w = world();
     let v = w.agents.view(Some(&w.here), &[]);
-    let SystemAddition::Created(s) = v.create_system("System beside", "mine", None, "claude:c1", "found it", false, 5).unwrap() else { panic!("a similar name outside is not told") };
+    let SystemAddition::Created(s) = v.create_system("System beside", "mine", None, "claude:c1", "found it", false).unwrap() else { panic!("a similar name outside is not told") };
     assert_eq!(s.workspace.as_deref(), Some(w.here.as_str()));
-    assert!(matches!(v.create_system("System here", "mine2", None, "claude:c1", "found it", false, 5).unwrap(), SystemAddition::Similar(list) if list.len() == 1));
+    assert!(matches!(v.create_system("System here", "mine2", None, "claude:c1", "found it", false).unwrap(), SystemAddition::Similar(list) if list.len() == 1));
     // A prefix is unique within a workspace: one used by a system outside does not refuse it (and is not revealed), one used in the
     // agent's own workspace does.
-    assert!(matches!(v.create_system("Another", "beside", None, "claude:c1", "found it", false, 5).unwrap(), SystemAddition::Created(_)));
-    assert!(matches!(v.create_system("Third", "here", None, "claude:c1", "found it", false, 5), Err(Error::DuplicatePrefix(_))));
-    let HostAddition::Created(h) = v.add_host("192.0.2.3", 22, Some("other"), "claude:c1", "found it", false, 5).unwrap() else { panic!() };
+    assert!(matches!(v.create_system("Another", "beside", None, "claude:c1", "found it", false).unwrap(), SystemAddition::Created(_)));
+    assert!(matches!(v.create_system("Third", "here", None, "claude:c1", "found it", false), Err(Error::DuplicatePrefix(_))));
+    let HostAddition::Created(h) = v.add_host("192.0.2.3", 22, Some("other"), "claude:c1", "found it", false).unwrap() else { panic!() };
     assert_eq!(h.workspace.as_deref(), Some(w.here.as_str()));
-    let HostAddition::Known(shared) = v.add_host("192.0.2.2", 22, None, "claude:c1", "found it", false, 5).unwrap() else { panic!() };
+    let HostAddition::Known(shared) = v.add_host("192.0.2.2", 22, None, "claude:c1", "found it", false).unwrap() else { panic!() };
     assert_eq!(shared.systems, [w.s_here.clone()]);
 
     v.assign(&h.id, &s.id).unwrap();

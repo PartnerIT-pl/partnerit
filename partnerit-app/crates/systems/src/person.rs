@@ -4,7 +4,7 @@
 //!
 //! # Adding
 //!
-//! The checks are the agent's, without its limits. What may exist already is returned, and the person goes on with
+//! The checks are the agent's. What may exist already is returned, and the person goes on with
 //! `another`. One thing `another` cannot do: add a second host at an address a host already has, unless the machine names
 //! tell the two apart. Without them the first connection could not choose a record (rule 3 of the crate documentation),
 //! and the new one would wait for ever. A host a person added is completed by its first connection exactly like an agent's,
@@ -146,7 +146,7 @@ fn set_systems(st: &mut State, i: usize, wanted: &[String], now: &str) -> Result
 
 impl Registry {
     /// A person adds a system; no host is needed. The checks of [`Registry::create_system`]; the systems with the same or
-    /// a similar name are returned instead unless `another`. Never [`SystemAddition::LimitReached`]. The system has no
+    /// a similar name are returned instead unless `another`. The system has no
     /// [`System::added_by_agent`], and `by` is its `created_by`, as for every system a person made.
     pub fn create_system_by_person(&self, name: &str, prefix: &str, area: Option<&str>, by: &str, another: bool) -> Result<SystemAddition> {
         let name = validate_system_name(name)?;

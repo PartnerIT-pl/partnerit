@@ -289,8 +289,6 @@ pub enum SystemAddition {
     Created(System),
     /// Systems with the same or a similar name exist; nothing was created.
     Similar(Vec<System>),
-    /// The agent's conversation has added as many systems as it may; nothing was created.
-    LimitReached,
 }
 
 /// The result of [`crate::Registry::add_host_by_agent`]. Only `Created` changes the registry.
@@ -305,7 +303,6 @@ pub enum HostAddition {
     SameAddress(Vec<Host>),
     /// No host has the address, but these have the same host at another port, or the same machine name.
     Similar(Vec<Host>),
-    LimitReached,
 }
 
 pub(crate) fn short_id(uuid: &str) -> String {

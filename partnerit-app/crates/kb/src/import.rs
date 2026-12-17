@@ -27,7 +27,7 @@ use crate::collect::{definition, SecretHit};
 use crate::error::Result;
 use crate::kb::{clean_key, host_dir, line, placement_dir, Kb};
 use crate::access::{self, Writer};
-use crate::model::{check_uuid, cut, fact_slot, is_connection_collector, PERSON_AUTHOR_PREFIX, is_channel_name, AgentFact, Confidence, Fact, Note, NoteKind, Origin, Record, Subject, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_NOTE_REFS};
+use crate::model::{check_uuid, cut, fact_slot, is_connection_collector, PERSON_AUTHOR_PREFIX, is_channel_name, AgentFact, Confidence, Fact, Note, NoteKind, Origin, Record, Subject, Target, Value, MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, NOTE_ITEM_BYTES, json_bytes};
 use crate::store::{self, AGENT_FACTS, FACTS, NOTES};
 
 /// Longest command of an imported fact, in bytes.
@@ -359,8 +359,8 @@ impl Kb {
                 continue;
             }
             let basis = f.basis.trim();
-            if basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
-                reject(&mut report.agent_facts_rejected, &id, "the basis is empty or longer than 4000 bytes");
+            if basis.is_empty() || json_bytes(basis) > NOTE_ITEM_BYTES {
+                reject(&mut report.agent_facts_rejected, &id, "the basis is empty or takes more than 200000 bytes");
                 continue;
             }
             let author = f.author.trim();
@@ -480,16 +480,12 @@ impl Kb {
                 continue;
             }
             let (text, basis) = (n.text.trim(), n.basis.trim());
-            if text.is_empty() || text.len() > MAX_NOTE_BYTES || basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
-                reject(&mut report.notes_rejected, &id, "the text or the basis is empty or longer than 4000 bytes");
+            if text.is_empty() || basis.is_empty() {
+                reject(&mut report.notes_rejected, &id, "the text or the basis is empty");
                 continue;
             }
             if author.is_empty() || author.chars().count() > 100 || author.chars().any(char::is_control) {
                 reject(&mut report.notes_rejected, &id, "the author is not 1 to 100 characters without control characters");
-                continue;
-            }
-            if n.refs.len() > MAX_NOTE_REFS {
-                reject(&mut report.notes_rejected, &id, "more than 20 references");
                 continue;
             }
             let Some(created_at) = normalize_time(&n.created_at) else {
@@ -497,6 +493,10 @@ impl Kb {
                 continue;
             };
             let refs: Vec<String> = n.refs.iter().map(|r| clean_key(r)).filter(|r| !r.is_empty()).collect();
+            if crate::notes::note_bytes(text, basis, &refs) > NOTE_ITEM_BYTES {
+                reject(&mut report.notes_rejected, &id, "it takes more than 200000 bytes");
+                continue;
+            }
             if let Some(rule) = [text, basis, author].into_iter().chain(refs.iter().map(String::as_str)).find_map(|p| partnerit_secrets::scan(p).first().map(|h| h.rule().id())) {
                 // As a local note: a note with a secret is refused, never stored redacted.
                 reject(&mut report.notes_rejected, &id, &format!("it holds what looks like a secret (rule {rule})"));

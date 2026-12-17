@@ -17,7 +17,7 @@ use crate::error::{invalid, Error, Result};
 use crate::scope::Sight;
 use crate::model::{
     check_area, check_uuid, cut, fact_slot, PERSON_AUTHOR_PREFIX, AgentFact, Catalog, Confidence, Fact, Gone, Note, NoteKind, Record, Run, Subject, Target, Value, is_channel_name,
-    MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_NOTE_BYTES, MAX_TEXT_BYTES,
+    MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, NOTE_ITEM_BYTES, MAX_TEXT_BYTES, json_bytes,
 };
 use crate::store::{self, Stage, AGENT_FACTS, CHANGES, DOCUMENT, FACTS, NOTES};
 
@@ -811,8 +811,11 @@ impl Kb {
             return Err(invalid("fact value", "", "must not be empty"));
         }
         let basis = input.basis.trim();
-        if basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
-            return Err(invalid("fact basis", basis, "must say how it was learned, in 1 to 4000 bytes"));
+        if basis.is_empty() {
+            return Err(invalid("fact basis", basis, "must say how it was learned"));
+        }
+        if json_bytes(basis) > NOTE_ITEM_BYTES {
+            return Err(crate::notes::too_big("fact basis", json_bytes(basis)));
         }
         if !is_channel_name(&input.protocol) {
             return Err(invalid("fact protocol", &input.protocol, "must be a channel name: lowercase letters, digits and '-', at most 32 bytes"));
@@ -851,8 +854,11 @@ impl Kb {
             return Err(invalid("fact key", "", "must not be empty"));
         }
         let basis = input.basis.trim();
-        if basis.is_empty() || basis.len() > MAX_NOTE_BYTES {
-            return Err(invalid("fact basis", basis, "must say how it was learned, in 1 to 4000 bytes"));
+        if basis.is_empty() {
+            return Err(invalid("fact basis", basis, "must say how it was learned"));
+        }
+        if json_bytes(basis) > NOTE_ITEM_BYTES {
+            return Err(crate::notes::too_big("fact basis", json_bytes(basis)));
         }
         let label = short_text("person label", &input.label, 90)?;
         let author = format!("{PERSON_AUTHOR_PREFIX}{label}");

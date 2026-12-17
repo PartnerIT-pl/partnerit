@@ -180,7 +180,9 @@ async fn a_scope_of_an_account_only_grows() {
         (json!({"system": "shop", "account": "shop-prod", "cluster": "x", "regions": ["eu-west-1"], "how": "x"}), "usage"),
         (json!({"system": "shop", "cluster": "x", "regions": ["eu-west-1"], "how": "x"}), "usage"),
     ] {
-        w.refused("kb_set_scope", args, code).await;
+        let text = w.refused("kb_set_scope", args, code).await;
+        // A refusal says what was wrong, that nothing was changed, and what to do.
+        assert!(text.len() > 80 && text.to_lowercase().contains("nothing was") || code == "usage" && text.len() > 60, "{code}: {text}");
     }
     w.systems.create_system("Third", "third", None, "person").unwrap();
     w.refused("kb_set_scope", json!({"system": "third", "account": "shop-prod", "whole_account": true, "how": "x"}), "shared_account").await;
@@ -280,4 +282,18 @@ async fn a_held_aws_command_names_its_account() {
     let risks = partnerit_classify::cloud::cloud_risks(line, Dialect::Posix);
     assert_eq!(risks, guide.clusters(line, Dialect::Posix, None).into_iter().map(|(r, _)| r).collect::<Vec<_>>());
     let _: Value = json!(null);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scope_of_an_account_has_no_limit_on_regions_and_tags() {
+    let (w, a) = linked_account().await;
+    let regions: Vec<String> = (1..=12).map(|i| format!("ap-south-{i}")).collect();
+    let tags: serde_json::Map<String, serde_json::Value> = (0..25).map(|i| (format!("Tag{i:02}"), json!(format!("value-{i}")))).collect();
+    let r = w.ok("kb_set_scope", json!({"system": "shop", "account": a.short_id(), "regions": regions, "how": "a manifest"})).await;
+    assert!(r["systems"][0]["regions"].as_array().unwrap().len() >= 13, "{r}");
+    // Tags would narrow the scope the system has (it has regions only), so they go to a system that has none yet.
+    w.systems.create_system("Wide", "wide", None, "person").unwrap();
+    let r = w.ok("kb_set_scope", json!({"system": "wide", "account": a.short_id(), "regions": regions, "tags": tags, "how": "a manifest"})).await;
+    let scope = w.systems.host(&a.id).unwrap().scope(&w.systems.systems().into_iter().find(|s| s.prefix == "wide").unwrap().id);
+    assert_eq!((scope.regions.len(), scope.tags.len()), (12, 25), "{r}");
 }

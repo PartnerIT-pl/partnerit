@@ -354,18 +354,16 @@ impl View {
 
     /// [`Registry::create_system_by_agent`]: the new system starts in the workspace, and only systems in view count as
     /// similar. [`Error::DuplicatePrefix`] also for a prefix used outside, without saying by which system.
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_system(&self, name: &str, prefix: &str, area: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<SystemAddition> {
-        let new = NewSystem::checked(name, prefix, area, agent, why, another, limit)?;
+    pub fn create_system(&self, name: &str, prefix: &str, area: Option<&str>, agent: &str, why: &str, another: bool) -> Result<SystemAddition> {
+        let new = NewSystem::checked(name, prefix, area, agent, why, another)?;
         self.change(|st, now, _, sight| add_system_in(st, now, new, &|s| sight.system(s), self.workspace()))
     }
 
     /// [`Registry::add_host_by_agent`]: the new host starts in the workspace, and only hosts in view are compared. An address
     /// that only an outside host has makes a new record: two networks may use one private address, and the first connection
     /// tells whether it is the same machine.
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_host(&self, host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool, limit: usize) -> Result<HostAddition> {
-        let new = NewHost::checked(host, port, machine_name, agent, why, another, limit)?;
+    pub fn add_host(&self, host: &str, port: u16, machine_name: Option<&str>, agent: &str, why: &str, another: bool) -> Result<HostAddition> {
+        let new = NewHost::checked(host, port, machine_name, agent, why, another)?;
         self.change(|st, now, before, sight| {
             let show = |h: Host| sight.show(before, &h).unwrap_or(h);
             Ok(match add_host_in(st, now, new, &|h| sight.standing(before, h).is_some(), self.workspace()) {

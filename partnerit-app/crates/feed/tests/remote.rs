@@ -323,10 +323,11 @@ fn param(path: &str, name: &str) -> Option<usize> {
 
 #[test]
 fn download_pages_the_notes_until_the_total() {
-    // A server that pages notes: 1201 notes at 500 a page are three pages.
-    let (base, seen) = stand_in(Box::new(|path, _| {
+    // A server that pages notes: 1201 notes at the size of a page the download asks for (small: a note may be 200 kB).
+    let size = partnerit_sync::NOTES_MAX_PAGE as usize;
+    let (base, seen) = stand_in(Box::new(move |path, _| {
         let (page, limit) = (param(path, "notes_page").unwrap(), param(path, "notes_limit").unwrap());
-        assert_eq!(limit, 500, "{path}");
+        assert_eq!(limit, size, "{path}");
         let items: Vec<Value> = (0..1201).skip((page - 1) * limit).take(limit).map(note).collect();
         let mut d = description("Billing");
         d["notes"] = Value::Array(items);
@@ -337,7 +338,7 @@ fn download_pages_the_notes_until_the_total() {
     }));
     let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
     let d = download_system(&client, &Token, SYS).unwrap();
-    assert_eq!(seen.lock().unwrap().len(), 3, "{:?}", seen.lock().unwrap());
+    assert_eq!(seen.lock().unwrap().len(), 1201usize.div_ceil(size), "{:?}", seen.lock().unwrap());
     assert_eq!(d.notes.len(), 1201);
     assert_eq!(d.notes[0].text.as_deref(), Some("note 0"));
     assert_eq!(d.notes[1200].text.as_deref(), Some("note 1200"));
@@ -346,9 +347,10 @@ fn download_pages_the_notes_until_the_total() {
 
 #[test]
 fn download_pages_the_agents_facts_until_the_total() {
-    let (base, seen) = stand_in(Box::new(|path, _| {
+    let size = partnerit_sync::AGENT_FACTS_MAX_PAGE as usize;
+    let (base, seen) = stand_in(Box::new(move |path, _| {
         let (page, limit) = (param(path, "agent_facts_page").unwrap(), param(path, "agent_facts_limit").unwrap());
-        assert_eq!(limit, 500, "{path}");
+        assert_eq!(limit, size, "{path}");
         let items: Vec<Value> = (0..1201)
             .skip((page - 1) * limit)
             .take(limit)
@@ -363,7 +365,7 @@ fn download_pages_the_agents_facts_until_the_total() {
     }));
     let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
     let d = download_system(&client, &Token, SYS).unwrap();
-    assert_eq!(seen.lock().unwrap().len(), 3, "{:?}", seen.lock().unwrap());
+    assert_eq!(seen.lock().unwrap().len(), 1201usize.div_ceil(size), "{:?}", seen.lock().unwrap());
     assert_eq!(d.agent_facts.len(), 1201);
     assert_eq!(d.agent_facts[1200].key, "svc[s1200].role");
     assert_eq!((d.facts.items.len(), d.notes.len()), (4, 2), "the facts and the notes came once");
@@ -388,14 +390,14 @@ fn download_stops_at_the_page_cap_when_the_server_never_ends() {
     // A broken server: a full page of notes and a total that is never reached.
     let (base, seen) = stand_in(Box::new(|_, _| {
         let mut d = description("Billing");
-        d["notes"] = Value::Array((0..500).map(note).collect());
+        d["notes"] = Value::Array((0..partnerit_sync::NOTES_MAX_PAGE as usize).map(note).collect());
         d["notes_total"] = json!(u64::MAX);
         (200, d)
     }));
     let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
     let d = download_system(&client, &Token, SYS).unwrap();
     assert_eq!(seen.lock().unwrap().len() as u32, partnerit_feed::MAX_NOTE_PAGES);
-    assert_eq!(d.notes.len() as u32, 500 * partnerit_feed::MAX_NOTE_PAGES);
+    assert_eq!(d.notes.len() as u32, partnerit_sync::NOTES_MAX_PAGE * partnerit_feed::MAX_NOTE_PAGES);
 }
 
 #[test]

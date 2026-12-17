@@ -56,7 +56,7 @@ async fn a_link_makes_one_record_for_one_cluster() {
     w.config("home/.kube/other.yaml", &[("prod", B)]);
     w.start();
     let c = caller();
-    let adder = Adder { agent: "claude:81", why: "found in a test", limit: 1 };
+    let adder = Adder { agent: "claude:81", why: "found in a test" };
     let first = w.layer.link_context(Asker::Agent(&c), &LinkRequest { context: "prod", name: Some("shop-prod"), adder: Some(adder), ..Default::default() }).await.unwrap();
     assert!(first.created && first.identified && first.record.added_by_agent.is_some());
     let l = first.context.unwrap();

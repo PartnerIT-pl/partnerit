@@ -6,7 +6,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{what} {value:?} is not valid: {reason}")]
+    #[error("{}", invalid_text(what, value, reason))]
     Invalid { what: &'static str, value: String, reason: &'static str },
     /// A prefix is unique within one workspace ("no workspace" counts as one), not in the whole registry.
     #[error("the prefix {0:?} is already used by another system of the same workspace")]
@@ -56,4 +56,13 @@ pub enum Error {
 
 pub(crate) fn invalid(what: &'static str, value: &str, reason: &'static str) -> Error {
     Error::Invalid { what, value: value.chars().take(80).collect(), reason }
+}
+
+/// An empty value is one that is never repeated (it may be a secret), so the text leaves it out.
+fn invalid_text(what: &str, value: &str, reason: &str) -> String {
+    if value.is_empty() {
+        format!("{what} is not valid: {reason}")
+    } else {
+        format!("{what} {value:?} is not valid: {reason}")
+    }
 }

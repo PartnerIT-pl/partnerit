@@ -22,15 +22,7 @@ use serde_json::{json, Map, Value};
 
 use crate::layer::{clean, host_label, KnowledgeLayer};
 use crate::reader::{granted, granted_refusal, granted_text};
-use crate::tools::{author_of, fail, output, str_arg, system_list};
-
-/// Most systems and hosts one conversation may add. A conversation explores one system or a few, so ten leaves room for
-/// an inventory of a small company; a hypervisor or a monitoring panel lists dozens of machines, and fifty is also the
-/// number of hosts `kb_system` shows of one system. A loop is stopped while a person can still clean up by hand. The
-/// registry counts the records that name the conversation, so neither a restart nor a new session of the same
-/// conversation starts again at zero.
-pub const MAX_SYSTEMS_PER_CONVERSATION: usize = 10;
-pub const MAX_HOSTS_PER_CONVERSATION: usize = 50;
+use crate::tools::{author_of, fail, output, registry_failure, str_arg, system_list};
 
 /// Most candidates a refusal lists.
 const CANDIDATES_SHOWN: usize = 20;
@@ -92,16 +84,16 @@ impl KnowledgeLayer {
         if let Some(g) = str_arg(&a, "area").filter(|g| !view.has_area(g)) {
             return Err(fail("unknown_area", format!("There is no group {:?} that is wholly in your workspace. Nothing was created. Leave `area` out; the user groups systems in the window.", clean(&g.chars().take(80).collect::<String>()))));
         }
-        let added = view.create_system(name, prefix, str_arg(&a, "area"), &agent, why, another, MAX_SYSTEMS_PER_CONVERSATION).map_err(|e| match e {
+        let added = view.create_system(name, prefix, str_arg(&a, "area"), &agent, why, another).map_err(|e| match e {
             RegistryError::DuplicatePrefix(p) => {
                 // A holder outside the workspace is not named: only that the prefix is not free.
                 let Some(holder) = view.find_system(&p).map(|s| system_list(&[s])) else {
-                    return fail("prefix_taken", "The prefix is taken. Choose another. Nothing was created.");
+                    return fail("prefix_taken", "The prefix is already used, and a prefix identifies one system only, so the system cannot be created with it. Nothing was created. Choose another prefix");
                 };
                 fail("prefix_taken", format!("The prefix {p:?} belongs to the system {holder}. Nothing was created. If that is the system you mean, use it; otherwise choose another prefix."))
             }
             RegistryError::Invalid { .. } => fail("invalid_argument", format!("{e}. Nothing was created.")),
-            e => fail("registry_error", e.to_string()),
+            e => fail("registry_error", registry_failure(&e)),
         })?;
         let s = match added {
             SystemAddition::Created(s) => s,
@@ -112,12 +104,6 @@ impl KnowledgeLayer {
                         "Nothing was created: systems with the same or a similar name exist: {}. Read them with kb_system. If one of them is the system you mean, use its prefix. If yours is a different system, repeat the call with `another_system` true. When you cannot tell, ask the user.",
                         system_list(&list[..list.len().min(CANDIDATES_SHOWN)])
                     ),
-                ))
-            }
-            SystemAddition::LimitReached => {
-                return Err(fail(
-                    "limit_reached",
-                    format!("This conversation has added {MAX_SYSTEMS_PER_CONVERSATION} systems, the most one conversation may add. Nothing was created. Do not retry: tell the user which systems are still missing and why they are separate systems."),
                 ))
             }
         };
@@ -169,9 +155,9 @@ impl KnowledgeLayer {
                 let port = a.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).ok_or_else(|| fail("usage", "`port` is required with `address`: the port the host is connected to, from 1 to 65535 (SSH usually 22, RDP 3389)"))?;
                 let name = str_arg(&a, "machine_name");
                 let refused = |code: &str, text: String| Err(fail(code, format!("Nothing was added. {text}")));
-                match view.add_host(address, port, name, &agent, how, another, MAX_HOSTS_PER_CONVERSATION).map_err(|e| match e {
+                match view.add_host(address, port, name, &agent, how, another).map_err(|e| match e {
                     RegistryError::Invalid { .. } => fail("invalid_argument", format!("{e}. Nothing was added.")),
-                    e => fail("registry_error", e.to_string()),
+                    e => fail("registry_error", registry_failure(&e)),
                 })? {
                     HostAddition::Created(h) => (h, true),
                     // The address is of a host the agent is only allowed to use: it cannot be placed here either.
@@ -185,9 +171,6 @@ impl KnowledgeLayer {
                     }
                     HostAddition::Similar(list) => {
                         return refused("similar_host", format!("These hosts have the same host name or IP address at another port, or the same machine name: {}. If one of them is the machine you mean, use its id (with `host` and `system` this tool places it; another port is a way in, which kb_fact records under `access.<protocol>[<port>].port`). If yours is a different machine, repeat the call with `another_host` true. When you cannot tell, ask the user.", candidates(self, &view, &list)))
-                    }
-                    HostAddition::LimitReached => {
-                        return refused("limit_reached", format!("This conversation has added {MAX_HOSTS_PER_CONVERSATION} hosts, the most one conversation may add. Do not retry: tell the user which hosts are still missing. A host is also recorded by its first connection."))
                     }
                 }
             }

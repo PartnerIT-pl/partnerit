@@ -30,11 +30,38 @@ const SYSTEM_HOSTS_SHOWN: usize = 50;
 const SEARCH_HOSTS_SHOWN: usize = 20;
 
 /// Most bytes of a tool result.
-const MAX_RESULT_BYTES: usize = 48 * 1024;
+const MAX_RESULT_BYTES: usize = 200_000;
 
 /// A tool error. The agent sees only the message, so every message starts with its code word: `code: text`.
 pub(crate) fn fail(code: &str, message: impl Into<String>) -> ToolError {
     ToolError::new(code, format!("{code}: {}", message.into()))
+}
+
+/// What a failure of the registry says to an agent, when no argument of the call explains it: the failure, whether anything
+/// was recorded, and what to do. Never a name of another workspace: the registry's own messages carry none.
+pub(crate) fn registry_failure(e: &partnerit_systems::Error) -> String {
+    use partnerit_systems::Error as E;
+    let advice = match e {
+        E::Io { .. } | E::Corrupt { .. } | E::NewerVersion { .. } | E::Locked { .. } => {
+            "This is a failure inside PartnerIT, not of your arguments, and the record may not have been saved: read it back with kb_system before you repeat the call, and tell the user when it happens again"
+        }
+        E::OutsideWorkspace => "You may use only the records of your workspace: leave it out, or ask the user",
+        _ => "kb_system and kb_targets list the records you may use; check the identifiers and repeat the call",
+    };
+    format!("{e}. The registry did not accept this call, so it recorded nothing for it unless it says otherwise. {advice}.")
+}
+
+/// The same for the knowledge base: what failed, that nothing was stored, and what to do.
+pub(crate) fn kb_failure(e: &partnerit_kb::Error) -> String {
+    use partnerit_kb::Error as E;
+    match e {
+        E::TooBig { .. } => e.to_string(),
+        E::Invalid { .. } => format!("{e}. Nothing was stored. Correct the value as the reason says and repeat the call."),
+        E::Io { .. } | E::Corrupt { .. } | E::Locked { .. } | E::LayoutConflict { .. } | E::NewerLayout { .. } => {
+            format!("{e}. This is a failure inside PartnerIT, not of your arguments, and the knowledge base may not have saved it: read it back with kb_system before you repeat the call, and tell the user when it happens again.")
+        }
+        _ => format!("{e}. Nothing was stored. kb_system and kb_search show what exists; check the identifiers and repeat the call."),
+    }
 }
 
 pub(crate) fn str_arg<'a>(a: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
@@ -54,12 +81,13 @@ fn usize_arg(a: &Map<String, Value>, k: &str, max: usize) -> Result<Option<usize
 pub(crate) fn output(v: &Value) -> ToolOutput {
     let mut s = serde_json::to_string_pretty(v).unwrap_or_default();
     if s.len() > MAX_RESULT_BYTES {
+        let total = s.len();
         let mut end = MAX_RESULT_BYTES;
         while !s.is_char_boundary(end) {
             end -= 1;
         }
         s.truncate(end);
-        s.push_str("\n…(result cut; ask for less, for example a smaller max_bytes or limit)");
+        s.push_str(&format!("\n…(result cut: the first {end} of {total} bytes are shown, the most one result holds is {MAX_RESULT_BYTES}, so the rest was not sent. Ask for less: a smaller `max_bytes` or `limit`, or name one system or host)"));
     }
     ToolOutput::text(s)
 }
@@ -140,11 +168,11 @@ impl KnowledgeLayer {
             let list = found.iter().map(|s| format!("{} ({}, workspace {}, id {})", s.prefix, clean(&s.name), view.workspace_name_of(s).unwrap_or_else(|| "none".into()), s.id)).collect::<Vec<_>>().join("; ");
             return fail("ambiguous_system", format!("{:?} names {} systems: {list}. Nothing was done. Repeat the call with the id of the one you mean.", clean(&given.chars().take(80).collect::<String>()), found.len()));
         }
-        fail("unknown_system", format!("There is no system {:?}. {}", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who, view)))
+        fail("unknown_system", format!("There is no system {:?}. {} Nothing was changed.", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who, view)))
     }
 
     pub(crate) fn unknown_host(&self, who: &partnerit_identity::ConversationId, view: &View, given: &str) -> ToolError {
-        fail("unknown_host", format!("There is no host {:?}. {}", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who, view)))
+        fail("unknown_host", format!("There is no host {:?}. {} Nothing was changed.", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who, view)))
     }
 
     pub(crate) fn find_host(&self, view: &View, h: &str) -> Option<Host> {
@@ -156,7 +184,7 @@ impl KnowledgeLayer {
     fn resolve_target(&self, who: &partnerit_identity::ConversationId, view: &View, a: &Map<String, Value>) -> Result<Resolved, ToolError> {
         let given: Vec<&str> = ["system", "host", "session"].into_iter().filter(|k| str_arg(a, k).is_some()).collect();
         if given.len() > 1 {
-            return Err(fail("usage", "give one of `system`, `host` or `session`, not several"));
+            return Err(fail("usage", "`system`, `host` and `session` each name what the call is about, and more than one was given, so the target is unclear. Nothing was done. Give one of them"));
         }
         if let Some(s) = str_arg(a, "system") {
             return match view.find_system(s) {
@@ -214,7 +242,7 @@ impl KnowledgeLayer {
                         ),
                     )),
                 },
-                Target::Area(_) => Err(fail("usage", "areas are not written by this tool")),
+                Target::Area(_) => Err(fail("usage", "This tool writes about a system or a host, and an area was named, which only the user manages. Nothing was changed. Name a system or a host")),
             };
         }
         // `system` with `host` or `session`: resolve the host without the system, then the system.
@@ -269,13 +297,13 @@ impl KnowledgeLayer {
     async fn tool_collect(&self, ctx: CallContext, a: Map<String, Value>) -> Result<ToolOutput, ToolError> {
         let collectors = match a.get("collectors") {
             None | Some(Value::Null) => None,
-            Some(Value::Array(items)) => Some(items.iter().map(|i| i.as_str().map(str::to_string).ok_or_else(|| fail("usage", "`collectors` must be a list of collector ids"))).collect::<Result<Vec<_>, _>>()?),
-            Some(_) => return Err(fail("usage", "`collectors` must be a list of collector ids")),
+            Some(Value::Array(items)) => Some(items.iter().map(|i| i.as_str().map(str::to_string).ok_or_else(|| fail("usage", "`collectors` must be a list of collector ids as text (kb_targets and kb_collect without it show them); another type was sent. Nothing was run. Send a list of text"))).collect::<Result<Vec<_>, _>>()?),
+            Some(_) => return Err(fail("usage", "`collectors` must be a list of collector ids as text (kb_targets and kb_collect without it show them); another type was sent. Nothing was run. Send a list of text")),
         };
         let refresh = match a.get("refresh") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(b)) => *b,
-            Some(_) => return Err(fail("usage", "`refresh` must be true or false")),
+            Some(_) => return Err(fail("usage", "`refresh` must be true or false, and another type was sent. Nothing was run. Send a boolean")),
         };
         if let Some(cluster) = str_arg(&a, "cluster") {
             return self.collect_for_agent(&ctx, cluster, &a, collectors, refresh).await;
@@ -326,9 +354,9 @@ impl KnowledgeLayer {
         let args = match &r.target {
             Target::System(s) => KbSystemArgs { system: Some(s.clone()), host: None, max_bytes: max },
             Target::Host(h) => KbSystemArgs { system: None, host: Some(h.clone()), max_bytes: max },
-            Target::Area(_) => return Err(fail("usage", "areas are not described by this tool")),
+            Target::Area(_) => return Err(fail("usage", "This tool describes a system or a host, and an area was named, which has no description of its own. Name a system or a host")),
         };
-        let res = partnerit_kb::kb_system(&self.kb, seen.sight(), &args).map_err(|e| fail("invalid_argument", e.to_string()))?;
+        let res = partnerit_kb::kb_system(&self.kb, seen.sight(), &args).map_err(|e| fail("invalid_argument", kb_failure(&e)))?;
         let mut v = serde_json::to_value(&res).unwrap_or_default();
         if let Some(clusters) = self.cluster_digests(&hosts, r.system.as_ref().map(|s| s.id.as_str()), &checks, &view) {
             v["clusters"] = clusters;
@@ -368,6 +396,12 @@ impl KnowledgeLayer {
                     e
                 })
                 .collect();
+            if hosts.len() > SYSTEM_HOSTS_SHOWN {
+                v["hosts_note"] = json!(format!(
+                    "`hosts` lists the first {SYSTEM_HOSTS_SHOWN} of {} hosts, so that the result stays readable; the others are not cut from the knowledge base. Call kb_system with `host` set to the id of any other host for its cores; kb_search finds the id of a host by its name or address.",
+                    hosts.len()
+                ));
+            }
             v["hosts"] = Value::Array(shown);
             v["hosts_total"] = json!(hosts.len());
         }
@@ -413,7 +447,7 @@ impl KnowledgeLayer {
             Some(h) => Some(self.find_host(&view, h).ok_or_else(|| self.unknown_host(&ctx.conversation, &view, h))?.id),
             None => None,
         };
-        let res = partnerit_kb::kb_search(&self.kb, self.seen(&view).sight(), &KbSearchArgs { query: query.to_string(), system, host, limit }).map_err(|e| fail("invalid_argument", e.to_string()))?;
+        let res = partnerit_kb::kb_search(&self.kb, self.seen(&view).sight(), &KbSearchArgs { query: query.to_string(), system, host, limit }).map_err(|e| fail("invalid_argument", kb_failure(&e)))?;
         let mut v = serde_json::to_value(&res).unwrap_or_default();
         // The cores the hosts of the hits are reached from (the first hosts only).
         let mut seen: Vec<&str> = Vec::new();
@@ -430,6 +464,12 @@ impl KnowledgeLayer {
                 reach.insert(id.to_string(), e);
             }
         }
+        let hit_hosts = res.hits.iter().filter_map(|h| h.host_id.as_deref()).collect::<std::collections::BTreeSet<_>>().len();
+        if hit_hosts > SEARCH_HOSTS_SHOWN {
+            v["hosts_note"] = json!(format!(
+                "`hosts_reachable_from` covers the first {SEARCH_HOSTS_SHOWN} of the {hit_hosts} hosts in the hits, so that the result stays readable. Call kb_system with `host` set to the id of any other host for its cores."
+            ));
+        }
         if !reach.is_empty() {
             v["hosts_reachable_from"] = Value::Object(reach);
         }
@@ -445,12 +485,12 @@ impl KnowledgeLayer {
             Some("conclusion") => NoteKind::Conclusion,
             _ => return Err(fail("usage", "`kind` must be \"observation\" (something you saw; `basis` says how) or \"conclusion\" (an inference; `basis` says what it rests on)")),
         };
-        let text = str_arg(&a, "text").ok_or_else(|| fail("usage", "parameter `text` is required"))?;
+        let text = str_arg(&a, "text").ok_or_else(|| fail("usage", "parameter `text` is required: the note itself, in your own words. Nothing was stored"))?;
         let basis = str_arg(&a, "basis").ok_or_else(|| fail("usage", "parameter `basis` is required: how you saw it, or what the conclusion rests on"))?;
         let refs: Vec<String> = match a.get("refs") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-            Some(_) => return Err(fail("usage", "`refs` must be a list of fact keys")),
+            Some(_) => return Err(fail("usage", "`refs` must be a list of fact keys as text, for example [\"service[nginx]\"]; another type was sent. Nothing was stored. Send a list of text or leave `refs` out")),
         };
         // The secret check comes before anything else looks at the text.
         for (field, t) in [("text", text), ("basis", basis)].into_iter().chain(refs.iter().map(|r| ("refs", r.as_str()))) {
@@ -463,7 +503,7 @@ impl KnowledgeLayer {
         let args = KbNoteArgs { system: system.clone(), host: host.clone(), area: None, kind, text: text.to_string(), basis: basis.to_string(), refs };
         let res = partnerit_kb::kb_note(&self.kb, &args, &author).map_err(|e| match e {
             partnerit_kb::Error::SecretInNote { rule } => fail("secret_refused", format!("the note contains what looks like a secret (rule {rule}). Nothing was stored.")),
-            e => fail("invalid_argument", e.to_string()),
+            e => fail("invalid_argument", kb_failure(&e)),
         })?;
         // The document carries the notes below the facts.
         // A placed note changes the document of its system and the host's, which groups its notes by system.
@@ -572,7 +612,7 @@ impl KnowledgeLayer {
         };
         let out = self.kb.add_agent_fact(&host.id, system.as_ref().map(|s| s.id.as_str()), &input).map_err(|e| match e {
             partnerit_kb::Error::SecretInFact { rule } => fail("secret_refused", format!("the fact contains what looks like a secret (rule {rule}). Nothing was stored.")),
-            e => fail("invalid_argument", e.to_string()),
+            e => fail("invalid_argument", kb_failure(&e)),
         })?;
         let conflict = out.conflict();
         if !out.unchanged {
@@ -737,7 +777,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
                 "session": {"type": "string", "description": SESSION},
                 "protocol": {"type": "string", "description": PROTOCOL},
                 "kind": {"type": "string", "enum": ["observation", "conclusion"]},
-                "text": {"type": "string", "description": "The note, at most 4000 bytes"},
+                "text": {"type": "string", "description": "The note: any length that fits one synchronisation item together with `basis` and `refs` (200000 bytes in all)"},
                 "basis": {"type": "string", "description": "How it was seen, or what the conclusion rests on"},
                 "refs": {"type": "array", "items": {"type": "string"}, "description": "Fact keys the note refers to (optional)"},
             }),
@@ -770,7 +810,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     reg(
         "kb_add_system",
         ToolReach::Registry,
-        "Create a system (a named group of hosts with its own notes and issues) in the registry, when you found one that is not there. Look first: kb_system with an unknown name lists the systems there are, kb_search finds names. It works at once: kb_add_host, kb_note, kb_fact and bd accept the new prefix in the same conversation, and nobody has to connect first. The user is not asked but notified, and can rename or delete it. When a system with the same or a similar name exists, the call is refused with `similar_system` and the candidates: use the one you mean, or repeat with `another_system` true when yours is a different one. Ask the user instead when you do not know where one system ends and the next begins, or what it is called. At most 10 systems per conversation. Never put a secret in any argument.",
+        "Create a system (a named group of hosts with its own notes and issues) in the registry, when you found one that is not there. Look first: kb_system with an unknown name lists the systems there are, kb_search finds names. It works at once: kb_add_host, kb_note, kb_fact and bd accept the new prefix in the same conversation, and nobody has to connect first. The user is not asked but notified, and can rename or delete it. When a system with the same or a similar name exists, the call is refused with `similar_system` and the candidates: use the one you mean, or repeat with `another_system` true when yours is a different one. Ask the user instead when you do not know where one system ends and the next begins, or what it is called. Never put a secret in any argument.",
         obj(
             json!({
                 "name": {"type": "string", "description": "The name for people, for example \"Web shop\" (at most 100 characters)"},
@@ -787,7 +827,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     reg(
         "kb_add_host",
         ToolReach::Registry,
-        "Add a host you found (in an inventory, a configuration, a monitoring panel, the user's words) to the registry without connecting to it, and place it in a system; or place a known host in a system (`host` and `system`). Notes, facts and issues about it work at once. The host is marked as not connected yet until the first connection to exactly this address and port, which completes the record with the host key or certificate; that connection still asks the user about the key. An address the registry has returns that host, not a second record. Hosts that may be the same machine are listed in a refusal (`similar_host`, `host_ambiguous`, `address_in_use`): use one of them, or repeat with `another_host` true when yours is another machine. The user is notified. Do not scan for hosts: add what you read or were told, and only a host you are sure exists, because a host record cannot be deleted, by the user either. There is no tool to take a host out of a system: ask the user. At most 50 hosts per conversation. Never put a secret in any argument.",
+        "Add a host you found (in an inventory, a configuration, a monitoring panel, the user's words) to the registry without connecting to it, and place it in a system; or place a known host in a system (`host` and `system`). Notes, facts and issues about it work at once. The host is marked as not connected yet until the first connection to exactly this address and port, which completes the record with the host key or certificate; that connection still asks the user about the key. An address the registry has returns that host, not a second record. Hosts that may be the same machine are listed in a refusal (`similar_host`, `host_ambiguous`, `address_in_use`): use one of them, or repeat with `another_host` true when yours is another machine. The user is notified. Do not scan for hosts: add what you read or were told, and only a host you are sure exists, because a host record cannot be deleted, by the user either. There is no tool to take a host out of a system: ask the user. Never put a secret in any argument.",
         obj(
             json!({
                 "address": {"type": "string", "description": "The host name or IP address a connection would use, without account, port or scheme, for example web01.example.com"},
@@ -814,14 +854,14 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     reg(
         "kb_add_cluster",
         ToolReach::Connects,
-        "Link a kubectl context of this core to its Kubernetes cluster, when your work needs the cluster and kb_targets lists the context as not linked. The core asks the cluster who it is (its version, the id of the namespace kube-system, the public certificate, your account's name; nothing else is read), finds its record or creates one, and, with `system` and `namespaces`, says which part of it belongs to a system. The user is not asked but notified. Refused, with nothing recorded: `cluster_rebuilt` and `cluster_ambiguous` (PartnerIT cannot tell whether it is a known cluster: only the user decides that, in PartnerIT; ask them and do not retry), `login_expired` and `needs_person` (the user has to log in), `unreachable`, `unknown_context`, `context_ambiguous` (give `kubeconfig` too), `namespaces_required`, `limit_reached` (at most 50 clusters per conversation). Link only contexts your work needs, never all of them, and never create a kubeconfig. Never put a secret in any argument.",
+        "Link a kubectl context of this core to its Kubernetes cluster, when your work needs the cluster and kb_targets lists the context as not linked. The core asks the cluster who it is (its version, the id of the namespace kube-system, the public certificate, your account's name; nothing else is read), finds its record or creates one, and, with `system` and `namespaces`, says which part of it belongs to a system. The user is not asked but notified. Refused, with nothing recorded: `cluster_rebuilt` and `cluster_ambiguous` (PartnerIT cannot tell whether it is a known cluster: only the user decides that, in PartnerIT; ask them and do not retry), `login_expired` and `needs_person` (the user has to log in), `unreachable`, `unknown_context`, `context_ambiguous` (give `kubeconfig` too), `namespaces_required`. Link only contexts your work needs, never all of them, and never create a kubeconfig. Never put a secret in any argument.",
         obj(
             json!({
                 "context": {"type": "string", "description": "The name of the context, as kb_targets lists it"},
                 "kubeconfig": {"type": "string", "description": "Its file, absolute or ~/..., when several files have a context of this name or the file is not one the core searches. Optional"},
                 "name": {"type": "string", "description": "The cluster's name for people, for example prod-eu. Used only for a cluster that is new; default: the context's name"},
                 "system": {"type": "string", "description": "The prefix or id of a system that has a part of the cluster. Optional"},
-                "namespaces": {"type": "array", "items": {"type": "string"}, "description": "The namespaces that belong to `system` (at most 32)"},
+                "namespaces": {"type": "array", "items": {"type": "string"}, "description": "The namespaces that belong to `system`"},
                 "whole_cluster": {"type": "boolean", "description": "Instead of `namespaces`: the cluster serves only this system. Only the user can narrow it later"},
                 "how": {"type": "string", "description": "Where you found the cluster, or how you know that the namespaces belong to the system, one line (at most 500 characters); shown to the user"},
             }),
@@ -839,10 +879,10 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
                 "system": {"type": "string", "description": "The system's prefix or id"},
                 "cluster": {"type": "string", "description": "The cluster's name as kb_targets shows it, its id or short id. Instead: `account`"},
                 "account": {"type": "string", "description": "Instead of `cluster`: the account's name as kb_targets shows it, its id or short id"},
-                "regions": {"type": "array", "items": {"type": "string"}, "description": "With `account`: the regions that belong to the system, for example eu-central-1 (at most 8)"},
-                "tags": {"type": "object", "additionalProperties": {"type": "string"}, "description": "With `account`: a resource belongs to the system when it has all these tags (at most 8). Only when the account is placed"},
+                "regions": {"type": "array", "items": {"type": "string"}, "description": "With `account`: the regions that belong to the system, for example eu-central-1"},
+                "tags": {"type": "object", "additionalProperties": {"type": "string"}, "description": "With `account`: a resource belongs to the system when it has all these tags. Only when the account is placed"},
                 "whole_account": {"type": "boolean", "description": "Instead of `regions` and `tags`, for an account that belongs to no other system: all of it serves this system"},
-                "namespaces": {"type": "array", "items": {"type": "string"}, "description": "The namespaces to add (a system has at most 32 in one cluster)"},
+                "namespaces": {"type": "array", "items": {"type": "string"}, "description": "The namespaces to add"},
                 "whole_cluster": {"type": "boolean", "description": "Instead of `namespaces`, for a cluster that belongs to no other system: all of it serves this system"},
                 "how": {"type": "string", "description": "How you know that they belong to the system, one line (at most 500 characters); shown to the user"},
             }),
@@ -854,15 +894,15 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
     reg(
         "kb_add_cloud_account",
         ToolReach::Connects,
-        "Link an AWS profile of this core to its account, when your work needs the account and kb_targets lists the profile under `profiles_not_linked`. The core asks AWS who the profile is (`aws sts get-caller-identity` and `aws iam list-account-aliases`: free, read-only, no keys or tokens are read or stored), finds the account's record or creates one, and, with `system` and `regions` and/or `tags`, says which part of the account belongs to a system. The user is not asked but notified. Refused, with nothing recorded: `unknown_profile` (kb_targets lists the profiles; never create one), `login_expired` (the user has to log in again, for example with `aws sso login`: never run it yourself), `needs_person` (a helper waits for the user), `unreachable`, `tool_missing`, `no_region` (give `region`), `scope_required` (name `regions` and `tags`, or `whole_account`), `limit_reached` (at most 50 accounts per conversation), `usage`. Link only profiles your work needs, and give the tags that really belong to the system; when you cannot tell, ask the user. Never put a secret in any argument.",
+        "Link an AWS profile of this core to its account, when your work needs the account and kb_targets lists the profile under `profiles_not_linked`. The core asks AWS who the profile is (`aws sts get-caller-identity` and `aws iam list-account-aliases`: free, read-only, no keys or tokens are read or stored), finds the account's record or creates one, and, with `system` and `regions` and/or `tags`, says which part of the account belongs to a system. The user is not asked but notified. Refused, with nothing recorded: `unknown_profile` (kb_targets lists the profiles; never create one), `login_expired` (the user has to log in again, for example with `aws sso login`: never run it yourself), `needs_person` (a helper waits for the user), `unreachable`, `tool_missing`, `no_region` (give `region`), `scope_required` (name `regions` and `tags`, or `whole_account`), `usage`. Link only profiles your work needs, and give the tags that really belong to the system; when you cannot tell, ask the user. Never put a secret in any argument.",
         obj(
             json!({
                 "profile": {"type": "string", "description": "The name of the profile, as kb_targets lists it"},
                 "region": {"type": "string", "description": "The region the commands use, for example eu-central-1. Optional when the profile names one"},
                 "name": {"type": "string", "description": "The account's name for people, for example shop-prod. Used only for an account that is new; default: its alias in AWS, else the profile's name"},
                 "system": {"type": "string", "description": "The prefix or id of a system that has a part of the account. Optional"},
-                "regions": {"type": "array", "items": {"type": "string"}, "description": "The regions that belong to `system` (at most 8)"},
-                "tags": {"type": "object", "additionalProperties": {"type": "string"}, "description": "A resource belongs to `system` when it has all these tags, for example {\"Project\": \"shop\"} (at most 8)"},
+                "regions": {"type": "array", "items": {"type": "string"}, "description": "The regions that belong to `system`"},
+                "tags": {"type": "object", "additionalProperties": {"type": "string"}, "description": "A resource belongs to `system` when it has all these tags, for example {\"Project\": \"shop\"}"},
                 "whole_account": {"type": "boolean", "description": "Instead of `regions` and `tags`: the account serves only this system. Only the user can narrow it later"},
                 "how": {"type": "string", "description": "Where you found the profile, or how you know that the regions and tags belong to the system, one line (at most 500 characters); shown to the user"},
             }),
@@ -887,5 +927,31 @@ mod tests {
         let a = json!({"query": format!("key {token}")}).as_object().unwrap().clone();
         let s = summarise(&a, &[]);
         assert!(!s.contains(&token) && s.contains("withheld"), "{s}");
+    }
+
+    #[test]
+    fn a_failure_of_the_registry_or_the_knowledge_base_says_what_happened_to_the_data_and_what_to_do() {
+        use partnerit_systems::Error as R;
+        let io = || std::io::Error::other("disk full");
+        for e in [R::Io { path: "registry.json".into(), source: io() }, R::OutsideWorkspace, R::UnknownSystem("x".into()), R::UnknownHost("x".into())] {
+            let t = registry_failure(&e);
+            assert!(t.len() > 100 && t.contains("recorded nothing") && (t.contains("tell the user") || t.contains("repeat the call") || t.contains("ask the user")), "{t}");
+        }
+        let kb = partnerit_kb::Error::Io { path: "notes.jsonl".into(), source: io() };
+        let t = kb_failure(&kb);
+        assert!(t.contains("not of your arguments") && t.contains("read it back") && t.contains("tell the user"), "{t}");
+        let t = kb_failure(&partnerit_kb::Error::UnknownHost("x".into()));
+        assert!(t.contains("Nothing was stored") && t.contains("repeat the call"), "{t}");
+        let t = kb_failure(&partnerit_kb::Error::Invalid { what: "fact key", value: String::new(), reason: "must not be empty" });
+        assert!(t.starts_with("fact key is not valid: must not be empty") && t.contains("Nothing was stored"), "{t}");
+    }
+
+    #[test]
+    fn a_result_over_the_ceiling_is_cut_with_the_numbers_and_the_way_to_the_rest() {
+        let big = json!({"document": "line\n".repeat(60_000)});
+        let out = output(&big);
+        let text = out.text;
+        assert!(text.len() < MAX_RESULT_BYTES + 600, "{}", text.len());
+        assert!(text.contains("(result cut: the first 200000 of ") && text.contains("the most one result holds is 200000") && text.contains("Ask for less"), "{}", &text[text.len() - 400..]);
     }
 }

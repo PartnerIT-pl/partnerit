@@ -7,8 +7,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{what} {value:?} is not valid: {reason}")]
+    #[error("{}", invalid_text(what, value, reason))]
     Invalid { what: &'static str, value: String, reason: &'static str },
+    /// A note, or the basis of a fact, that does not fit one item of the synchronisation queue.
+    #[error("the {what} takes {size} bytes as it is stored and sent, and the most is {most}: a note travels to the server in one piece of at most 256 KiB. Nothing was stored. Shorten it, or split it into several notes")]
+    TooBig { what: &'static str, size: usize, most: usize },
     #[error("unknown collector {0:?}")]
     UnknownCollector(String),
     #[error("nothing is known about host {0}")]
@@ -43,4 +46,13 @@ pub enum Error {
 
 pub(crate) fn invalid(what: &'static str, value: &str, reason: &'static str) -> Error {
     Error::Invalid { what, value: value.chars().take(80).collect(), reason }
+}
+
+/// An empty value is one that is never repeated (it may be a secret), so the text leaves it out.
+fn invalid_text(what: &str, value: &str, reason: &str) -> String {
+    if value.is_empty() {
+        format!("{what} is not valid: {reason}")
+    } else {
+        format!("{what} {value:?} is not valid: {reason}")
+    }
 }
