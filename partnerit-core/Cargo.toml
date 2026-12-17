@@ -122,7 +122,9 @@ recommends = "tigervnc-standalone-server, polkitd"
 maintainer-scripts = "packaging/debian/"
 assets = [
     ["target/release/partnerit-core", "usr/bin/", "755"],
-    ["target/release/bd-stage/**/bd", "usr/lib/partnerit-core/sidecars/bin/", "755"],
+    # Outside target/release: cargo-deb strips every ELF file it takes from there, and a stripped `bd` is not the pinned
+    # one any more: the core refuses it (checksum mismatch), so there are no issues.
+    ["target/deb-extras/bd-stage/**/bd", "usr/lib/partnerit-core/sidecars/bin/", "755"],
     ["packaging/core.toml", "etc/partnerit-core/core.toml", "644"],
     ["packaging/restart-cores.sh", "usr/lib/partnerit-core/restart-cores", "755"],
     ["packaging/jumphost.md", "usr/share/doc/partnerit-core/jumphost.md", "644"],

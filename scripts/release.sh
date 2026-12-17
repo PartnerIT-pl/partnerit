@@ -422,8 +422,8 @@ build_core() { # <os>
 
 # Copies the pinned bd of the host's target into <dir>/release, where the package metadata of partnerit-core/Cargo.toml
 # names it: release/bd-stage/bin/<triple>/bd (laid out below the private directory by the glob).
-stage_core_extras() { # <dir>
-  local dir="$1/release"
+stage_core_extras() { # <dir> [<subdirectory>, default release]
+  local dir="$1/${2:-release}"
   echo "  + stage bd in $dir"
   [ "$dry" = 0 ] || return 0
   mkdir -p "$dir/bd-stage/bin/$host_triple" || return 1
@@ -473,6 +473,24 @@ PYZIP
   fi
 }
 
+# The core refuses a `bd` that is not the pinned one, and then has no issues at all; the .deb packages up to v0.2.8 (and the
+# Arch packages made from them) carried a stripped copy. So the `bd` inside the built packages is compared with the pin.
+check_packaged_bd() {
+  local want got deb rpm inner="usr/lib/partnerit-core/sidecars/bin/$host_triple/bd"
+  [ "$dry" = 0 ] || { echo "  + compare the bd inside the packages with the pinned one"; return 0; }
+  want="$(sha256sum "$PA/sidecars/bin/$host_triple/bd" | cut -d' ' -f1)"
+  deb="$(ls -t "$OUT"/partnerit-core_*.deb | head -1)"; rpm="$(ls -t "$OUT"/partnerit-core-*.rpm | head -1)"
+  got="$(ar p "$deb" data.tar.xz | tar -xJO "./$inner" | sha256sum | cut -d' ' -f1)"
+  [ "$got" = "$want" ] || { echo "  the bd in $deb is not the pinned one ($got, expected $want)" >&2; return 1; }
+  if command -v rpm >/dev/null 2>&1; then
+    got="$(rpm -qp --dump "$rpm" 2>/dev/null | awk -v f="/$inner" '$1 == f { print $4 }')"
+    [ "$got" = "$want" ] || { echo "  the bd in $rpm is not the pinned one ($got, expected $want)" >&2; return 1; }
+  else
+    echo "  (rpm is not available: the bd in $rpm was not compared)"
+  fi
+  echo "  the bd in the packages is the pinned one"
+}
+
 # partnerit-core_<v>_<arch>.deb and partnerit-core-<v>-1.<arch>.rpm from the metadata in partnerit-core/Cargo.toml
 # (cargo-deb and cargo-generate-rpm: cargo install cargo-deb cargo-generate-rpm --locked).
 # A pre-release part is written with a tilde (0.2.0~rc.1), the way both formats sort it before 0.2.0.
@@ -488,7 +506,8 @@ build_core_packages() {
   fi
   # cargo-deb takes the binary from partnerit-core/target/release (build-core.sh put it there; the program is a member of
   # the application's workspace, so the target directory is named explicitly) and strips a copy.
-  stage_core_extras "$core/target" || return 1
+  # `bd` is staged outside target/release for it, because cargo-deb strips whatever it takes from there.
+  stage_core_extras "$core/target" deb-extras || return 1
   step_in "$core" env CARGO_TARGET_DIR="$core/target" cargo deb --no-build --deb-version "$pkgver" -o "$OUT/" || return 1
   # cargo-generate-rpm packs the file as it is: give it a stripped copy in a directory of its own.
   echo "  + strip a copy of partnerit-core into $rpmroot/release/"
@@ -498,6 +517,7 @@ build_core_packages() {
   fi
   stage_core_extras "$rpmroot" || return 1
   step_in "$core" env -u CARGO_TARGET_DIR cargo generate-rpm --target-dir "$rpmroot" --auto-req disabled -s "version = \"$pkgver\"" -o "$OUT/" || return 1
+  check_packaged_bd
 }
 
 # The server's container image for the host's platform, not pushed (the development build; the image of a release is built and

@@ -347,6 +347,17 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await waitFor('MARK_42', () => hasLine(tab1.session.term, 'MARK_42'))
     })
 
+    await step('an emoji takes two columns', async () => {
+      const s = tab1.session
+      type(s, "printf '\\360\\237\\230\\216EMOJI_%s\\n' $((6*7))\r")
+      const line = () => bufferLines(s.term).findIndex((l) => l.startsWith('\u{1F60E}EMOJI_42'))
+      await waitFor('the line with the emoji', () => line() >= 0)
+      const cells = s.term.buffer.active.getLine(line())!
+      const width = cells.getCell(0)!.getWidth()
+      const next = cells.getCell(2)!.getChars()
+      if (width !== 2 || next !== 'E') throw new Error(`the emoji is ${width} wide and column 2 holds '${next}'`)
+    })
+
     await step('panel resize reaches the shell (stty size)', async () => {
       const s = tab1.session
       const host = s.host!

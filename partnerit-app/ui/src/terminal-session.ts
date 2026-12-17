@@ -1,5 +1,6 @@
 // One terminal in the window: an xterm.js view bound to one terminal of the bundled core through the Rust side.
 import { FitAddon } from '@xterm/addon-fit'
+import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -254,8 +255,14 @@ export class TerminalSession {
       cursorBlink: !reducedMotion.matches,
       theme: currentTheme(),
       minimumContrastRatio: minimumContrast(),
+      // The width tables of Unicode are a proposed interface of xterm.js.
+      allowProposedApi: true,
     })
     this.term.loadAddon(this.fit)
+    // xterm.js counts an emoji as one column (Unicode 6) and every shell as two, so an emoji in a prompt covered the letter
+    // after it and the cursor stood one column off.
+    this.term.loadAddon(new Unicode11Addon())
+    this.term.unicode.activeVersion = '11'
     this.term.attachCustomKeyEventHandler((ev) => this.keyEvent(ev))
     markRaw(this)
   }

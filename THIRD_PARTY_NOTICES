@@ -169,8 +169,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 Drawing of the terminal
 -----------------------
-The window of partnerit-app draws its terminals with the WebGL addon of xterm.js, @xterm/addon-webgl 0.19.0
-(https://github.com/xtermjs/xterm.js).
+The window of partnerit-app draws its terminals with the WebGL addon of xterm.js, @xterm/addon-webgl 0.19.0,
+and counts the width of characters with @xterm/addon-unicode11 0.9.0 (https://github.com/xtermjs/xterm.js). Both carry the
+licence below; the copyright line of the second says 2019.
 
 -------- @xterm/addon-webgl --------
 
