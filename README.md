@@ -149,7 +149,7 @@ and a destructive command waits in Approvals.
 
 ## Status
 
-PartnerIT is in pre-release (v0.2.7). On Linux, SSH work, approvals, secret redaction, the audit log and the server
+PartnerIT is in pre-release (v0.2.8). On Linux, SSH work, approvals, secret redaction, the audit log and the server
 work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
 are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
 production servers. The PartnerIT core runs on Windows; launching agents there is in progress: Claude Code, Copilot
@@ -212,7 +212,7 @@ launch names it for Copilot (unless `COPILOT_PROVIDERS_CONFIG` is already set), 
 its models can be used with `--model <provider>/<model id>`.
 Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions; their launches pass the end-to-end runs
 with the real CLIs through the headless test driver, and "Start agent" lists them with their login state. The window's
-own end-to-end test starts Claude Code and Copilot CLI only.
+own end-to-end test starts Claude Code and Copilot CLI only; its cases for workspaces and issues use a stand-in for Claude Code.
 
 ## Protection limits
 
@@ -234,7 +234,8 @@ like the core and its terminals. A launch without working guards is visible in t
   PartnerIT's own data, your SSH configuration and your kubeconfig. PartnerIT also does not notice a connection made from
   inside a session you allowed (for example `ssh` from one server to another); a jump host set in your SSH configuration; a
   host it does not know yet (the agent connects without this question, and the host is added to the agent's workspace); a
-  VNC or plain HTTP address that belongs to a known host under another address; and the text of an earlier conversation that
+  web or directly reached VNC address that belongs to a known host under another address; a `kubectl` or `aws` command in the
+  agent's own shell for a cluster or an account of another workspace, which is at most corrected by its text; and the text of an earlier conversation that
   you resume in an agent of another workspace. An agent started without a workspace sees everything. To keep work strictly
   apart, use separate accounts or separate cores.
 - **Codex CLI's shell has no terminal.** Its `write_stdin` tool would type into a running program past the hooks, so
@@ -334,8 +335,8 @@ like the core and its terminals. A launch without working guards is visible in t
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O, also to an address you type (the host is recorded after the login): the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
 | Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); in Systems you link a context, say which namespaces belong to which system, answer whether it is production, check, collect and delete; these screens pass in the real window against k3s (`e2e-window.sh` case `cluster`); the server shows uploaded clusters read-only |
 | AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`, and you do the same and more in Systems (tried with fake data only); the server shows uploaded accounts read-only |
-| Open issues | Beads, one database per system, synchronised with the server; the view Issues (Ctrl+Shift+I) with an overview, a tree, filters by system and host, comments, changes, and "Give to an agent" | works on Linux: the agents' `bd` tool and the view are tested in the real window (`e2e-window.sh` case `issues`: create, comment, close, reopen, an agent's issue, filters by system and host, "Give to an agent"); the tree and the edit form are checked in the preview only |
-| Workspaces | groups of systems and hosts, for example of one client, one inside another; the window shows one at a time, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux: tested in the real window with an agent in a workspace and a question before an SSH connection (`e2e-window.sh` case `workspaces`); the question before RDP, VNC, web and cluster connections is not tested in the window yet. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
+| Open issues | Beads, one database per system (and one per system group, and a general one), synchronised with the server; the view Issues (Ctrl+Shift+I) with an overview, a tree, filters by system and host, comments, changes, and "Give to an agent" | works on Linux: the agents' `bd` tool and the view are tested in the real window, with a stand-in for Claude Code as the agent (`e2e-window.sh` case `issues`: create, comment, close, reopen, an agent's issue, filters by system and host, "Give to an agent"); the tree and the edit form are checked in the preview only |
+| Workspaces | groups of systems and hosts, for example of one client, one inside another; the window shows one at a time, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux: tested in the real window with a stand-in for Claude Code as the agent in a workspace, and with the question before an SSH connection (`e2e-window.sh` case `workspaces`); the question before RDP, VNC, web and cluster connections is not tested in the window yet. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
 | Interface language | English, or Polish when the system language is Polish; the server's pages follow the browser or a per-user choice | works |
@@ -775,7 +776,7 @@ container and local test pages.
 PartnerIT starts without any system. A host gets into the registry in three ways. An agent's first connection to it
 records it by the fingerprint of its SSH host key (or RDP certificate) and announces it with a notification and a count
 on Systems, never with a dialog that interrupts work. In the Systems view (Ctrl+Shift+K) you name a new system (name,
-issue prefix, system group), assign the host to an existing one, attach it to a system another station already named, or decide
+issue prefix, and optionally a system group: systems of one group share a description and an issue database), assign the host to an existing one, attach it to a system another station already named, or decide
 later. After an attach the window reports what it took from the server, what was refused and which secrets were replaced. Hosts that share a host key under different names (copies of one image) stay separate and are marked as clones.
 A Windows machine reached over both SSH and RDP is joined into one host when its collector reads the machine's own SSH
 host keys (in progress: not run on a real Windows host).
@@ -791,7 +792,7 @@ identified it.
 The third way needs no connection either: an agent that finds a system or a host (in an inventory, a configuration, a
 monitoring panel, or because you named it) adds it by itself with `kb_add_system` (name, issue prefix, optional `area`, which is the system group,
 reason) and `kb_add_host` (address and port, optional machine name and system, where it was found), and can write
-notes, facts and issues for it in the same conversation. `kb_add_host` also places a known host in a system. You are
+notes, facts and issues for it in the same conversation. What an agent in a workspace adds is in that workspace. `kb_add_host` also places a known host in a system. You are
 not asked, but told: a notification, the count on Systems until you open the view, and a record in the audit log; the
 Systems view shows which agent added the entry, when and why. An agent cannot rename or delete a system, delete or merge
 hosts, or take a host out of a system. When a similar system or host exists the tool refuses and lists it, and one conversation can add at most 10
@@ -866,28 +867,33 @@ VNC and web sessions and an agent's request for them pass the end-to-end tests a
 real window through the local core (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's
 commands (`e2e-jumphost.sh` case `direct`).
 
-Issues: the agents' `bd` tool and the view Issues run a bundled, pinned `bd` 1.3.4, with one database per system, allowed
-commands only and secrets refused. The window uploads the journals to the server, which shows them on `/issues`.
+Issues: the agents' `bd` tool and the view Issues run a bundled, pinned `bd` 1.3.4, with one database per system, one
+shared by the systems of a system group and a general one for issues of no system; allowed commands only and secrets refused. The window uploads the journals to the server, which shows them on `/issues`.
 </details>
 
 <details>
 <summary><b>Workspaces</b></summary>
 
 A workspace groups systems and hosts, for example of one client, a project or an environment, and can hold further
-workspaces. Until you make the first one (**Add workspace** in the Systems view) the window shows nothing of them.
+workspaces (up to 8 levels). Until you make the first one (**Add workspace** in the Systems view, offered once it holds a
+system or a host) the window shows nothing else of them.
 
 - **The switch** in the top bar chooses a workspace or "All". It narrows Systems, Issues, Audit and Incidents, and each of
-  these views says so in a line with **Show all**. Sessions, agents and questions are always all shown, with the name of their
+  these views says so in a line with **Show all**. Issues of a system group or of no system, and audit records without a system,
+  a host or an agent, show only under "All". Sessions, agents and questions are always all shown, with the name of their
   workspace. The number on Incidents counts every open one.
-- **A host** is in each workspace of its systems; a host without a system has a workspace of its own. Moving a system or a
-  host (the menu of its page) says first which running agents gain or lose it.
+- **A host** is in each workspace of its systems; a host without a system has a workspace of its own. Moving a system, or a
+  host that is in no system (the menu of its page), says first which running agents gain or lose it.
 - **Deleting** a workspace deletes nothing in it: its content moves one level up, and you see first what that is.
-- **An agent** is started in a workspace or in none; the choice, offered in Start agent, stays for its whole life. Its tools give it
-  only the systems, hosts, knowledge and issues of that workspace and of those inside it. Before it connects to a known host
+- **An agent** is started in a workspace or in none; the choice, offered in Start agent, stays for its whole life. Start agent
+  proposes the workspace of the switch, or of the issue's system when you give the agent an issue. Its tools give it
+  only the systems, hosts, knowledge and issues of that workspace and of those inside it; issues of a system group only when the whole
+  group is in it, and never the general ones. Display sessions are not narrowed. Before it connects to a known host
   elsewhere, you are asked on its tab and in the Sessions panel. **Allow the host** covers that host for every protocol and account until the agent
-  ends; no answer within 5 minutes refuses it. Logins and the approval of risky commands stay as they are.
-- **With a server** the workspaces are shared: everybody in the organisation sees a change. On the server's pages the knowledge
-  base, the registry, the issues, the incidents and the audit log can be filtered by workspace; nothing is changed there.
+  ends; no answer within 5 minutes refuses it. When a web session reaches a new site on such a host, your answer covers
+  only that site in that session. Logins and the approval of risky commands stay as they are.
+- **With a server** the workspaces are shared: everybody in the organisation sees a change. On the server's pages the list of
+  systems, the registry, the issues, the incidents and the audit log can be filtered by workspace; nothing is changed there.
 
 </details>
 
@@ -898,7 +904,8 @@ The terminal is the content; the rest is a thin frame: tabs and tools at the top
 a status bar with the core in use, the synchronisation state and the shortcuts. The window opens with a start screen (a
 terminal, an agent, a connection), not with a terminal. When the tabs do not all fit, a button with their number lists
 every one. The tools are New terminal, Start agent and Connect, then Approvals, Sessions, Audit, Incidents, Issues and
-Systems, with the number of what waits or is new; in a window narrower than 1440 px the last four are icons, and below 1120 px
+Systems; all but Audit and Issues show the number of what waits or is new. Once there are workspaces, their switch stands before
+Audit and keeps the name of the chosen one at every width. In a window narrower than 1440 px the last four are icons, and below 1120 px
 all of them are. Incidents is coloured only while an open one is very probably a real secret or has already reached the
 model, a host or a disk. The core in the status bar also says when another core has lost its link. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
