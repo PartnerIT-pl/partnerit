@@ -427,9 +427,16 @@
   }
 
   /* Just above the width where it becomes cards, a table of many columns takes tighter gaps to stay in its frame. */
-  @container table (62rem <= inline-size < 70rem) {
+  @container table (62rem <= inline-size < 75rem) {
     .data-table.wide :is(th, td) {
       padding-inline: var(--space-2);
+    }
+  }
+
+  /* And its column names of two words may take two lines. */
+  @container table (62rem <= inline-size < 70rem) {
+    .data-table.wide thead :is(th, a) {
+      white-space: normal;
     }
   }
 

@@ -157,6 +157,9 @@ const S3 = '33333333-3333-4333-8333-333333333333'
 const NIL = '00000000-0000-0000-0000-000000000000'
 const H = (n) => `aaaaaaaa-0000-4000-8000-0000000000${pad(n)}`
 const F = (n) => `ffffffff-0000-4000-8000-000000000${pad(n, 3)}`
+// The workspaces (made further down): a client and, inside it, its production.
+const WS_CLIENT = 'ee000000-0000-4000-8000-000000000001'
+const WS_PRODUCTION = 'ee000000-0000-4000-8000-000000000002'
 const SYSTEMS = [S1, S1, S1, S2, S2, S3]
 const hostOf = { [S1]: [H(1), H(2)], [S2]: [H(3)], [S3]: [H(4), H(5)] }
 
@@ -272,7 +275,12 @@ const auditA = auditChain(devA, [
   { ts: '2026-11-25T08:30:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', call_id: 'call-a-x', arguments_summary: `curl -H "Authorization: ${BEARER}" https://svc.example.test` } },
 ], { breakAt: 4 })
 // A record the application withheld itself (crates/feed/src/audit.rs): a stub with the reason and no data.
-const auditA2 = auditChain(devA2, workingDays('operator-a', 'w', 6, 10)).map((record, i) => (i === 20 ? { ...record, data: {}, withheld: { reason: 'oversized', bytes: 912344 } } : record))
+// Its last records are of an agent started in a workspace: the call names no system and is found through the conversation.
+const auditA2 = auditChain(devA2, [
+  ...workingDays('operator-a', 'w', 6, 10),
+  { ts: '2026-12-16T11:00:00.000Z', user: 'operator-a', conversation: 'conv-w-workspace', kind: 'agent_launch_workspace', data: { workspace: WS_PRODUCTION, name: 'Production' } },
+  { ts: '2026-12-16T11:02:00.000Z', user: 'operator-a', conversation: 'conv-w-workspace', kind: 'tool_call_finished', data: { tool: 'kb_search', call_id: 'call-w-workspace', outcome: { status: 'ok' }, duration_ms: 35, output_bytes: 512 } },
+]).map((record, i) => (i === 20 ? { ...record, data: {}, withheld: { reason: 'oversized', bytes: 912344 } } : record))
 const auditB = auditChain(devB, workingDays('operator-b', 'b', 2, 5))
 const auditOld = auditChain(devOld, workingDays('operator-b', 'r', 1, 2))
 // The core's records carry `data.context.core` (server/lib/device-labels.ts, coreOf): which core instance wrote them, where.
@@ -536,6 +544,19 @@ must(await http('DELETE', `/api/admin/users/${departed.id}`, { jar: admin, ip: '
   must(await http('POST', `/api/admin/window-keys/${laptop.id}/revoke`, { jar: manager, ip: '10.0.0.1', json: {} }), 'revoke the laptop key')
 }
 
+// ---- workspaces ----
+// Two: a client, and a smaller one inside it. The billing system is in the inner one and the shop in the outer one; the
+// other systems are in none, so the lists show both. An agent was started in the inner one: its records are found through
+// its conversation, also the call that names no system.
+// The item names its workspace in `system_id` too, as the application writes it for a server that predates workspaces.
+const workspaceMade = (id, name, parent, at) => ['workspace_created', { system_id: id, workspace_id: id, name, parent_id: parent, created_by: 'operator-a' }, at]
+await send(devA, 'registry', again(devA, 'registry', registry([
+  workspaceMade(WS_CLIENT, 'Client Aurora', null, '2026-12-16T10:30:00.000Z'),
+  workspaceMade(WS_PRODUCTION, 'Production', WS_CLIENT, '2026-12-16T10:31:00.000Z'),
+  ['system_workspace_set', { system_id: S1, workspace_id: WS_PRODUCTION }, '2026-12-16T10:32:00.000Z'],
+  ['system_workspace_set', { system_id: SHOP, workspace_id: WS_CLIENT }, '2026-12-16T10:33:00.000Z'],
+])))
+
 const state = {
   base: B,
   accounts,
@@ -543,6 +564,7 @@ const state = {
   systems: { s1: S1, s2: S2, s3: S3, s5: S5, s6: S6, unassigned: NIL, shop: SHOP, billing: BILLING },
   records: { cluster: CLUSTER, unconfirmed: DEV, account: ACCOUNT },
   hosts: { h1: H(1), h2: H(2), h3: H(3) },
+  workspaces: { client: WS_CLIENT, production: WS_PRODUCTION },
   database: DB1,
   brokenRecord: 4,
   refusedRecord: auditA.length,
