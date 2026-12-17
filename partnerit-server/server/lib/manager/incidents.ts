@@ -4,7 +4,7 @@ import { incident, syncItem } from '../../db/schema'
 import { recordInWorkspace, workspaceParam, type WorkspaceScope } from '../workspaces'
 import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
 import { iso, known, listParams, oneOf, pageOf, ParamError, text, time, timeEnd, type Query } from './params'
-import { INCIDENT_STATES } from '../models/incidents'
+import { INCIDENT_STATES, type IncidentContext } from '../models/incidents'
 import { isRecord } from '../models/util'
 
 const STATES = [...INCIDENT_STATES, 'rejected'] as const
@@ -16,7 +16,23 @@ const shownState = sql<string>`case when ${incident.rejectedRule} is not null th
 
 type Row = typeof incident.$inferSelect
 
-function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Awaited<ReturnType<typeof refNamesOf>>) {
+/**
+ * The context of an incident (what the person in the window sees around it, secret replaced by its marker). The list
+ * carries what a row needs (the tool, the subject and whether there is an excerpt); the detail also the excerpt itself
+ * and, without one, the reason. Stored values were checked when they were folded; an older shape reads as absent.
+ */
+function contextOf(row: Row, full: boolean) {
+  const c: IncidentContext = isRecord(row.context) ? row.context : {}
+  const excerpt = c.excerpt ?? null
+  return {
+    agent_tool: c.agent_tool ?? null,
+    subject: c.subject ?? null,
+    has_excerpt: excerpt !== null,
+    ...(full ? { excerpt, excerpt_missing: excerpt ? null : (c.excerpt_missing ?? null) } : {}),
+  }
+}
+
+function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Awaited<ReturnType<typeof refNamesOf>>, full = false) {
   return {
     device: who.device(row.deviceId),
     incident_id: row.incidentId,
@@ -39,6 +55,7 @@ function present(row: Row, who: Awaited<ReturnType<typeof namesOf>>, refs: Await
     occurrences: row.occurrences,
     reached: { model: row.reachModel, host: row.reachHost, disk: row.reachDisk },
     format: row.format,
+    ...contextOf(row, full),
     decided_by: row.decidedBy,
     decided_at: iso(row.decidedAt),
   }
@@ -108,7 +125,7 @@ export async function incidentDetail(scope: Scope, deviceId: string, incidentId:
   const [who, refs] = await Promise.all([namesOf(scope.db, [row.userId], [row.deviceId]), refNamesOf(scope, [row.systemRef], [row.hostRef])])
   return {
     v: 1,
-    incident: present(row, who, refs),
+    incident: present(row, who, refs, true),
     history: items.map((item) => {
       const state = isRecord(item.payload) ? item.payload.state : undefined
       const decided = isRecord(state) ? state : {}

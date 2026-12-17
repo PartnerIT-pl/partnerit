@@ -40,6 +40,12 @@ export const incident = pgTable(
     reachDisk: text('reach_disk'),
     /** The application's offline check of the secret's format: `valid`, `invalid`, `expired` or `unknown`; null from versions without it. */
     format: text('format'),
+    /**
+     * What the person in the window sees around the incident, as the application sent it and as `incidentContext`
+     * (models/incidents.ts) validated it: `{agent_tool?, subject?, excerpt?, excerpt_missing?}`. The excerpt holds the
+     * secret's marker, never the secret. Null from versions without it.
+     */
+    context: jsonb('context'),
     /** `open`, `confirmed` or `dismissed`. */
     state: text('state').notNull().default('open'),
     decidedBy: text('decided_by'),

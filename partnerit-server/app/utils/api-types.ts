@@ -33,6 +33,16 @@ export interface Page<T> {
 }
 
 // ---- incidents ----
+/** The lines around a detection, the secret replaced by its marker. `marker` counts UTF-16 code units: `text.slice(start, end)`. */
+export interface IncidentExcerpt {
+  text: string
+  marker: { start: number; end: number }
+  /** Number of the first line of `text` in the file, 1-based; null when unknown. */
+  first_line: number | null
+  cut_start: boolean
+  cut_end: boolean
+}
+
 export interface IncidentRow {
   device: Named | null
   incident_id: string
@@ -61,6 +71,16 @@ export interface IncidentRow {
    * `valid` does not mean that the credential works. Null for incidents of versions without the check.
    */
   format: 'valid' | 'invalid' | 'expired' | 'unknown' | null
+  /** The agent's tool that read or wrote the text (`Read`, `Bash`, ...); null for incidents recorded before 2026-12-17. */
+  agent_tool?: string | null
+  /** The file or the command the incident is about. */
+  subject?: { kind: 'file' | 'command'; text: string } | null
+  /** Whether the detail has an excerpt (the list says only this). */
+  has_excerpt?: boolean
+  /** Detail only. */
+  excerpt?: IncidentExcerpt | null
+  /** Detail only, without an excerpt: no_range, not_checked, nothing_read, unreliable, too_many, other; other values are possible (a later version). */
+  excerpt_missing?: string | null
   decided_by: string | null
   decided_at: string | null
 }

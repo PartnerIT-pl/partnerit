@@ -169,6 +169,10 @@ E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" f
 fg_run "${LIM[@]}" npx tsx tests/models-check.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 
+# The context of an incident (excerpt, subject, tool) through the database: intake, visibility, carry-over. Runs last: it adds its own device's items.
+fg_run "${LIM[@]}" npx tsx tests/incident-context-check.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
+
 # No scenario above may leave a stack trace in the server log (an unhandled error in a handler or a body reader).
 if grep -qE '^\s+at |Unhandled|UnhandledPromiseRejection' "$TMP/server.log"; then
   fail "the server log holds a stack trace or an unhandled error"; grep -n -B3 -A8 -E '^\s+at |Unhandled' "$TMP/server.log" | head -40

@@ -4,7 +4,7 @@
 // PASS/FAIL line per assertion and exits 1 when any failed. All names are visibly fake.
 import { foldAudit, chainState } from '../server/lib/models/audit'
 import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState } from '../server/lib/models/beads'
-import { foldIncident, type IncidentRow } from '../server/lib/models/incidents'
+import { foldIncident, incidentContext, type IncidentRow } from '../server/lib/models/incidents'
 import type { ModelItem } from '../server/lib/models/util'
 import { ParamError, integer, listParams, oneOf, time, known } from '../server/lib/manager/params'
 import { fingerprintsOf } from '../server/lib/models/registry'
@@ -118,6 +118,29 @@ check(opened?.format === null && formatOf('a value of a later version') === null
 const judged = foldIncident(undefined, item('incidents', 11, 'incident', 'inc-fake-6', record({ format: 'invalid' })))
 const judgedLater = foldIncident(judged ?? undefined, item('incidents', 12, 'incident_state', 'inc-fake-6', { incident_id: 'inc-fake-6', state: { state: 'confirmed', by: 'user-fake-2', at: '2026-12-01T09:30:00.000Z' } }))
 check(judged?.state === 'open' && judgedLater?.state === 'confirmed' && judgedLater.format === 'invalid', 'the format does not change the state, and a decision keeps it')
+
+// The context of an incident (agent_tool, subject, excerpt): bad optional fields are left out, the incident stays.
+const EXC = { text: '# notes\nFIRST=ghp_[REDACTED:github-token:1]\nend\n', marker: { start: 18, end: 43 }, first_line: 1, cut_start: false, cut_end: false }
+const ctxOf = (extra: Record<string, unknown>) => foldIncident(undefined, item('incidents', 30, 'incident', 'inc-ctx', record(extra)))
+const full = ctxOf({ agent_tool: 'Read', subject: { kind: 'file', text: '/w/notes.txt' }, excerpt: EXC })
+check(EXC.text.slice(EXC.marker.start, EXC.marker.end) === '[REDACTED:github-token:1]', 'the fixture marker selects the placeholder')
+check(JSON.stringify(full?.context) === JSON.stringify({ agent_tool: 'Read', subject: { kind: 'file', text: '/w/notes.txt' }, excerpt: EXC }), 'agent_tool, subject and excerpt are folded', JSON.stringify(full?.context))
+check(ctxOf({})?.context === null, 'an incident without the fields (recorded before them) has no context')
+check(JSON.stringify(ctxOf({ excerpt_missing: 'no_range' })?.context) === '{"excerpt_missing":"no_range"}' && ctxOf({ excerpt_missing: 'from-a-later-version' })?.context?.excerpt_missing === 'from-a-later-version', 'the reason for a missing excerpt is kept, an unknown one too')
+check(ctxOf({ excerpt: EXC, excerpt_missing: 'no_range' })?.context?.excerpt_missing === undefined, 'a reason next to an excerpt is dropped')
+const bad = (excerpt: unknown) => ctxOf({ excerpt })?.context
+check([{ ...EXC, marker: { start: 5, end: 5 } }, { ...EXC, marker: { start: -1, end: 4 } }, { ...EXC, marker: { start: 3, end: EXC.text.length + 1 } }, { ...EXC, marker: { start: 1.5, end: 4 } }, { ...EXC, marker: null }, { ...EXC, text: 'x'.repeat(4097), marker: { start: 0, end: 1 } }, { ...EXC, text: '' }, 'text', 7]
+  .every((e) => JSON.stringify(bad(e)) === '{"excerpt_missing":"other"}'), 'an excerpt with a bad marker, text or shape is left out (reason "other"), never cut')
+check(bad({ ...EXC, text: 'x'.repeat(4096), marker: { start: 4090, end: 4096 } })?.excerpt?.marker.end === 4096, 'an excerpt of exactly 4096 characters with the marker at its end is kept')
+check(bad({ ...EXC, first_line: 0 })?.excerpt?.first_line === null && bad({ ...EXC, first_line: 'x', cut_start: 'yes' })?.excerpt?.cut_start === false && bad({ ...EXC, first_line: 12, cut_end: true })?.excerpt?.first_line === 12, 'first_line and the cut flags are read defensively')
+const limits = ctxOf({ agent_tool: 'x'.repeat(201), subject: { kind: 'file', text: 'y'.repeat(501) } })
+check(limits?.context === null && limits.rule === 'text.secret.password', 'agent_tool over 200 and subject over 500 are dropped, the incident stays')
+check(ctxOf({ agent_tool: 'x'.repeat(200), subject: { kind: 'command', text: 'y'.repeat(500) } })?.context?.subject?.text.length === 500, 'the limits themselves are allowed')
+check(ctxOf({ subject: { kind: 'url', text: 'a' } })?.context === null && ctxOf({ subject: 'a', agent_tool: 7 })?.context === null, 'a subject of an unknown kind or shape and an agent_tool that is not text are dropped')
+check(incidentContext({ excerpt: null, agent_tool: 'Bash' })?.agent_tool === 'Bash', 'a null excerpt is the same as none')
+const decidedCtx = foldIncident(full ?? undefined, item('incidents', 31, 'incident_state', 'inc-ctx', { incident_id: 'inc-ctx', state: { state: 'confirmed', by: 'user-fake-2', at: '2026-12-01T09:30:00.000Z' } }))
+check(decidedCtx?.context?.excerpt?.text === EXC.text, 'a decision keeps the context')
+check(foldIncident(undefined, item('incidents', 32, 'incident', 'inc-ctx2', null, { rejectedRule: 'bearer_value' }))?.context === undefined, 'a refused incident item has no context')
 
 // ---- audit ----
 const audit = (number: number, payload: Record<string, unknown>, extra: Partial<ModelItem> = {}) => foldAudit(item('audit', number, null, null, payload, extra))

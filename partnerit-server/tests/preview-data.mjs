@@ -179,7 +179,7 @@ function incident(id, o) {
     v: 1, kind: 'incident', incident_id: id, id, who: { user: o.user, conversation: o.conversation }, where: { system: o.system, host: o.host, session: o.session },
     detected_at: o.at, route: o.route, rule: o.rule, secret_type: o.type, marker: `[REDACTED:${o.type}:1]`,
     location: { origin: { ...o.origin, call_id: `call-${id}` }, field: 'output', line: 1, offset: 4 },
-    reached: { model: o.model, host: o.reachedHost, disk: o.disk }, state: { state: 'open' }, correlation: 'fake-correlation-key', occurrences: o.occurrences, ...(o.format ? { format: o.format } : {}),
+    reached: { model: o.model, host: o.reachedHost, disk: o.disk }, state: { state: 'open' }, correlation: 'fake-correlation-key', occurrences: o.occurrences, ...(o.format ? { format: o.format } : {}), ...(o.context ?? {}),
   }
 }
 const decision = (id, state, by, at) => ({ v: 1, kind: 'incident_state', incident_id: id, state: { state, by, at } })
@@ -224,6 +224,29 @@ const incidentsA = [
   incident('inc-a-newer', {
     user: 'operator-a', conversation: 'conv-a-04', system: S1, host: H(1), session: 'sess-a-03', at: '2026-12-07T16:05:00.000Z', route: 'newer_tool', origin: { kind: 'agent_hook', tool: 'read' },
     rule: 'text.secret.newer.key', type: 'newer-key', model: 'no', reachedHost: 'yes', disk: 'no', occurrences: 1,
+  }),
+  // The context of an incident since 2026-12-17 (crates/secrets/src/evidence.rs): the lines around the detection with the secret replaced by its
+  // marker (the marker is counted in UTF-16 code units), what the agent did, and why there is no excerpt when there is none.
+  incident('inc-a-ctx-file', {
+    user: 'operator-a', conversation: 'conv-a-05', system: S1, host: H(1), session: 'sess-a-03', at: '2026-12-07T16:10:00.000Z', route: 'claude_code_tool', origin: { kind: 'agent_hook', tool: 'Read' },
+    rule: 'text.secret.github.token', type: 'github-token', model: 'yes', reachedHost: 'no', disk: 'unknown', occurrences: 1,
+    context: {
+      agent_tool: 'Read', subject: { kind: 'file', text: '/w/notes.txt' },
+      excerpt: { text: '# notes\nFIRST=ghp_[REDACTED:github-token:1]\nend\n', marker: { start: 18, end: 43 }, first_line: 1, cut_start: false, cut_end: false },
+    },
+  }),
+  incident('inc-a-ctx-command', {
+    user: 'operator-a', conversation: 'conv-a-05', system: S1, host: H(1), session: 'sess-a-03', at: '2026-12-07T16:12:00.000Z', route: 'claude_code_tool', origin: { kind: 'agent_hook', tool: 'Bash' },
+    rule: 'text.secret.password', type: 'password', model: 'yes', reachedHost: 'no', disk: 'unknown', occurrences: 1,
+    context: {
+      agent_tool: 'Bash', subject: { kind: 'command', text: 'cat /w/app.env' },
+      excerpt: { text: 'DB_HOST=db.example.test\nDB_PASSWORD=[REDACTED:password:1]\nDB_PORT=5432', marker: { start: 36, end: 57 }, first_line: 41, cut_start: true, cut_end: true },
+    },
+  }),
+  incident('inc-a-ctx-nothing', {
+    user: 'operator-a', conversation: 'conv-a-05', system: S1, host: H(1), session: 'sess-a-03', at: '2026-12-07T16:14:00.000Z', route: 'claude_code_tool', origin: { kind: 'agent_hook', tool: 'Bash' },
+    rule: 'text.secret.token', type: 'token', model: 'unknown', reachedHost: 'no', disk: 'unknown', occurrences: 1,
+    context: { agent_tool: 'Bash', subject: { kind: 'command', text: 'env' }, excerpt_missing: 'too_many' },
   }),
   { v: 1, kind: 'incident', incident_id: 'inc-a-refused', id: 'inc-a-refused', access_token: TOKEN_VALUE },
 ]

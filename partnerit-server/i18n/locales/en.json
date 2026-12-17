@@ -674,6 +674,7 @@
     "incident_confirmed": "Incident decided: real secret",
     "incident_dismissed": "Incident decided: not a leak",
     "incident_reopened": "Incident decision undone",
+    "incident_evidence_shown": "Incident excerpt viewed",
     "work_mode_changed": "Work mode changed",
     "kb_settings_changed": "Knowledge base collection settings changed",
     "system_deleted": "System deleted",

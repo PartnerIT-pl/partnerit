@@ -674,6 +674,7 @@
     "incident_confirmed": "Decyzja o incydencie: prawdziwy sekret",
     "incident_dismissed": "Decyzja o incydencie: to nie wyciek",
     "incident_reopened": "Cofnięcie decyzji o incydencie",
+    "incident_evidence_shown": "Obejrzano fragment incydentu",
     "work_mode_changed": "Zmiana trybu pracy",
     "kb_settings_changed": "Zmiana ustawień zbierania wiedzy",
     "system_deleted": "Usunięcie systemu",

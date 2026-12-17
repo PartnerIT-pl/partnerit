@@ -31,6 +31,47 @@ function stateOf(value: unknown): { state: string; by: string | null; at: Date |
   return state === 'open' ? { state, by: null, at: null } : { state, by, at }
 }
 
+export const CONTEXT_LIMITS = { agentTool: 200, subject: 500, excerpt: 4096, excerptMissing: 32 } as const
+
+export interface IncidentContext {
+  agent_tool?: string
+  subject?: { kind: 'file' | 'command'; text: string }
+  excerpt?: { text: string; marker: { start: number; end: number }; first_line: number | null; cut_start: boolean; cut_end: boolean }
+  excerpt_missing?: string
+}
+
+const bounded = (value: unknown, max: number): string | null => (typeof value === 'string' && value.length > 0 && value.length <= max ? value : null)
+
+/**
+ * The context the application sends with an incident (agent_tool, subject, excerpt, excerpt_missing), checked field by field.
+ * A field that does not fit its limits or its shape is left out, never cut (cutting would move the marker) and never a reason
+ * to refuse the incident. An excerpt that is left out for a bad shape says `excerpt_missing: "other"` unless the application
+ * gave a reason of its own. The marker is in UTF-16 code units of the excerpt text (`text.slice(start, end)`). Null when
+ * nothing is left, as for incidents of versions without these fields.
+ */
+export function incidentContext(p: Record<string, unknown>): IncidentContext | null {
+  const out: IncidentContext = {}
+  const tool = bounded(p.agent_tool, CONTEXT_LIMITS.agentTool)
+  if (tool) out.agent_tool = tool
+  if (isRecord(p.subject)) {
+    const text = bounded(p.subject.text, CONTEXT_LIMITS.subject)
+    if (text && (p.subject.kind === 'file' || p.subject.kind === 'command')) out.subject = { kind: p.subject.kind, text }
+  }
+  const missing = bounded(p.excerpt_missing, CONTEXT_LIMITS.excerptMissing)
+  if (p.excerpt !== undefined && p.excerpt !== null) {
+    const e = isRecord(p.excerpt) ? p.excerpt : {}
+    const text = bounded(e.text, CONTEXT_LIMITS.excerpt)
+    const m = isRecord(e.marker) ? e.marker : {}
+    const start = int(m.start)
+    const end = int(m.end)
+    if (text && start !== null && end !== null && start >= 0 && start < end && end <= text.length) {
+      const first = int(e.first_line)
+      out.excerpt = { text, marker: { start, end }, first_line: first !== null && first >= 1 ? first : null, cut_start: e.cut_start === true, cut_end: e.cut_end === true }
+    } else out.excerpt_missing = missing ?? 'other'
+  } else if (missing) out.excerpt_missing = missing
+  return Object.keys(out).length > 0 ? out : null
+}
+
 const reach = (reached: unknown, name: string) => (isRecord(reached) ? clip(reached[name], 16) : null)
 
 /** The row after `item`; `previous` is the stored row of the same incident, if any. Null when there is nothing to store. */
@@ -71,6 +112,7 @@ export function foldIncident(previous: IncidentRow | undefined, item: ModelItem)
       reachHost: reach(p.reached, 'host'),
       reachDisk: reach(p.reached, 'disk'),
       format: formatOf(p.format),
+      context: incidentContext(p),
       rejectedRule: null,
     })
   }
