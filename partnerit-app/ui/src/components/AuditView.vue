@@ -642,7 +642,7 @@ onBeforeUnmount(() => {
 
     <div
       ref="scroller"
-      class="table-region"
+      class="table-region table-region-roomy"
       tabindex="0"
       role="region"
       :aria-label="t('audit.tableLabel')"

@@ -15,7 +15,8 @@
 
 .kb-layout {
   display: grid;
-  grid-template-columns: minmax(15rem, 20rem) minmax(0, 1fr);
+  /* Names in the list get more room in a wide window. */
+  grid-template-columns: clamp(15rem, 22%, 26rem) minmax(0, 1fr);
   flex: 1 1 auto;
   min-block-size: 12rem;
   margin-inline: calc(-1 * var(--space-4));
@@ -285,20 +286,19 @@
   justify-content: flex-end;
 }
 
-/* One column for the whole page, so the parts, their buttons and the messages end on one line; text in it keeps its
-   measure. */
+/* The parts of the page, their buttons and the messages take the pane's whole width and end on one line; running text
+   in them keeps its measure. */
 .kb-detail > :not(.kb-back) {
   box-sizing: border-box;
   inline-size: 100%;
-  max-inline-size: 64rem;
 }
 
 .kb-detail > .message > :is(span, .stack) {
   max-inline-size: var(--measure);
 }
 
-/* The empty view: a sentence of the window's whole width does not read. */
-.kb-view > .empty-state > .field-hint {
+/* An empty view or part: a sentence of the window's whole width does not read. */
+.kb-view .empty-state > .field-hint {
   max-inline-size: var(--measure);
   text-wrap: balance;
 }
@@ -512,8 +512,12 @@ details.kb-collector-groups > .kb-collectors {
 }
 
 .kb-doc {
-  max-inline-size: 60rem;
   line-height: var(--leading, 1.5);
+}
+
+/* The text of a description keeps a readable line; its tables and blocks of code take the width. */
+.kb-doc > :not(.kb-table-wrap, .kb-source, pre) {
+  max-inline-size: 60rem;
 }
 
 .kb-doc h4,
@@ -992,6 +996,9 @@ details.kb-collector-groups > .kb-collectors {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+
+.kb-settings :is(.field-hint, .message) {
   max-inline-size: 48rem;
 }
 
@@ -1011,10 +1018,12 @@ details.kb-collector-groups > .kb-collectors {
   font-weight: var(--weight-strong);
 }
 
+/* In a wide window the collectors stand in columns, read row by row. */
 .kb-collectors {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(26rem, 100%), 1fr));
+  gap: var(--space-2) var(--space-5);
+  align-items: start;
 }
 
 .kb-collectors > legend {
@@ -1349,6 +1358,13 @@ details.kb-collector-groups > .kb-collectors {
   align-items: flex-start;
   justify-content: space-between;
   padding-block: var(--space-2);
+}
+
+/* The actions stand at the far end: the row under the pointer says which name they belong to. */
+@media (hover: hover) {
+  .access-entry:hover {
+    background: var(--surface-2);
+  }
 }
 
 .access-entry + .access-entry {

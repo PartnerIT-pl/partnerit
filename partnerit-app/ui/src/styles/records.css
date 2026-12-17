@@ -84,9 +84,60 @@
 
 /* ---- audit: the rows */
 
-/* On a wide screen the outcome stays near the record it belongs to. */
-.audit-table {
-  max-inline-size: 100rem;
+/* The columns have fixed widths, so they do not move while further records load. Each is as wide as its longest content
+   once the window has the room (about 1900 px): the date with the time, an agent with its conversation's id, a server's
+   whole name, the longest name of an event in either language. In a narrower window the names of events give way first,
+   then the times, the agents and the servers, down to what still reads on two or three lines. The details take the rest. */
+@supports (container-type: inline-size) {
+  @container table (width >= 50em) {
+    :root:not(.no-enhance) .audit-table {
+      table-layout: fixed;
+    }
+
+    :root:not(.no-enhance) .audit-table th {
+      box-sizing: border-box;
+    }
+
+    /* No single character or word left alone on a last line. */
+    :root:not(.no-enhance) .audit-table td {
+      text-wrap: pretty;
+    }
+
+    :root:not(.no-enhance) .audit-table .cell-fixed,
+    :root:not(.no-enhance) .audit-table .place-whole {
+      white-space: normal;
+    }
+
+    :root:not(.no-enhance) .audit-table th:nth-child(1) {
+      inline-size: clamp(6.75rem, 12.5cqi, 12.75rem);
+    }
+
+    :root:not(.no-enhance) .audit-table th:nth-child(2) {
+      inline-size: clamp(7rem, 12cqi, 11rem);
+    }
+
+    :root:not(.no-enhance) .audit-table th:nth-child(3) {
+      inline-size: clamp(10.5rem, 14cqi, 12.25rem);
+    }
+
+    :root:not(.no-enhance) .audit-table th:nth-child(4) {
+      inline-size: clamp(11.5rem, 33cqi - 8.75rem, 30.5rem);
+    }
+
+    :root:not(.no-enhance) .audit-table th:nth-child(6) {
+      inline-size: 8.75rem;
+    }
+  }
+}
+
+/* The arrow stays with the first line of a name that takes several. */
+.audit-table .row-toggle {
+  align-items: flex-start;
+}
+
+.audit-table .row-toggle > .icon {
+  flex: none;
+  margin-block-start: calc((1lh - 1em) / 2);
 }
 
 .audit-place {
@@ -153,12 +204,12 @@
   align-items: start;
 }
 
-/* Beside each other while the sentence keeps a readable width, else under it. On a wide screen the decision stays near its
-   sentence instead of moving to the far edge. */
+/* Beside each other while the sentence keeps a readable width, else under it. The decision ends where the heading's
+   buttons do, and the sentence has all the room before it; every decision starts on one line down the list. */
 @supports (container-type: inline-size) {
   @container table (width >= 60em) {
     :root:not(.no-enhance) .incident-row {
-      grid-template-columns: minmax(0, 46rem) minmax(20rem, 28rem);
+      grid-template-columns: minmax(0, 1fr) clamp(20rem, 33cqi, 32rem);
     }
   }
 }
