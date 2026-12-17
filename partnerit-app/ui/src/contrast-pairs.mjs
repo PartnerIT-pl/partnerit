@@ -19,6 +19,8 @@ export const PAIRS = [
   ['text-muted', 'surface-3', TEXT, 'secondary text on hovered controls'],
   ['accent', 'surface-3', TEXT, 'the list of tabs in the strip, when a tab out of view asks'],
   ['text-muted', 'term-bg', TEXT, 'secondary text in the bars of a terminal panel'],
+  ['text', 'border', TEXT, 'a menu entry over the shade that says the menu goes on'],
+  ['text-muted', 'border', TEXT, 'the keys of such an entry'],
   ['accent', 'bg', TEXT, 'accent text on the window'],
   ['accent', 'surface', TEXT, 'accent text and row toggles on panels and tables'],
   ['accent', 'surface-2', TEXT, 'accent text on quiet bands'],

@@ -992,8 +992,8 @@
   background:
     linear-gradient(var(--surface) 40%, transparent) top / 100% 2.5rem no-repeat local,
     linear-gradient(transparent, var(--surface) 60%) bottom / 100% 2.5rem no-repeat local,
-    linear-gradient(var(--border-strong), transparent) top / 100% 0.5rem no-repeat scroll,
-    linear-gradient(transparent, var(--border-strong)) bottom / 100% 0.5rem no-repeat scroll,
+    linear-gradient(var(--border) 30%, transparent) top / 100% 1.25rem no-repeat scroll,
+    linear-gradient(transparent, var(--border) 70%) bottom / 100% 1.25rem no-repeat scroll,
     var(--surface);
 }
 
