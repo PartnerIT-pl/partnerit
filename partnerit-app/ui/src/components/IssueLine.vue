@@ -5,7 +5,7 @@
 // issue.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { hostWord, markOf, placeWord, priorityMark, priorityWord, stateWord, typeWord } from '../issue-text'
+import { actorWord, hostWord, markOf, placeWord, priorityMark, priorityWord, stateWord, typeWord } from '../issue-text'
 import type { IssueRow } from '../issues-api'
 import { cliWords } from '../who-text'
 import CliMark from './ui/CliMark.vue'
@@ -31,7 +31,7 @@ const waits = computed(() => (props.issue.status === 'closed' ? [] : props.issue
       <span v-if="!noHost && issue.host"><Icon name="server" />{{ hostWord(issue.host) }}</span>
       <span v-if="issue.issue_type !== 'task'">{{ typeWord(t, te, issue.issue_type) }}</span>
       <span v-if="waits.length" data-testid="issue-waits">{{ t('issues.row.waits', { ids: waits.slice(0, 2).join(', ') }) }}<template v-if="waits.length > 2">{{ ' ' }}{{ t('issues.row.waitsMore', { n: waits.length - 2 }) }}</template></span>
-      <span v-if="issue.status === 'in_progress' && issue.assignee" data-testid="issue-assignee">{{ issue.assignee.name }}</span>
+      <span v-if="issue.status === 'in_progress' && issue.assignee" data-testid="issue-assignee">{{ actorWord(t, te, issue.assignee) }}</span>
       <span v-if="agent" data-testid="issue-by-agent"><CliMark v-if="cli" :cli="cli" /><Icon v-else name="agent" />{{ t('issues.row.byAgent', { agent: agent.cli ? cliWords(t, te, agent.cli) : t('person.agentUnknown') }) }}</span>
     </span>
   </span>
