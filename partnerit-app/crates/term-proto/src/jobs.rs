@@ -213,7 +213,7 @@ impl TermSession {
     /// Port of `job_owned`/`require_job_owned`: refuses with code 10 unless `<id>.wl` names `owner`.
     async fn require_job_owned(&self, lock: &crate::session::Locked<'_>, owner: &ConversationId, id: &str) -> Result<(), TermError> {
         if !valid_job_id(id) {
-            return Err(TermError::Usage(format!("bad job id: '{id}'")));
+            return Err(TermError::Usage(format!("`job` is '{id}', but a job id looks like job- and hexadecimal digits (as tmux_ssh_start returned it): jobs are looked up by id on the server. Nothing was done. Take the id from tmux_ssh_jobs.")));
         }
         let p = self.exec_internal(lock, &fill(OWNED_TPL, &self.cfg.jobs_dir, &[("@ID@", id)])).await?;
         if first_line(&p.output) == owner.as_str() {
@@ -226,7 +226,7 @@ impl TermSession {
     /// Port of `cmd_start`: starts `cmd` in the background and returns the job id.
     pub async fn job_start(&self, owner: &ConversationId, cmd: &str, force: bool) -> Result<String, TermError> {
         if cmd.trim().is_empty() {
-            return Err(TermError::Usage("start needs a command".into()));
+            return Err(TermError::Usage("`command` is empty: start needs a command to run in the background. Nothing was started. Give the command line.".into()));
         }
         self.cfg.pre_send.check(&crate::error::SendRequest { kind: SendKind::Start, text: cmd, force }).map_err(|reason| {
             self.cfg.observer.event(&SessionEvent::Refused { reason: &reason });
@@ -235,7 +235,7 @@ impl TermSession {
         let b64 = payload(cmd);
         if b64.len() > MAX_B64 {
             return Err(TermError::Usage(format!(
-                "the command is too long to send in one line ({} B after base64). Put it in a script on the far side and start \"bash /path/script.sh\".",
+                "the command is too long to send in one line ({} bytes after base64, the most is {MAX_B64}): the terminal takes the command as one line and a longer one would be cut or garbled on the way. Nothing was started. Put it in a script on the far side and start \"bash /path/script.sh\".",
                 b64.len()
             )));
         }
@@ -324,7 +324,7 @@ impl TermSession {
             tokio::time::sleep(self.cfg.poll).await;
             waited += self.cfg.poll;
             if waited >= timeout {
-                return Err(TermError::Timeout { what: format!("({}s): job {id} is still running: {}", timeout.as_secs(), st.text()) });
+                return Err(TermError::Timeout { what: format!("({} s): job {id} is still running after the wait: {}", timeout.as_secs(), st.text()), blocked: false });
             }
         }
     }

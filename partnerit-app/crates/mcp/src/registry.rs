@@ -240,7 +240,7 @@ impl Registry {
                 return Err(Rejection::BadArguments {
                     tool: name.to_string(),
                     message: format!(
-                        "Tool `{name}` has no parameter `{}`.{hint} {}.",
+                        "Tool `{name}` has no parameter `{}`.{hint} {}. The tool did not run; call it again with the right parameter names.",
                         shown(key),
                         capitalised(&expected())
                     ),
@@ -251,7 +251,7 @@ impl Registry {
             if !args.contains_key(req) {
                 return Err(Rejection::BadArguments {
                     tool: name.to_string(),
-                    message: format!("Tool `{name}` is missing the required parameter `{req}`. {}.", capitalised(&expected())),
+                    message: format!("Tool `{name}` is missing the required parameter `{req}`, which it cannot work without. {}. The tool did not run; call it again with the parameter.", capitalised(&expected())),
                 });
             }
         }
@@ -260,7 +260,7 @@ impl Registry {
                 if !type_matches(ty, value) {
                     return Err(Rejection::BadArguments {
                         tool: name.to_string(),
-                        message: format!("Parameter `{key}` of tool `{name}` must be of type {ty}."),
+                        message: format!("Parameter `{key}` of tool `{name}` came as {}, but a value of type {ty} is expected. The tool did not run; call it again with a value of that type.", json_type(value)),
                     });
                 }
             }
@@ -274,6 +274,19 @@ fn valid_name(n: &str) -> bool {
     n.len() <= 64
         && chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// The JSON type of a value, for the message that says what came.
+fn json_type(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(n) if n.is_f64() => "a non-integer number",
+        Value::Number(_) => "an integer",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
 }
 
 fn type_matches(ty: &str, v: &Value) -> bool {
@@ -311,7 +324,7 @@ pub(crate) fn unknown_tool_message(name: &str, names: &[&str]) -> String {
     let hint = closest(name, names).map(|c| format!(" Did you mean `{c}`?")).unwrap_or_default();
     let list: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
     format!(
-        "There is no tool named `{}`; tool names are matched exactly.{hint} Available tools: {}.",
+        "There is no tool named `{}`; tool names are matched exactly. Nothing was run.{hint} Available tools: {}.",
         shown(name),
         if list.is_empty() { "none".to_string() } else { list.join(", ") }
     )
@@ -400,6 +413,18 @@ mod tests {
     }
 
     #[test]
+    fn every_rejection_says_that_the_tool_did_not_run() {
+        let r = reg();
+        let args = json!({"Text":"a"}).as_object().cloned();
+        let Err(Rejection::BadArguments { message, .. }) = r.resolve("partnerit_echo", args) else { panic!() };
+        assert!(message.contains("did not run") && message.contains("right parameter names"), "{message}");
+        let Err(Rejection::BadArguments { message, .. }) = r.resolve("partnerit_echo", None) else { panic!() };
+        assert!(message.contains("cannot work without") && message.contains("did not run"), "{message}");
+        let Err(Rejection::UnknownTool { message }) = r.resolve("nothing_here", None) else { panic!() };
+        assert!(message.contains("Nothing was run"), "{message}");
+    }
+
+    #[test]
     fn wrong_parameter_name_names_the_expected_one() {
         let r = reg();
         let args = json!({"Text":"a"}).as_object().cloned();
@@ -410,7 +435,8 @@ mod tests {
         assert!(message.contains("missing the required parameter `text`"), "{message}");
         let args = json!({"text":"a","count":"x"}).as_object().cloned();
         let Err(Rejection::BadArguments { message, .. }) = r.resolve("partnerit_echo", args) else { panic!() };
-        assert!(message.contains("must be of type integer"), "{message}");
+        assert!(message.contains("a value of type integer is expected") && message.contains("came as a string"), "{message}");
+        assert!(message.contains("The tool did not run"), "{message}");
         assert!(r.resolve("partnerit_echo", json!({"text":"a","count":2}).as_object().cloned()).is_ok());
     }
 }

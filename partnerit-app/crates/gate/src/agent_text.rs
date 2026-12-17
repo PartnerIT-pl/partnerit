@@ -54,10 +54,10 @@ pub const APPROVAL_NOT_VALID: &str = "Approval {id} is not valid for this call: 
 /// Refusals outright (the drivers' guard messages). `{rule}` is the rule identifier: the rule's
 /// expression is not shown, as in the audit log. The drivers' text for a secret on the command line is gone: such a command
 /// is not refused (`partnerit_classify::guard`), its answer carries `partnerit_secrets::secret_note`.
-pub const REFUSED_LOGIN_SHELL: &str = "BLOCKED: this command would end the login shell and so disconnect the SSH session (rule {rule}). To end a script, run it as a background job instead.";
-pub const REFUSED_DESTRUCTIVE: &str = "BLOCKED (irreversible operation, rule {rule}). If the user deliberately wants this, repeat the call with force; it will then wait for the user's approval.";
-pub const REFUSED_LABEL: &str = "BLOCKED: the label of the element looks irreversible (rule {rule}). If the user deliberately wants this, repeat the call with force; it will then wait for the user's approval.";
-pub const REFUSED_KEYS: &str = "BLOCKED: this key combination closes a window or opens the security screen (rule {rule}). Repeat with force if the user deliberately wants it; it will then wait for the user's approval.";
+pub const REFUSED_LOGIN_SHELL: &str = "BLOCKED: this command would end the login shell and so disconnect the SSH session (rule {rule}): the session would be lost with whatever else runs in it. Nothing was sent. To end a script, run it as a background job instead.";
+pub const REFUSED_DESTRUCTIVE: &str = "BLOCKED (irreversible operation, rule {rule}): the command could destroy data or a service in a way that cannot be undone, so a guard stops it before it is sent. Nothing was sent. If the user deliberately wants this, repeat the call with force; it will then wait for the user's approval.";
+pub const REFUSED_LABEL: &str = "BLOCKED: the label of the element looks irreversible (rule {rule}): a click on it could delete or send something that cannot be taken back, so a guard stops it before it is sent. Nothing was sent. If the user deliberately wants this, repeat the call with force; it will then wait for the user's approval.";
+pub const REFUSED_KEYS: &str = "BLOCKED: this key combination closes a window or opens the security screen (rule {rule}): that could end the session or lose the user's unsaved work, so a guard stops it before it is sent. Nothing was sent. Repeat with force if the user deliberately wants it; it will then wait for the user's approval.";
 
 /// The original's `where`: ` (server1, server2)` or nothing.
 pub fn where_suffix(servers: &[String]) -> String {
@@ -152,7 +152,7 @@ pub fn refused(refusal: Refusal) -> String {
 pub fn not_valid(id: &ApprovalId, error: &crate::hold::RedeemError) -> String {
     use crate::hold::{Binding, RedeemError};
     let why = match error {
-        RedeemError::NotFound => "there is no such approval",
+        RedeemError::NotFound => "there is no such approval (the id may be mistyped, or the approval was already cleaned up); ask for a new one by repeating the original call",
         RedeemError::NotApproved(State::Pending) => "the user has not decided yet",
         RedeemError::NotApproved(State::Cancelled) => "the user cancelled it",
         RedeemError::NotApproved(State::TimedOut) => "it timed out without an answer",
@@ -165,4 +165,22 @@ pub fn not_valid(id: &ApprovalId, error: &crate::hold::RedeemError) -> String {
         RedeemError::Expired => "it was not used in time after the approval",
     };
     APPROVAL_NOT_VALID.replace("{id}", id.as_str()).replace("{why}", why)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_classify::Refusal;
+
+    /// Owner's request, 2026-12-17: a refusal says what it protects and that nothing was sent.
+    #[test]
+    fn a_refusal_says_why_and_that_nothing_was_sent() {
+        let rule = partnerit_patterns::PS_REMOVE_RULE;
+        for r in [Refusal::LoginShellExit(rule), Refusal::Destructive(rule), Refusal::DestructiveLabel(rule), Refusal::DangerousKeys(rule)] {
+            let t = refused(r);
+            assert!(t.contains("Nothing was sent") && t.contains("rule ps.destructive.remove-recursive") && t.contains(": "), "{t}");
+        }
+        let t = not_valid(&ApprovalId::from("ap-1"), &crate::hold::RedeemError::NotFound);
+        assert!(t.contains("no such approval") && t.contains("NOT run"), "{t}");
+    }
 }

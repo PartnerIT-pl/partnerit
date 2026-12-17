@@ -328,10 +328,13 @@ impl SshManager {
     async fn open_forward_as(&self, who: Option<&ConversationId>, target: Target, remote_host: &str, remote_port: u16, name: &str, attempt: &Attempt) -> Result<Forward, Fail> {
         let host_ok = Regex::new(r"^([A-Za-z0-9][A-Za-z0-9.-]*|[0-9A-Fa-f]*:[0-9A-Fa-f:]+)$").unwrap().is_match(remote_host);
         if !host_ok || remote_host.len() > 253 {
-            return Err(Fail::usage(format!("bad remote host for the tunnel: '{}' (a DNS name or an IP address, as seen from the SSH host)", super::shown(remote_host))));
+            return Err(Fail::usage(format!(
+                "The remote host '{}' of the tunnel is not accepted: it must be a DNS name (at most 253 characters) or an IP address, as seen from the SSH host, so that it cannot be taken for an option. Nothing was opened. Ask the user for the host to reach through the tunnel.",
+                super::shown(remote_host)
+            )));
         }
         if remote_port == 0 {
-            return Err(Fail::usage("port out of range 1-65535: 0"));
+            return Err(Fail::usage(partnerit_tool_common::limits::out_of_range("port", 0, 1, 65535, "", "port 0 is not a port to connect to", "Give the port of the service on the remote host. Nothing was opened.")));
         }
         self.ensure_ssh_client().await?;
         let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

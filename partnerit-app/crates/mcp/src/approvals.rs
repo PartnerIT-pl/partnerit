@@ -73,7 +73,12 @@ async fn approval_wait(approvals: &Approvals, ctx: &CallContext, args: &Map<Stri
     let wait = match args.get("timeout_s").and_then(Value::as_i64) {
         None => DEFAULT_WAIT,
         Some(n) if (1..=MAX_WAIT_SECS).contains(&n) => Duration::from_secs(n as u64),
-        Some(n) => return Err(ToolError::new("usage", format!("`timeout_s` must be 1..{MAX_WAIT_SECS} seconds (got {n})"))),
+        Some(n) => return Err(ToolError::new(
+                "usage",
+                format!(
+                    "`timeout_s` is {n} seconds, the allowed range is 1 to {MAX_WAIT_SECS} seconds: one call may not wait longer than that for the user's answer, so that the conversation is not held up. Nothing was done and the approval is unchanged. Call again with a shorter timeout and wait again if it is still pending."
+                ),
+            )),
     };
     let Some(st) = approvals.wait(ctx.conversation.as_str(), id, wait).await else {
         let shown: String = id.chars().take(40).map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '?' }).collect();

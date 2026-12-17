@@ -472,19 +472,23 @@ impl HandOver {
     pub async fn request(self: &Arc<Self>, who: &ConversationId, a: RequestArgs) -> Result<Value, Refusal> {
         // ---- 1. what needs no person
         let Some(protocol) = PROTOCOLS.iter().copied().find(|p| *p == a.protocol) else {
-            return Err(Refusal::new("invalid_argument", USAGE, format!("`protocol` must be one of ssh, rdp, vnc, web (got {:?})", a.protocol)));
+            return Err(Refusal::new("invalid_argument", USAGE, format!("`protocol` is {:?}, but the accepted values are ssh, rdp, vnc and web: the person's sessions exist only in these four kinds. Nothing was asked of the person. Call again with one of them.", a.protocol)));
         };
         let name = a.session.trim().to_string();
         if name.is_empty() {
-            return Err(Refusal::new("invalid_argument", USAGE, format!("parameter `session` is required: the person's session as {} lists it", list_tool(protocol))));
+            return Err(Refusal::new("invalid_argument", USAGE, format!("Parameter `session` is required: it names the person's session you want, as {} lists it, and the person cannot be asked about a session that is not named. Nothing was asked of the person. Give the name and call again.", list_tool(protocol))));
         }
         let purpose = cut(&partnerit_secrets::redact(a.purpose.trim()).text, MAX_PURPOSE);
         if purpose.is_empty() {
-            return Err(Refusal::new("invalid_argument", USAGE, "parameter `purpose` is required: say in one or two sentences what you need the session for"));
+            return Err(Refusal::new("invalid_argument", USAGE, "Parameter `purpose` is required: the person decides from it whether to hand the session over, so say in one or two sentences what you need it for. Nothing was asked of the person. Give a purpose and call again."));
         }
         let wait = a.wait.unwrap_or(DEFAULT_WAIT);
         if wait.is_zero() || wait > MAX_WAIT {
-            return Err(Refusal::new("invalid_argument", USAGE, format!("`timeout_s` must be 1..{} seconds", MAX_WAIT.as_secs())));
+            return Err(Refusal::new("invalid_argument", USAGE, format!(
+                    "`timeout_s` is {} seconds, the allowed range is 1 to {} seconds: the call waits for the person's answer, and a longer wait would hold the conversation up. Nothing was asked of the person. Call again with a shorter timeout; the request is not repeated by a retry once it is open.",
+                    wait.as_secs(),
+                    MAX_WAIT.as_secs()
+                )));
         }
         let asked_lines = if protocol == "ssh" { a.share_lines.min(MAX_SHARE_LINES) } else { 0 };
         let no_session = || {
@@ -502,7 +506,7 @@ impl HandOver {
                 return Err(Refusal::new(
                     "already_handed_to_you",
                     USAGE,
-                    format!("The person already handed session '{name}' to you: use it, and give it back with {} when you are done.", release_tool(protocol)),
+                    format!("The person already handed session '{name}' to you, so there is nothing to ask. Nothing was asked of the person. Use it, and give it back with {} when you are done.", release_tool(protocol)),
                 )
                 .with("session", json!(name)));
             }
@@ -510,7 +514,7 @@ impl HandOver {
                 return Err(Refusal::new(
                     "handed_to_other_conversation",
                     NOT_OWNER,
-                    format!("The person handed session '{name}' to another conversation. Do not ask again in a loop and do not look for another way into the host; tell the person what you need."),
+                    format!("The person handed session '{name}' to another conversation, and a session serves one conversation at a time. Nothing was asked of the person. Do not ask again in a loop and do not look for another way into the host; tell the person what you need."),
                 )
                 .with("session", json!(name)));
             }
@@ -540,7 +544,7 @@ impl HandOver {
             Ok(()) => {}
             Err(partnerit_lease::CustodyError::RequestOpen) => return Err(request_open()),
             Err(partnerit_lease::CustodyError::NoHold) => return Err(no_session()),
-            Err(e) => return Err(Refusal::new("handed_to_other_conversation", NOT_OWNER, format!("Session '{name}' cannot be asked for now: {e}.")).with("session", json!(name))),
+            Err(e) => return Err(Refusal::new("handed_to_other_conversation", NOT_OWNER, format!("Session '{name}' cannot be asked for now: {e}. Nothing was asked of the person. Do not ask again in a loop; tell the person what you need.")).with("session", json!(name))),
         }
         self.record(who, ps.host_id.clone(), "session_handover_requested", requested);
         let asker = self.holder(who, a.cli);
@@ -689,9 +693,9 @@ impl HandOver {
                 ),
             )
             .with("reason", json!(reason)),
-            "session_ended" => Refusal::new("session_ended", NO_TERMINAL, format!("Session '{name}' ended while the person was asked.")),
+            "session_ended" => Refusal::new("session_ended", NO_TERMINAL, format!("Session '{name}' ended while the person was being asked, so there is nothing left to hand over. Nothing was handed over. Ask the person to open the session again, then request it anew.")),
             NO_OPERATOR_WINDOW => Refusal::new(NO_OPERATOR_WINDOW, BLOCKED, format!("The window detached before the person answered: {NO_OPERATOR_TEXT}. {AGENT_ADVICE}")).with(partnerit_approvals::operator::FIELD, json!("none")),
-            _ => Refusal::new("withdrawn", NOT_OWNER, format!("Your request for session '{name}' was closed before the person answered.")),
+            _ => Refusal::new("withdrawn", NOT_OWNER, format!("Your request for session '{name}' was closed before the person answered (the question was withdrawn, for example because the session changed hands or the window closed it). Nothing was handed over. Ask again once if you still need the session; do not ask in a loop.")),
         };
         Err(refusal.with("outcome", json!(outcome)).with("session", json!(name)))
     }
@@ -706,7 +710,7 @@ fn uint_arg(a: &Map<String, Value>, k: &str, max: u64) -> Result<Option<u64>, Re
         None | Some(Value::Null) => Ok(None),
         Some(v) => match v.as_i64() {
             Some(n) if n >= 0 && (n as u64) <= max => Ok(Some(n as u64)),
-            _ => Err(Refusal::new("invalid_argument", USAGE, format!("`{k}` must be a whole number 0..{max}"))),
+            _ => Err(Refusal::new("invalid_argument", USAGE, format!("`{k}` is not a whole number from 0 to {max}: it is a count (or seconds) that the application can only take within that range, to keep the request small. Nothing was asked of the person. Call again with a number in the range."))),
         },
     }
 }
@@ -1134,6 +1138,10 @@ mod tests {
         let c1 = conv("one");
         let e = f.h.request(&c1, RequestArgs { protocol: "telnet".into(), ..args("x") }).await.unwrap_err();
         assert_eq!((e.kind, e.code), ("invalid_argument", 7));
+        // Owner's request, 2026-12-17: the value that came, what is accepted, why, and that the person was not asked.
+        assert!(e.message.contains("\"telnet\"") && e.message.contains("ssh, rdp, vnc and web") && e.message.contains("only in these four kinds") && e.message.contains("Nothing was asked of the person"), "{}", e.message);
+        let e = f.h.request(&c1, RequestArgs { wait: Some(Duration::from_secs(5000)), ..args("x") }).await.unwrap_err();
+        assert!(e.message.contains("`timeout_s` is 5000 seconds") && e.message.contains("1 to 900 seconds") && e.message.contains("hold the conversation up") && e.message.contains("Nothing was asked"), "{}", e.message);
         let e = f.h.request(&c1, args("   ")).await.unwrap_err();
         assert_eq!(e.kind, "invalid_argument");
         let e = f.h.request(&c1, RequestArgs { session: "user-db01".into(), ..args("x") }).await.unwrap_err();

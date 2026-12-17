@@ -508,7 +508,7 @@ impl Host {
             .append(&ctx, Event::ToolCallStarted { tool: tool_field.clone(), call_id: call_id.clone(), arguments_summary: summary })
             .is_err()
         {
-            return ("The application could not write its audit log, so the tool did not run.".into(), true);
+            return ("The application could not write its audit log, and every tool call is recorded before it runs, so the tool did not run and nothing was done. Try again in a moment; if it repeats, tell the user (the disk may be full or the log unreachable).".into(), true);
         }
         self.emit(HostEvent::ToolCall {
             conversation: conversation.clone(),
@@ -578,7 +578,7 @@ impl Host {
 
         let Some((conversation, launch_cli)) = self.launches.by_hook_key(key) else {
             let d = if kind.fails_closed() {
-                Decision::refuse(kind, "Denied by the PartnerIT application: this agent launch is not known to the application.")
+                Decision::refuse(kind, "Denied by the PartnerIT application: this agent was not started by the application, so its launch is not known to it, and the application only approves actions of agents it started. The action did not run. A retry is pointless; ask the user to start the agent from the application.")
             } else {
                 Decision::Allow
             };
@@ -603,7 +603,7 @@ impl Host {
             (None, k) => {
                 data.insert("basis".into(), json!("unreadable"));
                 if k.fails_closed() {
-                    Decision::refuse(k, "Denied by the PartnerIT application: the hook event could not be read.")
+                    Decision::refuse(k, "Denied by the PartnerIT application: the event the agent program sent could not be read, so the application cannot judge what the action would do, and what cannot be judged is refused. The action did not run. Try again once; if it repeats, tell the user.")
                 } else {
                     Decision::Allow
                 }
@@ -717,7 +717,7 @@ impl Host {
         let recorded = self.audit.append(&ctx, Event::AgentHook { fields: data });
         // Every decision is an audit record: when the record cannot be written, events that fail closed are refused.
         let decision = if recorded.is_err() && kind.fails_closed() {
-            Decision::refuse(kind, "Denied by the PartnerIT application: its audit log could not be written.")
+            Decision::refuse(kind, "Denied by the PartnerIT application: its audit log could not be written, and every decision is recorded before it takes effect, so an action that cannot be recorded is refused. The action did not run. Try again in a moment; if it repeats, tell the user (the disk may be full or the log unreachable).")
         } else {
             decision
         };

@@ -13,6 +13,7 @@
 use crate::guard::summarise_args;
 use crate::manager::{Fail, SshManager, Target};
 use crate::shield::{CallInfo, CALL};
+use partnerit_tool_common::limits;
 use partnerit_mcp::{ArgSummary, CallContext, Reach, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
 use serde_json::{json, Map, Value};
 use std::future::Future;
@@ -60,18 +61,29 @@ fn str_arg<'a>(a: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
 }
 
 fn need<'a>(a: &'a Map<String, Value>, k: &str) -> Result<&'a str, Fail> {
-    str_arg(a, k).ok_or_else(|| Fail::usage(format!("parameter `{k}` is required")))
+    str_arg(a, k).ok_or_else(|| Fail::usage(limits::missing(k, "the tool has nothing to act on without it", "Give it a non-empty value and call again.")))
 }
 
 fn int_arg(a: &Map<String, Value>, k: &str) -> Option<i64> {
     a.get(k).and_then(Value::as_i64)
 }
 
-fn secs(a: &Map<String, Value>, k: &str, max: u64) -> Result<Option<Duration>, Fail> {
+/// What to do instead of a wait longer than the limit.
+const LONG_WORK: &str = "For longer work start a background job with tmux_ssh_start and follow it with tmux_ssh_log and tmux_ssh_wait.";
+
+fn secs(a: &Map<String, Value>, k: &str, max: u64, advice: &str) -> Result<Option<Duration>, Fail> {
     match int_arg(a, k) {
         None => Ok(None),
         Some(n) if n >= 1 && n as u64 <= max => Ok(Some(Duration::from_secs(n as u64))),
-        Some(n) => Err(Fail::usage(format!("`{k}` must be 1..{max} seconds (got {n})"))),
+        Some(n) => Err(Fail::usage(limits::out_of_range(
+            k,
+            n,
+            1,
+            max,
+            "seconds",
+            "one call may not keep the session's terminal and its lock longer than that, because every other call on the session waits for it",
+            advice,
+        ))),
     }
 }
 
@@ -79,7 +91,15 @@ fn lines(a: &Map<String, Value>, k: &str, default: usize) -> Result<usize, Fail>
     match int_arg(a, k) {
         None => Ok(default),
         Some(n) if (1..=100_000).contains(&n) => Ok(n as usize),
-        Some(n) => Err(Fail::usage(format!("`{k}` must be 1..100000 (got {n})"))),
+        Some(n) => Err(Fail::usage(limits::out_of_range(
+            k,
+            n,
+            1,
+            100_000,
+            "lines",
+            "a longer window would exceed the size of one tool result",
+            "Ask for fewer lines, or read the output in parts.",
+        ))),
     }
 }
 
@@ -133,7 +153,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
         ),
         handler(mgr, |m, c, a| async move {
             let target = Target::parse(need(&a, "target")?, int_arg(&a, "port"))?;
-            let wait = secs(&a, "timeout_s", 600)?;
+            let wait = secs(&a, "timeout_s", 600, "Connect with a shorter timeout and check the state with tmux_ssh_status afterwards: the connection goes on while the user answers the password window.")?;
             let twin = a.get("twin").and_then(Value::as_bool).unwrap_or(false);
             m.connect(&c.conversation, target, str_arg(&a, "name").map(str::to_string), twin, wait).await
         }),
@@ -154,7 +174,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
         ),
         handler(mgr, |m, c, a| async move {
             let cmd = need(&a, "command")?.to_string();
-            let t = secs(&a, "timeout_s", 3600)?;
+            let t = secs(&a, "timeout_s", 3600, LONG_WORK)?;
             m.run(&c.conversation, str_arg(&a, "session"), &cmd, t, str_arg(&a, "approval")).await
         }),
     )?;
@@ -197,7 +217,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
         handler(mgr, |m, c, a| async move {
             let keys: Vec<String> = a.get("keys").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
             if keys.is_empty() {
-                return Err(Fail::usage("parameter `keys` is required: a list of key names"));
+                return Err(Fail::usage(limits::missing("keys", "a list of key names to press (for example C-c, q, Enter)", "Give at least one key and call again.")));
             }
             m.keys(&c.conversation, str_arg(&a, "session"), &keys, str_arg(&a, "approval")).await
         }),
@@ -252,7 +272,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
         schema(json!({"job": {"type": "string"}, "timeout_s": {"type": "integer", "description": "default 100"}, "session": session_prop()}), &["job"]),
         handler(mgr, |m, c, a| async move {
             let job = need(&a, "job")?.to_string();
-            let t = secs(&a, "timeout_s", 3600)?;
+            let t = secs(&a, "timeout_s", 3600, LONG_WORK)?;
             m.wait(&c.conversation, str_arg(&a, "session"), &job, t).await
         }),
     )?;
@@ -292,7 +312,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
         handler(mgr, |m, c, a| async move {
             let account = str_arg(&a, "account").unwrap_or("root").to_string();
             let purpose = str_arg(&a, "purpose").map(str::to_string);
-            let t = secs(&a, "timeout_s", 300)?;
+            let t = secs(&a, "timeout_s", 300, "Use a shorter timeout; su answers within seconds once the password is typed.")?;
             m.su(&c.conversation, str_arg(&a, "session"), &account, purpose.as_deref(), t).await
         }),
     )?;
@@ -313,4 +333,54 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
         handler(mgr, |m, c, a| async move { m.disconnect(&c.conversation, str_arg(&a, "session")).await }),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    /// Owner's request, 2026-12-17: a refusal says the value, the limit, why, and that nothing was done.
+    #[test]
+    fn an_argument_refusal_names_the_value_the_limit_and_the_reason() {
+        let m = secs(&args(json!({"timeout_s": 7200})), "timeout_s", 3600, LONG_WORK).unwrap_err().message;
+        assert!(m.contains("`timeout_s` is 7200 seconds") && m.contains("1 to 3600 seconds"), "{m}");
+        assert!(m.contains("because") && m.contains("Nothing was done") && m.contains("tmux_ssh_start"), "{m}");
+
+        let m = lines(&args(json!({"lines": 0})), "lines", 50).unwrap_err().message;
+        assert!(m.contains("`lines` is 0 lines") && m.contains("1 to 100000") && m.contains("size of one tool result"), "{m}");
+
+        let m = need(&args(json!({})), "session").unwrap_err().message;
+        assert!(m.contains("`session` is required") && m.contains("Nothing was done"), "{m}");
+    }
+
+    #[test]
+    fn a_refused_target_says_what_is_wrong_and_what_to_ask() {
+        let m = Target::parse("web01", None).unwrap_err().message;
+        assert!(m.contains("ACCOUNT@HOST") && m.contains("ssh needs both") && m.contains("never for the password"), "{m}");
+        let m = Target::parse("root@web01", Some(70000)).unwrap_err().message;
+        assert!(m.contains("`port` is 70000") && m.contains("1 to 65535") && m.contains("16 bits") && m.contains("Nothing was done"), "{m}");
+        let m = Target::parse("-oProxyCommand=x@web01", None).unwrap_err().message;
+        assert!(m.contains("not accepted") && m.contains("option") && m.contains("Nothing was done"), "{m}");
+    }
+
+    #[test]
+    fn a_terminal_refusal_of_the_protocol_layer_says_whether_anything_was_sent() {
+        use partnerit_term_proto::TermError;
+        for e in [
+            TermError::Locked { secs: 60 },
+            TermError::Usage("`command` is empty: run needs a command to type into the terminal. Nothing was sent. Give the command line.".into()),
+            TermError::Timeout { what: "(5 s): job job-ab is still running after the wait: running".into(), blocked: false },
+        ] {
+            let m = e.to_string();
+            assert!(m.contains("Nothing was") || m.contains("not stopped"), "{m}");
+        }
+        let blocked = TermError::Timeout { what: "the command did not return to the prompt within 100 s.".into(), blocked: true }.to_string();
+        assert!(blocked.contains("100 s") && blocked.contains("may still be running") && blocked.contains("BLOCKED"), "{blocked}");
+        let waiting = TermError::Timeout { what: "(5 s): job job-ab is still running".into(), blocked: false }.to_string();
+        assert!(!waiting.contains("BLOCKED") && waiting.contains("keeps running in the background"), "{waiting}");
+    }
 }

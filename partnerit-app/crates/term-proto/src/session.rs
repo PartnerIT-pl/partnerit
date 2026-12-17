@@ -579,7 +579,7 @@ impl TermSession {
         match f {
             ExecFail::Timeout => {
                 self.mark_dirty("timeout: the command did not return to the prompt");
-                TermError::Timeout { what: what.to_string() }
+                TermError::Timeout { what: what.to_string(), blocked: true }
             }
             ExecFail::Proto(reason) => {
                 self.mark_dirty("broken marker protocol: unknown content in the input buffer");
@@ -595,7 +595,10 @@ impl TermSession {
         self.require_live().await?;
         self.require_clean()?;
         self.require_free_prompt().await?;
-        let p = self.pane_exec(lock, cmd, timeout).await.map_err(|f| self.exec_error(f, "the command did not return to the prompt."))?;
+        let p = self
+            .pane_exec(lock, cmd, timeout)
+            .await
+            .map_err(|f| self.exec_error(f, &format!("the command did not return to the prompt within {} s.", timeout.as_secs())))?;
         Ok(p)
     }
 
@@ -711,7 +714,7 @@ impl TermSession {
     /// marker protocol and returns its output and exit code.
     pub async fn run(&self, cmd: &str, opts: RunOptions) -> Result<RunOutput, TermError> {
         if cmd.trim().is_empty() {
-            return Err(TermError::Usage("run needs a command".into()));
+            return Err(TermError::Usage("`command` is empty: run needs a command to type into the terminal. Nothing was sent. Give the command line.".into()));
         }
         self.check_send(SendKind::Run, cmd, opts.force)?;
         let lock = self.lock().await?;
@@ -765,7 +768,7 @@ impl TermSession {
     /// shell prompt.
     pub async fn keys<S: AsRef<str>>(&self, names: &[S], baseline: Option<Baseline>) -> Result<InputOutput, TermError> {
         if names.is_empty() {
-            return Err(TermError::Usage("keys needs at least one key (for example C-c, q, Enter)".into()));
+            return Err(TermError::Usage("`keys` is empty: at least one key is needed (for example C-c, q, Enter). Nothing was sent. Give the keys to press.".into()));
         }
         let text = names.iter().map(|s| s.as_ref()).collect::<Vec<_>>().join(" ");
         self.check_send(SendKind::Keys, &text, false)?;

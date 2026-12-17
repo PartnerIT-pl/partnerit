@@ -26,6 +26,9 @@ whether this session is guarded.
 The application's hooks refuse these commands. A refusal is final: do not retry the command in another form. If a
 tool you need is missing, tell the user what you wanted to do.
 
+When a tool refuses a call or cuts a result, its answer says why (the value you sent, the limit, what the limit
+protects, whether anything was done). Read the reason and change the call accordingly; do not repeat it unchanged.
+
 ## Servers over SSH: the `tmux_ssh_*` tools
 
 The tools run `ssh` in a terminal of the application that the user sees.

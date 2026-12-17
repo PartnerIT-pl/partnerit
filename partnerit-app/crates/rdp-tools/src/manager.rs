@@ -543,7 +543,11 @@ impl RdpManager {
     async fn action<'a>(&self, s: &'a RdpSession) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
         match tokio::time::timeout(LOCK_WAIT, s.action.lock()).await {
             Ok(g) => Ok(g),
-            Err(_) => Err(Fail::new(code::BUSY, "locked", format!("Another action on session '{}' has taken more than {} s; try later.", s.name(), LOCK_WAIT.as_secs()))),
+            Err(_) => Err(Fail::new(code::BUSY, "locked", format!(
+                    "Another action on session '{}' held the session's action lock for more than {} s, and only one action at a time may use a session. Nothing was done. Wait, take a screenshot or snapshot to see what that action did, then call again.",
+                    s.name(),
+                    LOCK_WAIT.as_secs()
+                ))),
         }
     }
 
@@ -576,7 +580,7 @@ impl RdpManager {
         match e {
             SessionError::InputPaused => Fail::new(code::BUSY, "paused", "The user took control (pause) while the input was being sent; the rest was not sent. Wait for the user."),
             SessionError::Ended(r) => Fail::new(code::NOT_AVAILABLE, "session_ended", format!("RDP session '{}' has ended ({}).", s.name(), r.message())),
-            other => Fail::new(code::BUSY, "input_failed", format!("The input could not be sent: {}", other.message())),
+            other => Fail::new(code::BUSY, "input_failed", format!("The input could not be sent: {}. It is not known how much of it reached the desktop; take a screenshot before sending it again.", other.message())),
         }
     }
 
@@ -609,15 +613,32 @@ impl RdpManager {
         let port = match port {
             None => RDP_PORT,
             Some(p) if (1..=65535).contains(&p) => p as u16,
-            Some(p) => return Err(Fail::usage(format!("port out of range 1-65535: {p}"))),
+            Some(p) => return Err(Fail::usage(partnerit_tool_common::limits::out_of_range(
+                "port",
+                p,
+                1,
+                65535,
+                "",
+                "a TCP port number has to fit in 16 bits and 0 is not a port to connect to",
+                "Ask the user for the port, or leave `port` out for the default.",
+            ))),
         };
-        let target = Target::new(host, port).map_err(|e| Fail::usage(format!("{}. Ask the user for the host (a DNS name or an IP address).", ConnectError::from(e).message())))?;
+        let target = Target::new(host, port).map_err(|e| Fail::usage(format!(
+                "{}: the host is the server to connect to and has to be a DNS name or an IP address. Nothing was done. Ask the user for the host.",
+                ConnectError::from(e).message()
+            )))?;
         if !valid_account(account) {
-            return Err(Fail::usage(format!("bad account name: '{}'. Ask the user for the account name (for a domain account give the domain separately); never for the password.", shown(account))));
+            return Err(Fail::usage(format!(
+                "The account name '{}' is not accepted: it may hold only letters, digits, '.', '_', '@' and '-' (at most 104 characters) and must not start with a symbol, so that it cannot be taken for an option. Nothing was done. Ask the user for the account name (for a domain account give the domain separately); never for the password.",
+                shown(account)
+            )));
         }
         if let Some(d) = domain {
             if !valid_domain(d) {
-                return Err(Fail::usage(format!("bad domain: '{}'", shown(d))));
+                return Err(Fail::usage(format!(
+                    "The domain '{}' is not accepted: it may hold only letters, digits, '.' and '-' (at most 255 characters) and must start with a letter or a digit. Nothing was done. Ask the user for the domain name, or leave `domain` out for a local account.",
+                    shown(d)
+                )));
             }
         }
         Ok(target)
@@ -627,7 +648,10 @@ impl RdpManager {
         let target = Self::checked_target(host, port, account, domain)?;
         let name = match name {
             Some(n) if valid_session_name(n) => n.to_string(),
-            Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
+            Some(n) => return Err(Fail::usage(format!(
+                "The session name '{}' is not accepted: it must be `ai-` followed by letters, digits, '-' or '_' (for example ai-web01), so that every session of the agents is recognisable. Nothing was done. Give another name, or leave `name` out to get one made from the host.",
+                shown(n)
+            ))),
             None => default_name(&target),
         };
         let gated = self.workspace_gate.of(who);
@@ -1028,14 +1052,14 @@ impl RdpManager {
             }
             "stop" => {
                 let _t = self.lease(s, who, Duration::from_secs(30))?;
-                let stopped = s.share.stop().map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", e.to_string()))?;
+                let stopped = s.share.stop().map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The session's shared folder could not be used ({e}): the file operation failed on the application's side, not in the Windows session. Nothing was changed on the server. A repeat is unlikely to help; tell the user.")))?;
                 if !stopped {
                     return Ok(json!({"session": s.name(), "message": "The worker was not started."}));
                 }
                 record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "stop"}));
                 Ok(json!({"session": s.name(), "message": "The worker ends after its current job (its window closes by itself). Start again: tmux_rdp_worker with action start."}))
             }
-            other => Err(Fail::usage(format!("action must be start, status or stop (got '{}')", shown(other)))),
+            other => Err(Fail::usage(partnerit_tool_common::limits::not_one_of("action", shown(other), "start, status, stop", "the worker can only be started, asked about or stopped"))),
         }
     }
 
@@ -1297,7 +1321,7 @@ impl RdpManager {
         let (w, h) = s.rdp.size();
         // Deliberate difference: the original allowed x == width (xdotool clamps); a pixel coordinate is below it.
         if x < 0 || y < 0 || x >= i64::from(w) || y >= i64::from(h) {
-            return Err(Fail::usage(format!("coordinates outside the {w}x{h} desktop: {x} {y}")));
+            return Err(partnerit_desktop_tools::tool::outside_desktop(w, h, x, y));
         }
         Ok((x as u16, y as u16))
     }
@@ -1376,7 +1400,7 @@ impl RdpManager {
             "r" | "right" => (MouseButton::Right, false),
             "m" | "middle" => (MouseButton::Middle, false),
             "double" => (MouseButton::Left, true),
-            other => return Err(Fail::usage(format!("button must be left, right, middle or double (got '{}')", shown(other)))),
+            other => return Err(partnerit_desktop_tools::tool::bad_button(other)),
         };
         let label = label.unwrap_or_default().to_string();
         let block = guard::decide_label(&label);
@@ -1399,7 +1423,7 @@ impl RdpManager {
         let s = self.resolve(who, name)?;
         let (x, y) = Self::check_xy(&s, x, y)?;
         if !(1..=99).contains(&clicks) {
-            return Err(Fail::usage("clicks (wheel notches) must be 1-99"));
+            return Err(partnerit_desktop_tools::tool::bad_clicks(clicks));
         }
         let (w, h) = s.rdp.size();
         self.input(who, Some(&s.name()), "scroll", "coordinates", "", None, None, move |s| async move {
@@ -1424,7 +1448,7 @@ impl RdpManager {
     /// session's keyboard layout; spike pitfall 18). Only its length is recorded.
     pub async fn type_text(&self, who: &ConversationId, name: Option<&str>, text: &str, approval: Option<&str>) -> Result<Value, Fail> {
         if text.is_empty() {
-            return Err(Fail::usage("parameter `text` is required"));
+            return Err(partnerit_desktop_tools::tool::missing_text());
         }
         let block = guard::decide_typed(text);
         let owned = text.to_string();
@@ -1440,7 +1464,7 @@ impl RdpManager {
     /// the user's approval.
     pub async fn key(&self, who: &ConversationId, name: Option<&str>, names: &[String], approval: Option<&str>) -> Result<Value, Fail> {
         if names.is_empty() {
-            return Err(Fail::usage(format!("parameter `keys` is required: {}", keys::accepted())));
+            return Err(partnerit_desktop_tools::tool::missing_keys(&keys::accepted()));
         }
         let combos = names.iter().map(|k| keys::parse(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?;
         let block = guard::decide_keys(names);
@@ -1647,7 +1671,7 @@ impl RdpManager {
         let out = match run.output {
             Some(o) => o,
             None => {
-                notes.push("WARNING: no output file: the result is uncertain.".into());
+                notes.push("WARNING: the worker wrote no output file for this job, so the output above is empty for lack of data and not necessarily because the command printed nothing; the result is uncertain. Check the effect another way (a screenshot, or a read-only command) before you repeat the command.".into());
                 String::new()
             }
         };
@@ -1656,7 +1680,15 @@ impl RdpManager {
         self.append_ps_log(s, &entry);
         let (output, cut) = cut_redacted(red, MAX_OUTPUT_BYTES);
         if cut {
-            notes.push(format!("NOTE: the output was cut to {MAX_OUTPUT_BYTES} bytes. Write it to a file on the server and read it in parts."));
+            notes.push(partnerit_tool_common::limits::cut(
+                "output",
+                output.len(),
+                None,
+                "bytes",
+                "the first",
+                "one tool result is limited to 200000 bytes; the end of the output was dropped, the command itself ran to its end",
+                "Write the output to a file on the server (then read it in parts with tmux_rdp_read), or filter it in the command (Select-Object -First, Select-String).",
+            ));
         }
         let mut v = json!({"session": s.name(), "job": id, "exit_code": run.exit_code, "output": output});
         if let Some(a) = approval {
@@ -1768,7 +1800,7 @@ impl RdpManager {
                 return Err(Fail::new(code::TIMEOUT, "timeout", msg).with("session", json!(s.name())).with("job", json!(id)));
             }
             if s.ended() {
-                return Err(self.connected(s).err().unwrap_or_else(|| Fail::new(code::NOT_AVAILABLE, "session_ended", "The session ended.")));
+                return Err(self.connected(s).err().unwrap_or_else(|| Fail::new(code::NOT_AVAILABLE, "session_ended", "The RDP session ended while the command was waiting, so its result is unknown. Nothing more was sent. Connect again and check the effect before repeating the command.")));
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -1787,8 +1819,20 @@ impl RdpManager {
                 return Ok(json!({"session": s.name(), "log": s.ps_log, "entries": "", "note": "No entries of this conversation in the PowerShell log."}));
             }
             let red = sh.text("log", &mine);
-            let (text, _) = cut_redacted(worker::last_lines(&red, lines), MAX_OUTPUT_BYTES);
-            Ok(json!({"session": s.name(), "log": s.ps_log, "entries": text}))
+            let (text, cut) = cut_redacted(worker::last_lines(&red, lines), MAX_OUTPUT_BYTES);
+            let mut v = json!({"session": s.name(), "log": s.ps_log, "entries": text});
+            if cut {
+                v["note"] = json!(partnerit_tool_common::limits::cut(
+                    "log",
+                    text.len(),
+                    None,
+                    "bytes",
+                    "the first",
+                    "one tool result is limited to 200000 bytes; the end of the requested lines was dropped",
+                    "Ask for fewer `lines`, or read the log file in parts with tmux_rdp_read.",
+                ));
+            }
+            Ok(v)
         }
         .await;
         self.done(sh, r)
@@ -1833,7 +1877,7 @@ impl RdpManager {
             if p.symlink_metadata().is_ok_and(|m| !m.is_file()) {
                 return Err(Fail::usage(format!("'{}' exists on the share and is not a file", shown(file))));
             }
-            std::fs::write(&p, content).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", e.to_string()))?;
+            std::fs::write(&p, content).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The session's shared folder could not be used ({e}): the file operation failed on the application's side, not in the Windows session. Nothing was changed on the server. A repeat is unlikely to help; tell the user.")))?;
             if !worker::inside(&s.share.dir, &p) {
                 let _ = std::fs::remove_file(&p);
                 return Err(Fail::usage("the file name leads outside the share"));
@@ -1856,31 +1900,40 @@ impl RdpManager {
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
             let p = s.share.path(file);
             if !p.is_file() {
-                return Err(Fail::new(code::NOT_AVAILABLE, "no_file", format!("No file '{}' on the share.", shown(file))));
+                return Err(Fail::new(code::NOT_AVAILABLE, "no_file", format!("There is no file '{}' on the session's share, so nothing was read. A command writes its output to <job>.out only when it ran through tmux_rdp_exec; check the name, or write the file first with tmux_rdp_put.", shown(file))));
             }
             if !worker::inside(&s.share.dir, &p) {
                 return Err(Fail::usage("the file name leads outside the share"));
             }
             if let Some(job) = worker::job_of_file(file) {
                 if s.share.owner_of(job).as_deref() != Some(who.as_str()) {
-                    return Err(Fail::new(code::NOT_OWNER, "not_owner", format!("File {} belongs to a command of another conversation (or its owner is unknown): refused.", shown(file))));
+                    return Err(Fail::new(code::NOT_OWNER, "not_owner", format!("File {} belongs to a command of another conversation (or its owner is unknown): outputs of other conversations are not shown to this one, so nothing was read. Read the output of your own commands, or ask the user.", shown(file))));
                 }
             }
             let size = std::fs::metadata(&p).map(|m| m.len() as usize).unwrap_or(0);
             let bytes = {
                 use std::io::Read as _;
-                let mut f = std::fs::File::open(&p).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", e.to_string()))?;
+                let mut f = std::fs::File::open(&p).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The session's shared folder could not be used ({e}): the file operation failed on the application's side, not in the Windows session. Nothing was changed on the server. A repeat is unlikely to help; tell the user.")))?;
                 let mut b = Vec::new();
-                f.by_ref().take(MAX_FILE_BYTES as u64).read_to_end(&mut b).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", e.to_string()))?;
+                f.by_ref().take(MAX_FILE_BYTES as u64).read_to_end(&mut b).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The session's shared folder could not be used ({e}): the file operation failed on the application's side, not in the Windows session. Nothing was changed on the server. A repeat is unlikely to help; tell the user.")))?;
                 b
             };
             let text = String::from_utf8_lossy(&bytes);
             let text = if file == s.ps_log { worker::ps_log_of(&text, who.id8()) } else { worker::strip_bom(&text).to_string() };
             let red = sh.text("content", &text);
             let (content, cut) = cut_redacted(red, MAX_OUTPUT_BYTES);
+            let content_len = content.len();
             let mut v = json!({"session": s.name(), "file": file, "bytes": size, "content": content});
             if cut || size > MAX_FILE_BYTES {
-                v["note"] = json!(format!("Only the first {} bytes are shown.", MAX_OUTPUT_BYTES.min(MAX_FILE_BYTES)));
+                v["note"] = json!(partnerit_tool_common::limits::cut(
+                    "file",
+                    content_len,
+                    Some(size),
+                    "bytes",
+                    "the first",
+                    "one tool result is limited to 200000 bytes and at most 1 MiB of a file is read; the rest of the file stays on the share",
+                    "Have a command write the part you need (for example the last lines) to a smaller file, then read that file.",
+                ));
             }
             Ok(v)
         }
@@ -2042,8 +2095,8 @@ impl TrustDecision for Trust {
 /// A clipboard operation of the session that failed: its own message, never the text.
 fn clipboard_fail(e: partnerit_rdp::SessionError) -> Fail {
     match e {
-        partnerit_rdp::SessionError::TooLarge { limit } => Fail::new(code::USAGE, "too_large", format!("The clipboard text is larger than the limit of {limit} bytes.")).with("limit", json!(limit)),
-        other => Fail::new(code::BUSY, "clipboard_failed", format!("The clipboard could not be used: {}", other.message())),
+        partnerit_rdp::SessionError::TooLarge { limit } => Fail::new(code::USAGE, "too_large", format!("The clipboard text is larger than the limit of {limit} bytes: a larger text would not fit the clipboard channel of the session. Nothing was copied. Send a shorter text, or write it to a file with tmux_rdp_put.")).with("limit", json!(limit)),
+        other => Fail::new(code::BUSY, "clipboard_failed", format!("The clipboard could not be used: {}. Nothing was copied. Take a screenshot to see the state of the desktop before you try again.", other.message())),
     }
 }
 
@@ -2063,6 +2116,16 @@ mod gate_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_target_names_the_argument_the_limit_and_the_reason() {
+        let m = RdpManager::checked_target("srv.example.test", Some(70000), "admin", None).unwrap_err().message;
+        assert!(m.contains("`port` is 70000") && m.contains("1 to 65535") && m.contains("16 bits") && m.contains("Nothing was done"), "{m}");
+        let m = RdpManager::checked_target("srv.example.test", None, "-x", None).unwrap_err().message;
+        assert!(m.contains("account name '-x' is not accepted") && m.contains("must not start with a symbol") && m.contains("never for the password"), "{m}");
+        let m = RdpManager::checked_target("srv.example.test", None, "admin", Some("bad domain")).unwrap_err().message;
+        assert!(m.contains("domain 'bad domain' is not accepted") && m.contains("Nothing was done"), "{m}");
+    }
 
     #[test]
     fn a_held_logon_names_the_other_account() {

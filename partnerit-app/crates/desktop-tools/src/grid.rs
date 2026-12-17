@@ -73,10 +73,10 @@ impl Region {
     /// The region inside a `w` x `h` desktop; `Err` with the reason when it is empty or outside.
     pub fn within(self, w: u32, h: u32) -> Result<Region, String> {
         if self.width == 0 || self.height == 0 {
-            return Err("the region is empty".into());
+            return Err("`region` is empty: its width and height must each be at least 1 pixel, or there is nothing to cut out. No screenshot was taken. Give a region with a positive size, or leave `region` out for the whole desktop.".into());
         }
         if self.x >= w || self.y >= h {
-            return Err(format!("the region starts outside the {w}x{h} desktop"));
+            return Err(format!("`region` starts at x={}, y={}, outside the {w}x{h} pixel desktop, so nothing of it can be shown. No screenshot was taken. Start the region inside the desktop (x below {w}, y below {h}).", self.x, self.y));
         }
         Ok(Region { width: self.width.min(w - self.x), height: self.height.min(h - self.y), ..self })
     }
@@ -92,7 +92,7 @@ pub struct Canvas {
 impl Canvas {
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Result<Canvas, String> {
         if rgba.len() != (width as usize) * (height as usize) * 4 {
-            return Err(format!("frame of {} bytes for {width}x{height}", rgba.len()));
+            return Err(format!("The desktop's picture is damaged: {} bytes arrived for a {width}x{height} pixel frame, which needs {}. No screenshot was made. Take a screenshot again; when it repeats, tell the user.", rgba.len(), (width as usize) * (height as usize) * 4));
         }
         Ok(Canvas { width, height, rgba })
     }
@@ -237,7 +237,7 @@ pub fn screenshot(width: u32, height: u32, rgba: Vec<u8>, region: Option<Region>
         }
     }
     partnerit_mcp::check_image_size(png.len(), hint)?;
-    Err(format!("The picture is too large to return even as a JPEG. {hint}"))
+    Err(format!("The picture is too large to return even as the most compressed JPEG: it stays over the {} KiB limit of one tool result. No picture was returned. {hint}", partnerit_mcp::MAX_IMAGE_BYTES / 1024))
 }
 
 #[cfg(test)]

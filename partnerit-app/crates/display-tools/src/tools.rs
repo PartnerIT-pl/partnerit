@@ -208,6 +208,21 @@ mod tests {
         (DisplayManager::new(audit, Arc::new(Nothing), DisplaySettings::default()), dir)
     }
 
+    /// Owner's request, 2026-12-17: the refusals before an action give the value, the reason and what was done.
+    #[tokio::test]
+    async fn the_refusals_before_an_action_say_what_came_why_and_that_nothing_was_done() {
+        let (mgr, _dir) = manager();
+        let who = ConversationId::native("conv-display-refusals").unwrap();
+        let m = mgr.run(&who, "", None).await.unwrap_err().message;
+        assert!(m.contains("`command` is required") && m.contains("Nothing was done"), "{m}");
+        let m = mgr.run(&who, "xterm\u{7}", None).await.unwrap_err().message;
+        assert!(m.contains("U+0007") && m.contains("key press") && m.contains("Nothing was started"), "{m}");
+        let m = mgr.type_text(&who, "a\u{1b}b", None).await.unwrap_err().message;
+        assert!(m.contains("U+001B") && m.contains("tmux_display_key") && m.contains("Nothing was typed"), "{m}");
+        let m = mgr.type_text(&who, "", None).await.unwrap_err().message;
+        assert!(m.contains("`text` is required") && m.contains("Nothing was done"), "{m}");
+    }
+
     #[test]
     fn the_registry_offers_the_seven_tools_and_none_takes_a_session() {
         let (mgr, _dir) = manager();

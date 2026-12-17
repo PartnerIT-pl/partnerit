@@ -247,7 +247,7 @@ impl DisplayManager {
                 LeaseError::HeldByOther { holder, idle_secs, .. } => Fail::new(
                     code::NOT_OWNER,
                     "held_by_other_conversation",
-                    format!("Display session '{}' is held by another conversation ({holder}, idle {idle_secs} s). NOTHING was sent. Ask the user.", s.name()),
+                    format!("Display session '{}' is held by another conversation ({holder}, idle {idle_secs} s): a session serves one conversation at a time, so that two agents do not type into the same desktop. NOTHING was sent. Do not look for another way to the desktop; ask the user what to do.", s.name()),
                 )
                 .with("session", json!(s.name())),
                 // Display sessions are a conversation's own and never get a person hold; mapped so the match stays
@@ -255,7 +255,7 @@ impl DisplayManager {
                 LeaseError::HeldByPerson { .. } => Fail::new(
                     code::NOT_OWNER,
                     "person_session_open",
-                    format!("Display session '{}' is the person's session. NOTHING was sent. Ask the user.", s.name()),
+                    format!("Display session '{}' is the person's own session, and an agent does not act in it unless the person hands it over. NOTHING was sent. Do not look for another way in; ask the person.", s.name()),
                 )
                 .with("session", json!(s.name()))
                 .with("state", json!("HELD_BY_PERSON")),
@@ -329,14 +329,18 @@ impl DisplayManager {
     async fn action<'a>(&self, s: &'a ToolSession) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
         match tokio::time::timeout(LOCK_WAIT, s.action.lock()).await {
             Ok(g) => Ok(g),
-            Err(_) => Err(Fail::new(code::BUSY, "locked", format!("Another action on display session '{}' has taken more than {} s; try later.", s.name(), LOCK_WAIT.as_secs()))),
+            Err(_) => Err(Fail::new(code::BUSY, "locked", format!(
+                    "Another action on display session '{}' held the session's action lock for more than {} s, and only one action at a time may use a display session. Nothing was done. Wait, take a screenshot or snapshot to see what that action did, then call again.",
+                    s.name(),
+                    LOCK_WAIT.as_secs()
+                ))),
         }
     }
 
     fn input_fail(&self, s: &ToolSession, e: SessionError) -> Fail {
         match e {
-            SessionError::Ended(r) => Fail::new(code::NOT_AVAILABLE, "session_ended", format!("Display session '{}' has ended ({}).", s.name(), r.message())),
-            other => Fail::new(code::BUSY, "input_failed", format!("The input could not be sent: {}", other.message())),
+            SessionError::Ended(r) => Fail::new(code::NOT_AVAILABLE, "session_ended", format!("Display session '{}' has ended ({}). Nothing was sent. Open a new one with tmux_display_open.", s.name(), r.message())),
+            other => Fail::new(code::BUSY, "input_failed", format!("The input could not be sent: {}. It is not known how much of it reached the desktop; take a screenshot before sending it again.", other.message())),
         }
     }
 
@@ -514,7 +518,7 @@ impl DisplayManager {
     fn check_xy(s: &ToolSession, x: i64, y: i64) -> Result<(u16, u16), Fail> {
         let (w, h) = s.desktop.vnc.size();
         if x < 0 || y < 0 || x >= i64::from(w) || y >= i64::from(h) {
-            return Err(Fail::usage(format!("coordinates outside the {w}x{h} desktop: {x} {y}")));
+            return Err(partnerit_desktop_tools::tool::outside_desktop(w, h, x, y));
         }
         Ok((x as u16, y as u16))
     }
@@ -566,10 +570,13 @@ impl DisplayManager {
     /// is held for the user's approval; a secret is recorded as an incident. The result never holds the program's output.
     pub async fn run(&self, who: &ConversationId, command: &str, approval: Option<&str>) -> Result<Value, Fail> {
         if command.trim().is_empty() {
-            return Err(Fail::usage("parameter `command` is required: the command line of the program to start"));
+            return Err(Fail::usage(partnerit_desktop_tools::limits::missing("command", "the command line of the program to start in the display session", "Give the program and its arguments, and call again.")));
         }
         if let Some(c) = command.chars().find(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
-            return Err(Fail::usage(format!("the command holds a control character (U+{:04X})", c as u32)));
+            return Err(Fail::usage(format!(
+                "`command` holds a control character (U+{:04X}): only a plain command line (newline and tab are allowed) can be started, because a control character would be read by the terminal as a key press. Nothing was started. Remove the character, or put the commands in a script file.",
+                c as u32
+            )));
         }
         // The first program of a conversation opens its display session.
         if self.session_of(who).is_err() {
@@ -611,7 +618,7 @@ impl DisplayManager {
             "r" | "right" => (MouseButton::Right, false),
             "m" | "middle" => (MouseButton::Middle, false),
             "double" => (MouseButton::Left, true),
-            other => return Err(Fail::usage(format!("button must be left, right, middle or double (got '{}')", partnerit_desktop_tools::shown(other)))),
+            other => return Err(partnerit_desktop_tools::tool::bad_button(other)),
         };
         let label = label.unwrap_or_default().to_string();
         let block = guard::decide_label(&label);
@@ -635,11 +642,14 @@ impl DisplayManager {
     /// and a PowerShell command line; only its length is recorded.
     pub async fn type_text(&self, who: &ConversationId, text: &str, approval: Option<&str>) -> Result<Value, Fail> {
         if text.is_empty() {
-            return Err(Fail::usage("parameter `text` is required"));
+            return Err(partnerit_desktop_tools::tool::missing_text());
         }
         // Before the gate, so an approved text cannot fail afterwards.
         if let Some(c) = text.chars().find(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r')) {
-            return Err(Fail::usage(format!("the text holds a control character (U+{:04X}) that cannot be typed; for keys use tmux_display_key", c as u32)));
+            return Err(Fail::usage(format!(
+                "`text` holds a control character (U+{:04X}) that cannot be typed as text: it would be sent as a key press and not as a character. Nothing was typed. Type the text without it and press keys with tmux_display_key.",
+                c as u32
+            )));
         }
         let block = guard::bare_secret(text, ANY_SHELL).or_else(|| guard::decide_typed_any(text));
         let owned = text.to_string();
@@ -655,7 +665,7 @@ impl DisplayManager {
     /// approval.
     pub async fn key(&self, who: &ConversationId, names: &[String], approval: Option<&str>) -> Result<Value, Fail> {
         if names.is_empty() {
-            return Err(Fail::usage(format!("parameter `keys` is required: {}", partnerit_desktop_tools::keys::accepted())));
+            return Err(partnerit_desktop_tools::tool::missing_keys(&partnerit_desktop_tools::keys::accepted()));
         }
         let combos = names.iter().map(|k| partnerit_vnc_tools::keys::parse(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?;
         let block = guard::decide_keys(names);

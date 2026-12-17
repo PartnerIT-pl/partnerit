@@ -67,8 +67,10 @@ mod tests {
         assert_eq!(parse("/").unwrap(), Combo::new(&[], Key::Char('/')));
         assert_eq!(parse("ctrl+plus").unwrap(), Combo::new(&[Modifier::Ctrl, Modifier::Shift], Key::Char('=')));
         assert!(parse("F13").is_err());
-        assert!(parse("hyper+x").unwrap_err().contains("unknown modifier"));
-        assert!(parse("XF86AudioMute").unwrap_err().contains("unknown key"));
+        let m = parse("hyper+x").unwrap_err();
+        assert!(m.contains("Modifier 'hyper'") && m.contains("Nothing was sent"));
+        let m = parse("XF86AudioMute").unwrap_err();
+        assert!(m.contains("Key 'XF86AudioMute' is not known") && m.contains("Accepted:"));
         assert!(parse("ctrl+").is_err());
         assert!(parse("ż").is_err());
     }

@@ -13,6 +13,7 @@
 //!   [`lease::LeaseCtx`]), including the hand-over of a person session ([`lease::LeaseBook::hand_over`]).
 //! - [`person`]: what the hand-over tool `session_request` asks of each family ([`person::PersonSessions`], design
 //!   job-w646.1 7.2).
+//! - [`limits`]: the sentences of a refused argument and of a cut result: value, limit, reason, advice.
 //! - [`workspace`]: the question before an agent of a workspace works on a host of another one
 //!   ([`workspace::WorkspaceGate`]).
 //!
@@ -21,6 +22,7 @@
 //! `job_log`).
 
 pub mod lease;
+pub mod limits;
 pub mod attempt;
 pub mod command;
 pub mod person;

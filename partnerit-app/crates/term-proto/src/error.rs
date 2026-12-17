@@ -34,7 +34,7 @@ pub mod exit_code {
 /// Everything that stops an operation. [`TermError::exit_code`] gives the original's code.
 #[derive(Debug, thiserror::Error)]
 pub enum TermError {
-    #[error("STATE: the terminal does not exist any more ({reason}).")]
+    #[error("STATE: the terminal does not exist any more ({reason}). Nothing was sent; the session is over, so connect again (ask the user first if it ended on its own).")]
     TerminalGone { reason: String },
 
     #[error("{}", not_ready_message(.report))]
@@ -49,8 +49,13 @@ pub enum TermError {
     #[error("ERROR: the shell did not answer the protocol probe. Supported are bash, zsh and POSIX sh. fish, csh and tcsh do not understand the driver's syntax: ask the user to switch to bash (for example the command: bash). The terminal is blocked; check it: capture, then keys C-c.")]
     UnsupportedShell,
 
-    #[error("{}", timeout_message(.what))]
-    Timeout { what: String },
+    #[error("{}", timeout_message(.what, *.blocked))]
+    Timeout {
+        what: String,
+        /// The terminal was marked dirty (a command did not return to the prompt) and nothing is typed until it is
+        /// checked. False for a wait on a background job, which leaves the terminal as it was.
+        blocked: bool,
+    },
 
     #[error("BLOCKED: {reason}")]
     Blocked { reason: String },
@@ -61,10 +66,10 @@ pub enum TermError {
     #[error("{}", protocol_message(.reason))]
     Protocol { reason: String },
 
-    #[error("ERROR: could not take the terminal's lock within {secs} s. Another operation (for example follow) holds the terminal; check the jobs.")]
+    #[error("ERROR: could not take the terminal's lock within {secs} s: another operation on this terminal (for example a follow or a long command) holds it, and only one operation at a time may type into a terminal. Nothing was sent. Check the jobs, wait a moment and call again.")]
     Locked { secs: u64 },
 
-    #[error("Job {job} does not belong to this conversation (or does not exist); refusing. Jobs of other conversations are invisible to this one: their results must not reach its context.")]
+    #[error("Job {job} does not belong to this conversation (or does not exist); refusing. Jobs of other conversations are invisible to this one: their results must not reach its context. Nothing was done; list your own jobs with tmux_ssh_jobs.")]
     NotOwner { job: String },
 
     #[error("ERROR: the background job could not be started (code {rc}):\n{output}")]
@@ -107,9 +112,13 @@ fn dirty_message(reason: &str) -> String {
     )
 }
 
-fn timeout_message(what: &str) -> String {
+fn timeout_message(what: &str, blocked: bool) -> String {
+    if !blocked {
+        // A wait on a background job that outlived the wait: the job goes on and the terminal is untouched.
+        return format!("TIMEOUT: {what}\nThe job was not stopped and the terminal is as it was; it keeps running in the background.\nWait again with a longer timeout, or read its output so far with tmux_ssh_log.");
+    }
     format!(
-        "TIMEOUT: {what}\nTHE TERMINAL IS BLOCKED until it is checked.\nCauses: an interactive command or pager, an unclosed quote, a long operation.\nLook at the terminal: capture\nInterrupt: keys C-c (a pager: keys q)\nRun long work in the background: start, then follow."
+        "TIMEOUT: {what}\nThe command may still be running in the terminal, and nothing more is typed until the terminal is checked: typing now would land in that command. THE TERMINAL IS BLOCKED until it is checked.\nCauses: an interactive command or pager, an unclosed quote, a long operation.\nLook at the terminal: capture\nInterrupt: keys C-c (a pager: keys q)\nRun long work in the background: start, then follow."
     )
 }
 

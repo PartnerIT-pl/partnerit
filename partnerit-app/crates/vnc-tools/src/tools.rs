@@ -72,14 +72,14 @@ fn via_arg(a: &Map<String, Value>) -> Result<Option<Via>, Fail> {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) if !s.is_empty() => Ok(Some(Via { target: s.clone(), port: None })),
         Some(Value::Object(o)) => {
-            let target = o.get("target").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| Fail::usage("`via` needs `target`: <account>@<ssh host>"))?;
+            let target = o.get("target").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| Fail::usage("`via` has no `target`: the tunnel needs the SSH account and host to go through, as <account>@<ssh host>. Nothing was done. Give `via.target`, or leave `via` out for a direct connection."))?;
             let port = match o.get("port") {
                 None | Some(Value::Null) => None,
-                Some(p) => Some(p.as_i64().ok_or_else(|| Fail::usage("`via.port` must be an integer"))?),
+                Some(p) => Some(p.as_i64().ok_or_else(|| Fail::usage("`via.port` is not a whole number: it is the TCP port of the SSH server (usually 22). Nothing was done. Give an integer, or leave `via.port` out for 22."))?),
             };
             Ok(Some(Via { target: target.to_string(), port }))
         }
-        Some(_) => Err(Fail::usage("`via` must be {\"target\": \"<account>@<ssh host>\", \"port\": 22}")),
+        Some(_) => Err(Fail::usage("`via` has the wrong form: it is the SSH host to tunnel through, either a string <account>@<ssh host> or {\"target\": \"<account>@<ssh host>\", \"port\": 22}. Nothing was done. Give it in one of these forms.")),
     }
 }
 
@@ -232,7 +232,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
             let up = match str_arg(&a, "direction").unwrap_or("down") {
                 "up" => true,
                 "down" => false,
-                other => return Err(Fail::usage(format!("direction must be up or down (got '{other}')"))),
+                other => return Err(partnerit_desktop_tools::tool::bad_direction(other)),
             };
             m.scroll(&c.conversation, str_arg(&a, "session"), x, y, up, int_arg(&a, "clicks").unwrap_or(3)).await
         }),

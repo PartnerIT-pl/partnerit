@@ -29,6 +29,7 @@ pub mod shield;
 pub mod tool;
 
 pub use ctx::{DesktopCtx, Transport};
+pub use partnerit_tool_common::limits;
 pub use fail::{code, Fail};
 pub use responder::{PasswordAnswer, PasswordFuture};
 

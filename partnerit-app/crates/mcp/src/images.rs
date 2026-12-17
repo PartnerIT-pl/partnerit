@@ -67,7 +67,7 @@ pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 pub fn check_image_size(len: usize, hint: &str) -> Result<(), String> {
     if len > MAX_IMAGE_BYTES {
         return Err(format!(
-            "The picture is too large to return ({} KiB; the limit is {} KiB). {hint}",
+            "The picture is too large to return ({} KiB; the limit is {} KiB): a larger image does not fit in one tool result. No picture was returned. {hint}",
             len / 1024,
             MAX_IMAGE_BYTES / 1024
         ));

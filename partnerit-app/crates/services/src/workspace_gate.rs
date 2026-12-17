@@ -597,9 +597,9 @@ impl WindowGate {
 /// What the agent reads. It names no host, system or workspace.
 fn text(outcome: GateOutcome, stage: &str, limit: Duration) -> String {
     let (what, done) = if stage == "address" {
-        ("This address belongs to a host outside your workspace", "Nothing was connected.")
+        ("This address belongs to a host outside your workspace, and the person keeps the hosts of each workspace apart, so an agent reaches another workspace's host only with the person's permission", "Nothing was connected.")
     } else {
-        ("What you reached is outside your workspace", "You cannot use it, and a connection you opened to it was closed.")
+        ("What you reached is outside your workspace, and the person keeps each workspace's hosts apart, so it may be used only with the person's permission", "You cannot use it, and a connection you opened to it was closed.")
     };
     match outcome {
         GateOutcome::TimedOut => format!("{what}. The person did not answer within {} s. {done} Try again when the person is back; do not ask in a loop.", limit.as_secs()),

@@ -79,20 +79,34 @@ impl Target {
     pub fn parse(target: &str, port: Option<i64>) -> Result<Target, Fail> {
         let Some((user, host)) = target.split_once('@') else {
             return Err(Fail::usage(format!(
-                "the target must be ACCOUNT@HOST (got '{}'). Ask the user for the account name; never for the password.",
+                "`target` is '{}', but ACCOUNT@HOST is expected: ssh needs both the account and the host to connect. Nothing was done. Ask the user for the account name and the host; never for the password.",
                 shown(target)
             )));
         };
         let host = host.trim_start_matches('[').trim_end_matches(']');
         if !Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$").unwrap().is_match(user) {
-            return Err(Fail::usage(format!("bad account name: '{}'", shown(user))));
+            return Err(Fail::usage(format!(
+                "The account name '{}' in `target` is not accepted: it may hold only letters, digits, '.', '_' and '-' and must not start with '-' or '.', so that ssh cannot take it for an option. Nothing was done. Ask the user for the exact account name.",
+                shown(user)
+            )));
         }
         if !partnerit_credentials::valid_host(host) {
-            return Err(Fail::usage(format!("bad host: '{}' (a DNS name or an IP address)", shown(host))));
+            return Err(Fail::usage(format!(
+                "The host '{}' in `target` is not accepted: it must be a DNS name or an IP address, so that ssh cannot take it for an option or shell syntax. Nothing was done. Ask the user for the host name or address.",
+                shown(host)
+            )));
         }
         let port = port.unwrap_or(22);
         if !(1..=65535).contains(&port) {
-            return Err(Fail::usage(format!("port out of range 1-65535: {port}")));
+            return Err(Fail::usage(partnerit_tool_common::limits::out_of_range(
+                "port",
+                port,
+                1,
+                65535,
+                "",
+                "a TCP port number has to fit in 16 bits and 0 is not a port to connect to",
+                "Ask the user for the SSH port of the host (usually 22).",
+            )));
         }
         Ok(Target { user: user.into(), host: host.into(), port: port as u16 })
     }
@@ -1134,7 +1148,10 @@ impl SshManager {
     async fn connect_raw(&self, who: &ConversationId, target: Target, name: Option<String>, twin: bool, wait: Option<Duration>) -> Result<Value, Fail> {
         if let Some(n) = &name {
             if !valid_session_name(n) {
-                return Err(Fail::usage(format!("bad session name: '{}' (required: ai-<host-or-task>)", shown(n))));
+                return Err(Fail::usage(format!(
+                    "The session name '{}' is not accepted: it must be `ai-` followed by letters, digits, '-' or '_' (for example ai-web01), so that every session of the agents is recognisable. Nothing was done. Give another name, or leave `name` out to get one made from the host.",
+                    shown(n)
+                )));
             }
         }
         // Work package 1.6c checked here that the password helper existed. The askpass mode is this program itself, so
@@ -1436,7 +1453,7 @@ impl SshManager {
             }
         }
         record(&self.audit, ctx, started, data);
-        let t = self.client.run(spec).await.map_err(|e| Fail::new(code::USAGE, "terminal_failed", format!("could not start ssh in a terminal: {e}")))?;
+        let t = self.client.run(spec).await.map_err(|e| Fail::new(code::USAGE, "terminal_failed", format!("ssh could not be started in a terminal ({e}): the application's terminal layer refused it, so no connection was tried. Nothing was sent. A repeat is unlikely to help; tell the user.")))?;
         let address = t.address.clone();
         let (att, sub) = match self.client.attach(&address, AttachOptions::new(cols, rows)).await {
             Ok(x) => x,
@@ -1605,7 +1622,11 @@ impl SshManager {
                 }
                 Ok(None)
             }
-            Phase::Closed => Err(Fail::new(code::NO_TERMINAL, "session_ended", format!("Session '{}' has ended.", s.name()))),
+            Phase::Closed => Err(Fail::new(
+                code::NO_TERMINAL,
+                "session_ended",
+                format!("Session '{}' has ended: its SSH connection is closed, so there is no terminal to use. Nothing was sent. {}", s.name(), Self::setup_instructions()),
+            )),
             Phase::Connecting => {
                 let (closed, free, changing) = s.term.with_model(|m| {
                     (matches!(m.status(), ModelStatus::Closed(_)), m.is_live() && s.term.is_free_now(m), m.is_live() && password_change_screen(&model_tail(m, 8)))
@@ -1705,7 +1726,15 @@ impl SshManager {
                 // Redacted as a whole before the cut, so the cut cannot leave half a secret (crate::shield).
                 let (output, cut) = crate::shield::cut_redacted(sh.redacted("output", s.ctx.redact_output(command, &o.output)), MAX_OUTPUT_BYTES);
                 if cut {
-                    notes.push(format!("NOTE: the output was cut to {MAX_OUTPUT_BYTES} bytes. Redirect it to a file on the server and read it in parts."));
+                    notes.push(partnerit_tool_common::limits::cut(
+                        "output",
+                        output.len(),
+                        None,
+                        "bytes",
+                        "the first",
+                        "one tool result is limited to 200000 bytes; the end of the output was dropped, the command itself ran to its end",
+                        "Redirect the output to a file on the server and read it in parts (for example with head, tail or sed -n), or filter it with grep.",
+                    ));
                 }
                 let mut v = json!({"session": s.name(), "exit_code": o.exit_code, "lines": o.lines, "output": output, "identity": o.identity});
                 if let Some(id) = approval {
@@ -1784,7 +1813,7 @@ impl SshManager {
             Ok(o) => Ok(o),
             Err(f) => {
                 let sh = self.shield(&s, who, tool);
-                Err(self.done(sh, Err(f)).err().unwrap_or_else(|| Fail::new(code::USAGE, "internal", "the command failed")))
+                Err(self.done(sh, Err(f)).err().unwrap_or_else(|| Fail::new(code::USAGE, "internal", "The command failed for a reason the application could not name, and no details were kept. Check the session with tmux_ssh_status before sending it again: it may have run.")))
             }
         }
     }
@@ -2225,8 +2254,21 @@ impl SshManager {
                         self.note_job(job, &st.text(), finished);
                     }
                     let text = crate::shield::job_log(&mut sh, self.job_outputs.of(job).as_ref(), &l.text, lines, finished);
-                    let (text, _) = crate::shield::cut_redacted(text, MAX_OUTPUT_BYTES);
-                    Ok(json!({"session": s.name(), "job": job, "log": text, "state": l.state.map(|x| x.text())}))
+                    let (text, cut) = crate::shield::cut_redacted(text, MAX_OUTPUT_BYTES);
+                    let shown_bytes = text.len();
+                    let mut v = json!({"session": s.name(), "job": job, "log": text, "state": l.state.map(|x| x.text())});
+                    if cut {
+                        v["note"] = json!(partnerit_tool_common::limits::cut(
+                            "log",
+                            shown_bytes,
+                            None,
+                            "bytes",
+                            "the first",
+                            "one tool result is limited to 200000 bytes; the end of the window was dropped, the job's own log on the server is whole",
+                            "Ask for fewer `lines`, or read the log file of the job in parts on the server.",
+                        ));
+                    }
+                    Ok(v)
                 }
                 Err(e) => Err(self.term_fail(&s, e).await),
             }
@@ -2390,7 +2432,10 @@ impl SshManager {
     /// ([`PromptKind::SuPassword`]) instead of a separate askpass program; a local session does not exist here.
     pub async fn su(&self, who: &ConversationId, name: Option<&str>, account: &str, purpose: Option<&str>, wait: Option<Duration>) -> Result<Value, Fail> {
         if !Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$").unwrap().is_match(account) {
-            return Err(Fail::usage(format!("bad account name: '{}'", shown(account))));
+            return Err(Fail::usage(format!(
+                "The account name '{}' is not accepted: it may hold only letters, digits, '.', '_' and '-' and must not start with '-', so that `su` cannot take it for an option. Nothing was done. Ask the user for the exact account name.",
+                shown(account)
+            )));
         }
         let s = self.resolve(who, name)?;
         // The purpose is shown in the password window and recorded: it must not carry a secret (work package 6.2).
@@ -2449,7 +2494,7 @@ impl SshManager {
             record(&self.audit, &s.ctx, "ssh_su", json!({"account": account, "host": host, "purpose": purpose, "outcome": outcome}));
         };
         su_record("started");
-        let send = |b: &[u8]| s.term.attached().send_input(b).map_err(|e| Fail::new(code::NO_TERMINAL, "session_ended", e.to_string()));
+        let send = |b: &[u8]| s.term.attached().send_input(b).map_err(|e| Fail::new(code::NO_TERMINAL, "session_ended", format!("The terminal ended while the password was being typed ({e}); the password was not delivered. Connect again.")));
         let base = s.term.with_model(|m| m.line_now());
         let since = |m: &partnerit_term_proto::ScreenModel| m.lines_from(base).0;
         // `su` types without a `Sent` event: counted here (it changes the session's account and directory).
@@ -2496,7 +2541,7 @@ impl SshManager {
                 let _ = send(b"\x03");
                 s.term.mark_dirty(&format!("su: no password prompt in {} s", wait.as_secs()));
                 su_record("timeout");
-                return Err(Fail::new(code::TIMEOUT, "timeout", format!("TIMEOUT ({} s): su showed no password prompt; C-c was sent. Check with tmux_ssh_capture.", wait.as_secs())));
+                return Err(Fail::new(code::TIMEOUT, "timeout", format!("TIMEOUT ({} s): su showed no password prompt within the time given; C-c was sent to stop it and nothing was typed. Look at the terminal with tmux_ssh_capture; a retry with a longer `timeout_s` helps when the host answers slowly.", wait.as_secs())));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -2566,7 +2611,7 @@ impl SshManager {
                 return Err(Fail::new(
                     code::NOT_READY,
                     "su_failed",
-                    "su: authentication failed (wrong password?). The terminal is back at the previous account; tmux_ssh_su can be repeated.",
+                    "su: authentication failed: the account refused the password the person typed (it may be wrong). Nothing else changed: the terminal is back at the previous account. tmux_ssh_su can be repeated, and the person types the password again.",
                 ));
             }
             if self.prompt_patterns.is_prompt(&last) && !su_prompt(&last) {
@@ -2575,7 +2620,7 @@ impl SshManager {
             if started.elapsed() >= self.settings.su_result_wait {
                 s.term.mark_dirty("su: no shell prompt after the password was typed");
                 su_record("timeout");
-                return Err(Fail::new(code::TIMEOUT, "timeout", "TIMEOUT: after the password the terminal did not return to a shell prompt. Check with tmux_ssh_capture."));
+                return Err(Fail::new(code::TIMEOUT, "timeout", format!("TIMEOUT ({} s): the password was typed, but the terminal did not return to a shell prompt, so it is not known whether su worked. The terminal is blocked until it is checked: look at it with tmux_ssh_capture and do not repeat su before you know the state.", self.settings.su_result_wait.as_secs())));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }

@@ -665,7 +665,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ! {
         ("allow", _) if !reason.is_empty() => finish(noted(cli, kind, &reason), None),
         ("allow", _) => finish(allowance(cli, kind), None),
         ("deny", Kind::PreTool) | ("block", Kind::Prompt) => {
-            let reason = if reason.is_empty() { "Denied by the PartnerIT application.".to_string() } else { reason };
+            let reason = if reason.is_empty() { "Denied by the PartnerIT application: a guard refused this call and gave no further reason. The call did not run. Do not retry it in another form; ask the user.".to_string() } else { reason };
             finish(refusal(cli, kind, &reason), None)
         }
         ("replace", Kind::PostTool) => match answer.output {

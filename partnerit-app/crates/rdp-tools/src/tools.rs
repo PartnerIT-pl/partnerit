@@ -214,7 +214,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
             let up = match str_arg(&a, "direction").unwrap_or("down") {
                 "up" => true,
                 "down" => false,
-                other => return Err(Fail::usage(format!("direction must be up or down (got '{other}')"))),
+                other => return Err(partnerit_desktop_tools::tool::bad_direction(other)),
             };
             m.scroll(&c.conversation, str_arg(&a, "session"), x, y, up, int_arg(&a, "clicks").unwrap_or(3)).await
         }),
@@ -263,7 +263,15 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
             let t = match int_arg(&a, "timeout_s") {
                 None => None,
                 Some(n) if n >= 1 && n as u64 <= crate::manager::MAX_EXEC_SECS => Some(Duration::from_secs(n as u64)),
-                Some(n) => return Err(Fail::usage(format!("`timeout_s` must be 1..{} seconds (got {n})", crate::manager::MAX_EXEC_SECS))),
+                Some(n) => return Err(Fail::usage(partnerit_tool_common::limits::out_of_range(
+                    "timeout_s",
+                    n,
+                    1,
+                    crate::manager::MAX_EXEC_SECS,
+                    "seconds",
+                    "the worker runs one job at a time, so a longer limit would keep every later command of the session waiting",
+                    "Split the work into shorter commands, or let it run and read its output later with tmux_rdp_read (a command that hits its limit keeps running).",
+                ))),
             };
             m.exec(&c.conversation, str_arg(&a, "session"), &cmd, t, str_arg(&a, "approval")).await
         }),
@@ -289,7 +297,15 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
             let n = match int_arg(&a, "lines") {
                 None => 30,
                 Some(n) if (1..=100_000).contains(&n) => n as usize,
-                Some(n) => return Err(Fail::usage(format!("`lines` must be 1..100000 (got {n})"))),
+                Some(n) => return Err(Fail::usage(partnerit_tool_common::limits::out_of_range(
+                    "lines",
+                    n,
+                    1,
+                    100_000,
+                    "lines",
+                    "a longer window would exceed the size of one tool result",
+                    "Ask for fewer lines.",
+                ))),
             };
             m.log(&c.conversation, str_arg(&a, "session"), n).await
         }),
@@ -302,7 +318,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<RdpManager>) -> Result<(), 
         schema(json!({"file": {"type": "string", "description": "Plain file name, no path"}, "content": {"type": "string"}, "session": session_prop()}), &["file", "content"]),
         handler(mgr, |m, c, a| async move {
             let file = need(&a, "file")?.to_string();
-            let content = a.get("content").and_then(Value::as_str).ok_or_else(|| Fail::usage("parameter `content` is required"))?.to_string();
+            let content = a.get("content").and_then(Value::as_str).ok_or_else(|| Fail::usage(partnerit_tool_common::limits::missing("content", "the text to write into the file (an empty string is allowed)", "Give the content and call again.")))?.to_string();
             m.put(&c.conversation, str_arg(&a, "session"), &file, &content).await
         }),
     )?;

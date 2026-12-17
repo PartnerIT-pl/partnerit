@@ -489,7 +489,11 @@ impl VncManager {
     async fn action<'a>(&self, s: &'a VncSession) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
         match tokio::time::timeout(LOCK_WAIT, s.action.lock()).await {
             Ok(g) => Ok(g),
-            Err(_) => Err(Fail::new(code::BUSY, "locked", format!("Another action on session '{}' has taken more than {} s; try later.", s.name(), LOCK_WAIT.as_secs()))),
+            Err(_) => Err(Fail::new(code::BUSY, "locked", format!(
+                    "Another action on session '{}' held the session's action lock for more than {} s, and only one action at a time may use a session. Nothing was done. Wait, take a screenshot or snapshot to see what that action did, then call again.",
+                    s.name(),
+                    LOCK_WAIT.as_secs()
+                ))),
         }
     }
 
@@ -518,7 +522,7 @@ impl VncManager {
                 let why = s.tunnel.as_ref().and_then(|t| t.ended()).unwrap_or_else(|| r.message());
                 Fail::new(code::NOT_AVAILABLE, "session_ended", format!("VNC session '{}' has ended ({why}).", s.name()))
             }
-            other => Fail::new(code::BUSY, "input_failed", format!("The input could not be sent: {}", other.message())),
+            other => Fail::new(code::BUSY, "input_failed", format!("The input could not be sent: {}. It is not known how much of it reached the desktop; take a screenshot before sending it again.", other.message())),
         }
     }
 
@@ -552,22 +556,44 @@ impl VncManager {
     /// `open_person`).
     fn checked_target(host: Option<&str>, port: Option<i64>, display: Option<i64>, via: Option<&Via>, account: Option<&str>) -> Result<Target, Fail> {
         let port = match (port, display) {
-            (Some(_), Some(_)) => return Err(Fail::usage("give `port` or `display`, not both")),
+            (Some(_), Some(_)) => return Err(Fail::usage("`port` and `display` were both given, but they name the same thing: `display` N means port 5900+N, so the two could disagree and the application cannot tell which you mean. Nothing was done. Give one of them.")),
             (None, None) => VNC_PORT,
             (Some(p), None) if (1..=65535).contains(&p) => p as u16,
-            (Some(p), None) => return Err(Fail::usage(format!("port out of range 1-65535: {p}"))),
+            (Some(p), None) => return Err(Fail::usage(partnerit_tool_common::limits::out_of_range(
+                "port",
+                p,
+                1,
+                65535,
+                "",
+                "a TCP port number has to fit in 16 bits and 0 is not a port to connect to",
+                "Ask the user for the port, give `display` instead (the display number of the VNC server), or leave both out for the default 5900.",
+            ))),
             (None, Some(d)) if (0..=99).contains(&d) => VNC_PORT + d as u16,
-            (None, Some(d)) => return Err(Fail::usage(format!("display out of range 0-99: {d}"))),
+            (None, Some(d)) => return Err(Fail::usage(partnerit_tool_common::limits::out_of_range(
+                "display",
+                d,
+                0,
+                99,
+                "",
+                "display N is port 5900+N and displays beyond 99 are not used by VNC servers",
+                "Ask the user for the display number, or give `port` instead.",
+            ))),
         };
         let host = match (host, via) {
             (Some(h), _) => h,
             (None, Some(_)) => "localhost",
-            (None, None) => return Err(Fail::usage("parameter `host` is required (or `via` with the SSH host to tunnel through)")),
+            (None, None) => return Err(Fail::usage(partnerit_tool_common::limits::missing("host", "the VNC server to connect to, unless `via` names the SSH host to tunnel through", "Give `host` (or `via`) and call again."))),
         };
-        let target = Target::new(host, port).map_err(|e| Fail::usage(format!("{}. Ask the user for the host (a DNS name or an IP address).", ConnectError::from(e).message())))?;
+        let target = Target::new(host, port).map_err(|e| Fail::usage(format!(
+                "{}: the host is the server to connect to and has to be a DNS name or an IP address. Nothing was done. Ask the user for the host.",
+                ConnectError::from(e).message()
+            )))?;
         if let Some(a) = account {
             if a.is_empty() || a.len() > 104 || a.chars().any(|c| c.is_control() || c.is_whitespace()) {
-                return Err(Fail::usage(format!("bad account name: '{}'", shown(a))));
+                return Err(Fail::usage(format!(
+                    "The account name '{}' is not accepted: it must not be empty, longer than 104 characters, or hold spaces or control characters. Nothing was done. Ask the user for the account name; never for the password.",
+                    shown(a)
+                )));
             }
         }
         Ok(target)
@@ -587,7 +613,10 @@ impl VncManager {
         let base_host = Self::base_host(&target, via.as_ref());
         let name = match name {
             Some(n) if valid_session_name(n) => n.to_string(),
-            Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
+            Some(n) => return Err(Fail::usage(format!(
+                "The session name '{}' is not accepted: it must be `ai-` followed by letters, digits, '-' or '_' (for example ai-web01), so that every session of the agents is recognisable. Nothing was done. Give another name, or leave `name` out to get one made from the host.",
+                shown(n)
+            ))),
             None => default_name(&base_host, target.port),
         };
         let gated = self.workspace_gate.of(who);
@@ -1121,7 +1150,7 @@ impl VncManager {
     fn check_xy(s: &VncSession, x: i64, y: i64) -> Result<(u16, u16), Fail> {
         let (w, h) = s.vnc.size();
         if x < 0 || y < 0 || x >= i64::from(w) || y >= i64::from(h) {
-            return Err(Fail::usage(format!("coordinates outside the {w}x{h} desktop: {x} {y}")));
+            return Err(partnerit_desktop_tools::tool::outside_desktop(w, h, x, y));
         }
         Ok((x as u16, y as u16))
     }
@@ -1199,7 +1228,7 @@ impl VncManager {
             "r" | "right" => (MouseButton::Right, false),
             "m" | "middle" => (MouseButton::Middle, false),
             "double" => (MouseButton::Left, true),
-            other => return Err(Fail::usage(format!("button must be left, right, middle or double (got '{}')", shown(other)))),
+            other => return Err(partnerit_desktop_tools::tool::bad_button(other)),
         };
         let label = label.unwrap_or_default().to_string();
         let block = guard::decide_label(&label);
@@ -1221,7 +1250,7 @@ impl VncManager {
         let s = self.resolve(who, name)?;
         let (x, y) = Self::check_xy(&s, x, y)?;
         if !(1..=99).contains(&clicks) {
-            return Err(Fail::usage("clicks (wheel notches) must be 1-99"));
+            return Err(partnerit_desktop_tools::tool::bad_clicks(clicks));
         }
         let (w, h) = s.vnc.size();
         self.input(who, Some(&s.name()), "scroll", "coordinates", "", None, None, move |s| async move {
@@ -1246,11 +1275,14 @@ impl VncManager {
     /// as a POSIX and a PowerShell command line; only its length is recorded.
     pub async fn type_text(&self, who: &ConversationId, name: Option<&str>, text: &str, approval: Option<&str>) -> Result<Value, Fail> {
         if text.is_empty() {
-            return Err(Fail::usage("parameter `text` is required"));
+            return Err(partnerit_desktop_tools::tool::missing_text());
         }
         // Before the gate, so an approved text cannot fail afterwards.
         if let Some(c) = text.chars().find(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r')) {
-            return Err(Fail::usage(format!("the text holds a control character (U+{:04X}) that cannot be typed; for keys use tmux_vnc_key", c as u32)));
+            return Err(Fail::usage(format!(
+                "`text` holds a control character (U+{:04X}) that cannot be typed as text: it would be sent as a key press and not as a character. Nothing was typed. Type the text without it and press keys with tmux_vnc_key.",
+                c as u32
+            )));
         }
         let block = guard::bare_secret(text, ANY_SHELL).or_else(|| guard::decide_typed_any(text));
         let owned = text.to_string();
@@ -1266,7 +1298,7 @@ impl VncManager {
     /// approval.
     pub async fn key(&self, who: &ConversationId, name: Option<&str>, names: &[String], approval: Option<&str>) -> Result<Value, Fail> {
         if names.is_empty() {
-            return Err(Fail::usage(format!("parameter `keys` is required: {}", partnerit_desktop_tools::keys::accepted())));
+            return Err(partnerit_desktop_tools::tool::missing_keys(&partnerit_desktop_tools::keys::accepted()));
         }
         let combos = names.iter().map(|k| keys::parse(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?;
         let block = guard::decide_keys(names);
@@ -1541,8 +1573,8 @@ impl partnerit_vnc::SessionObserver for Observer {
 /// A clipboard operation of the session that failed: its own message, never the text.
 fn clipboard_fail(e: partnerit_vnc::SessionError) -> Fail {
     match e {
-        partnerit_vnc::SessionError::TooLarge { limit } => Fail::new(code::USAGE, "too_large", format!("The clipboard text is larger than the limit of {limit} bytes.")).with("limit", json!(limit)),
-        other => Fail::new(code::BUSY, "clipboard_failed", format!("The clipboard could not be used: {}", other.message())),
+        partnerit_vnc::SessionError::TooLarge { limit } => Fail::new(code::USAGE, "too_large", format!("The clipboard text is larger than the limit of {limit} bytes: a larger text would not fit the clipboard channel of the session. Nothing was copied. Send a shorter text, or type it in parts with tmux_vnc_type.")).with("limit", json!(limit)),
+        other => Fail::new(code::BUSY, "clipboard_failed", format!("The clipboard could not be used: {}. Nothing was copied. Take a screenshot to see the state of the desktop before you try again.", other.message())),
     }
 }
 
@@ -1552,6 +1584,18 @@ mod gate_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_target_names_the_argument_the_limit_and_the_reason() {
+        let m = VncManager::checked_target(Some("srv.example.test"), Some(70000), None, None, None).unwrap_err().message;
+        assert!(m.contains("`port` is 70000") && m.contains("1 to 65535") && m.contains("16 bits") && m.contains("Nothing was done"), "{m}");
+        let m = VncManager::checked_target(Some("srv.example.test"), None, Some(120), None, None).unwrap_err().message;
+        assert!(m.contains("`display` is 120") && m.contains("0 to 99") && m.contains("5900+N"), "{m}");
+        let m = VncManager::checked_target(Some("srv.example.test"), Some(5901), Some(1), None, None).unwrap_err().message;
+        assert!(m.contains("both given") && m.contains("could disagree") && m.contains("Give one of them"), "{m}");
+        let m = VncManager::checked_target(None, None, None, None, None).unwrap_err().message;
+        assert!(m.contains("`host` is required") && m.contains("Nothing was done"), "{m}");
+    }
 
     #[test]
     fn names() {

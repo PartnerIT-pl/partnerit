@@ -65,7 +65,8 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
 }
 
 fn fail(msg: &str) -> i32 {
-    eprintln!("PartnerIT MCP bridge: {msg}");
+    // The agent's CLI shows this line when the MCP server did not start.
+    eprintln!("PartnerIT MCP bridge: {msg}. A retry inside this session is pointless; ask the user to restart the agent from the PartnerIT window.");
     1
 }
 

@@ -116,13 +116,13 @@ fn modifier(m: &str) -> Option<Mod> {
 pub fn parse(name: &str, char_ok: impl Fn(char) -> bool) -> Result<KeyCombo, String> {
     let parts: Vec<&str> = name.split('+').collect();
     if name.is_empty() || parts.iter().any(|p| p.is_empty()) {
-        return Err(format!("bad key name '{}': {}", shown(name), accepted()));
+        return Err(format!("Key name '{}' is not accepted: a key name is one key, optionally after modifiers joined with '+', and none of the parts may be empty. Nothing was sent. Accepted: {}", shown(name), accepted()));
     }
     let (last, mods) = parts.split_last().expect("not empty");
     let mut ms = Vec::new();
     for m in mods {
         let Some(m) = modifier(m) else {
-            return Err(format!("unknown modifier '{}' in '{}': {}", shown(m), shown(name), accepted()));
+            return Err(format!("Modifier '{}' in key name '{}' is not known, so the combination could not be pressed as meant. Nothing was sent. Accepted: {}", shown(m), shown(name), accepted()));
         };
         if !ms.contains(&m) {
             ms.push(m);
@@ -131,7 +131,7 @@ pub fn parse(name: &str, char_ok: impl Fn(char) -> bool) -> Result<KeyCombo, Str
     let key = if last.eq_ignore_ascii_case("plus") { Some(KeyName::Char('+')) } else { named(last, &char_ok) };
     match key {
         Some(k) => Ok(KeyCombo { modifiers: ms, key: k }),
-        None => Err(format!("unknown key '{}': {}", shown(last), accepted())),
+        None => Err(format!("Key '{}' is not known or cannot be sent by this client. Nothing was sent. Accepted: {}", shown(last), accepted())),
     }
 }
 
@@ -154,8 +154,10 @@ mod tests {
         assert_eq!(parse("super+R", ascii).unwrap(), KeyCombo { modifiers: vec![Mod::Win], key: KeyName::Char('r') });
         assert_eq!(parse("ctrl+plus", ascii).unwrap(), KeyCombo { modifiers: vec![Mod::Ctrl], key: KeyName::Char('+') });
         assert!(parse("F13", ascii).is_err());
-        assert!(parse("hyper+x", ascii).unwrap_err().contains("unknown modifier"));
-        assert!(parse("XF86AudioMute", ascii).unwrap_err().contains("unknown key"));
+        let m = parse("hyper+x", ascii).unwrap_err();
+        assert!(m.contains("Modifier 'hyper'") && m.contains("Nothing was sent"));
+        let m = parse("XF86AudioMute", ascii).unwrap_err();
+        assert!(m.contains("Key 'XF86AudioMute' is not known") && m.contains("Accepted:"));
         assert!(parse("ctrl+", ascii).is_err());
         assert!(parse("ż", ascii).is_err());
     }

@@ -736,7 +736,11 @@ impl WebManager {
     async fn action<'a>(&self, s: &'a Session) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
         match tokio::time::timeout(LOCK_WAIT, s.action.lock()).await {
             Ok(g) => Ok(g),
-            Err(_) => Err(Fail::new(code::BUSY, "locked", format!("Another action on session '{}' has taken more than {} s; try later.", s.name(), LOCK_WAIT.as_secs()))),
+            Err(_) => Err(Fail::new(code::BUSY, "locked", format!(
+                    "Another action on session '{}' held the session's action lock for more than {} s, and only one action at a time may use a session. Nothing was done. Wait, take a snapshot to see what that action did, then call again.",
+                    s.name(),
+                    LOCK_WAIT.as_secs()
+                ))),
         }
     }
 
@@ -801,15 +805,15 @@ impl WebManager {
                 }
                 f
             }
-            WebError::NoDialog => Fail::new(code::USAGE, "no_dialog", "No dialog of the page is open."),
+            WebError::NoDialog => Fail::new(code::USAGE, "no_dialog", "No dialog of the page is open, so there is nothing to accept or dismiss. Nothing was done. Take a snapshot to see what the page shows."),
             WebError::NotSelected(_) => Fail::new(code::BUSY, e.code(), format!("{e}. The key press reached the page, but the page does not show this option. Take a snapshot to see its state.")),
-            WebError::NoHistory => Fail::new(code::USAGE, "no_history", "There is no earlier page in this tab."),
+            WebError::NoHistory => Fail::new(code::USAGE, "no_history", "There is no earlier page in this tab, so going back has nowhere to go. Nothing was done. Open an address with tmux_web_navigate instead."),
             WebError::WrongElement(_) | WebError::NoSuchOption(_) | WebError::InvalidUrl(_) | WebError::NoSuchTab(_) => Fail::new(code::USAGE, e.code(), format!("{e}. Nothing was done.")),
-            WebError::RefusedField(k) => Fail::new(code::BLOCKED, "refused_field", format!("Not typed: a {} field is entered only by the user.", k.as_str())),
+            WebError::RefusedField(k) => Fail::new(code::BLOCKED, "refused_field", format!("Not typed: a {} field is entered only by the user, because credentials must not pass through the agent. Nothing was typed. Ask the user to fill it in (tmux_web_ask_user), then take a snapshot.", k.as_str())),
             WebError::WindowDetached => Self::detached(),
             WebError::BrowserEnded | WebError::TargetGone(_) => Fail::new(code::NOT_AVAILABLE, e.code(), format!("{e}. {}", Self::setup_instructions())),
             WebError::ProtocolTimeout(_) => Fail::new(code::TIMEOUT, e.code(), format!("{e}; the page may be busy. Take a snapshot to see its state.")),
-            _ => Fail::new(code::BUSY, e.code(), format!("{e}")),
+            _ => Fail::new(code::BUSY, e.code(), format!("{e}. It is not known how far the action went; take a snapshot to see the page before you repeat it.")),
         };
         f.with("session", json!(name))
     }
@@ -869,9 +873,14 @@ impl WebManager {
     }
 
     fn check_url(url: &str) -> Result<String, Fail> {
-        let origin = origin_of(url).ok_or_else(|| Fail::usage(format!("not a URL: '{}'. Give the full address, for example https://panel.example.org/", shown(&origin_and_path(url)))))?;
+        let origin = origin_of(url).ok_or_else(|| Fail::usage(format!(
+            "`url` is '{}', which is not a web address: a page cannot be opened without a scheme and a host. Nothing was opened. Give the full address, for example https://panel.example.org/.",
+            shown(&origin_and_path(url))
+        )))?;
         if !(origin.starts_with("http://") || origin.starts_with("https://")) {
-            return Err(Fail::usage(format!("only http and https addresses are opened (got {origin})")));
+            return Err(Fail::usage(format!(
+                "`url` has the scheme of {origin}, but only http and https addresses are opened: the browser is for web pages, and other schemes (file, ftp, javascript) would reach local files or run code. Nothing was opened. Give an http or https address."
+            )));
         }
         Ok(origin)
     }
@@ -879,16 +888,19 @@ impl WebManager {
     async fn open_raw(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>) -> Result<Value, Fail> {
         let origin = Self::check_url(url)?;
         let placement = crate::local::placement(placement, self.web_local())
-            .map_err(|p| Fail::usage(format!("bad placement '{}': it must be `core` (the browser on the core's computer, the default) or `local` (on the operator's computer)", shown(&p))))?;
+            .map_err(|p| Fail::usage(partnerit_desktop_tools::limits::not_one_of("placement", shown(&p), "`core` (the browser on the core's computer, the default) and `local` (on the operator's computer)", "the page is opened by one of these two browsers")))?;
         if purpose.trim().is_empty() {
-            return Err(Fail::usage("parameter `purpose` is required: say what you need the page for (the user sees it in the questions)"));
+            return Err(Fail::usage(partnerit_desktop_tools::limits::missing("purpose", "say what you need the page for; the user sees it in the question that asks whether the page may be opened", "Give a short purpose and call again.")));
         }
         if let Some(s) = guard::text_secret(purpose) {
             return Err(Fail::new(code::BLOCKED, "blocked_secret", format!("BLOCKED (secret in the purpose, rule {}): nothing was opened.", s.rule)));
         }
         let name = match name {
             Some(n) if valid_session_name(n) => n.to_string(),
-            Some(n) => return Err(Fail::usage(format!("bad session name '{}': it must be ai-<letters, digits, - or _>", shown(n)))),
+            Some(n) => return Err(Fail::usage(format!(
+                "The session name '{}' is not accepted: it must be `ai-` followed by letters, digits, '-' or '_' (for example ai-panel), so that every session of the agents is recognisable. Nothing was done. Give another name, or leave `name` out to get one made from the address.",
+                shown(n)
+            ))),
             None => default_name(url),
         };
         let gated = self.workspace_gate.of(who);
@@ -1662,13 +1674,22 @@ impl WebManager {
             s.ctx.set_host(&origin_of(&snap.url).unwrap_or_else(|| s.ctx.host()));
             let red = sh.text("snapshot", &snap.text);
             let (text, cut) = cut_redacted(red, MAX_TEXT_BYTES);
+            let text_bytes = text.len();
             let mut v = json!({
                 "tab": tab, "elements": snap.elements, "secret_fields": snap.secret_fields, "edited_fields": snap.edited_fields,
                 "text": text,
                 "how_to_read": "One line per element: - <role> \"<name>\" [ref=<reference>]. Act on an element by its reference (tmux_web_click, tmux_web_type, tmux_web_select, tmux_web_key). Values of password fields and of fields the user edited are never shown.",
             });
             if cut {
-                v["note"] = json!(format!("The page text was cut to {MAX_TEXT_BYTES} bytes."));
+                v["note"] = json!(partnerit_tool_common::limits::cut(
+                    "page text",
+                    text_bytes,
+                    None,
+                    "bytes",
+                    "the first",
+                    "one tool result is limited to that size; the rest of the page was dropped",
+                    "Scroll down (tmux_web_key with PageDown) and take a new snapshot, or use tmux_web_wait for the element you need.",
+                ));
             }
             let edits = s.edits_in(&tab);
             if !edits.is_empty() {
@@ -1966,7 +1987,7 @@ impl WebManager {
             };
             let Some((index, opt)) = chosen.map(|(i, o)| (i, o.clone())) else {
                 let labels: Vec<&str> = info.options.iter().map(|o| o.label.as_str()).collect();
-                return Err(Fail::new(code::USAGE, "no_such_option", format!("No such option. The options are: {}", serde_json::to_string(&labels).unwrap_or_default())).with("session", json!(s.name())));
+                return Err(Fail::new(code::USAGE, "no_such_option", format!("The list has no such option, so nothing was selected. The options are: {}. Call again with one of them.", serde_json::to_string(&labels).unwrap_or_default())).with("session", json!(s.name())));
             };
             let origin = s.origin_of_tab(&el.tab);
             let call = GateCall {
@@ -2007,7 +2028,7 @@ impl WebManager {
         let r = async {
             let kp = KeyPress::parse(key).ok_or_else(|| {
                 Fail::usage(format!(
-                    "unknown key '{}': give Mod+Mod+Key with modifiers Control, Shift, Alt, Meta and a DOM key name (Enter, Escape, Tab, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, F1-F12, Space) or one character",
+                    "`key` is '{}', which is not a key the browser tool knows. Nothing was pressed. Give Mod+Mod+Key with modifiers Control, Shift, Alt, Meta and a DOM key name (Enter, Escape, Tab, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, F1-F12, Space) or one character",
                     shown(key)
                 ))
             })?;
@@ -2164,11 +2185,11 @@ impl WebManager {
             self.alive(&s, Some(who))?;
             let list = s.web.tabs();
             let pick = |want: Option<&str>| -> Result<String, Fail> {
-                let want = want.ok_or_else(|| Fail::usage("parameter `tab` is required: a tab's id or its number from the list"))?;
+                let want = want.ok_or_else(|| Fail::usage(partnerit_desktop_tools::limits::missing("tab", "a tab's id or its number from the list (the action needs to know which tab)", "List the tabs with action list, then give one.")))?;
                 if let Ok(n) = want.parse::<usize>() {
-                    return list.get(n.wrapping_sub(1)).map(|t| t.tab.clone()).ok_or_else(|| Fail::usage(format!("no tab number {n}; there are {}", list.len())));
+                    return list.get(n.wrapping_sub(1)).map(|t| t.tab.clone()).ok_or_else(|| Fail::usage(format!("`tab` is the number {n}, but the session has {} tab(s), numbered from 1. Nothing was done. Take a number from the list (action list).", list.len())));
                 }
-                list.iter().find(|t| t.tab == want).map(|t| t.tab.clone()).ok_or_else(|| Fail::usage(format!("no tab '{}'", shown(want))))
+                list.iter().find(|t| t.tab == want).map(|t| t.tab.clone()).ok_or_else(|| Fail::usage(format!("`tab` is '{}', which is no tab of this session: a tab is named by its id or its number from the list, and it may have been closed. Nothing was done. List the tabs (action list) and give one.", shown(want))))
             };
             let mut v = match action {
                 "list" => json!({}),
@@ -2189,7 +2210,7 @@ impl WebManager {
                     self.not_paused(&s)?;
                     let id = pick(tab)?;
                     if list.len() <= 1 {
-                        return Err(Fail::usage("this is the session's only tab; close the session with tmux_web_close"));
+                        return Err(Fail::usage("This is the session's only tab: closing it would leave the browser without a page, which the application does not allow. Nothing was closed. End the session with tmux_web_close instead."));
                     }
                     let _g = self.action(&s).await?;
                     s.ctx.note_send();
@@ -2197,7 +2218,7 @@ impl WebManager {
                     record(&self.audit, &s.ctx, "web_tab", json!({"action": "close", "by": "agent"}));
                     json!({"closed": id})
                 }
-                other => return Err(Fail::usage(format!("action must be list, switch or close (got '{}')", shown(other)))),
+                other => return Err(Fail::usage(partnerit_desktop_tools::limits::not_one_of("action", shown(other), "list, switch, close", "these are the only things the tool can do with tabs"))),
             };
             let cur = s.current_tab();
             for t in s.web.tabs() {
@@ -2228,7 +2249,7 @@ impl WebManager {
         let sh = self.shield(&s, who, "tmux_web_ask_user");
         let r = async {
             if message.trim().is_empty() {
-                return Err(Fail::usage("parameter `message` is required: say what the user should do"));
+                return Err(Fail::usage(partnerit_desktop_tools::limits::missing("message", "say what the user should do on the page; the user sees it in the question", "Give a short instruction and call again.")));
             }
             let wait = timeout.unwrap_or(self.settings.question_timeout).min(MAX_ASK);
             let t = self.lease(&s, who, wait + Duration::from_secs(30))?;
@@ -2760,6 +2781,14 @@ mod secret_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_address_says_what_came_why_and_that_nothing_was_opened() {
+        let m = WebManager::check_url("not a url").unwrap_err().message;
+        assert!(m.contains("`url` is") && m.contains("not a web address") && m.contains("Nothing was opened"), "{m}");
+        let m = WebManager::check_url("ftp://files.example.test/x").unwrap_err().message;
+        assert!(m.contains("only http and https") && m.contains("local files") && m.contains("Nothing was opened"), "{m}");
+    }
 
     #[test]
     fn names_from_urls() {

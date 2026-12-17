@@ -75,7 +75,15 @@ fn seconds(a: &Map<String, Value>, key: &str, max: Duration) -> Result<Option<Du
     match int_arg(a, key) {
         None => Ok(None),
         Some(n) if n >= 1 && n as u64 <= max.as_secs() => Ok(Some(Duration::from_secs(n as u64))),
-        Some(n) => Err(Fail::usage(format!("`{key}` must be 1..{} seconds (got {n})", max.as_secs()))),
+        Some(n) => Err(Fail::usage(partnerit_desktop_tools::limits::out_of_range(
+            key,
+            n,
+            1,
+            max.as_secs(),
+            "seconds",
+            "one call may not keep the session's action lock longer than that, because every other call on the session waits for it",
+            "Wait for a shorter time and call again, taking a snapshot between the calls.",
+        ))),
     }
 }
 
@@ -218,7 +226,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
         ),
         handler(mgr, |m, c, a| async move {
             let r = need(&a, "reference")?.to_string();
-            let text = a.get("text").and_then(Value::as_str).ok_or_else(|| Fail::usage("parameter `text` is required"))?.to_string();
+            let text = a.get("text").and_then(Value::as_str).ok_or_else(|| Fail::usage(partnerit_desktop_tools::limits::missing("text", "the characters to type into the element (an empty string is allowed when `clear` is true)", "Give the text and call again.")))?.to_string();
             let clear = a.get("clear").and_then(Value::as_bool).unwrap_or(true);
             m.type_text(&c.conversation, str_arg(&a, "session"), &r, &text, clear, str_arg(&a, "approval")).await
         }),
@@ -245,7 +253,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
                 (Some(l), None, None) => OptionChoice::Label(l.to_string()),
                 (None, Some(v), None) => OptionChoice::Value(v.to_string()),
                 (None, None, Some(i)) if i >= 0 => OptionChoice::Index(i as usize),
-                _ => return Err(Fail::usage("give exactly one of `option`, `value` or `index` (from 0)")),
+                _ => return Err(Fail::usage("Exactly one of `option` (the label), `value` or `index` (counted from 0, not negative) must be given: two of them could name two different options, none names nothing. Nothing was selected. Give one of them.")),
             };
             m.select(&c.conversation, str_arg(&a, "session"), &r, choice, str_arg(&a, "approval")).await
         }),
@@ -284,7 +292,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
             &["accept"],
         ),
         handler(mgr, |m, c, a| async move {
-            let accept = a.get("accept").and_then(Value::as_bool).ok_or_else(|| Fail::usage("parameter `accept` (true or false) is required"))?;
+            let accept = a.get("accept").and_then(Value::as_bool).ok_or_else(|| Fail::usage(partnerit_desktop_tools::limits::missing("accept", "true to accept the page's dialog, false to dismiss it", "Give true or false and call again.")))?;
             m.dialog(&c.conversation, str_arg(&a, "session"), accept, str_arg(&a, "text"), str_arg(&a, "approval")).await
         }),
     )?;
@@ -311,11 +319,11 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
                 "element" => {
                     let (role, name) = (str_arg(&a, "role").map(str::to_string), str_arg(&a, "name").map(str::to_string));
                     if role.is_none() && name.is_none() {
-                        return Err(Fail::usage("`for` element needs `role` or `name`"));
+                        return Err(Fail::usage("`for` is element, but neither `role` nor `name` says which element to wait for. Nothing was waited for. Give `role`, `name` or both."));
                     }
                     WaitFor::Element { role, name }
                 }
-                other => return Err(Fail::usage(format!("`for` must be load, text or element (got '{}')", partnerit_desktop_tools::shown(other)))),
+                other => return Err(Fail::usage(partnerit_desktop_tools::limits::not_one_of("for", partnerit_desktop_tools::shown(other), "load, text, element", "these are the only conditions the tool can wait for"))),
             };
             let t = seconds(&a, "timeout_s", crate::manager::MAX_WAIT)?.unwrap_or(Duration::from_secs(10));
             m.wait(&c.conversation, str_arg(&a, "session"), what, t).await

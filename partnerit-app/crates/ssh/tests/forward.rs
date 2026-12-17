@@ -173,7 +173,7 @@ async fn tunnel_failures_say_why_and_leave_nothing_running() {
     let c = conv(1);
 
     // Requests that are refused before anything starts.
-    for (host, port, what) in [("bad host!", 22, "bad remote host"), ("a/b", 22, "bad remote host"), ("127.0.0.1", 0, "port out of range")] {
+    for (host, port, what) in [("bad host!", 22, "remote host"), ("a/b", 22, "remote host"), ("127.0.0.1", 0, "`port` is 0")] {
         let f = m.open_forward(&c, target(sshd.port), host, port, "tunnel-x").await.err().expect("refused");
         assert_eq!(f.kind, "usage", "{}", f.message);
         assert!(f.message.contains(what), "{}", f.message);
