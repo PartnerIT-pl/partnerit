@@ -60,6 +60,8 @@
 //   tabs=many             eight more terminals, to see the tab strip overflow
 //   tabs=mixed            seven more tabs of every kind (desktops, pages, session views, terminals) with long titles
 //   tabs=long             three tabs and one more with a long session name: longtab=web (default)|rdp|vnc|view|ssh
+//   tabset=shell,claude,claude-long,copilot,view,web  exactly these tabs, in this order, in place of the four the workspace opens
+//                         with (claude-long, web: with a long name); a kind may come more than once
 //   tab=last              the tab opened last is shown (with tabs=mixed: the view of ai-127-0-0-1-vnc-5902)
 //   agentcli=codex|opencode|pi  the third tab (tab=3, Copilot CLI by default) is an agent of that CLI; the agenterror=
 //                         and agent= cases below that name the Copilot tab apply to it, and its incident (the
@@ -1468,11 +1470,22 @@ async function workspaceScenario(): Promise<void> {
     if (q.get('dialog') === 'agent') ui.agentStartOpen = true
     return
   }
-  openTab()
+  const tabset = q.get('tabset')?.split(',')
+  for (const kind of tabset ?? []) {
+    if (kind === 'claude') openAgentTab('claude', '~/projects/demo-site')
+    else if (kind === 'claude-long') openAgentTab('claude', '~/projects/customer-portal-backend')
+    else if (kind === 'copilot') openAgentTab(thirdCli, '~/projects/demo-infra')
+    else if (kind === 'view') openSessionTab('ssh-2')
+    else if (kind === 'web') openDesktopTab('user-web-storage-administration-panel-prod-01-8006', 'web')
+    else openTab()
+  }
+  if (!tabset) openTab()
   if (x11Param?.startsWith('nodisplay')) void emit('core-x11-notice', { kind: 'no_display', trust: x11Param.endsWith('trusted') ? 'trusted' : 'untrusted' }, F.coreSsh.id)
-  openAgentTab('claude', '~/projects/demo-site')
-  openAgentTab(thirdCli, '~/projects/demo-infra')
-  openSessionTab('ssh-2')
+  if (!tabset) {
+    openAgentTab('claude', '~/projects/demo-site')
+    openAgentTab(thirdCli, '~/projects/demo-infra')
+    openSessionTab('ssh-2')
+  }
   if (q.get('tabs') === 'many') for (let i = 0; i < 8; i++) openTab()
   if (q.get('coretabs') === '1') {
     // Tabs opened while the other core was active: they keep it.

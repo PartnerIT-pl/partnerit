@@ -355,13 +355,15 @@
   }
 }
 
-/* The selected tab is as wide as its content (it does not shrink with the others), up to a cap: 20rem, and in a narrow
-   strip 70 % of it, so the other tabs stay reachable beside it whatever its session is called. Never less than 10rem
-   (the strip's floor, views.css), where its icon, mark and close button fit. Past the cap the title is cut, not they. */
+/* The selected tab is as wide as its content (it does not shrink with the others), up to a cap: 20rem, and where the bar
+   has little room for the strip 70 % of that room, so the other tabs stay reachable beside it whatever its session is
+   called. Never less than 10rem (the strip's floor, views.css), where its icon, mark and close button fit. Past the cap
+   the title is cut, not they. `--strip-room` is measured (TerminalWorkspace.vue): a percentage here would count as no
+   cap while the strip takes the width of its tabs, and leave the difference empty after the last one (job-ybud). */
 .tab[data-selected='true'] {
   flex-shrink: 0;
   min-inline-size: 0;
-  max-inline-size: min(20rem, max(10rem, 70%), 100%);
+  max-inline-size: min(20rem, max(10rem, 0.7 * var(--strip-room, 100rem)), var(--strip-room, 100rem));
   border-color: var(--border);
   background: var(--term-bg);
   color: var(--text);
@@ -369,7 +371,12 @@
 
 /* The words of its mark need room beside the title. */
 .tab[data-selected='true'][data-flagged='true'] {
-  max-inline-size: min(20rem, max(10rem, 85%), 100%);
+  max-inline-size: min(20rem, max(10rem, 0.85 * var(--strip-room, 100rem)), var(--strip-room, 100rem));
+}
+
+/* A tab alone has no others to leave room for. */
+.tab[data-selected='true']:only-child {
+  max-inline-size: min(20rem, var(--strip-room, 100rem));
 }
 
 /* The selected tab is marked by shape as well as colour: a bar on its top edge, drawn as a border so that forced

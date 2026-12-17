@@ -305,7 +305,11 @@ function settleStrip(): void {
 // not change when they wrap, so the bar leaves the cramped state when one row fits again.
 const topbar = ref<HTMLElement | null>(null)
 const cramped = ref(false)
-/** The width of the list of tabs when it was last shown. */
+// The widest the strip can be beside the tools. The selected tab's cap (components.css) is a share of this and not of the
+// strip itself: the strip is as wide as its tabs, so a percentage of it is no cap while that width is found and cuts the
+// tab afterwards, which left an empty piece of strip after the last tab (job-ybud).
+const stripRoom = ref(0)
+/** The width of the list of tabs with its margins, when it was last shown. */
 let listWidth = 0
 /** The width of a flex container's items laid on one row, with its gaps and padding. */
 function rowWidth(el: HTMLElement): number {
@@ -330,13 +334,18 @@ function settleBar(): void {
   // The list of tabs stands beside the strip as soon as the tabs do not all fit. A cramped bar has a whole row for them and
   // may not show the list, so there the question is whether they would fit on the single row: asked of the cramped row,
   // the answer would undo itself and the bar would change its rows for ever.
-  listWidth = bar.querySelector<HTMLElement>('.tab-list')?.offsetWidth || listWidth
+  const list = bar.querySelector<HTMLElement>('.tab-list')
+  if (list?.offsetWidth) {
+    const l = getComputedStyle(list)
+    listWidth = Math.ceil(list.offsetWidth + (parseFloat(l.marginLeft) || 0) + (parseFloat(l.marginRight) || 0))
+  }
   const tabs = [...strip.querySelectorAll<HTMLElement>('.tab')].map((el) => el.getBoundingClientRect())
   const tabsWidth = tabs.length ? Math.max(...tabs.map((b) => b.right)) - Math.min(...tabs.map((b) => b.left)) : 0
   const listed = overflowing.value || (cramped.value && others + tabsWidth > room)
   // The paddings of the two layouts differ by less than 1rem: a cramped bar becomes one row only with that much to spare.
   const spare = cramped.value ? rem : -0.5
   cramped.value = floor + (listed ? listWidth || 2.5 * rem : 0) + others > room - spare
+  stripRoom.value = Math.max(0, Math.floor(room - (cramped.value ? 0 : others) - (overflowing.value ? listWidth : 0)))
 }
 const settleSoon = () =>
   requestAnimationFrame(() =>
@@ -581,7 +590,7 @@ watch(
         :data-overflow="overflowing"
         :data-fade-start="fadeStart"
         :data-fade-end="fadeEnd"
-        :style="overflowing ? { '--fade': `${fade}px` } : undefined"
+        :style="{ '--strip-room': stripRoom ? `${stripRoom}px` : undefined, '--fade': overflowing ? `${fade}px` : undefined }"
         @scroll.passive="markEdges"
         @keydown="onTabKey"
         @wheel="onTabWheel"

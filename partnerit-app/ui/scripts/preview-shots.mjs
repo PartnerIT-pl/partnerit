@@ -1735,6 +1735,29 @@ async function keyChecks(mode, extra) {
     }
     await setup({})
   })
+  // The strip is as wide as its tabs, so "New terminal" stands right after the last one (job-ybud): whatever the tabs
+  // are called, also after a tab opened or another was selected.
+  await group(mode, 'the tab strip ends at its last tab', async (ok) => {
+    const rest = `(() => { const s = document.querySelector('.tabstrip').getBoundingClientRect(), t = [...document.querySelectorAll('.tab')].pop().getBoundingClientRect(); return Math.round(s.right - t.right) })()`
+    for (const width of [1280, 1512, 1900]) {
+      await setup({ width, height: 840 })
+      const seen = []
+      for (const query of ['tabset=claude', 'tabset=web', 'tabset=shell,claude-long&tab=last', 'tabset=shell,web&tab=last', 'tabset=shell,web&tab=last&ws=tree&wssel=client', 'tabset=shell,claude,web&tab=last']) {
+        await open(`${query}${extra}`)
+        const at = [await evaluate(rest)]
+        await evaluate(`document.querySelector('[data-testid=new-terminal]').click()`)
+        await sleep(200)
+        at.push(await evaluate(rest))
+        await evaluate(`document.querySelector('[role=tab]').click()`)
+        await sleep(200)
+        at.push(await evaluate(rest))
+        // A strip with more tabs than room is scrolled: its last tab may end past it, never short of it.
+        if (at.some((px) => px > 1)) seen.push(`${query}: ${at.join(', ')} px`)
+      }
+      ok(seen.length === 0, `at ${width} px no empty piece of strip after the last tab`, seen.join('; '))
+    }
+    await setup({})
+  })
   await group(mode, 'the crowded tab strip', async (ok) => {
     // A small window with tabs of every kind: the arrows walk the whole strip, and the tab they select is always whole
     // in view and clear of the fades at the strip's ends.
