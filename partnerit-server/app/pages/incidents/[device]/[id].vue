@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// One incident with the history of its states: GET /api/manager/incidents/<device>/<incident>. The server holds the
-// description of the incident, never the secret, so there is nothing secret this page could show.
+// One incident with the history of its states: GET /api/manager/incidents/<device>/<incident>. First what was found, with
+// the lines around it, as the window shows it; then where it got, where it happened and the decision; then the technical
+// record. The server holds the mark in the place of the secret, never the secret.
 import type { IncidentDetail } from '~/utils/api-types'
 
 const { t, n } = useI18n()
@@ -34,31 +35,12 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
         <p>{{ t('incidents.uncheckedText') }}</p>
       </div>
 
-      <div v-if="!refused" class="columns">
-        <section class="panel facts" aria-labelledby="incident-what">
-          <h2 id="incident-what">{{ t('incidents.what') }}</h2>
-          <dl>
-            <dt>{{ t('incidents.rule') }}</dt>
-            <dd><IncidentRule :rule="incident.rule" :secret-type="incident.secret_type" /></dd>
-            <dt>{{ t('incidents.secretType') }}</dt>
-            <dd><template v-if="incident.secret_type">{{ label('secretType', incident.secret_type) }}</template><NoValue v-else /></dd>
-            <template v-if="formatHint(incident.format)">
-              <dt>{{ t('incidents.formatTitle') }}</dt>
-              <dd><IncidentFormat :format="incident.format" note /></dd>
-            </template>
-            <dt>{{ t('incidents.route') }}</dt>
-            <dd><template v-if="incident.route">{{ label('route', incident.route) }}</template><NoValue v-else /></dd>
-            <dt>{{ t('incidents.tool') }}</dt>
-            <dd><code v-if="incident.origin?.tool">{{ incident.origin.tool }}</code><NoValue v-else /></dd>
-            <dt>{{ t('incidents.occurrences') }}</dt>
-            <dd><template v-if="incident.occurrences !== null">{{ n(incident.occurrences) }}</template><NoValue v-else /></dd>
-            <dt>{{ t('incidents.detectedLong') }}</dt>
-            <dd><TimeUtc :value="incident.detected_at" zone /></dd>
-            <dt>{{ t('common.received') }}</dt>
-            <dd><TimeUtc :value="incident.received_at" zone /></dd>
-          </dl>
-        </section>
+      <section v-if="!refused" class="panel" aria-labelledby="incident-found">
+        <h2 id="incident-found"><template v-if="incident.secret_type && !isUnchecked(incident)">{{ t('incidents.foundKind', { kind: label('secretType', incident.secret_type) }) }}</template><template v-else>{{ t('incidents.foundTitle') }}</template></h2>
+        <IncidentExcerpt :incident="incident" />
+      </section>
 
+      <div v-if="!refused" class="columns">
         <section class="panel facts" aria-labelledby="incident-reached">
           <h2 id="incident-reached">{{ t('incidents.reachedTitle') }}</h2>
           <dl>
@@ -67,7 +49,6 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
               <dd><StateBadge group="reach" :value="incident.reached?.[place] ?? 'unknown'" /></dd>
             </template>
           </dl>
-          <p class="muted">{{ t('incidents.neverSecret') }}</p>
         </section>
 
         <section class="panel facts" aria-labelledby="incident-where">
@@ -103,6 +84,30 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
             <dd><TimeUtc :value="incident.decided_at" zone /></dd>
           </dl>
           <p v-if="incident.state === 'open'" class="muted">{{ t('incidents.openHint') }}</p>
+        </section>
+
+        <section class="panel facts" aria-labelledby="incident-what">
+          <h2 id="incident-what">{{ t('incidents.what') }}</h2>
+          <dl>
+            <dt>{{ t('incidents.rule') }}</dt>
+            <dd><IncidentRule :rule="incident.rule" :secret-type="incident.secret_type" /></dd>
+            <dt>{{ t('incidents.secretType') }}</dt>
+            <dd><template v-if="incident.secret_type">{{ label('secretType', incident.secret_type) }}</template><NoValue v-else /></dd>
+            <template v-if="formatHint(incident.format)">
+              <dt>{{ t('incidents.formatTitle') }}</dt>
+              <dd><IncidentFormat :format="incident.format" note /></dd>
+            </template>
+            <dt>{{ t('incidents.route') }}</dt>
+            <dd><template v-if="incident.route">{{ label('route', incident.route) }}</template><NoValue v-else /></dd>
+            <dt>{{ t('incidents.tool') }}</dt>
+            <dd><code v-if="incident.agent_tool ?? incident.origin?.tool">{{ incident.agent_tool ?? incident.origin?.tool }}</code><NoValue v-else /></dd>
+            <dt>{{ t('incidents.occurrences') }}</dt>
+            <dd><template v-if="incident.occurrences !== null">{{ n(incident.occurrences) }}</template><NoValue v-else /></dd>
+            <dt>{{ t('incidents.detectedLong') }}</dt>
+            <dd><TimeUtc :value="incident.detected_at" zone /></dd>
+            <dt>{{ t('common.received') }}</dt>
+            <dd><TimeUtc :value="incident.received_at" zone /></dd>
+          </dl>
         </section>
       </div>
 

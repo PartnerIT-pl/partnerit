@@ -65,6 +65,7 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
               <SortHeader :list="list" column="rule" :label="t('incidents.rule')" />
               <SortHeader :list="list" column="route" :label="t('incidents.route')" />
               <SortHeader :list="list" column="user" :label="t('incidents.user')" :note="t('common.device')" />
+              <th scope="col">{{ t('incidents.toolAndSubject') }}</th>
               <th scope="col">{{ t('incidents.system') }}</th>
               <th scope="col">{{ t('incidents.reached') }}</th>
               <th scope="col" class="num">{{ t('incidents.occurrences') }}</th>
@@ -87,6 +88,8 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
                   <span class="muted"><NamedRef :value="row.device" :what="t('common.deviceId')" /></span>
                 </span>
               </td>
+              <!-- The tool, and under it the file or the command. -->
+              <td :data-label="t('incidents.toolAndSubject')"><IncidentSubject :incident="row" brief /></td>
               <td :data-label="t('incidents.system')"><SystemRef :id="row.system" :name="row.system_name" :with-id="false" /></td>
               <td :data-label="t('incidents.reached')"><IncidentReach :reached="row.state === 'rejected' ? null : row.reached" /></td>
               <td class="num" :data-label="t('incidents.occurrences')"><template v-if="row.occurrences !== null && row.state !== 'rejected'">{{ n(row.occurrences) }}</template><NoValue v-else /></td>

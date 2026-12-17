@@ -410,7 +410,7 @@
     },
     "reachUnknown": "Not known: {places}",
     "reachedNowhere": "Nowhere",
-    "neverSecret": "The secret itself is never uploaded: the server holds the rule, the place and what it reached.",
+    "neverSecret": "The secret itself is never sent to the server: a mark stands in its place. The person at the workstation sees it until the decision.",
     "unchecked": "Not checked: the output was too large",
     "uncheckedText": "This is not a detection. The output of a tool was too large for the application to check, so nobody knows whether it held a secret. The application withheld the output where it could; \"reached\" says what is known.",
     "refusedBy": "rule",
@@ -454,7 +454,41 @@
     "refusedCount": "Refused by the server: {count}",
     "occurrencesLabel": "Occurrences in total",
     "generatedLabel": "Generated",
-    "shareBar": "Share as a bar"
+    "shareBar": "Share as a bar",
+    "foundTitle": "What was found",
+    "foundKind": "What was found: {kind}",
+    "toolAndSubject": "Tool, file or command",
+    "did": {
+      "command": "Command",
+      "file": "File",
+      "tool": "Tool: {tool}",
+      "before": {
+        "command": "The tool {tool} was given the command",
+        "file": "The tool {tool} was to use the file",
+        "read": "The tool {tool} was to read the file"
+      },
+      "after": {
+        "command": "The tool {tool} ran the command",
+        "file": "The tool {tool} used the file",
+        "read": "The tool {tool} read the file"
+      }
+    },
+    "missing": {
+      "no_range": "There is no text to show: the rule does not say which part of the command is the secret.",
+      "not_checked": "There is no text to show: the output was too large to check.",
+      "nothing_read": "There is no text to show: the file was not read, because PartnerIT refused it.",
+      "unreliable": "There is no text to show: PartnerIT could not make sure that it is free of the secret.",
+      "too_many": "There is no text to show: it held too many secrets.",
+      "old": "There is no text to show: an earlier version of PartnerIT recorded this incident.",
+      "other": "There is no text to show."
+    },
+    "excerpt": {
+      "title": "The text it was found in",
+      "line": "The text it was found in, line {n}",
+      "lines": "The text it was found in, lines {from} to {to}",
+      "start": "start of the mark in the place of the secret",
+      "end": "end of the mark"
+    }
   },
   "incidentState": {
     "open": "Open",

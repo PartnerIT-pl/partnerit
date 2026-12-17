@@ -1049,6 +1049,109 @@
     font-weight: 600;
   }
 
+  /* What was found: which tool did what, the lines around the value, one sentence when something is missing. */
+  .incident-evidence {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-block: var(--space-1);
+  }
+
+  .incident-evidence > p {
+    margin: 0;
+  }
+
+  .incident-did > code {
+    white-space: pre-wrap;
+  }
+
+  /* The lines as they stood in the file, the command or the output. The numbers are not a part of what is copied. */
+  .excerpt {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    padding-block: var(--space-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-1);
+    background: var(--surface);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+  }
+
+  .excerpt-line {
+    display: contents;
+  }
+
+  .excerpt-number {
+    padding-inline: var(--space-3) var(--space-2);
+    border-inline-end: 1px solid var(--border);
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+    user-select: none;
+  }
+
+  .excerpt code {
+    min-block-size: 1lh;
+    padding-inline: var(--space-3);
+    background: none;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    unicode-bidi: isolate;
+  }
+
+  /* The value: a fill, a frame and weight, so it is found without the colour too. */
+  .excerpt-value {
+    padding: 0 0.15em;
+    border: 1px solid var(--warning);
+    border-block-end-width: 2px;
+    border-radius: 2px;
+    background: var(--warning-soft);
+    color: var(--text);
+    font-weight: 600;
+    unicode-bidi: isolate;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+
+  .excerpt-cut,
+  .excerpt .visually-hidden {
+    user-select: none;
+  }
+
+  .excerpt-cut {
+    color: var(--text-muted);
+  }
+
+  /* The code of a character that is not seen by itself (a control character, a direction mark). */
+  .unseen {
+    margin-inline: 0.1em;
+    padding-inline: 0.2em;
+    border: 1px dashed var(--border-strong);
+    border-radius: 2px;
+    color: var(--text-muted);
+    font-size: 0.85em;
+    font-weight: 400;
+  }
+
+  .excerpt[data-numbered='false'] .excerpt-number {
+    padding: 0;
+    border: 0;
+  }
+
+  /* The subject in a row of the list: its beginning says enough, the page of the incident has it whole. */
+  .incident-subject {
+    max-inline-size: 22rem;
+  }
+
+  .incident-subject code {
+    display: -webkit-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
   /* A view that has nothing to show yet, or may not show it: centred in the place of the content. */
   .view-state {
     display: grid;

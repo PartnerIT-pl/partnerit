@@ -128,7 +128,7 @@ reads what their own devices uploaded.
 
 | Address | What it shows |
 |---|---|
-| `/incidents`, `/incidents/report` | incidents of the secret-leak control, and a printable report of a period |
+| `/incidents`, `/incidents/report` | incidents of the secret-leak control: which tool worked on which file or command, and on an incident's page the lines around the secret with a mark in its place (the secret itself is never sent to the server); a printable report of a period |
 | `/audit`, `/audit/chains`, `/audit/delegations` | the uploaded audit records, the state of each device's hash chain, and the delegated sign-ins |
 | `/issues` | the Beads issues of every database |
 | `/knowledge`, `/knowledge/registry` | systems with their hosts, facts and documents; the registry of every station |

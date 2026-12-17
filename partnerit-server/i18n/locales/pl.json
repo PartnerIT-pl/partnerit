@@ -410,7 +410,7 @@
     },
     "reachUnknown": "Nie wiadomo: {places}",
     "reachedNowhere": "Nigdzie",
-    "neverSecret": "Sam sekret nigdy nie jest przesyłany: serwer ma tylko regułę, miejsce i to, dokąd sekret dotarł.",
+    "neverSecret": "Sam sekret nigdy nie trafia na serwer: w jego miejscu stoi znacznik. Osoba przy stacji widzi go do czasu decyzji.",
     "unchecked": "Nie sprawdzono: wynik był za duży",
     "uncheckedText": "To nie jest wykrycie. Wynik narzędzia był za duży, żeby aplikacja mogła go sprawdzić, więc nie wiadomo, czy zawierał sekret. Tam, gdzie mogła, aplikacja zatrzymała ten wynik; pole „dotarł do” mówi, co wiadomo.",
     "refusedBy": "reguła",
@@ -454,7 +454,41 @@
     "refusedCount": "Odrzucone przez serwer: {count}",
     "occurrencesLabel": "Łącznie wystąpień",
     "generatedLabel": "Wygenerowano",
-    "shareBar": "Udział jako słupek"
+    "shareBar": "Udział jako słupek",
+    "foundTitle": "Co znaleziono",
+    "foundKind": "Co znaleziono: {kind}",
+    "toolAndSubject": "Narzędzie, plik lub polecenie",
+    "did": {
+      "command": "Polecenie",
+      "file": "Plik",
+      "tool": "Narzędzie: {tool}",
+      "before": {
+        "command": "Narzędzie {tool} otrzymało polecenie",
+        "file": "Narzędzie {tool} miało użyć pliku",
+        "read": "Narzędzie {tool} miało odczytać plik"
+      },
+      "after": {
+        "command": "Narzędzie {tool} wykonało polecenie",
+        "file": "Narzędzie {tool} użyło pliku",
+        "read": "Narzędzie {tool} odczytało plik"
+      }
+    },
+    "missing": {
+      "no_range": "Nie ma fragmentu: reguła nie wskazuje, która część polecenia jest sekretem.",
+      "not_checked": "Nie ma fragmentu: wynik był zbyt duży, żeby go sprawdzić.",
+      "nothing_read": "Nie ma fragmentu: PartnerIT nie pozwolił odczytać pliku, więc nic nie odczytano.",
+      "unreliable": "Nie ma fragmentu: PartnerIT nie mógł się upewnić, że nie zawiera sekretu.",
+      "too_many": "Nie ma fragmentu: tekst zawierał zbyt wiele sekretów.",
+      "old": "Nie ma fragmentu: ten incydent zapisała wcześniejsza wersja PartnerIT.",
+      "other": "Nie ma fragmentu."
+    },
+    "excerpt": {
+      "title": "Tekst, w którym go znaleziono",
+      "line": "Tekst, w którym go znaleziono, wiersz {n}",
+      "lines": "Tekst, w którym go znaleziono, wiersze od {from} do {to}",
+      "start": "początek znacznika w miejscu sekretu",
+      "end": "koniec znacznika"
+    }
   },
   "incidentState": {
     "open": "Otwarty",

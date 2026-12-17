@@ -1,0 +1,27 @@
+<script setup lang="ts">
+// Which tool did what with which file or command, in one sentence and the subject after it. `brief`: the tool and the
+// subject alone, for a row of the list.
+import type { IncidentRow } from '~/utils/api-types'
+
+const props = defineProps<{ incident: IncidentRow; brief?: boolean }>()
+const { t } = useI18n()
+const tool = computed(() => props.incident.agent_tool ?? props.incident.origin?.tool ?? null)
+const subject = computed(() => props.incident.subject ?? null)
+const said = computed(() => {
+  const kind = subject.value?.kind
+  if (!tool.value) return kind ? t(`incidents.did.${kind}`) : ''
+  if (!kind) return t('incidents.did.tool', { tool: tool.value })
+  if (props.incident.route === 'command') return t(`incidents.did.before.${kind}`, { tool: tool.value })
+  const reads = kind === 'file' && /^(read|view|grep|read_file|notebookread)$/i.test(tool.value)
+  return t(`incidents.did.after.${reads ? 'read' : kind}`, { tool: tool.value })
+})
+</script>
+
+<template>
+  <span v-if="brief && (tool || subject)" class="cell-lines incident-subject">
+    <span v-if="tool"><code>{{ tool }}</code></span>
+    <span v-if="subject"><span class="visually-hidden">{{ `${t(`incidents.did.${subject.kind}`)}: ` }}</span><code dir="ltr"><PlainText :text="subject.text" /></code></span>
+  </span>
+  <template v-else-if="!brief && said">{{ said }}<template v-if="subject">{{ ' ' }}<code dir="ltr"><PlainText :text="subject.text" /></code></template></template>
+  <NoValue v-else-if="brief" />
+</template>
