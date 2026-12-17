@@ -71,6 +71,8 @@ pub enum Error {
     Spawn(io::Error),
     #[error("{context}: {source}")]
     Io { context: String, source: io::Error },
+    #[error("the move is switched but not finished ({0}); it is finished at the next start")]
+    MoveUnfinished(String),
     #[error("cannot read the output of bd {subcommand}: {detail}")]
     Parse { subcommand: String, detail: String },
 }

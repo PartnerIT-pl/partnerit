@@ -193,7 +193,14 @@ fn id_of(v: &Value) -> &str {
 impl Database {
     fn export_locked(&self) -> Result<Vec<Value>> {
         let raw = ok_or_failed("export", self.exec(&["export".to_string()], true)?)?;
-        Ok(raw.stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()).filter(is_issue).collect())
+        let mut out = Vec::new();
+        for line in raw.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let v: Value = serde_json::from_str(line).map_err(|e| Error::Parse { subcommand: "export".into(), detail: format!("a line is not JSON: {e}") })?;
+            if is_issue(&v) {
+                out.push(v);
+            }
+        }
+        Ok(out)
     }
 
     /// Every issue with its comments, labels and links (`bd export`), closed ones too.
@@ -375,7 +382,19 @@ impl Beads {
         for id in &wanted {
             let rest = id.strip_prefix(&format!("{from_prefix}-")).ok_or_else(|| failed(format!("the issue {id} does not carry the prefix {from_prefix}")))?;
             let new = format!("{}-{rest}", plan.to_prefix);
-            if taken.contains(&new) || b_aliases.ids.contains_key(&new) {
+            // An alias in the target that leads (through any chain) to exactly this issue is its own former identifier: a move
+            // back gives the issue its first id again.
+            // (The chain is read from the alias files alone: both databases are locked here, so no `show`.)
+            let returning = b_aliases.ids.contains_key(&new) && {
+                let mut at = (to_id.clone(), new.clone());
+                let mut seen = HashSet::new();
+                while seen.insert(at.clone()) && seen.len() <= 16 {
+                    let Some(f) = self.aliases_of(&Target::system(&at.0)?).ids.get(&at.1).cloned() else { break };
+                    at = (f.system.unwrap_or(at.0), f.id);
+                }
+                at == (from_id.clone(), id.clone())
+            };
+            if taken.contains(&new) || (b_aliases.ids.contains_key(&new) && !returning) {
                 return Err(failed(format!("the identifier {new} is already used in the target database, so {id} cannot be moved with it")));
             }
             pairs.push((id.clone(), new));
@@ -502,7 +521,7 @@ impl Beads {
         stop(MoveStep::Switched)?;
 
         // 6. The rest of the caller's part, and 7. the removal.
-        steps.carry_over(&plan.payload).map_err(|e| failed(format!("the move is switched but not finished ({e}); it is finished at the next start")))?;
+        steps.carry_over(&plan.payload).map_err(Error::MoveUnfinished)?;
         stop(MoveStep::CarriedOver)?;
         finish(&a, &b, &journal, &journal_path, &outcome.left_links)?;
         Ok(outcome)
@@ -551,10 +570,17 @@ impl Beads {
         };
         let b = self.database(to, &j.to_prefix)?;
         let (_ga, _gb) = Self::pair_locks(&a, &b);
-        if steps.switched(&j.payload) {
-            steps.carry_over(&j.payload).map_err(|e| failed(format!("the move is not finished: {e}")))?;
+        // Once the switch is recorded the move is always finished, whatever the registry says now (the hosts may have been
+        // placed elsewhere or back since); before that the registry decides.
+        if j.phase == "switched" || steps.switched(&j.payload) {
+            steps.carry_over(&j.payload).map_err(Error::MoveUnfinished)?;
             finish(&a, &b, j, path, &[])
         } else {
+            // A copy is deleted only while every original is still there.
+            let live: BTreeSet<String> = a.export_locked()?.iter().map(|v| id_of(v).to_string()).collect();
+            if let Some((old, _)) = j.pairs.iter().find(|(o, _)| !live.contains(o)) {
+                return Err(failed(format!("the move cannot be undone: the original {old} is gone from the source, so its copy is kept")));
+            }
             let _ = delete_ids(&b, j.pairs.iter().map(|(_, n)| n.as_str()));
             let mut al = load_aliases(&a.dir);
             for (o, _) in &j.pairs {
@@ -581,9 +607,14 @@ fn remove_created(b: &Database) {
 fn finish(a: &Database, b: &Database, j: &MoveJournal, path: &Path, left_links: &[(String, String)]) -> Result<()> {
     // A staying issue that was linked to a moved one says so in words, as `bd delete` takes the link away.
     for (staying, old) in left_links {
-        let new = j.pairs.iter().find(|(o, _)| o == old).map(|(_, n)| n.as_str()).unwrap_or(old);
-        let text = format!("Was linked to {old}, which moved to another system (it is {new} there).");
+        // Only the old identifier: the readers of this database may not be allowed to see the other side.
+        let text = format!("Was linked to {old}, which was moved to another system.");
         let _ = a.exec(&["comments".to_string(), "add".into(), staying.clone(), text], false);
+    }
+    // The originals go only when every copy is in the target.
+    let there: BTreeSet<String> = b.export_locked()?.iter().map(|v| id_of(v).to_string()).collect();
+    if let Some((_, new)) = j.pairs.iter().find(|(o, n)| !there.contains(n) && a.export_locked().map(|l| l.iter().any(|v| id_of(v) == o)).unwrap_or(true)) {
+        return Err(failed(format!("the copy {new} is missing in the target, so the originals are kept")));
     }
     delete_ids(a, j.pairs.iter().map(|(o, _)| o.as_str()))?;
     let _ = fs::remove_file(path);
@@ -617,29 +648,38 @@ fn import_lines(db: &Database, lines: &[Value]) -> Result<()> {
     run.map(|_| ())
 }
 
-/// The copy is what was exported: same count, titles, states, labels, comments and links among the moved issues.
+/// Fields that are derived by `bd` (counts of the other lists) and are not compared.
+const DERIVED: [&str; 3] = ["dependency_count", "dependent_count", "comment_count"];
+
+/// The copy equals what was exported, field by field: every field of the exported line must be in the copy with the same
+/// value. Not compared: the derived counts, and the identifier of each comment (the copy's comments keep author, text
+/// and time). A field `bd import` does not keep makes the move fail.
 fn verify(b: &Database, wanted: &[Value]) -> Result<()> {
     let got: BTreeMap<String, Value> = b.export_locked()?.into_iter().map(|v| (id_of(&v).to_string(), v)).collect();
-    let strings = |v: &Value, key: &str| -> BTreeSet<String> { v.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() };
-    let links = |v: &Value| -> BTreeSet<(String, String)> {
-        v.get("dependencies")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|d| (d["depends_on_id"].as_str().unwrap_or_default().to_string(), d["type"].as_str().unwrap_or_default().to_string()))
-            .collect()
+    let canon = |key: &str, v: &Value| -> Value {
+        let list = v.as_array();
+        match (key, list) {
+            ("comments", Some(l)) => {
+                let mut c: Vec<String> = l.iter().map(|c| json!([c["issue_id"], c["author"], c["text"], c["created_at"]]).to_string()).collect();
+                c.sort();
+                json!(c)
+            }
+            ("labels", Some(l)) | ("dependencies", Some(l)) => {
+                let mut c: Vec<String> = l.iter().map(Value::to_string).collect();
+                c.sort();
+                json!(c)
+            }
+            _ => v.clone(),
+        }
     };
-    let count = |v: &Value| v.get("comments").and_then(Value::as_array).map_or(0, Vec::len);
     for w in wanted {
         let id = id_of(w);
         let Some(g) = got.get(id) else { return Err(failed(format!("the copy of an issue is missing in the target ({id})"))) };
-        let same = g.get("title") == w.get("title")
-            && g.get("status") == w.get("status")
-            && strings(g, "labels") == strings(w, "labels")
-            && count(g) == count(w)
-            && links(g) == links(w);
-        if !same {
-            return Err(failed(format!("the copy of {id} in the target differs from the original; nothing was moved")));
+        for (key, value) in w.as_object().into_iter().flatten().filter(|(k, v)| !DERIVED.contains(&k.as_str()) && !v.is_null()) {
+            let copy = g.get(key).cloned().unwrap_or(Value::Null);
+            if canon(key, value) != canon(key, &copy) {
+                return Err(failed(format!("the copy of {id} differs from the original in the field {key}; nothing was moved")));
+            }
         }
     }
     Ok(())

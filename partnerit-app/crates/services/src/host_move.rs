@@ -166,6 +166,10 @@ struct Analysis {
     prefix_used_by: Option<String>,
 }
 
+fn tt_target(id: &str) -> BeadsTarget {
+    BeadsTarget::System(id.to_string())
+}
+
 fn host_label(h: &Host) -> String {
     format!("host:{}", h.short_id())
 }
@@ -270,7 +274,12 @@ fn analyse(s: &Stores<'_>, m: &Move) -> Result<Analysis, ApiError> {
             if let (true, Ok(tt)) = (to_exists, BeadsTarget::system(&to_id)) {
                 if let Ok(Some(target_db)) = b.existing(tt) {
                     let used: Vec<String> = target_db.issue_lines().unwrap_or_default().iter().filter_map(|v| v["id"].as_str().map(str::to_string)).collect();
-                    if moving.iter().any(|m| used.contains(&m.3) || target_db.former_ids().contains_key(&m.3)) {
+                    let former = target_db.former_ids();
+                    // An alias that leads to the very issue is its own former id: a move back is allowed.
+                    let blocked = |m: &(String, String, String, String)| {
+                        used.contains(&m.3) || (former.contains_key(&m.3) && !{ let r = b.resolve_id(&tt_target(&to_id), &m.3); r.target == BeadsTarget::System(from.id.clone()) && r.id == m.0 })
+                    };
+                    if moving.iter().any(blocked) {
                         problems.push("id_taken");
                     }
                 }
@@ -437,7 +446,7 @@ pub(crate) fn perform(s: &Stores<'_>, by: &str, m: &Move) -> Result<(HostMoved, 
                 payload: payload.clone(),
                 stop_after: None,
             };
-            let out = b.move_issues(&plan, &steps).map_err(|e| failed(&e.to_string(), e.to_string().contains("finished at the next start")))?;
+            let out = b.move_issues(&plan, &steps).map_err(|e| failed(&e.to_string(), matches!(e, partnerit_beads::Error::MoveUnfinished(_))))?;
             pairs = out.pairs.into_iter().map(|(old, new)| IdPair { old, new }).collect();
         }
         _ => {

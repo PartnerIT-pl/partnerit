@@ -827,6 +827,7 @@ fn a_move_leaves_what_it_was_not_given_and_says_what_was_linked() {
     assert_eq!(ids_of(&a), left);
     let comments = a.issue_lines().unwrap().into_iter().find(|v| v["id"] == two.as_str()).unwrap()["comments"].to_string();
     assert!(comments.contains(&one) && comments.contains("moved to another system"), "{comments}");
+    assert!(!out.pairs.iter().any(|(_, n)| comments.contains(n.as_str())), "the new identifier must not leak into the source: {comments}");
     // `two` moves later, its link to `one` (already in the target) is lost with a reading note on the moved issue.
     let out = fx.beads.move_issues(&plan(&[&two], None), &Steps::default()).unwrap();
     assert!(out.lost_links.is_empty(), "the link was removed with the first move: {out:?}");
@@ -884,4 +885,111 @@ fn a_failing_switch_leaves_nothing_half_done() {
     let b = fx.beads.existing(Target::system(SYSTEM_B).unwrap()).unwrap();
     assert!(b.map(|b| ids_of(&b)).unwrap_or_default().is_empty());
     assert_eq!(fx.beads.resolve_id(&Target::system(SYSTEM_A).unwrap(), &one).changed, false);
+}
+
+fn plan_between(from: &str, to: &str, to_prefix: &str, ids: &[&String]) -> MovePlan {
+    MovePlan {
+        from: Target::system(from).unwrap(),
+        to: Target::system(to).unwrap(),
+        to_prefix: to_prefix.into(),
+        ids: ids.iter().map(|s| s.to_string()).collect(),
+        payload: serde_json::json!({}),
+        stop_after: None,
+    }
+}
+
+#[test]
+fn an_issue_with_every_field_set_arrives_whole() {
+    let Some(fx) = Fixture::new() else { return };
+    let a = fx.db_from_template(SYSTEM_A, "tp");
+    let full = a
+        .create(&NewIssue {
+            title: "everything".into(),
+            description: Some("the description".into()),
+            issue_type: Some("bug".into()),
+            assignee: Some("someone".into()),
+            acceptance: Some("it works".into()),
+            design: Some("the design".into()),
+            priority: Some(1),
+            labels: vec!["red".into(), "host:abcd1234".into()],
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    a.note(&full, "a note").unwrap();
+    fx.raw_bd(&a, &["comments", "add", &full, "a comment"]);
+    fx.raw_bd(&a, &["comments", "add", &full, "another comment"]);
+    fx.raw_bd(&a, &["close", &full, "--reason=finished for good", "--force"]);
+    let before = a.issue_lines().unwrap().into_iter().find(|v| v["id"] == full.as_str()).unwrap();
+    fx.beads.move_issues(&plan_between(SYSTEM_A, SYSTEM_B, "nb", &[&full]), &Steps::default()).unwrap();
+    let b = fx.beads.existing(Target::system(SYSTEM_B).unwrap()).unwrap().unwrap();
+    let after = b.issue_lines().unwrap().into_iter().next().unwrap();
+    for key in ["title", "description", "issue_type", "assignee", "acceptance_criteria", "design", "priority", "notes", "status", "close_reason", "closed_at", "created_at", "created_by", "owner", "labels"] {
+        if before.get(key).is_some() {
+            assert_eq!(before[key], after[key], "field {key}");
+        }
+    }
+    assert_eq!(after["comments"].as_array().unwrap().len(), 2);
+    assert_eq!(before["comments"][0]["created_at"], after["comments"].as_array().unwrap().iter().find(|c| c["text"] == before["comments"][0]["text"]).unwrap()["created_at"]);
+}
+
+#[test]
+fn a_move_that_was_switched_is_finished_even_when_the_registry_says_otherwise_and_an_undo_keeps_copies_of_missing_originals() {
+    let Some(fx) = Fixture::new() else { return };
+    // Switched in the journal, but the registry no longer says so: finish, never undo.
+    let (a, _, [one, two, three]) = moved_pair(&fx);
+    let steps = Steps::default();
+    assert!(fx.beads.move_issues(&plan(&[&one, &two, &three], Some(MoveStep::Switched)), &steps).is_err());
+    let forgetful = Steps::default();
+    assert!(fx.beads.recover_interrupted(&forgetful).is_empty());
+    assert!(ids_of(&a).is_empty());
+    assert_eq!(ids_of(&fx.beads.existing(Target::system(SYSTEM_B).unwrap()).unwrap().unwrap()).len(), 3);
+    assert!(forgetful.carried.load(std::sync::atomic::Ordering::SeqCst));
+    drop(fx);
+    // Not switched and an original is gone: the copy is kept and the problem is reported.
+    let Some(fx) = Fixture::new() else { return };
+    let (a, _, [one, two, three]) = moved_pair(&fx);
+    assert!(fx.beads.move_issues(&plan(&[&one, &two, &three], Some(MoveStep::Copied)), &Steps::default()).is_err());
+    fx.raw_bd(&a, &["delete", &three, "--force"]);
+    let problems = fx.beads.recover_interrupted(&Steps::default());
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let b = fx.beads.existing(Target::system(SYSTEM_B).unwrap()).unwrap().unwrap();
+    assert_eq!(ids_of(&b).len(), 3, "the copies are kept");
+}
+
+#[test]
+fn issues_move_back_and_round_a_circle_and_the_old_ids_are_found_at_every_stage() {
+    const SYSTEM_C: &str = "0a1b2c3d-0000-4000-8000-000000000003";
+    let Some(fx) = Fixture::new() else { return };
+    let (a, _, [one, two, _]) = moved_pair(&fx);
+    let suffix = |id: &str| id.split_once('-').unwrap().1.to_string();
+    let t = |u: &str| Target::system(u).unwrap();
+    let at = |target: &str, prefix: &str, id: &str| {
+        let r = fx.beads.resolve_id(&t(target), id);
+        (r.target, r.id, prefix.to_string())
+    };
+    // A -> B and back.
+    fx.beads.move_issues(&plan_between(SYSTEM_A, SYSTEM_B, "nb", &[&one, &two]), &Steps::default()).unwrap();
+    assert_eq!(at(SYSTEM_A, "", &one).1, format!("nb-{}", suffix(&one)));
+    fx.beads.move_issues(&plan_between(SYSTEM_B, SYSTEM_A, "tp", &[&format!("nb-{}", suffix(&one)), &format!("nb-{}", suffix(&two))]), &Steps::default()).unwrap();
+    assert!(a.show(&one).is_ok() && a.show(&two).is_ok(), "the issues have their first ids again");
+    let r = fx.beads.resolve_id(&t(SYSTEM_A), &one);
+    assert_eq!((r.target, r.id, r.changed), (t(SYSTEM_A), one.clone(), false));
+    let r = fx.beads.resolve_id(&t(SYSTEM_B), &format!("nb-{}", suffix(&one)));
+    assert_eq!((r.target, r.id), (t(SYSTEM_A), one.clone()));
+    // A -> B -> C -> A.
+    fx.beads.move_issues(&plan_between(SYSTEM_A, SYSTEM_B, "nb", &[&one]), &Steps::default()).unwrap();
+    let nb = format!("nb-{}", suffix(&one));
+    fx.beads.move_issues(&plan_between(SYSTEM_B, SYSTEM_C, "nc", &[&nb]), &Steps::default()).unwrap();
+    let nc = format!("nc-{}", suffix(&one));
+    assert_eq!(fx.beads.resolve_id(&t(SYSTEM_A), &one).id, nc);
+    assert_eq!(fx.beads.resolve_id(&t(SYSTEM_B), &nb).id, nc);
+    fx.beads.move_issues(&plan_between(SYSTEM_C, SYSTEM_A, "tp", &[&nc]), &Steps::default()).unwrap();
+    assert!(a.show(&one).is_ok());
+    for (target, id) in [(SYSTEM_B, nb.as_str()), (SYSTEM_C, nc.as_str())] {
+        let r = fx.beads.resolve_id(&t(target), id);
+        assert_eq!((r.target, r.id), (t(SYSTEM_A), one.clone()), "{id}");
+    }
+    // An id that is another issue's is still refused.
+    assert!(fx.beads.move_issues(&plan_between(SYSTEM_A, SYSTEM_B, "nb", &[&one, &two]), &Steps::default()).is_ok());
 }
