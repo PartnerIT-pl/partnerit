@@ -60,9 +60,11 @@ pub fn counts(store: &IncidentStore) -> Counts {
     Counts { open, total, revision: REVISION.load(Ordering::SeqCst), all: AllCounts { open, total } }
 }
 
-/// Whether an incident is in a workspace: its system or its host is in it, or its conversation was started in it.
+/// Whether an incident is in a workspace: its system or its host is in it, or its conversation was started in it. The session
+/// tools write the host as its address (a web session as its origin), not as the registry's identifier, so the address counts.
 fn in_scope(i: &Incident, scope: &Scope) -> bool {
     scope.holds(i.where_.system.as_deref(), i.where_.host.as_deref(), i.who.conversation.as_ref().map(|c| c.as_str()))
+        || i.where_.host.as_deref().is_some_and(|h| scope.has_host_address(h))
 }
 
 /// The counts of the incidents in `scope`; `all` are those of every incident.
@@ -256,20 +258,25 @@ mod tests {
         store.record(incident("i-b", Some(&s_b), None, None));
         store.record(incident("i-conv", None, None, Some("conv-a")));
         store.record(incident("i-none", None, None, None));
+        // What the session tools write: the address of the host, without the port, or the origin of a page.
+        registry.add_host_by_person("Sub-01.example.test", 2222, None, None, Some(&s_sub), "alice.example", false).unwrap();
+        for (id, place) in [("i-ssh", "sub-01.example.test"), ("i-web", "https://sub-01.example.test:8006"), ("i-other", "other.example.test")] {
+            store.record(incident(id, Some(place), Some(place), None));
+        }
         store.decide("i-sub", Decision::Dismiss, "alice.example", OffsetDateTime::now_utc()).unwrap();
         let launches: BTreeMap<String, String> = [("conv-a".to_string(), a.id.clone())].into();
 
         let scope = Scope::build(&registry, &a.id, &launches);
         let ids: Vec<String> = rows(&store, None, Some(&scope), |_| None).into_iter().map(|r| r.incident.id).collect();
-        assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>(), ["i-conv", "i-sub"].iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>().iter().collect(), "{ids:?}");
+        assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>(), ["i-conv", "i-ssh", "i-sub", "i-web"].iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>().iter().collect(), "{ids:?}");
         let c = scoped_counts(&store, &scope);
-        assert_eq!((c.open, c.total, c.all.open, c.all.total), (1, 2, 3, 4), "the badge can show that incidents wait elsewhere");
+        assert_eq!((c.open, c.total, c.all.open, c.all.total), (3, 4, 6, 7), "the badge can show that incidents wait elsewhere");
         let sub_only = scoped_counts(&store, &Scope::build(&registry, &sub.id, &launches));
-        assert_eq!((sub_only.open, sub_only.total), (0, 1));
+        assert_eq!((sub_only.open, sub_only.total), (2, 3));
         let nothing = scoped_counts(&store, &Scope::build(&registry, "no-such", &launches));
-        assert_eq!((nothing.open, nothing.total, nothing.all.total), (0, 0, 4));
+        assert_eq!((nothing.open, nothing.total, nothing.all.total), (0, 0, 7));
         let open_only: Vec<String> = rows(&store, Some(StateKind::Open), Some(&scope), |_| None).into_iter().map(|r| r.incident.id).collect();
-        assert_eq!(open_only, ["i-conv"]);
-        assert_eq!(counts(&store).all.total, 4, "without a workspace all is the total");
+        assert!(!open_only.contains(&"i-sub".to_string()) && open_only.len() == 3, "{open_only:?}");
+        assert_eq!(counts(&store).all.total, 7, "without a workspace all is the total");
     }
 }

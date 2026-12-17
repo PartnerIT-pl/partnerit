@@ -472,6 +472,13 @@ impl Scope {
         self.addresses.contains(&address.to_lowercase())
     }
 
+    /// The place of an incident: an address with or without a port, or the origin of a page (`https://host:8006`). Only the host
+    /// counts, because the place seldom has the port the registry knows.
+    pub fn has_host_address(&self, place: &str) -> bool {
+        let place = place.split_once("://").map_or(place, |(_, rest)| rest);
+        self.has_address(host_part(place.split('/').next().unwrap_or(place)))
+    }
+
     pub fn has_conversation(&self, id: &str) -> bool {
         self.conversations.contains(id)
     }
