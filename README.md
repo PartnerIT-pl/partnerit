@@ -200,7 +200,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-server-system-dark.png">
-    <img alt="The server's page of the system Billing, marked with a prefix collision: its prefix, area and first and last seen times, links to its incidents, issues and audit records, and the first three of its four hosts with their addresses, SSH host keys or RDP certificate and the number of collected facts, each marked Duplicate keys with the host that has the same key" src="branding/screenshot-server-system-light.png" width="720">
+    <img alt="The server's page of the system Billing, marked with a prefix collision: its prefix, its workspace Client Aurora / Production, its system group and first and last seen times, links to its incidents, issues and audit records, and the first three of its four hosts with their addresses, SSH host keys or RDP certificate and the number of collected facts, each marked Duplicate keys with the host that has the same key" src="branding/screenshot-server-system-light.png" width="720">
   </picture>
 
 **Agents.** PartnerIT starts the agent's own CLI in one of its terminals and gives it PartnerIT's tools through an MCP
