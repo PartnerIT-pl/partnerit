@@ -21,6 +21,8 @@ const said = computed(() => {
   const reads = kind === 'file' && /^(read|view|grep|read_file|notebookread)$/i.test(tool.value)
   return t(`incidents.did.after.${reads ? 'read' : kind}`, { tool: tool.value })
 })
+/** Not when the excerpt under the sentence is the command itself. */
+const repeated = computed(() => props.incident.route === 'command' && subject.value?.kind === 'command' && Boolean(props.incident.excerpt))
 </script>
 
 <template>
@@ -28,6 +30,6 @@ const said = computed(() => {
     <span v-if="tool"><code>{{ tool }}</code></span>
     <span v-if="subject"><span class="visually-hidden">{{ `${t(`incidents.did.${subject.kind}`)}: ` }}</span><code dir="ltr"><PlainText :text="subject.text" /></code></span>
   </span>
-  <template v-else-if="!brief && said">{{ said }}<template v-if="subject">{{ ' ' }}<code dir="ltr"><PlainText :text="subject.text" /></code></template></template>
+  <template v-else-if="!brief && said">{{ said }}<template v-if="subject && !repeated">{{ ' ' }}<code dir="ltr"><PlainText :text="subject.text" /></code></template></template>
   <NoValue v-else-if="brief" />
 </template>

@@ -225,6 +225,8 @@ export const shots = [
   { name: 'incidents-no-match', path: '/incidents?user=nobody-here', role: 'manager', variants: STATE },
   { name: 'incidents-invalid', path: '/incidents?from=yesterday', role: 'manager', variants: STATE },
   { name: 'incidents-error', path: '/incidents', role: 'manager', variants: STATE, block: ['*/api/manager/incidents*'], allow: ['Failed to load resource', 'net::ERR'] },
+  // What became of a command with a secret, from the incident's `command`.
+  ...['ran', 'held', 'refused'].map((command) => ({ name: `incident-command-${command}`, path: incident('conversation=conv-a-05', (row) => row.incident_id === `inc-a-command-${command}`), role: 'manager', variants: command === 'ran' ? MAIN : ['light', 'pl'] })),
   { name: 'incidents-operator', path: '/incidents', role: 'operatorA', variants: ['light', 'small'] },
   { name: 'incidents-empty', path: '/incidents', role: 'newcomer', variants: STATE },
   { name: 'incident-confirmed', path: incident('state=confirmed', (row) => row.reached?.model === 'yes'), role: 'manager', variants: MAIN },
