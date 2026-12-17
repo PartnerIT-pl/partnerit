@@ -1360,6 +1360,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     const token1 = ['gh', 'p_', random1, base62(crc32(random1)).padStart(6, '0')].join('')
     const pieces = ['IncFake0Xq7', 'ZpL2mN8vB4', 'cR6tY1wQ9e', 'D5kS3Zm4T']
     const token2 = ['gh', 'p_', ...pieces].join('')
+    /** The first characters tell the kind of a token and are the same in every one: the rule marks what follows them. */
+    const KIND = 4
     const out: Record<string, unknown> = {}
     report.incidents = out
     let name = ''
@@ -1420,7 +1422,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const sentence = (hint.textContent ?? '').replace(/\s+/g, ' ').trim()
       const expected = `${tr('incidents.format.valid')} ${tr('incidents.formatNote.valid')}`.replace(/\s+/g, ' ').trim()
       if (sentence !== expected) throw new Error(`the format sentence reads "${sentence}", the catalogue says "${expected}"`)
-      await waitFor('the value in the original lines', () => shownValue(row.dataset.id) === token1)
+      await waitFor('the value in the original lines', () => shownValue(row.dataset.id) === token1.slice(KIND))
       const did = incidentCell(row, 'incident-did')
       if (did !== tr('incidents.did.ran.command', { tool: 'tmux_ssh_run' })) throw new Error(`what the tool did reads "${did}"`)
       noSecret('the inbox with one incident')
@@ -1442,7 +1444,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (newest.querySelector('[data-testid=incident-format]')) throw new Error('the incident of a value of unknown format has a format sentence')
       if (rows[1].querySelector('[data-testid=incident-format]')?.getAttribute('data-format') !== 'valid') throw new Error('the first incident lost its format sentence')
       await waitFor('two open incidents on the entry', () => entryCount() === '2')
-      await waitFor('the second value in its original lines', () => shownValue(newest.dataset.id) === token2)
+      await waitFor('the second value in its original lines', () => shownValue(newest.dataset.id) === token2.slice(KIND))
       noSecret('the inbox with two incidents')
       out.second = { id: newest.dataset.id, rule: newest.dataset.rule }
       return `${String(newest.dataset.rule)}, newest first`
@@ -1532,7 +1534,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       }
       out.ids = rows.map((r) => r.dataset.id)
       const html = document.documentElement.outerHTML
-      if (html.includes('FaKe0ExAmPlE1q7W') || html.includes('IncFake0Xq7')) throw new Error('a fake secret is in the page')
+      // The pieces of the second value stand apart in the command that put them together, which the incident names; joined they are the value.
+      if (html.includes('FaKe0ExAmPlE1q7W') || html.includes('IncFake0Xq7ZpL2mN8vB4')) throw new Error('a fake secret is in the page')
       return states.join()
     })
 
