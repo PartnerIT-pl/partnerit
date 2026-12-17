@@ -30,10 +30,10 @@
 use crate::audit::SessionCtx;
 use crate::manager::Fail;
 use partnerit_classify::SecretOutput;
-use partnerit_secrets::{incident_id, CorrelationKey, HitGroups, Incident, Occurrence, Origin, Redaction, Route};
+use partnerit_secrets::{incident_id, CorrelationKey, Detected, HitGroups, Occurrence, Origin, Redaction, Route};
 use serde_json::Value;
 
-pub(crate) use partnerit_tool_common::shield::{cut_redacted, origin, CallInfo, ShieldCtx, SinkSlot, ToolFail, CALL, TOOL_RESULT_REACH};
+pub(crate) use partnerit_tool_common::shield::{cut_redacted, origin, subject, CallInfo, ShieldCtx, SinkSlot, ToolFail, CALL, TOOL_RESULT_REACH};
 
 /// Extra log lines read above the asked window: a 4096-bit RSA key in PEM or OpenSSH form is about 50 lines, so its
 /// `BEGIN` line is inside the lead when the window starts in its body. A block that starts further up is not seen
@@ -94,11 +94,12 @@ pub(crate) fn cut_tail(ctx: &SessionCtx, sink: &SinkSlot, field: &str, lines: &[
         let origin = CALL
             .try_with(|c| Origin::ToolCall { tool: c.tool.clone(), call_id: c.call_id.clone() })
             .unwrap_or_else(|_| Origin::Stream { stream: ctx.session_key() });
+        let mut found = Vec::new();
         for (field, hit, count) in groups.into_vec() {
             if !ctx.first_report(hit.rule.id(), &hit.correlation) {
                 continue;
             }
-            let mut i = Incident::from_hit(
+            let mut d = Detected::from_hit(
                 &hit,
                 Occurrence {
                     id: incident_id(),
@@ -111,9 +112,11 @@ pub(crate) fn cut_tail(ctx: &SessionCtx, sink: &SinkSlot, field: &str, lines: &[
                     reached: TOOL_RESULT_REACH,
                 },
             );
-            i.occurrences = count;
-            sink.record(i);
+            d.incident.occurrences = count;
+            found.push(d);
         }
+        Detected::all_about(&mut found, subject());
+        found.into_iter().for_each(|d| sink.record(d));
     }
     kept.iter().map(|&i| red[i].to_string()).collect()
 }

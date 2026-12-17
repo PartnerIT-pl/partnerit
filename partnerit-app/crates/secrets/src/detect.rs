@@ -302,7 +302,7 @@ pub(crate) fn drop_marker_overlaps(text: &[u8], hits: &mut Vec<Hit>) {
 }
 
 /// The markers in `text`, in order.
-fn markers(text: &[u8]) -> Vec<Range<usize>> {
+pub(crate) fn markers(text: &[u8]) -> Vec<Range<usize>> {
     let prefix = format!("[{}:", crate::MARKER_WORD);
     let mut markers = Vec::new();
     let mut from = 0;

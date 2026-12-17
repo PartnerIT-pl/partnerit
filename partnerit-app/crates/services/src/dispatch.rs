@@ -187,6 +187,7 @@ pub const COMMANDS: &[&str] = &[
     "access_probe_suggest",
     "incidents_list",
     "incidents_counts",
+    "incident_evidence",
     "incident_confirm",
     "incident_dismiss",
     "incident_reopen",
@@ -306,7 +307,7 @@ impl Commands {
     }
 
     /// Runs `command` for the window's link of generation `link` (`None`: not a link's call, as an agent's tool call
-    /// is). Only `terminal_open` looks at it: the person's terminal gets the display its own link forwards from the
+    /// is). `incident_evidence` is refused without one. `terminal_open` looks at it too: the person's terminal gets the display its own link forwards from the
     /// person's X server only when `link` is the current link ([`crate::display::CurrentLink::place_for`]).
     pub async fn call_from(&self, link: Option<u64>, command: &str, raw: &RawValue) -> Answer {
         let s = &self.services;
@@ -1124,6 +1125,10 @@ impl Commands {
                 }
                 done(inbox::incidents_counts(s, &self.facets, args::<A>(raw)?.workspace).await)
             }
+            // Shows a detected secret, so only to a window: an agent has no link, and a caller that is none does not get it
+            // either, whatever way it came.
+            "incident_evidence" if link.is_none() => Err(ApiError::new("window_only")),
+            "incident_evidence" => done(inbox::incident_evidence(s, &args::<Id>(raw)?.id)),
             "incident_confirm" => done(inbox::incident_confirm(s, args::<Id>(raw)?.id)),
             "incident_dismiss" => done(inbox::incident_dismiss(s, args::<Id>(raw)?.id)),
             "incident_reopen" => {
@@ -1198,9 +1203,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 169);
+        assert_eq!(COMMANDS.len(), 170);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 169);
+        assert_eq!(unique.len(), 170);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is

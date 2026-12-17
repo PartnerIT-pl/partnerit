@@ -137,7 +137,7 @@ pub struct Unparsed {
     pub reason: String,
 }
 
-/// A secret the detector found in an output or a value. Carries the rule and the fact key, never the text.
+/// A secret the detector found in an output or a value. What is serialised is the rule and the fact key, never the text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretHit {
     /// `partnerit-secrets` rule identifier (`text.secret.…`).
@@ -149,6 +149,15 @@ pub struct SecretHit {
     /// Whether the value can be a real token of its type.
     #[serde(default)]
     pub format: SecretFormat,
+    /// What a person can be shown of it, for the incident; in memory only.
+    #[serde(skip)]
+    pub shown: Option<partnerit_secrets::Shown>,
+}
+
+impl SecretHit {
+    pub(crate) fn of(hit: &partnerit_secrets::RedactedHit, key: Option<String>) -> SecretHit {
+        SecretHit { rule: hit.rule.id().into(), kind: hit.rule.kind().into(), key, format: hit.format, shown: hit.shown.clone() }
+    }
 }
 
 /// What [`parse`] gives.
@@ -286,7 +295,7 @@ pub fn parse(collector_id: &str, output: &str, exit_code: Option<i32>) -> ParseR
     for hit in &redaction.hits {
         let marker = hit.marker();
         let key = out.facts.iter().find(|f| value_contains(&f.value, &marker)).map(|f| f.key.clone());
-        secrets.push(SecretHit { rule: hit.rule.id().to_string(), kind: hit.rule.kind().to_string(), key, format: hit.format });
+        secrets.push(SecretHit::of(hit, key));
     }
     ParseResult { collector: c.id.to_string(), complete: out.incomplete.is_none(), facts: out.facts, unparsed: out.unparsed, secrets }
 }

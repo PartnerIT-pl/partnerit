@@ -17,6 +17,7 @@ partnerit-audit = { path = "../audit" }
 partnerit-auth = { path = "../auth" }
 partnerit-beads = { path = "../beads" }
 partnerit-core-client = { path = "../core-client" }
+partnerit-credentials = { path = "../credentials" }
 partnerit-desktop-tools = { path = "../desktop-tools" }
 partnerit-display-tools = { path = "../display-tools" }
 # The RFB sources of the display sessions (src/display.rs).

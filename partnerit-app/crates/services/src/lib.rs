@@ -19,6 +19,8 @@ pub mod desktop_view;
 pub mod dispatch;
 pub mod display;
 pub mod error;
+#[cfg(all(test, unix))]
+mod evidence_tests;
 pub mod files;
 pub mod gate;
 pub mod handover;

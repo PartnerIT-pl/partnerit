@@ -31,7 +31,8 @@
 //! the output file that its result names ([`TASK_FIELDS`]), and a later tool call that names it is read the same way. Not seen:
 //! a background process whose later output a CLI gives the model without a hook event (Codex CLI's `write_stdin`).
 //!
-//! Nothing of a payload is stored: the prompt and the tool output are read in memory only.
+//! Of a payload, an incident stores what `partnerit-secrets` (`evidence.rs`) redacted: the lines around the marker, and the
+//! path or the command of the tool. The original lines go with it in memory only ([`Detected`]). Nothing else is kept.
 
 use crate::hooks::{line_dialect, tool_output, Decision, ToolUse};
 use crate::launch::CliKind;
@@ -39,8 +40,8 @@ use partnerit_audit::{Reach, Reached};
 use partnerit_classify::{secret_output, SecretOutput};
 use partnerit_identity::ConversationId;
 use partnerit_secrets::{
-    credential_file, credential_file_in_command, incident_id, CommandSecret, CredentialFile, HitGroups, Incident, Occurrence, Origin,
-    RedactionContext, Route, SecretFormat, Where, Who,
+    credential_file, credential_file_in_command, incident_id, CommandSecret, CommandShell, CredentialFile, Detected, Evidence, HitGroups, Incident, Missing,
+    Occurrence, Origin, RedactionContext, Route, SecretFormat, Subject, SubjectKind, Where, Who,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -51,7 +52,7 @@ use std::sync::Mutex;
 pub struct Outcome {
     /// The decision, when the check makes one (`None`: the other policies decide).
     pub decision: Option<Decision>,
-    pub incidents: Vec<Incident>,
+    pub incidents: Vec<Detected>,
     /// Rules of the hits, for the hook's audit record (never the text).
     pub rules: Vec<String>,
 }
@@ -232,16 +233,27 @@ impl SecretHooks {
         let secret = CommandSecret { rule: c.rule.to_string(), kind: c.kind.to_string(), range: None, format: SecretFormat::Unknown };
         // Nothing was read: the secret reached nothing.
         let reached = Reached { model: Reach::No, host: Reach::No, disk: Reach::No };
-        let i = Incident::from_command(&secret, None, occurrence(who, cli, "pre_tool", Some(field), reached));
-        Outcome { decision: Some(Decision::Deny { reason: credential_denial(&c) }), incidents: vec![i], rules: vec![c.rule.to_string()] }
+        let mut d = Detected::from(Incident::from_command(&secret, None, occurrence(who, cli, "pre_tool", Some(field), reached)));
+        d.incident.excerpt_missing = Some(Missing::NothingRead);
+        // The person sees the command or the path as the agent wrote it; no part of it is known to be a secret.
+        let refused = if field == "command" { tool.command.as_deref() } else { input.get(field).and_then(Value::as_str) };
+        d.evidence = refused.map(|t| Evidence::of(t, None));
+        let mut found = vec![d];
+        with_tool(&mut found, &tool.tool, Subject::of_arguments(&arguments(tool, &input)));
+        Outcome { decision: Some(Decision::Deny { reason: credential_denial(&c) }), incidents: found, rules: vec![c.rule.to_string()] }
     }
 
     /// A shell command the local approval gate refused for a secret on its line (`partnerit_mcp::approvals`): the
     /// incident only (the gate made the decision).
-    pub fn command_refused(&self, who: &Who, cli: CliKind, rule: &str) -> Incident {
-        let secret = CommandSecret { rule: rule.to_string(), kind: "credential".into(), range: None, format: SecretFormat::Unknown };
+    pub fn command_refused(&self, who: &Who, cli: CliKind, tool: &str, command: &str, rule: &str) -> Detected {
+        // The gate names the rule only. The place, where a rule has one, is found again; the rest of the incident is as it was.
+        let range = [CommandShell::Posix, CommandShell::PowerShell].into_iter().find_map(|s| partnerit_secrets::command_secret(command, s).filter(|c| c.rule == rule)?.range);
+        let secret = CommandSecret { rule: rule.to_string(), kind: "credential".into(), range, format: SecretFormat::Unknown };
         let reached = Reached { model: Reach::Yes, host: Reach::No, disk: Reach::No };
-        Incident::from_command(&secret, None, occurrence(who, cli, "pre_tool", Some("command"), reached))
+        let mut d = Detected::from_command(&secret, command, None, occurrence(who, cli, "pre_tool", Some("command"), reached))
+            .about(Subject::new(SubjectKind::Command, command));
+        d.incident.agent_tool = tool_name(tool);
+        d
     }
 
     /// Post-tool (and post-tool failure): the output is scanned; on a hit it is replaced where the CLI allows it.
@@ -291,7 +303,8 @@ impl SecretHooks {
         // The CLI may keep the original in its own session files: unknown for the disk.
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let event = if failed { "post_tool_failure" } else { "post_tool" };
-        let (incidents, rules) = incidents(groups, who, cli, event, reached);
+        let (mut incidents, rules) = incidents(groups, who, cli, event, reached);
+        with_tool(&mut incidents, &tool.tool, Subject::of_arguments(&arguments(tool, &tool_input(payload))));
         Outcome { decision: replacement.map(|output| Decision::Replace { output }), incidents, rules }
     }
 
@@ -312,7 +325,10 @@ impl SecretHooks {
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let secret = CommandSecret { rule: UNCHECKED_TOO_LARGE.to_string(), kind: UNCHECKED_KIND.to_string(), range: None, format: SecretFormat::Unknown };
-        Incident::from_command(&secret, None, occurrence(who, cli, event, Some("tool_output"), reached))
+        let mut i = Incident::from_command(&secret, None, occurrence(who, cli, event, Some("tool_output"), reached));
+        i.agent_tool = tool_name(&notice.tool);
+        i.excerpt_missing = Some(Missing::NotChecked);
+        i
     }
 
     /// Prompt: Claude Code's, Codex CLI's, OpenCode's and Pi's are blocked, Copilot CLI's is let through and recorded.
@@ -351,8 +367,8 @@ impl SecretHooks {
         o.incidents = incidents;
         o.rules = rules;
         // The route of a prompt is the prompt, whatever the CLI.
-        for i in &mut o.incidents {
-            i.route = Route::UserPrompt;
+        for d in &mut o.incidents {
+            d.incident.route = Route::UserPrompt;
         }
         o
     }
@@ -461,14 +477,37 @@ fn occurrence(who: &Who, cli: CliKind, event: &str, field: Option<&str>, reached
     }
 }
 
-fn incidents(groups: HitGroups<String>, who: &Who, cli: CliKind, event: &str, reached: Reached) -> (Vec<Incident>, Vec<String>) {
+/// Says which of the agent's tools the incidents of one event are about, and on what it worked.
+fn with_tool(found: &mut [Detected], tool: &str, subject: Option<Subject>) {
+    Detected::all_about(found, subject);
+    for d in found {
+        d.incident.agent_tool = tool_name(tool);
+    }
+}
+
+/// The tool's name, bounded: it comes from the CLI's payload (an MCP server names its tools).
+fn tool_name(tool: &str) -> Option<String> {
+    (!tool.is_empty()).then(|| partnerit_secrets::redact(tool).text.chars().take(200).collect())
+}
+
+/// The tool's input with the command line where this shell tool has it (`write_bash` names it `input`).
+fn arguments(tool: &ToolUse, input: &Value) -> Map<String, Value> {
+    let mut m = input.as_object().cloned().unwrap_or_default();
+    m.remove("command");
+    if let Some(c) = &tool.command {
+        m.insert("command".into(), json!(c));
+    }
+    m
+}
+
+fn incidents(groups: HitGroups<String>, who: &Who, cli: CliKind, event: &str, reached: Reached) -> (Vec<Detected>, Vec<String>) {
     let mut out = Vec::new();
     let mut rules = Vec::new();
     for (field, hit, n) in groups.into_vec() {
-        let mut i = Incident::from_hit(&hit, occurrence(who, cli, event, Some(&field), reached));
-        i.occurrences = n;
-        rules.push(i.rule.clone());
-        out.push(i);
+        let mut d = Detected::from_hit(&hit, occurrence(who, cli, event, Some(&field), reached));
+        d.incident.occurrences = n;
+        rules.push(d.incident.rule.clone());
+        out.push(d);
     }
     (out, rules)
 }
@@ -506,10 +545,41 @@ mod tests {
             let o = h.pre_tool(&Who::default(), cli, &tool_use(&p), &p);
             assert!(matches!(o.decision, Some(Decision::Deny { .. })), "{p}");
             assert_eq!(o.incidents.len(), 1);
-            assert_eq!(o.incidents[0].route, route(cli));
+            assert_eq!(o.incidents[0].incident.route, route(cli));
         }
         let p = json!({"tool_name": "Read", "tool_input": {"file_path": "/srv/app/notes.txt"}});
         assert!(h.pre_tool(&Who::default(), CliKind::Claude, &tool_use(&p), &p).decision.is_none());
+    }
+
+    #[test]
+    fn an_incident_names_the_tool_what_it_worked_on_and_what_can_be_shown() {
+        let (h, t) = (SecretHooks::default(), token());
+        // Copilot CLI's arguments as a JSON string; the field of its shells' input is another.
+        let p = json!({"toolName": "write_bash", "toolArgs": "{\"input\":\"cat notes\",\"shellId\":\"1\"}", "toolResult": {"resultType": "success", "textResultForLlm": format!("x {t}")}});
+        let d = h.post_tool(&conv(), &Who::default(), CliKind::Copilot, &tool_use(&p), &p, false).incidents.remove(0);
+        assert_eq!(d.incident.agent_tool.as_deref(), Some("write_bash"));
+        assert_eq!(d.incident.subject, Subject::new(SubjectKind::Command, "cat notes"));
+        assert_eq!(d.incident.excerpt.unwrap().text, "x ghp_[REDACTED:github-token:1]");
+        assert!(d.evidence.unwrap().expose().contains(&t));
+        // A refused read: there is no text, the person sees what was asked for.
+        let p = json!({"tool_name": "Bash", "tool_input": {"command": "cat .env"}});
+        let d = h.pre_tool(&Who::default(), CliKind::Claude, &tool_use(&p), &p).incidents.remove(0);
+        assert_eq!((d.incident.excerpt_missing, d.incident.subject), (Some(Missing::NothingRead), Subject::new(SubjectKind::Command, "cat .env")));
+        assert_eq!(d.evidence.unwrap().expose(), "cat .env");
+        // The gate's refusal: with and without the place of the value.
+        let c = format!("rm -rf /w && deploy {t}");
+        let rule = partnerit_secrets::command_secret(&c, CommandShell::Posix).unwrap().rule;
+        let d = h.command_refused(&Who::default(), CliKind::Claude, "Bash", &c, &rule);
+        assert_eq!(d.incident.excerpt.unwrap().text, "rm -rf /w && deploy ghp_[REDACTED:github-token:1]");
+        assert!(d.evidence.unwrap().value().is_some());
+        let c = "rm -rf /w && sshpass -p Fk9Q-EXAMPLE-ST ssh u@h.example";
+        let rule = partnerit_secrets::command_secret(c, CommandShell::Posix).unwrap().rule;
+        let d = h.command_refused(&Who::default(), CliKind::Claude, "Bash", c, &rule);
+        assert_eq!((d.incident.excerpt_missing, &d.incident.subject), (Some(Missing::NoRange), &None));
+        assert!(!serde_json::to_string(&d.incident).unwrap().contains("Fk9Q"));
+        // Too large to check.
+        let i = h.unchecked(&Who::default(), CliKind::Claude, "post_tool", &OversizedNotice { tool: "Read".into(), ..Default::default() });
+        assert_eq!((i.agent_tool.as_deref(), i.excerpt_missing), (Some("Read"), Some(Missing::NotChecked)));
     }
 
     /// job-cdhm: a value that only the command tells, with each CLI's shell tool and the shape of its result.
@@ -522,8 +592,8 @@ mod tests {
             let o = h.post_tool(&conv(), &Who::default(), cli, &tool_use(p), p, false);
             assert_eq!(o.rules, ["text.secret.output.kubernetes"], "{p}");
             match o.decision {
-                Some(Decision::Replace { output }) => (output, o.incidents[0].reached.model),
-                _ => (Value::Null, o.incidents[0].reached.model),
+                Some(Decision::Replace { output }) => (output, o.incidents[0].incident.reached.model),
+                _ => (Value::Null, o.incidents[0].incident.reached.model),
             }
         };
         let p = json!({"tool_name": "Bash", "tool_input": {"command": get, "description": "read it"}, "tool_response": {"stdout": "fake one", "stderr": "Flag --x has been deprecated", "interrupted": false, "isImage": false}});
@@ -601,9 +671,9 @@ mod tests {
         // Every field kept, only the strings redacted.
         assert_eq!(output, &json!({"type": "text", "file": {"filePath": "/w/notes.txt", "content": "a ghp_[REDACTED:github-token:1]\nb ghp_[REDACTED:github-token:1]\n", "numLines": 2}}));
         assert_eq!(o.incidents.len(), 1);
-        assert_eq!(o.incidents[0].occurrences, 2);
-        assert_eq!(o.incidents[0].reached.model, Reach::No);
-        assert!(!serde_json::to_string(&o.incidents).unwrap().contains(&t[4..]));
+        assert_eq!(o.incidents[0].incident.occurrences, 2);
+        assert_eq!(o.incidents[0].incident.reached.model, Reach::No);
+        assert!(!serde_json::to_string(&o.incidents[0].incident).unwrap().contains(&t[4..]));
     }
 
     #[test]
@@ -613,12 +683,12 @@ mod tests {
         let p = json!({"toolName": "view", "toolResult": {"resultType": "success", "textResultForLlm": format!("x {t}")}});
         let o = h.post_tool(&conv(), &Who::default(), CliKind::Copilot, &tool_use(&p), &p, false);
         assert!(matches!(&o.decision, Some(Decision::Replace { output }) if output["textResultForLlm"] == "x ghp_[REDACTED:github-token:1]"), "{:?}", o.decision);
-        assert_eq!(o.incidents[0].reached.model, Reach::No);
+        assert_eq!(o.incidents[0].incident.reached.model, Reach::No);
         let p = json!({"toolName": "bash", "toolResult": {"resultType": "success", "textResultForLlm": format!("x {t}")}});
         let o = h.post_tool(&conv(), &Who::default(), CliKind::Copilot, &tool_use(&p), &p, false);
         assert!(o.decision.is_none());
-        assert_eq!(o.incidents[0].reached.model, Reach::Yes);
-        assert_eq!(o.incidents[0].route, Route::CopilotTool);
+        assert_eq!(o.incidents[0].incident.reached.model, Reach::Yes);
+        assert_eq!(o.incidents[0].incident.route, Route::CopilotTool);
     }
 
     /// Work package C1: Codex's outputs are replaced for every tool (the bridge prints them as a post-tool block); the
@@ -641,7 +711,7 @@ mod tests {
             let p = json!({"hook_event_name": "PostToolUse", "tool_name": tool, "tool_use_id": "call_fake", "tool_response": response});
             let o = h.post_tool(&conv(), &Who::default(), CliKind::Codex, &tool_use(&p), &p, false);
             assert_eq!(o.decision, Some(Decision::Replace { output: replaced }), "{tool}");
-            assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::CodexTool, reach), "{tool}");
+            assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::CodexTool, reach), "{tool}");
         }
         // A credential file read through Codex's shell is denied before it runs.
         let p = json!({"tool_name": "Bash", "tool_input": {"command": "cat ~/.ssh/id_ed25519"}});
@@ -660,7 +730,7 @@ mod tests {
         ] {
             let o = h.pre_tool(&Who::default(), CliKind::OpenCode, &tool_use(&p), &p);
             assert!(matches!(o.decision, Some(Decision::Deny { .. })), "{p}");
-            assert_eq!(o.incidents[0].location.origin, Origin::Hook { cli: "opencode".into(), event: "pre_tool".into() });
+            assert_eq!(o.incidents[0].incident.location.origin, Origin::Hook { cli: "opencode".into(), event: "pre_tool".into() });
         }
         let p = json!({"tool_name": "read", "tool_input": {"path": "/srv/app/notes.txt"}});
         assert!(h.pre_tool(&Who::default(), CliKind::OpenCode, &tool_use(&p), &p).decision.is_none());
@@ -672,7 +742,7 @@ mod tests {
         let Some(Decision::Replace { output }) = &o.decision else { panic!("{:?}", o.decision) };
         let r = "pong ghp_[REDACTED:github-token:1]";
         assert_eq!(output, &json!({"output": r, "content": [{"type": "text", "text": r}], "metadata": {"truncated": false}}));
-        assert_eq!((o.incidents[0].reached.model, o.incidents[0].route), (Reach::No, Route::OpenCodeTool));
+        assert_eq!((o.incidents[0].incident.reached.model, o.incidents[0].incident.route), (Reach::No, Route::OpenCodeTool));
         assert!(mcp_tool(CliKind::OpenCode, "partnerit_partnerit_status") && !mcp_tool(CliKind::OpenCode, "generate_image"));
         assert!(!mcp_tool(CliKind::OpenCode, "shell"));
 
@@ -683,17 +753,17 @@ mod tests {
         let Some(Decision::Replace { output }) = &o.decision else { panic!("{:?}", o.decision) };
         assert_eq!(output["output"]["exitCode"], json!(0));
         assert_eq!(output["output"]["output"], json!("x ghp_[REDACTED:github-token:1]\n"));
-        assert_eq!(o.incidents[0].reached.model, Reach::No);
+        assert_eq!(o.incidents[0].incident.reached.model, Reach::No);
 
         // A failed call is only detected.
         let p = json!({"tool_name": "shell", "error": format!("failed {t}")});
         let o = h.post_tool(&conv(), &Who::default(), CliKind::OpenCode, &tool_use(&p), &p, true);
-        assert!(o.decision.is_none() && o.incidents[0].reached.model == Reach::Yes);
+        assert!(o.decision.is_none() && o.incidents[0].incident.reached.model == Reach::Yes);
 
         // A prompt with a secret is blocked.
         let o = h.prompt(&conv(), &Who::default(), CliKind::OpenCode, &format!("use {t} please"));
         assert!(matches!(&o.decision, Some(Decision::Block { reason }) if !reason.contains(&t)));
-        assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::UserPrompt, Reach::No));
+        assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::UserPrompt, Reach::No));
     }
 
     #[test]
@@ -706,7 +776,7 @@ mod tests {
         ] {
             let o = h.pre_tool(&Who::default(), CliKind::Pi, &tool_use(&p), &p);
             assert!(matches!(o.decision, Some(Decision::Deny { .. })), "{p}");
-            assert_eq!(o.incidents[0].route, Route::PiTool);
+            assert_eq!(o.incidents[0].incident.route, Route::PiTool);
         }
         let p = json!({"tool_name": "read", "tool_input": {"path": "/home/u/.pi/agent/settings.json"}});
         assert!(h.pre_tool(&Who::default(), CliKind::Pi, &tool_use(&p), &p).decision.is_none());
@@ -721,16 +791,16 @@ mod tests {
             let o = h.post_tool(&conv(), &Who::default(), CliKind::Pi, &tool_use(&p), &p, false);
             let Some(Decision::Replace { output }) = &o.decision else { panic!("{tool}: {:?}", o.decision) };
             assert_eq!(output, &json!([{"type": "text", "text": "x ghp_[REDACTED:github-token:1]"}]), "{tool}");
-            assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::PiTool, Reach::No), "{tool}");
+            assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::PiTool, Reach::No), "{tool}");
         }
         // Not a content array: the extension would ignore a replacement, so it is detected only.
         let p = json!({"tool_name": "bash", "tool_response": format!("x {t}")});
         let o = h.post_tool(&conv(), &Who::default(), CliKind::Pi, &tool_use(&p), &p, false);
         assert!(o.decision.is_none());
-        assert_eq!(o.incidents[0].reached.model, Reach::Yes);
+        assert_eq!(o.incidents[0].incident.reached.model, Reach::Yes);
         let o = h.prompt(&conv(), &Who::default(), CliKind::Pi, &format!("use {t} please"));
         assert!(matches!(&o.decision, Some(Decision::Block { .. })));
-        assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::UserPrompt, Reach::No));
+        assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::UserPrompt, Reach::No));
     }
 
     #[test]
@@ -739,14 +809,14 @@ mod tests {
         let t = token();
         let o = h.prompt(&conv(), &Who::default(), CliKind::Claude, &format!("use {t} please"));
         assert!(matches!(&o.decision, Some(Decision::Block { reason }) if reason.contains("text.secret.github.token") && !reason.contains(&t)));
-        assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::UserPrompt, Reach::No));
+        assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::UserPrompt, Reach::No));
         // Codex CLI blocks like Claude Code (design E6).
         let o = h.prompt(&conv(), &Who::default(), CliKind::Codex, &format!("use {t} please"));
         assert!(matches!(&o.decision, Some(Decision::Block { .. })), "{:?}", o.decision);
-        assert_eq!((o.incidents[0].route, o.incidents[0].reached.model), (Route::UserPrompt, Reach::No));
+        assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::UserPrompt, Reach::No));
         let o = h.prompt(&conv(), &Who::default(), CliKind::Copilot, &format!("use {t} please"));
         assert!(o.decision.is_none());
-        assert_eq!(o.incidents[0].reached.model, Reach::Yes);
+        assert_eq!(o.incidents[0].incident.reached.model, Reach::Yes);
         assert!(h.prompt(&conv(), &Who::default(), CliKind::Claude, "nothing here").incidents.is_empty());
     }
 }

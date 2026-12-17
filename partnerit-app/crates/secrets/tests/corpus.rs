@@ -205,7 +205,7 @@ fn stream(text: &[u8], cuts: &[usize]) -> (Vec<u8>, Vec<partnerit_secrets::Redac
 
 /// The whole text with our own rules only: a stream does not run the Kingfisher catalog.
 fn whole(text: &str) -> (Vec<u8>, Vec<partnerit_secrets::RedactedHit>) {
-    let r = RedactionContext::with_key([9; 32]).redact_own_rules(text);
+    let r = RedactionContext::with_key([9; 32]).without_excerpts().redact_own_rules(text);
     (r.text.into_bytes(), r.hits)
 }
 

@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 use partnerit_audit::{Context, Writer};
 
 use crate::context::RedactedHit;
+use crate::evidence::Detected;
 use crate::incident::Incident;
 
 /// Receives every incident of every route. Implementations must not block for long: they are called on the path of
@@ -20,6 +21,12 @@ use crate::incident::Incident;
 pub trait IncidentSink: Send + Sync {
     /// Records one incident. Never carries the secret (see [`Incident`]).
     fn record(&self, incident: Incident);
+
+    /// Records one incident that came with its original text. A sink that does not keep the text drops it here, which is what
+    /// the default does; one that wraps another hands it on.
+    fn record_detected(&self, detected: Detected) {
+        self.record(detected.incident);
+    }
 }
 
 /// The default sink: the incident's audit event in the application's audit log.
@@ -102,7 +109,8 @@ impl<T> HitGroups<T> {
     }
 
     /// The groups: the tag and hit of the first occurrence, and how many hits the group has.
-    pub fn into_vec(self) -> Vec<(T, RedactedHit, u32)> {
+    pub fn into_vec(mut self) -> Vec<(T, RedactedHit, u32)> {
+        crate::evidence::compare(&mut self.groups);
         self.groups
     }
 }

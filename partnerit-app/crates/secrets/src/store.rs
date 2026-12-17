@@ -15,10 +15,17 @@
 //!
 //! One JSON document, `{"v":1,"incidents":[...]}`, in the path the caller names (the window uses
 //! `<data directory>/incidents/<device id>.json`). It is written to a temporary file with mode 0600, synced and renamed
-//! over the old one, so a reader sees the old or the new content, never a part. The store holds exactly what
-//! [`Incident`] holds, so it never contains a secret, a part of it, its length or an unkeyed hash of it, and it adds
-//! nothing of its own. A file that cannot be read or understood is a [`StoreError`] at [`IncidentStore::open`]: the store does
+//! over the old one, so a reader sees the old or the new content, never a part. The file holds exactly what
+//! [`Incident`] holds, so it never contains a detected secret, a part of it, its length or an unkeyed hash of it (its
+//! excerpt is redacted, `evidence.rs`), and it adds nothing of its own. A file that cannot be read or understood is a [`StoreError`] at [`IncidentStore::open`]: the store does
 //! not guess, and does not overwrite it.
+
+//!
+//! # The original text
+//!
+//! The store also holds the [`Evidence`] of the open incidents, in memory and apart from what is written: the newest
+//! [`crate::MAX_HELD`] of this run. It goes when the person decides, when the login ends ([`IncidentStore::drop_evidence`])
+//! and with the process; a decision taken back does not bring it back.
 
 // Windows: used only by Unix code (job-8vg.26).
 #[cfg_attr(not(unix), allow(unused_imports))]
@@ -32,6 +39,7 @@ use partnerit_audit::Writer;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+use crate::evidence::{Detected, Evidence, Gone, Holder};
 use crate::incident::{Incident, State, StateError};
 use crate::sink::{AuditSink, IncidentSink};
 
@@ -115,6 +123,8 @@ type Listener = Arc<dyn Fn() + Send + Sync>;
 pub struct IncidentStore {
     path: PathBuf,
     inner: Mutex<Inner>,
+    /// Apart from `inner`, so that nothing which writes the incidents has it at hand. Locked after `inner`.
+    evidence: Mutex<Holder>,
     audit: Option<AuditSink>,
     listener: RwLock<Option<Listener>>,
     write_failures: AtomicU64,
@@ -140,6 +150,7 @@ impl IncidentStore {
         Ok(IncidentStore {
             path,
             inner: Mutex::new(Inner { incidents }),
+            evidence: Mutex::default(),
             audit: audit.map(AuditSink::new),
             listener: RwLock::new(None),
             write_failures: AtomicU64::new(0),
@@ -158,6 +169,32 @@ impl IncidentStore {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn holder(&self) -> std::sync::MutexGuard<'_, Holder> {
+        self.evidence.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The original text of an incident, or why there is none.
+    pub fn evidence(&self, id: &str) -> Result<Evidence, Gone> {
+        self.holder().get(id)
+    }
+
+    /// Notes that the person looked at the original text (`looked`), or that this could not be recorded, and returns what was
+    /// noted before: one look is recorded per incident.
+    pub fn note_look(&self, id: &str, looked: bool) -> bool {
+        self.holder().set_looked(id, looked)
+    }
+
+    /// The login ended: the original texts go, and none is held until [`IncidentStore::hold_evidence`]. Sessions that still
+    /// close can report more incidents.
+    pub fn drop_evidence(&self) {
+        self.holder().close();
+    }
+
+    /// A login began. A new store holds from the start.
+    pub fn hold_evidence(&self) {
+        self.holder().open();
     }
 
     fn notify(&self) {
@@ -212,6 +249,7 @@ impl IncidentStore {
             }
             .map_err(DecideError::State)?;
             let decided = i.clone();
+            self.holder().decided(id);
             self.persist(&inner);
             decided
         };
@@ -277,6 +315,10 @@ impl IncidentStore {
 
 impl IncidentSink for IncidentStore {
     fn record(&self, incident: Incident) {
+        self.record_detected(incident.into());
+    }
+
+    fn record_detected(&self, Detected { incident, evidence }: Detected) {
         let new = {
             let mut inner = self.lock();
             match inner.incidents.iter_mut().find(|i| i.id == incident.id) {
@@ -287,6 +329,7 @@ impl IncidentSink for IncidentStore {
                 }
                 None => {
                     inner.incidents.push(incident.clone());
+                    self.holder().put(&incident.id, evidence);
                     self.persist(&inner);
                     Some(incident)
                 }

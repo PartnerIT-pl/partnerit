@@ -42,12 +42,7 @@ pub fn command_secret(command: &str, shell: CommandShell) -> Option<CommandSecre
     if let Some(rule) = driver(command, shell) {
         return Some(credential(rule, None));
     }
-    let text = crate::scan(command).into_iter().next().map(|h| CommandSecret {
-        rule: h.rule().id().to_string(),
-        kind: h.rule().kind().to_string(),
-        range: Some(h.range()),
-        format: h.format(command.as_bytes()),
-    });
+    let text = crate::scan(command).into_iter().next().map(|h| h.command_secret(command));
     text.or_else(|| {
         crate::detect::decoded_arguments(command).into_iter().find_map(|a| {
             let shell = if a.powershell { CommandShell::PowerShell } else { shell };

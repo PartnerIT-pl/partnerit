@@ -12,7 +12,7 @@
 //! ([`ShieldCtx::current_where`]) and says that its pages reach no disk of the application ([`ShieldCtx::reach`]).
 
 use partnerit_audit::{Reach, Reached};
-use partnerit_secrets::{incident_id, CorrelationKey, HitGroups, Incident, IncidentSink, Occurrence, Origin, Redaction, RedactionContext, Route, Where, Who};
+use partnerit_secrets::{incident_id, CorrelationKey, Detected, HitGroups, IncidentSink, Occurrence, Origin, Redaction, RedactionContext, Route, Subject, Where, Who};
 use serde_json::Value;
 use std::sync::{Arc, RwLock};
 
@@ -21,11 +21,25 @@ tokio::task_local! {
     pub static CALL: CallInfo;
 }
 
-/// The tool and the host's call id of the call being served.
+/// The tool and the host's call id of the call being served, and what the call works on.
 #[derive(Debug, Clone)]
 pub struct CallInfo {
     pub tool: String,
     pub call_id: String,
+    /// Redacted; for the person who decides about an incident of this call.
+    pub subject: Option<Subject>,
+}
+
+impl CallInfo {
+    /// A call with the arguments `args` ([`Subject::of_arguments`]).
+    pub fn new(tool: &str, call_id: &str, args: &serde_json::Map<String, Value>) -> CallInfo {
+        CallInfo { tool: tool.to_string(), call_id: call_id.to_string(), subject: Subject::of_arguments(args) }
+    }
+}
+
+/// What the call being served works on.
+pub fn subject() -> Option<Subject> {
+    CALL.try_with(|c| c.subject.clone()).ok().flatten()
 }
 
 /// The tool call's origin for an incident: the call being served, or the manager's operation called directly (the
@@ -47,9 +61,9 @@ impl SinkSlot {
         *self.0.write().unwrap_or_else(|p| p.into_inner()) = sink;
     }
 
-    pub fn record(&self, i: Incident) {
+    pub fn record(&self, d: impl Into<Detected>) {
         let sink = self.0.read().unwrap_or_else(|p| p.into_inner()).clone();
-        sink.record(i);
+        sink.record_detected(d.into());
     }
 }
 
@@ -178,12 +192,13 @@ impl<C: ShieldCtx> Shield<C> {
             return;
         }
         let origin = origin(self.tool);
+        let mut found = Vec::new();
         let where_ = self.ctx.as_ref().and_then(|c| c.current_where()).unwrap_or(self.where_);
         for (field, hit, n) in self.groups.into_vec() {
             if self.ctx.as_ref().is_some_and(|c| !c.first_report(hit.rule.id(), &hit.correlation)) {
                 continue;
             }
-            let mut i = Incident::from_hit(
+            let mut d = Detected::from_hit(
                 &hit,
                 Occurrence {
                     id: incident_id(),
@@ -196,9 +211,11 @@ impl<C: ShieldCtx> Shield<C> {
                     reached: self.reached,
                 },
             );
-            i.occurrences = n;
-            sink.record(i);
+            d.incident.occurrences = n;
+            found.push(d);
         }
+        Detected::all_about(&mut found, subject());
+        found.into_iter().for_each(|d| sink.record(d));
     }
 }
 
@@ -225,6 +242,7 @@ pub fn cut_redacted(mut s: String, max: usize) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use partnerit_secrets::Incident;
     use serde_json::json;
     use std::sync::Mutex;
 
@@ -330,7 +348,7 @@ mod tests {
     #[tokio::test]
     async fn the_call_being_served_names_the_origin() {
         assert!(matches!(origin("tmux_x_run"), Origin::ToolCall { call_id, .. } if call_id == "direct"));
-        let info = CallInfo { tool: "tmux_x_exec".into(), call_id: "c-1".into() };
+        let info = CallInfo::new("tmux_x_exec", "c-1", &serde_json::Map::new());
         let o = CALL.scope(info, async { origin("tmux_x_run") }).await;
         assert!(matches!(o, Origin::ToolCall { tool, call_id } if tool == "tmux_x_exec" && call_id == "c-1"));
     }

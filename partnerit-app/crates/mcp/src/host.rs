@@ -10,7 +10,7 @@ use crate::launch::{CliKind, GuardState, LaunchSecrets, LaunchTable, RegisterErr
 use crate::registry::{CallContext, Reach, Registry, ToolOutput, ToolSpec};
 use crate::secret_hooks::{audit_fields, SecretHooks};
 use partnerit_audit::{Context, Event, Outcome, Writer};
-use partnerit_secrets::{Incident, IncidentSink};
+use partnerit_secrets::{Detected, IncidentSink};
 use partnerit_identity::ConversationId;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -281,13 +281,13 @@ impl Host {
         *self.incidents.write().unwrap_or_else(|p| p.into_inner()) = sink;
     }
 
-    fn record_incidents(&self, incidents: Vec<Incident>) {
+    fn record_incidents(&self, incidents: Vec<Detected>) {
         if incidents.is_empty() {
             return;
         }
         let sink = self.incidents.read().unwrap_or_else(|p| p.into_inner()).clone();
-        for i in incidents {
-            sink.record(i);
+        for d in incidents {
+            sink.record_detected(d);
         }
     }
 
@@ -653,7 +653,7 @@ impl Host {
                         Decision::Deny { reason: c.message }
                     }
                     (None, Decision::Allow, Some(cmd), Some(approvals)) => {
-                        self.local_gate(approvals, &conversation, cli, (cmd, crate::hooks::line_dialect(&tool)), cwd.as_deref(), &mut data).unwrap_or(pd.decision)
+                        self.local_gate(approvals, &conversation, cli, &tool.tool, (cmd, crate::hooks::line_dialect(&tool)), cwd.as_deref(), &mut data).unwrap_or(pd.decision)
                     }
                     _ => pd.decision,
                 }
@@ -762,7 +762,7 @@ impl Host {
         let incident = self.secrets.unchecked(&self.who(&conversation), cli, kind.as_str(), &n);
         data.insert("secrets".into(), json!(1));
         data.insert("secret_rules".into(), json!([incident.rule.clone()]));
-        self.record_incidents(vec![incident]);
+        self.record_incidents(vec![incident.into()]);
         data.insert("decision".into(), json!("allow"));
         let _ = self.audit.append(&self.ctx(Some(&conversation)), Event::AgentHook { fields: data });
         self.emit(HostEvent::Hook { conversation, kind, decision: "allow" });
@@ -785,6 +785,7 @@ impl Host {
         approvals: &Arc<partnerit_approvals::Approvals>,
         conversation: &ConversationId,
         cli: CliKind,
+        tool: &str,
         (command, dialect): (&str, partnerit_classify::Dialect),
         cwd: Option<&str>,
         data: &mut Map<String, Value>,
@@ -807,7 +808,7 @@ impl Host {
             LocalGate::Secret { rule } => {
                 data.insert("gate".into(), json!("refused_secret"));
                 data.insert("rule".into(), json!(rule));
-                self.record_incidents(vec![self.secrets.command_refused(&self.who(conversation), cli, &rule)]);
+                self.record_incidents(vec![self.secrets.command_refused(&self.who(conversation), cli, tool, command, &rule)]);
                 Some(Decision::Deny { reason: secret_message(&rule) })
             }
             LocalGate::NoOperatorWindow { risks, message } => {

@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use partnerit_audit::{Context, Event, Reach, Reached};
 use partnerit_identity::ConversationId;
 use partnerit_kb::{collectors, plan, CollectorCommand, CollectorRun, Confidence, Platform, PlanOptions, Target, Value as FactValue, SSH_HOST_KEYS_COLLECTOR, SSH_HOST_KEYS_KEY};
-use partnerit_secrets::{incident_id, Incident, Location, Origin, Route, State, Where, Who};
+use partnerit_secrets::{incident_id, Detected, Incident, Location, Origin, Route, State, Where, Who};
 use partnerit_systems::{Host, Identification, System};
 use serde::Serialize;
 use serde_json::json;
@@ -423,7 +423,7 @@ impl KnowledgeLayer {
                     entry.gone = outcome.gone;
                     entry.secrets = outcome.secrets.len();
                     for s in &outcome.secrets {
-                        self.incidents.record(self.collect_incident(Some(&caller.conversation), &caller.call_id, session_key.clone(), &host, s, &c.collector));
+                        self.incidents.record_detected(self.collect_incident(Some(&caller.conversation), &caller.call_id, session_key.clone(), &host, s, &c.collector));
                     }
                     if entry.status == Status::Run && !outcome.complete {
                         let why: Vec<String> = outcome.unparsed.iter().filter(|u| u.part == "(output)").map(|u| u.reason.clone()).collect();
@@ -501,11 +501,13 @@ impl KnowledgeLayer {
         Ok(report)
     }
 
-    pub(crate) fn collect_incident(&self, conversation: Option<&ConversationId>, call_id: &str, key: Option<String>, host: &Host, s: &partnerit_kb::SecretHit, collector: &str) -> Incident {
+    pub(crate) fn collect_incident(&self, conversation: Option<&ConversationId>, call_id: &str, key: Option<String>, host: &Host, s: &partnerit_kb::SecretHit, collector: &str) -> Detected {
         let user = self.ssh().and_then(|m| m.settings().user_id.clone());
         // For the person: every system of the record counts.
         let systems = self.stored(&host.id).map_or_else(|| host.systems.clone(), |h| h.systems);
-        Incident {
+        let shown = s.shown.clone();
+        let excerpt = shown.as_ref().map(|s| s.excerpt.clone());
+        let incident = Incident {
             id: incident_id(),
             who: Who { user, conversation: conversation.cloned() },
             // The system, or the host while it has none (the rule of the SSH routes).
@@ -531,7 +533,12 @@ impl KnowledgeLayer {
             correlation: None,
             occurrences: 1,
             format: s.format,
-        }
+            agent_tool: None,
+            subject: None,
+            excerpt_missing: excerpt.as_ref().and_then(|e| e.as_ref().err().copied()),
+            excerpt: excerpt.and_then(Result::ok),
+        };
+        Detected { incident, evidence: shown.and_then(|s| s.evidence) }
     }
 
     /// The SSH host keys of a machine were read over its RDP session ([`SSH_HOST_KEYS_COLLECTOR`]). They are the

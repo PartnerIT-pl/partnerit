@@ -3,8 +3,14 @@
 //!
 //! The data is the incident store of `partnerit-secrets` (`<data directory>/incidents/<device id>.json`), which the incident
 //! routes of the SSH tools and the hooks fill through the sink chain (queue first, then the store with its audit
-//! record). An incident never holds the secret, so there is nothing here to hide and nothing the page could show of it:
-//! the rule, the route, the position of the marker in the redacted text, what the secret reached.
+//! record). An incident never holds the secret: it has the rule, the route, the tool and what it worked on, the redacted
+//! lines around the marker, what the secret reached.
+//!
+//! The person who decides has to know which password it is, so [`incident_evidence`] shows the original lines of one open
+//! incident, with the place of the value in them (owner's decision, 2026-12-17). They are in the memory of this core only
+//! (`partnerit_secrets::Evidence`) and go nowhere but into the answer to the window that asked: not into an event, a
+//! notification, a log or the queue. The audit log gets `incident_evidence_shown` without any of the text, once per
+//! incident. The dispatcher runs the command for the link of a window alone ([`crate::dispatch`]).
 //!
 //! A decision (Confirm or Dismiss) goes through [`decide`] in this order: the store applies it once, by the logged-in
 //! user, to an open incident only; the decision is put into the queue for the server (`QueueSink::record_state`);
@@ -25,7 +31,8 @@ use crate::error::ApiError;
 use crate::services::Services;
 use crate::workspaces::Scope;
 use partnerit_audit::{Context, Event};
-use partnerit_secrets::{DecideError, Decision, Incident, IncidentStore, Origin, Route, State, StateKind};
+use partnerit_credentials::Secret;
+use partnerit_secrets::{DecideError, Decision, Gone, Incident, IncidentStore, Origin, Route, Span, State, StateKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -166,6 +173,61 @@ pub fn decide(services: &Services, id: &str, decision: Decision) -> Result<Incid
     let _ = r.audit().append(&audit_context(&incident, &user), Event::Unknown { kind: kind.into(), data });
     emit(&**services.ui(), store);
     Ok(IncidentRow { cli: cli_of(&incident, |c| r.launch_cli(c)), incident })
+}
+
+/// The answer of [`incident_evidence`]. The one type that writes the original text out; only that command makes it.
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum EvidenceAnswer {
+    Available {
+        #[serde(serialize_with = "exposed")]
+        excerpt: Secret,
+        /// The value in `excerpt`, in UTF-16 code units (`excerpt.slice(start, end)`); `null` when the rule does not say which
+        /// part is the secret.
+        value: Option<Span>,
+        /// `excerpt` holds only the beginning of the value.
+        value_cut: bool,
+        /// `excerpt` starts, or ends, inside a line.
+        cut_start: bool,
+        cut_end: bool,
+        /// The line of the original output or command on which `excerpt` starts, from 1.
+        first_line: u64,
+    },
+    Unavailable {
+        reason: Gone,
+    },
+}
+
+fn exposed<S: serde::Serializer>(s: &Secret, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_str(s.expose())
+}
+
+/// The original text of an open incident, for the person in the window (module documentation). Errors: `incident_not_found`.
+pub fn incident_evidence(services: &Services, id: &str) -> Result<EvidenceAnswer, ApiError> {
+    let r = services.require_login()?;
+    let store = r.incident_store();
+    let incident = store.get(id).ok_or_else(|| refused(DecideError::NotFound))?;
+    let e = match store.evidence(id) {
+        Ok(e) => e,
+        Err(reason) => return Ok(EvidenceAnswer::Unavailable { reason }),
+    };
+    if !store.note_look(id, true) {
+        let user = services.user_label();
+        let data = json!({ "incident_id": incident.id, "rule": incident.rule, "route": incident.route, "by": user });
+        if let Err(e) = r.audit().append(&audit_context(&incident, &user), Event::Unknown { kind: "incident_evidence_shown".into(), data }) {
+            // The next look is recorded instead.
+            store.note_look(id, false);
+            eprintln!("[PartnerIT] the incident_evidence_shown record could not be written: {e}");
+        }
+    }
+    Ok(EvidenceAnswer::Available {
+        excerpt: Secret::new(e.expose()),
+        value: e.value(),
+        value_cut: e.value_cut(),
+        cut_start: e.cut_start(),
+        cut_end: e.cut_end(),
+        first_line: e.first_line(),
+    })
 }
 
 /// The incidents, newest first; `open` only those waiting for a decision. With a `workspace`, only those of that workspace and

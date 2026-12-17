@@ -90,7 +90,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
     let reg = |name: &str, reach: Reach, description: &str, input_schema: Value, h: ToolHandler| {
         let tool = name.to_string();
         let h: ToolHandler = Arc::new(move |ctx: CallContext, args| {
-            let info = CallInfo { tool: tool.clone(), call_id: ctx.call_id.clone() };
+            let info = CallInfo::new(&tool, &ctx.call_id, &args);
             Box::pin(CALL.scope(info, h(ctx, args)))
         });
         registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema, reach }, h, Some(summary.clone()))

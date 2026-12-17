@@ -19,8 +19,8 @@ use crate::ctx::WebCtx;
 use partnerit_classify::guard::{keys_guard, label_guard};
 use partnerit_desktop_tools::guard::{decide_typed_any, COMMAND_REACH};
 pub use partnerit_desktop_tools::guard::Block;
-use partnerit_desktop_tools::shield::origin;
-use partnerit_secrets::{command_secret, incident_id, CommandSecret, CommandShell, Incident, Occurrence, Route};
+use partnerit_desktop_tools::shield::{origin, subject};
+use partnerit_secrets::{command_secret, incident_id, CommandSecret, CommandShell, Detected, Occurrence, Route};
 use partnerit_web::input::{ALT, CTRL, META, SHIFT};
 use partnerit_web::KeyPress;
 use serde_json::{json, Map, Value};
@@ -85,11 +85,12 @@ pub fn activates(k: &KeyPress) -> bool {
 
 /// The incident of a refused text: the agent wrote it (it reached the model), nothing was typed (not the host), only
 /// the rule is recorded (not a disk).
-pub fn text_incident(ctx: &WebCtx, secret: &CommandSecret, text: &str, field: &str, tool: &str) -> Incident {
+pub fn text_incident(ctx: &WebCtx, secret: &CommandSecret, text: &str, field: &str, tool: &str) -> Detected {
     let correlation = secret.range.clone().and_then(|r| ctx.correlation_of(text, r));
     let (who, where_) = ctx.incident_parties(None);
-    Incident::from_command(
+    Detected::from_command(
         secret,
+        text,
         correlation,
         Occurrence {
             id: incident_id(),
@@ -102,6 +103,7 @@ pub fn text_incident(ctx: &WebCtx, secret: &CommandSecret, text: &str, field: &s
             reached: COMMAND_REACH,
         },
     )
+    .about(subject())
 }
 
 /// The audit summary of a tool's arguments (`partnerit_mcp::ArgSummary`), written before the call runs: a URL as origin

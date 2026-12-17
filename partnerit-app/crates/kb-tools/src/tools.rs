@@ -14,7 +14,7 @@ use std::sync::Arc;
 use partnerit_audit::{Context, Event, Reach, Reached};
 use partnerit_kb::{AgentFactInput, KbNoteArgs, KbSearchArgs, KbSystemArgs, NoteKind, Subject, Target, KNOWN_CHANNELS};
 use partnerit_mcp::{ArgSummary, CallContext, Reach as ToolReach, Registry, RegistryError, ToolError, ToolHandler, ToolOutput, ToolSpec};
-use partnerit_secrets::{incident_id, CommandSecret, Incident, Occurrence, Origin, Route, Where, Who};
+use partnerit_secrets::{incident_id, Detected, Occurrence, Origin, Route, Where, Who};
 use partnerit_systems::{Host, System, View};
 use serde_json::{json, Map, Value};
 
@@ -235,8 +235,9 @@ impl KnowledgeLayer {
         let hit = partnerit_secrets::scan(text).into_iter().next()?;
         let rule = hit.rule();
         let user = self.ssh().and_then(|m| m.settings().user_id.clone());
-        self.incidents.record(Incident::from_command(
-            &CommandSecret { rule: rule.id().to_string(), kind: rule.kind().to_string(), range: None, format: hit.format(text.as_bytes()) },
+        self.incidents.record_detected(Detected::from_command(
+            &hit.command_secret(text),
+            text,
             None,
             Occurrence {
                 id: incident_id(),

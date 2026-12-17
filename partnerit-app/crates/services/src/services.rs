@@ -911,6 +911,7 @@ impl Services {
         };
         let audit = self.audit_for(&device)?;
         let incidents = self.incident_store_for(&device, &audit)?;
+        incidents.hold_evidence();
 
         let host = Host::new(HostConfig { app_version: partnerit_link::VERSION.into(), user_id: user.clone() }, audit.clone());
         let check = self.gate.checker();
@@ -1316,6 +1317,8 @@ impl Services {
             let _turn = self.lifecycle.lock().await;
             *lock(&self.failure) = None;
             let Some(r) = lock(&self.running).take() else { return false };
+            // First: the detected secrets are for the person who was signed in.
+            r.incidents.drop_evidence();
             r.prompts.cancel_all();
             r.rdp.prompts.cancel_all();
             r.vnc.prompts.cancel_all();

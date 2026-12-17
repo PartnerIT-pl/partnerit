@@ -987,7 +987,7 @@ pub fn parse_entries(ingresses: Source, routes: Source, namespace: &str) -> Pars
 
 fn redacted(output: &str) -> (String, Vec<SecretHit>) {
     let r = partnerit_secrets::RedactionContext::new().redact(output);
-    let hits = r.hits.iter().map(|h| SecretHit { rule: h.rule.id().to_string(), kind: h.rule.kind().to_string(), key: None, format: h.format }).collect();
+    let hits = r.hits.iter().map(|h| SecretHit::of(h, None)).collect();
     (util::normalize(&r.text), hits)
 }
 

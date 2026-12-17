@@ -910,7 +910,7 @@ impl KnowledgeLayer {
                 entry.to_confirm = parsed.facts.iter().filter(|f| f.confidence == partnerit_kb::Confidence::ToConfirm).count();
                 entry.reason = unparsed.first().map(|u| u.reason.clone());
                 for s in &secrets {
-                    self.incidents.record(self.collect_incident(conversation.as_ref(), call.unwrap_or(""), None, cluster, s, &parsed.collector));
+                    self.incidents.record_detected(self.collect_incident(conversation.as_ref(), call.unwrap_or(""), None, cluster, s, &parsed.collector));
                 }
             }
             Err(e) => {

@@ -105,7 +105,7 @@ pub(crate) struct Redacted {
 /// value, so the same secret has the same number in all of its fields; a context is made per item and the numbers
 /// follow the order of appearance, so the same item always gives the same bytes.
 pub(crate) fn redact(value: &mut Value) -> Vec<Redacted> {
-    let mut ctx = RedactionContext::new();
+    let mut ctx = RedactionContext::new().without_excerpts();
     let mut out = Vec::new();
     redact_in(value, &mut ctx, &mut String::new(), &mut out);
     out

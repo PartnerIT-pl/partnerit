@@ -84,6 +84,10 @@ fn incident(id: &str) -> Incident {
         correlation: None,
         occurrences: 1,
         format: SecretFormat::Invalid,
+        agent_tool: None,
+        subject: None,
+        excerpt: None,
+        excerpt_missing: None,
     }
 }
 

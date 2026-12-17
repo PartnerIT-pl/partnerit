@@ -35,6 +35,10 @@ fn incident(id: &str) -> Incident {
         correlation: None,
         occurrences: 2,
         format: SecretFormat::Valid,
+        agent_tool: None,
+        subject: None,
+        excerpt: None,
+        excerpt_missing: None,
     }
 }
 
@@ -122,4 +126,30 @@ fn a_queue_that_refuses_does_not_lose_the_incident_for_the_inner_sink() {
     assert_eq!(count(&queue, Stream::Incidents), 0);
     // A decision for an incident without a usable identifier is an error value, not a panic.
     assert!(sink.record_state("", &State::Open).is_err());
+}
+
+#[test]
+fn the_redacted_text_is_queued_and_a_text_with_a_secret_is_not() {
+    use partnerit_secrets::{Excerpt, Span, Subject, SubjectKind};
+    let dir = tempfile::tempdir().unwrap();
+    let queue = queue_in(dir.path());
+    let sink = QueueSink::new(queue.clone(), Arc::new(Recording::default()));
+    let excerpt = |text: &str| Some(Excerpt { text: text.into(), marker: Span { start: 2, end: 27 }, first_line: 4, cut_start: false, cut_end: true });
+    let mut i = incident("inc-fake-1");
+    i.agent_tool = Some("Read".into());
+    i.subject = Some(Subject { kind: SubjectKind::File, text: "/w/notes.txt".into() });
+    i.excerpt = excerpt("T=[REDACTED:github-token:1]");
+    sink.record(i.clone());
+    // Only a defect in the redaction could make this one; the incident goes without its texts.
+    i.id = "inc-fake-2".into();
+    i.excerpt = excerpt(&format!("T={}", fake_token()));
+    sink.record(i);
+    let all = items(&queue, Stream::Incidents);
+    assert_eq!(all[0]["excerpt"], serde_json::json!({"text": "T=[REDACTED:github-token:1]", "marker": {"start": 2, "end": 27}, "first_line": 4, "cut_start": false, "cut_end": true}));
+    assert_eq!((&all[0]["agent_tool"], &all[0]["subject"]), (&"Read".into(), &serde_json::json!({"kind": "file", "text": "/w/notes.txt"})));
+    assert!(all[0].get("excerpt_missing").is_none());
+    assert!(all[1].get("excerpt").is_none() && all[1].get("subject") == all[0].get("subject"));
+    assert_eq!((&all[1]["excerpt_missing"], &all[1]["rule"]), (&"unreliable".into(), &"text.secret.github.token".into()));
+    assert!(!all[1].to_string().contains(&fake_token()[4..]));
+    assert_server_accepts(&queue, DEVICE);
 }

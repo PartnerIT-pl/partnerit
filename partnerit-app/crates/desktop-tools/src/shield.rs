@@ -9,7 +9,7 @@ use partnerit_audit::{Reach, Reached};
 use partnerit_secrets::{Redaction, Where};
 use serde_json::Value;
 
-pub use partnerit_tool_common::shield::{cut_redacted, origin, CallInfo, ShieldCtx, SinkSlot, ToolFail, CALL, TOOL_RESULT_REACH};
+pub use partnerit_tool_common::shield::{cut_redacted, origin, subject, CallInfo, ShieldCtx, SinkSlot, ToolFail, CALL, TOOL_RESULT_REACH};
 
 /// The redaction of one tool result of a desktop or web session.
 pub type Shield = partnerit_tool_common::shield::Shield<DesktopCtx>;

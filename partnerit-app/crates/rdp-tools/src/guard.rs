@@ -23,7 +23,7 @@
 
 use partnerit_classify::guard::{assess_powershell, Assessment, Refusal};
 use partnerit_desktop_tools::guard as shared;
-use partnerit_secrets::{command_secret, CommandShell, Incident};
+use partnerit_secrets::{command_secret, CommandShell, Detected};
 use serde_json::{Map, Value};
 
 use crate::audit::RdpCtx;
@@ -59,7 +59,7 @@ pub fn content_secret(text: &str) -> Option<String> {
 }
 
 /// The incident of a refused text (`field`: `command`, `text`, `keys`, `label`, `content`).
-pub(crate) fn command_incident(ctx: &RdpCtx, rule: &str, text: &str, field: &str, tool: &str) -> Incident {
+pub(crate) fn command_incident(ctx: &RdpCtx, rule: &str, text: &str, field: &str, tool: &str) -> Detected {
     shared::command_incident(ctx, rule, text, field, tool, shared::POWERSHELL)
 }
 

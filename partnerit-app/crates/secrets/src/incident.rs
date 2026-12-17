@@ -1,9 +1,11 @@
 //! The incident record: one detected secret, to be confirmed or dismissed by a person. It never contains the secret,
-//! a part of it, its length or an unkeyed hash of it.
+//! a part of it, its length or an unkeyed hash of it. The original text around the secret travels beside the incident
+//! ([`crate::Detected`]), in memory only.
 //!
 //! Fields (the plan's list): who (user, conversation), where (system, host, session), when, path ([`Route`]), rule
-//! and type, location (tool call or stream, line and byte offset of the marker in the *redacted* text, never an
-//! excerpt of the original), reach (model, host, disk; [`Reach::Unknown`] is a value), state (open, then confirmed or
+//! and type, location (tool call or stream, line and byte offset of the marker in the *redacted* text), what the tool
+//! worked on (the agent's tool and its [`Subject`]), the lines around the marker in the redacted text ([`Excerpt`]; why it
+//! holds no detected secret is in `evidence.rs`) or why they are missing, reach (model, host, disk; [`Reach::Unknown`] is a value), state (open, then confirmed or
 //! dismissed with who and when), format ([`SecretFormat`]: whether the value can be a real token), and the correlation key
 //! ([`CorrelationKey`]: the context's keyed hash, which groups
 //! the same secret within one redaction context and cannot be reversed or compared across contexts or devices).
@@ -14,6 +16,7 @@ use time::OffsetDateTime;
 
 use crate::command::CommandSecret;
 use crate::context::{CorrelationKey, RedactedHit};
+use crate::evidence::{Excerpt, Missing, Subject};
 
 /// The five paths of the plan's table "Secret leak control".
 ///
@@ -165,6 +168,19 @@ pub struct Incident {
     /// person who decides: it never changes the state. Records without it read as [`SecretFormat::Unknown`].
     #[serde(default)]
     pub format: SecretFormat,
+    /// The agent's own tool, as its CLI names it (`Read`, `Bash`), for an incident of a hook. A tool of the application is
+    /// in `location.origin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_tool: Option<String>,
+    /// What the tool worked on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<Subject>,
+    /// The redacted text around the marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<Excerpt>,
+    /// Why there is no `excerpt`. Records of earlier versions have neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt_missing: Option<Missing>,
 }
 
 fn one() -> u32 {
@@ -190,6 +206,7 @@ pub const REACH_UNKNOWN: Reached = Reached { model: Reach::Unknown, host: Reach:
 impl Incident {
     /// From a redacted hit (tool results, hook results, streams).
     pub fn from_hit(hit: &RedactedHit, o: Occurrence) -> Incident {
+        let excerpt = hit.shown.as_ref().map(|s| s.excerpt.clone());
         Incident {
             id: o.id,
             who: o.who,
@@ -205,6 +222,10 @@ impl Incident {
             correlation: Some(hit.correlation.clone()),
             occurrences: 1,
             format: hit.format,
+            agent_tool: None,
+            subject: None,
+            excerpt_missing: excerpt.as_ref().and_then(|e| e.as_ref().err().copied()),
+            excerpt: excerpt.and_then(Result::ok),
         }
     }
 
@@ -226,6 +247,10 @@ impl Incident {
             correlation,
             occurrences: 1,
             format: secret.format,
+            agent_tool: None,
+            subject: None,
+            excerpt: None,
+            excerpt_missing: None,
         }
     }
 
@@ -254,7 +279,8 @@ impl Incident {
     }
 
     /// The audit event for this incident. `position` and `length` of `SecretDetected` describe the original text;
-    /// the incident knows only the marker's offset, so it records that offset and a length of 0.
+    /// the incident knows only the marker's offset, so it records that offset and a length of 0. The excerpt and the subject
+    /// are not in it: the log cannot be corrected, and the record of the tool call already has the command.
     pub fn audit_event(&self) -> partnerit_audit::Event {
         partnerit_audit::Event::SecretDetected {
             rule: self.rule.clone(),

@@ -4,16 +4,19 @@
 //! Items:
 //!
 //! - `kind: "incident"`: the incident record as it is (`id, who, where, detected_at, route, rule, secret_type, marker,
-//!   location, reached, state, correlation, occurrences, format`) with `v` and `incident_id` (the server's index needs that
-//!   name; it is the same as `id`) added. The record never holds the secret, a part of it or its length.
+//!   location, reached, state, correlation, occurrences, format`, and where they are known `agent_tool, subject, excerpt,
+//!   excerpt_missing`) with `v` and `incident_id` (the server's index needs that
+//!   name; it is the same as `id`) added. The record never holds the secret, a part of it or its length; its `excerpt` and
+//!   `subject` are redacted texts (`partnerit-secrets`, `evidence.rs`). The original text is held by the store alone.
 //! - `kind: "incident_state"`: a person's decision, from [`QueueSink::record_state`]: `incident_id` and `state`
 //!   (`{"state":"confirmed"|"dismissed","by":…,"at":…}`), or the decision taken back, from [`QueueSink::record_reopened`]
 //!   (`{"state":"open","by":…,"at":…}`: who took it back and when). The newest of these items is the incident's state, also
 //!   on a server of an earlier version.
 //!
 //! There is no cursor: the sink is called once per incident, and a repeated state item says the same again.
-//! Incidents are not scanned for secrets, because they cannot hold one by construction; the server's own check
-//! still looks at every item.
+//! An incident holds no detected secret by construction. Its free text (`agent_tool`, `subject`, `excerpt`) is scanned all the
+//! same: where something is found, that text is left out of the item, and the incident goes. The server's own check still looks
+//! at every item.
 //!
 //! If the queue refuses the item (disk full, an oversized record), the incident is **still handed on** and the failure
 //! is kept for [`QueueSink::take_failures`]; nothing is lost silently on the application's side.
@@ -23,7 +26,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use partnerit_secrets::{Incident, IncidentSink, State};
+use partnerit_secrets::{scan, Detected, Incident, IncidentSink, Missing, State};
 use partnerit_sync::{Queue, Stream};
 use serde_json::{json, Value};
 
@@ -50,6 +53,21 @@ impl QueueSink {
     /// The payload of an incident item.
     pub fn incident_payload(incident: &Incident) -> Value {
         let mut payload = serde_json::to_value(incident).expect("an incident serialises");
+        // The server refuses an item in which it finds a secret, the whole incident with it. The free text goes instead. Only
+        // that text is looked at: the names and the keyed hash beside it can look like a secret to a rule.
+        let has_secret = |t: Option<&str>| t.is_some_and(|t| !scan(t).is_empty());
+        if let Some(m) = payload.as_object_mut() {
+            if has_secret(incident.agent_tool.as_deref()) {
+                m.remove("agent_tool");
+            }
+            if has_secret(incident.subject.as_ref().map(|s| s.text.as_str())) {
+                m.remove("subject");
+            }
+            if has_secret(incident.excerpt.as_ref().map(|e| e.text.as_str())) {
+                m.remove("excerpt");
+                m.insert("excerpt_missing".into(), json!(Missing::Unreliable));
+            }
+        }
         if let Some(m) = payload.as_object_mut() {
             m.insert("v".into(), json!(1));
             m.insert("kind".into(), json!("incident"));
@@ -104,7 +122,12 @@ impl QueueSink {
 
 impl IncidentSink for QueueSink {
     fn record(&self, incident: Incident) {
-        let _ = self.enqueue(&incident.id, &Self::incident_payload(&incident));
-        self.inner.record(incident);
+        self.record_detected(incident.into());
+    }
+
+    /// The original text goes to the wrapped sink (the store of this core) and never into the queue.
+    fn record_detected(&self, detected: Detected) {
+        let _ = self.enqueue(&detected.incident.id, &Self::incident_payload(&detected.incident));
+        self.inner.record_detected(detected);
     }
 }

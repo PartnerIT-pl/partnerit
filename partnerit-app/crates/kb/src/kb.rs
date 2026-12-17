@@ -587,7 +587,7 @@ impl Kb {
             if !r.hits.is_empty() {
                 key = r.text;
                 cut(&mut key, MAX_KEY_BYTES);
-                secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()), format: h.format }));
+                secrets.extend(r.hits.iter().map(|h| SecretHit::of(h, Some(key.clone()))));
             }
             if key.is_empty() {
                 continue;
@@ -597,7 +597,7 @@ impl Kb {
                 let r = ctx.redact(s);
                 if !r.hits.is_empty() {
                     *s = r.text;
-                    secrets.extend(r.hits.iter().map(|h| SecretHit { rule: h.rule.id().into(), kind: h.rule.kind().into(), key: Some(key.clone()), format: h.format }));
+                    secrets.extend(r.hits.iter().map(|h| SecretHit::of(h, Some(key.clone()))));
                 }
             }
             if value.bound() {

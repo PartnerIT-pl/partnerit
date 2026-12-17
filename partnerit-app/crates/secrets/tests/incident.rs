@@ -28,7 +28,7 @@ fn at() -> OffsetDateTime {
 
 #[test]
 fn serialized_incident_never_contains_the_secret_or_a_part_of_it() {
-    let mut checked = 0;
+    let (mut checked, mut excerpts, mut without) = (0, 0, Vec::new());
     for p in common::positives() {
         // A fixed key keeps the correlation keys stable, so this test cannot pass or fail by chance.
         let r = RedactionContext::with_key([3; 32]).redact(&p.text);
@@ -36,18 +36,29 @@ fn serialized_incident_never_contains_the_secret_or_a_part_of_it() {
         for h in &r.hits {
             let secret = &p.text[h.original.clone()];
             let incident = Incident::from_hit(h, occurrence(at()));
-            let json = serde_json::to_string(&incident).unwrap();
+            // The excerpt has what stands around the secret, which can share words with it (the fixtures repeat the same fake
+            // text in a public key and the private one): no line of the secret may be there.
+            match &incident.excerpt {
+                Some(e) => {
+                    assert!(!secret.lines().any(|l| !l.is_empty() && e.text.contains(l)), "entry {}: the excerpt contains the secret\n{}", p.name, e.text);
+                    excerpts += 1;
+                }
+                None => without.push(format!("{}: {:?}", p.name, incident.excerpt_missing)),
+            }
+            let json = serde_json::to_string(&Incident { excerpt: None, ..incident.clone() }).unwrap();
             let chars: Vec<char> = secret.chars().collect();
             for w in chars.windows(4) {
                 let part: String = w.iter().collect();
                 assert!(!json.contains(&part), "entry {}: the incident contains {part:?} of the secret\n{json}", p.name);
             }
             // And it round-trips.
-            let back: Incident = serde_json::from_str(&json).unwrap();
+            let back: Incident = serde_json::from_str(&serde_json::to_string(&incident).unwrap()).unwrap();
             assert_eq!(back, incident);
             checked += 1;
         }
     }
+    // Leaving the excerpt out is for the unusual text, not the rule.
+    assert!(excerpts * 10 >= checked * 9, "{excerpts} of {checked}: {without:#?}");
     assert!(checked > 60, "only {checked} hits checked");
 }
 

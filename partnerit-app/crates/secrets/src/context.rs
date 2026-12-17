@@ -20,7 +20,8 @@
 //! its base64 holds count as the value. Not found again: a value under 8 characters or one that reads like an ordinary word or
 //! a host name (it would hide ordinary text), one with spaces, a part of a value, and any other encoding.
 //!
-//! What is and is not guaranteed about memory: the key and the stream buffer are zeroed on drop (`zeroize`), and the
+//! What is and is not guaranteed about memory: the key, the stream buffer and the original excerpts of the hits
+//! ([`crate::Evidence`]) are zeroed on drop (`zeroize`), and the
 //! stream buffer's freed tail is zeroed when emitted text is removed from it. Not guaranteed: copies the allocator
 //! left behind when a buffer grew before this crate could zero it (the stream buffer reserves its bound up front to
 //! make that rare), copies in the caller's own strings (the text passed to `redact` belongs to the caller), and
@@ -35,6 +36,7 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::detect::{drop_marker_overlaps, join, whole, Hit};
+use crate::evidence::{self, Shown};
 use crate::format::SecretFormat;
 use crate::Rule;
 
@@ -70,6 +72,9 @@ pub struct RedactedHit {
     pub correlation: CorrelationKey,
     /// Whether the value can be a real token of its type.
     pub format: SecretFormat,
+    /// What a person can be shown of it: of the first hit of each secret in a whole text. `None` for a repeat, in a stream
+    /// and in a context made [`RedactionContext::without_excerpts`].
+    pub shown: Option<Shown>,
 }
 
 impl RedactedHit {
@@ -95,6 +100,7 @@ pub struct RedactionContext {
     /// again"), and the lengths of those values.
     told: HashMap<[u8; 32], u16>,
     told_lengths: HashSet<usize>,
+    excerpts: bool,
 }
 
 impl std::fmt::Debug for RedactionContext {
@@ -123,9 +129,15 @@ impl RedactionContext {
     /// A context with a given key. For tests that need stable correlation keys; the application uses [`Self::new`].
     pub fn with_key(key: [u8; 32]) -> Self {
         let mut k = key;
-        let ctx = RedactionContext { key: Zeroizing::new(k), numbers: HashMap::new(), next: 1, told: HashMap::new(), told_lengths: HashSet::new() };
+        let ctx = RedactionContext { key: Zeroizing::new(k), numbers: HashMap::new(), next: 1, told: HashMap::new(), told_lengths: HashSet::new(), excerpts: true };
         k.zeroize();
         ctx
+    }
+
+    /// For a text whose hits become no incident: nothing is copied out of it.
+    pub fn without_excerpts(mut self) -> Self {
+        self.excerpts = false;
+        self
     }
 
     fn digest(&self, secret: &[u8]) -> [u8; 32] {
@@ -229,7 +241,11 @@ impl RedactionContext {
         let mut out = Vec::with_capacity(text.len());
         let mut rh = Vec::with_capacity(hits.len());
         self.apply(text.as_bytes(), hits, 0, 0, 1, &mut out, &mut rh);
-        Redaction { text: into_string(out), hits: rh }
+        let out = into_string(out);
+        if self.excerpts && !rh.is_empty() {
+            evidence::attach(text, &out, &mut rh);
+        }
+        Redaction { text: out, hits: rh }
     }
 
     /// Replaces `hits` in `text`, appending to `out`. `orig_base`, `red_base` and `line_base` place the text in a
@@ -265,6 +281,7 @@ impl RedactionContext {
                 number: n,
                 correlation,
                 format: h.format(text),
+                shown: None,
             });
             pos = h.range.end;
         }
@@ -297,7 +314,7 @@ pub(crate) fn into_string(out: Vec<u8>) -> String {
 
 /// Redacts `text` with a fresh context.
 pub fn redact(text: &str) -> Redaction {
-    RedactionContext::new().redact(text)
+    RedactionContext::new().without_excerpts().redact(text)
 }
 
 fn hex(b: &[u8]) -> String {
@@ -344,7 +361,7 @@ pub struct AuditRedactor;
 
 impl partnerit_audit::Redactor for AuditRedactor {
     fn redact(&self, text: &str) -> partnerit_audit::Redacted {
-        let r = RedactionContext::new().redact(text);
+        let r = RedactionContext::new().without_excerpts().redact(text);
         partnerit_audit::Redacted {
             text: r.text,
             hits: r
