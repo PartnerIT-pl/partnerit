@@ -236,7 +236,8 @@ check(byId['inc-a1']?.rule === 'text.secret.password' && byId['inc-a1'].route ==
   byId['inc-a1'].session === 'sess-1' && byId['inc-a1'].reached.model === 'yes' && byId['inc-a1'].reached.host === 'no' && byId['inc-a1'].occurrences === 4 && byId['inc-a1'].origin.tool === 'tmux_run' && byId['inc-a1'].device?.name === 'views-laptop-a' && byId['inc-a1'].uploaded_by?.id === opA.id,
   'an incident carries rule, route, user, conversation, system, host, session, what it reached, the device and the uploader', JSON.stringify(byId['inc-a1']))
 check(byId['inc-a-refused']?.state === 'rejected' && byId['inc-a-refused'].rejected_rule === 'token_field' && byId['inc-a-refused'].rule === null && byId['inc-a-refused'].detected_at === null, 'an incident the intake refused shows as rejected with the rule and nothing else')
-const incKeys = JSON.stringify(Object.keys(byId['inc-a1'] ?? {}))
+// `has_excerpt` is a yes or no; the excerpt itself belongs to the detail.
+const incKeys = JSON.stringify(Object.keys(byId['inc-a1'] ?? {}).filter((k) => k !== 'has_excerpt'))
 check(!/marker|correlation|secret_value|excerpt|content/.test(incKeys), 'an incident row has no field for the marker, the correlation key or any content', incKeys)
 check(JSON.stringify(ids(await get('mgr', '/api/manager/incidents?state=open'), 'incident_id')) === '["inc-b1"]' &&
   JSON.stringify(ids(await get('mgr', '/api/manager/incidents?state=rejected'), 'incident_id')) === '["inc-a-refused"]' &&

@@ -451,6 +451,8 @@ pub(crate) async fn cmd_rdp_cases(o: Opts) -> R<()> {
     let v = k.call("secret-type", &c1, "tmux_rdp_type", json!({"text": format!("echo {token}")})).await;
     let e = k.call("secret-exec", &c1, "tmux_rdp_exec", json!({"command": format!("Write-Output {token}")})).await;
     let b = k.call("secret-bare", &c1, "tmux_rdp_type", json!({"text": token.clone()})).await;
+    // The text was typed, so it stands on the terminal's line: taken away, or the next line typed would follow it.
+    k.call("secret-clear", &c1, "tmux_rdp_key", json!({"keys": ["ctrl+u"]})).await;
     let p = k.call("secret-put", &c1, "tmux_rdp_put", json!({"file": "x.txt", "content": format!("token={token}\n")})).await;
     k.check(
         "secret: a command with one is typed and run with a note, and the result has no value",

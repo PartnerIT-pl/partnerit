@@ -61,7 +61,7 @@ const row = (list.items as Array<Record<string, unknown>>).find((r) => r.inciden
 check(row?.has_excerpt === true && row.agent_tool === 'Read' && !('excerpt' in row) && !('excerpt_missing' in row) && JSON.stringify(row.subject) === '{"kind":"file","text":"/w/notes.txt"}', 'the list has the tool, the subject and has_excerpt, but not the excerpt', JSON.stringify(row))
 
 check(canon((await detailOf(owner, 'inc-ctx-full')).excerpt) === canon(EXC), 'the operator who uploaded the incident sees its excerpt')
-const commands = (list.items as Array<Record<string, unknown>>).map((r) => `${r.incident_id}=${r.command}`).sort().join()
+const commands = (list.items as Array<Record<string, unknown>>).filter((r) => String(r.incident_id).startsWith('inc-ctx-')).map((r) => `${r.incident_id}=${r.command}`).sort().join()
 check(commands === 'inc-ctx-bad=null,inc-ctx-full=null,inc-ctx-leak=null,inc-ctx-missing=held,inc-ctx-old=null' && missing.command === 'held' && old.command === null && bad.command === null,
   'the list and the detail say what became of the command; null for an older incident and an unknown value', commands)
 let refusal: unknown

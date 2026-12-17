@@ -305,6 +305,8 @@ pub(crate) async fn cmd_web_cases(o: Opts) -> R<()> {
         err_kind(&v).is_empty() && v["notes"].to_string().contains("recorded as an incident") && !v.to_string().contains(SECRET_KEY) && after == before + 1,
         json!({"notes": v["notes"], "incidents": [before, after]}),
     );
+    // The page holds the typed secret now and gives no picture; loaded again it has none.
+    k.call("navigate-login-4", &c1, "tmux_web_navigate", json!({"url": format!("{origin}/login")})).await;
     let (v, _, images) = k.call_full("screenshot-clean", &c1, "tmux_web_screenshot", json!({})).await;
     k.check(
         "screenshot: a page without a secret gives a PNG, with its password fields covered",
