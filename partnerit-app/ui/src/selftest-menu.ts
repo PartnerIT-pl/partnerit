@@ -5,7 +5,7 @@ export function pressInRowMenu(row: HTMLElement | null, item: string): void {
   if (!button) throw new Error(`the row has no menu for ${item}`)
   // A person presses only what they see: a row of a closed panel, or behind the list of a narrow window, is an error of the test.
   if (!button.getClientRects().length) throw new Error(`the row with the menu for ${item} is not in view`)
-  if (!seen(document.querySelector<HTMLElement>('[data-testid=bar-menu-items]'))) button.click()
+  if (!seen(row!.querySelector<HTMLElement>(`[role=menuitem][data-testid=${item}]`))) button.click()
   const entry = row!.querySelector<HTMLButtonElement>(`[role=menuitem][data-testid=${item}]`)
   if (!entry || !entry.getClientRects().length) throw new Error(`the row's open menu does not show ${item}`)
   entry.click()
