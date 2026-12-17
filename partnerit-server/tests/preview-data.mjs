@@ -243,6 +243,15 @@ const incidentsA = [
       excerpt: { text: 'DB_HOST=db.example.test\nDB_PASSWORD=[REDACTED:password:1]\nDB_PORT=5432', marker: { start: 36, end: 57 }, first_line: 41, cut_start: true, cut_end: true },
     },
   }),
+  // What became of a command with a secret (`command`, since 2026-12-17).
+  ...['ran', 'held', 'refused'].map((command, i) => incident(`inc-a-command-${command}`, {
+    user: 'operator-a', conversation: 'conv-a-05', system: S1, host: H(1), session: 'sess-a-03', at: `2026-12-07T16:2${i}:00.000Z`, route: 'command', origin: { kind: 'tool_call', tool: 'tmux_ssh_run' },
+    rule: 'posix.secret.registry-login', type: 'password', model: 'yes', reachedHost: command === 'ran' ? 'yes' : command === 'held' ? 'unknown' : 'no', disk: 'unknown', occurrences: 1,
+    context: {
+      command, subject: { kind: 'command', text: 'docker login -u deploy -p [REDACTED:password:1] registry.example.test' },
+      excerpt: { text: 'docker login -u deploy -p [REDACTED:password:1] registry.example.test', marker: { start: 26, end: 47 }, first_line: 1, cut_start: false, cut_end: false },
+    },
+  })),
   incident('inc-a-ctx-nothing', {
     user: 'operator-a', conversation: 'conv-a-05', system: S1, host: H(1), session: 'sess-a-03', at: '2026-12-07T16:14:00.000Z', route: 'claude_code_tool', origin: { kind: 'agent_hook', tool: 'Bash' },
     rule: 'text.secret.token', type: 'token', model: 'unknown', reachedHost: 'no', disk: 'unknown', occurrences: 1,

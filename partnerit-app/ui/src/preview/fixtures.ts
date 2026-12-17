@@ -300,6 +300,14 @@ export const hold2: HoldView = {
 }
 
 /** A command whose line tells neither its directory nor its paths (`sh -c`, `xargs`), of an agent that is not known. */
+/** A command with a secret in it: the core shows a marker, and keeps the original for the person. */
+export const holdSecret: HoldView = {
+  ...hold,
+  id: 'hold-demo-secret',
+  command: 'docker login -u deploy -p [REDACTED:password:1] registry.example.test && rm -rf /srv/shop/releases/old',
+  incident: 'inc-demo-0010',
+}
+
 export const holdShell: HoldView = {
   ...hold2,
   id: 'hold-demo-shell',
@@ -487,6 +495,10 @@ function around(type: string, lines: string[], at: number, first: number): Pick<
 
 /** What the core holds of the open ones, in memory: visibly made-up values. `incevidence=` in main.ts. */
 export const evidenceValues: Record<string, string> = {
+  'inc-demo-0010': 'made-up-password',
+  'inc-demo-0011': 'made-up-password',
+  'inc-demo-0012': 'made-up-password',
+  'inc-demo-0013': 'made-up-password',
   'inc-demo-0002': 'made-up/value+for/the+preview',
   'inc-demo-0004': 'made.up.value',
   'inc-demo-0005': 'example-not-a-token',
@@ -518,6 +530,23 @@ export const incidents: Incident[] = [
   },
 ]
 
+
+/** What became of a command with a secret (`inccommands=1`, `holds=secret`): it waited for approval, ran in a session, ran in the
+ *  agent's own shell, and was refused for another reason. */
+export const incidentsOfCommands: Incident[] = (
+  [
+    ['inc-demo-0010', 'held', 'tmux_ssh_run', 10_000, holdSecret.command],
+    ['inc-demo-0011', 'ran', 'tmux_ssh_run', 20_000, 'docker login -u deploy -p [REDACTED:password:1] registry.example.test'],
+    ['inc-demo-0012', 'ran', 'Bash', 30_000, 'curl -u deploy:[REDACTED:password:1] https://api.example.test/status'],
+    ['inc-demo-0013', 'refused', 'tmux_ssh_run', 40_000, 'mysql -p[REDACTED:password:1] shop'],
+  ] as const
+).map(([id, command, tool, ago, text]) => ({
+  ...incidents[1], id, command, detected_at: iso(ago), route: tool === 'Bash' ? 'claude_code_tool' : 'command', rule: 'posix.secret.registry-login', secret_type: 'password', marker: '[REDACTED:password:1]', occurrences: 1,
+  ...(tool === 'Bash' ? { where: { system: null, host: null, session: null }, agent_tool: tool } : {}),
+  location: { origin: tool === 'Bash' ? { kind: 'hook' as const, event: 'PreToolUse', cli: 'claude' } : { kind: 'tool_call' as const, tool, call_id: 'call-fake-3' }, field: 'command', line: null, offset: null },
+  reached: { model: 'yes' as const, host: command === 'ran' && tool !== 'Bash' ? ('yes' as const) : command === 'refused' ? ('no' as const) : ('unknown' as const), disk: 'unknown' as const },
+  subject: { kind: 'command' as const, text }, excerpt: { text, marker: { start: text.indexOf('['), end: text.indexOf(']') + 1 }, first_line: 1, cut_start: false, cut_end: false },
+}))
 
 /** Three more open incidents, one for each thing the format of a secret can say (`incformat=all`); those above say nothing. */
 export const incidentsWithFormat: Incident[] = (

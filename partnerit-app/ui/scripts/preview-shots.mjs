@@ -615,6 +615,7 @@ const VIEWS = [
   ['incidents', 'view=incidents'],
   ['incidents-all', 'view=incidents&incfilter=all'],
   ['incidents-format', 'view=incidents&incfilter=all&incformat=all'],
+  ['incidents-commands', 'view=incidents&inccommands=1'],
   ['incidents-details', 'view=incidents&incact=details'],
   ['incidents-gone', 'view=incidents&incformat=all&incevidence=gone'],
   ['incidents-strange', 'view=incidents&incformat=all&incevidence=strange'],
@@ -747,6 +748,8 @@ const VIEWS = [
   ['hold-ended-late', 'toast=ended-late&panel=approvals&tab=1'],
   ['hold-ended-many', 'toast=ended-many&tab=1'],
   ['approvals-shell', 'panel=approvals&holds=shell'],
+  ['approvals-secret', 'panel=approvals&holds=secret'],
+  ['approvals-secret-gone', 'panel=approvals&holds=secret&incevidence=gone'],
   ['approvals-other-tab', 'panel=approvals&tab=1'],
   // Views that only the README shows (README_PICTURES); in readme-sessions the first row has its details unfolded.
   ['readme-agent-approval', 'panel=approvals&tab=2'],
@@ -2453,6 +2456,25 @@ async function keyChecks(mode, extra) {
   })
 
   // A hold that ends by itself says so and stays; the person's own decision and the ends of before the start do not.
+  await group(mode, 'a secret in a held command', async (ok) => {
+    const at = (id) => `document.querySelector('[data-testid="${id}"]')`
+    const value = () => evaluate(`${at('hold-secret')}?.querySelector('[data-testid=incident-value]')?.textContent ?? ''`)
+    await open(`tab=1&holds=secret${extra}`)
+    ok((await count('incident_evidence')) === 0, 'the original is not asked for while the panel is closed')
+    await key('A', CTRL | SHIFT)
+    await waitFor(`${at('hold-secret')}?.dataset.state === 'original'`)
+    ok((await value()).includes('made-up-password') && /\[REDACTED:password:1\]/.test(await evaluate(`${at('hold-command')}.textContent`)), 'the person who decides sees the command with the mark and, under it, the original with the value', await value())
+    ok((await active()) === 'hold-cancel', 'the keyboard starts on Refuse as for any command', await active())
+    await evaluate(`${at('approvals-close')}.click()`)
+    await sleep(200)
+    ok(!(await evaluate(`document.documentElement.outerHTML.includes('made-up-password')`)), 'with the panel closed the value is nowhere in the page', 'still there')
+    await open(`panel=approvals&holds=secret&incevidence=gone${extra}`)
+    await waitFor(at('hold-secret-note'))
+    ok((await value()) === '' && /last started/.test(await evaluate(`${at('hold-secret-note')}.textContent`)), 'after a restart of the core the reason stands there instead', '')
+    await open(`panel=approvals&holds=secret&incevidence=late${extra}`)
+    await waitFor(`${at('hold-secret')}?.dataset.state === 'original'`, 6000)
+    ok((await value()).includes('made-up-password'), 'an incident recorded a moment after the hold is asked for again')
+  })
   await group(mode, 'the end of a held command', async (ok) => {
     const texts = () => evaluate(`[...document.querySelectorAll('[data-testid=toast-hold-ended]')].map((e) => e.innerText)`)
     const p = (call) => evaluate(`window.__preview.${call}`)

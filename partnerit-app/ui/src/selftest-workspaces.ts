@@ -157,8 +157,10 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
       ok(await call('bd', { system: prefix, args: ['create', `--title=Issue ${word}`, '--type=task', '--priority=2'] }), 'bd create')
     }
     const r = await call('tmux_ssh_run', { command: `echo ${fakeToken('workspaceB')}` })
-    if (!r.is_error) throw new Error('the command with the fake secret was not refused')
+    if (r.is_error) throw new Error('the command with the fake secret did not run')
     await waitFor('the count on Incidents', () => textOf(byId('bar-incidents-count')) === '1', 15000)
+    const list = await api.incidentsList('open')
+    if (list.incidents.length !== 1 || list.incidents[0].command !== 'ran') throw new Error(`the incidents say ${list.incidents.map((i) => i.command).join(', ')}`)
     return 'four notes, four issues, one incident'
   })
 

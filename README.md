@@ -694,7 +694,9 @@ detected. A tool output over 4 MiB is withheld from the model. The visible termi
 A secret in a command that an agent sends does not stop the command, in a session or in the agent's own shell: it runs, waits for
 your approval or is refused as it would without the secret, and one incident records it. Claude Code, Codex CLI and the session tools also
 tell the agent how to pass the value more safely next time. Records, the server and the approval question have a marker in the
-value's place. Still refused: a secret in a note, an issue, the clipboard or a file for a session, text at a password prompt of a
+value's place. When such a command waits for your approval, the question shows the original under it while the core still
+has it in memory, so you see the fragment and the possible password before you decide; the incident then says whether the
+command ran, was waiting for you or was refused. Still refused: a secret in a note, an issue, the clipboard or a file for a session, text at a password prompt of a
 terminal, and, on a remote desktop, typed text that is nothing but a secret. Password fields of web pages are yours to fill.
 
 The Incidents view says what was found, where and who saw it, for example "GitHub token in a command on

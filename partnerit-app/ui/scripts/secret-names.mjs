@@ -33,7 +33,7 @@ export function secretKinds() {
       ...values('catalog/mod.rs, KINDS', words, /\("[^"]+", "([^"]+)"\)/g, 15),
       ...values('catalog/mod.rs, the fallback', catalog, /\.unwrap_or\("([a-z-]+)"\)/g, 1),
       ...values('files.rs', read('secrets/src/files.rs'), /\bcf\("[^"]+", "([^"]+)"\)/g, 10),
-      ...values('command.rs', read('secrets/src/command.rs'), /\bkind: "([^"]+)"/g, 1),
+      ...values('command.rs', read('secrets/src/command.rs'), /\bCREDENTIAL: &str = "([^"]+)"/g, 1),
       ...values('secret_hooks.rs', read('mcp/src/secret_hooks.rs'), /\bUNCHECKED_KIND: &str = "([^"]+)"/g, 1),
     ]),
   ]

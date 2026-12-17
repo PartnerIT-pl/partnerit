@@ -10,6 +10,12 @@ const subject = computed(() => props.incident.subject ?? null)
 const said = computed(() => {
   const kind = subject.value?.kind
   if (!tool.value) return kind ? t(`incidents.did.${kind}`) : ''
+  // What became of a command with a secret; an older record, or a later word, says only that the tool was given it.
+  const became = props.incident.command
+  if (kind !== 'file' && (became === 'ran' || became === 'held' || became === 'refused')) {
+    const how = became === 'ran' && /hook/.test(props.incident.origin?.kind ?? '') ? 'allowed' : became
+    return t(`incidents.did.${how}.${kind ?? 'text'}`, { tool: tool.value })
+  }
   if (!kind) return t('incidents.did.tool', { tool: tool.value })
   if (props.incident.route === 'command') return t(`incidents.did.before.${kind}`, { tool: tool.value })
   const reads = kind === 'file' && /^(read|view|grep|read_file|notebookread)$/i.test(tool.value)

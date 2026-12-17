@@ -682,7 +682,10 @@ export interface HoldView {
   /** The core that holds the command (set by the page, services.ts). */
   core?: string
   id: string
+  /** With a marker in the place of a secret. */
   command: string
+  /** The incident of the secret in the command; its value is asked for with `incident_evidence`. */
+  incident?: string | null
   origin: HoldOrigin
   /** The asking conversation's full identifier (as in `AgentView`); null when it is not known. */
   conversation: string | null
@@ -1365,6 +1368,9 @@ export interface Incident {
   excerpt?: { text: string; marker: { start: number; end: number }; first_line: number; cut_start: boolean; cut_end: boolean }
   /** Why there is no `excerpt`: no_range, not_checked, nothing_read, unreliable, too_many, other, or a later version's. */
   excerpt_missing?: string
+  /** What became of a command or a typed text with the secret. `held`: it was waiting for approval when this was recorded, and
+   *  the decision does not change the field. Incidents from before 2026-12-17 have none (their command was refused). */
+  command?: 'ran' | 'held' | 'refused' | (string & {})
 }
 
 /** The original lines of an open incident (`incident_evidence`). They hold the secret: they go into the component that
@@ -1562,7 +1568,7 @@ export const api = {
   incidentDismiss: (id: string) => invoke<Incident>('incident_dismiss', { id }),
   /** The original lines of an open incident; the core records in the audit log that the person looked, once per incident.
    *  An older core does not know it and refuses. */
-  incidentEvidence: (id: string) => invoke<IncidentEvidence>('incident_evidence', { id }),
+  incidentEvidence: (id: string, core?: string) => invoke<IncidentEvidence>('incident_evidence', { id, ...on(core) }),
   /** Takes back the decision made at `decidedAt` (the incident's `state.at`); the incident is open again. Errors:
    *  `incident_not_found`, `incident_decision_changed` (taken back already, or decided again since). */
   incidentReopen: (id: string, decidedAt: string) => invoke<Incident>('incident_reopen', { id, decidedAt }),

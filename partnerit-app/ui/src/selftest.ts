@@ -54,13 +54,13 @@
 //            the note that the prompt was checked), Disconnect (confirmed) ends the session and leaves nothing
 //   audit    start with the stored login; the audit view against the local sshd container, free (no agent): through the
 //            test-only direct call a connect, a command, a destructive command held and cancelled, and a command with a
-//            fake secret (assembled here from parts) that is refused; then in the view: the records newest first with
+//            fake secret (assembled here from parts) that runs, and one that the guard refuses; then in the view: the records newest first with
 //            readable kinds, the filters by session and by kind (the counts go to the report, where the script
 //            checks them against the log file), an expanded row with every field and the raw JSON, the secret row with
 //            its rule and no secret text anywhere in the page, a record appended while the view is open, the sessions
 //            panel's Audit action, and the integrity line (its count goes to the report for the script's own check)
 //   incidents  start with the stored login; the incidents inbox against the local sshd container, free (no agent): through
-//            the test-only direct call a command with a fake secret (assembled here from parts) is refused and a command
+//            the test-only direct call a command with a fake secret (assembled here from parts) runs and is an incident, and a command
 //            whose output holds another one is redacted; the inbox lists both with their rule, each value stands in
 //            the original lines of its open incident and nowhere else in the page, and goes with the decision
 //            (a second incident appears while the view is open), the first shows the sentence about a valid format (its
@@ -1077,7 +1077,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return 'services running'
     })
 
-    await step('a connect, a command, a held command that is cancelled, and a command with a fake secret that is refused', async () => {
+    await step('a connect, a command, a held command that is cancelled, and a command with a fake secret that runs', async () => {
       const pending = call('tmux_ssh_connect', { target: target.target, port: target.port })
       const d = await waitFor('a question of ssh', () => byId('prompt-dialog'), 30000)
       if (d.dataset.kind === 'host_key_unknown') byId('prompt-accept')!.click()
@@ -1098,8 +1098,11 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count') && !byId('bar-approvals-count'))
       byId('approvals-close')!.click()
       const secret = await run(`echo ${token}`)
-      if (!secret.r.is_error || secret.r.text.includes(token)) throw new Error(`the command with the fake secret returned: ${secret.r.text.slice(0, 200)}`)
-      return `session ${name}; held ${String(held.v.approval)} cancelled; the secret command refused`
+      if (secret.r.is_error || secret.r.text.includes(token)) throw new Error(`the command with the fake secret returned: ${secret.r.is_error ? 'an error' : 'its value'}`)
+      // One that the guard does refuse: it would end the session's shell.
+      const refused = await run('exit')
+      if (!refused.r.is_error) throw new Error('the command that ends the shell was not refused')
+      return `session ${name}; held ${String(held.v.approval)} cancelled; the secret command ran; exit refused`
     })
 
     await step('the Audit button opens a full-width view; the records are newest first with readable kinds', async () => {
@@ -1380,11 +1383,13 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
     await step('the workspace opens from the stored login and the tools start', servicesRunning)
 
-    await step('a command with a fake secret is refused through the tool path and the entry counts one open incident', async () => {
+    await step('a command with a fake secret runs through the tool path and the entry counts one open incident', async () => {
       name = await connectSsh(target)
-      const refused = await run(`echo ${token1}`)
-      if (!refused.r.is_error || refused.r.text.includes(token1)) throw new Error(`the command with the fake secret returned: ${refused.r.text.slice(0, 200)}`)
+      const ran = await run(`echo ${token1}`)
+      if (ran.r.is_error || ran.r.text.includes(token1)) throw new Error(`the command with the fake secret returned: ${ran.r.is_error ? 'an error' : 'its value'}`)
       await waitFor('one open incident on the entry', () => entryCount() === '1')
+      const list = (await api.incidentsList('open')).incidents
+      if (list.length !== 1 || list[0].command !== 'ran') throw new Error(`the incidents say ${list.map((i) => i.command).join(', ')}`)
       return `session ${name}`
     })
 
@@ -1417,7 +1422,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (sentence !== expected) throw new Error(`the format sentence reads "${sentence}", the catalogue says "${expected}"`)
       await waitFor('the value in the original lines', () => shownValue(row.dataset.id) === token1)
       const did = incidentCell(row, 'incident-did')
-      if (did !== tr('incidents.did.before.command', { tool: 'tmux_ssh_run' })) throw new Error(`what the tool did reads "${did}"`)
+      if (did !== tr('incidents.did.ran.command', { tool: 'tmux_ssh_run' })) throw new Error(`what the tool did reads "${did}"`)
       noSecret('the inbox with one incident')
       out.first = { id: row.dataset.id, rule }
       return `${rule}; ${who}; ${where}; ${reached}; format ${hint.dataset.format}`
@@ -1633,13 +1638,14 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return JSON.stringify(out.start)
     })
 
-    await step('after real activity and a refused command with a fake secret the indicator says up to date with nothing waiting', async () => {
+    await step('after real activity and a command with a fake secret the indicator says up to date with nothing waiting', async () => {
       name = await connectSsh(target)
       await activity()
-      const refused = await run(`echo ${token}`)
-      if (!refused.r.is_error) throw new Error('the command with the fake secret was not refused')
+      const ran = await run(`echo ${token}`)
+      if (ran.r.is_error) throw new Error('the command with the fake secret did not run')
       await waitFor('an open incident', () => (services.incidents.open === 1 ? true : null))
       const list = await api.incidentsList('open')
+      if (list.incidents[0].command !== 'ran') throw new Error(`the incident says ${list.incidents[0].command}`)
       const id = list.incidents[0].id
       await api.incidentConfirm(id)
       out.incident_id = id

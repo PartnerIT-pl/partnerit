@@ -4,7 +4,7 @@
 // buttons outside any form, so Enter on anything else never approves, and no shortcut or toast approves either. A new
 // hold does not open the panel by itself; it is announced (TerminalWorkspace.vue).
 // A hold from a web session names the session and the site, and shows a picture of the element the action is about
-// (HoldPicture.vue); its impact is said to be unmeasurable on a web page instead of a count.
+// (HoldPicture.vue); a command with a secret in it shows the original under the marked one (HoldSecret.vue); its impact is said to be unmeasurable on a web page instead of a count.
 import { nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, type HoldView } from '../api'
@@ -17,6 +17,7 @@ import { agentTab, holderWords } from '../person-text'
 import { lookedAt } from '../ssh-questions'
 import { activate, type Tab } from '../workspace'
 import HoldPicture from './HoldPicture.vue'
+import HoldSecret from './HoldSecret.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import SidePanel from './ui/SidePanel.vue'
@@ -192,6 +193,7 @@ function showTab(tab: Tab): void {
       </p>
       <p class="hold-label hold-what" :id="`${domId(h.view)}-what`">{{ t('approvals.what') }}</p>
       <pre class="command" data-testid="hold-command" tabindex="0">{{ h.view.command }}</pre>
+      <HoldSecret v-if="h.view.incident" :incident="h.view.incident" :core="h.view.core" />
       <template v-if="isWeb(h.view)">
         <p class="hold-label">{{ t('approvals.element') }}</p>
         <HoldPicture :id="h.view.id" :core="h.view.core" :label="elementLabel(h.view)" />

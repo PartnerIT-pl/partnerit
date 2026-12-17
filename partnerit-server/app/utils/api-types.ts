@@ -75,6 +75,9 @@ export interface IncidentRow {
   agent_tool?: string | null
   /** The file or the command the incident is about. */
   subject?: { kind: 'file' | 'command'; text: string } | null
+  /** What became of the command with the secret: `ran`, `held` (it waited for approval when this was recorded; the decision
+   *  does not change it), `refused`; null for other incidents and those recorded before 2026-12-17. */
+  command?: string | null
   /** Whether the detail has an excerpt (the list says only this). */
   has_excerpt?: boolean
   /** Detail only. */

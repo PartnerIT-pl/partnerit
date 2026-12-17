@@ -99,6 +99,8 @@
 //   holds=cluster|clusters   a kubectl command on a production cluster whose context may have moved; a line that deletes on
 //                         a cluster PartnerIT does not know and on an AWS account
 //   holds=rdp             one command held from an RDP session
+//   holds=secret          a held command with a secret in it (its original: incevidence=); inccommands=1: the incidents of
+//                         commands with a secret, one for each thing that became of them
 //   dialog=vnc-password|vnc-via|vnc-apple  the password question of a VNC connection: direct, through an SSH tunnel, or
 //                         an Apple Remote Desktop server with the macOS account the agent named
 //   desktop=vnc-agent|vnc-user|vnc-closed  the desktop of the tunnelled VNC session ai-build-01-vnc-5901 in a tab
@@ -304,6 +306,8 @@ let holds: HoldView[] =
         ? [F.holdClusters]
       : q.get('holds') === 'shell'
         ? [F.holdShell]
+      : q.get('holds') === 'secret'
+        ? [F.holdSecret]
       : q.get('holds') === '2' ? [F.hold, F.hold2] : q.get('holds') === '1' || ((q.get('panel') === 'approvals' || toast === 'hold') && q.get('holds') !== '0') ? [F.hold] : []
 const desktopParam = q.get('desktop')
 /** display=…: a display session in a tab (tab, disconnected, ended) or in a separate window (window-…). */
@@ -407,7 +411,7 @@ const thirdCli: AgentCli = (['codex', 'opencode', 'pi'] as const).find((c) => c 
 const decidedOnce = new Set<string>()
 let incidents: Incident[] = empty
   ? []
-  : structuredClone(q.get('incquiet') === '1' ? [F.incidents[0], ...F.incidentsWithFormat.filter((i) => i.format === 'invalid')] : q.get('incformat') === 'all' ? [...F.incidents.slice(0, 1), ...F.incidentsWithFormat, ...F.incidents.slice(1)] : F.incidents).map((i) =>
+  : structuredClone(q.get('inccommands') === '1' || q.get('holds') === 'secret' ? F.incidentsOfCommands : q.get('incquiet') === '1' ? [F.incidents[0], ...F.incidentsWithFormat.filter((i) => i.format === 'invalid')] : q.get('incformat') === 'all' ? [...F.incidents.slice(0, 1), ...F.incidentsWithFormat, ...F.incidents.slice(1)] : F.incidents).map((i) =>
       i.cli === 'copilot' && thirdCli !== 'copilot'
         ? { ...i, cli: thirdCli, route: `${thirdCli}_tool`, location: { ...i.location, origin: { ...i.location.origin, cli: thirdCli } } }
         : i,
@@ -549,6 +553,7 @@ const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppStat
   })
 /** The Systems view and the question about a new host: their commands and parameters are in kb-mock.ts. */
 const targetsMock = targetsPreview(q)
+let evidenceAsked = 0
 const kbMock = kbPreview(q, standalone, targetsMock)
 /** Workspaces and issues; their parameters are in workspaces-mock.ts and issues-mock.ts. */
 const workspacesMock = workspacesPreview(q, standalone)
@@ -1414,6 +1419,8 @@ mockIPC(
       }
       case 'incident_evidence': {
         const how = q.get('incevidence')
+        // late: the hold is there before its incident.
+        if (how === 'late' && evidenceAsked++ < 2) throw { code: 'incident_not_found', data: null }
         const i = incidents.find((x) => x.id === args.id)
         if (how === 'old') throw { code: 'unknown_command', data: { detail: 'not shown to the person' } }
         if (how === 'gone') return { state: 'unavailable', reason: 'earlier_run' }

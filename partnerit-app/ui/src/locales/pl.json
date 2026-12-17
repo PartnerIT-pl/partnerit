@@ -594,6 +594,10 @@
         "ambiguousAccount": "Nie ma pewności, że to nadal to samo konto.",
         "earlierAccount": "Ostatnie sprawdzenie tego profilu się nie udało, więc nazwa pochodzi z wcześniejszego."
       }
+    },
+    "secret": {
+      "shown": "W tym poleceniu jest sekret. Wyżej w jego miejscu stoi znacznik, a tu jest oryginał:",
+      "marked": "W tym poleceniu jest sekret. Wyżej w jego miejscu stoi znacznik."
     }
   },
   "agent": {
@@ -1368,6 +1372,22 @@
         "command": "Narzędzie {tool} wykonało polecenie",
         "file": "Narzędzie {tool} użyło pliku",
         "read": "Narzędzie {tool} odczytało plik"
+      },
+      "ran": {
+        "command": "Narzędzie {tool} wykonało polecenie",
+        "text": "Narzędzie {tool} wysłało tekst"
+      },
+      "allowed": {
+        "command": "PartnerIT pozwolił narzędziu agenta {tool} wykonać polecenie",
+        "text": "PartnerIT pozwolił narzędziu agenta {tool} wysłać tekst"
+      },
+      "held": {
+        "command": "Gdy wykryto sekret, polecenie narzędzia {tool} czekało na Twoją zgodę",
+        "text": "Gdy wykryto sekret, tekst narzędzia {tool} czekał na Twoją zgodę"
+      },
+      "refused": {
+        "command": "PartnerIT nie pozwolił narzędziu {tool} wykonać polecenia",
+        "text": "PartnerIT nie pozwolił narzędziu {tool} wysłać tekstu"
       }
     },
     "excerpt": {

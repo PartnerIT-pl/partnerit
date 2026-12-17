@@ -594,6 +594,10 @@
         "ambiguousAccount": "It is not certain that this is still the same account.",
         "earlierAccount": "The last check of this profile failed, so the name is from an earlier one."
       }
+    },
+    "secret": {
+      "shown": "This command has a secret in it. A mark stands in its place above; here is the original:",
+      "marked": "This command has a secret in it. A mark stands in its place above."
     }
   },
   "agent": {
@@ -1368,6 +1372,22 @@
         "command": "The tool {tool} ran the command",
         "file": "The tool {tool} used the file",
         "read": "The tool {tool} read the file"
+      },
+      "ran": {
+        "command": "The tool {tool} ran the command",
+        "text": "The tool {tool} sent the text"
+      },
+      "allowed": {
+        "command": "PartnerIT let the agent's own tool {tool} run the command",
+        "text": "PartnerIT let the agent's own tool {tool} send the text"
+      },
+      "held": {
+        "command": "When the secret was found, the command of the tool {tool} was waiting for your approval",
+        "text": "When the secret was found, the text of the tool {tool} was waiting for your approval"
+      },
+      "refused": {
+        "command": "PartnerIT did not let the tool {tool} run the command",
+        "text": "PartnerIT did not let the tool {tool} send the text"
       }
     },
     "excerpt": {

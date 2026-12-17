@@ -471,6 +471,22 @@
         "command": "Narzędzie {tool} wykonało polecenie",
         "file": "Narzędzie {tool} użyło pliku",
         "read": "Narzędzie {tool} odczytało plik"
+      },
+      "ran": {
+        "command": "Narzędzie {tool} wykonało polecenie",
+        "text": "Narzędzie {tool} wysłało tekst"
+      },
+      "allowed": {
+        "command": "PartnerIT pozwolił narzędziu agenta {tool} wykonać polecenie",
+        "text": "PartnerIT pozwolił narzędziu agenta {tool} wysłać tekst"
+      },
+      "held": {
+        "command": "Gdy wykryto sekret, polecenie narzędzia {tool} czekało na zgodę",
+        "text": "Gdy wykryto sekret, tekst narzędzia {tool} czekał na zgodę"
+      },
+      "refused": {
+        "command": "PartnerIT nie pozwolił narzędziu {tool} wykonać polecenia",
+        "text": "PartnerIT nie pozwolił narzędziu {tool} wysłać tekstu"
       }
     },
     "missing": {

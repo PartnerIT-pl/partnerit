@@ -6,10 +6,11 @@
 // (the core writes "the person looked" into the audit log, once per incident), and they live in this component alone: not
 // in a store, not in an error's text. They go when the incident is decided, the view closes, the login ends, another core
 // comes into use or the row goes. Without them the same place has the redacted lines and one sentence that says why.
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, type Incident, type IncidentEvidence } from '../api'
+import type { Incident } from '../api'
 import { pieces } from '../excerpt-lines'
+import { useEvidence } from '../incident-evidence'
 import { beforeRun, didWords, isUnchecked } from '../incident-text'
 import IncidentExcerpt from './IncidentExcerpt.vue'
 import Icon from './ui/Icon.vue'
@@ -17,70 +18,11 @@ import Icon from './ui/Icon.vue'
 const props = defineProps<{ incident: Incident; /** The view is open, so a place on the screen is in front of the person. */ shown: boolean }>()
 const { t, te } = useI18n()
 
-// ---- the original, while it may be shown
+// ---- the original, while it may be shown (incident-evidence.ts)
 
-const original = shallowRef<Extract<IncidentEvidence, { state: 'available' }> | null>(null)
-/** Why there is no original; `failed` when the core gave no answer (a lost link, a core that does not know the question). */
-const gone = ref<string | null>(null)
 const open = computed(() => props.incident.state.state === 'open')
 const place = ref<HTMLElement | null>(null)
-let visible = false
-let asked = 0
-
-function forget(): void {
-  asked += 1
-  asking = false
-  original.value = null
-  gone.value = null
-}
-
-let asking = false
-async function ask(): Promise<void> {
-  if (!visible || !props.shown || !open.value || document.hidden || asking || original.value || (gone.value && gone.value !== 'failed')) return
-  const mine = ++asked
-  asking = true
-  try {
-    const answer = await api.incidentEvidence(props.incident.id)
-    if (mine !== asked) return
-    if (answer.state === 'available') {
-      original.value = answer
-      gone.value = null
-    } else gone.value = answer.reason
-  } catch {
-    // Not the error's text: nothing of this answer may go further than this component.
-    if (mine === asked) gone.value = 'failed'
-  } finally {
-    if (mine === asked) asking = false
-  }
-}
-
-let observer: IntersectionObserver | null = null
-const onVisibility = () => void ask()
-onMounted(() => {
-  // A first line of it at least, not its edge.
-  observer = new IntersectionObserver(
-    (entries) => {
-      visible = entries[entries.length - 1].isIntersecting
-      void ask()
-    },
-    { rootMargin: '-24px 0px' },
-  )
-  if (place.value) observer.observe(place.value)
-  document.addEventListener('visibilitychange', onVisibility)
-})
-onBeforeUnmount(() => {
-  observer?.disconnect()
-  document.removeEventListener('visibilitychange', onVisibility)
-  forget()
-})
-watch(
-  // Separate sources: the list is read again often, with the same incident in a new object.
-  [() => props.incident.id, open, () => props.shown],
-  () => {
-    forget()
-    void ask()
-  },
-)
+const { original, gone } = useEvidence(place, () => ({ id: props.incident.id, wanted: open.value && props.shown }))
 
 // ---- what is drawn
 

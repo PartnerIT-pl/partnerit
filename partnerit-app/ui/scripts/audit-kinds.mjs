@@ -301,9 +301,12 @@ export function auditKindSources() {
     const near = all.filter((f) => f.file.startsWith(CORE) === file.startsWith(CORE))
     return near.length ? near : all
   }
-  const positionsOf = (file, name) => {
+  /** For a call with `count` arguments: two functions of one name (`record`) are told apart by their number of parameters. */
+  const positionsOf = (file, name, count) => {
     const set = new Set()
-    for (const d of definitionsFor(file, name)) d.sink.forEach((p) => set.add(p))
+    const defined = definitionsFor(file, name)
+    const fitting = defined.filter((d) => d.names.length === count)
+    for (const d of fitting.length ? fitting : defined) d.sink.forEach((p) => set.add(p))
     return set
   }
   const sinkNames = () => new Set(fns.filter((f) => f.sink.size > 0).map((f) => f.name))
@@ -317,7 +320,7 @@ export function auditKindSources() {
         let passed = false
         for (const name of sinkNames()) {
           for (const c of calls({ text: f.body, path: f.file }, name)) {
-            if ([...positionsOf(f.file, name)].some((p) => c.args[p] !== undefined && bareOf(c.args[p]) === param)) passed = true
+            if ([...positionsOf(f.file, name, c.args.length)].some((p) => c.args[p] !== undefined && bareOf(c.args[p]) === param)) passed = true
           }
         }
         if (direct || passed) {
@@ -388,7 +391,7 @@ export function auditKindSources() {
     }
     for (const name of sinks) {
       for (const c of calls(file, name)) {
-        for (const p of positionsOf(file.path, name)) {
+        for (const p of positionsOf(file.path, name, c.args.length)) {
           if (c.args[p] !== undefined) resolve(file, c.index, c.args[p], name)
         }
       }

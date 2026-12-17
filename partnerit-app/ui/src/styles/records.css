@@ -267,6 +267,25 @@
   margin-block-start: calc((1lh - 1em) / 2);
 }
 
+/* The secret in a held command, under the command that has a mark in its place. */
+.hold-secret {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.hold-secret > p {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  margin: 0;
+}
+
+.hold-secret > p > .icon {
+  flex: none;
+  margin-block-start: calc((1lh - 1em) / 2);
+}
+
 /* The lines as they stood in the file, the command or the output. The numbers are not a part of what is copied. */
 .excerpt {
   display: grid;

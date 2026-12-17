@@ -471,6 +471,22 @@
         "command": "The tool {tool} ran the command",
         "file": "The tool {tool} used the file",
         "read": "The tool {tool} read the file"
+      },
+      "ran": {
+        "command": "The tool {tool} ran the command",
+        "text": "The tool {tool} sent the text"
+      },
+      "allowed": {
+        "command": "PartnerIT let the agent's own tool {tool} run the command",
+        "text": "PartnerIT let the agent's own tool {tool} send the text"
+      },
+      "held": {
+        "command": "When the secret was found, the command of the tool {tool} was waiting for approval",
+        "text": "When the secret was found, the text of the tool {tool} was waiting for approval"
+      },
+      "refused": {
+        "command": "PartnerIT did not let the tool {tool} run the command",
+        "text": "PartnerIT did not let the tool {tool} send the text"
       }
     },
     "missing": {

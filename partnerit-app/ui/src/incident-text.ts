@@ -61,11 +61,18 @@ export function reachWords(t: T, te: Te, i: Incident): string {
 /** The secret was in what the tool was given, before it ran. */
 export const beforeRun = (i: Incident): boolean => i.route === 'command' || (i.location.origin.kind === 'hook' && /^pre/i.test(i.location.origin.event))
 
-/** "Read read the file", "tmux_ssh_run was to run this command"; empty when the record names neither tool nor subject.
+/** "Read read the file", "tmux_ssh_run ran the command"; what became of a command with a secret comes from its record
+ *  (`command`), and an older record, or a word of a later version, says only that the tool was given it. Empty when the record names neither tool nor subject.
  *  The subject's own text stands after it. */
 export function didWords(t: T, i: Incident): string {
   const tool = i.agent_tool ?? (i.location.origin.kind === 'tool_call' ? i.location.origin.tool : null)
   const kind = i.subject?.kind
+  if (tool && kind !== 'file' && (i.command === 'ran' || i.command === 'held' || i.command === 'refused')) {
+    // The agent's own shell ran it: PartnerIT only let it through.
+    const how = i.command === 'ran' && i.location.origin.kind === 'hook' ? 'allowed' : i.command
+    // What a tool typed (keys, a text) has no command for a subject.
+    return t(`incidents.did.${how}.${kind ?? 'text'}`, { tool })
+  }
   if (!tool) return kind ? t(`incidents.did.${kind}`) : ''
   if (!kind) return t('incidents.did.tool', { tool })
   const reads = kind === 'file' && /^(read|view|grep|read_file|notebookread)$/i.test(tool)
