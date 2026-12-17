@@ -291,6 +291,57 @@ check(noteSystem('fold-n4') === S3 && noteSystem('fold-n5') === S1, 'a note of a
 check(whole.hosts.length === 4 && whole.users.map((u) => u.systemId).join() === [S1, S3].join(),
   'every host seen in the stream has a row, and the uploader of an assignment can see the system', JSON.stringify(whole.users))
 
+// ---- a host moved from one system to another: its notes follow, only those of the device that moved it ----
+// HK9: device mv-a wrote notes in S1 (before and after the move), device mv-b wrote one in S1 too. mv-a places the host in S2
+// out of S1: the earlier notes of mv-a go with it; the later one and the note of mv-b stay in S1 (mv-b's placement did not change).
+const HK9 = 'f01d0000-0000-4000-8000-0000000000c9'
+const moveDrafts: Draft[] = [
+  noteAdded('dev-mv-b', S1, `host:${HK9}`, 'mv-n3', '2026-12-10T09:00:00Z'),
+  noteAdded('dev-mv-a', S1, `host:${HK9}`, 'mv-n1', '2026-12-10T10:00:00Z'),
+  noteAdded('dev-mv-a', S1, `host:${HK9}`, 'mv-n1b', '2026-12-10T10:01:00Z'),
+  placedFrom('dev-mv-a', S2, HK9, S1, '2026-12-10T10:05:00Z'),
+  noteAdded('dev-mv-a', S1, `host:${HK9}`, 'mv-n2', '2026-12-10T10:06:00Z'),
+]
+const movedNotes = async (tx: any) => (await tx.select({ id: kbNote.noteId, s: kbNote.systemId }).from(kbNote).where(inArray(kbNote.noteId, ['mv-n1', 'mv-n1b', 'mv-n2', 'mv-n3'])).orderBy(kbNote.noteId))
+  .map((n: any) => `${n.id}:${n.s.slice(-1)}`).join()
+const movedWhole = await inRollback(async (tx) => { await applyItems(tx, await store(tx, moveDrafts)); return movedNotes(tx) })
+const movedSingle = await inRollback(async (tx) => { for (const item of await store(tx, moveDrafts)) await applyItems(tx, [item]); return movedNotes(tx) })
+const movedOtherOrder = await inRollback(async (tx) => {
+  const items = await store(tx, moveDrafts)
+  // the uploads of the two devices arrive in the other order
+  await applyItems(tx, items.filter((i) => i.deviceId === 'dev-mv-a'))
+  await applyItems(tx, items.filter((i) => i.deviceId === 'dev-mv-b'))
+  return movedNotes(tx)
+})
+const movedRebuilt = await inRollback(async (tx) => { for (const item of await store(tx, moveDrafts)) await applyItems(tx, [item]); await rebuildModels(tx as unknown as Db); return movedNotes(tx) })
+check(movedWhole === 'mv-n1:2,mv-n1b:2,mv-n2:1,mv-n3:1', 'a host moved out of a system takes the earlier notes of the device that moved it; later notes and another device\'s notes stay', movedWhole)
+check(movedSingle === movedWhole && movedOtherOrder === movedWhole && movedRebuilt === movedWhole, 'the notes of a moved host do not depend on batching, on the order of the devices\' uploads, or on a rebuild', `${movedSingle} ${movedOtherOrder} ${movedRebuilt}`)
+
+// ---- the collision of a prefix applies within one workspace ----
+{
+  const [WX, WY] = ['f01d0000-0000-4000-8000-0000000006a1', 'f01d0000-0000-4000-8000-0000000006a2']
+  const [SX, SY, SZ] = ['f01d0000-0000-4000-8000-0000000006b1', 'f01d0000-0000-4000-8000-0000000006b2', 'f01d0000-0000-4000-8000-0000000006b3']
+  const base: Draft[] = [
+    regItem('dev-cw', 'workspace_created', '2026-12-17T09:00:00Z', { system_id: WX, workspace_id: WX, name: 'Client X', parent_id: null, created_by: 'ann' }),
+    regItem('dev-cw', 'workspace_created', '2026-12-17T09:01:00Z', { system_id: WY, workspace_id: WY, name: 'Client Y', parent_id: null, created_by: 'ann' }),
+    ...[SX, SY, SZ].map((id, i) => regItem('dev-cw', 'system_created', `2026-12-17T09:0${2 + i}:00Z`, { system_id: id, name: `Same ${i}`, prefix: 'samepfx', area: null, created_by: 'ann' })),
+    regItem('dev-cw', 'system_workspace_set', '2026-12-17T09:10:00Z', { system_id: SX, workspace_id: WX }),
+    regItem('dev-cw', 'system_workspace_set', '2026-12-17T09:11:00Z', { system_id: SY, workspace_id: WY }),
+  ]
+  await inRollback(async (tx) => {
+    await applyItems(tx, await store(tx, base))
+    const apart = await collisionsOf(tx, [SX, SY, SZ])
+    // SX in WX, SY in WY, SZ in no workspace: three workspaces, one prefix, no collision
+    check(apart.size === 0 || [...apart.values()].every((x) => x.prefix.length === 0), 'the same prefix in different workspaces (and in none) is no collision', JSON.stringify([...apart]))
+    await applyItems(tx, await store(tx, [regItem('dev-cw', 'system_workspace_set', '2026-12-17T09:20:00Z', { system_id: SY, workspace_id: WX })]))
+    const together = await collisionsOf(tx, [SX, SY, SZ])
+    check(together.get(SX)?.prefix.join() === SY && together.get(SY)?.prefix.join() === SX && !together.get(SZ)?.prefix.length, 'the same prefix in one workspace is a collision of those systems only', JSON.stringify([...together]))
+    await applyItems(tx, await store(tx, [regItem('dev-cw', 'system_workspace_set', '2026-12-17T09:21:00Z', { system_id: SX, workspace_id: null }), regItem('dev-cw', 'system_workspace_set', '2026-12-17T09:22:00Z', { system_id: SY, workspace_id: null })]))
+    const none = await collisionsOf(tx, [SX, SY, SZ])
+    check(none.get(SX)?.prefix.sort().join() === [SY, SZ].sort().join(), '"no workspace" counts as one workspace', JSON.stringify([...none]))
+  })
+}
+
 // ---- the readers over placements: a machine placed in two systems by two stations ----
 // HK7 is placed in S1 and S3 by station X; station Y placed another record of the same machine (HK8) in S2. Facts have
 // the nil system; each system has its own notes; a host's notes belong to the system they were written in.

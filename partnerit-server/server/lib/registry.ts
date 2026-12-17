@@ -102,13 +102,16 @@ export async function collisionsOf(db: Db, systemIds: string[], options: { share
   const sa = alias(registrySystem, 'sa')
   const sb = alias(registrySystem, 'sb')
   const prefixes = await db
-    .select({ systemId: sa.systemId, other: sb.systemId })
+    .select({ systemId: sa.systemId, other: sb.systemId, workspace: sa.workspaceId, otherWorkspace: sb.workspaceId })
     .from(sa)
     .innerJoin(sb, and(eq(sb.prefix, sa.prefix), ne(sb.systemId, sa.systemId)))
     .where(inArray(sa.systemId, systemIds))
     .orderBy(sa.systemId, sb.systemId)
     .limit(1000)
-  for (const r of prefixes) of(r.systemId).prefix.push(r.other)
+  // The prefix of a system is unique within its workspace ("no workspace" is one too): the same prefix in two workspaces is no
+  // collision. The workspace is the one the tree resolves (a deleted one is replaced by the first live one above it).
+  const effective = await effectiveOf(db, prefixes.flatMap((r) => [r.workspace, r.otherWorkspace]))
+  for (const r of prefixes) if (effective(r.workspace) === effective(r.otherWorkspace)) of(r.systemId).prefix.push(r.other)
   return out
 }
 
@@ -359,6 +362,7 @@ export async function lookup(db: Db, request: ReturnType<typeof parseLookup>) {
   ])
   const who = await namesOf(db, [...seen.values()].map((s) => s.userId), [...seen.values()].map((s) => s.deviceId))
   const sys = new Map(systems.map((s) => [s.systemId, s]))
+  const workspaceOf = await effectiveOf(db, systems.map((s) => s.workspaceId))
   const answer = systemIds.map((id) => {
     const s = sys.get(id)
     const seenAt = (hostId: string) => seen.get(hostId)?.at.getTime() ?? 0
@@ -371,6 +375,8 @@ export async function lookup(db: Db, request: ReturnType<typeof parseLookup>) {
         name: s?.name ?? null,
         prefix: s?.prefix ?? null,
         area: s?.area ?? null,
+        // Where the system is shown: equal prefixes may stand side by side in different workspaces.
+        workspace: workspaceOf(s?.workspaceId ?? null),
         collision: collided(collisions.get(id)),
         hosts: mine.slice(0, 50).map((h) => {
           const last = seen.get(h.hostId)
@@ -476,6 +482,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
       name: reg?.name ?? null,
       prefix: reg?.prefix ?? null,
       area: reg?.area ?? null,
+      workspace: (await effectiveOf(db, [reg?.workspaceId ?? null]))(reg?.workspaceId ?? null),
       collision: collided(collisions.get(systemId)),
       first_seen_at: iso(reg?.firstSeenAt ?? kb?.firstSeenAt),
       last_seen_at: iso(reg?.lastSeenAt ?? kb?.lastSeenAt),

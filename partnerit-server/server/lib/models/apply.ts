@@ -228,15 +228,18 @@ async function applyNoteVersion(conn: Conn, row: NoteRow): Promise<void> {
  * the note: an item of anyone else under the same id changes nothing. The note keeps the document and system of its first
  * item, because another device names the same host by its own id.
  *
- * A `host_placed` out of nil also gives the host's unplaced notes (nil, same device, lower item id) its system: the one
- * update of a note after its insert besides the versions below. New stations send facts with the nil system and place notes themselves.
+ * A `host_placed` also gives the notes of the host that the same device wrote earlier (lower item id) in the system it came from
+ * (nil: the unplaced ones; a real system: a move of the host from one system to another) the new system: the one update of a
+ * note after its insert besides the versions below. Only that device's notes move: another device wrote its notes for its own
+ * placement of the host, which did not change, so they stay in the old system. The rule needs no order between devices (each
+ * device's items are applied in their order), and a rebuild replays it the same way. New stations send facts with the nil system and place notes themselves.
  */
 async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
   const systems = new Map<string, { first: Date; last: Date }>()
   const users = new Map<string, { systemId: string; userId: string }>()
   const hosts = new Map<string, { first: Date; last: Date }>()
   const placements: PlacementWrite[] = []
-  const moves: Array<{ hostId: string; systemId: string; deviceId: string; item: number }> = []
+  const moves: Array<{ hostId: string; systemId: string; fromSystemId: string; deviceId: string; item: number }> = []
   const facts: Array<typeof kbFact.$inferInsert> = []
   const gone: Array<{ factId: string; at: Date }> = []
   const agentFacts: Array<typeof kbAgentFact.$inferInsert> = []
@@ -326,7 +329,8 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
         const time = at ?? EPOCH
         if (systemId !== NIL) placements.push({ hostId, systemId, assigned: true, at: time, item: item.id })
         if (from && from !== NIL && from !== systemId) placements.push({ hostId, systemId: from, assigned: false, at: time, item: item.id })
-        if (systemId !== NIL && (!from || from === NIL)) moves.push({ hostId, systemId, deviceId: item.deviceId, item: item.id })
+        // The notes the device wrote for the host in the system it left (or, from nil, while the host had none) follow the host.
+        if (systemId !== NIL && from !== systemId) moves.push({ hostId, systemId, fromSystemId: from && from !== NIL ? from : NIL, deviceId: item.deviceId, item: item.id })
         break
       }
     }
@@ -366,7 +370,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
     await conn
       .update(kbNote)
       .set({ systemId: move.systemId })
-      .where(and(eq(kbNote.documentId, `host:${move.hostId}`), eq(kbNote.systemId, NIL), eq(kbNote.deviceId, move.deviceId), lt(kbNote.itemId, move.item)))
+      .where(and(eq(kbNote.documentId, `host:${move.hostId}`), eq(kbNote.systemId, move.fromSystemId), eq(kbNote.deviceId, move.deviceId), lt(kbNote.itemId, move.item)))
   }
   for (const part of chunks(versions)) await conn.insert(kbDocumentVersion).values(part).onConflictDoNothing()
 }
