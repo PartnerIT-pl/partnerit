@@ -86,7 +86,7 @@ impl BeadsLayer {
             Some(s) => s,
             None => systems.create_system(TEST_NAME, TEST_PREFIX, None, "user-test-driver")?,
         };
-        partnerit_beads::tool::register_tools(app.host.registry(), beads.clone(), systems.clone(), app.audit.clone(), Some("user-test-driver".into()))
+        partnerit_beads::tool::register_tools(app.host.registry(), beads.clone(), partnerit_systems::AgentRegistry::new(systems.clone()), app.audit.clone(), Some("user-test-driver".into()))
             .map_err(|e| format!("register the bd tool: {e}"))?;
         Ok(BeadsLayer { beads, systems, system_id: system.id, before, data_root, _dir: dir })
     }

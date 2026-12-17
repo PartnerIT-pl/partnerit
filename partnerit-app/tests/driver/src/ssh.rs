@@ -1,7 +1,7 @@
 //! The SSH layer of the driver: the pseudo-terminals in the driver's process (`pty.rs`), the askpass endpoint answered by
 //! a script file in place of the window, the `tmux_ssh_*` tools on the host. Test code only (this crate is never part of a release).
 
-use super::{new_conversation, pty::Pty, start_app, usage, write_summary, App, Opts, R};
+use super::{hand_over, new_conversation, pty::Pty, start_app, usage, write_summary, App, Opts, R};
 use partnerit_core_client::Client;
 use partnerit_identity::ConversationId;
 use partnerit_mcp::CliKind;
@@ -263,7 +263,7 @@ async fn request_step(app: &App, ssh: &Ssh, h: &HandOver, ui: &DriverUi, conv: &
     if let Some(choice) = answer {
         window = json!({"question": null, "answered": false});
         for _ in 0..400 {
-            if let Some(q) = h.view().questions.into_iter().find(|q| q.session == name && q.conversation == conv.as_str()) {
+            if let Some(q) = h.view().questions.into_iter().find_map(hand_over).filter(|q| q.session == name && q.conversation == conv.as_str()) {
                 let answered = h.answer(q.id, choice, None);
                 window = json!({"question": q, "answered": answered.is_ok(), "choice": format!("{choice:?}").to_lowercase()});
                 break;

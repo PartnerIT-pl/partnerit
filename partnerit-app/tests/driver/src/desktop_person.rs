@@ -10,7 +10,7 @@
 use super::rdp::{conversation, err_kind, Cases, Rdp};
 use super::ssh::Ssh;
 use super::vnc::Vnc;
-use super::{start_app, usage, write_summary, App, Opts, R};
+use super::{hand_over, start_app, usage, write_summary, App, Opts, R};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::CliKind;
 use partnerit_services::handover::{HandOver, HandoverChoice};
@@ -84,7 +84,7 @@ async fn request(k: &mut Cases<'_>, app: &App, w: &Window, protocol: &str, conv:
     if let Some(choice) = answer {
         seen = json!({"question": null, "answered": false});
         for _ in 0..400 {
-            if let Some(q) = w.h.view().questions.into_iter().find(|q| q.session == name && q.conversation == conv.as_str()) {
+            if let Some(q) = w.h.view().questions.into_iter().find_map(hand_over).filter(|q| q.session == name && q.conversation == conv.as_str()) {
                 let answered = w.h.answer(q.id, choice, None);
                 seen = json!({"question": q, "answered": answered.is_ok()});
                 break;

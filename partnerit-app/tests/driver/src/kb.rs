@@ -40,7 +40,7 @@ impl KbLayer {
             app.host.registry(),
             kb.clone(),
             &ssh.mgr,
-            beads.systems.clone(),
+            partnerit_systems::AgentRegistry::new(beads.systems.clone()),
             Some(beads.beads.clone()),
             app.audit.clone(),
             app.incidents.clone(),

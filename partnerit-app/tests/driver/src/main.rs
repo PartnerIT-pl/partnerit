@@ -136,6 +136,15 @@ mod secrets;
 mod ssh;
 mod vnc;
 
+/// The hand-over question among the questions of the sessions; the driver's agents have no workspace, so the other kind, the
+/// connect outside one, never comes.
+pub(crate) fn hand_over(q: partnerit_services::handover::SessionsQuestionView) -> Option<partnerit_services::handover::HandoverQuestionView> {
+    match q {
+        partnerit_services::handover::SessionsQuestionView::HandOver(q) => Some(q),
+        partnerit_services::handover::SessionsQuestionView::Connect(_) => None,
+    }
+}
+
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
 struct Opts {

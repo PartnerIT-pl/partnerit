@@ -7,7 +7,7 @@
 
 use super::rdp::{conversation, err_kind, Cases};
 use super::web::Web;
-use super::{start_app, usage, write_summary, App, Opts, R};
+use super::{hand_over, start_app, usage, write_summary, App, Opts, R};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::CliKind;
 use partnerit_services::handover::{HandOver, HandoverChoice};
@@ -60,7 +60,7 @@ async fn request(k: &mut Cases<'_>, app: &App, h: &HandOver, ui: &CountingUi, co
     if let Some(choice) = answer {
         window = json!({"question": null, "answered": false});
         for _ in 0..400 {
-            if let Some(q) = h.view().questions.into_iter().find(|q| q.session == name && q.conversation == conv.as_str()) {
+            if let Some(q) = h.view().questions.into_iter().find_map(hand_over).filter(|q| q.session == name && q.conversation == conv.as_str()) {
                 let answered = h.answer(q.id, choice, None);
                 window = json!({"question": q, "answered": answered.is_ok()});
                 break;
