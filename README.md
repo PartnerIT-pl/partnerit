@@ -77,7 +77,8 @@ printf '\n[partnerit]\nSigLevel = Required\nServer = https://github.com/PartnerI
 sudo pacman -Syu partnerit partnerit-core   # partnerit alone for cores on other computers
 ```
 
-`partnerit-core` is an optional dependency of `partnerit`; `tigervnc` (display sessions) and `polkit` (the front
+`partnerit-core` is an optional dependency of `partnerit`; `tigervnc` (display
+sessions), `xorg-xrandr` (sizes them to their programs) and `polkit` (the front
 listener) are optional dependencies of the core. The AUR packages `partnerit-bin` and `partnerit-core-bin` are in
 progress: their files are made and tested, but they are not on the AUR yet.
 </details>
@@ -149,7 +150,7 @@ and a destructive command waits in Approvals.
 
 ## Status
 
-PartnerIT is in pre-release (v0.2.8). On Linux, SSH work, approvals, secret redaction, the audit log and the server
+PartnerIT is in pre-release (v0.2.9). On Linux, SSH work, approvals, secret redaction, the audit log and the server
 work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
 are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
 production servers. The PartnerIT core runs on Windows; launching agents there is in progress: Claude Code, Copilot
@@ -330,7 +331,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | in progress: linking, pairing and routing tested; the window's screens checked in its preview, not yet in a window test with two linked cores |
 | Installing the core on another computer | from "Add a core": probe the computer, ask how to install, run the installation with you watching | in progress: tested against containers and the Windows 11 VM; the screens checked in the preview |
 | Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | works on Linux and Windows; macOS not tested |
-| System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted), shared through the server | works |
+| System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted, and hosts moved to another system with their notes and issues), shared through the server | works |
 | Knowledge base | systems and hosts agents add as they find them, collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O, also to an address you type (the host is recorded after the login): the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
 | Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); in Systems you link a context, say which namespaces belong to which system, answer whether it is production, check, collect and delete; these screens pass in the real window against k3s (`e2e-window.sh` case `cluster`); the server shows uploaded clusters read-only |
@@ -428,7 +429,9 @@ partnerit-core stop                  # ends every program the core started, tell
 
 The package installs `/usr/bin/partnerit-core`, `bd`, `/etc/partnerit-core/core.toml` (SSH links on, WSS links off)
 and the front listener's units, disabled: it enables and starts nothing, and the operator accounts need no `sudo`.
-Install `tigervnc-standalone-server` (Debian, Ubuntu) or `tigervnc-server` (Fedora) for display sessions. The agent
+Install `tigervnc-standalone-server` (Debian, Ubuntu) or `tigervnc-server` (Fedora) for display sessions, and
+`x11-xserver-utils` or `xrandr`, which sizes them to their programs; `apt` and `dnf` install both with the package unless you
+turned recommended packages off. The agent
 CLIs are installed and logged in on the jumphost, under each operator's account. Where logind kills a login's
 processes at logout (`KillUserProcesses=yes`), an administrator runs `sudo loginctl enable-linger <account>` so the core
 outlives the SSH login that started it; the window is told whether it does.
@@ -713,7 +716,7 @@ the route and the rest of the record, and "Show in the audit" opens the audit on
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-incidents-dark.png">
-  <img alt="The Incidents view with All selected. An output of a Copilot CLI tool was too large to check; an AWS secret access key stood in a command's output on web-01.example.test: the command, six numbered lines of its output with the made-up value marked, who saw it, and the decisions Real secret and Not a leak with what follows from each; a GitHub token was already decided to be a real secret" src="branding/screenshot-incidents-light.png" width="720">
+  <img alt="The Incidents view with All selected. An output of a Copilot CLI tool was too large to check; an AWS secret access key stood in a command's output on web-01.example.test: the command, six numbered lines of its output with the made-up value marked, who saw it, and the decisions Real secret and Not a leak with what follows from each; below them starts the incident of a GitHub token in a command" src="branding/screenshot-incidents-light.png" width="720">
 </picture>
 
 **Audit view.** This workstation's audit records, newest first, with live updates. Each row says when, who (an agent, you
@@ -839,7 +842,9 @@ lists of open issues an agent gets name the host, also when it has left the syst
 command by command, or on Windows through the RDP session's PowerShell worker. Whatever an agent notices about a host's
 or a system's architecture while it works, over any channel, it records with `kb_fact`, with the date, the session,
 the channel and the basis; a collected value of the same key wins and a differing one is marked as a conflict. A fact
-with a secret is refused. Facts recorded on one core reach the agents of the others through the server within minutes.
+with a secret is refused. A note, or the basis of a fact, may take up to 200,000 bytes; how many systems, hosts, clusters or accounts
+an agent adds in one conversation, and how many namespaces, regions or tags a system has, is not limited. When a tool refuses a call or cuts a
+result, its answer tells the agent the reason, the limit and what to do instead. Facts recorded on one core reach the agents of the others through the server within minutes.
 Every host also names the cores it is reached from, and the agents are told to connect from a listed core or tell you
 which core to use.
 
@@ -931,13 +936,11 @@ system or a host) the window shows nothing else of them.
 <details>
 <summary><b>The window and its keyboard</b></summary>
 
-The terminal is the content; the rest is a thin frame: tabs and tools at the top, the terminal of the selected tab, and
-a status bar with the core in use, the synchronisation state and the shortcuts. The window opens with a start screen (a
+The terminal is the content; the rest is a thin frame: the tabs and one **Menu** at the top, the terminal of the selected tab,
+and a status bar with the core in use, the synchronisation state and the shortcuts. The window opens with a start screen (a
 terminal, an agent, a connection), not with a terminal. When the tabs do not all fit, a button with their number lists
-every one. The tools are New terminal, Start agent and Connect, then Approvals, Sessions, Audit, Incidents, Issues and
-Systems; all but Audit and Issues show the number of what waits or is new. Once there are workspaces, their switch stands before
-Audit and keeps the name of the chosen one at every width. In a window narrower than 1440 px the last four are icons, and below 1120 px
-all of them are. Incidents is coloured only while an open one is very probably a real secret or has already reached the
+every one. In a window narrower than 1440 px the open incidents and the workspace switch at "All" are icons beside the Menu, and
+below 1120 px so are the other buttons there; the switch keeps the name of a chosen workspace at every width. Incidents is coloured only while an open one is very probably a real secret or has already reached the
 model, a host or a disk. The core in the status bar also says when another core has lost its link. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
 server; a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. Checked on Linux (WebKitGTK). On Windows (WebView2) it was used
@@ -1129,7 +1132,7 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
   clipboard this way, never read it.
 - When you close an agent's tab while programs it started still run in a display session, the window asks whether to leave
   them running. Programs you leave are yours: the Sessions and agents panel shows them, and you can close them there.
-- A display session on Linux changes its size with the window only when `xrandr` is installed on the core's computer
+- A display session on Linux changes its size with the window only when `xrandr` is installed on the core's computer; the packages recommend it
   (`xorg-xrandr` on Arch, `x11-xserver-utils` on Debian and Ubuntu, `xrandr` on Fedora).
 - A link that fails over SSH says why. Test it from a shell: `ssh -T <destination> partnerit-core --version`.
 - On a shared jumphost every operator has a core of their own: `partnerit-core config show` and
