@@ -1678,12 +1678,13 @@ impl RdpManager {
         let red = sh.text("output", &out);
         let entry = worker::ps_log_entry(&now_text(), who.id8(), &id, &run.exit_code.to_string(), &guard::written(command), &red);
         self.append_ps_log(s, &entry);
+        let total = red.len();
         let (output, cut) = cut_redacted(red, MAX_OUTPUT_BYTES);
         if cut {
             notes.push(partnerit_tool_common::limits::cut(
                 "output",
                 output.len(),
-                None,
+                Some(total),
                 "bytes",
                 "the first",
                 "one tool result is limited to 200000 bytes; the end of the output was dropped, the command itself ran to its end",
@@ -1819,13 +1820,15 @@ impl RdpManager {
                 return Ok(json!({"session": s.name(), "log": s.ps_log, "entries": "", "note": "No entries of this conversation in the PowerShell log."}));
             }
             let red = sh.text("log", &mine);
-            let (text, cut) = cut_redacted(worker::last_lines(&red, lines), MAX_OUTPUT_BYTES);
+            let window = worker::last_lines(&red, lines);
+            let total = window.len();
+            let (text, cut) = cut_redacted(window, MAX_OUTPUT_BYTES);
             let mut v = json!({"session": s.name(), "log": s.ps_log, "entries": text});
             if cut {
                 v["note"] = json!(partnerit_tool_common::limits::cut(
                     "log",
                     text.len(),
-                    None,
+                    Some(total),
                     "bytes",
                     "the first",
                     "one tool result is limited to 200000 bytes; the end of the requested lines was dropped",

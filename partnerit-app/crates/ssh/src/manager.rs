@@ -1724,12 +1724,14 @@ impl SshManager {
                 let mut notes = t.notes.clone();
                 notes.extend(o.notes);
                 // Redacted as a whole before the cut, so the cut cannot leave half a secret (crate::shield).
-                let (output, cut) = crate::shield::cut_redacted(sh.redacted("output", s.ctx.redact_output(command, &o.output)), MAX_OUTPUT_BYTES);
+                let whole = sh.redacted("output", s.ctx.redact_output(command, &o.output));
+                let total = whole.len();
+                let (output, cut) = crate::shield::cut_redacted(whole, MAX_OUTPUT_BYTES);
                 if cut {
                     notes.push(partnerit_tool_common::limits::cut(
                         "output",
                         output.len(),
-                        None,
+                        Some(total),
                         "bytes",
                         "the first",
                         "one tool result is limited to 200000 bytes; the end of the output was dropped, the command itself ran to its end",
@@ -2254,6 +2256,7 @@ impl SshManager {
                         self.note_job(job, &st.text(), finished);
                     }
                     let text = crate::shield::job_log(&mut sh, self.job_outputs.of(job).as_ref(), &l.text, lines, finished);
+                    let total = text.len();
                     let (text, cut) = crate::shield::cut_redacted(text, MAX_OUTPUT_BYTES);
                     let shown_bytes = text.len();
                     let mut v = json!({"session": s.name(), "job": job, "log": text, "state": l.state.map(|x| x.text())});
@@ -2261,7 +2264,7 @@ impl SshManager {
                         v["note"] = json!(partnerit_tool_common::limits::cut(
                             "log",
                             shown_bytes,
-                            None,
+                            Some(total),
                             "bytes",
                             "the first",
                             "one tool result is limited to 200000 bytes; the end of the window was dropped, the job's own log on the server is whole",
