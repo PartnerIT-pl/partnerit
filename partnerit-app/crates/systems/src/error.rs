@@ -8,8 +8,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     #[error("{what} {value:?} is not valid: {reason}")]
     Invalid { what: &'static str, value: String, reason: &'static str },
-    #[error("the prefix {0:?} is already used by another system")]
+    /// A prefix is unique within one workspace ("no workspace" counts as one), not in the whole registry.
+    #[error("the prefix {0:?} is already used by another system of the same workspace")]
     DuplicatePrefix(String),
+    /// A system cannot go to a workspace (or a workspace's content one level up) where its prefix is used: the other system.
+    #[error("the prefix {prefix:?} is already used by the system {name:?} ({system}) in the place the system would go to")]
+    PrefixUsed { prefix: String, system: String, name: String },
     #[error("unknown host {0}")]
     UnknownHost(String),
     /// An operation for one kind of record was asked of another kind.

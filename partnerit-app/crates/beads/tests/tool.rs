@@ -408,3 +408,30 @@ async fn an_agent_in_a_workspace_reaches_only_the_databases_of_it() {
     let (text, err) = call(&me, "shop", Some(db.short_id()), &["create", "--title=x"]).await;
     assert!(err && text.contains("The person places it") && !text.contains("Bravomk bank"), "{text}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prefix_used_by_two_systems_is_refused_with_both_and_the_id_names_one() {
+    let _gate = GATE.lock().await;
+    let Some(fx) = fixture(None) else { return };
+    // Two systems with one name and prefix in two workspaces, each with its own issue database.
+    let (w1, w2) = (fx.systems.create_workspace("Client X", None, "user-test").unwrap(), fx.systems.create_workspace("Client Y", None, "user-test").unwrap());
+    let one = fx.systems.create_system("USOS", "usos", None, "user-test").unwrap();
+    fx.systems.set_system_workspace(&one.id, Some(&w1.id)).unwrap();
+    let two = fx.systems.create_system("USOS", "usos", None, "user-test").unwrap();
+    fx.systems.set_system_workspace(&two.id, Some(&w2.id)).unwrap();
+    let a = conv("amb");
+    // An agent without a workspace that names the prefix is refused with both, and nothing is created.
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "usos", "args": ["create", "--title=x"]})).await;
+    assert!(err && text.contains("2 systems") && text.contains(&one.id) && text.contains(&two.id) && text.contains("Client X") && text.contains("Client Y"), "{text}");
+    assert!(!fx.data.join("systems").join(&one.id).exists() && !fx.data.join("systems").join(&two.id).exists());
+    // The id names one; both work and do not mix.
+    for (id, title) in [(&one.id, "issue of x"), (&two.id, "issue of y")] {
+        let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": id, "args": ["create", format!("--title={title}")]})).await;
+        assert!(!err, "{text}");
+        assert!(serde_json::from_str::<Value>(&text).unwrap()["id"].as_str().unwrap().starts_with("usos-"));
+    }
+    for (id, title, other) in [(&one.id, "issue of x", "issue of y"), (&two.id, "issue of y", "issue of x")] {
+        let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": id, "args": ["list", "--limit=0"]})).await;
+        assert!(!err && text.contains(title) && !text.contains(other), "{text}");
+    }
+}

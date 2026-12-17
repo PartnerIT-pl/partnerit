@@ -134,6 +134,12 @@ impl KnowledgeLayer {
     }
 
     pub(crate) fn unknown_system(&self, who: &partnerit_identity::ConversationId, view: &View, given: &str) -> ToolError {
+        // A prefix is unique within a workspace only: a name that fits several systems of the scope is refused with the list.
+        let found = view.find_systems(given);
+        if found.len() > 1 {
+            let list = found.iter().map(|s| format!("{} ({}, workspace {}, id {})", s.prefix, clean(&s.name), view.workspace_name_of(s).unwrap_or_else(|| "none".into()), s.id)).collect::<Vec<_>>().join("; ");
+            return fail("ambiguous_system", format!("{:?} names {} systems: {list}. Nothing was done. Repeat the call with the id of the one you mean.", clean(&given.chars().take(80).collect::<String>()), found.len()));
+        }
         fail("unknown_system", format!("There is no system {:?}. {}", clean(&given.chars().take(80).collect::<String>()), self.known_targets(who, view)))
     }
 

@@ -453,7 +453,24 @@ fn the_journal_returns_the_events_in_order_and_reports_a_break_when_it_is_replac
 }
 
 #[test]
-fn prefixes_are_validated_and_unique_across_the_root() {
+fn two_systems_with_one_prefix_keep_their_own_issues() {
+    let Some(fx) = Fixture::new() else { return };
+    // Two systems of two workspaces may have the same prefix: their databases are in directories of their own.
+    let a = fx.db_from_template(SYSTEM_A, "tp");
+    let b = fx.db_from_template(SYSTEM_B, "tp");
+    let in_a = a.create(&new_issue("only in a")).unwrap();
+    let in_b = b.create(&new_issue("only in b")).unwrap();
+    assert!(in_a.id.starts_with("tp-") && in_b.id.starts_with("tp-"));
+    let titles = |db: &Database| db.list(&Filter::default()).unwrap().into_iter().map(|i| i.title).collect::<Vec<_>>();
+    assert_eq!((titles(&a), titles(&b)), (vec!["only in a".to_string()], vec!["only in b".to_string()]));
+    assert!(a.show(&in_a.id).is_ok() && b.show(&in_b.id).is_ok());
+    // Another run of the library finds both.
+    assert_eq!(fx.beads.existing(Target::system(SYSTEM_A).unwrap()).unwrap().map(|d| d.prefix().to_string()), Some("tp".to_string()));
+    assert_eq!(fx.beads.existing(Target::system(SYSTEM_B).unwrap()).unwrap().map(|d| d.prefix().to_string()), Some("tp".to_string()));
+}
+
+#[test]
+fn prefixes_are_validated_and_general_and_area_ones_are_unique_across_the_root() {
     let Some(fx) = Fixture::new() else { return };
     for bad in ["", "a", "Ab", "a-b", "a_b", "1ab", "abcdefghijklm", "a b", "ab.c", "ąb"] {
         assert!(
@@ -463,8 +480,9 @@ fn prefixes_are_validated_and_unique_across_the_root() {
     }
     let a = fx.db_from_template(SYSTEM_A, "tp");
     a.create(&new_issue("holds the prefix")).unwrap();
-    let e = fx.beads.database(Target::system(SYSTEM_B).unwrap(), "tp").err().expect("must refuse");
-    assert!(matches!(&e, Error::PrefixTaken { prefix, .. } if prefix == "tp"), "{e}");
+    // Two systems may share a prefix (the registry keeps it unique within a workspace; the databases are in directories named by
+    // the system's identifier), the general database and an area may not share it with anything.
+    assert!(fx.beads.database(Target::system(SYSTEM_B).unwrap(), "tp").is_ok());
     assert!(matches!(fx.beads.database(Target::General, "tp"), Err(Error::PrefixTaken { .. })));
     assert!(matches!(fx.beads.database(Target::area("net").unwrap(), "tp"), Err(Error::PrefixTaken { .. })));
     // The same target with another prefix is a mismatch, with the same prefix it is the same database.

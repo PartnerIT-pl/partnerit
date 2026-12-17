@@ -384,9 +384,19 @@ fn one_edit_apart(short: &[char], long: &[char]) -> bool {
     }
 }
 
+/// The system that uses `prefix` in `workspace` (`None`: no workspace), other than `except`. A prefix is unique within one
+/// workspace, not in the whole registry: the issue databases are in directories named by the system's identifier, and an
+/// agent that names a prefix is refused when its scope holds it twice. A workspace that was deleted counts as the first
+/// live one above it, as everywhere.
+pub(crate) fn prefix_holder<'a>(st: &'a State, prefix: &str, workspace: Option<&str>, except: Option<&str>) -> Option<&'a System> {
+    let tree = st.tree();
+    let here = workspace.and_then(|w| tree.effective(w));
+    st.systems.iter().find(|s| s.prefix == prefix && Some(s.id.as_str()) != except && s.workspace.as_deref().and_then(|w| tree.effective(w)) == here)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, area: Option<&str>, by: String, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Result<System> {
-    if st.systems.iter().any(|s| s.prefix == prefix) {
+    if prefix_holder(st, prefix, workspace, None).is_some() {
         return Err(Error::DuplicatePrefix(prefix.to_string()));
     }
     let s = System { id: new_uuid(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent, workspace: None, workspace_at: None };
@@ -1099,8 +1109,8 @@ impl Registry {
     /// (attaching a host to an existing system of the organisation). Outcomes:
     /// - a local system with this identifier exists: it is kept unchanged and returned as [`Adoption::Existing`],
     ///   with the fields that differ (so adopting twice changes nothing);
-    /// - another local system uses the prefix: [`Error::DuplicatePrefix`], nothing is added (issue identifiers of two
-    ///   systems must not collide on this workstation; the caller tells the user);
+    /// - another local system without a workspace uses the prefix: [`Error::DuplicatePrefix`], nothing is added (a prefix is
+    ///   unique within a workspace; the caller tells the user);
     /// - otherwise the system is added ([`Adoption::Created`]) and recorded as `system_created` with `adopted`.
     ///
     /// Every value passes the same checks as [`Registry::create_system`]; the identifier must be a UUID.
@@ -1129,7 +1139,9 @@ impl Registry {
                 }
                 return Ok(Adoption::Existing { system: s.clone(), differs });
             }
-            if st.systems.iter().any(|s| s.prefix == prefix) {
+            // An adopted system has no workspace yet; the synchronisation of workspaces may put it into one later, where an
+            // equal prefix is a collision that both systems keep.
+            if prefix_holder(st, prefix, None, None).is_some() {
                 return Err(Error::DuplicatePrefix(prefix.to_string()));
             }
             let s = System { id: id.clone(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent: None, workspace: None, workspace_at: None };

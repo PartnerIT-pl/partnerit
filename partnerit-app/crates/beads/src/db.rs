@@ -148,7 +148,7 @@ impl Beads {
                 return Err(Error::PrefixMismatch { target: target.to_string(), existing: meta.prefix, requested: prefix.to_string() });
             }
         }
-        self.check_prefix_free(prefix, &dir)?;
+        self.check_prefix_free(prefix, &dir, target.kind())?;
         Ok(self.handle(target, prefix.to_string(), dir))
     }
 
@@ -219,19 +219,22 @@ impl Beads {
     }
 
     /// Every database directory that exists below the root, with its prefix.
-    fn known_prefixes(&self) -> Vec<(String, PathBuf)> {
+    fn known_databases(&self) -> Vec<(String, PathBuf, String)> {
         let mut dirs = vec![self.inner.root.join("general")];
         for sub in ["systems", "areas"] {
             if let Ok(entries) = fs::read_dir(self.inner.root.join(sub)) {
                 dirs.extend(entries.flatten().map(|e| e.path()));
             }
         }
-        dirs.into_iter().filter_map(|d| read_meta(&d).map(|m| (m.prefix, d))).collect()
+        dirs.into_iter().filter_map(|d| read_meta(&d).map(|m| (m.prefix, d, m.kind))).collect()
     }
 
-    fn check_prefix_free(&self, prefix: &str, own_dir: &Path) -> Result<()> {
-        match self.known_prefixes().into_iter().find(|(p, d)| p == prefix && d != own_dir) {
-            Some((_, d)) => Err(Error::PrefixTaken {
+    /// The prefix of a system's database is unique within its workspace, which the registry checks (the databases are in
+    /// directories named by the system's identifier, so two never meet). The general database and the areas keep a prefix
+    /// that is unique everywhere: two systems may share a prefix, a system may not share one with them.
+    fn check_prefix_free(&self, prefix: &str, own_dir: &Path, own_kind: &str) -> Result<()> {
+        match self.known_databases().into_iter().find(|(p, d, kind)| p == prefix && d != own_dir && (own_kind != "system" || kind != "system")) {
+            Some((_, d, _)) => Err(Error::PrefixTaken {
                 prefix: prefix.to_string(),
                 held_by: d.strip_prefix(&self.inner.root).unwrap_or(&d).display().to_string(),
             }),
@@ -550,7 +553,7 @@ impl Database {
             lock.lock().map_err(|e| io_err("cannot lock the prefix lock file", e))?;
             // Again under the lock: another target may have taken the prefix since `Beads::database`.
             let beads = Beads { inner: self.inner.clone() };
-            beads.check_prefix_free(&self.prefix, &self.dir)?;
+            beads.check_prefix_free(&self.prefix, &self.dir, self.target.kind())?;
             fs::create_dir_all(&self.dir).map_err(|e| io_err(format!("cannot create {}", self.dir.display()), e))?;
             self.check_location()?;
             let meta = Meta { format: 1, prefix: self.prefix.clone(), kind: self.target.kind().to_string() };

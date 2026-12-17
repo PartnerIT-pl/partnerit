@@ -425,6 +425,12 @@ impl Registry {
                 return Err(Error::WorkspaceChanged(id.to_string()));
             }
             let moved_to = tree.parent(id).map(str::to_string);
+            // The systems of this workspace are one level up afterwards: a prefix used there refuses the deletion.
+            for s in st.systems.iter().filter(|s| s.workspace.as_deref().and_then(|w| tree.effective(w)) == Some(id)) {
+                if let Some(other) = crate::prefix_holder(st, &s.prefix, moved_to.as_deref(), Some(&s.id)) {
+                    return Err(Error::PrefixUsed { prefix: other.prefix.clone(), system: other.id.clone(), name: other.name.clone() });
+                }
+            }
             settle(st, &tree, now);
             let workspace = st.workspaces.remove(live_index(st, id)?);
             st.deleted_workspaces.push(DeletedWorkspace { id: id.to_string(), moved_to: moved_to.clone(), deleted_at: now.to_string(), deleted_by: Some(by.clone()) });
@@ -440,6 +446,10 @@ impl Registry {
             let tree = st.tree();
             target(&tree, workspace)?;
             let before = st.systems[i].workspace.as_deref().and_then(|w| tree.effective(w)).map(str::to_string);
+            // The prefix of a system is unique within its workspace: nothing is moved into a place that uses it.
+            if let Some(other) = crate::prefix_holder(st, &st.systems[i].prefix, workspace, Some(system)) {
+                return Err(Error::PrefixUsed { prefix: other.prefix.clone(), system: other.id.clone(), name: other.name.clone() });
+            }
             put_system(st, i, workspace.map(str::to_string), now);
             Ok(before)
         })

@@ -523,6 +523,7 @@ pub fn registry_error(e: partnerit_feed::partnerit_systems::Error) -> ApiError {
     match e {
         E::Invalid { what, reason, .. } => ApiError::with("registry_invalid", json!({ "detail": format!("{what} is not valid: {reason}"), "field": what })),
         E::DuplicatePrefix(p) => ApiError::with("registry_prefix_taken", json!({ "prefix": p })),
+        E::PrefixUsed { prefix, system, name } => ApiError::with("registry_prefix_taken", json!({ "prefix": prefix, "held_by": { "id": system, "name": name } })),
         E::UnknownHost(_) => ApiError::new("registry_unknown_host"),
         e @ E::WrongKind { .. } => detail("registry_invalid", e),
         E::UnknownSystem(_) | E::DeletedSystem(_) => ApiError::new("registry_unknown_system"),

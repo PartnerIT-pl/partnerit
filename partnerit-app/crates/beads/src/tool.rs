@@ -400,7 +400,13 @@ impl Tool {
             }
             return existing_or(target, area_prefix(area));
         }
-        match view.find_system(system) {
+        let found = view.find_systems(system);
+        if found.len() > 1 {
+            // A prefix is unique within a workspace only: never the first of several.
+            let list = found.iter().map(|s| format!("{} ({}, workspace {}, id {})", s.prefix, s.name, view.workspace_name_of(s).unwrap_or_else(|| "none".into()), s.id)).collect::<Vec<_>>().join("; ");
+            return Err(fail("ambiguous_system", format!("The prefix {:?} names {} systems: {list}. Nothing was run. Repeat the call with the id of the one you mean as `system`.", shown(system), found.len())));
+        }
+        match found.into_iter().next() {
             Some(s) => Ok((Target::system(&s.id).map_err(|e| lib_error(&e, scoped))?, s.prefix)),
             None => {
                 let systems = view.systems();

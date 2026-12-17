@@ -207,7 +207,7 @@ impl Registry {
                 push_change(st, now, ChangeKind::SystemRenamed { system: system.to_string(), name });
             }
             if let Some(prefix) = edit.prefix.clone().filter(|p| *p != before.prefix) {
-                if st.systems.iter().any(|s| s.prefix == prefix) {
+                if crate::prefix_holder(st, &prefix, before.workspace.as_deref(), Some(system)).is_some() {
                     return Err(Error::DuplicatePrefix(prefix));
                 }
                 st.systems[i].prefix = prefix.clone();

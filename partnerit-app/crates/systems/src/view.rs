@@ -218,10 +218,33 @@ impl View {
         self.read(|st, sight| st.systems.iter().find(|s| s.id == id && sight.system(s)).cloned())
     }
 
-    /// The system an agent names by its prefix or its identifier, in any letter case.
-    pub fn find_system(&self, name: &str) -> Option<System> {
-        self.read(|st, sight| st.systems.iter().find(|s| (s.prefix.eq_ignore_ascii_case(name) || s.id.eq_ignore_ascii_case(name)) && sight.system(s)).cloned())
+    /// The systems in view that an agent's name means: the one with this identifier, else every one with this prefix (a
+    /// prefix is unique within a workspace only, so a scope that holds two workspaces can hold it twice), in any letter case.
+    pub fn find_systems(&self, name: &str) -> Vec<System> {
+        self.read(|st, sight| {
+            let mut seen: Vec<System> = st.systems.iter().filter(|s| s.id.eq_ignore_ascii_case(name) && sight.system(s)).cloned().collect();
+            if seen.is_empty() {
+                seen = st.systems.iter().filter(|s| s.prefix.eq_ignore_ascii_case(name) && sight.system(s)).cloned().collect();
+            }
+            seen
+        })
     }
+
+    /// The system an agent names by its prefix or its identifier, in any letter case. `None` also when the prefix is used by
+    /// more than one system in view: the caller refuses with the list ([`View::find_systems`]), never takes the first.
+    pub fn find_system(&self, name: &str) -> Option<System> {
+        let mut found = self.find_systems(name);
+        (found.len() == 1).then(|| found.remove(0))
+    }
+
+    /// The name of the workspace a system is in now; `None` for a system in no workspace.
+    pub fn workspace_name_of(&self, system: &System) -> Option<String> {
+        self.read(|st, _| {
+            let tree = st.tree();
+            system.workspace.as_deref().and_then(|w| tree.effective(w)).and_then(|w| tree.name(w)).map(str::to_string)
+        })
+    }
+
 
     /// Every record in view, of every kind.
     pub fn hosts(&self) -> Vec<Host> {

@@ -351,9 +351,10 @@ async fn no_registry_tool_tells_what_is_outside_the_workspace() {
         t.clean(&format!("{tool} {args}"), &text.replace(&outside, ""));
     }
 
-    // Both ways of adding what is outside already: the prefix is refused without its holder, the address is a new record.
-    let text = t.refused(&me, "kb_add_system", json!({"name": "Alpha fourth", "prefix": "bravomk", "why": HOW}), "prefix_taken").await;
-    t.clean("a taken prefix", &text);
+    // Both ways of adding what is outside already: a prefix is unique within a workspace, so the one a system outside uses is free
+    // here (and nothing says that it exists); the address is a new record.
+    let v = t.ok(&me, "kb_add_system", json!({"name": "Alpha fourth", "prefix": "bravomk", "why": HOW})).await;
+    assert_eq!(v["created"], json!(true), "{v}");
     let v = t.ok(&me, "kb_add_host", json!({"address": "198.51.100.77", "port": 22, "how": HOW})).await;
     assert_eq!(v["added"], json!(true), "{v}");
     assert_ne!(v["host"], json!(t.db.id), "{v}");
