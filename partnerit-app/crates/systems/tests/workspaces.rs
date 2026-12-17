@@ -470,3 +470,46 @@ fn a_cluster_of_another_workspace_is_recognised_and_not_added_again() {
     assert!(matches!(here.place(&c.id, &w.s_here, &scope), Err(Error::UnknownHost(_))));
     assert!(here.outside("k8s.example.test").is_empty(), "a cluster is not the far end of a session");
 }
+
+// ---- clones that nobody has confirmed
+
+#[test]
+fn a_machine_with_a_known_key_and_another_name_is_outside_until_it_is_allowed_itself() {
+    let w = world();
+    let v = w.agents.view(Some(&w.here), &[]);
+    // `shared` is in a system of the agent's workspace; its clone reports another name at another address.
+    let clone = evidence("192.0.2.20", "shared-dev", &key(1));
+    let Recognised::Outside(stand_in) = v.recognise(&clone).unwrap() else { panic!("an unconfirmed clone must be outside") };
+    let [machine_asked] = stand_in.as_slice() else { panic!("one machine is asked about") };
+    assert!(machine_asked.id.starts_with("unconfirmed:") && machine_asked.id != w.shared, "it is not the record of the original");
+    assert_eq!(machine_asked.machine_name.as_deref(), Some("shared-dev"));
+    assert!(matches!(v.observe(&clone), Err(Error::OutsideWorkspace)), "nothing of the agent records or reads it");
+    // The original is in view as before.
+    assert!(matches!(v.recognise(&evidence("192.0.2.2", "shared", &key(1))).unwrap(), Recognised::Visible(_)));
+
+    // A permission for the original's record does not open the clone.
+    let original = w.agents.view(Some(&w.here), &[w.shared.clone()]);
+    assert!(matches!(original.recognise(&clone).unwrap(), Recognised::Outside(_)));
+    // A permission for the machine as reported opens it, and only it: not another clone, not the same name elsewhere.
+    let allowed = w.agents.view(Some(&w.here), &[machine_asked.id.clone()]);
+    assert!(matches!(allowed.recognise(&clone).unwrap(), Recognised::Visible(_)));
+    assert!(matches!(allowed.recognise(&evidence("192.0.2.21", "shared-test", &key(1))).unwrap(), Recognised::Outside(_)));
+    assert!(matches!(allowed.recognise(&evidence("192.0.2.21", "shared-dev", &key(1))).unwrap(), Recognised::Outside(_)), "another address is another machine");
+
+    // A view without a workspace is not stricter than before.
+    assert!(matches!(w.agents.view(None, &[]).recognise(&clone).unwrap(), Recognised::Visible(_)));
+}
+
+#[test]
+fn clones_that_cannot_be_told_apart_are_outside_and_a_clone_that_was_confirmed_is_not() {
+    let w = world();
+    let r = w.agents.person();
+    let v = w.agents.view(Some(&w.here), &[]);
+    // The person said "another machine": the clone has its own record, and a connection by its name finds it.
+    let own = r.create_host(&evidence("192.0.2.20", "shared-dev", &key(1))).unwrap();
+    r.set_host_workspace(&own.id, Some(&w.here)).unwrap();
+    assert!(matches!(v.recognise(&evidence("192.0.2.20", "shared-dev", &key(1))).unwrap(), Recognised::Visible(_)));
+    // A third machine with the key that reports no name fits neither record by name or address.
+    let nameless = Evidence::new("192.0.2.30", 22, None, vec![Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", &format!("SHA256:{}", key(1))).unwrap()]);
+    assert!(matches!(v.recognise(&nameless).unwrap(), Recognised::Outside(_)));
+}

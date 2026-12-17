@@ -429,6 +429,12 @@ pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &s
         .hosts
         .iter()
         .filter(|h| h.fingerprints.iter().any(|f| host.fingerprints.iter().any(|l| kind_name(l.kind) == f.kind && l.value == f.value)))
+        // Clones of one image share the key and differ by the machine name: another name is another machine, whose facts,
+        // notes and cores do not belong to this record. A record without a name on either side may be the same machine.
+        .filter(|h| match (&h.machine_name, &host.machine_name) {
+            (Some(remote), Some(local)) => partnerit_systems::same_machine_name(remote, local),
+            _ => true,
+        })
         .map(|h| h.host_id.to_ascii_lowercase())
         .filter(|h| is_uuid(h))
         .collect();

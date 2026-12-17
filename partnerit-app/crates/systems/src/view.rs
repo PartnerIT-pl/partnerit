@@ -27,7 +27,7 @@ use crate::error::{Error, Result};
 use crate::model::{Evidence, Host, HostAddition, Observation, System, SystemAddition};
 use crate::store::State;
 use crate::workspace::{stored_of_host, Tree};
-use crate::{add_host_in, add_system_in, assign_in, check_evidence, host_index, match_machine, observe_in, MachineMatch, NewHost, NewSystem, Registry};
+use crate::{name_differs, add_host_in, add_system_in, assign_in, check_evidence, host_index, match_machine, observe_in, MachineMatch, NewHost, NewSystem, Registry};
 
 /// The registry for the code that answers agents; see the module.
 #[derive(Clone)]
@@ -159,6 +159,14 @@ impl Sight<'_> {
             return Recognised::Unidentified;
         }
         let matched = match match_machine(st, evidence, &|h| self.standing(st, h).is_some()) {
+            // A machine with a known key that the registry cannot be sure is the record (it reports another name, or
+            // several records share the key and nothing tells them apart) is outside every workspace until the person
+            // answers or allows exactly this machine: it is not the oldest record, and a permission for a record is not
+            // one for it. A view of everything (no workspace) is not asked.
+            MachineMatch::Fingerprint { hosts, ambiguous, settled } if self.view.workspace.is_some() && (ambiguous || !settled || name_differs(&st.hosts[hosts[0]], evidence)) => {
+                let key = unconfirmed_key(evidence);
+                return if self.view.granted.contains(&key) { Recognised::Visible(Vec::new()) } else { Recognised::Outside(vec![unconfirmed_host(&key, evidence)]) };
+            }
             MachineMatch::Fingerprint { hosts, .. } => hosts,
             MachineMatch::KeyChanged(i) | MachineMatch::Added(i) => vec![i],
             MachineMatch::Nothing => Vec::new(),
@@ -425,4 +433,30 @@ pub fn host_part(address: &str) -> Option<String> {
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     (!host.is_empty()).then_some(host)
+}
+
+/// The identifier of a machine that the registry cannot tell from a record: its key, the name it reports and the address it
+/// was reached at together. A permission for it (`granted`) covers this machine and no record, and no other clone.
+pub fn unconfirmed_key(evidence: &Evidence) -> String {
+    use sha2::{Digest, Sha256};
+    let mut keys: Vec<String> = evidence.fingerprints.iter().map(|f| format!("{:?}:{}", f.kind, f.value)).collect();
+    keys.sort();
+    let mut hash = Sha256::new();
+    for part in keys.iter().map(String::as_str).chain([evidence.machine_name.as_deref().unwrap_or("").to_ascii_lowercase().as_str(), evidence.address.as_str()]) {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    let digest = hash.finalize();
+    format!("unconfirmed:{}", digest.iter().take(16).map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// A stand-in record for the question to the person: the machine as it reported itself, with the key it showed.
+fn unconfirmed_host(key: &str, evidence: &Evidence) -> Host {
+    Host {
+        id: key.to_string(),
+        fingerprints: evidence.fingerprints.clone(),
+        machine_name: evidence.machine_name.clone(),
+        addresses: vec![crate::AddressRecord { address: evidence.address.clone(), first_seen: String::new(), last_seen: String::new() }],
+        ..Host::default()
+    }
 }

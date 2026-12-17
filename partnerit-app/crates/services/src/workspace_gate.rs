@@ -254,7 +254,8 @@ impl WindowGate {
     }
 
     fn record(&self, who: &ConversationId, ids: &[String], kind: &str, data: Value) {
-        let host_id = if let [one] = ids { Some(one.clone()) } else { None };
+        // A machine that is no record (an unconfirmed clone, see `partnerit_systems::unconfirmed_key`) has no host identifier.
+        let host_id = if let [one] = ids { Some(one.clone()).filter(|id| !id.starts_with("unconfirmed:")) } else { None };
         let ctx = Context { user_id: self.user.clone(), conversation: Some(who.clone()), host_id, ..Context::default() };
         let _ = self.audit.append(&ctx, Event::Unknown { kind: kind.into(), data });
     }

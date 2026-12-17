@@ -523,3 +523,27 @@ fn an_older_server_answers_404_and_an_unreachable_one_is_not_known_now() {
     let client = RegistryClient::new(&format!("http://127.0.0.1:{port}"), Duration::from_secs(2)).unwrap();
     assert!(matches!(partnerit_feed::refresh_workspaces(&client, &Token, &r), Err(AttachError::NotKnownNow(_))));
 }
+
+#[test]
+fn a_clone_on_the_server_with_the_same_key_and_another_name_is_not_this_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Registry::open(&dir.path().join("systems")).unwrap();
+    let kb = Kb::open(&dir.path().join("kb")).unwrap();
+    let host = local_host(&r);
+    // The server holds this machine (web01) and a clone of its image (web01-dev, the same key) with its own facts and cores.
+    let (base, _) = stand_in(Box::new(|_, _| {
+        let mut d = description("Billing");
+        let clone = json!({"host_id": OTHER_HOST, "machine_name": "web01-dev.example.test", "addresses": [], "fingerprints": [{"kind": "ssh-host-key", "algorithm": "ED25519", "value": FP}],
+             "reachable_from": [{"instance": "core-bbbb", "host": "jump2", "account": "account-fake", "last_connected_at": "2026-12-01T12:00:00.000Z"}]});
+        d["hosts"][1] = clone;
+        // A short and a qualified name of the same machine count as one name.
+        d["hosts"][0]["machine_name"] = json!("web01.example.test");
+        (200, d)
+    }));
+    let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
+    let rep = attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap();
+    assert_eq!(rep.matched_hosts, vec![REMOTE_HOST.to_string()], "the clone is not this machine");
+    let reached = r.host(&host.id).unwrap().reachable_from;
+    assert_eq!(reached.iter().map(|x| x.instance.as_str()).collect::<Vec<_>>(), ["core-aaaa"], "the clone's core is not this machine's");
+    assert_eq!(rep.import.facts_added, 2, "only the facts of the matched record: {rep:?}");
+}

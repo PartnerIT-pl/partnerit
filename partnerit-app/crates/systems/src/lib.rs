@@ -106,7 +106,7 @@ pub use model::{
 };
 pub use person::{HostConflict, HostDeletion, HostEdit, HostEdited, PersonHostAddition, SystemEdit};
 pub use store::{FILE_NAME, FORMAT_VERSION};
-pub use view::{host_part, AgentRegistry, Catalog, Recognised, Standing, View};
+pub use view::{host_part, unconfirmed_key, AgentRegistry, Catalog, Recognised, Standing, View};
 pub use workspace::{
     resolve, validate_workspace_name, DeletedWorkspace, SystemWorkspace, Tree, Workspace, WorkspaceContent, WorkspaceDeletion, WorkspaceDownload, MAX_WORKSPACES, MAX_WORKSPACE_DEPTH,
 };
