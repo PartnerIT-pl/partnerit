@@ -1123,6 +1123,13 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
 - A core with no window attached keeps its agents working but refuses what needs you (passwords, host keys, approvals)
   with `no_operator_window`. Reconnect, read the refused steps in the band over the workspace, and answer what they
   need. To stop everything, use "End all and stop…" in the "…" menu of the core's row in Settings → PartnerIT cores.
+- Text that a program in a terminal copies itself (OSC 52: Claude Code, or tmux with `set-clipboard on`) reaches this computer's
+  clipboard when you pressed a key or a mouse button in that terminal a few seconds before. A program can only write the
+  clipboard this way, never read it.
+- When you close an agent's tab while programs it started still run in a display session, the window asks whether to leave
+  them running. Programs you leave are yours: the Sessions and agents panel shows them, and you can close them there.
+- A display session on Linux changes its size with the window only when `xrandr` is installed on the core's computer
+  (`xorg-xrandr` on Arch, `x11-xserver-utils` on Debian and Ubuntu, `xrandr` on Fedora).
 - A link that fails over SSH says why. Test it from a shell: `ssh -T <destination> partnerit-core --version`.
 - On a shared jumphost every operator has a core of their own: `partnerit-core config show` and
   `partnerit-core windows list` show that account's core only.
