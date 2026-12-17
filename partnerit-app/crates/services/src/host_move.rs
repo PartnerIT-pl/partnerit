@@ -557,12 +557,12 @@ mod tests {
         ids: Vec<String>,
     }
 
-    /// The owner's case: a system "USOS" with the prefix "usos" in one workspace; another workspace is to get one with the same name and prefix.
+    /// A system "Alder" with the prefix "alder" in one workspace; another workspace is to get one with the same name and prefix.
     fn world() -> World {
         let f = fixture();
         let w1 = f.registry.create_workspace("Client X", None, BY).unwrap().id;
         let w2 = f.registry.create_workspace("Client Y", None, BY).unwrap().id;
-        let a = system(&f, "USOS", "usos", Some(&w1));
+        let a = system(&f, "Alder", "alder", Some(&w1));
         let extra = system(&f, "Backups", "bkp", Some(&w1));
         let (h1, h2, h3) = (host(&f, "alder-dev.example.test", &a), host(&f, "alder-test.example.test", &a), host(&f, "birch.example.test", &a));
         f.registry.assign(&h1.id, &extra).unwrap();
@@ -570,7 +570,7 @@ mod tests {
             note(&f, &h.id, &a, text);
         }
         let h1 = f.registry.host(&h1.id).unwrap();
-        let db = f.beads.database(BeadsTarget::system(&a).unwrap(), "usos").unwrap();
+        let db = f.beads.database(BeadsTarget::system(&a).unwrap(), "alder").unwrap();
         let i1 = issue(&db, "patch alder-dev", &[&h1]);
         let i2 = issue(&db, "reboot alder-dev", &[&h1]);
         let i3 = issue(&db, "both machines", &[&h1, &h3]);
@@ -585,7 +585,7 @@ mod tests {
     fn hosts_move_to_a_new_system_with_the_same_name_and_prefix_in_another_workspace_and_take_their_notes_and_issues() {
         let w = world();
         let s = w.f.stores();
-        let new = NewSystem { name: "USOS".into(), prefix: "usos".into(), area: None, workspace: Some(w.w2.clone()) };
+        let new = NewSystem { name: "Alder".into(), prefix: "alder".into(), area: None, workspace: Some(w.w2.clone()) };
         let m = mv(&w.a, &[&w.h1, &w.h2], None, Some(new));
         let a = analyse(&s, &m).unwrap();
         assert!(a.problems.is_empty(), "{:?}", a.problems);
@@ -598,8 +598,8 @@ mod tests {
         assert!(done.created && done.moved.hosts == 2 && done.moved.notes == 3 && done.moved.issues.len() == 2, "{done:?}");
         // The registry: a new system in the other workspace, the hosts there; the third placement of h1 stays.
         let b = w.f.registry.system(&to).unwrap();
-        assert_eq!((b.name.as_str(), b.prefix.as_str()), ("USOS", "usos"));
-        assert_eq!(w.f.registry.system(&w.a).unwrap().prefix, "usos");
+        assert_eq!((b.name.as_str(), b.prefix.as_str()), ("Alder", "alder"));
+        assert_eq!(w.f.registry.system(&w.a).unwrap().prefix, "alder");
         let h1 = w.f.registry.host(&w.h1.id).unwrap();
         assert_eq!(h1.systems, vec![w.extra.clone(), to.clone()]);
         assert_eq!(w.f.registry.host(&w.h2.id).unwrap().systems, vec![to.clone()]);
@@ -626,9 +626,9 @@ mod tests {
     fn a_target_whose_workspace_uses_the_prefix_is_refused_and_nothing_changes() {
         let w = world();
         let s = w.f.stores();
-        // Into the workspace of the source (it uses "usos" itself), as a new system with that prefix.
+        // Into the workspace of the source (it uses "alder" itself), as a new system with that prefix.
         let w1 = w.f.registry.system(&w.a).unwrap().workspace.unwrap();
-        let new = NewSystem { name: "USOS two".into(), prefix: "usos".into(), area: None, workspace: Some(w1) };
+        let new = NewSystem { name: "Alder two".into(), prefix: "alder".into(), area: None, workspace: Some(w1) };
         let e = perform(&s, BY, &mv(&w.a, &[&w.h1], None, Some(new))).unwrap_err();
         assert_eq!(e.code, "registry_prefix_taken");
         assert_eq!(w.f.registry.host(&w.h1.id).unwrap().systems, vec![w.a.clone(), w.extra.clone()].into_iter().filter(|x| w.f.registry.host(&w.h1.id).unwrap().systems.contains(x)).collect::<Vec<_>>());

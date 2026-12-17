@@ -555,7 +555,7 @@ export const kbApi = {
   notes: (target: Target, system?: string) => invoke<NotesView>('kb_notes', { kind: target.kind, id: target.id, ...(system ? { system } : {}) }),
   /** Adds a note of the person. A note of a host that is in several systems names one of them (`system`). Errors:
    *  `kb_note_secret` (`data.rule`), `kb_note_system_required` (`data.systems`), `kb_note_not_in_system`, `kb_unknown_system`,
-   *  `kb_unknown_host`, `kb_invalid` (`data.detail`: empty, or longer than 4000 bytes). */
+   *  `kb_unknown_host`, `kb_invalid` (`data.detail`: empty, or larger than one synchronisation item holds, 200 000 bytes with its basis). */
   noteAdd: (target: Target, fields: NoteFields, system?: string | null) => invoke<Note>('kb_note_add', { kind: target.kind, id: target.id, ...(system ? { system } : {}), ...fields }),
   /** Changes a note of the person. Errors: `kb_note_changed` (`data.revision`: a newer version is stored), `kb_note_unknown`
    *  (deleted meanwhile), `kb_note_not_yours`, `kb_note_secret`, `kb_invalid`. */

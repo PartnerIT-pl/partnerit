@@ -1840,7 +1840,7 @@
       },
       "textNeeded": "Najpierw napisz notatkę.",
       "systemNeeded": "Wybierz system, do którego należy notatka.",
-      "tooLong": "Ta notatka jest za długa, limit to około 4000 znaków. Skróć ją albo podziel na dwie.",
+      "tooLong": "Ta notatka jest za długa, limit to około 200 000 znaków. Skróć ją albo podziel na dwie.",
       "save": "Zapisz notatkę",
       "cancel": "Anuluj",
       "changedElsewhere": "Ktoś w międzyczasie zmienił tę notatkę na innym urządzeniu. Teraz brzmi:",

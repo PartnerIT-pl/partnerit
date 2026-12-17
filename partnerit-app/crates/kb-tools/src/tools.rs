@@ -73,7 +73,7 @@ fn usize_arg(a: &Map<String, Value>, k: &str, max: usize) -> Result<Option<usize
         None | Some(Value::Null) => Ok(None),
         Some(v) => match v.as_u64() {
             Some(n) if n >= 1 && n as usize <= max => Ok(Some(n as usize)),
-            _ => Err(fail("usage", format!("`{k}` must be a whole number from 1 to {max}"))),
+            _ => Err(fail("usage", format!("`{k}` is {v}, and it must be a whole number from 1 to {max}, so that one result stays of a size that can be read. Nothing was run. Send a number in that range"))),
         },
     }
 }
@@ -332,7 +332,7 @@ impl KnowledgeLayer {
     }
 
     async fn tool_system(&self, ctx: CallContext, a: Map<String, Value>) -> Result<ToolOutput, ToolError> {
-        let max = usize_arg(&a, "max_bytes", 256 * 1024)?;
+        let max = usize_arg(&a, "max_bytes", MAX_RESULT_BYTES)?;
         let view = self.view(&ctx);
         let mut r = self.resolve_target(&ctx.conversation, &view, &a)?;
         // First the live check of its clusters, so that the digest and the document below show what it found.

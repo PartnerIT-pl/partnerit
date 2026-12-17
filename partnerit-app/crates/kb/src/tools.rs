@@ -116,7 +116,7 @@ pub fn kb_system<'a>(kb: &Kb, catalog: impl Into<Sight<'a>>, args: &KbSystemArgs
             end -= 1;
         }
         document.truncate(end);
-        document.push_str(&format!("\n…(document cut: the first {end} of {total} bytes are shown because `max_bytes` was {max}; the notes are at the end. Ask again with `max_bytes` of {total} or more to read the rest; kb_search finds one note or fact by its words)"));
+        document.push_str(&format!("\n…(document cut: the first {end} of {total} bytes are shown because `max_bytes` was {max}; the notes are at the end. Ask again with a larger `max_bytes` (a tool result holds at most 200000 bytes); for what is still missing name one host of the system, or find one note or fact by its words with kb_search)"));
     }
     Ok(KbSystemResult { document_id: target.document_id(), digest: kb.system_digest(&target, catalog, DEFAULT_DIGEST_BYTES)?, document, document_truncated })
 }

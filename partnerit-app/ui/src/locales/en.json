@@ -1840,7 +1840,7 @@
       },
       "textNeeded": "Write the note first.",
       "systemNeeded": "Choose the system this note belongs to.",
-      "tooLong": "This note is too long, about 4,000 characters at most. Shorten it or split it in two.",
+      "tooLong": "This note is too long, about 200,000 characters at most. Shorten it or split it in two.",
       "save": "Save note",
       "cancel": "Cancel",
       "changedElsewhere": "This note was changed on another device meanwhile. It now says:",

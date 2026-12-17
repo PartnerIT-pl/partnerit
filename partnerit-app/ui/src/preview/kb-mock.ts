@@ -88,7 +88,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
   let noteChangedShown = false
   const noteRefusal = (text: string) => {
     if (q.get('noteerr') === 'secret') fail('kb_note_secret', { rule: 'text.secret.github.token' })
-    if (!text.trim()) fail('kb_invalid', { detail: 'note text: must be 1 to 4000 bytes' })
+    if (!text.trim()) fail('kb_invalid', { detail: 'note text: must not be empty' })
   }
   const documents = { system: null, host: null, error: null }
 

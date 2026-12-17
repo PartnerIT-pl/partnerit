@@ -523,26 +523,26 @@ fn clones_that_cannot_be_told_apart_are_outside_and_a_clone_that_was_confirmed_i
 fn a_prefix_is_unique_within_a_workspace_not_in_the_registry() {
     let (_d, r) = registry();
     let (w1, w2) = (space(&r, "Client X", None), space(&r, "Client Y", None));
-    let first = system(&r, "usos", Some(&w1));
+    let first = system(&r, "alder", Some(&w1));
     // The same prefix in another workspace and in none is allowed; in the same workspace it is not.
-    let second = r.create_system("USOS", "usos", None, BY).unwrap();
+    let second = r.create_system("Alder", "alder", None, BY).unwrap();
     r.set_system_workspace(&second.id, Some(&w2)).unwrap();
-    assert!(matches!(r.create_system("USOS again", "usos", None, BY), Ok(_)), "no workspace is one place of its own");
-    assert!(matches!(r.create_system("USOS again", "usos", None, BY), Err(Error::DuplicatePrefix(_))));
+    assert!(matches!(r.create_system("Alder again", "alder", None, BY), Ok(_)), "no workspace is one place of its own");
+    assert!(matches!(r.create_system("Alder again", "alder", None, BY), Err(Error::DuplicatePrefix(_))));
     // A system cannot be moved into a workspace that uses its prefix, and nothing changes when it is refused.
-    let third = r.systems().into_iter().find(|s| s.prefix == "usos" && s.workspace.is_none()).unwrap();
+    let third = r.systems().into_iter().find(|s| s.prefix == "alder" && s.workspace.is_none()).unwrap();
     let before = r.last_change();
     match r.set_system_workspace(&third.id, Some(&w1)) {
-        Err(Error::PrefixUsed { system, name, .. }) => assert_eq!((system, name.as_str()), (first.clone(), "System usos")),
+        Err(Error::PrefixUsed { system, name, .. }) => assert_eq!((system, name.as_str()), (first.clone(), "System alder")),
         other => panic!("{other:?}"),
     }
     assert_eq!(r.last_change(), before);
     // A prefix edit is checked in the system's own workspace.
     let other = system(&r, "other", Some(&w2));
     let edit = |p: &str| SystemEdit { prefix: Some(p.into()), ..Default::default() };
-    r.edit_system(&other, &edit("usos")).unwrap_err();
+    r.edit_system(&other, &edit("alder")).unwrap_err();
     r.edit_system(&other, &edit("later")).unwrap();
-    assert!(matches!(r.edit_system(&other, &edit("usos")), Err(Error::DuplicatePrefix(_))), "the second workspace has usos already");
+    assert!(matches!(r.edit_system(&other, &edit("alder")), Err(Error::DuplicatePrefix(_))), "the second workspace has alder already");
 }
 
 #[test]
@@ -550,8 +550,8 @@ fn deleting_a_workspace_is_refused_when_its_content_would_meet_its_own_prefix_on
     let (_d, r) = registry();
     let top = space(&r, "Top", None);
     let child = space(&r, "Child", Some(&top));
-    let up = system(&r, "usos", Some(&top));
-    let down = system(&r, "usos", Some(&child));
+    let up = system(&r, "alder", Some(&top));
+    let down = system(&r, "alder", Some(&child));
     assert_ne!(up, down);
     let before = r.last_change();
     match r.delete_workspace(&child, BY, None) {
@@ -570,18 +570,18 @@ fn an_agent_names_a_prefix_that_the_scope_holds_twice_and_gets_both() {
     let (_d, r) = registry();
     let top = space(&r, "Top", None);
     let child = space(&r, "Child", Some(&top));
-    let (a, b) = (system(&r, "usos", Some(&top)), system(&r, "usos", Some(&child)));
+    let (a, b) = (system(&r, "alder", Some(&top)), system(&r, "alder", Some(&child)));
     let agents = AgentRegistry::new(Arc::new(r));
     let whole = agents.view(None, &[]);
-    let mut ids: Vec<String> = whole.find_systems("USOS").into_iter().map(|s| s.id).collect();
+    let mut ids: Vec<String> = whole.find_systems("Alder").into_iter().map(|s| s.id).collect();
     ids.sort();
     let mut want = vec![a.clone(), b.clone()];
     want.sort();
     assert_eq!(ids, want);
-    assert!(whole.find_system("usos").is_none(), "never the first of several");
+    assert!(whole.find_system("alder").is_none(), "never the first of several");
     assert_eq!(whole.find_system(&a).map(|s| s.id), Some(a.clone()), "the id names one");
     // An agent of the child workspace holds one of them, and learns nothing of the other.
     let inside = agents.view(Some(&child), &[]);
-    assert_eq!(inside.find_system("usos").map(|s| s.id), Some(b));
+    assert_eq!(inside.find_system("alder").map(|s| s.id), Some(b));
     assert_eq!(whole.workspace_name_of(&whole.find_systems(&a)[0]).as_deref(), Some("Top"));
 }
