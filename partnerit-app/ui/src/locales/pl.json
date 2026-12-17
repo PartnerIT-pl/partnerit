@@ -1382,8 +1382,8 @@
         "text": "PartnerIT pozwolił narzędziu agenta {tool} wysłać tekst"
       },
       "held": {
-        "command": "Gdy wykryto sekret, polecenie narzędzia {tool} czekało na Twoją zgodę",
-        "text": "Gdy wykryto sekret, tekst narzędzia {tool} czekał na Twoją zgodę"
+        "command": "Gdy wykryto sekret, na Twoją zgodę czekało polecenie narzędzia {tool}",
+        "text": "Gdy wykryto sekret, na Twoją zgodę czekał tekst narzędzia {tool}"
       },
       "refused": {
         "command": "PartnerIT nie pozwolił narzędziu {tool} wykonać polecenia",

@@ -1382,8 +1382,8 @@
         "text": "PartnerIT let the agent's own tool {tool} send the text"
       },
       "held": {
-        "command": "When the secret was found, the command of the tool {tool} was waiting for your approval",
-        "text": "When the secret was found, the text of the tool {tool} was waiting for your approval"
+        "command": "When the secret was found, your approval was pending for the command of the tool {tool}",
+        "text": "When the secret was found, your approval was pending for the text of the tool {tool}"
       },
       "refused": {
         "command": "PartnerIT did not let the tool {tool} run the command",
