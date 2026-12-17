@@ -180,7 +180,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-audit-dark.png">
-    <img alt="The Audit view, checked when it opened, with the filters Agent, Server and Time at the top. Each row says when, who and on which server, then what happened: a session opened on web-01.example.test, an agent stopped, clipboard text refused on win-01.example.test, and an approval not accepted because the session had changed, unfolded to show its fields" src="branding/screenshot-audit-light.png" width="720">
+    <img alt="The Audit view, checked when it opened, with the filters Agent, Server and Time at the top. Each row says when, who and, where it has one, on which server, then what happened: a session opened on web-01.example.test, an agent stopped, clipboard text refused on win-01.example.test, and an approval not accepted because the session had changed, unfolded to show its fields" src="branding/screenshot-audit-light.png" width="720">
   </picture>
 
 - **Agents remember the systems they work on.** Read-only collectors gather facts about each Linux host (over SSH)
@@ -191,7 +191,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-systems-dark.png">
-    <img alt="The Systems view: at the left the field Find and the systems Billing, Platform and Shop with their hosts, clusters and cloud accounts. Shop is shown: its hosts, each with its address and Connect, and its clusters and cloud accounts, prod-eu with the namespaces shop and checkout, marked Production and working, and shop-aws with the region eu-west-1, whose login has expired; then its notes and its generated document" src="branding/screenshot-systems-light.png" width="720">
+    <img alt="The Systems view: at the left the field Find and the systems Billing, Platform and Shop with their hosts, clusters and cloud accounts. Shop is shown: its prefix and its system group retail, its hosts, each with its address and Connect, and its clusters and cloud accounts, prod-eu with the namespaces shop and checkout, marked Production and working, and shop-aws with the region eu-west-1, whose login has expired; then the first of its 8 open issues, with Show in Issues and New issue" src="branding/screenshot-systems-light.png" width="720">
   </picture>
 
 - **A server for the team (optional).** Sign-in with password and TOTP, roles (`admin`, `manager`, `operator`), and
@@ -808,6 +808,11 @@ edit, comment, close (with a reason) and reopen it. What an agent created is mar
 shown as plain text, because an agent may have written it: no links, no images. **Give to an agent…** opens Start agent with
 the issue, which becomes the agent's first task. The page of a system and of a host in Systems lists its open issues and
 starts a new one with the system and the host filled in. Dependencies between issues can be read there, not changed.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-issues-dark.png">
+  <img alt="The Issues view with the workspace Production chosen in the switch of the top bar; a line says that only Client Aurora / Production is shown and that 4 open issues are outside it, with Show all. At the left the 8 open issues of Shop with their priorities and, where they are about one, their host. At the right the first one, shop-12, an expiring certificate on web01.example.test that Claude Code reported: Ready, critical, with the buttons Give to an agent, Edit and Close issue, its description, when it is done, the issue that waits for it and the start of its comments" src="branding/screenshot-issues-light.png" width="720">
+</picture>
 
 An issue can be about one host of its system: the agent names the host when it creates or updates the issue (`bd` with
 `host`), the issue gets the label `host:<short id>`, and lists can be filtered by it. The host must be in that system. The

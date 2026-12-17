@@ -8,6 +8,7 @@
 //   issuelook=overview|tree|ready|open|all          the look
 //   issuefilter=<key>:<value>,...                   filters set (target:shop, host:web01, state, type, priority, text)
 //   issuesel=<id>         the issue shown (e.g. shop-12)
+//   issuemarkup=0         its description without the sentence that shows markup stays text (the README's picture)
 //   issuedialog=new|new-errors|new-kept|new-secret|edit|close|close-error|close-blocked|inside|give
 import { nextTick } from 'vue'
 import { emit } from './emit'
@@ -59,6 +60,7 @@ export function issuesPreview(q: URLSearchParams) {
   const mode = q.get('issues')
   const all: Seed[] = mode === 'empty' ? [] : structuredClone(seeds)
   if (mode === 'many') for (let i = 0; i < 400; i++) all.push({ db: i % 3 ? SHOP : BILLING, id: `${i % 3 ? 'shop' : 'bill'}-${100 + i}`, title: `Check the finding number ${i + 1} of the last security scan`, priority: 2 + (i % 3), created_by: i % 2 ? CLAUDE : ALICE, created_at: ago(i) })
+  if (q.get('issuemarkup') === '0') for (const s of all) s.description = s.description?.replace(/\n\n<b>Not markup<\/b>.*$/, '') ?? null
   let revision = 1
   let comments = 10
 

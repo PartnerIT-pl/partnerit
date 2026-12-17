@@ -7,6 +7,8 @@
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs [--only <substring>] [--keys <substring>] [--no-shots] [--no-keys]
 //   (--only keeps the screenshots whose name contains the text, or one of several separated by
 //   commas, --keys the groups of keyboard checks whose title does; a text that matches no group is a failure)
+//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --readme [--only <substring>]
+//   (takes the pictures of the README again, README_PICTURES below, light and dark, straight into branding/)
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced]
 // Writes PNG files to partnerit-app/tmp/ui-preview/ (git-ignored).
 //
@@ -17,7 +19,7 @@
 // violation of it on any page is a `FAIL: csp:` line. A page that does not mount after one retry is a `FAIL: open:`
 // line, and the run goes on with the next page. The script exits 1 when a keyboard check fails, the layout check finds
 // something, a page did not open or the policy was violated.
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -25,8 +27,10 @@ import { join } from 'node:path'
 
 const ui = new URL('..', import.meta.url).pathname
 const out = join(ui, '..', 'tmp', 'ui-preview')
+const branding = join(ui, '..', '..', 'branding')
 const args = process.argv.slice(2)
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null
+const readme = args.includes('--readme')
 const onlyKeys = args.includes('--keys') ? args[args.indexOf('--keys') + 1] : null
 /** A port nobody listens on now: the system picks it for a moment's listener, which closes before Vite binds it. */
 async function freePort() {
@@ -213,9 +217,9 @@ async function openOrReport(name, query) {
 }
 
 const files = []
-async function shot(name) {
-  const { data } = await page('Page.captureScreenshot', { format: 'png' })
-  writeFileSync(join(out, `${name}.png`), Buffer.from(data, 'base64'))
+async function shot(name, dir = out, clip) {
+  const { data } = await page('Page.captureScreenshot', { format: 'png', ...(clip ? { clip: { ...clip, scale: 1 } } : {}) })
+  writeFileSync(join(dir, `${name}.png`), Buffer.from(data, 'base64'))
   files.push(`${name}.png`)
 }
 
@@ -740,10 +744,11 @@ const VIEWS = [
   ['hold-ended-many', 'toast=ended-many&tab=1'],
   ['approvals-shell', 'panel=approvals&holds=shell'],
   ['approvals-other-tab', 'panel=approvals&tab=1'],
-  // The pictures of the README (branding/screenshot-agent-approval-*.png) are this view.
+  // Views that only the README shows (README_PICTURES); in readme-sessions the first row has its details unfolded.
   ['readme-agent-approval', 'panel=approvals&tab=2'],
-  // And this one (branding/screenshot-sessions-*.png): the first row with its details unfolded.
   ['readme-sessions', 'panel=sessions&tab=1&rowdetails=ssh-1'],
+  ['readme-rdp', 'desktop=agent&panel=sessions'],
+  ['readme-issues', 'view=issues&issuelook=open&issuesel=shop-12&issuemarkup=0&ws=tree&wssel=prod'],
   ['toast-incident', 'toast=incident'],
   ['toast-sync', 'toast=sync'],
   ['toast-notice', 'toast=notice'],
@@ -1174,6 +1179,28 @@ const VIEWS = [
   ['ws-ask-agent', 'ws=tree&view=kb&kbsel=mail01&ask=mail01'],
   ['ws-sessions', 'ws=tree&wssel=internal&panel=sessions'],
 ]
+// The pictures of the window in the README: branding/screenshot-<name>-{light,dark}.png is this view at 1280x800,
+// or, for the steps of the wizard, the part of it around the wizard (clip; height is the window's when 800 is too low),
+// reduced to 256 colours by ImageMagick. --readme takes them all again. The server's pages have their own script (partnerit-server/scripts/screenshots.mjs).
+const README_PICTURES = {
+  'agent-approval': 'readme-agent-approval',
+  sessions: 'readme-sessions',
+  audit: 'audit',
+  systems: 'kt-system',
+  issues: 'readme-issues',
+  incidents: 'incidents-all',
+  rdp: 'readme-rdp',
+  browser: 'web-page-agent',
+  'core-install-question': 'install-question',
+  'core-install-sudo': 'install-sudo',
+  'core-install-uac': 'install-rdp-uac-consent',
+}
+const README_CLIP = {
+  'core-install-question': { x: 160, y: 0, width: 960, height: 800 },
+  'core-install-sudo': { x: 160, y: 92, width: 960, height: 770 },
+  'core-install-uac': { x: 336, y: 0, width: 608, height: 800 },
+}
+const README_HEIGHT = { 'core-install-sudo': 900 }
 const VARIANTS = [
   ['light', { dark: false }, ''],
   ['dark', { dark: true }, ''],
@@ -1214,16 +1241,19 @@ const DIALOG = /(^|&)(dialog|connect|connectaddr|ask|picker|hostdialog|report|kb
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
     await setup(opts)
+    if (readme && variant !== 'light' && variant !== 'dark') continue
     for (const [view, query] of VIEWS) {
+      const picture = readme ? Object.keys(README_PICTURES).find((name) => README_PICTURES[name] === view) : null
+      if (readme && !picture) continue
       if (variant === 'wide' && !WIDE.has(view)) continue
       // The common full screen, for the views that list records and the screens of cores.
       if (variant.startsWith('hd') && !/^(audit|incidents|cores-list$|core-setup-ssh$|install-plan$|kb-multi-host$|kt-system$|kt-cluster$)/.test(view)) continue
       if (/1440|1920/.test(variant) && !BAR.test(view)) continue
       if (/1200|960/.test(variant) && !MIDDLE.test(view)) continue
       if (variant.endsWith('text200-narrow') && !CRAMPED.has(view) && !DIALOG.test(query) && !MIDDLE.test(view)) continue
-      const name = `${view}--${variant}`
+      const name = readme ? `screenshot-${picture}-${variant}` : `${view}--${variant}`
       if (only && !only.split(',').some((part) => name.includes(part))) continue
-      const tall = opts.width ? undefined : TALL[view]
+      const tall = readme ? README_HEIGHT[picture] : opts.width ? undefined : TALL[view]
       await setup(tall ? { ...opts, height: tall * (opts.scale ?? 1) } : opts)
       if (!(await openOrReport(name, query + extra))) continue
       // Only the view named 'audit' unfolds a record; 'audit-failed' shows the filtered list whole.
@@ -1322,7 +1352,8 @@ if (!args.includes('--no-shots')) {
         await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings-toggle]')?.click()`)
         await sleep(200)
       }
-      await shot(name)
+      await shot(name, readme ? branding : out, README_CLIP[picture])
+      if (README_CLIP[picture]) execFileSync('magick', [join(branding, `${name}.png`), '-strip', '-colors', '256', `PNG8:${join(branding, `${name}.png`)}`])
       await lint(name)
     }
   }
@@ -1350,6 +1381,7 @@ if (!args.includes('--no-shots')) {
   THEME_SHOTS.push(['theme-gruvbox-settings--forced', 'dialog=settings&theme=gruvbox', { forced: true, dark: true }])
   THEME_SHOTS.push(['theme-rose-pine-settings--pl', 'dialog=settings&theme=rose-pine&lang=pl', {}])
   for (const [name, query, opts] of THEME_SHOTS) {
+    if (readme) break
     if (only && !name.includes(only)) continue
     await setup(opts)
     if (!(await openOrReport(name, query))) continue
@@ -1361,7 +1393,7 @@ if (!args.includes('--no-shots')) {
     await shot(name)
     await lint(name)
   }
-  console.log(`screenshots: ${files.length} file(s) in ${out}`)
+  console.log(`screenshots: ${files.length} file(s) in ${readme ? branding : out}`)
   for (const [finding, where] of lintSeen) console.log(`LINT: ${finding} [${where.length}: ${where.slice(0, 6).join(', ')}${where.length > 6 ? ', …' : ''}]`)
   if (openFailures.length) console.log(`open: ${openFailures.length} page(s) did not open`)
   console.log(lintFindings ? `layout: ${lintSeen.size} kind(s) of finding in ${lintFindings} place(s)` : `layout: nothing found in ${files.length} page(s)`)
@@ -4569,7 +4601,8 @@ async function keyChecks(mode, extra) {
 // 2026-12-09): it has native dialogs with closedby, popovers and anchor positioning, but no focusgroup, no hint
 // popovers, no interest invokers and no ariaNotify. That mix is neither "everything" nor "nothing", so it is checked too.
 const LINUX_WEBVIEW_LACKS = 'ariaNotify,focusgroup,interestFor,popoverHint'
-if (!args.includes('--no-keys')) {
+const keys = !readme && !args.includes('--no-keys')
+if (keys) {
   await keyChecks('enhanced', '')
   await keyChecks('fallback', '&fallback=1')
   await keyChecks('as the Linux WebView', `&missing=${LINUX_WEBVIEW_LACKS}`)
@@ -4582,9 +4615,9 @@ for (const [v, where] of cspSeen) console.log(`FAIL: csp: ${v} [${where.length} 
 console.log(cspSeen.size ? `csp: ${cspSeen.size} kind(s) of violation` : `csp: no violation of the window's style policy (${policy})`)
 ws.close()
 cleanup()
-if (!args.includes('--no-keys') && !groupsRun) {
+if (keys && !groupsRun) {
   console.log(`keys: no group's title contains "${onlyKeys}"`)
   keyFailures++
 }
-if (!args.includes('--no-keys')) console.log(keyFailures ? `keys: ${keyFailures} failure(s)` : `keys: all checks passed (${groupsRun} groups run)`)
+if (keys) console.log(keyFailures ? `keys: ${keyFailures} failure(s)` : `keys: all checks passed (${groupsRun} groups run)`)
 process.exit(keyFailures || lintFindings || cspSeen.size || openFailures.length ? 1 : 0)
