@@ -444,6 +444,57 @@ details.kb-collector-groups > .kb-collectors {
   border-block-start: var(--border-width) solid var(--border);
 }
 
+/* The box that chooses a host: the target is as high as the row. */
+.kb-member-pick {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: var(--target-size);
+  min-block-size: var(--target-size);
+}
+
+/* What is done to the chosen hosts: under the list, and in view while the list is longer than the page. */
+.kb-members-chosen {
+  position: sticky;
+  inset-block-end: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  align-items: center;
+  padding: var(--space-2);
+  border-block-end: var(--border-width) solid var(--border);
+  background: var(--surface);
+}
+
+/* What a move takes along and what it leaves: plain lists under small headings. */
+.host-move-effect {
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.host-move-effect h3 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.host-move-effect ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.host-move-effect .host-move-ids {
+  padding-inline-start: 0;
+  list-style: none;
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.host-move-ids > li {
+  overflow-wrap: anywhere;
+}
+
 .kb-placement-name {
   display: inline-flex;
   flex: 1 1 12rem;

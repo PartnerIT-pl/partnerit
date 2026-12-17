@@ -790,7 +790,7 @@ PartnerIT starts without any system. A host gets into the registry in three ways
 records it by the fingerprint of its SSH host key (or RDP certificate) and announces it with a notification and a count
 on Systems, never with a dialog that interrupts work. In the Systems view (Ctrl+Shift+K) you name a new system (name,
 issue prefix, and optionally a system group: systems of one group share a description and an issue database), assign the host to an existing one, attach it to a system another station already named, or decide
-later. After an attach the window reports what it took from the server, what was refused and which secrets were replaced. Hosts that share a host key under different names (copies of one image) stay separate and are marked as clones. When a session shows a machine with the key of a known host but another name, with a key that several hosts share, or with a new key at a known address, PartnerIT asks "Is this the same machine?" on the session's card in the Sessions panel and on the host's page, with what the session shows beside what is known. Until you answer, nothing is recorded for the session and agents of a workspace cannot use the machine. A clone that also kept its name looks like one host with several addresses: "An address is another machine…" in the host's menu makes it a host of its own. A prefix is unique within its workspace.
+later. After an attach the window reports what it took from the server, what was refused and which secrets were replaced. Hosts that share a host key under different names (copies of one image) stay separate and are marked as clones. When a session shows a machine with the key of a known host but another name, with a key that several hosts share, or with a new key at a known address, PartnerIT asks "Is this the same machine?" on the session's card in the Sessions panel and on the host's page, with what the session shows beside what is known. Until you answer, nothing is recorded for the session and agents of a workspace cannot use the machine. A clone that also kept its name looks like one host with several addresses: "An address is another machine…" in the host's menu makes it a host of its own. A prefix is unique within its workspace: the same name and prefix may be used again in another one. The window and the server's pages then show the workspace beside a system that shares its name.
 A Windows machine reached over both SSH and RDP is joined into one host when its collector reads the machine's own SSH
 host keys (in progress: not run on a real Windows host).
 
@@ -799,7 +799,8 @@ they help, the name to show, the name the machine reports and the system. Nothin
 system without a host. When a similar system or host exists, the form names it and you choose: open the existing one,
 or add another. A host added by its address alone can be told from another one at the same address only by its machine
 name, so the form then asks for one. Both can be edited later from the menu on their page. The prefix of a system can
-change while it has no issue database; the address and the machine name of a host can change until a connection has
+change too: its issues then get new identifiers, the form says so before you save, and the old identifiers still lead to
+them. The address and the machine name of a host can change until a connection has
 identified it.
 
 The third way needs no connection either: an agent that finds a system or a host (in an inventory, a configuration, a
@@ -847,6 +848,13 @@ document and the facts, and at the end **Manage** with the host's systems, the c
 that fit its operating system; the rest are under "Other systems") and the history. You can write notes of your own there,
 and change or delete them; everybody else's notes are read-only. A note that holds a secret is refused. When the note
 was changed on another device meanwhile, you see that version before you choose which one stays.
+
+**Move to a system…** in the menu of a host's page moves the host to another system, one that exists or a new one made in
+the same step, for example one with the same name and prefix in another workspace. To move several, choose them with the
+boxes in the list of a system's hosts. Everything collected about the hosts goes with them, also the notes and the issues
+that are only about them; under another prefix the issues get new identifiers, and the old ones still lead to them. An issue that also names a
+host that stays, stays. Before the move you see what goes, what stays and why, which links between issues are cut, and
+which running agents gain or lose access. A move that was interrupted is completed when the core starts next.
 
 **Delete host…** in the menu of a host's page shows first what goes: its entry, its facts, ways in and notes. You type
 the host's name to confirm. Issues about it stay, without its name, and so do the audit log and the trusted SSH keys. While
@@ -902,6 +910,8 @@ system or a host) the window shows nothing else of them.
   workspace. The number on Incidents counts every open one.
 - **A host** is in each workspace of its systems; a host without a system has a workspace of its own. Moving a system, or a
   host that is in no system (the menu of its page), says first which running agents gain or lose it.
+- **Equal names.** Two systems may have the same name and prefix in different workspaces, so their issues can have equal
+  identifiers. Lists, choices and issues then name the system with its workspace.
 - **Deleting** a workspace deletes nothing in it: its content moves one level up, and you see first what that is.
 - **An agent** is started in a workspace or in none; the choice, offered in Start agent, stays for its whole life. Start agent
   proposes the workspace of the switch, or of the issue's system when you give the agent an issue. Its tools give it

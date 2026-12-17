@@ -15,6 +15,7 @@ import { hostName } from '../registry'
 import { systemInScope } from '../workspace-scope'
 import { showRefusal } from '../scroll-ends'
 import FormField from './ui/FormField.vue'
+import { systemWords } from '../system-place'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -162,7 +163,7 @@ function reveal(made: IssueDetail): void {
             <span class="select-wrap">
               <select id="issue-form-target" v-model="f.target" class="input" name="issue-target" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="issue-form-target">
                 <option value="" disabled>{{ t('issues.form.choose') }}</option>
-                <option v-for="s in kb.systems" :key="s.id" :value="`system:${s.id}`">{{ s.name }}</option>
+                <option v-for="s in kb.systems" :key="s.id" :value="`system:${s.id}`">{{ systemWords(t, s) }}</option>
                 <option v-for="g in groups" :key="g" :value="`group:${g}`">{{ t('issues.target.group', { name: g }) }}</option>
                 <option value="general">{{ t('issues.target.general') }}</option>
               </select>

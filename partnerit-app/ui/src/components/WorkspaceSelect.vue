@@ -15,12 +15,15 @@ defineProps<{
   /** Workspaces that cannot be chosen: a workspace cannot stand inside itself. */
   without?: Set<string>
   testid: string
+  /** Nothing is chosen yet: the words that ask for it, and the value that stands for it. */
+  choose?: { value: string; text: string }
 }>()
 </script>
 
 <template>
   <span class="select-wrap">
     <select :id="id" v-model="model" class="input" :name="id" :aria-describedby="describedby" :aria-invalid="invalid" :data-testid="testid" v-bind="$attrs">
+      <option v-if="choose" :value="choose.value" disabled>{{ choose.text }}</option>
       <option value="">{{ none }}</option>
       <option v-for="w in tree.filter((x) => !without?.has(x.id))" :key="w.id" :value="w.id">{{ pathText(w) }}</option>
     </select>

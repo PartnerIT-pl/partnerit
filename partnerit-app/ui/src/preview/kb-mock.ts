@@ -31,6 +31,9 @@
 //   kbdelete=open|typed|wrong|done|missing|busy   with a system shown (kbsel=shop): "Delete system…" pressed; the
 //                         name typed; a wrong name typed and Delete pressed; the system deleted; deleted elsewhere
 //                         meanwhile; an issue command of the core runs on the system's issue database
+//   kbtwin=1              a second system Shop with the prefix shop, with ws=tree in Client Aurora / Test
+//   kbmove=one|many|new|taken   with kbsel=web01 or shop: "Move to a system…" of the host, of two chosen hosts, to a new
+//                         system in another workspace, to a new one whose prefix is used there; moveerr=unfinished|failed
 //   hostsession=1         an open session to every host: its deletion is refused
 //   report=plain|secrets  with host=known: the first candidate attached and its report shown (with secrets: the
 //                         imported description held secrets, and some fields differ)
@@ -42,6 +45,8 @@ import { kb, selectTarget, type KbTab } from '../kb'
 import { pressInRowMenu } from '../selftest-menu'
 import { showView } from '../panels'
 import * as K from './kb-fixtures'
+import { agents } from './fixtures'
+import { INTERNAL, PROD, TEST } from './workspaces-mock'
 
 /** `clouds`: the clusters and cloud accounts (targets-mock.ts), which the registry lists among the hosts. */
 export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hosts: () => HostRow[]; systems: Omit<SystemRow, 'hosts'>[] }) {
@@ -60,6 +65,13 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
     systems = [...systems, K.addedSystem]
     hosts = [...hosts, K.addedHost]
   }
+  if (q.get('kbtwin')) {
+    systems = [...systems, K.twin]
+    hosts = [...hosts, K.twinHost]
+  }
+  /** The workspace of a system: its own when the preview made it there, else that of the tree of workspaces-mock.ts. */
+  const workspaceOf = (s: Omit<SystemRow, 'hosts'>) => (q.get('ws') ? (s.workspace ?? { [K.SHOP]: PROD, [K.BILLING]: INTERNAL, [K.TWIN]: TEST }[s.id] ?? null) : null)
+  const prefixUser = (prefix: unknown, workspace: string | null, but?: string) => systems.find((s) => s.id !== but && s.prefix === prefix && workspaceOf(s) === workspace)
   const hostState = q.get('host')
   let created = 0
 
@@ -160,7 +172,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         const close = systems.filter((s) => s.name.toLowerCase() === name.toLowerCase())
         if (!name) fail('registry_invalid', { field: 'system name', detail: 'system name is not valid: must not be empty' })
         if (close.length && !args.another) return { value: { state: 'similar', systems: close } }
-        if (systems.some((s) => s.prefix === args.prefix)) fail('registry_prefix_taken', { prefix: args.prefix })
+        if (prefixUser(args.prefix, null)) fail('registry_prefix_taken', { prefix: args.prefix })
         const system = { id: `7b8c9d0e-0000-4000-8000-0000000000${String(++created).padStart(2, '0')}`, name, prefix: String(args.prefix), area: (args.area as string | null) || null, created_at: new Date().toISOString(), created_by: 'alice' }
         systems = [...systems, system]
         changed()
@@ -170,17 +182,48 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         const system = systems.find((s) => s.id === args.system) ?? fail('system_not_found')!
         // The fixtures' systems have issues; one made in the preview has none.
         const issues = system.id === K.SHOP || system.id === K.BILLING
-        return { value: { system, prefix_editable: !issues, prefix_reason: issues ? 'issues' : null, issues_prefix: issues ? system.prefix : null } }
+        const unknown = q.get('prefixunknown') === '1'
+        return { value: { system, prefix_editable: !unknown, prefix_reason: unknown ? 'unknown' : null, issues_prefix: issues ? system.prefix : null, issues_follow: issues && !unknown } }
       }
       case 'registry_system_update': {
         const s = systems.find((x) => x.id === args.system) ?? fail('system_not_found')!
         const prefix = (args.prefix as string | undefined) ?? s.prefix
-        if (prefix !== s.prefix && (s.id === K.SHOP || s.id === K.BILLING)) fail('system_prefix_fixed', { reason: 'issues', issues_prefix: s.prefix })
-        if (systems.some((x) => x.id !== s.id && x.prefix === prefix)) fail('registry_prefix_taken', { prefix })
+        if (prefixUser(prefix, workspaceOf(s), s.id)) fail('registry_prefix_taken', { prefix })
         const system = { ...s, name: (args.name as string | undefined) ?? s.name, prefix, area: args.area === undefined ? s.area : (args.area as string) || null }
         systems = systems.map((x) => (x.id === s.id ? system : x))
         changed()
-        return { value: { system, document_error: null } }
+        return { value: { system, document_error: null, issues_renamed: prefix !== s.prefix && (s.id === K.SHOP || s.id === K.BILLING) ? 9 : 0 } }
+      }
+      case 'host_move_preview':
+      case 'host_move': {
+        const ids = args.hostIds as string[]
+        const made = args.new as { name: string; prefix: string; workspace: string | null } | undefined
+        const from = systems.find((s) => s.id === args.from) ?? fail('system_not_found')!
+        const to = made ? null : (systems.find((s) => s.id === args.to) ?? fail('system_not_found')!)
+        const used = made && prefixUser(made.prefix, made.workspace)
+        const problems = [...(used ? ['prefix_used'] : []), ...(made?.prefix === 'retail' ? ['prefix_unavailable'] : [])]
+        const prefix = made?.prefix ?? to!.prefix
+        const web = ids.includes(K.WEB01)
+        const issue = (n: number, title: string, status = 'open') => ({ id: `${from.prefix}-${n}`, title, status, new_id: `${prefix}-${n}`, staying_hosts: [] as string[] })
+        const moving = web ? [issue(12, 'The certificate of shop.example.test expires in nine days'), issue(14, 'Log rotation does not compress the old files'), issue(21, 'Check the new firewall rule after the next deployment'), issue(22, 'nginx logs a warning about a duplicate server name'), issue(25, 'Describe how the static files are built'), issue(26, 'Remove the old TLS settings', 'closed'), issue(27, 'Compare the kernel settings with the other web hosts')] : []
+        const staying = web && !ids.includes(K.DB01) ? [{ ...issue(31, 'The shop loses its database connection at night'), new_id: null, staying_hosts: [findHost(K.DB01)!.short_id] }] : []
+        if (cmd === 'host_move_preview')
+          return {
+            value: {
+              from, to_name: made?.name ?? to!.name, to_prefix: prefix, to_id: to?.id ?? null, to_exists: Boolean(to),
+              hosts: ids.map((id) => { const h = findHost(id)!; return { host_id: id, short_id: h.short_id, name: h.given_name ?? h.machine_name, notes: id === K.WEB01 ? 4 : 1, other_systems: h.system_ids.filter((s) => s !== from.id).map((s) => systems.find((x) => x.id === s)?.name ?? s) } }),
+              notes: ids.reduce((n, id) => n + (id === K.WEB01 ? 4 : 1), 0), issues_moving: moving, issues_staying: staying, links_cut: web ? [[`${from.prefix}-31`, `${from.prefix}-12`]] : [],
+              agents_losing_access: q.get('ws') === 'tree' ? agents.filter((a) => !a.ended).slice(0, 1).map((a) => ({ terminal: a.terminal, cli: a.cli })) : [], agents_gaining_access: [],
+              problems, prefix_used_by: used ? used.id : null, can_move: !problems.length,
+            },
+          }
+        if (problems.length) fail('registry_prefix_taken', { held_by: used?.id, problems })
+        if (q.get('moveerr')) fail('host_move_failed', { detail: 'the copy of the issues could not be checked', unfinished: q.get('moveerr') === 'unfinished' })
+        const target = to ?? { id: `7b8c9d0e-0000-4000-8000-0000000000${String(++created).padStart(2, '0')}`, name: made!.name, prefix, area: null, created_at: new Date().toISOString(), created_by: 'alice', workspace: made!.workspace }
+        if (!to) systems = [...systems, target]
+        hosts = hosts.map((h) => (ids.includes(h.host_id) ? { ...h, system_ids: [...h.system_ids.filter((s) => s !== from.id && s !== target.id), target.id] } : h))
+        changed()
+        return { value: new Promise((res) => setTimeout(() => res({ moved: { hosts: ids.length, notes: web ? 4 : ids.length, issues: moving.map((i) => ({ old: i.id, new: i.new_id })) }, to: target, created: !to, document_error: null }), 250)) }
       }
       case 'registry_host_add': {
         const at = `${args.address}:${args.port}`
@@ -396,6 +439,28 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         if (form.endsWith('-similar') || ['host-added', 'host-name', 'host-empty'].includes(form)) {
           el(form.startsWith('system') ? 'system-form-save' : 'host-form-save')?.click()
           await until(() => el('system-form-similar') || el('host-form-similar') || el('host-form-address-error') || el('kb-status'))
+        }
+      }
+      const move = q.get('kbmove')
+      if (move) {
+        if (q.get('kbsel') === 'shop') {
+          const boxes = [...document.querySelectorAll<HTMLInputElement>('[data-testid=kb-member-pick]')].slice(0, move === 'many' || move === 'picked' ? 2 : 1)
+          for (const box of boxes) {
+            box.click()
+            await nextTick()
+          }
+          if (move !== 'picked') el('kb-members-move')?.click()
+        } else pressInMenu('kb-host-move')
+        if (move !== 'picked') await until(() => el('host-move'))
+        if (move === 'new' || move === 'taken') {
+          el('host-move-new')?.click()
+          await nextTick()
+          put('host-move-workspace', move === 'taken' ? PROD : TEST)
+        } else if (move !== 'picked') put('host-move-system', q.get('kbtwin') ? K.TWIN : K.BILLING)
+        if (move !== 'picked') await until(() => el('host-move-hosts'))
+        if (q.get('moveerr')) {
+          el('host-move-ok')?.click()
+          await until(() => el('host-move-unfinished') || el('host-move-problem'))
         }
       }
       const hostDel = q.get('kbhostdel')

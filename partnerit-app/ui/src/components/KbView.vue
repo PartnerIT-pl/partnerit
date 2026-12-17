@@ -67,6 +67,9 @@ import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import HostAddressSplit from './HostAddressSplit.vue'
+import HostMove from './HostMove.vue'
+import type { HostMoved } from '../host-move'
+import { systemWords, workspaceOfSystem } from '../system-place'
 import HostQuestion from './HostQuestion.vue'
 import { hostQuestionKey, hostQuestionsAbout } from '../host-questions'
 import RowMenu, { type RowAction } from './ui/RowMenu.vue'
@@ -228,7 +231,7 @@ const actions = computed<RowAction[]>(() => {
   return [
     { label: t('kb.host.edit'), icon: 'sliders', testid: 'kb-host-edit', dialog: true, run: () => openKbDialog({ kind: 'host-form', host, systemId: null }) },
     { label: t(host.system_ids.length ? 'kb.detail.add' : 'kb.detail.choose'), icon: 'layers', testid: 'kb-host-place', dialog: true, run: () => openHostDialog(host) },
-    ...(host.system_ids.length ? [] : moveAction({ host })),
+    ...(host.system_ids.length ? [{ label: t('hostMove.open'), icon: 'arrowRight' as const, testid: 'kb-host-move', dialog: true, run: () => openKbDialog({ kind: 'host-move', hosts: [host], from: kb.via && host.system_ids.includes(kb.via) ? kb.via : host.system_ids[0]! }) }] : moveAction({ host })),
     ...(host.addresses.length > 1 ? [{ label: t('addressSplit.open'), icon: 'copy' as const, testid: 'kb-address-split', dialog: true, run: () => openKbDialog({ kind: 'address-split', host }) }] : []),
     { label: t('kb.hostDelete.open'), icon: 'trash', testid: 'kb-host-delete', dialog: true, apart: true, run: () => openKbDialog({ kind: 'host-delete', host }) },
   ]
@@ -237,9 +240,9 @@ const actions = computed<RowAction[]>(() => {
 const later = (yes: boolean) => (yes ? ` ${t('kb.detail.documentsLater')}` : '')
 
 /** A system or a host was written down or changed: it is shown, and its page says what happened. */
-function systemSaved(system: SystemHead, added: boolean, documentLater: boolean): void {
+function systemSaved(system: SystemHead, added: boolean, documentLater: boolean, renamed = 0): void {
   follow({ kind: 'system', id: system.id })
-  kb.status = { tone: 'info', text: t(added ? 'kb.system.added' : 'kb.system.changed', { name: system.name }) + later(documentLater) }
+  kb.status = { tone: 'info', text: t(added ? 'kb.system.added' : 'kb.system.changed', { name: system.name }) + (renamed ? ` ${t('kb.system.renamed', { n: renamed })}` : '') + later(documentLater) }
 }
 function hostSaved(host: HostRow, added: boolean, documentLater: boolean): void {
   follow({ kind: 'host', id: host.host_id })
@@ -296,6 +299,15 @@ async function systemDeleted(r: SystemDeleted): Promise<void> {
   if (what) parts.push(t(`kb.delete.${what}`))
   notify({ key: `system-deleted-${r.system}`, tone: 'info', icon: 'check', title: t('kb.delete.done', { name }), text: parts.join(' ') || undefined, timeout: 12000, testid: 'toast-system-deleted' })
   await toList()
+}
+
+/** The hosts are in another system now: its page is shown, with one sentence about what went there. */
+async function hostsMoved(done: HostMoved): Promise<void> {
+  closeKbDialog()
+  await reloadKb()
+  follow({ kind: 'system', id: done.to.id })
+  const place = workspaceOfSystem(t, done.to.id)
+  kb.status = { tone: 'info', text: t('hostMove.done', { system: place ? `${done.to.name} (${place})` : done.to.name, hosts: done.moved.hosts, notes: done.moved.notes, issues: done.moved.issues.length }) + later(Boolean(done.document_error)) }
 }
 
 /** The address is a host of its own now: its page is shown, since it has a name and a system to get. */
@@ -479,7 +491,7 @@ watch(() => kb.unassigned, pruneWaiting)
             <template v-if="selHost">
               <span v-if="hostSystems.length" class="kb-ident-systems">
                 <span class="muted">{{ t('kb.detail.in') }}</span>
-                <span v-for="p in hostSystems" :key="p.id"><button type="button" class="btn-link" data-testid="kb-host-system-link" :data-system="p.id" @click="follow({ kind: 'system', id: p.id })">{{ p.name }}</button></span>
+                <span v-for="p in hostSystems" :key="p.id"><button type="button" class="btn-link" data-testid="kb-host-system-link" :data-system="p.id" @click="follow({ kind: 'system', id: p.id })">{{ systemWords(t, p) }}</button></span>
               </span>
             </template>
           </p>
@@ -568,6 +580,7 @@ watch(() => kb.unassigned, pruneWaiting)
     <SystemDeleteConfirm v-else-if="d.kind === 'system-delete'" :system="d.system" @cancel="closeKbDialog()" @deleted="systemDeleted" />
     <HostDelete v-else-if="d.kind === 'host-delete'" :host="d.host" @cancel="closeKbDialog()" @deleted="hostDeleted" />
     <HostAddressSplit v-else-if="d.kind === 'address-split'" :host="d.host" @cancel="closeKbDialog()" @split="addressSplit" />
+    <HostMove v-else-if="d.kind === 'host-move'" :hosts="d.hosts" :from="d.from" @cancel="closeKbDialog()" @moved="hostsMoved" @unfinished="reloadKb()" />
     <TargetLink v-else-if="d.kind === 'target-link'" :system="d.system" :context="d.context" @cancel="closeKbDialog()" @linked="targetLinked" @placed="(row, system) => targetPlaced(row, system, true)" />
     <TargetPlace v-else-if="d.kind === 'target-place'" :target="d.target" :placement="d.placement" @cancel="closeKbDialog()" @saved="targetPlaced" />
     <WorkspaceMove v-else-if="d.kind === 'workspace-move'" :system="d.system" :host="d.host" @cancel="closeKbDialog()" @moved="workspaceMoved" />

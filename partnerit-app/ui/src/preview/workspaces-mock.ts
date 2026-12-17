@@ -81,7 +81,7 @@ export function workspacesPreview(q: URLSearchParams, standalone: boolean) {
             { id: INTERNAL, name: 'Internal', parent: null },
           ]
         : []
-  const ofSystem: Record<string, string | null> = list.length ? { [K.SHOP]: PROD, [K.BILLING]: INTERNAL } : {}
+  const ofSystem: Record<string, string | null> = list.length ? { [K.SHOP]: PROD, [K.BILLING]: INTERNAL, [K.TWIN]: TEST } : {}
   const ofHost: Record<string, string | null> = list.length ? { [K.MAIL01]: CLIENT } : {}
   let systemNames: { id: string; name: string }[] = []
   let hostNames: { id: string; name: string; systems: string[] }[] = []
@@ -121,7 +121,7 @@ export function workspacesPreview(q: URLSearchParams, standalone: boolean) {
   function mark(cmd: string, value: unknown): unknown {
     if (mode === 'old') return value
     if (cmd === 'registry_systems_list') {
-      const rows = (value as SystemRow[]).map((s) => ({ ...s, workspace: ofSystem[s.id] ?? null, hosts: s.hosts.map(markHost) }))
+      const rows = (value as SystemRow[]).map((s) => ({ ...s, workspace: ofSystem[s.id] ?? s.workspace ?? null, hosts: s.hosts.map(markHost) }))
       systemNames = rows.map((s) => ({ id: s.id, name: s.name }))
       return rows
     }

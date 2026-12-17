@@ -27,6 +27,7 @@ import { cloneGroups, listNames } from '../clones'
 import { kbErrorText, shortId, when } from '../kb-text'
 import { announcePlacement, askServer, assignHost, attachHost, closeHostDialog, createSystem, hostName, registry, serverMode, showInKb } from '../registry'
 import FormField from './ui/FormField.vue'
+import { systemOption } from '../system-place'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -411,7 +412,7 @@ const rejected = computed(() => (report.value ? [...report.value.import.facts_re
                       @change="errors.system = ''"
                     >
                       <option value="" disabled>{{ t('registry.dialog.field.systemChoose') }}</option>
-                      <option v-for="s in localSystems" :key="s.id" :value="s.id">{{ t('registry.dialog.field.systemOption', { name: s.name, prefix: s.prefix }) }}</option>
+                      <option v-for="s in localSystems" :key="s.id" :value="s.id">{{ systemOption(t, s) }}</option>
                     </select>
                     <Icon name="chevronDown" />
                   </span>

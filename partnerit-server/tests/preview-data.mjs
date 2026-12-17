@@ -416,6 +416,7 @@ const kbB = knowledge([
 // manager sees every clone by name; operator B sees build7 only counted ("1 other host").
 const S5 = '55555555-5555-4555-8555-555555555555'
 const S6 = '66666666-6666-4666-8666-666666666666'
+const S7 = '77777777-7777-4777-8777-777777777777'
 const fingerprint = (label) => ({ kind: 'ssh-host-key', algorithm: 'ED25519', value: `SHA256:${Buffer.from(`preview-fake-fingerprint-${label}`).toString('base64').replace(/=+$/, '')}` })
 const certificate = (label) => ({ kind: 'rdp-certificate', algorithm: null, value: `SHA256:${Buffer.from(`preview-fake-certificate-${label}`).toString('base64').replace(/=+$/, '')}` })
 function registry(entries) {
@@ -568,8 +569,10 @@ must(await http('DELETE', `/api/admin/users/${departed.id}`, { jar: admin, ip: '
 }
 
 // ---- workspaces ----
-// Two: a client, and a smaller one inside it. The billing system is in the inner one and the shop in the outer one; the
-// other systems are in none, so the lists show both. An agent was started in the inner one: its records are found through
+// Two: a client, and a smaller one inside it. The billing system is in the inner one, with the second
+// system of its prefix (a collision counts only within one workspace), and the shop in the outer one. A second "Build farm"
+// there has the name and the prefix of one that is in no workspace: no collision, and the pages name both with their place.
+// The other systems are in none, so the lists show both. An agent was started in the inner one: its records are found through
 // its conversation, also the call that names no system.
 // The item names its workspace in `system_id` too, as the application writes it for a server that predates workspaces.
 const workspaceMade = (id, name, parent, at) => ['workspace_created', { system_id: id, workspace_id: id, name, parent_id: parent, created_by: 'operator-a' }, at]
@@ -577,6 +580,9 @@ await send(devA, 'registry', again(devA, 'registry', registry([
   workspaceMade(WS_CLIENT, 'Client Aurora', null, '2026-12-16T10:30:00.000Z'),
   workspaceMade(WS_PRODUCTION, 'Production', WS_CLIENT, '2026-12-16T10:31:00.000Z'),
   ['system_workspace_set', { system_id: S1, workspace_id: WS_PRODUCTION }, '2026-12-16T10:32:00.000Z'],
+  ['system_workspace_set', { system_id: S5, workspace_id: WS_PRODUCTION }, '2026-12-16T10:32:30.000Z'],
+  ['system_created', { system_id: S7, name: 'Build farm', prefix: 'bld', area: null, created_by: 'operator-a' }, '2026-12-16T10:34:00.000Z'],
+  ['system_workspace_set', { system_id: S7, workspace_id: WS_CLIENT }, '2026-12-16T10:34:30.000Z'],
   ['system_workspace_set', { system_id: SHOP, workspace_id: WS_CLIENT }, '2026-12-16T10:33:00.000Z'],
 ])))
 

@@ -102,6 +102,7 @@ export const AUDIT_KINDS = [
   'host_added',
   'host_changed',
   'host_question_answered',
+  'hosts_moved',
   'host_address_split',
   'host_deleted',
   'tools_start_failed',

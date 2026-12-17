@@ -7,7 +7,7 @@ import type { RecordDetail } from '~/utils/api-types'
 
 const { t, n } = useI18n()
 const label = useLabel()
-const { systemName } = useDirectory()
+const { systemWords } = useDirectory()
 const route = useRoute()
 const id = computed(() => param(route.params.record))
 const { data, state, detail, reload } = useApi<RecordDetail>(() => ({ path: `/api/manager/knowledge/records/${segment(id.value)}` }))
@@ -18,7 +18,7 @@ const crumbs = computed(() => [
   { to: '/knowledge/records', label: t('knowledge.records.title') },
 ])
 const account = computed(() => data.value?.kind === 'cloud_account')
-const nameOfSystem = (place: RecordDetail['placements'][number]) => place.name ?? systemName(place.system_id) ?? t('knowledge.otherSystem')
+const nameOfSystem = (place: RecordDetail['placements'][number]) => systemWords(place.system_id, place.name) ?? t('knowledge.otherSystem')
 /** One sentence about the mark: what it is and that a suggestion does nothing. */
 const production = computed(() => {
   if (!data.value) return ''

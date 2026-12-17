@@ -6,8 +6,8 @@
 // Nothing is invented in place of a missing name.
 const props = withDefaults(defineProps<{ id: string | null | undefined; name?: string | null; link?: boolean; withId?: boolean }>(), { name: null, link: true, withId: true })
 const { t } = useI18n()
-const { systemName } = useDirectory()
-const known = computed(() => props.name || systemName(props.id))
+const { systemWords } = useDirectory()
+const known = computed(() => systemWords(props.id, props.name))
 </script>
 
 <template>

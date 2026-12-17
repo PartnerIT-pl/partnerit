@@ -1109,6 +1109,7 @@
       "workspace_connect_requested": "Connection outside the workspace: person asked",
       "workspace_connect_answered": "Connection outside the workspace: answer",
       "host_question_answered": "Answered whether a machine is a known host",
+      "hosts_moved": "Hosts moved to another system",
       "host_address_split": "Address made a separate host"
     },
     "route": {
@@ -1713,13 +1714,14 @@
       "system_busy": "This core is running a command on the system's issue database right now. Nothing was deleted; try again when the command ends.",
       "registry_host_identified": "A connection has identified this host, so its address and machine name can no longer be changed by hand.",
       "registry_not_a_host": "This is a cluster or a cloud account, not a host. Nothing was changed.",
-      "system_prefix_fixed": "The prefix cannot change: the identifiers of this system's issues start with it.",
+      "system_prefix_fixed": "The prefix cannot change now, because the core cannot read the issue databases.",
       "host_name_mismatch": "The name you typed is not the host's name. Type it exactly as shown; nothing was deleted.",
       "host_session_open": "This host has open sessions. End them first; nothing was deleted.",
       "prefixHeld": "The system {system} already has the prefix {prefix} there, and within one workspace every prefix is used once. Nothing was changed. Change one of the prefixes first.",
       "host_question_gone": "This question is closed: the session has ended, or it was answered elsewhere.",
       "host_question_changed": "The question has changed meanwhile. Read it again and answer once more.",
-      "host_answer_invalid": "The core does not accept this answer to the question."
+      "host_answer_invalid": "The core does not accept this answer to the question.",
+      "system_prefix_rename_failed": "The issues could not get the new prefix, so nothing was changed. Try again."
     }
   },
   "kb": {
@@ -2047,7 +2049,10 @@
       "none": "No host is in this system yet.",
       "connect": "Connect to {host}",
       "all": "Show all {n} hosts",
-      "fewer": "Show fewer"
+      "fewer": "Show fewer",
+      "pick": "Choose {host}",
+      "chosen": "Chosen: {n}",
+      "every": "All {n} hosts"
     },
     "manage": {
       "host": "Manage: systems, collection, history",
@@ -2061,10 +2066,12 @@
       "save": "Save system",
       "added": "The system {name} was added.",
       "changed": "The system {name} was changed.",
-      "prefixIssues": "The prefix cannot change: the identifiers of this system's issues start with it.",
       "prefixUnknown": "The prefix cannot change now, because the core cannot read the issue databases.",
       "similar": "A system with this name or a similar one exists. Nothing was added yet.",
-      "another": "Add it as another system"
+      "another": "Add it as another system",
+      "renamed": "Issues with new identifiers: {n}.",
+      "renames": "The issues of this system get new identifiers: {from}-… becomes {to}-…. The old ones still lead to them.",
+      "renamesCount": "Issues of this system ({n}) get new identifiers: {from}-… becomes {to}-…. The old ones still lead to them."
     },
     "host": {
       "edit": "Edit host…",
@@ -4524,5 +4531,45 @@
     "endTitle": "Close {programs}?",
     "endText": "Work that has not been saved in the programs is lost.",
     "announce": "{agent} has ended and its programs still run: {programs}. The Sessions and agents panel asks what to do with them."
+  },
+  "hostMove": {
+    "open": "Move to a system…",
+    "titleOne": "Move {host} to another system",
+    "titleMany": "Move {n} hosts to another system",
+    "from": "From",
+    "fromHint": "The host leaves this system and stays in its other ones.",
+    "to": "Move to",
+    "old": "A system that exists",
+    "new": "A new system",
+    "chooseWorkspace": "Choose a workspace",
+    "chooseFirst": "Choose where the move goes to see what goes along and what stays.",
+    "reading": "Reading what would move…",
+    "goes": "What goes along",
+    "hosts": "Hosts, with everything collected about them: {hosts}",
+    "notes": "Notes: {n}.",
+    "notesNone": "There are no notes to take along.",
+    "readers": "Agents of the workspace {workspace} will see them.",
+    "issues": "Issues: {n}, open and closed. They get new identifiers; the old ones still lead to them.",
+    "issuesSame": "Issues: {n}, open and closed. They keep their identifiers.",
+    "issuesNone": "No issue goes along. Issues about the system as a whole stay.",
+    "becomes": "becomes",
+    "more": "and {n} more",
+    "stays": "What stays in {system}",
+    "staying": "Issues that are also about a host that stays: {n}.",
+    "alsoAbout": "(also about {hosts})",
+    "links": "Links between an issue that goes and one that stays: {n}. They are cut, and both issues get a comment about it.",
+    "elsewhere": "{host} stays in {systems} as well.",
+    "busy": "Moving the hosts, their notes and issues…",
+    "failed": "The move did not work, and nothing was changed. Try again.",
+    "unfinished": "The move was interrupted after it had started. PartnerIT completes it when the core starts next time; do not start it again. Until then some notes or issues may still be in the old system.",
+    "close": "Close",
+    "done": "Now in {system}: hosts {hosts}, notes {notes}, issues {issues}.",
+    "problem": {
+      "prefix_used": "The system {system} already has the prefix {prefix} in this workspace. Choose another prefix or another workspace.",
+      "prefix_unavailable": "The prefix {prefix} belongs to a group of systems or to the issues without a system. Choose another one.",
+      "id_taken": "An identifier that one of these issues would get is already used there. Choose another target.",
+      "same_system": "The hosts are already in this system. Choose another one.",
+      "host_not_in_system": "One of the hosts is no longer in this system. Close this window and choose again."
+    }
   }
 }

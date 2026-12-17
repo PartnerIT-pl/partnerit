@@ -12,6 +12,7 @@
 //   4. The switch narrows Systems, Issues, Audit and Incidents, and "Show all" brings everything back.
 //   5. "Client A" is deleted while its agent runs: the preview names what moves, the content is one level up, and the agent
 //      sees what it saw before.
+//   Then a host with a note goes to a new system of the same name and prefix in another workspace.
 // What the page shows is compared with what the core answers; the script reads the audit log afterwards.
 import { invoke } from '@tauri-apps/api/core'
 import { api, type AuditPage, type AuditRecord } from './api'
@@ -29,6 +30,7 @@ const FREE_WORD = 'quokkaloose'
 const SYSTEM = { a: 'Shop alpha', p: 'Shop production', b: 'Billing bravo', free: 'Loose ends' }
 const PREFIX = { a: 'wsalpha', p: 'wsprod', b: 'wsbravo', free: 'wsloose' }
 const HOST_A = 'web-alpha-01.example.invalid'
+const HOST_MOVED = 'db-bravo-02.example.invalid'
 
 export async function workspacesCase(k: ScopeKit): Promise<void> {
   const { step, call, waitFor, waitForAsync } = k
@@ -459,5 +461,32 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     await closeTab(agent.key)
     await waitForAsync('the launch to end', async () => !services.agents.some((x) => x.terminal === agent.session.id), 10000)
     return 'the same two systems'
+  })
+
+  await step('a host is moved to a new system with the same name and prefix in another workspace, with its note', async () => {
+    const host = await s.addHost(HOST_MOVED, { system: id.b })
+    ok(await call('kb_note', { host: host.short_id, kind: 'observation', text: `The disk is replaced in spring, ${B_WORD}.`, basis: 'Written by the window self-test.' }), 'kb_note')
+    await s.showPage('host', host.host_id)
+    pressInRowMenu(document.querySelector<HTMLElement>('.kb-detail-head'), 'kb-host-move')
+    await waitFor('the dialog of the move', () => byId('host-move'), 5000)
+    ;(byId('host-move-new') as HTMLInputElement).click()
+    await waitFor('the fields of a new system', () => byId('host-move-name'), 5000)
+    const given = [(byId('host-move-name') as HTMLInputElement).value, (byId('host-move-prefix') as HTMLInputElement).value]
+    if (given.join() !== [SYSTEM.b, PREFIX.b].join()) throw new Error(`the form offers ${given.join(', ')}`)
+    choose('host-move-workspace', id.wb)
+    await waitFor('the refusal of a prefix that the workspace has', () => byId('host-move-prefix-error'), 10000)
+    choose('host-move-workspace', id.wp)
+    await waitFor('the preview of the move', () => byId('host-move')?.dataset.ready, 10000)
+    if (!textOf(byId('host-move-notes')).includes('1')) throw new Error(`the preview says of the notes "${textOf(byId('host-move-notes'))}"`)
+    byId('host-move-ok')!.click()
+    await waitFor('the dialog to close', () => {
+      if (byId('host-move-problem')) throw new Error(textOf(byId('host-move-problem')))
+      return !byId('host-move')
+    }, 30000)
+    const twin = (await systems()).find((x) => x.name === SYSTEM.b && x.id !== id.b)
+    if (!twin || twin.prefix !== PREFIX.b || twin.workspace !== id.wp) throw new Error(`the new system is ${JSON.stringify(twin ?? null)}`)
+    if (!twin.hosts.some((h) => h.host_id === host.host_id)) throw new Error('the host is not in the new system')
+    await waitFor('the page of the new system', () => byId('kb-detail')?.dataset.id === twin.id, 10000)
+    return textOf(byId('kb-status'))
   })
 }

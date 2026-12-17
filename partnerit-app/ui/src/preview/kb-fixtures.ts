@@ -61,6 +61,11 @@ export const systems: Omit<SystemRow, 'hosts'>[] = [
   { id: SHOP, name: 'Shop', prefix: 'shop', area: 'retail', created_at: ago(600), created_by: 'alice' },
 ]
 
+/** kbtwin=1: another system with the same name and prefix, in another workspace, with a host of its own. */
+export const TWIN = '5f1c2a9e-0000-4000-8000-00000000a0f1'
+export const twin: Omit<SystemRow, 'hosts'> = { id: TWIN, name: 'Shop', prefix: 'shop', area: null, created_at: ago(40), created_by: 'alice' }
+export const twinHost: HostRow = host('5f1c2a9e-0000-4000-8000-00000000b0f1', 'stage01.example.test', [TWIN], 9)
+
 const doc = (sys: boolean, path: string, at: string) => ({ path, sha256: (sys ? 'a1' : 'b2').repeat(32), generated_at: at })
 const KB = '/home/alice/.local/share/pl.partnerit.app/kb'
 

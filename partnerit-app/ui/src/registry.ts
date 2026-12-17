@@ -15,7 +15,7 @@
 import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
 import { kb, reloadKb, selectTarget } from './kb'
-import { kbApi, OBSERVED_EVENT, SYSTEM_ADDED_EVENT, type AttachReport, type DuplicateRow, type HostAdded, type HostChange, type HostDeleted, type HostRow, type HostUpdated, type Lookup, type LookupView, type NewHost, type Placement, type SystemAdded, type SystemChange, type SystemDeleted, type SystemHead, type SystemRow, type Target } from './kb-api'
+import { kbApi, OBSERVED_EVENT, SYSTEM_ADDED_EVENT, type AttachReport, type DuplicateRow, type HostAdded, type HostChange, type HostDeleted, type HostRow, type HostUpdated, type Lookup, type LookupView, type NewHost, type Placement, type SystemAdded, type SystemChange, type SystemDeleted, type SystemHead, SystemUpdated, type SystemRow, type Target } from './kb-api'
 import { showView } from './panels'
 import { app, isStandalone } from './state'
 
@@ -202,7 +202,7 @@ export async function addSystem(name: string, prefix: string, area: string | nul
   return answer
 }
 
-export async function updateSystem(change: SystemChange): Promise<{ system: SystemHead; document_error: string | null }> {
+export async function updateSystem(change: SystemChange): Promise<SystemUpdated> {
   const answer = await kbApi.systemUpdate(change)
   await reloadKb()
   return answer

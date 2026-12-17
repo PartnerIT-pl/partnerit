@@ -1,5 +1,6 @@
 // Words and marks for issues: the state of an issue (its icon, its word and its tone always go together), who made it,
 // and what went wrong with a request.
+import { systemWords } from './system-place'
 import type { ApiError } from './api'
 import { hostName } from './registry'
 import { kb } from './kb'
@@ -26,7 +27,7 @@ export const priorityWord = (t: T, te: Te, p: number): string => (te(`issues.pri
 export function placeWord(t: T, db: DbInfo): string {
   if (db.target.kind === 'general') return t('issues.target.general')
   if (db.target.kind === 'group') return t('issues.target.group', { name: db.group ?? db.target.id ?? '' })
-  return db.system?.name || db.prefix
+  return db.system ? systemWords(t, db.system) : db.prefix
 }
 
 /** The host an issue names, as the registry calls it now. */

@@ -9,7 +9,7 @@
 import type { Page, RegistryRow } from '~/utils/api-types'
 
 const { t, n } = useI18n()
-const { hostName, systemName } = useDirectory()
+const { hostName, systemWords } = useDirectory()
 const list = useListQuery({
   filters: ['q', 'workspace', 'collisions'],
   sorts: ['last_seen_at', 'first_seen_at', 'name', 'prefix'],
@@ -24,7 +24,7 @@ const { data, state, detail, busy, reload } = useApi<Page<RegistryRow>>(() => ({
 const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VIEWS.map((view) => ({ to: view.to, label: t(view.label) })) }))
 
 /** The other system of a collision, by its name when one of the rows of this page or the registry knows it. */
-const nameOf = (id: string) => data.value?.items.find((row) => row.system_id === id)?.name ?? systemName(id)
+const nameOf = (id: string) => systemWords(id, data.value?.items.find((row) => row.system_id === id)?.name)
 /** The machines of a system, then its clusters and accounts. */
 const membersOf = (row: RegistryRow) => [...row.hosts.filter((host) => !isTarget(host)), ...row.hosts.filter(isTarget)]
 const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: id } })

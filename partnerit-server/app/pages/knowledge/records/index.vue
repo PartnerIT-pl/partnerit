@@ -5,7 +5,7 @@
 import type { Page, RecordRow } from '~/utils/api-types'
 
 const { t, n } = useI18n()
-const { systemName, systemOptions } = useDirectory()
+const { systemWords, systemOptions } = useDirectory()
 const list = useListQuery({ filters: ['q', 'kind', 'provider', 'system'], sorts: ['last_seen_at', 'first_seen_at', 'name'], defaultSort: 'last_seen_at', defaultOrder: 'desc', descendingFirst: ['last_seen_at', 'first_seen_at'] })
 const { data, state, detail, busy, reload } = useApi<Page<RecordRow>>(() => ({ path: '/api/manager/knowledge/records', query: list.apiQuery.value }), {
   announce: (page) => (page.total ? t('knowledge.records.found', { count: n(page.total) }) : t('knowledge.records.empty')),
@@ -53,7 +53,7 @@ const providers = computed(() => PROVIDERS.map((value) => ({ value, label: t(`kn
               <td :data-label="t('knowledge.records.systems')">
                 <ul v-if="row.placements.length" class="plain-list record-placements">
                   <li v-for="place in row.placements" :key="place.system_id">
-                    <NuxtLink :to="systemPage(place.system_id)">{{ place.name ?? systemName(place.system_id) ?? t('knowledge.otherSystem') }}</NuxtLink>
+                    <NuxtLink :to="systemPage(place.system_id)">{{ systemWords(place.system_id, place.name) ?? t('knowledge.otherSystem') }}</NuxtLink>
                     <span class="cell-sub"><RecordPart :scope="place.scope" :kind="row.kind" /></span>
                   </li>
                 </ul>

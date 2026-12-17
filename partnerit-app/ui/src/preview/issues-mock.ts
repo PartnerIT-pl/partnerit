@@ -20,6 +20,7 @@ import { pressInRowMenu } from '../selftest-menu'
 
 const SHOP: DbInfo = { target: { kind: 'system', id: K.SHOP }, prefix: 'shop', system: { id: K.SHOP, name: 'Shop', prefix: 'shop' }, group: null }
 const BILLING: DbInfo = { target: { kind: 'system', id: K.BILLING }, prefix: 'bill', system: { id: K.BILLING, name: 'Billing', prefix: 'bill' }, group: null }
+const TWIN: DbInfo = { target: { kind: 'system', id: K.TWIN }, prefix: 'shop', system: { id: K.TWIN, name: 'Shop', prefix: 'shop' }, group: null }
 const RETAIL: DbInfo = { target: { kind: 'group', id: 'retail' }, prefix: 'retail', system: null, group: 'retail' }
 const GENERAL: DbInfo = { target: { kind: 'general', id: null }, prefix: 'general', system: null, group: null }
 const ALICE: Actor = { name: 'alice', kind: 'person', cli: null, conversation: null }
@@ -59,6 +60,9 @@ const seeds: Seed[] = [
 export function issuesPreview(q: URLSearchParams) {
   const mode = q.get('issues')
   const all: Seed[] = mode === 'empty' ? [] : structuredClone(seeds)
+  // kbtwin=1: the second system Shop has issues too, with the same identifiers.
+  const places = [SHOP, BILLING, ...(q.get('kbtwin') ? [TWIN] : []), RETAIL, GENERAL]
+  if (q.get('kbtwin')) all.push({ db: TWIN, id: 'shop-12', title: 'Try the new certificate on the test host', priority: 1, created_by: ALICE, created_at: ago(3) })
   if (mode === 'many') for (let i = 0; i < 400; i++) all.push({ db: i % 3 ? SHOP : BILLING, id: `${i % 3 ? 'shop' : 'bill'}-${100 + i}`, title: `Check the finding number ${i + 1} of the last security scan`, priority: 2 + (i % 3), created_by: i % 2 ? CLAUDE : ALICE, created_at: ago(i) })
   if (q.get('issuemarkup') === '0') for (const s of all) s.description = s.description?.replace(/\n\n<b>Not markup<\/b>.*$/, '') ?? null
   let revision = 1
@@ -96,7 +100,7 @@ export function issuesPreview(q: URLSearchParams) {
   const changed = () => void emit('issues_changed', { revision: ++revision })
 
   function list(a: IssueQuery) {
-    const dbs = [SHOP, BILLING, RETAIL, GENERAL].filter((d) => !(mode === 'failed' && d === BILLING))
+    const dbs = places.filter((d) => !(mode === 'failed' && d === BILLING))
     const rows = all.map(row).filter((r) => dbs.some((d) => same(d.target, r.target)))
     const status = a.status ?? 'open'
     const hit = rows
@@ -131,7 +135,7 @@ export function issuesPreview(q: URLSearchParams) {
         return { value: detail(find()) }
       case 'issue_create': {
         if (String(a.description ?? '').includes('FAKE-SECRET')) fail('issue_secret_refused', { field: 'description', rule: 'text.secret.password', hits: [] })
-        const db = [SHOP, BILLING, RETAIL, GENERAL].find((d) => same(d.target, a.target as TargetRef)) ?? GENERAL
+        const db = places.find((d) => same(d.target, a.target as TargetRef)) ?? GENERAL
         const h = [WEB01, DB01, PAY01].find((x) => x.host_id === a.host) ?? null
         const s: Seed = { db, id: `${db.prefix}-${20 + all.length}`, title: String(a.title), description: (a.description as string) ?? null, issue_type: String(a.issueType ?? 'task'), priority: Number(a.priority ?? 2), host: h, parent: (a.parent as string) ?? null, created_by: ALICE, created_at: new Date().toISOString() }
         all.push(s)

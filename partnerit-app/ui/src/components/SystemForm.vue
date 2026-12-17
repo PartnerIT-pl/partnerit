@@ -5,14 +5,16 @@
 //
 // Adding: the prefix is proposed from the name until the person writes their own. When systems with a similar name
 // exist, nothing was created; the form names them and offers to add this one all the same.
-// Editing: the prefix starts the identifiers of the system's issues, so once the system has issues it cannot change. Then
-// it is shown as text with the reason, not as a field that refuses (the core says which, `registry_system_edit_info`).
+// Editing: the prefix starts the identifiers of the system's issues. A changed one gives them new identifiers, and the form
+// says so before it is saved. When the core cannot read the issues, the prefix is text with the reason, not a field that refuses.
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, type ApiError } from '../api'
 import { kbApi, type SystemEditInfo, type SystemHead, type SystemRow } from '../kb-api'
 import { kbErrorText } from '../kb-text'
+import { issues } from '../issues'
 import { addSystem, updateSystem } from '../registry'
+import { workspaceOfSystem } from '../system-place'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -21,7 +23,7 @@ import { placeInWorkspace } from '../workspace-text'
 import WorkspaceSelect from './WorkspaceSelect.vue'
 
 const props = defineProps<{ system: SystemRow | null }>()
-const emit = defineEmits<{ cancel: []; /** `added`: it is new; `documentLater`: its document will be written later. */ saved: [system: SystemHead, added: boolean, documentLater: boolean]; show: [id: string] }>()
+const emit = defineEmits<{ cancel: []; /** `added`: it is new; `documentLater`: its document will be written later. */ saved: [system: SystemHead, added: boolean, documentLater: boolean, renamed?: number]; show: [id: string] }>()
 const { t, te } = useI18n()
 const form = ref<HTMLFormElement | null>(null)
 const f = reactive({ name: props.system?.name ?? '', prefix: props.system?.prefix ?? '', area: props.system?.area ?? '' })
@@ -40,6 +42,13 @@ onMounted(async () => {
   // Without the answer the prefix stays a field, and the core refuses a change it cannot make.
   info.value = await kbApi.systemEditInfo(props.system.id).catch(() => null)
 })
+
+/** The issues that a changed prefix renames: the old prefix and the new one. */
+const renames = computed(() => {
+  const [from, to] = [info.value?.issues_prefix, f.prefix.trim()]
+  return info.value?.issues_follow && from && from !== to && /^[a-z][a-z0-9]{1,11}$/.test(to) ? { from, to } : null
+})
+const issueCount = computed(() => issues.databases.find((d) => d.db.target.kind === 'system' && d.db.target.id === props.system?.id)?.counts.total ?? 0)
 
 const proposed = (name: string) =>
   name
@@ -92,7 +101,7 @@ async function save(another = false): Promise<void> {
   try {
     if (props.system) {
       const done = await updateSystem({ system: props.system.id, name, area, ...(prefixFixed.value ? {} : { prefix }) })
-      emit('saved', done.system, false, Boolean(done.document_error))
+      emit('saved', done.system, false, Boolean(done.document_error), done.issues_renamed ?? 0)
       return
     }
     const done = await addSystem(name, prefix, area || null, another)
@@ -128,13 +137,14 @@ async function save(another = false): Promise<void> {
       <div v-if="prefixFixed" class="field" data-testid="system-form-prefix-fixed" :data-reason="info?.prefix_reason">
         <p class="field-label">{{ t('registry.dialog.field.prefix') }}</p>
         <p class="field-fixed"><code>{{ f.prefix }}</code></p>
-        <p class="field-note">{{ t(info?.prefix_reason === 'issues' ? 'kb.system.prefixIssues' : 'kb.system.prefixUnknown') }}</p>
+        <p class="field-note">{{ t('kb.system.prefixUnknown') }}</p>
       </div>
       <FormField v-else id="system-form-prefix" :label="t('registry.dialog.field.prefix')" :hint="t('registry.dialog.field.prefixHint')" :error="errors.prefix" error-testid="system-form-prefix-error">
         <template #default="{ describedby, invalid }">
           <input id="system-form-prefix" v-model="f.prefix" class="input host-prefix" type="text" name="system-prefix" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="system-form-prefix" @input="(ownPrefix = true), (errors.prefix = null)" />
         </template>
       </FormField>
+      <p v-if="renames" class="message" data-tone="info" role="status" data-testid="system-form-renames"><Icon name="info" /><span>{{ issueCount ? t('kb.system.renamesCount', { n: issueCount, ...renames }) : t('kb.system.renames', renames) }}</span></p>
       <FormField id="system-form-area" :label="t('registry.dialog.field.area')" optional :hint="t('registry.dialog.field.areaHint')" :error="errors.area" error-testid="system-form-area-error">
         <template #default="{ describedby, invalid }">
           <input id="system-form-area" v-model="f.area" class="input" type="text" name="system-area" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="system-form-area" @input="errors.area = null" />
@@ -150,7 +160,7 @@ async function save(another = false): Promise<void> {
         <div class="stack">
           <p>{{ t('kb.system.similar') }}</p>
           <ul class="kb-similar">
-            <li v-for="s in similar" :key="s.id"><button type="button" class="btn-link" data-testid="system-form-similar-show" @click="emit('show', s.id)">{{ s.name }}</button> <code class="kb-item-tag">{{ s.prefix }}</code></li>
+            <li v-for="s in similar" :key="s.id"><button type="button" class="btn-link" data-testid="system-form-similar-show" @click="emit('show', s.id)">{{ s.name }}</button> <code class="kb-item-tag">{{ s.prefix }}</code><span v-if="workspaceOfSystem(t, s.id)" class="muted">{{ ' ' }}{{ workspaceOfSystem(t, s.id) }}</span></li>
           </ul>
         </div>
       </div>

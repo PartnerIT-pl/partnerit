@@ -19,6 +19,7 @@ import { targetsApi, type Decision, type LinkAnswer, type TargetKind, type Targe
 import ScopeFields from './ScopeFields.vue'
 import CopyCommand from './ui/CopyCommand.vue'
 import FormField from './ui/FormField.vue'
+import { systemOption } from '../system-place'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -217,7 +218,7 @@ const action = computed(() =>
                 <span class="select-wrap">
                   <select id="target-link-system" v-model="f.system" class="input" name="system" :aria-describedby="describedby" data-testid="target-link-system" @change="changed()">
                     <option value="">{{ t('kb.host.field.noSystem') }}</option>
-                    <option v-for="s in kb.systems" :key="s.id" :value="s.id">{{ t('registry.dialog.field.systemOption', { name: s.name, prefix: s.prefix }) }}</option>
+                    <option v-for="s in kb.systems" :key="s.id" :value="s.id">{{ systemOption(t, s) }}</option>
                   </select>
                   <Icon name="chevronDown" />
                 </span>

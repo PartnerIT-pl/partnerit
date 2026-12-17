@@ -29,6 +29,7 @@ import IssueLine from './IssueLine.vue'
 import IssueOverview from './IssueOverview.vue'
 import WorkspaceScopeLine from './WorkspaceScopeLine.vue'
 import EmptyState from './ui/EmptyState.vue'
+import { systemWords } from '../system-place'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 
@@ -115,7 +116,7 @@ function clearFilters(): void {
 
 /** The databases that can be chosen: the systems the switch shows, the groups of systems, and the one for no system. */
 const targets = computed(() => {
-  const out: { key: string; label: string }[] = kb.systems.filter(systemInScope).map((s) => ({ key: `system:${s.id}`, label: s.name }))
+  const out: { key: string; label: string }[] = kb.systems.filter(systemInScope).map((s) => ({ key: `system:${s.id}`, label: systemWords(t, s) }))
   for (const d of issues.databases) if (d.db.target.kind !== 'system') out.push({ key: targetKey(d.db.target), label: placeWord(t, d.db) })
   return out
 })

@@ -18,6 +18,7 @@ import { kbErrorText, shortId, when } from '../kb-text'
 import { hostName, openHostDialog, unassignHost } from '../registry'
 import { app } from '../state'
 import KbCollection from './KbCollection.vue'
+import { systemWords } from '../system-place'
 import Icon from './ui/Icon.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
@@ -77,7 +78,7 @@ async function unassign(h: HostRow, system: { id: string; name: string }): Promi
           <li v-for="p in systems" :key="p.id" class="kb-placement" data-testid="kb-placement" :data-system="p.id">
             <span class="kb-placement-name">
               <Icon name="layers" />
-              <button type="button" class="btn-link" @click="show(p.id)">{{ p.name }}</button>
+              <button type="button" class="btn-link" @click="show(p.id)">{{ systemWords(t, p) }}</button>
               <code v-if="p.prefix" class="kb-item-tag">{{ p.prefix }}</code>
             </span>
             <button type="button" class="btn btn-sm" :aria-disabled="busy" aria-describedby="kb-placements-hint" data-testid="kb-unassign" :data-system="p.id" @click="unassign(host, p)">

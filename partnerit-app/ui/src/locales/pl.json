@@ -1109,6 +1109,7 @@
       "workspace_connect_requested": "Połączenie poza obszarem roboczym: pytanie do osoby",
       "workspace_connect_answered": "Połączenie poza obszarem roboczym: odpowiedź",
       "host_question_answered": "Odpowiedziano, czy maszyna to znany host",
+      "hosts_moved": "Przeniesiono hosty do innego systemu",
       "host_address_split": "Adres wydzielono jako osobnego hosta"
     },
     "route": {
@@ -1713,13 +1714,14 @@
       "system_busy": "Rdzeń wykonuje teraz polecenie na bazie zadań tego systemu. Nic nie zostało usunięte; spróbuj ponownie, gdy polecenie się zakończy.",
       "registry_host_identified": "Połączenie rozpoznało już tego hosta, więc adresu i nazwy maszyny nie można zmienić ręcznie.",
       "registry_not_a_host": "To klaster albo konto w chmurze, a nie host. Nic nie zmieniono.",
-      "system_prefix_fixed": "Prefiksu nie można zmienić: zaczynają się od niego identyfikatory zadań tego systemu.",
+      "system_prefix_fixed": "Prefiksu nie można teraz zmienić, bo rdzeń nie może odczytać baz zadań.",
       "host_name_mismatch": "Wpisana nazwa nie jest nazwą hosta. Wpisz ją dokładnie tak, jak wyżej; nic nie zostało usunięte.",
       "host_session_open": "Z tym hostem są otwarte sesje. Najpierw je zakończ; nic nie zostało usunięte.",
       "prefixHeld": "Prefiks {prefix} ma tam już system {system}, a w jednym obszarze roboczym każdy prefiks występuje tylko raz. Nic nie zmieniono. Najpierw zmień jeden z prefiksów.",
       "host_question_gone": "Tego pytania już nie ma: sesja się zakończyła albo odpowiedziano na nie gdzie indziej.",
       "host_question_changed": "Pytanie się w międzyczasie zmieniło. Przeczytaj je jeszcze raz i odpowiedz ponownie.",
-      "host_answer_invalid": "Rdzeń nie przyjmuje takiej odpowiedzi na to pytanie."
+      "host_answer_invalid": "Rdzeń nie przyjmuje takiej odpowiedzi na to pytanie.",
+      "system_prefix_rename_failed": "Nie udało się nadać zadaniom nowego prefiksu, więc nic się nie zmieniło. Spróbuj ponownie."
     }
   },
   "kb": {
@@ -2047,7 +2049,10 @@
       "none": "W tym systemie nie ma jeszcze żadnego hosta.",
       "connect": "Połącz z {host}",
       "all": "Pokaż wszystkie hosty ({n})",
-      "fewer": "Pokaż mniej"
+      "fewer": "Pokaż mniej",
+      "pick": "Wybierz {host}",
+      "chosen": "Wybrano: {n}",
+      "every": "Wszystkie hosty ({n})"
     },
     "manage": {
       "host": "Zarządzaj: systemy, zbieranie, historia",
@@ -2061,10 +2066,12 @@
       "save": "Zapisz system",
       "added": "Dodano system {name}.",
       "changed": "Zmieniono system {name}.",
-      "prefixIssues": "Prefiksu nie można zmienić: zaczynają się od niego identyfikatory zadań tego systemu.",
       "prefixUnknown": "Prefiksu nie można teraz zmienić, bo rdzeń nie może odczytać baz zadań.",
       "similar": "Istnieje już system o tej samej albo podobnej nazwie. Nic jeszcze nie dodano.",
-      "another": "Dodaj jako osobny system"
+      "another": "Dodaj jako osobny system",
+      "renamed": "Zadania z nowymi identyfikatorami: {n}.",
+      "renames": "Zadania tego systemu dostaną nowe identyfikatory: {from}-… zmieni się w {to}-…. Stare nadal będą do nich prowadzić.",
+      "renamesCount": "Zadania tego systemu ({n}) dostaną nowe identyfikatory: {from}-… zmieni się w {to}-…. Stare nadal będą do nich prowadzić."
     },
     "host": {
       "edit": "Edytuj hosta…",
@@ -4524,5 +4531,45 @@
     "endTitle": "Zamknąć programy: {programs}?",
     "endText": "Niezapisana praca w tych programach przepadnie.",
     "announce": "Agent {agent} zakończył pracę, a jego programy nadal działają: {programs}. Panel Sesje i agenci pyta, co z nimi zrobić."
+  },
+  "hostMove": {
+    "open": "Przenieś do systemu…",
+    "titleOne": "Przenieś {host} do innego systemu",
+    "titleMany": "Przenieś hosty ({n}) do innego systemu",
+    "from": "Z systemu",
+    "fromHint": "Host opuści ten system, a w pozostałych zostanie.",
+    "to": "Dokąd",
+    "old": "Istniejący system",
+    "new": "Nowy system",
+    "chooseWorkspace": "Wybierz obszar roboczy",
+    "chooseFirst": "Wybierz cel, a zobaczysz, co zostanie przeniesione, a co nie.",
+    "reading": "Sprawdzanie, co zostanie przeniesione…",
+    "goes": "Co zostanie przeniesione",
+    "hosts": "Hosty ze wszystkim, co o nich zebrano: {hosts}",
+    "notes": "Notatki: {n}.",
+    "notesNone": "Nie ma notatek do przeniesienia.",
+    "readers": "Zobaczą je agenci z obszaru {workspace}.",
+    "issues": "Zadania: {n}, otwarte i zamknięte. Dostaną nowe identyfikatory, a stare nadal będą do nich prowadzić.",
+    "issuesSame": "Zadania: {n}, otwarte i zamknięte. Zachowają swoje identyfikatory.",
+    "issuesNone": "Żadne zadanie nie zostanie przeniesione. Zadania dotyczące całego systemu zostają.",
+    "becomes": "zmieni się w",
+    "more": "i jeszcze {n}",
+    "stays": "Co zostanie w systemie {system}",
+    "staying": "Zadania, które dotyczą też hosta, który zostaje: {n}.",
+    "alsoAbout": "(dotyczy też: {hosts})",
+    "links": "Powiązania między zadaniem przenoszonym a pozostającym: {n}. Znikną, a w obu zadaniach pojawi się o tym komentarz.",
+    "elsewhere": "{host} nadal będzie też w: {systems}.",
+    "busy": "Przenoszenie hostów, notatek i zadań…",
+    "failed": "Przeniesienie się nie udało i nic się nie zmieniło. Spróbuj ponownie.",
+    "unfinished": "Przenoszenie zostało przerwane w trakcie. PartnerIT dokończy je przy następnym uruchomieniu rdzenia, więc nie zaczynaj go od nowa. Do tego czasu część notatek lub zadań może być jeszcze w starym systemie.",
+    "close": "Zamknij",
+    "done": "Teraz w systemie {system}: hosty {hosts}, notatki {notes}, zadania {issues}.",
+    "problem": {
+      "prefix_used": "W tym obszarze prefiks {prefix} ma już system {system}. Wybierz inny prefiks albo inny obszar.",
+      "prefix_unavailable": "Prefiks {prefix} należy do grupy systemów albo do zadań bez systemu. Wybierz inny.",
+      "id_taken": "Identyfikator, który dostałoby jedno z tych zadań, jest tam już zajęty. Wybierz inny cel.",
+      "same_system": "Hosty już są w tym systemie. Wybierz inny.",
+      "host_not_in_system": "Jednego z hostów nie ma już w tym systemie. Zamknij to okno i wybierz hosty ponownie."
+    }
   }
 }

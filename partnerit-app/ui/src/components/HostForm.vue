@@ -16,6 +16,7 @@ import type { HostAdded, HostRow, HostSimilar, HostUpdated } from '../kb-api'
 import { kbErrorText, shortId } from '../kb-text'
 import { addHost, hostName, updateHost } from '../registry'
 import FormField from './ui/FormField.vue'
+import { systemOption } from '../system-place'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import { chosen, hasWorkspaces, systemInScope } from '../workspace-scope'
@@ -140,7 +141,7 @@ const systemsOf = (h: HostRow) => h.system_ids.map((id) => systemRow(id)?.name ?
           <span class="select-wrap">
             <select id="host-form-system" v-model="f.system" class="input" name="system" :aria-describedby="describedby" data-testid="host-form-system">
               <option value="">{{ t('kb.host.field.noSystem') }}</option>
-              <option v-for="s in kb.systems" :key="s.id" :value="s.id">{{ t('registry.dialog.field.systemOption', { name: s.name, prefix: s.prefix }) }}</option>
+              <option v-for="s in kb.systems" :key="s.id" :value="s.id">{{ systemOption(t, s) }}</option>
             </select>
             <Icon name="chevronDown" />
           </span>

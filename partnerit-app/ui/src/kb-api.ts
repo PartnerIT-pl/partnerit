@@ -468,11 +468,20 @@ export interface SystemChange {
 
 /** Whether the prefix can change: `issues` (the system has an issue database, whose issues carry `issues_prefix`) or
  *  `unknown` (the issue databases are not available in the core now) say why not. */
+export interface SystemUpdated {
+  system: SystemHead
+  document_error: string | null
+  issues_renamed?: number
+}
 export interface SystemEditInfo {
   system: SystemHead
   prefix_editable: boolean
-  prefix_reason: 'issues' | 'unknown' | null
+  /** `unknown`: the issue databases cannot be read now, so nobody can tell. */
+  prefix_reason: 'unknown' | null
+  /** The prefix of the issues now. */
   issues_prefix: string | null
+  /** The system has issues: they get the new prefix, and their old identifiers still lead to them. */
+  issues_follow?: boolean
 }
 
 /** What the deletion of a host would remove, and what stops it (`sessions`). */
@@ -527,8 +536,9 @@ export const kbApi = {
   /** Errors: `registry_invalid` (`data.field`), `registry_prefix_taken`. */
   systemAdd: (name: string, prefix: string, area: string | null, another = false) => invoke<SystemAdded>('registry_system_add', { name, prefix, area, another }),
   systemEditInfo: (system: string) => invoke<SystemEditInfo>('registry_system_edit_info', { system }),
-  /** Errors: `system_not_found`, `registry_invalid`, `registry_prefix_taken`, `system_prefix_fixed` (`data.reason`, `data.issues_prefix`). */
-  systemUpdate: (change: SystemChange) => invoke<{ system: SystemHead; document_error: string | null }>('registry_system_update', { ...change }),
+  /** Errors: `system_not_found`, `registry_invalid`, `registry_prefix_taken`, `system_prefix_fixed` (`data.reason`:
+   *  `unknown`), `system_prefix_rename_failed` (nothing changed). `issues_renamed`: how many issues got a new identifier. */
+  systemUpdate: (change: SystemChange) => invoke<SystemUpdated>('registry_system_update', { ...change }),
   /** Errors: `registry_invalid` (`data.field`), `registry_unknown_system`. */
   hostAdd: (host: NewHost) => invoke<HostAdded>('registry_host_add', { ...host }),
   /** Errors: `registry_unknown_host`, `registry_unknown_system`, `registry_invalid`, `registry_host_identified` (`data.field`), `registry_not_a_host`. */

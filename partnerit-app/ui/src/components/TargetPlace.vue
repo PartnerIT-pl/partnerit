@@ -12,6 +12,7 @@ import { emptyScope, placementIn, placeTarget, readScope, scopeDraft, setTargetS
 import type { PlacementView, TargetRow } from '../targets-api'
 import ScopeFields from './ScopeFields.vue'
 import FormField from './ui/FormField.vue'
+import { systemOption } from '../system-place'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 
@@ -66,7 +67,7 @@ async function save(): Promise<void> {
             <span class="select-wrap">
               <select id="target-place-system" v-model="systemId" class="input" name="system" autofocus :aria-describedby="describedby" :aria-invalid="invalid" data-testid="target-place-system" @change="systemError = null">
                 <option value="" disabled>{{ t('targets.place.choose') }}</option>
-                <option v-for="s in free" :key="s.id" :value="s.id">{{ t('registry.dialog.field.systemOption', { name: s.name, prefix: s.prefix }) }}</option>
+                <option v-for="s in free" :key="s.id" :value="s.id">{{ systemOption(t, s) }}</option>
               </select>
               <Icon name="chevronDown" />
             </span>

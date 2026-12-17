@@ -771,6 +771,14 @@ const VIEWS = [
   ['kb-note-changed', 'view=kb&kbsel=web01&kbnote=changed&noteerr=changed'],
   ['kb-form-system', 'view=kb&kbform=system'],
   ['kb-form-system-similar', 'view=kb&kbform=system-similar'],
+  ['kb-move-picked', 'view=kb&kbsel=shop&kbmove=picked'],
+  ['kb-move-one', 'view=kb&kbsel=web01&ws=tree&kbtwin=1&kbmove=one'],
+  ['kb-move-new', 'view=kb&kbsel=shop&ws=tree&kbmove=new'],
+  ['kb-move-taken', 'view=kb&kbsel=shop&ws=tree&kbmove=taken'],
+  ['kb-move-unfinished', 'view=kb&kbsel=shop&kbmove=one&moveerr=unfinished'],
+  ['kb-twin', 'view=kb&kbsel=shop&ws=tree&kbtwin=1'],
+  ['iss-twin', 'view=issues&issuelook=open&ws=tree&kbtwin=1'],
+  ['kb-form-system-edit-unknown', 'view=kb&kbsel=shop&kbform=system-edit&prefixunknown=1'],
   ['kb-form-system-edit', 'view=kb&kbsel=shop&kbform=system-edit'],
   ['kb-form-host', 'view=kb&kbform=host'],
   ['kb-form-host-empty', 'view=kb&kb=empty&kbform=host-empty'],
@@ -4172,8 +4180,62 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     await open(`view=kb&kbsel=shop${extra}`)
     await menuItem('.kb-detail-head', 'kb-system-edit')
+    await waitFor(`document.querySelector('[data-testid=system-form-prefix]')`)
+    await sleep(150)
+    ok(!(await shown('system-form-renames')), 'nothing is said about the issues while the prefix is as it was', 'said')
+    await fill('system-form-prefix', 'store')
+    await sleep(100)
+    ok(/shop-… becomes store-…/.test(await evaluate(`document.querySelector('[data-testid=system-form-renames]')?.textContent ?? ''`)), 'a changed prefix says what happens to the issues before it is saved', '')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=kb-status]')`)
+    ok(/Issues with new identifiers: 9/.test(await evaluate(`document.querySelector('[data-testid=kb-status]').textContent`)), 'and then how many got new identifiers', '')
+    await open(`view=kb&kbsel=shop&prefixunknown=1${extra}`)
+    await menuItem('.kb-detail-head', 'kb-system-edit')
     await waitFor(`document.querySelector('[data-testid=system-form-prefix-fixed]')`)
-    ok(!(await shown('system-form-prefix')), 'the prefix of a system with issues is text with the reason, not a field', 'a field')
+    ok(!(await shown('system-form-prefix')), 'a prefix that cannot change now is text with the reason, not a field', 'a field')
+  })
+  await group(mode, 'moving hosts to another system', async (ok) => {
+    const at = (id) => `document.querySelector('[data-testid="${id}"]')`
+    const moves = () => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'host_move').map((c) => [c.args.hostIds.length, c.args.to ?? c.args.new]))`)
+    const choose = (id, value) => evaluate(`(() => { const s = ${at(id)}; s.value = ${value}; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await open(`view=kb&kbsel=shop&ws=tree&kbtwin=1${extra}`)
+    await evaluate(`${at('kb-member-pick')}.focus()`)
+    const top = await evaluate(`${at('kb-member')}.getBoundingClientRect().top`)
+    await key('Space')
+    ok((await shown('kb-members-move')) && (await evaluate(`${at('kb-member')}.getBoundingClientRect().top`)) === top, 'Space chooses a host, what can be done appears, and no row moves')
+    await evaluate(`document.querySelectorAll('[data-testid=kb-member-pick]')[1].click()`)
+    await evaluate(`${at('kb-members-move')}.focus()`)
+    await key('Enter')
+    await waitFor(at('host-move'))
+    ok((await active()) === 'host-move-old' && (await evaluate(`${at('host-move')}.querySelector('h2').textContent`)).includes('2 hosts'), 'two chosen hosts are moved in one dialog, with the keyboard on the first choice', await active())
+    ok(await evaluate(`[...${at('host-move-system')}.options].some((o) => o.textContent.trim() === 'Shop (shop) · Client Aurora / Test')`), 'a system to choose is named with its workspace')
+    await key('Enter')
+    await sleep(150)
+    ok((await active()) === 'host-move-system' && (await shown('host-move-system-error')) && (await moves()) === '[]', 'without a target nothing is moved, and the field says so', await active())
+    await evaluate(`${at('host-move-new')}.click()`)
+    await sleep(100)
+    ok(await evaluate(`${at('host-move-name')}.value === 'Shop' && ${at('host-move-prefix')}.value === 'shop' && ${at('host-move-workspace')}.value === '?'`), 'a new system has the name and prefix of the present one, and its workspace is asked for')
+    await choose('host-move-workspace', `[...${at('host-move-workspace')}.options].find((o) => o.textContent.trim() === 'Client Aurora / Production').value`)
+    await waitFor(at('host-move-prefix-error'))
+    ok(/Shop already has the prefix shop/.test(await evaluate(`${at('host-move-prefix-error')}.textContent`)), 'a prefix used in that workspace is said at its field')
+    await choose('host-move-workspace', `[...${at('host-move-workspace')}.options].find((o) => o.textContent.trim() === 'Internal').value`)
+    await waitFor(`${at('host-move')}.dataset.ready`)
+    ok(await evaluate(`!${at('host-move-prefix-error')} && ${at('host-move-issues')}.dataset.count === '7' && ${at('host-move-issues')}.querySelectorAll('.host-move-ids > li').length === 6 && ${at('host-move-staying')} === null`), 'the preview names the issues that go, five and the number of the others')
+    await evaluate(`${at('host-move-ok')}.click()`)
+    await waitFor(at('kb-status'))
+    await sleep(100)
+    ok((await moves()).startsWith('[[2,{"name":"Shop","prefix":"shop","workspace":"') && /Now in Shop \(Internal\): hosts 2/.test(await evaluate(`${at('kb-status')}.textContent`)), 'the move is made once, and the page of the target says what came', await moves())
+    await open(`view=kb&kbsel=web01&ws=tree&moveerr=unfinished${extra}`)
+    await menuItem('.kb-detail-head', 'kb-host-move')
+    await waitFor(at('host-move'))
+    ok(await evaluate(`${at('host-move-from')}.options.length === 2`), 'a host of two systems says which one it leaves')
+    await choose('host-move-system', `${at('host-move-system')}.options[1].value`)
+    await waitFor(`${at('host-move')}.dataset.ready`)
+    ok(await evaluate(`Boolean(${at('host-move-staying')} && ${at('host-move-links')} && ${at('host-move-lose')})`), 'what stays, the links that are cut and the agents that lose access are said before the button')
+    await evaluate(`${at('host-move-ok')}.click()`)
+    await waitFor(at('host-move-unfinished'))
+    await sleep(50)
+    ok((await active()) === 'host-move-close' && !(await shown('host-move-ok')), 'an interrupted move is completed by the core: only closing is offered', await active())
   })
 
   // Kubernetes clusters and cloud accounts (src/preview/targets-mock.ts). Looking contacts nothing: only the presses below may.
