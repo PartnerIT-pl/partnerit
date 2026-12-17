@@ -96,6 +96,17 @@ pub trait RfbSource: Send + Sync {
     fn sweep(&self, root: &Path) -> Vec<PathBuf>;
 }
 
+/// The answer of [`RunningDisplay::look_at_windows`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsLook {
+    /// At least one window counts; the box that holds them.
+    Extent(u16, u16),
+    /// The look succeeded and the display has no window.
+    None,
+    /// The source cannot tell, or the look failed.
+    Unknown,
+}
+
 /// One running display.
 pub trait RunningDisplay: Send + Sync {
     /// How the display is named to a person and in logs (`:5` for an X display).
@@ -124,12 +135,21 @@ pub trait RunningDisplay: Send + Sync {
         Err("this display source cannot change the desktop's size".into())
     }
 
-    /// The size the desktop needs to show every window of the programs in it: the right and bottom edges of their
-    /// top-level windows measured from the desktop's origin (spike 9.16a: no window manager, so a program's window sits at
-    /// (0,0) and the box is exact). `None` while there is no such window or when this source cannot tell. Blocking: it
-    /// may run a helper program; call it outside an async runtime's workers.
+    /// What the windows of the programs in this display look like now: [`WindowsLook::Extent`] with the size the
+    /// desktop needs to show every window (the right and bottom edges of their top-level windows measured from the
+    /// desktop's origin; spike 9.16a: no window manager, so a program's window sits at (0,0) and the box is exact),
+    /// [`WindowsLook::None`] when the look succeeded and no window counts, [`WindowsLook::Unknown`] when this source
+    /// cannot tell or the look failed. Blocking: it may run a helper program; call it outside an async runtime's workers.
+    fn look_at_windows(&self) -> WindowsLook {
+        WindowsLook::Unknown
+    }
+
+    /// The box of [`RunningDisplay::look_at_windows`]; `None` while there is no window and when this source cannot tell.
     fn windows_extent(&self) -> Option<(u16, u16)> {
-        None
+        match self.look_at_windows() {
+            WindowsLook::Extent(w, h) => Some((w, h)),
+            WindowsLook::None | WindowsLook::Unknown => None,
+        }
     }
 
     /// Stops the server and removes the display's directory. Bounded (a few seconds); harmless to call again.

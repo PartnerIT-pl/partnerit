@@ -47,7 +47,7 @@ use crate::error::ApiError;
 use crate::services::Services;
 use crate::ui::{self, FrameSink, UiPort};
 use crate::vnc_view::{to_events, VncInput};
-use partnerit_display::{Endpoint, RfbSource, RunningDisplay, SourceState, StartRequest, DEFAULT_HEIGHT, DEFAULT_WIDTH};
+use partnerit_display::{Endpoint, RfbSource, RunningDisplay, SourceState, StartRequest, WindowsLook, DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use partnerit_identity::ConversationId;
 use partnerit_vnc::{CredentialAnswer, CredentialFuture, CredentialRequest, CredentialSource, Session};
 use serde::Serialize;
@@ -270,6 +270,50 @@ pub struct DisplayView {
     pub started_ms: u64,
     /// The programs `tmux_display_run` started in it: the person sees their terminals in the window.
     pub programs: Vec<DisplayProgram>,
+    /// Whether a program has a window on the display: `some`, or `none` (a display session is made with every agent of a
+    /// remote core before any program with a window runs, so it is usually empty and its picture black). `null` when
+    /// the source cannot tell (Windows) or its looks keep failing, and during the first two seconds. `some` is shown at
+    /// the first look that sees a window; `none` and `null` only after two looks in a row say so, so a program that shows
+    /// a splash and then its main window does not flicker.
+    pub windows: Option<&'static str>,
+}
+
+/// The verdict on the windows of a display, with the hysteresis that [`DisplayView::windows`] describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Unknown,
+    Empty,
+    Some,
+}
+
+/// What the looks at a display's windows have settled on: a window counts at once, anything else after two looks in a row.
+#[derive(Debug)]
+struct Steady {
+    shown: Verdict,
+    candidate: Verdict,
+    run: u8,
+}
+
+impl Steady {
+    fn new() -> Steady {
+        Steady { shown: Verdict::Unknown, candidate: Verdict::Unknown, run: 0 }
+    }
+
+    /// Takes one look; true when the shown verdict changed.
+    fn look(&mut self, seen: Verdict) -> bool {
+        let before = self.shown;
+        if seen == Verdict::Some || seen == self.shown {
+            self.shown = seen;
+            (self.candidate, self.run) = (seen, 0);
+        } else {
+            self.run = if self.candidate == seen { self.run + 1 } else { 1 };
+            self.candidate = seen;
+            if self.run >= 2 {
+                (self.shown, self.run) = (seen, 0);
+            }
+        }
+        self.shown != before
+    }
 }
 
 /// A program started in a display session.
@@ -318,6 +362,8 @@ pub struct DisplaySession {
     /// Set when the person or an agent set the size ([`DisplayLayer::resize`]): the display is then no longer sized to
     /// the programs' windows by itself.
     sized_by_request: AtomicBool,
+    /// What the looks at the programs' windows have settled on ([`DisplayView::windows`]).
+    windows: Mutex<Steady>,
 }
 
 impl DisplaySession {
@@ -366,7 +412,12 @@ impl DisplaySession {
             SourceState::Disconnected => "disconnected",
         };
         let programs = lock(&self.programs).clone();
-        DisplayView { name: self.name.clone(), owner, conversation, display: self.label(), width, height, state, started_ms: self.started_ms, programs }
+        let windows = match lock(&self.windows).shown {
+            Verdict::Unknown => None,
+            Verdict::Empty => Some("none"),
+            Verdict::Some => Some("some"),
+        };
+        DisplayView { name: self.name.clone(), owner, conversation, display: self.label(), width, height, state, started_ms: self.started_ms, programs, windows }
     }
 
     /// Ends the client, then the server (in a blocking thread: the stop waits for the server).
@@ -485,7 +536,7 @@ impl DisplayLayer {
                 return Err(e);
             }
         };
-        let session = Arc::new(DisplaySession { name: name.clone(), owner: owner.clone(), display, vnc, started_ms: now_ms(), programs: Mutex::new(Vec::new()), sized_by_request: AtomicBool::new(false) });
+        let session = Arc::new(DisplaySession { name: name.clone(), owner: owner.clone(), display, vnc, started_ms: now_ms(), programs: Mutex::new(Vec::new()), sized_by_request: AtomicBool::new(false), windows: Mutex::new(Steady::new()) });
         lock(&self.sessions).insert(name.clone(), session.clone());
         self.watch(&session);
         self.follow_state(&session);
@@ -542,30 +593,45 @@ impl DisplayLayer {
         });
     }
 
-    /// Sizes the display to the programs' windows by itself (spike 9.16a): once a second the source tells the box that
-    /// holds every top-level window; a box that stays the same for two looks and differs from the desktop's size is set
-    /// (kept between [`AUTO_MIN`] and [`AUTO_MAX`]), and the clients follow. A display with no window keeps its size.
-    /// It ends when a size is set on request, when the source cannot size or cannot tell the windows, and with the
-    /// session.
+    /// Looks at the programs' windows once a second. The look tells the page whether any program has a window
+    /// ([`DisplayView::windows`]; the list is sent when that changes) and sizes the display to them by itself (spike
+    /// 9.16a): the source tells the box that holds every top-level window; a box that stays the same for two looks and
+    /// differs from the desktop's size is set (kept between [`AUTO_MIN`] and [`AUTO_MAX`]), and the clients follow. A
+    /// display with no window keeps its size. The sizing stops when a size is set on request or when the source cannot
+    /// size; the looks go on until the session ends.
     fn follow_windows(&self, session: &Arc<DisplaySession>) {
-        let weak = Arc::downgrade(session);
+        let (me, weak) = (self.me.clone(), Arc::downgrade(session));
         crate::rt::spawn(async move {
             let (mut seen, mut applied): (Option<(u16, u16)>, Option<(u16, u16)>) = (None, None);
+            let mut can_size = true;
             loop {
                 tokio::time::sleep(AUTO_SIZE_POLL).await;
                 let Some(s) = weak.upgrade() else { return };
-                if !s.live() || s.sized_by_request.load(Ordering::SeqCst) {
+                if !s.live() {
                     return;
                 }
                 if s.shown().is_err() {
                     continue;
                 }
                 let probe = s.clone();
-                let extent = crate::rt::spawn_blocking(move || probe.display.windows_extent()).await.ok().flatten();
-                let Some((w, h)) = extent else {
+                let look = crate::rt::spawn_blocking(move || probe.display.look_at_windows()).await.unwrap_or(WindowsLook::Unknown);
+                let verdict = match look {
+                    WindowsLook::Extent(..) => Verdict::Some,
+                    WindowsLook::None => Verdict::Empty,
+                    WindowsLook::Unknown => Verdict::Unknown,
+                };
+                if lock(&s.windows).look(verdict) {
+                    if let Some(layer) = me.upgrade() {
+                        layer.emit();
+                    }
+                }
+                let WindowsLook::Extent(w, h) = look else {
                     seen = None;
                     continue;
                 };
+                if !can_size || s.sized_by_request.load(Ordering::SeqCst) {
+                    continue;
+                }
                 let want = (w.clamp(AUTO_MIN.0, AUTO_MAX.0), h.clamp(AUTO_MIN.1, AUTO_MAX.1));
                 let steady = seen == Some(want);
                 seen = Some(want);
@@ -577,9 +643,9 @@ impl DisplayLayer {
                     Ok(Ok(())) => applied = Some(want),
                     Ok(Err(e)) => {
                         eprintln!("[PartnerIT] display session {} is not sized to its programs: {e}", s.name);
-                        return;
+                        can_size = false;
                     }
-                    Err(_) => return,
+                    Err(_) => can_size = false,
                 }
             }
         });
@@ -913,6 +979,30 @@ mod tests {
     }
 
     #[test]
+    fn a_window_counts_at_once_and_its_absence_after_two_looks() {
+        let mut s = Steady::new();
+        assert_eq!(s.shown, Verdict::Unknown);
+        assert!(!s.look(Verdict::Unknown), "nothing known, nothing changes");
+        assert!(!s.look(Verdict::Empty), "the first empty look does not count");
+        assert!(s.look(Verdict::Empty) && s.shown == Verdict::Empty, "two empty looks do");
+        assert!(!s.look(Verdict::Empty));
+        assert!(s.look(Verdict::Some) && s.shown == Verdict::Some, "a window counts at the first look");
+        // A splash window that closes before the main one opens: one empty look in between changes nothing.
+        assert!(!s.look(Verdict::Empty));
+        assert!(!s.look(Verdict::Some) && s.shown == Verdict::Some);
+        // One failed look is ignored; two in a row make it unknown; an empty look then needs two again.
+        assert!(!s.look(Verdict::Unknown) && !s.look(Verdict::Some) && !s.look(Verdict::Unknown));
+        assert!(s.look(Verdict::Unknown) && s.shown == Verdict::Unknown);
+        assert!(!s.look(Verdict::Empty) && s.look(Verdict::Empty) && s.shown == Verdict::Empty);
+        // Alternating answers never settle.
+        let mut s = Steady::new();
+        for seen in [Verdict::Empty, Verdict::Unknown, Verdict::Empty, Verdict::Unknown] {
+            assert!(!s.look(seen));
+        }
+        assert_eq!(s.shown, Verdict::Unknown);
+    }
+
+    #[test]
     fn a_program_is_named_by_the_executables_file_name() {
         for (command, name) in [
             ("gimp", "gimp"),
@@ -1149,6 +1239,23 @@ mod tests {
             p[0] > 200 && p[1] < 60 && p[2] < 60
         }
 
+        /// Waits until the list says `windows` for the session `name` (the look runs once a second).
+        async fn wait_windows(layer: &DisplayLayer, name: &str, windows: &str) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                if layer.list().iter().any(|v| v.name == name && v.windows == Some(windows)) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            false
+        }
+
+        /// The window lister of the source (`x11-utils`) is installed; without it every look fails and `windows` stays null.
+        fn lister() -> bool {
+            Command::new("xwininfo").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
+        }
+
         async fn wait_red(s: &DisplaySession) -> bool {
             let deadline = Instant::now() + Duration::from_secs(15);
             while Instant::now() < deadline {
@@ -1177,6 +1284,13 @@ mod tests {
                 let session = layer.session(&name).unwrap();
                 let dir = root.path().join("display").join(&name);
                 assert!(dir.join("rfb.sock").exists());
+                if lister() {
+                    assert!(wait_windows(&layer, &name, "none").await, "an empty display says none: {:?}", layer.list());
+                } else {
+                    println!("SKIP: xwininfo is not installed; checking that the looks that fail leave `windows` null");
+                    tokio::time::sleep(Duration::from_millis(3500)).await;
+                    assert_eq!(layer.list()[0].windows, None);
+                }
 
                 // The program gets only the session's variables (and PATH): it appears in the frame of the VNC client.
                 let mut program = Command::new("python3");
@@ -1187,6 +1301,9 @@ mod tests {
                 let mut program = program.spawn().unwrap();
                 assert!(wait_red(&session).await, "the program's window is not in the frame");
                 assert_eq!(layer.list().len(), 1);
+                if lister() {
+                    assert!(wait_windows(&layer, &name, "some").await, "a display with a window says some: {:?}", layer.list());
+                }
 
                 // The same conversation gets the same display session.
                 let GraphicalEnv::Display { vars: again, .. } = layer.graphical_env(&owner, None).await else { panic!() };

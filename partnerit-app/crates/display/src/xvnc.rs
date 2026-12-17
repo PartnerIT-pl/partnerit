@@ -31,7 +31,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::{Endpoint, RfbSource, RunningDisplay, StartError, StartRequest, START_LIMIT};
+use crate::{Endpoint, RfbSource, RunningDisplay, StartError, StartRequest, WindowsLook, START_LIMIT};
 
 /// The names the TigerVNC X server is installed under (Debian's `Xvnc` is a link to `Xtigervnc`).
 const NAMES: &[&str] = &["Xvnc", "Xtigervnc"];
@@ -414,8 +414,8 @@ impl RunningDisplay for Display {
         resize_with(Path::new(XRANDR), &self.label(), &self.cookie, width, height)
     }
 
-    fn windows_extent(&self) -> Option<(u16, u16)> {
-        let out = Command::new(XWININFO)
+    fn look_at_windows(&self) -> WindowsLook {
+        let Some(out) = Command::new(XWININFO)
             .args(["-root", "-tree"])
             .env("DISPLAY", self.label())
             .env("XAUTHORITY", &self.cookie)
@@ -423,8 +423,11 @@ impl RunningDisplay for Display {
             .stderr(Stdio::null())
             .output()
             .ok()
-            .filter(|o| o.status.success())?;
-        extent_of_tree(&String::from_utf8_lossy(&out.stdout))
+            .filter(|o| o.status.success())
+        else {
+            return WindowsLook::Unknown;
+        };
+        extent_of_tree(&String::from_utf8_lossy(&out.stdout)).map_or(WindowsLook::None, |(w, h)| WindowsLook::Extent(w, h))
     }
 
     fn stop(&self) {
