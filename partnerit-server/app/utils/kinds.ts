@@ -5,6 +5,8 @@
 
 /** Kinds of audit records (the catalogue group `auditKind` names them). */
 export const AUDIT_KINDS = [
+  'app_update_started',
+  'app_update_failed',
   'tool_call_started',
   'tool_call_finished',
   'approval_requested',
