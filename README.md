@@ -57,11 +57,11 @@ window, because the window links only a compatible core.
 | a deb or rpm system without polkit | the same terminal tab, with the `sudo` form of the package manager's command |
 | built from source, macOS, the AUR packages | the release page |
 
-The core on the same computer is updated together with a package or installer window, which ends its terminals and
+The core on the same computer is updated together with a package or installer window that carries it, which ends its terminals and
 agents; the window then closes and starts its new version. For a core on another computer the window never runs a
 privileged command: its update command, for the way that core is installed, is typed into a new terminal tab on that core
 for you to check and run (sudo asks there), or, when the core no longer links because its version is not compatible,
-shown for you to copy. A core installed by the window's core installer is updated by running the installer for that computer again.
+shown for you to copy. For a core installed from a release file that command first checks the signature of the checksum file with `gpgv` against the project key built into the window, then the checksums; it needs `gpgv` on that computer and stops with a message when it is missing. A core installed by the window's core installer is updated by running the installer for that computer again.
 
 **Checking a download by hand.** From v0.2.10 on, every checksum file of a release (`SHA256SUMS-linux`,
 `SHA256SUMS-linux-arm64`, `SHA256SUMS-windows`, `SHA256SUMS-server`) has a detached signature `<file>.asc` made with the
@@ -185,7 +185,7 @@ and a destructive command waits in Approvals.
 
 ## Status
 
-PartnerIT is in pre-release (v0.2.9). On Linux, SSH work, approvals, secret redaction, the audit log and the server
+PartnerIT is in pre-release (v0.2.10). On Linux, SSH work, approvals, secret redaction, the audit log and the server
 work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
 are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
 production servers. The PartnerIT core runs on Windows; launching agents there is in progress: Claude Code, Copilot
@@ -372,10 +372,10 @@ like the core and its terminals. A launch without working guards is visible in t
 | Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); in Systems you link a context, say which namespaces belong to which system, answer whether it is production, check, collect and delete; these screens pass in the real window against k3s (`e2e-window.sh` case `cluster`); the server shows uploaded clusters read-only |
 | AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`, and you do the same and more in Systems (tried with fake data only); the server shows uploaded accounts read-only |
 | Open issues | Beads, one database per system (and one per system group, and a general one), synchronised with the server; the view Issues (Ctrl+Shift+I) with an overview, a tree, filters by system and host, comments, changes, and "Give to an agent" | works on Linux: the agents' `bd` tool and the view are tested in the real window, with a stand-in for Claude Code as the agent (`e2e-window.sh` case `issues`: create, comment, close, reopen, an agent's issue, filters by system and host, "Give to an agent"); the tree and the edit form are checked in the preview only |
-| Workspaces | groups of systems and hosts, for example of one client, one inside another; the window shows one at a time, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux: tested in the real window with a stand-in for Claude Code as the agent in a workspace, and with the question before an SSH connection (`e2e-window.sh` case `workspaces`); the question before RDP, VNC, web and cluster connections is not tested in the window yet. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
+| Workspaces | groups of systems and hosts, for example of one client, one inside another; Systems, Issues, Audit and Incidents each have a workspace filter, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux: tested in the real window with a stand-in for Claude Code as the agent in a workspace, and with the question before an SSH connection (`e2e-window.sh` case `workspaces`); the question before RDP, VNC, web and cluster connections is not tested in the window yet. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
-| Update check and update in place | the window checks GitHub once per start for a newer release, shows its version and the core's in the status bar, and updates itself (and the core on the same computer) the way it is installed; a core on another computer gets its update command typed into a terminal tab on it, or shown to copy ([Install](#install)) | in progress: the check, the downloads and their checksums, the choice of method and the commands are tested in the window's Rust code against a local fake server; the status bar and the dialogs are checked in the preview only; no update has been run against a real release in a window test yet |
+| Update check and update in place | the window checks GitHub once per start for a newer release, shows its version in the status bar (the core's is in the core button's tooltip), and updates itself (and the core on the same computer) the way it is installed; a core on another computer gets its update command typed into a terminal tab on it, or shown to copy ([Install](#install)) | works: the check, the downloads, the signature and checksum checks, the choice of method and the commands are tested in the window's Rust code against a local fake server; the Windows installer update (an install in the account's folder, one in Program Files with the UAC prompt for an administrator and for a standard account, a declined prompt, a bad signature) passed on the Windows 11 test machine against a fake release; the Linux package, Arch and AppImage updates are tested as built commands, not run on a real system; no update has been run against a real GitHub release yet; the status bar and the dialogs are checked in the preview |
 | Interface language | English, or Polish when the system language is Polish; the server's pages follow the browser or a per-user choice | works |
 
 ## How to use it
@@ -984,7 +984,7 @@ system or a host) the window shows nothing else of them.
 <summary><b>The window and its keyboard</b></summary>
 
 The terminal is the content; the rest is a thin frame: the tabs, **+** and one **Menu** at the top, the terminal of the selected tab,
-and a status bar with the core in use, the synchronisation state, the work mode and the shortcuts. The window opens with a start screen (a
+and a status bar with the window's version (with **Update to <version>** when a newer release exists), the core in use, the synchronisation state, the work mode and the shortcuts. The window opens with a start screen (a
 terminal, an agent, a connection), not with a terminal. When the tabs do not all fit, a button with their number lists
 every one. In a window narrower than 1440 px the open incidents are an icon beside the Menu, and
 below 1120 px so are the other buttons there. Incidents is coloured only while an open one is very probably a real secret or has already reached the
@@ -1172,7 +1172,7 @@ files, `tauri.conf.json`, the `package.json` files and the lock files, offline) 
 `origin/main`, with a clean tree and a version greater than the last tag) and pushes the tag, which starts `.github/workflows/release.yml` once (the tag's annotation
 says which systems and components to build); the script creates the GitHub release and waits for that run, which builds the
 window and the core for Linux x86_64 and arm64, Windows and the Arch packages, pushes the server's image, signs the
-`.rpm` and Arch packages with the project key, and adds the version to the APT, DNF and pacman repositories in the same
+`.rpm` and Arch packages with the project key, signs every checksum file (`SHA256SUMS-<system>.asc`, `scripts/sign-sums.sh`; without the key the script reports "checksum signature" as a known blocker), and adds the version to the APT, DNF and pacman repositories in the same
 run. Every binary carries the release version (`--version`; the window and the core of one release share the number,
 but a link only needs compatible protocols, see "Window and core versions"). The notes of a release made by the script
 name its link protocol (`Link protocol: <n> (oldest accepted: <m>)`); the window reads that line before it updates
