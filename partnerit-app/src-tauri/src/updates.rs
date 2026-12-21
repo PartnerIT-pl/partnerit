@@ -1453,7 +1453,12 @@ fn spawn_relaunch(_: &Relaunch) -> std::io::Result<()> {
 /// it runs as (`HKCU\Software\<manufacturer>\<product>`, installMode currentUser). Through UAC that is the
 /// administrator who answers the prompt, whose registry names his own installation or none (then his
 /// `%LOCALAPPDATA%\Programs`), so the window's folder stayed old. NSIS reads `/D=` only as the last argument and
-/// unquoted; `Start-Process` joins `-ArgumentList` with spaces without quoting, which is that form.
+/// unquoted, which is how the one argument string below carries it.
+///
+/// `Process.Start` with the `runas` verb rather than `Start-Process -Verb RunAs` (the original): when the prompt is
+/// declined, Windows PowerShell 5.1's `Start-Process` throws an `InvalidOperationException` that keeps only the
+/// translated message, not the Win32 error, so the decline was reported as a failed installation (seen on the win11
+/// VM, job-q59c). `Process.Start` throws the `Win32Exception` itself, with `NativeErrorCode` 1223.
 ///
 /// An installer that did not install (the prompt declined: Win32 error 1223; any other failure to start it; an exit
 /// code other than 0) leaves `{code, detail, from, to}` in `handover.report`, which the started window reports
@@ -1463,17 +1468,18 @@ pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, 
     use crate::core_install::plan::ps_quote;
     let window_text = window.display().to_string();
     let folder = window_text.rfind(['\\', '/']).map_or("", |i| &window_text[..i]);
-    let mut args = vec!["'/P'".to_string(), "'/UPDATE'".to_string()];
+    let mut args = vec!["/P".to_string(), "/UPDATE".to_string()];
     if no_core {
-        args.push("'/NOCORE'".into());
+        args.push("/NOCORE".into());
     }
     if !folder.is_empty() {
-        args.push(ps_quote(&format!("/D={folder}")));
+        args.push(format!("/D={folder}"));
     }
-    let verb = if elevate { " -Verb RunAs" } else { "" };
+    let verb = if elevate { "$si.Verb = 'runas'; " } else { "" };
     format!(
         "$ErrorActionPreference = 'Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; $code = $null; $detail = ''; \
-         try {{ $p = Start-Process -FilePath {setup} -ArgumentList {args} -Wait -PassThru{verb}; \
+         try {{ $si = New-Object System.Diagnostics.ProcessStartInfo; $si.FileName = {setup}; $si.Arguments = {args}; \
+         $si.UseShellExecute = $true; {verb}$p = [System.Diagnostics.Process]::Start($si); $p.WaitForExit(); \
          if ($null -ne $p.ExitCode -and $p.ExitCode -ne 0) {{ $code = 'update_install_failed'; $detail = \"the installer ended with exit code $($p.ExitCode)\" }} }} \
          catch {{ $e = $_.Exception; while ($null -ne $e.InnerException) {{ $e = $e.InnerException }}; \
          if ($e.NativeErrorCode -eq 1223) {{ $code = 'update_cancelled'; $detail = 'the UAC prompt was declined' }} else {{ $code = 'update_install_failed'; $detail = $_.Exception.Message }} }}; \
@@ -1482,7 +1488,7 @@ pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, 
          Start-Process -FilePath {window}",
         pid = std::process::id(),
         setup = ps_quote(&setup.display().to_string()),
-        args = args.join(","),
+        args = ps_quote(&args.join(" ")),
         dir = ps_quote(&dir.display().to_string()),
         report = ps_quote(&handover.report.display().to_string()),
         from = ps_quote(&handover.from),

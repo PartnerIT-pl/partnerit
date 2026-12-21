@@ -639,7 +639,8 @@ fn the_windows_hand_over_runs_the_installer_then_the_window() {
     let h = HandoverTo { report: PathBuf::from("C:\\U\\cfg\\update-handover.json"), from: "0.2.9".into(), to: "0.3.0".into() };
     let s = installer_script(Path::new("C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe"), Path::new("C:\\T\\p u"), Path::new("C:\\Program Files\\it's\\partnerit-app.exe"), true, true, &h);
     // `/D=` last and unquoted inside (Start-Process joins the arguments with spaces), the window's own folder.
-    assert!(s.contains("Start-Process -FilePath 'C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe' -ArgumentList '/P','/UPDATE','/NOCORE','/D=C:\\Program Files\\it''s' -Wait -PassThru -Verb RunAs"), "{s}");
+    assert!(s.contains("$si.FileName = 'C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe'; $si.Arguments = '/P /UPDATE /NOCORE /D=C:\\Program Files\\it''s';"), "{s}");
+    assert!(s.contains("$si.UseShellExecute = $true; $si.Verb = 'runas'; $p = [System.Diagnostics.Process]::Start($si); $p.WaitForExit();"), "{s}");
     assert!(s.trim_end().ends_with("Start-Process -FilePath 'C:\\Program Files\\it''s\\partnerit-app.exe'"), "{s}");
     assert!(s.contains(&format!("Wait-Process -Id {}", std::process::id())), "{s}");
     assert!(s.contains("Remove-Item -LiteralPath 'C:\\T\\p u' -Recurse"), "{s}");
@@ -648,7 +649,7 @@ fn the_windows_hand_over_runs_the_installer_then_the_window() {
     assert!(s.contains("$p.ExitCode -ne 0) { $code = 'update_install_failed'"), "{s}");
     assert!(s.contains("[IO.File]::WriteAllText('C:\\U\\cfg\\update-handover.json', (@{ code = $code; detail = $detail; from = '0.2.9'; to = '0.3.0' }"), "{s}");
     let s = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new("C:\\w\\w.exe"), false, false, &h);
-    assert!(!s.contains("RunAs") && !s.contains("/NOCORE") && s.contains("-ArgumentList '/P','/UPDATE','/D=C:\\w' -Wait"), "{s}");
+    assert!(!s.contains("runas") && !s.contains("/NOCORE") && s.contains("$si.Arguments = '/P /UPDATE /D=C:\\w';"), "{s}");
 }
 
 #[test]
