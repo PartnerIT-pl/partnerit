@@ -1177,6 +1177,10 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
 
 ## Tips & Tricks
 
+- Agent CLIs that ask for the kitty keyboard protocol (Claude Code does) get their default keys in the window's terminal:
+  Shift+Enter for a new line, Ctrl+Enter, Escape and Ctrl or Alt combinations each arrive as their own key. Programs that do
+  not ask, such as a shell, see the usual bytes. The window keeps its own shortcuts (Ctrl+Shift+T, N, W, O, C, V and the
+  others listed under Shortcuts, Ctrl+PageUp, Ctrl+PageDown, Ctrl+F6); they never reach the program.
 - An agent CLI installed with nvm or a per-user npm prefix is found only when your login profile (`~/.profile`,
   `~/.bash_profile`, `~/.zprofile`) puts it on `PATH`: the core reads `PATH` from a non-interactive login shell, so a
   line in `~/.bashrc` behind its interactive guard does not count. Override it with `path = "..."` in `core.toml`.
