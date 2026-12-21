@@ -17,6 +17,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { computed, reactive, watch, type ComputedRef } from 'vue'
 import { asApiError, listenShown, type AgentView, type ApiError } from './api'
 import type { HostRow, SystemHead } from './kb-api'
+import { coreSupports } from './cores'
 import { app } from './state'
 
 // ---- the commands
@@ -191,6 +192,13 @@ let pending: number | undefined
 
 export async function reloadWorkspaces(): Promise<void> {
   const mine = ++generation
+  // A core that reports the commands it knows and lacks this one has no workspaces: nothing to ask. A core that
+  // reports none is asked, and its `unknown_command` below says the same (window and core may differ in version).
+  if (!coreSupports(app.state?.active_core, 'workspaces_list')) {
+    scope.available = false
+    scope.loaded = true
+    return
+  }
   try {
     const list = await workspacesApi.list()
     if (mine !== generation) return
