@@ -153,14 +153,18 @@ watch(
 const corePart = computed(() => (core.value ? updates.cores[core.value.id] : undefined))
 const coreVersionState = computed(() => coreState(core.value?.id))
 const coreNeeds = computed(() => coreActionable(core.value?.id))
+/** The linked core's own version, as its welcome said it: first, and known before (and without) the update check. */
+const linkVersion = computed(() => (state.value.core?.state === 'linked' ? state.value.core.version : undefined))
 const coreVersionTip = computed(() => {
   const part = corePart.value
   const st = coreVersionState.value
-  if (!st) return ''
-  const version = part?.version
+  const version = linkVersion.value ?? part?.version
+  if (!st) return version ? t('updates.core.unknown', { version }) : ''
   if (!version) return st === 'checking' ? t('updates.core.checking') : t('updates.core.noVersion')
   const n = { version, latest: latest.value, window: winVersion.value, target: part?.target ?? latest.value }
   if (st === 'outdated' && part?.method === 'with_window') return t('updates.core.withWindow', n)
+  // A core newer than the window's protocol: the window's update is the fix (job-q38c).
+  if (st === 'mismatch' && part?.update === 'window') return t('updates.core.mismatchWindow', n)
   return t(`updates.core.${st}`, n)
 })
 const coreUpdateLabel = computed(() => {

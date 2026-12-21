@@ -226,6 +226,12 @@
 //   takenby=window|transport|none  with link=core_link_taken_over: the core named only the other window, only how it
 //                         is linked, or neither (`?`); by default both
 //   update=…, upddialog=…, coreupd=…  the update check and the update dialogs: updates-mock.ts lists them
+//   linkupdate=core|window|none  with link=version_mismatch: the side the core named as too old (default core); none:
+//                         the failure names no side
+//   corever=<version>     the linked core in use reports this version of PartnerIT in its welcome (the core button's tooltip)
+//   corecaps=old          the linked core in use lists its capabilities without `issues_list` (job-q38c): too old for issues
+//   setup=ssh-link-compatible  as setup=ssh-link, and the quiet check found partnerit-core 0.2.8 there, another version
+//                         than the window's that can link with it, so it is used as is
 import { pressInRowMenu } from '../selftest-menu'
 import { emit } from './emit'
 import { mockIPC } from '@tauri-apps/api/mocks'
@@ -459,6 +465,13 @@ let coresList = F.coresView(screen === 'core-setup' ? 'none' : q.get('cores'))
 if (q.get('active') === 'wss' && coresList.cores.some((c) => c.id === F.coreWss.id)) {
   coresList = { ...coresList, active: F.coreWss.id, cores: coresList.cores.map((c) => ({ ...c, active: c.id === F.coreWss.id })) }
 }
+/** corever=…, corecaps=old: what the linked core in use said in its welcome (job-q38c). */
+const coreWelcome = {
+  ...(q.get('corever') ? { version: q.get('corever')! } : {}),
+  ...(q.get('corecaps') === 'old' ? { protocol: 1, min_protocol: 1, capabilities: ['core_ready', 'kb_systems', 'kb_hosts', 'workspaces_list'] } : {}),
+}
+if (Object.keys(coreWelcome).length)
+  coresList.cores = coresList.cores.map((c) => (c.active && c.link?.state === 'linked' ? { ...c, link: { ...c.link, ...coreWelcome } } : c))
 /** x11=…: the SSH core forwards X11, and its link says whether a display came (see the head of this file). */
 const x11Param = q.get('x11')
 const x11State = x11Param === 'forwarded' ? ('forwarded' as const) : ('no_display' as const)
@@ -511,7 +524,10 @@ const emitCores = () => void emit('cores-changed', coresList)
 /** A link that failed (`link=<code>`), with an English detail as the window words it (fake hosts and versions). */
 const LINK_DETAILS: Record<string, string> = {
   core_other_mode: 'the core works with the server https://other.example.test, the window with https://partnerit.example.test',
-  version_mismatch: 'the core is PartnerIT 0.9.0 and the window is PartnerIT 0.10.0; both sides must be the same version',
+  version_mismatch:
+    q.get('linkupdate') === 'window'
+      ? 'the core is PartnerIT 0.4.0 and the window is PartnerIT 0.2.9; their link protocols (3 and 1) are not compatible: update the window'
+      : 'the core is PartnerIT 0.2.8 and the window is PartnerIT 0.3.0; their link protocols (1 and 2) are not compatible: update the core',
   untrusted_certificate: 'the jumphost presented a certificate of another authority than the pinned one',
   core_link_lost: 'the link to the core ended',
   core_link_taken_over: 'another window (w-5f2c9a1e, over wss) took this core over',
@@ -534,6 +550,8 @@ const coreLink = (name: AppState['screen']): AppState['core'] | undefined =>
     ? { state: 'failed', code: 'core_link_lost', detail: 'the link to the core ended', reconnect: { attempt: 3, retry_in_s: 8 } }
     : linkCode === 'core_link_taken_over'
       ? { state: 'failed', code: linkCode, detail: LINK_DETAILS[linkCode], taken_over: takenOver() }
+      : linkCode === 'version_mismatch'
+        ? { state: 'failed', code: linkCode, detail: LINK_DETAILS[linkCode], ...(q.get('linkupdate') === 'none' ? {} : { update: q.get('linkupdate') === 'window' ? ('window' as const) : ('core' as const) }) }
       : linkCode
       ? { state: 'failed', code: linkCode, detail: LINK_DETAILS[linkCode] ?? 'the handshake failed' }
       : name === 'core_setup'
@@ -544,10 +562,17 @@ const x11Link = (name: AppState['screen']): AppState['core'] | undefined => {
   const row = coresList.cores.find((c) => c.active)
   return x11Param && row?.link?.state === 'linked' && !coreLink(name) ? row.link : undefined
 }
+/** The active core's link in the application's state with what its welcome said (`corever=`, `corecaps=`). */
+const welcomeLink = (name: AppState['screen']): AppState['core'] | undefined => {
+  if (!Object.keys(coreWelcome).length || coreLink(name)) return undefined
+  const link = x11Link(name) ?? F.appState(name).core
+  return link?.state === 'linked' ? { ...link, ...coreWelcome } : undefined
+}
 const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppState =>
   F.appState(name, {
     ...(coreLink(name) ? { core: coreLink(name)! } : {}),
     ...(x11Link(name) ? { core: x11Link(name)! } : {}),
+    ...(welcomeLink(name) ? { core: welcomeLink(name)! } : {}),
     active_core: coresList.active,
     work_mode: workMode,
     ...(accountName && name === 'workspace' ? { account: { id: F.ACCOUNT, name: accountName, roles: ['admin', 'operator'] } } : {}),
@@ -835,7 +860,7 @@ mockIPC(
       case 'core_register_wss':
       case 'core_register_ssh': {
         // Pairing waits for the core (`setup=pairing`: it does not answer in the preview); a refusal names its code.
-        if (q.get('setup') === 'pairing' || q.get('setup') === 'ssh-link') return new Promise(() => {})
+        if (q.get('setup') === 'pairing' || q.get('setup') === 'ssh-link' || q.get('setup') === 'ssh-link-compatible') return new Promise(() => {})
         if (q.get('setup') === 'wss-wrong') throw { code: 'wrong_pairing_code', data: { detail: 'the pairing code does not match' } }
         const core = args.core as Record<string, unknown>
         const row =
@@ -1901,7 +1926,7 @@ async function setupScenario(): Promise<void> {
     click('core-forward-agent')
     type('core-destination', 'deploy@build-01.example.test')
   }
-  if (setup === 'ssh-link') {
+  if (setup === 'ssh-link' || setup === 'ssh-link-compatible') {
     type('core-destination', 'deploy@build-01.example.test')
     type('core-options', 'Port=2222')
     click('core-register-submit')

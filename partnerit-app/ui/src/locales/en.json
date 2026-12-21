@@ -93,7 +93,7 @@
     "agent_cli_missing": "{name} is not installed on the PartnerIT core's computer: the command {command} was not found.",
     "agent_cli_unknown": "Unknown agent ({detail}).",
     "agent_directory_invalid": "The working directory does not exist or is not a directory: {detail}",
-    "agent_bridge_missing": "Agents cannot be started: partnerit-core, which connects them to PartnerIT (as partnerit-core mcp-bridge and partnerit-core hook-bridge), is not at {detail}. Install the partnerit-core package of the same version as this window.",
+    "agent_bridge_missing": "Agents cannot be started: partnerit-core, which connects them to PartnerIT (as partnerit-core mcp-bridge and partnerit-core hook-bridge), is not at {detail}. Install the partnerit-core package of this window’s release.",
     "agent_start_failed": "The agent could not be started: {detail}",
     "session_failed": "The session action failed: {detail}",
     "session_not_paused": "Your keys reach this session only while you have control of it. Take control first.",
@@ -2556,7 +2556,7 @@
       "window_key_not_accepted": "The core no longer accepts this window's key: it was revoked there. Pair with the core again.",
       "link_lost": "The connection ended while the window was linking the core. Check that the jumphost can be reached.",
       "handshake_timeout": "The core did not answer in time.",
-      "version_mismatch": "The core runs another version of PartnerIT than this window. Both must be the same version.",
+      "version_mismatch": "The core and this window cannot link: their versions of PartnerIT are too far apart.",
       "core_link_lost": "The link to the core was lost.",
       "core_missing": "The PartnerIT core program was not found on this computer.",
       "core_not_started": "The PartnerIT core could not be started on this computer.",
@@ -2749,7 +2749,8 @@
         "portHint": "3389, unless the computer's administrator gave you another one.",
         "takeover": "Linking takes over this account's Windows session. If someone is signed in to the account at that computer, its screen locks and the session continues under the link.",
         "more": "Name and port"
-      }
+      },
+      "compatible": "partnerit-core {version} is installed on {host}. It is another version than this window’s ({window}), but it can link with it, so it is used as is."
     },
     "remove": {
       "title": "Remove the core “{name}”?",
@@ -2806,8 +2807,8 @@
       "cores": "Cores and settings…",
       "advice": {
         "core_other_mode": "Use a core of your work mode and server, or change the window's work mode in the settings.",
-        "version_mismatch": "Update PartnerIT on this computer or on the jumphost, so that both have the same version.",
-        "core_missing": "Install the partnerit-core package of the same version as this window (the .deb, .rpm, Arch package or archive of the release), or use a core on another computer.",
+        "version_mismatch": "Update the older of the two: PartnerIT on this computer, or the core.",
+        "core_missing": "Install the partnerit-core package of this window’s release (the .deb, .rpm, Arch package or archive), or use a core on another computer.",
         "link_lost": "Check the network and that the jumphost runs, then try again.",
         "handshake_timeout": "Check the network and that the jumphost runs, then try again.",
         "core_link_lost": "Try again: the window links the core anew.",
@@ -2830,7 +2831,11 @@
       },
       "takenTitle": "This core is in use in another window",
       "takeBack": "Use the core here",
-      "stoppedTitle": "The PartnerIT core stopped"
+      "stoppedTitle": "The PartnerIT core stopped",
+      "adviceUpdate": {
+        "core": "The core is older than this window. Update the core.",
+        "window": "The core is newer than this window. Update this window."
+      }
     },
     "login": {
       "signedIn": "Signed in as {name}",
@@ -3335,6 +3340,11 @@
       "plan": "Plan",
       "byHand": "By hand",
       "install": "Installation"
+    },
+    "tooOld": {
+      "text": "The core “{core}” is too old for this. Update the core to use it.",
+      "textLocal": "The PartnerIT core on this computer is too old for this. Update it to use it.",
+      "withWindow": "The PartnerIT core on this computer is too old for this. It is updated together with this window."
     }
   },
   "coreLink": {
@@ -4632,7 +4642,8 @@
       "newer": "Version {version}, newer than the release {latest}",
       "unknown": "Version {version}",
       "update": "Update the core to {target}…",
-      "releasePage": "Open the release page"
+      "releasePage": "Open the release page",
+      "mismatchWindow": "Version {version}, newer than this window ({window}). Update this window to link it"
     },
     "run": {
       "confirmTitle": "Update PartnerIT to {to}?",
@@ -4651,7 +4662,7 @@
       "localCore": "The PartnerIT core on this computer is updated too: its terminals and agents end.",
       "localCoreAlone": "Its terminals and agents end, and it starts again in the new version.",
       "restarts": "The window then closes and starts again in version {to}.",
-      "mismatchTitle": "These cores will no longer be compatible with the window",
+      "mismatchTitle": "These cores will stop linking with the window",
       "mismatchText": "The window links only a compatible core. After the update, select each core in the status bar to update it to {to}.",
       "mismatchVersion": "version {version}",
       "ok": "Update to {to}",
@@ -4663,7 +4674,11 @@
       "loading": "Reading what the update does…",
       "starting": "Starting the update…",
       "keepWorking": "You can keep working. The window restarts at the end.",
-      "keepWorkingCore": "You can keep working in the tabs of other cores."
+      "keepWorkingCore": "You can keep working in the tabs of other cores.",
+      "mismatchMaybeTitle": "These cores may stop linking with the window",
+      "mismatchMaybeText": "The release {to} does not say which cores it links with, so the window cannot tell in advance. A core that stops linking can be updated from the status bar.",
+      "mismatchWill": "version {version}, will stop linking",
+      "mismatchMay": "version {version}, may stop linking"
     },
     "method": {
       "installer": "The window downloads the release’s Windows installer, checks its checksum and runs it.",

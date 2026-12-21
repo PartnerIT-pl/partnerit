@@ -48,6 +48,7 @@ import {
   type ApiError,
   type InstallAdmin,
   type InstallChosenFile,
+  type InstallCoreState,
   type InstallKind,
   type InstallOutcome,
   type InstallPlan,
@@ -94,7 +95,7 @@ const props = withDefaults(
 )
 /** `add`: the probe whose kept RDP connection the registration may take (null: nothing is kept for it any more). */
 /** `back`: out of the first stage, with the administrator's account typed here and the steps a run has finished. */
-const emit = defineEmits<{ add: [probe: string | null]; back: [left: { admin: string; done: string[] }]; cancel: [] }>()
+const emit = defineEmits<{ add: [probe: string | null, found?: InstallCoreState]; back: [left: { admin: string; done: string[] }]; cancel: [] }>()
 const { t, te } = useI18n()
 
 const probed = ref<InstallProbe>(props.probe)
@@ -170,7 +171,8 @@ function closeProbe(id: string): Promise<void> {
 /** The core is added after the check: the registration takes the connection the probe kept, so nothing is closed. */
 function addChecked(): void {
   ended.add(probed.value.id)
-  emit('add', probed.value.id)
+  // The core the check found, when it can link as it is: the registration says so if it is another version (job-q38c).
+  emit('add', probed.value.id, core.value.matches ? core.value : undefined)
 }
 /** The core is added without the check: what the probe kept is closed first. */
 async function addUnchecked(): Promise<void> {

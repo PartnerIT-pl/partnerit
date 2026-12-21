@@ -1109,6 +1109,7 @@ export function installProbe(scenario: string | null, host: string, user: string
     register: { destination: user ? `${user}@${host}` : host, options: [] },
   }
   const missing = { ...base.core, installed: null, matches: false, path: null, scope: null }
+  if (scenario === 'ssh-link-compatible') return { ...base, core: { ...base.core, installed: '0.2.8', same_version: false, protocol: { current: 1, oldest: 1 }, compatible: true } }
   if (windows) return { ...base, ssh: { ...base.ssh, port_open: false, login: 'not_tried', code: 'ssh_unreachable', system: null }, core: missing, admin: null, installs: [], install: null }
   if (!scenario?.startsWith('install-')) return base
   if (scenario === 'install-login' || ((scenario === 'install-login-asking' || scenario === 'install-checked') && !interactive))

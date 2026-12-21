@@ -93,7 +93,7 @@
     "agent_cli_missing": "{name} nie jest zainstalowany na komputerze rdzenia PartnerIT: nie znaleziono polecenia {command}.",
     "agent_cli_unknown": "Nieznany agent ({detail}).",
     "agent_directory_invalid": "Katalog roboczy nie istnieje albo nie jest katalogiem: {detail}",
-    "agent_bridge_missing": "Nie można uruchamiać agentów: partnerit-core, który łączy je z PartnerIT (jako partnerit-core mcp-bridge i partnerit-core hook-bridge), nie znajduje się w {detail}. Zainstaluj pakiet partnerit-core w tej samej wersji co to okno.",
+    "agent_bridge_missing": "Nie można uruchamiać agentów: partnerit-core, który łączy je z PartnerIT (jako partnerit-core mcp-bridge i partnerit-core hook-bridge), nie znajduje się w {detail}. Zainstaluj pakiet partnerit-core z wydania tego okna.",
     "agent_start_failed": "Nie udało się uruchomić agenta: {detail}",
     "session_failed": "Operacja na sesji się nie udała: {detail}",
     "session_not_paused": "Twoje klawisze trafiają do tej sesji tylko wtedy, gdy Ty nią sterujesz. Najpierw przejmij kontrolę.",
@@ -2556,7 +2556,7 @@
       "window_key_not_accepted": "Rdzeń nie akceptuje już klucza tego okna: został tam unieważniony. Sparuj okno z rdzeniem ponownie.",
       "link_lost": "Połączenie urwało się, zanim okno połączyło się z rdzeniem. Sprawdź, czy jumphost jest osiągalny.",
       "handshake_timeout": "Rdzeń nie odpowiedział na czas.",
-      "version_mismatch": "Rdzeń ma inną wersję PartnerIT niż to okno. Obie strony muszą mieć tę samą wersję.",
+      "version_mismatch": "Rdzeń i to okno nie mogą się połączyć: ich wersje PartnerIT za bardzo się różnią.",
       "core_link_lost": "Połączenie z rdzeniem zostało utracone.",
       "core_missing": "Na tym komputerze nie znaleziono programu rdzenia PartnerIT.",
       "core_not_started": "Nie udało się uruchomić rdzenia PartnerIT na tym komputerze.",
@@ -2749,7 +2749,8 @@
         "portHint": "3389, chyba że administrator komputera podał Ci inny.",
         "takeover": "Połączenie przejmuje sesję Windows tego konta. Jeśli ktoś jest zalogowany na to konto przy tym komputerze, jego ekran zostanie zablokowany, a sesja będzie działać dalej w połączeniu.",
         "more": "Nazwa i port"
-      }
+      },
+      "compatible": "Na {host} jest zainstalowany partnerit-core {version}. To inna wersja niż wersja tego okna ({window}), ale może się z nim łączyć, więc zostanie użyty bez zmian."
     },
     "remove": {
       "title": "Usunąć rdzeń „{name}”?",
@@ -2806,8 +2807,8 @@
       "cores": "Rdzenie i ustawienia…",
       "advice": {
         "core_other_mode": "Użyj rdzenia, który pracuje w Twoim trybie i z Twoim serwerem, albo zmień tryb pracy okna w ustawieniach.",
-        "version_mismatch": "Zaktualizuj PartnerIT na tym komputerze albo na jumphoście, tak aby obie strony miały tę samą wersję.",
-        "core_missing": "Zainstaluj pakiet partnerit-core w tej samej wersji co to okno (plik .deb, .rpm, pakiet Arch albo archiwum z wydania) albo użyj rdzenia na innym komputerze.",
+        "version_mismatch": "Zaktualizuj starszą ze stron: PartnerIT na tym komputerze albo rdzeń.",
+        "core_missing": "Zainstaluj pakiet partnerit-core z wydania tego okna (plik .deb, .rpm, pakiet Arch albo archiwum) albo użyj rdzenia na innym komputerze.",
         "link_lost": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
         "handshake_timeout": "Sprawdź sieć i to, czy jumphost działa, a potem spróbuj ponownie.",
         "core_link_lost": "Spróbuj ponownie: okno połączy się z rdzeniem od nowa.",
@@ -2830,7 +2831,11 @@
       },
       "takenTitle": "Ten rdzeń jest używany w innym oknie",
       "takeBack": "Używaj rdzenia tutaj",
-      "stoppedTitle": "Rdzeń PartnerIT został zatrzymany"
+      "stoppedTitle": "Rdzeń PartnerIT został zatrzymany",
+      "adviceUpdate": {
+        "core": "Rdzeń jest starszy niż to okno. Zaktualizuj rdzeń.",
+        "window": "Rdzeń jest nowszy niż to okno. Zaktualizuj to okno."
+      }
     },
     "login": {
       "signedIn": "Zalogowano jako {name}",
@@ -3335,6 +3340,11 @@
       "plan": "Plan",
       "byHand": "Ręcznie",
       "install": "Instalacja"
+    },
+    "tooOld": {
+      "text": "Rdzeń „{core}” jest na to za stary. Zaktualizuj go, aby z tego korzystać.",
+      "textLocal": "Rdzeń PartnerIT na tym komputerze jest na to za stary. Zaktualizuj go, aby z tego korzystać.",
+      "withWindow": "Rdzeń PartnerIT na tym komputerze jest na to za stary. Zaktualizuje się razem z tym oknem."
     }
   },
   "coreLink": {
@@ -4632,7 +4642,8 @@
       "newer": "Wersja {version}, nowsza niż wydanie {latest}",
       "unknown": "Wersja {version}",
       "update": "Zaktualizuj rdzeń do {target}…",
-      "releasePage": "Otwórz stronę wydania"
+      "releasePage": "Otwórz stronę wydania",
+      "mismatchWindow": "Wersja {version}, nowsza niż to okno ({window}). Zaktualizuj okno, aby się z nim połączyć"
     },
     "run": {
       "confirmTitle": "Zaktualizować PartnerIT do {to}?",
@@ -4651,7 +4662,7 @@
       "localCore": "Rdzeń PartnerIT na tym komputerze też zostanie zaktualizowany: jego terminale i agenci zostaną zakończeni.",
       "localCoreAlone": "Jego terminale i agenci zostaną zakończeni, a rdzeń uruchomi się ponownie w nowej wersji.",
       "restarts": "Potem okno zamknie się i uruchomi ponownie w wersji {to}.",
-      "mismatchTitle": "Te rdzenie przestaną być zgodne z oknem",
+      "mismatchTitle": "Te rdzenie przestaną łączyć się z oknem",
       "mismatchText": "Okno łączy się tylko ze zgodnym rdzeniem. Po aktualizacji wybierz każdy z nich na pasku stanu i zaktualizuj go do {to}.",
       "mismatchVersion": "wersja {version}",
       "ok": "Zaktualizuj do {to}",
@@ -4663,7 +4674,11 @@
       "loading": "Sprawdzanie, co zrobi aktualizacja…",
       "starting": "Uruchamianie aktualizacji…",
       "keepWorking": "Możesz dalej pracować. Na końcu okno uruchomi się ponownie.",
-      "keepWorkingCore": "Możesz dalej pracować w kartach innych rdzeni."
+      "keepWorkingCore": "Możesz dalej pracować w kartach innych rdzeni.",
+      "mismatchMaybeTitle": "Te rdzenie mogą przestać łączyć się z oknem",
+      "mismatchMaybeText": "Wydanie {to} nie podaje, z którymi rdzeniami się łączy, więc okno nie wie tego z góry. Rdzeń, który przestanie się łączyć, zaktualizujesz z paska stanu.",
+      "mismatchWill": "wersja {version}, przestanie się łączyć",
+      "mismatchMay": "wersja {version}, może przestać się łączyć"
     },
     "method": {
       "installer": "Okno pobiera z wydania instalator Windows, sprawdza jego sumę kontrolną i go uruchamia.",

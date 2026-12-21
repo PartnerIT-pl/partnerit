@@ -8,9 +8,11 @@
 //   updelev=uac|polkit|sudo|none  what asks for rights (default: as the method's)
 //   updblocked=appimage_not_writable|no_release_file|manual  the window's update cannot start, for that reason
 //   updmismatch=0|1|3     how many linked cores would stop matching (default 2); updlocal=0: the local core is not
-//                         updated with the window
-//   coreupd=current|outdated|mismatch|with_window|wizard|manual|package|unlinked  the status of the core in use
-//                         (default: as the window's); unlinked: another version, its link refused, the command to copy
+//                         updated with the window; updknown=0|mixed: the release names no protocols, so none (or only
+//                         the first) of them is known to stop linking, the others may
+//   coreupd=current|outdated|mismatch|with_window|wizard|manual|package|unlinked|window  the status of the core in use
+//                         (default: as the window's); unlinked: another version, its link refused, the command to copy;
+//                         window: newer than the window's protocol, refused, the window's update is the fix
 //   upddialog=confirm|loading|starting|downloading|installing|restarting|failed|blocked|command|wizard|tab|core-confirm|
 //             done|toast-failed
 //                         the dialogs: opened by a click on the status bar (or the core menu), then the plan confirmed
@@ -84,7 +86,8 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
       { core: 'ssh:deploy@build-01.example.test', transport: 'ssh', name: 'build-01', host: 'build-01.example.test', version: VERSION, known: true },
       { core: 'wss:User@win11.example.test:7443', transport: 'wss', name: 'Reception computer', host: 'win11.example.test', version: VERSION, known: true },
     ]
-    return all.slice(0, n)
+    const known = q.get('updknown')
+    return all.slice(0, n).map((m, i) => (known === '0' || (known === 'mixed' && i > 0) ? { ...m, version: i ? '0.2.7' : m.version, known: false } : m))
   }
 
   function corePart(core: string): CorePart {
@@ -103,6 +106,8 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
       case 'mismatch':
       case 'unlinked':
         return { ...base, version: '0.2.8', freshness: 'outdated', matches_window: false, linked: false, install: remote, target: window, command: COMMANDS.deb.replaceAll(LATEST, window), can_update: true, elevation: 'sudo' }
+      case 'window':
+        return { ...base, version: '0.4.0', freshness: 'newer', matches_window: false, linked: false, update: 'window', install: remote, can_update: false }
       case 'wizard':
         return { ...base, freshness: 'outdated', install: { ...remote, kind: 'user_local', package: undefined }, method: 'wizard', target: LATEST, can_update: true }
       case 'manual':

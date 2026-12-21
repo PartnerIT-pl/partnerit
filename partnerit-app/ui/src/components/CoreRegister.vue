@@ -38,7 +38,7 @@
 // links it and this screen goes by itself.
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { asApiError, coresApi, installApi, type ApiError, type CoresView, type InstallProbe } from '../api'
+import { asApiError, coresApi, installApi, type ApiError, type CoresView, type InstallCoreState, type InstallProbe } from '../api'
 import { sshTarget } from '../core-install'
 import CoreInstall from './CoreInstall.vue'
 import { codeChars, codeComplete, codeGroups, coreErrorText, cores, localListed } from '../cores'
@@ -96,6 +96,16 @@ const alreadyDone = ref<{ host: string; steps: string[] } | null>(null)
 const signedIn = ref(false)
 /** The computer being checked, for the busy line. */
 const probing = ref('')
+/**
+ * The core the check found on the computer when it is another version than the window's and can link with it anyway
+ * (its link protocol is compatible; job-q38c): it is used as it is, and the line under the busy one says so while it is
+ * linked, so that a person who expected the window's version is not surprised by the status bar later.
+ */
+const compatibleFound = ref<{ host: string; version: string; window: string } | null>(null)
+function noteFound(host: string, found: InstallCoreState | undefined): void {
+  compatibleFound.value =
+    found?.matches && found.installed && found.same_version === false && found.compatible === true ? { host, version: found.installed, window: found.wanted } : null
+}
 const notFound = ref(false)
 const problem = ref<string | null>(null)
 
@@ -378,6 +388,7 @@ async function sendSsh(): Promise<void> {
     installing.value = { transport: 'ssh', target, probe }
     return
   }
+  noteFound(target?.host ?? '', probe?.core)
   await addSsh()
 }
 
@@ -485,9 +496,10 @@ function submit(): void {
  * The installation view's "add": back to the step, which adds the core as before. `probe`: the check whose kept RDP
  * connection the new core's link takes; it is closed only when the core was not added (job-ds8r).
  */
-async function installedAdd(probe: string | null): Promise<void> {
+async function installedAdd(probe: string | null, found?: InstallCoreState): Promise<void> {
   const was = installing.value
   installing.value = null
+  noteFound(was?.target.host ?? '', found)
   moreOpen.value = moreUsed(step.value)
   signedIn.value = probe !== null && was?.transport === 'rdp'
   await nextTick()
@@ -887,6 +899,9 @@ const trail = computed(() => (props.start !== 'choose' || step.value === 'choose
       <LoadingState :label="busyText" />
       <span>{{ busyText }}</span>
     </div>
+    <p v-if="busy && compatibleFound" class="field-hint core-register-found" data-testid="core-register-compatible">
+      <Icon name="info" /><span>{{ t('cores.register.compatible', compatibleFound) }}</span>
+    </p>
     <SshLinkNotice v-if="busy === 'link'" />
 
     <div class="actions core-register-actions">

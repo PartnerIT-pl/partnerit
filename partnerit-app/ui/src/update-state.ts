@@ -115,11 +115,13 @@ export const coreState = (core: string | null | undefined): Badge | null => (upd
 /** Whether an update of the window or the local core runs now. */
 export const running = (): boolean => Boolean(updates.status?.busy || (updates.progress && !['done', 'failed'].includes(updates.progress.phase)))
 
-/** Whether the core's version offers something to do: an update of its own (not one that comes with the window's). */
+/** Whether the core's version offers something to do: an update of its own (not one that comes with the window's, and
+ *  not for a core that is newer than the window, where the window's update is the fix: `update: 'window'`). */
 export function coreActionable(core: string | null | undefined): boolean {
   const part = core ? updates.cores[core] : undefined
   const state = coreState(core)
   if (!part || (state !== 'outdated' && state !== 'mismatch')) return false
+  if (state === 'mismatch' && part.update === 'window') return false
   return part.method !== 'with_window'
 }
 

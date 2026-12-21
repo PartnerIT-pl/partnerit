@@ -7,7 +7,7 @@
 //     how it is done, in words (the Windows installer, the package manager, the release's package files, the AppImage
 //     replaced, or a command in a terminal tab); what will ask for rights (UAC, polkit's password window, sudo in the
 //     tab); that the local core is updated too and its terminals and agents end (a warning: it cannot be undone); that
-//     the window closes and starts again; and the linked cores that will no longer be compatible with the window, by name
+//     the window closes and starts again; and the linked cores that will stop linking with the window (or may, when the release names no protocols), by name
 //     and host with their version (the window links only a compatible core). Cancel has the keyboard (the safe answer, ux-guide section 2) and Escape is Cancel; Update is
 //     the primary button. Then the progress, as the window reports it: the steps (download, install, restart) with the
 //     current one marked, the file with the bytes so far and the size, and a "Hide" that leaves the update running (the
@@ -74,6 +74,9 @@ function mismatchName(m: Mismatch): string {
   if (m.transport === 'local') return t('cores.local.name')
   return m.name || m.host || m.core
 }
+/** Whether every core of the list is known to stop linking. A release that names no protocols leaves it open (`known`
+ *  false): the list then says "may", and in a mixed list each row says which (job-q38c). */
+const mismatchAllKnown = computed(() => (run.value?.mismatching ?? []).every((m) => m.known !== false))
 function mismatchWhere(m: Mismatch): string | null {
   if (m.transport === 'local' || !m.host || m.host === m.name) return null
   const row = cores.view?.cores.find((c) => c.id === m.core)
@@ -206,13 +209,13 @@ function openCores(): void {
             </p>
             <p v-if="run.restarts" data-testid="update-restarts">{{ t('updates.run.restarts', { to: run.to }) }}</p>
             <section v-if="run.mismatching?.length" class="update-mismatch" data-testid="update-mismatch-list" aria-labelledby="update-mismatch-title">
-              <h3 id="update-mismatch-title">{{ t('updates.run.mismatchTitle', { n: run.mismatching.length }) }}</h3>
-              <p class="muted">{{ t('updates.run.mismatchText', { to: run.to }) }}</p>
+              <h3 id="update-mismatch-title">{{ t(mismatchAllKnown ? 'updates.run.mismatchTitle' : 'updates.run.mismatchMaybeTitle', { n: run.mismatching.length }) }}</h3>
+              <p class="muted">{{ t(mismatchAllKnown ? 'updates.run.mismatchText' : 'updates.run.mismatchMaybeText', { to: run.to }) }}</p>
               <ul class="update-mismatch-list">
-                <li v-for="m in run.mismatching" :key="m.core" data-testid="update-mismatch" :data-core="m.core">
+                <li v-for="m in run.mismatching" :key="m.core" data-testid="update-mismatch" :data-core="m.core" :data-known="m.known">
                   <span class="update-mismatch-name">{{ mismatchName(m) }}</span>
                   <span v-if="mismatchWhere(m)" class="core-literal">{{ mismatchWhere(m) }}</span>
-                  <span class="muted">{{ t('updates.run.mismatchVersion', { version: m.version }) }}</span>
+                  <span class="muted">{{ t(mismatchAllKnown ? 'updates.run.mismatchVersion' : m.known ? 'updates.run.mismatchWill' : 'updates.run.mismatchMay', { version: m.version }) }}</span>
                 </li>
               </ul>
             </section>
