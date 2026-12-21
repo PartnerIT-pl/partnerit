@@ -635,6 +635,8 @@
     "delegationsOfDevice": "Show its delegated sign-ins"
   },
   "auditKind": {
+    "app_update_started": "PartnerIT update started",
+    "app_update_failed": "PartnerIT update failed",
     "tool_call_started": "Tool call started",
     "tool_call_finished": "Tool call finished",
     "approval_requested": "Command held for approval",

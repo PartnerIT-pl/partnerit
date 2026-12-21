@@ -635,6 +635,8 @@
     "delegationsOfDevice": "Pokaż jego delegowane logowania"
   },
   "auditKind": {
+    "app_update_started": "Rozpoczęto aktualizację PartnerIT",
+    "app_update_failed": "Aktualizacja PartnerIT nie powiodła się",
     "tool_call_started": "Początek wywołania narzędzia",
     "tool_call_finished": "Koniec wywołania narzędzia",
     "approval_requested": "Polecenie wstrzymane do zatwierdzenia",
