@@ -636,13 +636,45 @@ fn the_privileged_command_lines_name_only_partnerit_s_packages() {
 
 #[test]
 fn the_windows_hand_over_runs_the_installer_then_the_window() {
-    let s = installer_script(Path::new("C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe"), Path::new("C:\\T\\p u"), Path::new("C:\\P\\it's\\partnerit-app.exe"), true, true);
-    assert!(s.contains("Start-Process -FilePath 'C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe' -ArgumentList '/P','/UPDATE','/NOCORE' -Wait -PassThru -Verb RunAs"), "{s}");
-    assert!(s.contains("Start-Process -FilePath 'C:\\P\\it''s\\partnerit-app.exe'"), "{s}");
+    let h = HandoverTo { report: PathBuf::from("C:\\U\\cfg\\update-handover.json"), from: "0.2.9".into(), to: "0.3.0".into() };
+    let s = installer_script(Path::new("C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe"), Path::new("C:\\T\\p u"), Path::new("C:\\Program Files\\it's\\partnerit-app.exe"), true, true, &h);
+    // `/D=` last and unquoted inside (Start-Process joins the arguments with spaces), the window's own folder.
+    assert!(s.contains("Start-Process -FilePath 'C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe' -ArgumentList '/P','/UPDATE','/NOCORE','/D=C:\\Program Files\\it''s' -Wait -PassThru -Verb RunAs"), "{s}");
+    assert!(s.trim_end().ends_with("Start-Process -FilePath 'C:\\Program Files\\it''s\\partnerit-app.exe'"), "{s}");
     assert!(s.contains(&format!("Wait-Process -Id {}", std::process::id())), "{s}");
     assert!(s.contains("Remove-Item -LiteralPath 'C:\\T\\p u' -Recurse"), "{s}");
-    let s = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new("C:\\w.exe"), false, false);
-    assert!(!s.contains("RunAs") && !s.contains("/NOCORE"), "{s}");
+    // A declined prompt (1223) and a failed installer leave their outcome for the restarted window.
+    assert!(s.contains("NativeErrorCode -eq 1223) { $code = 'update_cancelled'"), "{s}");
+    assert!(s.contains("$p.ExitCode -ne 0) { $code = 'update_install_failed'"), "{s}");
+    assert!(s.contains("[IO.File]::WriteAllText('C:\\U\\cfg\\update-handover.json', (@{ code = $code; detail = $detail; from = '0.2.9'; to = '0.3.0' }"), "{s}");
+    let s = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new("C:\\w\\w.exe"), false, false, &h);
+    assert!(!s.contains("RunAs") && !s.contains("/NOCORE") && s.contains("-ArgumentList '/P','/UPDATE','/D=C:\\w' -Wait"), "{s}");
+}
+
+#[test]
+fn a_verbatim_windows_path_is_made_ordinary() {
+    assert_eq!(plain_path(PathBuf::from(r"\\?\C:\Users\me\AppData\Local\Programs\PartnerIT\partnerit-app.exe")), PathBuf::from(r"C:\Users\me\AppData\Local\Programs\PartnerIT\partnerit-app.exe"));
+    assert_eq!(plain_path(PathBuf::from(r"\\?\UNC\srv\share\PartnerIT\partnerit-app.exe")), PathBuf::from(r"\\srv\share\PartnerIT\partnerit-app.exe"));
+    assert_eq!(plain_path(PathBuf::from(r"\\?\Volume{0}\x.exe")), PathBuf::from(r"\\?\Volume{0}\x.exe"), "no drive letter: kept");
+    assert_eq!(plain_path(PathBuf::from("/usr/bin/partnerit-app")), PathBuf::from("/usr/bin/partnerit-app"));
+}
+
+#[test]
+fn a_failed_hand_over_is_read_once_and_removed() {
+    let dir = RunDir::new().unwrap();
+    let f = dir.0.join(HANDOVER_FILE);
+    // PowerShell may write a byte-order mark.
+    std::fs::write(&f, "\u{feff}{\"code\":\"update_cancelled\",\"detail\":\"the UAC prompt was declined\",\"from\":\"0.2.98\",\"to\":\"0.2.99\"}").unwrap();
+    let (job, failure) = take_handover(&f).unwrap();
+    assert_eq!((job.target, job.from.as_str(), job.to.as_str(), job.method), ("window", "0.2.98", "0.2.99", Method::Installer));
+    assert_eq!((failure.code, failure.detail.as_str()), ("update_cancelled", "the UAC prompt was declined"));
+    assert!(!f.exists());
+    assert!(take_handover(&f).is_none());
+    std::fs::write(&f, "{\"code\":\"rm -rf\",\"detail\":\"x\"}").unwrap();
+    assert_eq!(take_handover(&f).unwrap().1.code, "update_install_failed", "an unknown code is a failed install");
+    std::fs::write(&f, "not json").unwrap();
+    assert!(take_handover(&f).is_none());
+    assert!(!f.exists(), "removed even when unreadable");
 }
 
 #[test]

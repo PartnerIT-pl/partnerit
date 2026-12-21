@@ -117,6 +117,11 @@ const CORE_INSTALLS_FILE: &str = "core-installs.json";
 /// The page's events: the status after the check, and the progress of an update.
 pub const STATUS_EVENT: &str = "app-update-status";
 pub const PROGRESS_EVENT: &str = "app-update-progress";
+/// The file in the window's settings directory where the Windows hand-over leaves the outcome of an installer that did
+/// not install (the UAC prompt declined, the installer failed), for the window it starts again to report.
+const HANDOVER_FILE: &str = "update-handover.json";
+/// How long the restarted window waits for its local core before it records a failed hand-over.
+const HANDOVER_RECORD_WAIT: Duration = Duration::from_secs(120);
 /// The commands of the core ([`partnerit_core::install_info`]).
 const CORE_INSTALL_INFO: &str = "core_install_info";
 const CORE_UPDATE_RECORD: &str = "core_update_record";
@@ -820,11 +825,55 @@ pub struct Updates {
     cores: Mutex<BTreeMap<String, Reported>>,
     file: PathBuf,
     busy: AtomicBool,
+    /// A Windows hand-over of the previous process whose installer did not install, until it is reported.
+    pending: Mutex<Option<(Job, Failure)>>,
 }
 
 fn detect_here(exe: &Path) -> Install {
-    let exe = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let exe = std::fs::canonicalize(exe).map(plain_path).unwrap_or_else(|_| exe.to_path_buf());
     partnerit_install::detect(&partnerit_install::Facts { exe: &exe, os: std::env::consts::OS, arch: std::env::consts::ARCH }, &partnerit_install::SystemProbe)
+}
+
+/// `canonicalize` gives the verbatim form on Windows (`\\?\C:\...`, `\\?\UNC\server\share\...`). The installation's path
+/// is compared with `%LOCALAPPDATA%` (`partnerit_install::detect`), handed to the installer as `/D=` and to
+/// `Start-Process`, and shown; all of them want the ordinary form. Found on the win11 VM (job-q59c): a per-account
+/// installation was taken for one of the whole computer.
+fn plain_path(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        if rest.as_bytes().get(1) == Some(&b':') {
+            return PathBuf::from(rest);
+        }
+    }
+    p
+}
+
+/// What the Windows hand-over writes when its installer did not install ([`installer_script`]).
+#[derive(Deserialize)]
+struct Handover {
+    code: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+}
+
+/// Reads and removes the hand-over's outcome: the update it was and its failure.
+fn take_handover(path: &Path) -> Option<(Job, Failure)> {
+    let text = std::fs::read_to_string(path).ok();
+    let _ = std::fs::remove_file(path);
+    let h: Handover = serde_json::from_str(text?.trim_start_matches('\u{feff}')).ok()?;
+    let code = match h.code.as_str() {
+        "update_cancelled" => "update_cancelled",
+        "update_not_authorized" => "update_not_authorized",
+        _ => "update_install_failed",
+    };
+    Some((Job { target: "window", from: h.from, to: h.to, method: Method::Installer }, Failure::new(code, h.detail)))
 }
 
 impl Updates {
@@ -833,7 +882,22 @@ impl Updates {
         let cores = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let source = build_source();
         let check = if source.is_some() { Check::Running } else { Check::Off };
-        Arc::new(Updates { emit, source, check: Mutex::new(check), window: OnceLock::new(), local_core: OnceLock::new(), cores: Mutex::new(cores), file, busy: AtomicBool::new(false) })
+        let pending = Mutex::new(take_handover(&config_dir.join(HANDOVER_FILE)));
+        Arc::new(Updates { emit, source, check: Mutex::new(check), window: OnceLock::new(), local_core: OnceLock::new(), cores: Mutex::new(cores), file, busy: AtomicBool::new(false), pending })
+    }
+
+    /// Reports a failed hand-over of the previous process once the page asks for the status (its listeners are up by
+    /// then): the page is told as of a failed update, and `app_update_failed` is recorded once the local core links.
+    fn report_handover(self: &Arc<Self>, links: Arc<Links>) {
+        let Some((job, failure)) = lock(&self.pending).take() else { return };
+        self.progress("window", "failed", json!({ "code": failure.code, "detail": failure.detail }));
+        tauri::async_runtime::spawn(async move {
+            let deadline = tokio::time::Instant::now() + HANDOVER_RECORD_WAIT;
+            while !links.get(crate::cores::LOCAL).is_some_and(|l| l.is_linked()) && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            Self::record(&links, &job, Some(&failure)).await;
+        });
     }
 
     /// Reads the installations, runs the one check of this start, then tells the page.
@@ -841,7 +905,8 @@ impl Updates {
         let warm = self.clone();
         // The package database is asked off the page's thread, before the page's first status.
         tauri::async_runtime::spawn_blocking(move || {
-            warm.window();
+            let w = warm.window();
+            eprintln!("[PartnerIT] this window: {:?} at {} (writable: {})", w.kind, w.path, w.writable);
             warm.local_core();
         });
         let Some(source) = self.source.clone() else { return };
@@ -1239,7 +1304,8 @@ impl Updates {
                 eprintln!("[PartnerIT] the local core did not stop before the update: {e}");
             }
         }
-        Ok(Relaunch::Installer { setup, dir, window: PathBuf::from(&self.window().path), elevate: !self.window().writable, no_core: !with_core })
+        let handover = HandoverTo { report: self.file.with_file_name(HANDOVER_FILE), from: partnerit_link::VERSION.into(), to: release.version.clone() };
+        Ok(Relaunch::Installer { setup, dir, window: PathBuf::from(&self.window().path), elevate: !self.window().writable, no_core: !with_core, handover })
     }
 }
 
@@ -1315,7 +1381,16 @@ enum Relaunch {
     /// The new version of the window (Linux).
     Program(PathBuf),
     /// The Windows installer, then the window.
-    Installer { setup: PathBuf, dir: PathBuf, window: PathBuf, elevate: bool, no_core: bool },
+    Installer { setup: PathBuf, dir: PathBuf, window: PathBuf, elevate: bool, no_core: bool, handover: HandoverTo },
+}
+
+/// Where the Windows hand-over reports an installer that did not install, and the update it was.
+#[derive(Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct HandoverTo {
+    pub report: PathBuf,
+    pub from: String,
+    pub to: String,
 }
 
 /// Hands over and exits.
@@ -1346,7 +1421,7 @@ fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
 fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     let script = match r {
-        Relaunch::Installer { setup, dir, window, elevate, no_core } => installer_script(setup, dir, window, *elevate, *no_core),
+        Relaunch::Installer { setup, dir, window, elevate, no_core, handover } => installer_script(setup, dir, window, *elevate, *no_core, handover),
         Relaunch::Program(p) => format!("Start-Process -FilePath {}", crate::core_install::plan::ps_quote(&p.display().to_string())),
     };
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1364,26 +1439,48 @@ fn spawn_relaunch(_: &Relaunch) -> std::io::Result<()> {
 }
 
 /// The PowerShell of the Windows hand-over: waits for the window to exit, runs the installer (passive, `/UPDATE`,
-/// `/NOCORE` when the folder had no core; through UAC when the folder is not the account's), removes it, and starts the
-/// window again, the old one when the installer did not run (UAC declined).
+/// `/NOCORE` when the folder had no core, `/D=` the window's folder; through UAC when the folder is not the account's),
+/// removes it, and starts the window again, the old one when the installer did not run (UAC declined).
+///
+/// `/D=` (found on the win11 VM, job-q59c): without it the installer takes the folder from the registry of the account
+/// it runs as (`HKCU\Software\<manufacturer>\<product>`, installMode currentUser). Through UAC that is the
+/// administrator who answers the prompt, whose registry names his own installation or none (then his
+/// `%LOCALAPPDATA%\Programs`), so the window's folder stayed old. NSIS reads `/D=` only as the last argument and
+/// unquoted; `Start-Process` joins `-ArgumentList` with spaces without quoting, which is that form.
+///
+/// An installer that did not install (the prompt declined: Win32 error 1223; any other failure to start it; an exit
+/// code other than 0) leaves `{code, detail, from, to}` in `handover.report`, which the started window reports
+/// ([`Updates::report_handover`]). The original design restarted the old window without a word.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, no_core: bool) -> String {
+pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, no_core: bool, handover: &HandoverTo) -> String {
     use crate::core_install::plan::ps_quote;
-    let mut args = vec!["'/P'", "'/UPDATE'"];
+    let window_text = window.display().to_string();
+    let folder = window_text.rfind(['\\', '/']).map_or("", |i| &window_text[..i]);
+    let mut args = vec!["'/P'".to_string(), "'/UPDATE'".to_string()];
     if no_core {
-        args.push("'/NOCORE'");
+        args.push("'/NOCORE'".into());
+    }
+    if !folder.is_empty() {
+        args.push(ps_quote(&format!("/D={folder}")));
     }
     let verb = if elevate { " -Verb RunAs" } else { "" };
     format!(
-        "$ErrorActionPreference = 'Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
-         try {{ $p = Start-Process -FilePath {setup} -ArgumentList {args} -Wait -PassThru{verb} }} catch {{ $p = $null }}; \
+        "$ErrorActionPreference = 'Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; $code = $null; $detail = ''; \
+         try {{ $p = Start-Process -FilePath {setup} -ArgumentList {args} -Wait -PassThru{verb}; \
+         if ($null -ne $p.ExitCode -and $p.ExitCode -ne 0) {{ $code = 'update_install_failed'; $detail = \"the installer ended with exit code $($p.ExitCode)\" }} }} \
+         catch {{ $e = $_.Exception; while ($null -ne $e.InnerException) {{ $e = $e.InnerException }}; \
+         if ($e.NativeErrorCode -eq 1223) {{ $code = 'update_cancelled'; $detail = 'the UAC prompt was declined' }} else {{ $code = 'update_install_failed'; $detail = $_.Exception.Message }} }}; \
          Remove-Item -LiteralPath {dir} -Recurse -Force -ErrorAction SilentlyContinue; \
+         if ($code) {{ try {{ [IO.File]::WriteAllText({report}, (@{{ code = $code; detail = $detail; from = {from}; to = {to} }} | ConvertTo-Json -Compress)) }} catch {{ }} }}; \
          Start-Process -FilePath {window}",
         pid = std::process::id(),
         setup = ps_quote(&setup.display().to_string()),
         args = args.join(","),
         dir = ps_quote(&dir.display().to_string()),
-        window = ps_quote(&window.display().to_string()),
+        report = ps_quote(&handover.report.display().to_string()),
+        from = ps_quote(&handover.from),
+        to = ps_quote(&handover.to),
+        window = ps_quote(&window_text),
     )
 }
 
@@ -1393,6 +1490,7 @@ pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, 
 /// `app-update-status` carries the status when it is).
 #[tauri::command]
 pub fn update_status(updates: tauri::State<'_, Arc<Updates>>, links: tauri::State<'_, Arc<Links>>) -> Status {
+    updates.inner().report_handover(links.inner().clone());
     updates.status(links.get(crate::cores::LOCAL).is_some_and(|l| l.is_linked()))
 }
 
