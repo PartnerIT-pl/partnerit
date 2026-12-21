@@ -1424,11 +1424,18 @@ fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
         Relaunch::Installer { setup, dir, window, elevate, no_core, handover } => installer_script(setup, dir, window, *elevate, *no_core, handover),
         Relaunch::Program(p) => format!("Start-Process -FilePath {}", crate::core_install::plan::ps_quote(&p.display().to_string())),
     };
+    // Not DETACHED_PROCESS (the original flags were CREATE_NO_WINDOW | DETACHED_PROCESS): Windows PowerShell 5.1 started
+    // without a console ran nothing at all, so the window exited and no installer ever started (seen on the win11 VM,
+    // job-q59c). CREATE_NO_WINDOW gives it a hidden console of its own; the new process group keeps the window's
+    // Ctrl+C away from it. The process outlives the window (no job object holds it).
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .map(|_| ())
 }
