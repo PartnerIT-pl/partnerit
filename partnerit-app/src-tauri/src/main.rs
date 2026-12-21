@@ -32,6 +32,7 @@ mod system_browser;
 mod terminals;
 mod sso;
 mod token_copy;
+mod updates;
 mod views;
 #[cfg(any(test, not(target_os = "linux")))]
 mod window_fit;
@@ -128,6 +129,11 @@ macro_rules! commands {
             ssh_link::ssh_link_prompts_open,
             system_browser::open_in_system_browser,
             clipboard::clipboard_write_text,
+            updates::update_status,
+            updates::update_core_status,
+            updates::update_window_plan,
+            updates::update_window_start,
+            updates::update_core_start,
             cores::cores_list,
             cores::cores_detect,
             cores::core_register_wss,
@@ -247,6 +253,10 @@ fn main() {
             // Installing the core on another computer from the core wizard: its SSH logins use the window's askpass
             // endpoint, its RDP logons the RDP links' questions.
             app.manage(core_install::Installs::new(emit.clone(), shared.ssh().clone(), shared.rdp().clone(), app.package_info().version.to_string()));
+            // The window's and the cores' versions against the newest release: one check per start (job-q59c).
+            let updates = updates::Updates::new(emit.clone(), &config_dir);
+            updates.start();
+            app.manage(updates);
             // The RDP connections that open the Windows sessions of WSS-linked cores use the RDP links' questions.
             app.manage(windows_session::WindowsSessions::new(shared.rdp().clone(), emit));
             let links = links::Links::new(shared);

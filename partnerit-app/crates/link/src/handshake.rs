@@ -156,6 +156,13 @@ impl HandshakeError {
     }
 }
 
+/// The core's version named in the detail of a `version_mismatch` (the text of [`HandshakeError`], which the window keeps
+/// in the link's state), for the window's status bar (job-q59c). Kept next to the message it reads.
+pub fn mismatch_core_version(detail: &str) -> Option<&str> {
+    let v = detail.split_once("the core is PartnerIT ")?.1.split_once(" and the window is PartnerIT ")?.0;
+    (!v.is_empty() && v.len() <= 40 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))).then_some(v)
+}
+
 impl fmt::Display for HandshakeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.code(), self.message())
@@ -1274,4 +1281,17 @@ where
 {
     let (r, w) = tokio::io::split(stream);
     pair(r, w, hello, code, binding, time_limit, opts).await
+}
+
+#[cfg(test)]
+mod mismatch_tests {
+    use super::*;
+
+    #[test]
+    fn the_core_version_is_read_back_from_a_mismatch() {
+        let e = HandshakeError::VersionMismatch { core: "0.2.8".into(), window: "0.2.9".into() };
+        assert_eq!(mismatch_core_version(&e.to_string()), Some("0.2.8"));
+        assert_eq!(mismatch_core_version("link_lost: the link ended"), None);
+        assert_eq!(mismatch_core_version("the core is PartnerIT $(x) and the window is PartnerIT 0.2.9"), None);
+    }
 }

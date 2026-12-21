@@ -52,6 +52,8 @@ tokio = { version = "1", features = ["sync", "time", "macros", "net", "process",
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 sha2 = "0.11"
+# How the window and its local core are installed, and how versions compare (src/updates.rs, job-q59c).
+partnerit-install = { path = "../crates/install" }
 # Validation of the server address (the same version that partnerit-auth uses).
 url = "=2.5.9"
 # Opens a URL in the default browser (src/system_browser.rs); the window's own command, so no Tauri permission is involved.

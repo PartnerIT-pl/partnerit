@@ -100,6 +100,9 @@ const LOGIN_TOOLS: [&str; 4] = ["tmux_ssh_connect", "tmux_rdp_connect", "tmux_vn
 pub const CORE_ENDED_ALL: &str = "core_ended_all";
 /// The audit record kind of a change of the work mode.
 pub const WORK_MODE_CHANGED: &str = "work_mode_changed";
+/// The audit record kinds of an update of the window started from the window (job-q59c, `core_update_record`).
+pub const APP_UPDATE_STARTED: &str = "app_update_started";
+pub const APP_UPDATE_FAILED: &str = "app_update_failed";
 /// Device id of the development build without login (it has no ticket).
 const DEV_DEVICE: &str = "device-development";
 /// Device id of the standalone work mode (it has no ticket either); its records live in their own data directory.
@@ -785,6 +788,23 @@ impl Services {
         let ctx = Context { user_id: user, ..Context::default() };
         let data = json!({ "from": from, "to": to });
         audit.append(&ctx, Event::Unknown { kind: WORK_MODE_CHANGED.into(), data }).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Writes `app_update_started` or `app_update_failed` (`kind`) with `data` (`{from, to, method, detail?}`: versions,
+    /// the update's method and, on a failure, its reason; never a credential) to the current audit log, the way
+    /// [`Self::record_work_mode_change`] does. The window asks its local core for it (`core_update_record`).
+    pub fn record_app_update(&self, kind: &str, data: Value) -> Result<(), String> {
+        if kind != APP_UPDATE_STARTED && kind != APP_UPDATE_FAILED {
+            return Err(format!("{kind} is not an update record"));
+        }
+        let (user, device) = match self.gate.account() {
+            Some((user, device)) => (Some(user), device),
+            None if self.gate.allows_all() => (None, self.local_device()),
+            None => return Err("nobody is logged in, so the device of the audit log is not known".into()),
+        };
+        let audit = self.audit_for(&device).map_err(|f| f.detail)?;
+        let ctx = Context { user_id: user, ..Context::default() };
+        audit.append(&ctx, Event::Unknown { kind: kind.into(), data }).map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// The sequence number of the last record the writer of `path` appended, when this process has that writer (so the

@@ -1,0 +1,13 @@
+[package]
+name = "partnerit-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "How a PartnerIT program is installed on its computer (package, installer, AppImage, by hand) and how two versions compare: shared by the window and the core"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

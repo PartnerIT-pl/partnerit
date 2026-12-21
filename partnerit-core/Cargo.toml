@@ -41,6 +41,8 @@ required-features = ["test-driver"]
 [dependencies]
 partnerit-pty = { path = "../partnerit-app/crates/pty" }
 partnerit-services = { path = "../partnerit-app/crates/services" }
+# How the core's program is installed, for its window's status bar and update command (src/install_info.rs).
+partnerit-install = { path = "../partnerit-app/crates/install" }
 # `wss`: the WSS links the front listener hands over (src/wss.rs).
 partnerit-link = { path = "../partnerit-app/crates/link", features = ["wss"] }
 # The client library of the pseudo-terminals: the terminal streams of the link (src/requests.rs), and the integration

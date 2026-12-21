@@ -25,6 +25,8 @@
 //!   (its terminals' programs end with it, and every window is told `core_stopping`). Refused with `not_current_window`
 //!   unless the caller's link is the core's current one. It is not in the services' command table: an agent's call
 //!   cannot stop the core.
+//! - `core_install_info` and `core_update_record`: the core's version and installation, and the window's update records
+//!   ([`crate::install_info`]).
 //! - `core_window_unpair` revokes the key of the window on this link: the window removes this core from its list of
 //!   cores. The key leaves `authorized_windows`, the change is journalled and audited (`window_key_revoked`, `by`
 //!   `window`) and the link closes at the next sweep; a next link with the key must pair again (`{revoked}`).
@@ -103,6 +105,14 @@ pub async fn serve(commands: Commands, login: Option<Arc<Login>>, mode: Arc<Mode
                     Err(e) => call.reply.err(e.code, e.data),
                 },
                 Request::Call(call) if call.command == WEB_LOCAL_SET => match web_local_set(&commands, &call.args) {
+                    Ok(result) => call.reply.ok(&serde_json::value::to_raw_value(&result).expect("serialises")),
+                    Err(e) => call.reply.err(e.code, e.data),
+                },
+                Request::Call(call) if call.command == crate::install_info::COMMAND => match rt::spawn_blocking(crate::install_info::info).await {
+                    Ok(info) => call.reply.ok(&serde_json::value::to_raw_value(&info).expect("serialises")),
+                    Err(e) => call.reply.err("core_error", json!({ "detail": e.to_string() })),
+                },
+                Request::Call(call) if call.command == crate::install_info::RECORD => match crate::install_info::record(&commands.services, call.args.get()) {
                     Ok(result) => call.reply.ok(&serde_json::value::to_raw_value(&result).expect("serialises")),
                     Err(e) => call.reply.err(e.code, e.data),
                 },

@@ -1,0 +1,1322 @@
+//! The window's and the cores' versions against the newest release, and updating in place (job-q59c; owner's request
+//! and decisions, 2026-12-21). Status: the backend; the status bar items and the dialogs are the designer's
+//! (`ui/src/updates.ts` holds the page's logic).
+//!
+//! **The check.** Once per start of the window (no setting, no repeat), a release build asks GitHub for the newest
+//! release of `PartnerIT-pl/partnerit` (`GET https://api.github.com/repos/PartnerIT-pl/partnerit/releases/latest`, which
+//! never names a draft or a pre-release; both are refused here as well). The request carries a generic `User-Agent`
+//! and nothing about the person or the computer beyond what any HTTPS request shows (its address). It has a short
+//! time limit; any failure makes the state `unknown`, never a dialog. A development build and the self-test build do
+//! not ask (no network in tests); the self-test build points the check at a local fake server through
+//! `PARTNERIT_UPDATE_TEST_BASE` (compiled only with `ui-selftest`, and in unit tests).
+//!
+//! **How the window is updated** depends on how it is installed (`partnerit_install::detect`):
+//! - *Windows installer* (`windows_installer_user`, `windows_installer_machine`): the window downloads
+//!   `PartnerIT_<v>_x64-setup.exe` and `SHA256SUMS-windows` of the release, checks the SHA-256, stops its local core
+//!   when the installer would replace it (gracefully, as `partnerit-core stop` does: its terminals and agents end), and
+//!   hands over to a PowerShell that runs the installer in its passive mode with `/UPDATE` (and `/NOCORE` when the
+//!   folder has no core), waits for it, removes the file and starts the new window; the window exits at once. The
+//!   installer installs for the account without elevation (`installMode: currentUser`); a folder the account cannot
+//!   write (an installation into Program Files) runs it with `-Verb RunAs`, so Windows shows the UAC prompt. The
+//!   installer is not signed (owner's decision, 2026-12-16): the trust is the HTTPS download from this repository's
+//!   release and the checksum file published with it.
+//! - *Linux package with the project's repository* (`deb`, `rpm`): the system's package manager under `pkexec`, so
+//!   polkit asks for the password of a privileged user in its own window; only `partnerit` and, when installed as a
+//!   package, `partnerit-core` are upgraded, pinned to the new version: `dnf upgrade -y --refresh partnerit-<v>
+//!   partnerit-core-<v>`; `apt-get update`, then `apt-get install -y --only-upgrade partnerit=<v> partnerit-core=<v>`.
+//! - *Linux package without the repository*: the package files of the release are downloaded and checked against
+//!   `SHA256SUMS-linux[-arm64]`, then installed by `pkexec dnf install -y <files>` or `pkexec apt-get install -y
+//!   <files>`.
+//! - *Arch Linux package*: pacman supports no partial upgrades (`pacman -Sy partnerit` alone can leave the system
+//!   with libraries of two generations), and a whole-system `pacman -Syu` is not something a click in another program
+//!   should run unseen. So the window opens a terminal tab on its local core with `sudo pacman -Syu` typed but not run
+//!   (without the repository: `sudo pacman -U <release URLs>`, which checks the packages' signatures); the person reads
+//!   it, presses Enter and answers sudo and pacman there.
+//! - *No `pkexec`* (no polkit) on a deb or rpm system: the same terminal tab, with the `sudo` form of the command.
+//! - *AppImage*: the new AppImage is downloaded next to the old one, checked, made executable and renamed over it
+//!   (atomic on one file system; the file keeps its old name, so desktop entries keep working). When the folder is not
+//!   writable the window says so and changes nothing (no elevation for a file the person put there).
+//! - *Anything else* (built from source, macOS, the AUR `-bin` packages): `manual`, with the release page.
+//!
+//! After a package or AppImage update the window starts its new version and exits (a small shell waits for this
+//! process to end, so the single-instance check does not hand the start back to it). The local core: a package
+//! upgrade of `partnerit-core` restarts the running cores itself (`restart-cores`, the package's scriptlet); the Windows
+//! installer replaces the core beside the window after the window stopped it; the next link starts the new version. A
+//! local core that the same update does not cover (an AppImage window with a packaged core) is listed with the cores
+//! that would stop matching, and has its own status and update.
+//!
+//! **Cores.** A linked core has the window's version (the handshake allows no other); a core refused with
+//! `version_mismatch` names its version in the refusal (`partnerit_link::mismatch_core_version`). A linked core tells
+//! how it is installed (`core_install_info`); the window keeps the last answer per core in `core-installs.json` of its
+//! settings, so that a core that no longer links after an update still gets the right command. For a core on another
+//! computer the window never runs a privileged command: it proposes the command for that core's installation, typed into
+//! a new terminal tab on that core when it is linked (the person checks it and presses Enter, sudo asks there), or
+//! shown for copying when it is not (the core wizard can install the window's version there too).
+//!
+//! Before the window is updated, [`update_window_plan`] lists the linked cores whose version would no longer match the
+//! window's (`version_mismatch`), for the page to ask.
+//!
+//! Records: `app_update_started` and `app_update_failed` in the local core's audit log (`core_update_record`), and the
+//! same lines in the window's log. No credential passes through any of it: polkit, UAC and sudo ask the person in their
+//! own windows. Downloads come only from `github.com/PartnerIT-pl/partnerit` and GitHub's asset hosts (redirects to
+//! any other host are refused), into a private temporary folder that is removed afterwards.
+
+use crate::core_install::fetch::{listed, RunDir};
+use crate::core_install::plan::{sq, Format, ReleaseFile};
+use crate::core_link::{Emit, LinkState, PageError};
+use crate::links::Links;
+use partnerit_install::{Freshness, Install, Kind};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt as _;
+
+/// The repository whose releases are PartnerIT's.
+const REPO: &str = "PartnerIT-pl/partnerit";
+/// GitHub's REST API.
+const API: &str = "https://api.github.com";
+/// The page of the newest release, for a manual update.
+pub const RELEASE_PAGE: &str = "https://github.com/PartnerIT-pl/partnerit/releases/latest";
+/// What the requests call themselves: generic, nothing about the person (GitHub refuses a request without one).
+const USER_AGENT: &str = "PartnerIT-update-check";
+/// The hosts a download may reach, redirects included: the release's own URL and GitHub's storage of release assets.
+const DOWNLOAD_HOSTS: [&str; 3] = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
+/// The time limit of the check (it never holds anything up; a slow answer is `unknown`).
+const CHECK_LIMIT: Duration = Duration::from_secs(10);
+/// The largest answer of the API the window reads.
+const RELEASE_MAX: usize = 2 << 20;
+/// The largest checksum file.
+const SUMS_MAX: usize = 64 * 1024;
+/// How long a download may take in all.
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(20 * 60);
+/// The file in the window's settings directory with the last installation each core reported.
+const CORE_INSTALLS_FILE: &str = "core-installs.json";
+/// The page's events: the status after the check, and the progress of an update.
+pub const STATUS_EVENT: &str = "app-update-status";
+pub const PROGRESS_EVENT: &str = "app-update-progress";
+/// The commands of the core ([`partnerit_core::install_info`]).
+const CORE_INSTALL_INFO: &str = "core_install_info";
+const CORE_UPDATE_RECORD: &str = "core_update_record";
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+// ---------------------------------------------------------------- where the window asks
+
+/// Where the check asks and from where downloads may come.
+#[derive(Clone, Debug)]
+pub struct Source {
+    /// The API's base (`https://api.github.com`, or a test server).
+    pub api: String,
+    /// The base of release downloads: `<download>/v<version>/<file>`.
+    pub download: String,
+    /// A test server: plain HTTP to it is allowed (only in tests and the self-test build).
+    pub test_base: Option<String>,
+}
+
+impl Source {
+    pub fn github() -> Source {
+        Source { api: API.into(), download: format!("https://github.com/{REPO}/releases/download"), test_base: None }
+    }
+
+    /// A local fake server at `base` (tests): the API and the downloads are both under it.
+    #[cfg(any(test, feature = "ui-selftest"))]
+    pub fn test(base: &str) -> Source {
+        let base = base.trim_end_matches('/').to_string();
+        Source { api: base.clone(), download: format!("{base}/{REPO}/releases/download"), test_base: Some(base) }
+    }
+
+    /// Whether a download (or a redirect of one) may go to `url`.
+    fn allowed(&self, url: &reqwest::Url) -> bool {
+        if let Some(base) = &self.test_base {
+            if url.as_str().starts_with(&format!("{base}/")) {
+                return true;
+            }
+        }
+        if url.scheme() != "https" {
+            return false;
+        }
+        match url.host_str() {
+            Some("github.com") => url.path().starts_with(&format!("/{REPO}/")),
+            Some("api.github.com") => url.path().starts_with(&format!("/repos/{REPO}/")),
+            Some(h) => DOWNLOAD_HOSTS.contains(&h),
+            None => false,
+        }
+    }
+}
+
+/// The source of this build: GitHub for a release build; in the self-test build only a test server named by
+/// `PARTNERIT_UPDATE_TEST_BASE`; a development build asks nobody (`None`).
+fn build_source() -> Option<Source> {
+    #[cfg(feature = "ui-selftest")]
+    {
+        return std::env::var("PARTNERIT_UPDATE_TEST_BASE").ok().filter(|b| b.starts_with("http://127.0.0.1:")).map(|b| Source::test(&b));
+    }
+    #[cfg(not(feature = "ui-selftest"))]
+    {
+        if cfg!(debug_assertions) {
+            None
+        } else {
+            Some(Source::github())
+        }
+    }
+}
+
+static TLS: std::sync::Once = std::sync::Once::new();
+
+fn client(source: &Source, limit: Duration) -> Result<reqwest::Client, String> {
+    // The one TLS provider of the application (as `partnerit-auth` and `core_install` install it).
+    TLS.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+    let s = source.clone();
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(limit)
+        .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.error("too many redirects")
+            } else if s.allowed(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("a redirect to a host other than GitHub's release storage")
+            }
+        }))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------- the newest release
+
+/// The newest release as the window uses it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Release {
+    /// Without the `v`.
+    pub version: String,
+    pub page: String,
+    pub assets: Vec<Asset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Asset {
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+}
+
+impl Release {
+    fn asset(&self, name: &str) -> Option<&Asset> {
+        self.assets.iter().find(|a| a.name == name)
+    }
+}
+
+#[derive(Deserialize)]
+struct ApiRelease {
+    tag_name: String,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<ApiAsset>,
+}
+
+#[derive(Deserialize)]
+struct ApiAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+/// Reads the API's answer: a release that is no draft and no pre-release, whose assets lie in the repository's
+/// downloads of its tag. Assets elsewhere are dropped.
+pub fn parse_release(body: &[u8], source: &Source) -> Result<Release, String> {
+    let r: ApiRelease = serde_json::from_slice(body).map_err(|e| format!("the answer is not a release: {e}"))?;
+    if r.draft || r.prerelease {
+        return Err("the newest release is a draft or a pre-release".into());
+    }
+    let v = partnerit_install::Version::parse(&r.tag_name).ok_or_else(|| format!("the tag {:?} is not a version", r.tag_name))?;
+    if v.is_pre_release() || !r.tag_name.starts_with('v') {
+        return Err(format!("the tag {:?} is not a release version", r.tag_name));
+    }
+    let version = v.plain();
+    let prefix = format!("{}/v{version}/", source.download);
+    let assets = r
+        .assets
+        .into_iter()
+        .filter(|a| a.browser_download_url == format!("{prefix}{}", a.name) && !a.name.contains('/') && !a.name.starts_with('.'))
+        .map(|a| Asset { name: a.name, url: a.browser_download_url, size: a.size })
+        .collect();
+    let page = if r.html_url.starts_with(&format!("https://github.com/{REPO}/releases/")) { r.html_url } else { RELEASE_PAGE.into() };
+    Ok(Release { version, page, assets })
+}
+
+/// Asks for the newest release.
+pub async fn fetch_latest(source: &Source) -> Result<Release, String> {
+    let url = format!("{}/repos/{REPO}/releases/latest", source.api);
+    let r = client(source, CHECK_LIMIT)?
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !r.status().is_success() {
+        return Err(format!("HTTP {}", r.status().as_u16()));
+    }
+    let body = read_limited(r, RELEASE_MAX).await?;
+    parse_release(&body, source)
+}
+
+async fn read_limited(mut r: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|e| e.to_string())? {
+        if body.len() + chunk.len() > max {
+            return Err("the answer is too large".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Downloads the checksum file `sums` of the release and returns the SHA-256 it lists for `name`.
+async fn listed_hash(source: &Source, release: &Release, sums: &str, name: &str) -> Result<String, Failure> {
+    let asset = release.asset(sums).ok_or_else(|| Failure::new("update_no_asset", format!("the release has no {sums}")))?;
+    let url = reqwest::Url::parse(&asset.url).map_err(|e| Failure::new("update_download_failed", e.to_string()))?;
+    if !source.allowed(&url) {
+        return Err(Failure::new("update_download_failed", format!("{} is not a download of this repository", asset.url)));
+    }
+    let r = client(source, CHECK_LIMIT).map_err(|e| Failure::new("update_download_failed", e))?.get(url).send().await.map_err(|e| Failure::new("update_download_failed", e.to_string()))?;
+    if !r.status().is_success() {
+        return Err(Failure::new("update_download_failed", format!("{sums}: HTTP {}", r.status().as_u16())));
+    }
+    let body = read_limited(r, SUMS_MAX).await.map_err(|e| Failure::new("update_download_failed", e))?;
+    listed(&String::from_utf8_lossy(&body), name).ok_or_else(|| Failure::new("update_no_asset", format!("{sums} does not list {name}")))
+}
+
+/// Downloads `asset` into `dest` and checks it against `sha256`, reporting the bytes so far.
+async fn download(source: &Source, asset: &Asset, dest: &Path, sha256: &str, progress: &(dyn Fn(u64, u64) + Send + Sync)) -> Result<(), Failure> {
+    let fail = |e: String| Failure::new("update_download_failed", e);
+    let url = reqwest::Url::parse(&asset.url).map_err(|e| fail(e.to_string()))?;
+    if !source.allowed(&url) {
+        return Err(fail(format!("{} is not a download of this repository", asset.url)));
+    }
+    let mut r = client(source, DOWNLOAD_LIMIT).map_err(fail)?.get(url).send().await.map_err(|e| fail(e.to_string()))?;
+    if !r.status().is_success() {
+        return Err(fail(format!("{}: HTTP {}", asset.name, r.status().as_u16())));
+    }
+    let total = r.content_length().unwrap_or(asset.size);
+    let mut f = tokio::fs::File::create(dest).await.map_err(|e| fail(e.to_string()))?;
+    let mut h = Sha256::new();
+    let (mut n, mut reported) = (0u64, 0u64);
+    while let Some(chunk) = r.chunk().await.map_err(|e| fail(e.to_string()))? {
+        h.update(&chunk);
+        f.write_all(&chunk).await.map_err(|e| fail(e.to_string()))?;
+        n += chunk.len() as u64;
+        if n - reported >= 1 << 20 {
+            reported = n;
+            progress(n, total);
+        }
+    }
+    f.flush().await.map_err(|e| fail(e.to_string()))?;
+    progress(n, total);
+    let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if got != sha256 {
+        let _ = tokio::fs::remove_file(dest).await;
+        return Err(Failure::new("update_checksum_mismatch", format!("the SHA-256 of {} is {got}, the checksum file lists {sha256}", asset.name)));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- the files of a release
+
+/// The checksum file of a system's files.
+fn sums_name(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some("SHA256SUMS-linux"),
+        ("linux", "aarch64") => Some("SHA256SUMS-linux-arm64"),
+        ("windows", "x86_64") => Some("SHA256SUMS-windows"),
+        _ => None,
+    }
+}
+
+/// The window's release file for an installation (scripts/release.sh: the names Tauri gives them).
+pub fn window_file(kind: Kind, version: &str, arch: &str) -> Option<String> {
+    Some(match (kind, arch) {
+        (Kind::WindowsInstallerUser | Kind::WindowsInstallerMachine, "x86_64") => format!("PartnerIT_{version}_x64-setup.exe"),
+        (Kind::Deb, "x86_64") => format!("partnerit_{version}_amd64.deb"),
+        (Kind::Deb, "aarch64") => format!("partnerit_{version}_arm64.deb"),
+        (Kind::Rpm, "x86_64" | "aarch64") => format!("partnerit-{version}-1.{arch}.rpm"),
+        (Kind::Arch, "x86_64" | "aarch64") => format!("partnerit-{version}-1-{arch}.pkg.tar.zst"),
+        // The AppImage of x86_64 is named with Debian's word, the aarch64 one with the kernel's (as published).
+        (Kind::AppImage, "x86_64") => format!("partnerit_{version}_amd64.AppImage"),
+        (Kind::AppImage, "aarch64") => format!("partnerit_{version}_aarch64.AppImage"),
+        _ => return None,
+    })
+}
+
+/// The core's package file for a Linux package installation.
+fn core_file(kind: Kind, version: &str, arch: &str) -> Option<ReleaseFile> {
+    let format = match kind {
+        Kind::Deb => Format::Deb,
+        Kind::Rpm => Format::Rpm,
+        Kind::Arch => Format::Arch,
+        _ => return None,
+    };
+    ReleaseFile::linux(format, version, arch)
+}
+
+// ---------------------------------------------------------------- what the page is told
+
+/// How an update is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    /// The Windows installer, downloaded and run by the window.
+    Installer,
+    /// The system's package manager under polkit, from the project's repository.
+    Package,
+    /// The release's package files, downloaded and checked by the window, installed under polkit.
+    PackageFile,
+    /// The AppImage replaced by the window.
+    AppImage,
+    /// A command typed into a terminal tab, run by the person (Arch, no polkit, a core on another computer).
+    Terminal,
+    /// Updated by the same update as the window (the local core of a package or installer window).
+    WithWindow,
+    /// The core wizard installs the window's version on that computer (a core installed by it, or on Windows).
+    Wizard,
+    /// Nothing the window can do: the release page.
+    Manual,
+}
+
+/// What asks the person for rights during the update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Elevation {
+    /// polkit's password window (`pkexec`).
+    Polkit,
+    /// Windows' UAC prompt.
+    Uac,
+    /// `sudo` in the terminal tab.
+    Sudo,
+}
+
+/// The window's own status.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WindowPart {
+    pub version: String,
+    pub freshness: Freshness,
+    pub install: Install,
+    pub method: Method,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elevation: Option<Elevation>,
+    /// The person may start the update now (an update exists and the window can carry it out or type it).
+    pub can_update: bool,
+    /// Why it cannot, when there is an update: `appimage_not_writable`, `no_release_file`, `manual`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<&'static str>,
+    /// `terminal`: the command typed into the tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// What `update_status` answers.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Status {
+    /// `checking` (the check runs), `done`, `failed` (no answer: everything is `unknown`), `off` (a development build).
+    pub check: &'static str,
+    /// The newest release's version, once known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest: Option<String>,
+    pub release_page: String,
+    pub window: WindowPart,
+    /// An update of the window or the local core runs.
+    pub busy: bool,
+}
+
+/// A core's status.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CorePart {
+    pub core: String,
+    /// The core's version, when known (linked: the window's; refused: the version it named).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Against the newest release.
+    pub freshness: Freshness,
+    /// Whether it has the window's version (`None`: not known).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matches_window: Option<bool>,
+    pub linked: bool,
+    /// How it is installed: its own answer now, or the last one the window kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install: Option<Install>,
+    pub method: Method,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elevation: Option<Elevation>,
+    /// The version an update brings it to: the window's, or the newest release's when the window is older.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// `terminal`: the command for the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The core a terminal tab with `command` opens on (this core, when it is linked); absent: show the command for
+    /// copying.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab_core: Option<String>,
+    /// The person may start its update now (`package`/`package_file` of the local core, or a tab).
+    pub can_update: bool,
+}
+
+/// A core that would stop matching the window after its update.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Mismatch {
+    pub core: String,
+    /// `local`, `wss`, `ssh`, `rdp`.
+    pub transport: String,
+    /// The name the person gave it; absent for the local core.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub version: String,
+}
+
+/// What `update_window_plan` answers, for the page's confirmation.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Plan {
+    pub from: String,
+    pub to: String,
+    pub method: Method,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elevation: Option<Elevation>,
+    /// The local core is updated by the same update; its terminals and agents end (the package restarts it, the
+    /// installer replaces it after the window stopped it).
+    pub local_core_with_window: bool,
+    /// The window closes and starts its new version.
+    pub restarts: bool,
+    /// The linked cores whose version would no longer match the window's.
+    pub mismatching: Vec<Mismatch>,
+}
+
+/// What `update_window_start` and `update_core_start` answer.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "started", rename_all = "snake_case")]
+pub enum Started {
+    /// The window carries the update out; its progress comes as `app-update-progress`.
+    Running,
+    /// The person runs `command` in a terminal tab on `tab_core` (none: show it for copying).
+    Terminal {
+        command: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tab_core: Option<String>,
+    },
+}
+
+/// A failure of an update: a code for the page and an English detail.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub code: &'static str,
+    pub detail: String,
+}
+
+impl Failure {
+    fn new(code: &'static str, detail: impl Into<String>) -> Failure {
+        Failure { code, detail: detail.into() }
+    }
+}
+
+// ---------------------------------------------------------------- the decisions (pure)
+
+/// The window's part: how it would be updated and whether it can be now.
+/// `with_core`: the local core is a package of the same kind (named in a typed command); `local_core_linked`: a
+/// terminal tab can be opened on this computer.
+pub fn window_part(install: &Install, running: &str, latest: Option<&Release>, pkexec: bool, local_core_linked: bool, with_core: bool) -> WindowPart {
+    let freshness = latest.map_or(Freshness::Unknown, |r| partnerit_install::compare(running, &r.version));
+    let mut part = WindowPart { version: running.into(), freshness, install: install.clone(), method: Method::Manual, elevation: None, can_update: false, blocked: None, command: None };
+    let aur = install.package.as_deref().is_some_and(|p| p.ends_with("-bin"));
+    part.method = match install.kind {
+        Kind::WindowsInstallerUser | Kind::WindowsInstallerMachine => Method::Installer,
+        Kind::Deb | Kind::Rpm if !pkexec => Method::Terminal,
+        Kind::Deb | Kind::Rpm if install.repository => Method::Package,
+        Kind::Deb | Kind::Rpm => Method::PackageFile,
+        Kind::Arch if !aur => Method::Terminal,
+        Kind::AppImage => Method::AppImage,
+        _ => Method::Manual,
+    };
+    part.elevation = match part.method {
+        Method::Installer if !install.writable => Some(Elevation::Uac),
+        Method::Package | Method::PackageFile => Some(Elevation::Polkit),
+        Method::Terminal => Some(Elevation::Sudo),
+        _ => None,
+    };
+    if freshness != Freshness::Outdated {
+        return part;
+    }
+    let Some(release) = latest else { return part };
+    let file = window_file(install.kind, &release.version, &install.arch);
+    let published = file.as_deref().is_some_and(|f| release.asset(f).is_some()) && sums_name(&install.os, &install.arch).is_some_and(|s| release.asset(s).is_some());
+    match part.method {
+        Method::Manual => part.blocked = Some("manual"),
+        Method::Terminal => {
+            part.command = window_command(install, &release.version, release, with_core);
+            part.can_update = part.command.is_some() && local_core_linked;
+        }
+        Method::Package => part.can_update = true,
+        Method::Installer | Method::PackageFile | Method::AppImage if !published => part.blocked = Some("no_release_file"),
+        Method::AppImage if !install.writable => part.blocked = Some("appimage_not_writable"),
+        _ => part.can_update = true,
+    }
+    part
+}
+
+/// The command a person types to update the window (Arch, or no polkit), with the core package when `with_core`.
+fn window_command(install: &Install, version: &str, release: &Release, with_core: bool) -> Option<String> {
+    let v = version;
+    match install.kind {
+        Kind::Arch if install.repository => Some("sudo pacman -Syu".into()),
+        Kind::Arch => {
+            let mut urls = vec![release.asset(&window_file(Kind::Arch, v, &install.arch)?)?.url.clone()];
+            if with_core {
+                if let Some(f) = core_file(Kind::Arch, v, &install.arch) {
+                    if let Some(a) = release.asset(&f.name) {
+                        urls.push(a.url.clone());
+                    }
+                }
+            }
+            Some(format!("sudo pacman -U {}", urls.iter().map(|u| sq(u)).collect::<Vec<_>>().join(" ")))
+        }
+        Kind::Rpm => Some(format!("sudo dnf upgrade --refresh {}", packages(Kind::Rpm, v, with_core).join(" "))),
+        Kind::Deb => Some(format!("sudo apt-get update && sudo apt-get install --only-upgrade {}", packages(Kind::Deb, v, with_core).join(" "))),
+        _ => None,
+    }
+}
+
+/// The pinned package names: `partnerit-0.3.0` (dnf) or `partnerit=0.3.0` (apt).
+fn packages(kind: Kind, version: &str, with_core: bool) -> Vec<String> {
+    let pin = |p: &str| match kind {
+        Kind::Rpm => format!("{p}-{version}"),
+        _ => format!("{p}={version}"),
+    };
+    let mut v = vec![pin("partnerit")];
+    if with_core {
+        v.push(pin("partnerit-core"));
+    }
+    v
+}
+
+/// The command a person types on a core's computer to bring that core to `target`: the package manager of its
+/// installation, through the repository when it is set up, else the release file checked against its checksum file.
+/// `None` when no command fits (the method says what does).
+pub fn core_command(install: &Install, target: &str) -> (Method, Option<String>) {
+    let pin = |p: &str| match install.kind {
+        Kind::Rpm => sq(&format!("{p}-{target}")),
+        _ => sq(&format!("{p}={target}")),
+    };
+    if install.package.as_deref().is_some_and(|p| p.ends_with("-bin")) {
+        return (Method::Manual, None);
+    }
+    match install.kind {
+        Kind::Rpm if install.repository => (Method::Terminal, Some(format!("sudo dnf upgrade --refresh {}", pin("partnerit-core")))),
+        Kind::Deb if install.repository => (Method::Terminal, Some(format!("sudo apt-get update && sudo apt-get install --only-upgrade {}", pin("partnerit-core")))),
+        Kind::Arch if install.repository => (Method::Terminal, Some("sudo pacman -Syu".into())),
+        Kind::Arch => match core_file(Kind::Arch, target, &install.arch) {
+            Some(f) => (Method::Terminal, Some(format!("sudo pacman -U {}", sq(&f.url)))),
+            None => (Method::Manual, None),
+        },
+        Kind::Rpm | Kind::Deb => match core_file(install.kind, target, &install.arch) {
+            Some(f) => {
+                let manager = if install.kind == Kind::Rpm { "dnf" } else { "apt-get" };
+                let check = format!("awk -v f={} '$2 == f || $2 == \"*\" f' {} | sha256sum -c -", sq(&f.name), sq(&f.sums_name));
+                (Method::Terminal, Some(format!("cd \"$(mktemp -d)\" && curl -fsSLO {} && curl -fsSLO {} && {check} && sudo {manager} install -y ./{}", sq(&f.url), sq(&f.sums_url), sq(&f.name))))
+            }
+            None => (Method::Manual, None),
+        },
+        Kind::UserLocal | Kind::WindowsFolder | Kind::WindowsInstallerUser | Kind::WindowsInstallerMachine => (Method::Wizard, None),
+        Kind::AppImage | Kind::Manual => (Method::Manual, None),
+    }
+}
+
+/// The version a core is brought to: the window's, or the newest release's when the window is older (the person
+/// updates the window as well).
+fn core_target(window: &str, latest: Option<&str>) -> String {
+    match latest {
+        Some(l) if partnerit_install::compare(window, l) == Freshness::Outdated => l.to_string(),
+        _ => window.to_string(),
+    }
+}
+
+/// The linked cores whose version (the window's) would no longer match after the window becomes `to`; the local
+/// core is left out when the same update covers it.
+///
+/// Only the linked ones: a linked core has the window's version (the handshake allows no other), so each stops
+/// matching. A core refused with `version_mismatch` does not match now either, and one that is not linked has no
+/// known version; neither is listed.
+pub fn mismatching(rows: &[crate::cores::Row], window: &str, to: &str, local_with_window: bool) -> Vec<Mismatch> {
+    if window == to {
+        return Vec::new();
+    }
+    rows.iter()
+        .filter(|r| !(local_with_window && r.id == crate::cores::LOCAL))
+        .filter(|r| matches!(r.link, Some(LinkState::Linked { .. })))
+        .map(|r| Mismatch { core: r.id.clone(), transport: r.transport.to_string(), name: r.name.clone(), host: r.host.clone(), version: window.to_string() })
+        .collect()
+}
+
+/// Whether the local core is updated by the window's update.
+pub fn local_with_window(window: &Install, core: Option<&Install>) -> bool {
+    let Some(core) = core else { return false };
+    match window.kind {
+        Kind::Deb | Kind::Rpm | Kind::Arch => core.kind == window.kind && core.package.as_deref() == Some("partnerit-core"),
+        Kind::WindowsInstallerUser | Kind::WindowsInstallerMachine => folder_of(&core.path) == folder_of(&window.path),
+        _ => false,
+    }
+}
+
+fn folder_of(path: &str) -> String {
+    path.rfind(['\\', '/']).map_or("", |i| &path[..i]).to_ascii_lowercase()
+}
+
+// ---------------------------------------------------------------- the state
+
+enum Check {
+    Off,
+    Running,
+    Done(Release),
+    Failed,
+}
+
+/// The last installation and version a core reported.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Reported {
+    version: String,
+    install: Value,
+}
+
+pub struct Updates {
+    emit: Emit,
+    source: Option<Source>,
+    check: Mutex<Check>,
+    /// The window's installation, read once (in the background at start: it may ask the package database).
+    window: OnceLock<Install>,
+    /// The local core's installation (its program as `sidecar::locate` finds it), read once.
+    local_core: OnceLock<Option<Install>>,
+    cores: Mutex<BTreeMap<String, Reported>>,
+    file: PathBuf,
+    busy: AtomicBool,
+}
+
+fn detect_here(exe: &Path) -> Install {
+    let exe = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    partnerit_install::detect(&partnerit_install::Facts { exe: &exe, os: std::env::consts::OS, arch: std::env::consts::ARCH }, &partnerit_install::SystemProbe)
+}
+
+impl Updates {
+    pub fn new(emit: Emit, config_dir: &Path) -> Arc<Updates> {
+        let file = config_dir.join(CORE_INSTALLS_FILE);
+        let cores = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let source = build_source();
+        let check = if source.is_some() { Check::Running } else { Check::Off };
+        Arc::new(Updates { emit, source, check: Mutex::new(check), window: OnceLock::new(), local_core: OnceLock::new(), cores: Mutex::new(cores), file, busy: AtomicBool::new(false) })
+    }
+
+    /// Reads the installations, runs the one check of this start, then tells the page.
+    pub fn start(self: &Arc<Self>) {
+        let warm = self.clone();
+        // The package database is asked off the page's thread, before the page's first status.
+        tauri::async_runtime::spawn_blocking(move || {
+            warm.window();
+            warm.local_core();
+        });
+        let Some(source) = self.source.clone() else { return };
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let result = fetch_latest(&source).await;
+            *lock(&me.check) = match result {
+                Ok(r) => Check::Done(r),
+                Err(e) => {
+                    eprintln!("[PartnerIT] the newest release could not be read: {e}");
+                    Check::Failed
+                }
+            };
+            (me.emit)(STATUS_EVENT, serde_json::to_value(me.status(false)).unwrap_or(Value::Null));
+        });
+    }
+
+    fn latest(&self) -> Option<Release> {
+        match &*lock(&self.check) {
+            Check::Done(r) => Some(r.clone()),
+            _ => None,
+        }
+    }
+
+    fn window(&self) -> &Install {
+        self.window.get_or_init(|| detect_here(&std::env::current_exe().unwrap_or_default()))
+    }
+
+    fn local_core(&self) -> Option<&Install> {
+        self.local_core.get_or_init(|| crate::sidecar::locate().ok().map(|p| detect_here(&p))).as_ref()
+    }
+
+    pub fn status(&self, local_core_linked: bool) -> Status {
+        let (check, latest) = match &*lock(&self.check) {
+            Check::Off => ("off", None),
+            Check::Running => ("checking", None),
+            Check::Done(r) => ("done", Some(r.clone())),
+            Check::Failed => ("failed", None),
+        };
+        let pkexec = Path::new("/usr/bin/pkexec").exists();
+        let window = window_part(self.window(), partnerit_link::VERSION, latest.as_ref(), pkexec, local_core_linked, self.window_local_core_with());
+        Status {
+            check,
+            latest: latest.as_ref().map(|r| r.version.clone()),
+            release_page: latest.as_ref().map_or_else(|| RELEASE_PAGE.to_string(), |r| r.page.clone()),
+            window,
+            busy: self.busy.load(Ordering::SeqCst),
+        }
+    }
+
+    fn remember(&self, core: &str, info: &Value) {
+        let (Some(version), Some(install)) = (info["version"].as_str(), info.get("install")) else { return };
+        let mut cores = lock(&self.cores);
+        cores.insert(core.to_string(), Reported { version: version.to_string(), install: install.clone() });
+        let text = serde_json::to_vec_pretty(&*cores).unwrap_or_default();
+        let tmp = self.file.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &self.file)) {
+            eprintln!("[PartnerIT] the cores' installations were not saved: {e}");
+        }
+    }
+
+    /// The status of core `core`, asking it for its installation when it is linked.
+    pub async fn core_status(&self, links: &Links, rows: &[crate::cores::Row], core: &str) -> CorePart {
+        let row = rows.iter().find(|r| r.id == core);
+        let link = links.get(core).filter(|l| l.is_linked());
+        let linked = link.is_some();
+        if let Some(l) = &link {
+            if let Ok(info) = l.call_json(CORE_INSTALL_INFO, Value::Null).await {
+                self.remember(core, &info);
+            }
+        }
+        let version = if linked {
+            Some(partnerit_link::VERSION.to_string())
+        } else {
+            match row.and_then(|r| r.link.as_ref()) {
+                Some(LinkState::Failed { code, detail, .. }) if code == "version_mismatch" => partnerit_link::mismatch_core_version(detail).map(str::to_string),
+                _ => None,
+            }
+        };
+        let install: Option<Install> = if core == crate::cores::LOCAL {
+            self.local_core().cloned()
+        } else {
+            lock(&self.cores).get(core).and_then(|r| install_from(&r.install))
+        };
+        let latest = self.latest();
+        let target = core_target(partnerit_link::VERSION, latest.as_ref().map(|r| r.version.as_str()));
+        core_part(core, version, linked, install, &target, latest.as_ref(), self.window_local_core_with(), Path::new("/usr/bin/pkexec").exists())
+    }
+
+    fn window_local_core_with(&self) -> bool {
+        local_with_window(self.window(), self.local_core())
+    }
+
+    pub fn plan(&self, rows: &[crate::cores::Row]) -> Result<Plan, PageError> {
+        let latest = self.latest().ok_or_else(|| PageError::new("update_check_unknown"))?;
+        let status = self.status(false);
+        if status.window.freshness != Freshness::Outdated {
+            return Err(PageError::new("update_not_needed"));
+        }
+        let with = self.window_local_core_with();
+        Ok(Plan {
+            from: partnerit_link::VERSION.into(),
+            to: latest.version.clone(),
+            method: status.window.method,
+            elevation: status.window.elevation,
+            local_core_with_window: with,
+            restarts: matches!(status.window.method, Method::Installer | Method::Package | Method::PackageFile | Method::AppImage),
+            mismatching: mismatching(rows, partnerit_link::VERSION, &latest.version, with),
+        })
+    }
+}
+
+fn install_from(v: &Value) -> Option<Install> {
+    // The core's answer is read field by field: the type is the window's, and an older core may lack a field.
+    let kind: Kind = serde_json::from_value(v.get("kind")?.clone()).ok()?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    Some(Install {
+        kind,
+        os: text("os")?,
+        arch: text("arch")?,
+        path: text("path").unwrap_or_default(),
+        package: text("package"),
+        repository: v.get("repository").and_then(Value::as_bool).unwrap_or(false),
+        writable: v.get("writable").and_then(Value::as_bool).unwrap_or(false),
+        distro: text("distro"),
+    })
+}
+
+/// A core's part (pure). `local_with`: the window's update covers the local core.
+#[allow(clippy::too_many_arguments)]
+pub fn core_part(core: &str, version: Option<String>, linked: bool, install: Option<Install>, target: &str, latest: Option<&Release>, local_with: bool, pkexec: bool) -> CorePart {
+    let freshness = match (&version, latest) {
+        (Some(v), Some(r)) => partnerit_install::compare(v, &r.version),
+        _ => Freshness::Unknown,
+    };
+    let matches_window = version.as_deref().map(|v| v == partnerit_link::VERSION);
+    let mut part = CorePart { core: core.into(), version, freshness, matches_window, linked, install: install.clone(), method: Method::Manual, elevation: None, target: None, command: None, tab_core: None, can_update: false };
+    let needs = matches_window == Some(false) || freshness == Freshness::Outdated;
+    let local = core == crate::cores::LOCAL;
+    if local && local_with {
+        part.method = Method::WithWindow;
+        return part;
+    }
+    let Some(install) = install else {
+        return part;
+    };
+    let (method, command) = core_command(&install, target);
+    part.method = method;
+    part.target = Some(target.to_string());
+    if local && matches!(install.kind, Kind::Deb | Kind::Rpm) && pkexec {
+        // The local core on this computer: the window can run its package update under polkit itself.
+        part.method = if install.repository { Method::Package } else { Method::PackageFile };
+        part.elevation = Some(Elevation::Polkit);
+        part.can_update = needs;
+        return part;
+    }
+    if method == Method::Terminal {
+        part.elevation = Some(Elevation::Sudo);
+        part.command = command;
+        if linked {
+            part.tab_core = Some(core.to_string());
+        }
+        part.can_update = needs;
+    } else if method == Method::Wizard {
+        part.can_update = needs;
+    }
+    part
+}
+
+// ---------------------------------------------------------------- carrying an update out
+
+/// What one update does.
+struct Job {
+    target: &'static str,
+    from: String,
+    to: String,
+    method: Method,
+}
+
+impl Updates {
+    fn progress(&self, target: &str, phase: &str, more: Value) {
+        let mut v = json!({ "target": target, "phase": phase });
+        if let (Some(o), Some(m)) = (v.as_object_mut(), more.as_object()) {
+            o.extend(m.clone());
+        }
+        (self.emit)(PROGRESS_EVENT, v);
+    }
+
+    async fn record(links: &Links, job: &Job, failure: Option<&Failure>) {
+        let event = if failure.is_some() { "failed" } else { "started" };
+        match failure {
+            Some(f) => eprintln!("[PartnerIT] the update of the {} from {} to {} ({:?}) failed: {}: {}", job.target, job.from, job.to, job.method, f.code, f.detail),
+            None => eprintln!("[PartnerIT] the update of the {} from {} to {} ({:?}) started", job.target, job.from, job.to, job.method),
+        }
+        let Some(local) = links.get(crate::cores::LOCAL).filter(|l| l.is_linked()) else { return };
+        let method = serde_json::to_value(job.method).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        let mut args = json!({ "event": event, "from": job.from, "to": job.to, "method": method });
+        if let Some(f) = failure {
+            args["detail"] = json!(format!("{}: {}", f.code, f.detail));
+        }
+        let _ = local.call_json(CORE_UPDATE_RECORD, args).await;
+    }
+
+    /// Starts the window's update. `Terminal` is only an answer; the others run in the background.
+    pub fn start_window(self: &Arc<Self>, app: tauri::AppHandle, links: Arc<Links>) -> Result<Started, PageError> {
+        let local_linked = links.get(crate::cores::LOCAL).is_some_and(|l| l.is_linked());
+        let status = self.status(local_linked);
+        let latest = self.latest().ok_or_else(|| PageError::new("update_check_unknown"))?;
+        if status.window.freshness != Freshness::Outdated {
+            return Err(PageError::new("update_not_needed"));
+        }
+        if !status.window.can_update && status.window.method != Method::Terminal {
+            return Err(PageError { code: "update_unavailable".into(), data: json!({ "blocked": status.window.blocked }) });
+        }
+        if status.window.method == Method::Terminal {
+            let command = status.window.command.ok_or_else(|| PageError::new("update_unavailable"))?;
+            return Ok(Started::Terminal { command, tab_core: local_linked.then(|| crate::cores::LOCAL.to_string()) });
+        }
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(PageError::new("update_busy"));
+        }
+        let job = Job { target: "window", from: partnerit_link::VERSION.into(), to: latest.version.clone(), method: status.window.method };
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            Self::record(&links, &job, None).await;
+            let result = me.run_window(&links, &job, &latest).await;
+            match result {
+                Ok(relaunch) => {
+                    me.progress("window", "restarting", Value::Null);
+                    relaunch_and_exit(&app, relaunch);
+                }
+                Err(f) => {
+                    Self::record(&links, &job, Some(&f)).await;
+                    me.progress("window", "failed", json!({ "code": f.code, "detail": f.detail, "command": me.status(false).window.command }));
+                    me.busy.store(false, Ordering::SeqCst);
+                }
+            }
+        });
+        Ok(Started::Running)
+    }
+
+    /// Starts the local core's own update (a packaged core beside a window that the window's update does not cover).
+    pub fn start_local_core(self: &Arc<Self>, links: Arc<Links>, part: CorePart) -> Result<Started, PageError> {
+        if !part.can_update {
+            return Err(PageError::new("update_unavailable"));
+        }
+        match part.method {
+            Method::Terminal => {
+                return Ok(Started::Terminal { command: part.command.unwrap_or_default(), tab_core: part.tab_core });
+            }
+            Method::Package | Method::PackageFile => {}
+            _ => return Err(PageError::new("update_unavailable")),
+        }
+        let install = part.install.clone().ok_or_else(|| PageError::new("update_unavailable"))?;
+        let target = part.target.clone().ok_or_else(|| PageError::new("update_unavailable"))?;
+        let latest = self.latest();
+        if part.method == Method::PackageFile && latest.as_ref().map(|r| r.version.as_str()) != Some(target.as_str()) {
+            // The files come from the newest release only.
+            return Err(PageError::new("update_unavailable"));
+        }
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(PageError::new("update_busy"));
+        }
+        let job = Job { target: "local_core", from: part.version.clone().unwrap_or_default(), to: target.clone(), method: part.method };
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            Self::record(&links, &job, None).await;
+            let r = match job.method {
+                Method::Package => me.package_from_repository("local_core", &install, &target, &["partnerit-core"]).await,
+                _ => match latest {
+                    Some(rel) => me.package_files("local_core", &install, &rel, false, true).await,
+                    None => Err(Failure::new("update_check_unknown", "the newest release is not known")),
+                },
+            };
+            match r {
+                Ok(()) => me.progress("local_core", "done", Value::Null),
+                Err(f) => {
+                    Self::record(&links, &job, Some(&f)).await;
+                    me.progress("local_core", "failed", json!({ "code": f.code, "detail": f.detail }));
+                }
+            }
+            me.busy.store(false, Ordering::SeqCst);
+        });
+        Ok(Started::Running)
+    }
+
+    /// Runs the window's update; `Ok` with what to start once the window has exited.
+    async fn run_window(&self, links: &Links, job: &Job, release: &Release) -> Result<Relaunch, Failure> {
+        let with_core = local_with_window(self.window(), self.local_core());
+        match job.method {
+            Method::Package => {
+                let mut pkgs = vec![self.window().package.as_deref().unwrap_or("partnerit")];
+                if with_core {
+                    pkgs.push("partnerit-core");
+                }
+                self.package_from_repository("window", self.window(), &release.version, &pkgs).await?;
+                Ok(Relaunch::Program(PathBuf::from(&self.window().path)))
+            }
+            Method::PackageFile => {
+                self.package_files("window", self.window(), release, true, with_core).await?;
+                Ok(Relaunch::Program(PathBuf::from(&self.window().path)))
+            }
+            Method::AppImage => {
+                self.appimage(release).await?;
+                Ok(Relaunch::Program(PathBuf::from(&self.window().path)))
+            }
+            Method::Installer => self.installer(links, release, with_core).await,
+            _ => Err(Failure::new("update_unavailable", "this installation is updated by hand")),
+        }
+    }
+
+    async fn checked_download(&self, target: &str, release: &Release, name: &str, sums: &str, dest: &Path) -> Result<(), Failure> {
+        let source = self.source.clone().ok_or_else(|| Failure::new("update_check_unknown", "this build does not update"))?;
+        let asset = release.asset(name).cloned().ok_or_else(|| Failure::new("update_no_asset", format!("the release has no {name}")))?;
+        self.progress(target, "downloading", json!({ "file": name, "bytes": 0, "total": asset.size }));
+        let sha = listed_hash(&source, release, sums, name).await?;
+        let file = name.to_string();
+        download(&source, &asset, dest, &sha, &|bytes, total| self.progress(target, "downloading", json!({ "file": file, "bytes": bytes, "total": total }))).await
+    }
+
+    /// `pkexec` the package manager to upgrade `pkgs` from the configured repository, pinned to `version`.
+    async fn package_from_repository(&self, target: &str, install: &Install, version: &str, pkgs: &[&str]) -> Result<(), Failure> {
+        self.progress(target, "installing", Value::Null);
+        let argv = repository_argv(install.kind, version, pkgs).ok_or_else(|| Failure::new("update_unavailable", "no package manager for this installation"))?;
+        run_pkexec(&argv).await
+    }
+
+    /// Downloads the window's (and the core's) package files, checks them and installs them through `pkexec`.
+    async fn package_files(&self, target: &str, install: &Install, release: &Release, window: bool, core: bool) -> Result<(), Failure> {
+        let sums = sums_name(&install.os, &install.arch).ok_or_else(|| Failure::new("update_no_asset", "no release files for this system"))?;
+        let dir = RunDir::new().map_err(|e| Failure::new("update_download_failed", e.to_string()))?;
+        let mut files = Vec::new();
+        let mut names = Vec::new();
+        if window {
+            names.push(window_file(install.kind, &release.version, &install.arch).ok_or_else(|| Failure::new("update_no_asset", "no window package for this system"))?);
+        }
+        if core {
+            if let Some(f) = core_file(install.kind, &release.version, &install.arch) {
+                names.push(f.name);
+            }
+        }
+        for name in names {
+            let dest = dir.0.join(&name);
+            self.checked_download(target, release, &name, sums, &dest).await?;
+            files.push(dest);
+        }
+        self.progress(target, "installing", Value::Null);
+        let argv = file_argv(install.kind, &files).ok_or_else(|| Failure::new("update_unavailable", "no package manager for this installation"))?;
+        let r = run_pkexec(&argv).await;
+        drop(dir);
+        r
+    }
+
+    /// Replaces the AppImage file with the new one, checked, in one rename.
+    async fn appimage(&self, release: &Release) -> Result<(), Failure> {
+        let image = PathBuf::from(&self.window().path);
+        let dir = image.parent().ok_or_else(|| Failure::new("appimage_not_writable", "the AppImage has no folder"))?.to_path_buf();
+        let name = window_file(Kind::AppImage, &release.version, &self.window().arch).ok_or_else(|| Failure::new("update_no_asset", "no AppImage for this system"))?;
+        let sums = sums_name("linux", &self.window().arch).ok_or_else(|| Failure::new("update_no_asset", "no release files for this system"))?;
+        let part = dir.join(format!(".{name}.partnerit-update-{}", std::process::id()));
+        let r = async {
+            self.checked_download("window", release, &name, sums, &part).await?;
+            self.progress("window", "installing", Value::Null);
+            replace_file(&part, &image).map_err(|e| Failure::new("appimage_not_writable", format!("{}: {e}", image.display())))
+        }
+        .await;
+        if r.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        r
+    }
+
+    /// Downloads and checks the Windows installer, stops the local core it would replace, and returns the hand-over.
+    async fn installer(&self, links: &Links, release: &Release, with_core: bool) -> Result<Relaunch, Failure> {
+        let name = window_file(self.window().kind, &release.version, &self.window().arch).ok_or_else(|| Failure::new("update_no_asset", "no installer for this system"))?;
+        let sums = sums_name("windows", &self.window().arch).ok_or_else(|| Failure::new("update_no_asset", "no release files for this system"))?;
+        // Not a RunDir: the file must outlive this process; the hand-over removes it after the installer ran.
+        let dir = std::env::temp_dir().join(format!("partnerit-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| Failure::new("update_download_failed", e.to_string()))?;
+        let setup = dir.join(&name);
+        if let Err(f) = self.checked_download("window", release, &name, sums, &setup).await {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(f);
+        }
+        self.progress("window", "installing", Value::Null);
+        if with_core {
+            // The installer would close the running core by force (its passive mode does); stopped here it ends its
+            // programs as `partnerit-core stop` does.
+            if let Err(e) = links.shared().stop_local_core() {
+                eprintln!("[PartnerIT] the local core did not stop before the update: {e}");
+            }
+        }
+        Ok(Relaunch::Installer { setup, dir, window: PathBuf::from(&self.window().path), elevate: !self.window().writable, no_core: !with_core })
+    }
+}
+
+/// The package manager's command line for an upgrade from the repository, run under `pkexec`.
+pub fn repository_argv(kind: Kind, version: &str, pkgs: &[&str]) -> Option<Vec<String>> {
+    match kind {
+        Kind::Rpm => {
+            let dnf = if Path::new("/usr/bin/dnf").exists() || !Path::new("/usr/bin/yum").exists() { "/usr/bin/dnf" } else { "/usr/bin/yum" };
+            let mut v: Vec<String> = vec![dnf.into(), "upgrade".into(), "-y".into(), "--refresh".into()];
+            v.extend(pkgs.iter().map(|p| format!("{p}-{version}")));
+            Some(v)
+        }
+        Kind::Deb => {
+            // Two steps under one password: `apt-get update` (the repository's new index), then only these packages.
+            let pinned: Vec<String> = pkgs.iter().map(|p| sq(&format!("{p}={version}"))).collect();
+            let script = format!("export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --only-upgrade {}", pinned.join(" "));
+            Some(vec!["/bin/sh".into(), "-c".into(), script])
+        }
+        _ => None,
+    }
+}
+
+/// The package manager's command line that installs downloaded package files, run under `pkexec`.
+pub fn file_argv(kind: Kind, files: &[PathBuf]) -> Option<Vec<String>> {
+    let files = files.iter().map(|f| f.display().to_string());
+    match kind {
+        Kind::Rpm => Some(["/usr/bin/dnf", "install", "-y"].iter().map(|s| s.to_string()).chain(files).collect()),
+        Kind::Deb => Some(["/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "/usr/bin/apt-get", "install", "-y"].iter().map(|s| s.to_string()).chain(files).collect()),
+        _ => None,
+    }
+}
+
+/// Runs `argv` as root through `pkexec`: polkit asks the person in its own window. Exit codes of pkexec: 126 the
+/// person dismissed the window, 127 not authorised or no authentication agent.
+async fn run_pkexec(argv: &[String]) -> Result<(), Failure> {
+    let out = tokio::process::Command::new("/usr/bin/pkexec")
+        .args(argv)
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|e| Failure::new("update_install_failed", format!("pkexec could not be started: {e}")))?;
+    match out.status.code() {
+        Some(0) => Ok(()),
+        Some(126) => Err(Failure::new("update_cancelled", "the password window was closed")),
+        Some(127) => Err(Failure::new("update_not_authorized", tail(&out.stderr))),
+        c => Err(Failure::new("update_install_failed", format!("exit code {}: {}", c.map_or("none".into(), |c| c.to_string()), tail(&[out.stdout, out.stderr].concat())))),
+    }
+}
+
+/// The last lines of a program's output, for a failure's detail.
+fn tail(out: &[u8]) -> String {
+    let text = String::from_utf8_lossy(out);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(12)..].join("\n")
+}
+
+/// Puts `new` in place of `old` in one rename, executable, keeping the old file's name.
+fn replace_file(new: &Path, old: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o755))?;
+    }
+    std::fs::rename(new, old)
+}
+
+/// What starts once the window has exited.
+#[derive(Debug)]
+// The installer's fields are read only by the Windows hand-over.
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Relaunch {
+    /// The new version of the window (Linux).
+    Program(PathBuf),
+    /// The Windows installer, then the window.
+    Installer { setup: PathBuf, dir: PathBuf, window: PathBuf, elevate: bool, no_core: bool },
+}
+
+/// Hands over and exits.
+fn relaunch_and_exit(app: &tauri::AppHandle, relaunch: Relaunch) {
+    if let Err(e) = spawn_relaunch(&relaunch) {
+        eprintln!("[PartnerIT] the new version could not be started: {e}");
+    }
+    app.exit(0);
+}
+
+#[cfg(unix)]
+fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let Relaunch::Program(program) = r else { return Ok(()) };
+    // Waits for this process to end first: a second window would hand its start to this one (single instance).
+    std::process::Command::new("/bin/sh")
+        .args(["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec \"$2\"", "sh", &std::process::id().to_string()])
+        .arg(program)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(windows)]
+fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let script = match r {
+        Relaunch::Installer { setup, dir, window, elevate, no_core } => installer_script(setup, dir, window, *elevate, *no_core),
+        Relaunch::Program(p) => format!("Start-Process -FilePath {}", crate::core_install::plan::ps_quote(&p.display().to_string())),
+    };
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn spawn_relaunch(_: &Relaunch) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// The PowerShell of the Windows hand-over: waits for the window to exit, runs the installer (passive, `/UPDATE`,
+/// `/NOCORE` when the folder had no core; through UAC when the folder is not the account's), removes it, and starts the
+/// window again, the old one when the installer did not run (UAC declined).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, no_core: bool) -> String {
+    use crate::core_install::plan::ps_quote;
+    let mut args = vec!["'/P'", "'/UPDATE'"];
+    if no_core {
+        args.push("'/NOCORE'");
+    }
+    let verb = if elevate { " -Verb RunAs" } else { "" };
+    format!(
+        "$ErrorActionPreference = 'Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
+         try {{ $p = Start-Process -FilePath {setup} -ArgumentList {args} -Wait -PassThru{verb} }} catch {{ $p = $null }}; \
+         Remove-Item -LiteralPath {dir} -Recurse -Force -ErrorAction SilentlyContinue; \
+         Start-Process -FilePath {window}",
+        pid = std::process::id(),
+        setup = ps_quote(&setup.display().to_string()),
+        args = args.join(","),
+        dir = ps_quote(&dir.display().to_string()),
+        window = ps_quote(&window.display().to_string()),
+    )
+}
+
+// ---------------------------------------------------------------- the commands of the page
+
+/// The window's status against the newest release (`check: "checking"` until the one check of this start is done;
+/// `app-update-status` carries the status when it is).
+#[tauri::command]
+pub fn update_status(updates: tauri::State<'_, Arc<Updates>>, links: tauri::State<'_, Arc<Links>>) -> Status {
+    updates.status(links.get(crate::cores::LOCAL).is_some_and(|l| l.is_linked()))
+}
+
+/// The status of a core (its version, how it is installed, how it is updated).
+#[tauri::command]
+pub async fn update_core_status(updates: tauri::State<'_, Arc<Updates>>, links: tauri::State<'_, Arc<Links>>, controller: tauri::State<'_, Arc<crate::app_state::Controller>>, on_core: String) -> Result<CorePart, PageError> {
+    let rows = controller.cores_view().cores;
+    Ok(updates.core_status(&links, &rows, &on_core).await)
+}
+
+/// What the window's update would do, with the linked cores that would no longer match, for the page to confirm.
+#[tauri::command]
+pub fn update_window_plan(updates: tauri::State<'_, Arc<Updates>>, controller: tauri::State<'_, Arc<crate::app_state::Controller>>) -> Result<Plan, PageError> {
+    updates.plan(&controller.cores_view().cores)
+}
+
+/// Starts the window's update (after the page's confirmation).
+#[tauri::command]
+pub fn update_window_start(app: tauri::AppHandle, updates: tauri::State<'_, Arc<Updates>>, links: tauri::State<'_, Arc<Links>>) -> Result<Started, PageError> {
+    updates.start_window(app, links.inner().clone())
+}
+
+/// Starts a core's update: the local core's package under polkit, or the terminal command of any core.
+#[tauri::command]
+pub async fn update_core_start(updates: tauri::State<'_, Arc<Updates>>, links: tauri::State<'_, Arc<Links>>, controller: tauri::State<'_, Arc<crate::app_state::Controller>>, on_core: String) -> Result<Started, PageError> {
+    let rows = controller.cores_view().cores;
+    let part = updates.core_status(&links, &rows, &on_core).await;
+    if on_core != crate::cores::LOCAL {
+        return match (part.method, part.command) {
+            (Method::Terminal, Some(command)) if part.can_update => Ok(Started::Terminal { command, tab_core: part.tab_core }),
+            _ => Err(PageError::new("update_unavailable")),
+        };
+    }
+    updates.inner().start_local_core(links.inner().clone(), part)
+}
+
+#[cfg(test)]
+mod tests;

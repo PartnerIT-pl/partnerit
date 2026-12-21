@@ -3804,6 +3804,7 @@ dependencies = [
  "partnerit-auth",
  "partnerit-core",
  "partnerit-i18n",
+ "partnerit-install",
  "partnerit-link",
  "partnerit-picture",
  "partnerit-pipe",
@@ -3910,6 +3911,7 @@ dependencies = [
  "partnerit-core-client",
  "partnerit-display",
  "partnerit-identity",
+ "partnerit-install",
  "partnerit-link",
  "partnerit-mcp",
  "partnerit-pipe",
@@ -4046,6 +4048,14 @@ name = "partnerit-identity"
 version = "0.2.9"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "partnerit-install"
+version = "0.2.9"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

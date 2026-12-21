@@ -32,6 +32,7 @@ pub mod config;
 pub mod daemon;
 #[cfg(any(target_os = "linux", windows))]
 pub mod front;
+pub mod install_info;
 pub mod key_changes;
 pub mod leftovers;
 pub mod link_ui;

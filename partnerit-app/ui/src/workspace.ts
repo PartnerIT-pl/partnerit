@@ -6,7 +6,7 @@ import { rememberAgentChoice } from './agent-clis'
 import { api, asApiError, shownCore, type AgentCli, type AgentStartRequest, type OpenRequest } from './api'
 import { DesktopSession } from './desktop-session'
 import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type ControlKind, type DesktopKind } from './services'
-import { TerminalSession } from './terminal-session'
+import { TerminalSession, type Opener } from './terminal-session'
 import { controlOf } from './session-control'
 import { delegated, heldByPerson, personApi, personRow, personTypes, type SshOpen } from './person-sessions'
 import { app } from './state'
@@ -220,6 +220,18 @@ export function toggleDesktopControl(): void {
 export function openTab(request: Omit<OpenRequest, 'cols' | 'rows'> = {}): Tab {
   const key = nextKey++
   const tab: Tab = markRaw({ key, number: key, session: new TerminalSession(request) })
+  workspace.tabs.push(tab)
+  workspace.activeKey = key
+  return tab
+}
+
+/**
+ * A shell tab on `core` (its id on the list of cores; null: the active core) whose terminal `opener` opens: the update of
+ * a core types its command into such a tab (update-actions.ts).
+ */
+export function openTabOn(core: string | null, opener: Opener): Tab {
+  const key = nextKey++
+  const tab: Tab = markRaw({ key, number: key, session: new TerminalSession(opener, core) })
   workspace.tabs.push(tab)
   workspace.activeKey = key
   return tab

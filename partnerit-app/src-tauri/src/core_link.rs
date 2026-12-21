@@ -502,6 +502,12 @@ impl Shared {
         LocalCore { installed, running }
     }
 
+    /// Stops this window's local core gracefully, as `partnerit-core stop` does (its terminals and agents end);
+    /// nothing when none runs. Before the Windows installer replaces the core's program (job-q59c, `updates.rs`).
+    pub fn stop_local_core(&self) -> Result<(), String> {
+        stop_core(&self.places)
+    }
+
     /// The window's hello to a remote core: no desktop (a remote core gives its programs display sessions), no session
     /// to resume (pairing).
     pub fn remote_hello(&self) -> WindowHello<'_> {
