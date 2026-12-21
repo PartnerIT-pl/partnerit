@@ -16,6 +16,8 @@
 //! * The scroll margins (`CSI t;b r`). They are tracked here per screen, with the emulator's own rules, and put into
 //!   the paint.
 //! * Focus reporting (`CSI ? 1004 h`): tracked, so FOCUS frames reach only a program that asked for focus reports.
+//! * The kitty keyboard protocol's flags ([`KeyFlags`]): one stack per screen, tracked here, answered here and put
+//!   into the paint, so a viewer attaching later encodes keys the way the program asked for.
 //!
 //! Known limits of the paint (none of them is reproduced by the emulator's own formatted output): the cursor saved
 //! with `ESC 7`, origin mode, tab stops other than every 8 columns, character sets, and a title set while no
@@ -27,6 +29,9 @@
 //! Like the previous core, the core answers three queries itself and removes them from what clients receive, so a
 //! program gets exactly one answer whether or not a client (whose own terminal would answer too) is attached:
 //! primary device attributes (`CSI c`), the status report (`CSI 5 n`) and the cursor position report (`CSI 6 n`).
+//! This core also answers the kitty keyboard protocol's query (`CSI ? u`, see [`KeyFlags`]); the previous core had no
+//! such protocol. A program such as Claude Code sends that query followed by `CSI c` and decides from the order of
+//! the answers: an answer to `CSI ? u` given by a client would arrive after the core's answer to `CSI c`, too late.
 //! Every other query passes through to the clients. A query split between two reads of the terminal is held back
 //! (at most [`HOLD_MAX`] bytes) until the rest arrives, and so is any escape sequence cut by the end of a read; held
 //! bytes are neither in the model nor sent to anyone yet, so the paint and the live bytes always agree.
@@ -47,6 +52,73 @@ const HOLD_MAX: usize = 64;
 
 /// Answer to primary device attributes: a VT220-class terminal with ANSI colour, the previous core's answer.
 const DA1_REPLY: &[u8] = b"\x1b[?62;22c";
+
+/// The kitty keyboard protocol's flags the window's terminal encodes (`partnerit-app/ui/src/kitty-keyboard.ts`, which
+/// holds the same value): only "disambiguate escape codes" (1). Flags a program asks for beyond these are dropped when
+/// they are stored, so the answer to `CSI ? u` names exactly what the program gets.
+pub const KEY_FLAGS_SUPPORTED: u8 = 1;
+/// Depth of each stack, as in kitty: a push onto a full stack drops the oldest entry.
+const KEY_FLAGS_DEPTH: usize = 8;
+/// In a paint: empties the receiver's stack of the screen it is on (any count larger than the depth does).
+const KEY_FLAGS_CLEAR: &str = "\x1b[<99u";
+
+/// One screen's stack of the kitty keyboard protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/): push
+/// `CSI > flags u`, pop `CSI < n u`, set `CSI = flags ; mode u`, query `CSI ? u`. The flags in force are the top
+/// entry, 0 when the stack is empty. The main and the alternate screen have one each; the alternate screen's stack is
+/// emptied when the alternate screen is entered, so a full-screen program that ended without popping does not leave
+/// the next one with its keys encoded. The window's tracker (`kitty-keyboard.ts`) keeps the same rules.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyFlags(Vec<u8>);
+
+impl KeyFlags {
+    pub fn current(&self) -> u8 {
+        self.0.last().copied().unwrap_or(0)
+    }
+
+    pub fn push(&mut self, flags: u16) {
+        if self.0.len() == KEY_FLAGS_DEPTH {
+            self.0.remove(0);
+        }
+        self.0.push(mask(flags));
+    }
+
+    /// `n` 0 (the parameter left out) pops one entry, as in kitty.
+    pub fn pop(&mut self, n: u16) {
+        let n = usize::from(n.max(1)).min(self.0.len());
+        self.0.truncate(self.0.len() - n);
+    }
+
+    /// Mode 1 (or left out) replaces the flags in force, 2 adds to them, 3 removes from them; on an empty stack the
+    /// change applies to a first entry of 0.
+    pub fn set(&mut self, flags: u16, mode: u16) {
+        if self.0.is_empty() {
+            self.0.push(0);
+        }
+        let top = self.0.last_mut().expect("not empty");
+        let q = mask(flags);
+        match mode {
+            0 | 1 => *top = q,
+            2 => *top |= q,
+            3 => *top &= !q,
+            _ => {}
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The pushes that rebuild this stack in a receiver whose stack is empty.
+    fn replay(&self, s: &mut String) {
+        for f in &self.0 {
+            s.push_str(&format!("\x1b[>{f}u"));
+        }
+    }
+}
+
+fn mask(flags: u16) -> u8 {
+    (flags & u16::from(KEY_FLAGS_SUPPORTED)) as u8
+}
 
 /// The start of every paint: abandon whatever sequence the receiver is in, reset modes, margins, attributes and the
 /// cursor, return to the main screen and clear it. A receiver that keeps its state across a paint (the window's
@@ -139,6 +211,8 @@ pub struct Model {
     /// Scroll margins of the main (0) and alternate (1) screen, 0-based; `None` is the whole screen.
     region: [Option<(u16, u16)>; 2],
     focus_reporting: bool,
+    /// The kitty keyboard protocol's stacks of the main (0) and alternate (1) screen.
+    key_flags: [KeyFlags; 2],
     /// Held-back bytes: an escape sequence cut by the end of the last read.
     pending: Vec<u8>,
 }
@@ -238,6 +312,7 @@ impl Model {
             main: None,
             region: [None, None],
             focus_reporting: false,
+            key_flags: [KeyFlags::default(), KeyFlags::default()],
             pending: Vec::new(),
         }
     }
@@ -258,6 +333,11 @@ impl Model {
 
     pub fn focus_reporting(&self) -> bool {
         self.focus_reporting
+    }
+
+    /// The kitty keyboard flags in force on the active screen.
+    pub fn key_flags(&self) -> u8 {
+        self.key_flags[usize::from(self.parser.screen().alternate_screen())].current()
     }
 
     fn feed(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
@@ -299,6 +379,7 @@ impl Model {
                         self.main = None;
                         self.region = [None, None];
                         self.focus_reporting = false;
+                        self.key_flags = [KeyFlags::default(), KeyFlags::default()];
                     }
                     i = end;
                 }
@@ -318,9 +399,34 @@ impl Model {
                         let (row, col) = self.parser.screen().cursor_position();
                         let (cols, _) = self.size();
                         p.replies.extend_from_slice(format!("\x1b[{};{}R", row + 1, col.min(cols - 1) + 1).as_bytes());
+                    } else if c.private == Some(b'?') && !c.intermediates && c.fin == b'u' {
+                        // The kitty keyboard query: answered here and hidden, like the queries above.
+                        self.feed(&buf[fed..esc], &mut p.out);
+                        fed = c.end;
+                        p.replies.extend_from_slice(format!("\x1b[?{}u", self.key_flags()).as_bytes());
+                    } else if matches!(c.private, Some(b'>' | b'<' | b'=')) && !c.intermediates && c.fin == b'u' {
+                        // Push, pop or set: passed on to the clients, whose terminals encode keys by them.
+                        self.feed(&buf[fed..c.end], &mut p.out);
+                        fed = c.end;
+                        let first = c.params.first().copied().unwrap_or(0);
+                        let flags = &mut self.key_flags[usize::from(self.parser.screen().alternate_screen())];
+                        match c.private {
+                            Some(b'>') => flags.push(first),
+                            Some(b'<') => flags.pop(first),
+                            _ => flags.set(first, c.params.get(1).copied().unwrap_or(1)),
+                        }
                     } else if c.private == Some(b'?') && !c.intermediates && (c.fin == b'h' || c.fin == b'l') {
                         if c.params.contains(&1004) {
                             self.focus_reporting = c.fin == b'h';
+                        }
+                        if c.fin == b'h' && c.params.iter().any(|v| matches!(v, 47 | 1047 | 1049)) {
+                            // Entering the alternate screen starts its keyboard stack afresh (see `KeyFlags`); the
+                            // bytes before the sequence first, so the emulator knows which screen is active.
+                            self.feed(&buf[fed..esc], &mut p.out);
+                            fed = esc;
+                            if !self.parser.screen().alternate_screen() {
+                                self.key_flags[1].clear();
+                            }
                         }
                         if c.fin == b'h' && c.params.iter().any(|v| *v == 47 || *v == 1049) {
                             // Up to the final byte: the screen is as it is just before the switch.
@@ -408,10 +514,16 @@ impl Model {
         let main = if alternate { self.main.as_ref().unwrap_or(screen) } else { screen };
         s.push_str(&main.contents_formatted());
         region_fix(&mut s, self.region[0]);
+        // Each screen's keyboard stack is emptied and pushed again on the screen it belongs to: the receiver may have
+        // kept a stack of its own (the window's terminal resets before a repaint, another receiver may not).
+        s.push_str(KEY_FLAGS_CLEAR);
+        self.key_flags[0].replay(&mut s);
         if alternate {
             s.push_str("\x1b[?1049h");
             s.push_str(&screen.contents_formatted());
             region_fix(&mut s, self.region[1]);
+            s.push_str(KEY_FLAGS_CLEAR);
+            self.key_flags[1].replay(&mut s);
         }
         s.push_str(&screen.input_mode_formatted());
         if self.focus_reporting {
@@ -626,6 +738,79 @@ mod tests {
         assert_eq!(r.screen().contents(), "s1\ns2\ns3");
         r.screen_mut().set_scrollback(2);
         assert_eq!(r.screen().contents(), "h2\nh3\ns1");
+    }
+
+    #[test]
+    fn the_kitty_keyboard_query_is_answered_in_order_and_hidden() {
+        let mut m = Model::new(20, 4);
+        // Claude Code's probe: the query, then primary device attributes as the sentinel.
+        let p = feed_all(&mut m, &[b"a\x1b[?u\x1b[c"]);
+        assert_eq!(p.out, b"a");
+        assert_eq!(p.replies, b"\x1b[?0u\x1b[?62;22c");
+        // Push, set and pop pass through to the clients; the answer names only the supported flags.
+        let p = feed_all(&mut m, &[b"\x1b[>31u\x1b[?", b"u"]);
+        assert_eq!(p.out, b"\x1b[>31u");
+        assert_eq!(p.replies, b"\x1b[?1u");
+        let p = m.process(b"\x1b[=0;1u\x1b[?u\x1b[=1;2u\x1b[?u\x1b[=1;3u\x1b[?u\x1b[<u\x1b[?u");
+        assert_eq!(p.out, b"\x1b[=0;1u\x1b[=1;2u\x1b[=1;3u\x1b[<u");
+        assert_eq!(p.replies, b"\x1b[?0u\x1b[?1u\x1b[?0u\x1b[?0u");
+        // `CSI u` without a prefix restores the cursor: not the protocol's, so it passes and nothing is answered.
+        let p = m.process(b"\x1b[u");
+        assert_eq!((p.out.as_slice(), p.replies.as_slice()), (b"\x1b[u".as_slice(), b"".as_slice()));
+    }
+
+    #[test]
+    fn kitty_keyboard_stacks_are_per_screen_and_reset() {
+        let mut m = Model::new(20, 4);
+        m.process(b"\x1b[>1u\x1b[>0u\x1b[>1u");
+        assert_eq!(m.key_flags(), 1);
+        m.process(b"\x1b[<2u");
+        assert_eq!(m.key_flags(), 1, "two of three popped");
+        m.process(b"\x1b[<9u");
+        assert_eq!(m.key_flags(), 0, "popping past the bottom empties the stack");
+        m.process(b"\x1b[>1u\x1b[?1049h");
+        assert_eq!(m.key_flags(), 0, "the alternate screen has its own stack");
+        m.process(b"\x1b[>1u");
+        assert_eq!(m.key_flags(), 1);
+        m.process(b"\x1b[?1049l");
+        assert_eq!(m.key_flags(), 1, "the main screen's stack is kept");
+        m.process(b"\x1b[<u");
+        assert_eq!(m.key_flags(), 0);
+        // Leaving and entering again in one read: the alternate screen's stack starts afresh.
+        m.process(b"\x1b[?1049h\x1b[?1049l\x1b[?1049h");
+        assert_eq!(m.key_flags(), 0);
+        m.process(b"\x1b[>1u\x1b[?1049l\x1b[>1u\x1bc");
+        assert_eq!(m.key_flags(), 0, "a full reset empties both stacks");
+        m.process(b"\x1b[?1049h");
+        assert_eq!(m.key_flags(), 0);
+        // A full stack drops its oldest entry.
+        let mut f = KeyFlags::default();
+        for _ in 0..KEY_FLAGS_DEPTH {
+            f.push(1);
+        }
+        f.push(0);
+        assert_eq!((f.0.len(), f.0[0], f.current()), (KEY_FLAGS_DEPTH, 1, 0));
+    }
+
+    #[test]
+    fn a_paint_rebuilds_both_kitty_keyboard_stacks() {
+        let mut m = Model::new(20, 4);
+        m.process(b"\x1b[>1u\x1b[>0u\x1b[?1049h\x1b[>1u");
+        // A receiver that kept stacks of its own (here: a deeper main stack) ends up with the program's.
+        let mut r = Model::new(20, 4);
+        r.process(b"\x1b[>1u\x1b[>1u\x1b[>1u");
+        r.process(&m.paint(0));
+        assert_eq!(r.key_flags, m.key_flags);
+        let p = r.process(b"\x1b[?u");
+        assert_eq!(p.replies, b"\x1b[?1u");
+        r.process(b"\x1b[?1049l");
+        m.process(b"\x1b[?1049l");
+        assert_eq!((r.key_flags(), m.key_flags()), (0, 0));
+        r.process(b"\x1b[<u");
+        assert_eq!(r.key_flags(), 1, "the main screen's lower entry is there too");
+        // The paint of a terminal that never used the protocol only empties the receiver's stack.
+        let fresh = String::from_utf8(Model::new(20, 4).paint(0)).unwrap();
+        assert!(fresh.contains(KEY_FLAGS_CLEAR) && !fresh.contains("\x1b[>"));
     }
 
     #[test]

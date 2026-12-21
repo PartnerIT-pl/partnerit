@@ -7,6 +7,7 @@ import '@xterm/xterm/css/xterm.css'
 import { markRaw, reactive } from 'vue'
 import { TOKENS_CHANGED_EVENT } from './desktop-theme'
 import { CopyGate, parseOsc52, writeClipboard } from './terminal-clipboard'
+import { attachKittyKeyboard, encodeKey, type KeyFlagStacks } from './kitty-keyboard'
 import { closeByPerson } from './undelivered-closes'
 import { cleanProgramTitle } from './session-title'
 import { api, asApiError, Channel, shownCore, type ApiError, type OpenRequest, type StreamMessage } from './api'
@@ -238,6 +239,8 @@ export class TerminalSession {
   private typedAt = 0
   /** Whether the person's own input is recent enough for a program to replace the clipboard (OSC 52). */
   readonly copyGate = new CopyGate()
+  /** The kitty keyboard flags the program asked for, mirrored from its output (kitty-keyboard.ts). */
+  readonly keyFlags: KeyFlagStacks
   private lastSize = ''
   private observer: ResizeObserver | null = null
   private disposed = false
@@ -291,6 +294,7 @@ export class TerminalSession {
       this.copyFromProgram(data)
       return true
     })
+    this.keyFlags = attachKittyKeyboard(this.term)
     markRaw(this)
   }
 
@@ -644,8 +648,9 @@ export class TerminalSession {
       ev.preventDefault()
       return false
     }
-    if (ev.type !== 'keydown' || !ev.ctrlKey || !ev.shiftKey) return true
-    if (ev.code === 'KeyC') {
+    if (ev.type !== 'keydown') return true
+    const ctrlShift = ev.ctrlKey && ev.shiftKey
+    if (ctrlShift && ev.code === 'KeyC') {
       const text = this.term.getSelection()
       // Through the window process like a program's copy: a web view writes its clipboard only within a user gesture and
       // some of them not at all from a custom scheme; the web API stays as the fallback (the page in a browser preview).
@@ -653,6 +658,20 @@ export class TerminalSession {
       return false
     }
     // Ctrl+Shift+V: leave the key to the browser, whose paste event xterm turns into (bracketed) input.
-    return ev.code !== 'KeyV'
+    if (ctrlShift && ev.code === 'KeyV') return false
+    return this.kittyKey(ev)
+  }
+
+  /**
+   * A key in the kitty keyboard protocol's encoding, when the program asked for it (kitty-keyboard.ts); true leaves
+   * the key to xterm. The key's default action is cancelled, so neither a keypress nor the text field's input follows.
+   */
+  private kittyKey(ev: KeyboardEvent): boolean {
+    if (this.term.options.disableStdin) return true
+    const seq = encodeKey(ev, this.keyFlags.current(this.term.buffer.active.type === 'alternate'))
+    if (seq === null) return true
+    ev.preventDefault()
+    this.term.input(seq, true)
+    return false
   }
 }
