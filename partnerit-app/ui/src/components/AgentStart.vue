@@ -6,18 +6,19 @@
 // typed; the start is still offered, the core decides. Mounted only while open; Escape, a click outside and Cancel close it.
 //
 // Once there are workspaces, the person also says in which one the agent works, with one sentence of what that means: it
-// cannot be changed while the agent runs. The window's switch proposes the answer. Opened by "Give to an agent" the dialog
-// names the issue and proposes the workspace of its system, since only there the agent can read it.
+// cannot be changed while the agent runs. This dialog is the only place where an agent's workspace is chosen (job-lmk7). It
+// proposes the workspace of the last start on the core in use (none until then); opened by "Give to an agent" it names the
+// issue and proposes the workspace of its system, since only there the agent can read it.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AGENT_CLIS, agentChoice, agentClis, agentDefault, agentDirectoryState, agentProblemParts, checkAgentChoice, checkAgentDirectory, cliAdvice, cliStateParts, cliTone, readAgentDefaultDirectory, runsWithoutLogin } from '../agent-clis'
+import { AGENT_CLIS, agentChoice, agentClis, agentWorkspace, agentDefault, agentDirectoryState, agentProblemParts, checkAgentChoice, checkAgentDirectory, cliAdvice, cliStateParts, cliTone, readAgentDefaultDirectory, runsWithoutLogin } from '../agent-clis'
 import type { AgentCli, AgentCliState } from '../api'
 import { codeParts } from '../code-parts'
 import { kb, readRegistryLists, systemRow } from '../kb'
 import { showView, ui } from '../panels'
 import { app } from '../state'
 import { openAgentTab } from '../workspace'
-import { chosen, hasWorkspaces, pathText, reaches, rowById, tree, within } from '../workspace-scope'
+import { hasWorkspaces, lastStarted, pathText, reaches, rememberStarted, rowById, scope, tree, within } from '../workspace-scope'
 import CliMark from './ui/CliMark.vue'
 import CodeText from './ui/CodeText.vue'
 import FormField from './ui/FormField.vue'
@@ -58,10 +59,11 @@ const note = computed(() => {
 // path is said under the field, never put into it: a typed path must exist and is not created.
 // An agent of a workspace has a folder of its own there.
 const issue = ui.agentIssue
-/** What the switch shows, until the person chooses here: the list may still be on its way when the dialog opens. */
+/** The workspace of the last start, until the person chooses here: the list may still be on its way when the dialog opens. */
 const picked = ref(false)
-const workspace = ref<string>(chosen.value?.id ?? '')
-watch(() => chosen.value?.id ?? '', (id) => !issue && !picked.value && (workspace.value = id))
+const workspace = agentWorkspace
+workspace.value = issue ? '' : lastStarted()
+watch(lastStarted, (id) => !issue && !picked.value && (workspace.value = id))
 /** The proposal for an issue needs the registry: until it is read the start leaves the choice to the core (its rule is the same). */
 const proposed = ref(!issue)
 /** The workspaces that hold the whole database of the issue; null: none does, so only an agent without one reads it. */
@@ -76,7 +78,7 @@ if (issue && hasWorkspaces()) {
   const propose = () => {
     if (proposed.value) return
     proposed.value = true
-    // The narrowest place where the issue can be read: the workspace of its system, also when the switch shows a wider one.
+    // The narrowest place where the issue can be read: the workspace of its system, also when the last start was in a wider one.
     if (issue.target.kind === 'system') workspace.value = systemRow(issue.target.id!)?.workspace ?? ''
     else if (!issueIn(workspace.value)) workspace.value = ''
   }
@@ -91,7 +93,7 @@ const meaning = computed(() => {
 })
 // The workspace went away while the dialog was open.
 watch(tree, () => {
-  if (workspace.value && !rowById(workspace.value)) workspace.value = ''
+  if (scope.loaded && workspace.value && !rowById(workspace.value)) workspace.value = ''
 })
 
 watch(
@@ -108,6 +110,8 @@ const directoryHint = computed(() =>
 function start(): void {
   // The issue's view covers the terminals: the agent that got it is what the person wants to see now.
   if (issue) showView(null)
+  // The next start proposes the same workspace.
+  if (hasWorkspaces() && proposed.value) rememberStarted(workspace.value)
   openAgentTab(cli.value, directory.value.trim(), undefined, {
     // null: the person chose none. Left out, the core would choose the workspace of the issue's system by itself.
     ...(hasWorkspaces() && proposed.value ? { workspace: workspace.value || null } : {}),

@@ -2,7 +2,6 @@
 // logged in under the core's account. Read when a view that shows them opens. The words say "on the core's computer",
 // which is this computer only for the local core: a CLI is installed and logged in where the core runs.
 import { computed, reactive, ref, watch } from 'vue'
-import { chosen } from './workspace-scope'
 import { api, type AgentCli, type AgentCliState, type AgentDirectoryCheck } from './api'
 import { codeParts, type CodePart } from './code-parts.ts'
 import { app } from './state'
@@ -38,6 +37,9 @@ export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'copilot', 'codex', 'o
  */
 export const agentChoice = { cli: ref<AgentCli>('claude'), directory: ref('') }
 
+/** The workspace chosen in the Start agent dialog while it is open ('': none): an empty directory is a folder of its own there. */
+export const agentWorkspace = ref('')
+
 /**
  * What is known of the choice above on the core in use. `remembered`: it is of an earlier start there, and not the
  * default. `directory` is what the core found when asked (`checkAgentChoice`): null until then, or when it did not answer.
@@ -65,7 +67,7 @@ export async function checkAgentChoice(): Promise<void> {
 export async function checkAgentDirectory(): Promise<void> {
   const core = app.state?.active_core ?? null
   const typed = agentChoice.directory.value.trim()
-  const found = await api.agentDirectoryCheck(typed, core, chosen.value?.id).catch(() => null)
+  const found = await api.agentDirectoryCheck(typed, core, agentWorkspace.value || undefined).catch(() => null)
   if (core === (app.state?.active_core ?? null)) agentMemory.checked = found && { ...found, typed }
 }
 
@@ -104,8 +106,8 @@ export async function readAgentDefaultDirectory(core: string | null, workspace?:
   if (mine === defaultAsked) Object.assign(agentDefault, { path: d?.path ?? null, exists: d?.exists ?? true, core })
 }
 
-// An empty directory is another folder in each workspace, and the start proposes the one the switch stands at.
-watch(() => chosen.value?.id, () => agentMemory.checked && void checkAgentDirectory())
+// An empty directory is another folder in each workspace.
+watch(agentWorkspace, () => agentMemory.checked && void checkAgentDirectory())
 
 /**
  * OpenCode without a connected provider is launched anyway, on OpenCode's free models (the core's `launchable`; owner's

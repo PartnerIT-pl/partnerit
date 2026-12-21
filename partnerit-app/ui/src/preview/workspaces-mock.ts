@@ -4,8 +4,8 @@
 // Query parameters (with the others of preview/main.ts):
 //   ws=tree|deep|old      a tree of workspaces; a deep one with long names; a core that does not know workspaces.
 //                         Without it the core knows them and has none, as after an update
-//   wssel=client|prod|internal   the switch stands at this workspace
-//   wsmenu=1              the menu of the switch, open
+//   wssel=client|prod|internal   the workspace filters of Systems, Issues, Audit and Incidents stand at this workspace
+//   wsstart=client|prod|internal the last agent was started in this workspace: Start agent proposes it
 //   wsdialog=manage|create|edit|taken|delete|delete-empty|first   the dialog that manages workspaces and its steps
 //   wsmove=system|host    with view=kb: "Move to a workspace…" of the shown system or host
 //   wsask=address|identity|many|bare   Claude Code wants to connect outside its workspace: the host known by its address,
@@ -23,7 +23,7 @@ import type { HostRow, SystemRow } from '../kb-api'
 import type { ConnectQuestion, Outside, OutsideHost, WorkspaceRef } from '../workspace-questions'
 import { ui } from '../panels'
 import { pressInRowMenu } from '../selftest-menu'
-import { choose, scope, type WorkspaceRow } from '../workspace-scope'
+import { choose, rememberStarted, scope, SCOPED_VIEWS, type WorkspaceRow } from '../workspace-scope'
 
 export const CLIENT = 'a1000000-0000-4000-8000-00000000c001'
 export const PROD = 'a1000000-0000-4000-8000-00000000c002'
@@ -207,14 +207,12 @@ export function workspacesPreview(q: URLSearchParams, standalone: boolean) {
 
   async function scenario(): Promise<void> {
     await until(() => scope.loaded)
-    const sel = q.get('wssel')
-    if (sel) choose({ client: CLIENT, prod: PROD, internal: INTERNAL }[sel] ?? null)
+    const named = (v: string | null) => (v ? ({ client: CLIENT, prod: PROD, internal: INTERNAL } as Record<string, string>)[v] : undefined)
+    const sel = named(q.get('wssel'))
+    if (sel) for (const v of SCOPED_VIEWS) choose(v, sel)
+    const started = named(q.get('wsstart'))
+    if (started) rememberStarted(started)
     await nextTick()
-    if (q.get('wsmenu') === '1') {
-      const b = el('workspace-switch')
-      b?.focus()
-      b?.click()
-    }
     const dialog = q.get('wsdialog')
     if (dialog) {
       ui.workspacesOpen = true

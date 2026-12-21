@@ -30,7 +30,7 @@ import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import { chosen } from '../workspace-scope'
-import WorkspaceScopeLine from './WorkspaceScopeLine.vue'
+import WorkspaceFilter from './WorkspaceFilter.vue'
 
 const { t, te } = useI18n()
 const heading = ref<HTMLElement | null>(null)
@@ -176,7 +176,7 @@ function onKey(e: KeyboardEvent): void {
 // While the view is open it follows the window's `incidents` event, so a new incident appears without reopening.
 watch(
   // Separate sources: a getter that returned a new array would fire again on every reload (it sets the counts).
-  [() => inbox.open, () => inbox.filter, () => chosen.value?.id, () => services.incidents.revision],
+  [() => inbox.open, () => inbox.filter, () => chosen.incidents.value?.id, () => services.incidents.revision],
   ([open]) => {
     if (open) void reloadInbox()
   },
@@ -220,7 +220,6 @@ onBeforeUnmount(() => closeInbox())
       </div>
     </header>
     <p class="muted view-intro">{{ t('incidents.intro') }}</p>
-    <WorkspaceScopeLine :outside="inbox.outside ? t('workspaces.line.incidents', { n: inbox.outside }) : undefined" />
     <!-- Two exclusive choices: buttons in a group, the chosen one pressed. Each is an explicit action; nothing is
          applied by merely moving through a list of options. -->
     <div class="filter-bar">
@@ -238,6 +237,7 @@ onBeforeUnmount(() => closeInbox())
           ><Icon name="check" />{{ t(`incidents.filter.${f}`) }}</button>
         </span>
       </div>
+      <WorkspaceFilter view="incidents" inline :outside="inbox.outside ? t('workspaces.filter.incidents', { n: inbox.outside }) : undefined" />
       <span class="muted" role="status" data-testid="incidents-count-shown" :data-count="inbox.list.length">{{ t('incidents.count', { n: inbox.list.length }) }}</span>
     </div>
     <p v-if="inbox.problem" class="message" data-tone="danger" role="alert" data-testid="incidents-problem">

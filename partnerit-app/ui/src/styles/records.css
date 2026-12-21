@@ -26,6 +26,7 @@
 }
 
 .audit-first .field > label,
+.audit-first .workspace-filter-pair > label,
 .audit-range .field > label {
   font-size: var(--text-sm);
 }

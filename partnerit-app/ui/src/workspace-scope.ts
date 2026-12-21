@@ -1,15 +1,20 @@
 // Workspaces ("obszary robocze"): the groups of systems and hosts the person works in (docs/design/workspaces.md,
 // section 7). Not the tabs: those are in workspace.ts.
 //
-// The module holds the typed commands, the tree as the core gives it, and the window's switch: one workspace or "All".
-// The switch narrows what the window lists (Systems, Issues, Audit, Incidents), each with the workspaces inside it. It
-// never narrows what runs or waits: sessions, agents, held commands and questions are always all there, with the name of
-// their workspace. The choice is the window's own, one per core, and lives as long as the window.
+// The module holds the typed commands, the tree as the core gives it, and two kinds of choice the window keeps for itself,
+// one per core, for as long as the window lives:
+// - the filter of each view that lists systems and what belongs to them (Systems, Issues, Audit, Incidents): one
+//   workspace with the workspaces inside it, or "All". Each view has its own (job-lmk7, owner 2026-12-21: the switch in the
+//   top bar looked as if it changed the whole window), so a filter narrows only the list it stands over, and a view the
+//   person did not narrow shows everything. Nothing that runs or waits is ever narrowed: sessions, agents, held commands and
+//   questions are always all there, with the name of their workspace.
+// - the workspace of the last agent started in the Start agent dialog, which the dialog proposes next time. That dialog is
+//   the only place where an agent's workspace is chosen.
 //
 // A core that does not know `workspaces_list` is older than workspaces: the window then shows nothing of them, so nobody
 // starts an agent in a workspace that the core would ignore.
 import { invoke } from '@tauri-apps/api/core'
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, watch, type ComputedRef } from 'vue'
 import { asApiError, listenShown, type AgentView, type ApiError } from './api'
 import type { HostRow, SystemHead } from './kb-api'
 import { app } from './state'
@@ -72,6 +77,10 @@ export const workspacesApi = {
 
 // ---- the state
 
+/** The views whose lists a workspace narrows; each keeps its own filter. */
+export type ScopedView = 'kb' | 'issues' | 'audit' | 'incidents'
+export const SCOPED_VIEWS: readonly ScopedView[] = ['kb', 'issues', 'audit', 'incidents']
+
 export const scope = reactive({
   /** The core in use knows workspaces. */
   available: false,
@@ -80,23 +89,33 @@ export const scope = reactive({
   rows: [] as WorkspaceRow[],
   none: { systems: 0, hosts: 0 },
   shared: false,
-  /** The switch: the chosen workspace of each core; absent or null is "All". */
-  chosen: {} as Record<string, string | null>,
-  /** The chosen workspace was deleted elsewhere: its name, for the notification. A new object each time. */
+  /** The filter of each view: the chosen workspace of each core; absent or null is "All". */
+  chosen: { kb: {}, issues: {}, audit: {}, incidents: {} } as Record<ScopedView, Record<string, string | null>>,
+  /** The workspace of the last start in the Start agent dialog, of each core; absent or null: none. */
+  started: {} as Record<string, string | null>,
+  /** A chosen workspace was deleted elsewhere: its name, for the notification. A new object each time. */
   gone: null as { name: string } | null,
 })
 
-/** There is at least one workspace: only then the window shows the switch, the choices and the names. */
+/** There is at least one workspace: only then the window shows the filters, the choices and the names. */
 export const hasWorkspaces = () => scope.available && scope.rows.length > 0
 
 const coreKey = () => app.state?.active_core ?? ''
 export const rowById = (id: string | null | undefined): WorkspaceRow | undefined => (id ? scope.rows.find((r) => r.id === id) : undefined)
 
-/** The workspace the switch stands at, or null for "All". */
-export const chosen = computed<WorkspaceRow | null>(() => (scope.available ? (rowById(scope.chosen[coreKey()]) ?? null) : null))
+const chosenIn = (view: ScopedView) => computed<WorkspaceRow | null>(() => (scope.available ? (rowById(scope.chosen[view][coreKey()]) ?? null) : null))
+/** The workspace the filter of each view stands at, or null for "All". */
+export const chosen: Record<ScopedView, ComputedRef<WorkspaceRow | null>> = { kb: chosenIn('kb'), issues: chosenIn('issues'), audit: chosenIn('audit'), incidents: chosenIn('incidents') }
 
-export function choose(id: string | null): void {
-  scope.chosen[coreKey()] = id
+export function choose(view: ScopedView, id: string | null): void {
+  scope.chosen[view][coreKey()] = id
+}
+
+/** What the Start agent dialog proposes when nothing else decides: the workspace of the last start there, or '' (none). */
+export const lastStarted = (): string => (scope.available ? (rowById(scope.started[coreKey()])?.id ?? '') : '')
+/** Kept when a start leaves the dialog; '' is none. */
+export function rememberStarted(id: string): void {
+  scope.started[coreKey()] = id || null
 }
 
 /** A workspace with everything inside it. */
@@ -110,13 +129,23 @@ export function within(id: string): Set<string> {
   return out
 }
 
-const covered = computed<Set<string> | null>(() => (chosen.value ? within(chosen.value.id) : null))
+const coveredIn = (view: ScopedView) => computed<Set<string> | null>(() => (chosen[view].value ? within(chosen[view].value!.id) : null))
+const covered: Record<ScopedView, ComputedRef<Set<string> | null>> = { kb: coveredIn('kb'), issues: coveredIn('issues'), audit: coveredIn('audit'), incidents: coveredIn('incidents') }
 
-/** Whether something in the workspace `id` (null: in none) is inside what the switch shows. */
-export const inScope = (id: string | null | undefined): boolean => !covered.value || (!!id && covered.value.has(id))
-export const systemInScope = (s: { workspace?: string | null }): boolean => inScope(s.workspace)
-/** A host is seen in every workspace of its systems. */
-export const hostInScope = (h: { workspaces?: string[] }): boolean => !covered.value || (h.workspaces ?? []).some((id) => covered.value!.has(id))
+/** Whether something in the workspace `id` (null: in none) is inside what the filter of `view` shows. */
+export const inScope = (view: ScopedView, id: string | null | undefined): boolean => !covered[view].value || (!!id && covered[view].value!.has(id))
+/** The test of a system for the list of `view`. */
+export const systemInScope =
+  (view: ScopedView) =>
+  (s: { workspace?: string | null }): boolean =>
+    inScope(view, s.workspace)
+/** The test of a host for the list of `view`: a host is seen in every workspace of its systems. */
+export const hostInScope =
+  (view: ScopedView) =>
+  (h: { workspaces?: string[] }): boolean => {
+    const set = covered[view].value
+    return !set || (h.workspaces ?? []).some((id) => set.has(id))
+  }
 
 /** Whether an agent of the workspace `agent` (null: no limit) reaches what is in the workspaces `ids`. */
 export const reaches = (agent: string | null, ids: (string | null | undefined)[]): boolean => {
@@ -165,13 +194,17 @@ export async function reloadWorkspaces(): Promise<void> {
   try {
     const list = await workspacesApi.list()
     if (mine !== generation) return
-    const before = chosen.value
+    const before = SCOPED_VIEWS.map((v) => chosen[v].value)
     Object.assign(scope, { available: true, problem: null, rows: list.workspaces, none: list.none, shared: list.shared })
-    const id = scope.chosen[coreKey()]
-    if (id && !rowById(id)) {
-      scope.chosen[coreKey()] = null
-      if (before) scope.gone = { name: pathText(before) }
-    }
+    // A filter at a workspace that is gone shows everything again, and the person is told once, whichever views it was in.
+    const gone = new Set<string>()
+    SCOPED_VIEWS.forEach((v, i) => {
+      const id = scope.chosen[v][coreKey()]
+      if (!id || rowById(id)) return
+      scope.chosen[v][coreKey()] = null
+      if (before[i]) gone.add(pathText(before[i]!))
+    })
+    if (gone.size) scope.gone = { name: [...gone].join(', ') }
   } catch (e) {
     if (mine !== generation) return
     const error = asApiError(e)

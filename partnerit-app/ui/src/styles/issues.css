@@ -484,10 +484,6 @@
   .issues-filters[data-more='false'] .issues-filter-place {
     display: none;
   }
-
-  .workspace-name {
-    max-inline-size: 6rem;
-  }
 }
 
 /* A compact window shows the list or the issue. With the issue the filters have nothing to say, so they make room. */
@@ -509,74 +505,61 @@
   }
 }
 
-/* ---- the switch of workspaces (WorkspaceSwitch.vue) and the line of a narrowed view (WorkspaceScopeLine.vue) */
+/* ---- the workspace filter of a view (WorkspaceFilter.vue) */
 
-.workspace-chevron {
-  inline-size: 0.9em;
-  block-size: 0.9em;
-  color: var(--text-muted);
-}
-
-/* Narrowed: the colour of what is chosen, not of a warning. The name is there at every width. */
-.tool.workspace-on {
+/* In effect: the look of a first filter of the audit that is in effect, in every view. */
+.workspace-filter .input[data-set='true'] {
   border-color: var(--accent);
   background: var(--accent-soft);
-}
-
-.workspace-name {
-  max-inline-size: 9rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.workspace-menu {
-  max-block-size: min(32rem, 80%);
-  overflow-y: auto;
-  scroll-padding-block-end: 3rem;
-}
-
-/* The way to the dialog stays in view under a long list of workspaces. */
-.workspace-menu-foot {
-  position: sticky;
-  inset-block-end: calc(-1 * var(--space-1));
-  margin-block-end: calc(-1 * var(--space-1));
-  padding-block-end: var(--space-1);
-  background: var(--surface);
-}
-
-.workspace-item {
-  align-items: flex-start;
-  padding-inline-start: calc(var(--space-3) + var(--depth, 0) * var(--space-4));
-}
-
-.workspace-item[aria-checked='true'] {
   font-weight: var(--weight-strong);
 }
 
-.workspace-item[aria-checked='false'] .core-menu-mark {
-  visibility: hidden;
-}
-
-.workspace-item-name {
-  min-inline-size: 0;
-  overflow-wrap: anywhere;
-}
-
-.workspace-line {
+.workspace-filter-note {
   margin: 0;
   overflow-wrap: anywhere;
 }
 
-/* The sentence flows as text, so the mark stays with its first word and the button follows its last, also when it wraps. */
-.workspace-line > .icon {
-  margin-inline-end: var(--space-2);
-  vertical-align: text-bottom;
-  color: var(--accent);
+/* In a field the label stands over the field; beside a row of controls (inline) it stands before it. */
+.workspace-filter-pair {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
 }
 
-.workspace-line > .btn {
-  margin-inline-start: var(--space-2);
+.workspace-filter:not(.workspace-filter-inline) .workspace-filter-pair > label {
+  font-weight: 500;
+}
+
+.workspace-filter-inline > .workspace-filter-pair {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* In the Systems list the pair takes the two columns of the Find row, so both labels and fields line up. */
+.kb-find .workspace-filter-pair {
+  display: contents;
+}
+
+/* Beside a row of other controls, the label stands before the field and the line goes under the whole row. */
+.workspace-filter-inline {
+  display: contents;
+}
+
+.workspace-filter-inline .select-wrap {
+  min-inline-size: 0;
+  max-inline-size: 22rem;
+}
+
+.workspace-filter-inline > .workspace-filter-note {
+  flex-basis: 100%;
+  grid-column: 1 / -1;
+  order: 1;
+}
+
+.filter-bar .workspace-filter-pair > label {
+  font-size: var(--text-sm);
 }
 
 /* ---- the open issues on the page of a system or a host (OpenIssues.vue) */

@@ -52,8 +52,12 @@ import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import PopoverPanel from './ui/PopoverPanel.vue'
 import StatusBadge from './ui/StatusBadge.vue'
-import { chosen } from '../workspace-scope'
-import WorkspaceScopeLine from './WorkspaceScopeLine.vue'
+import { choose, chosen as chosenIn } from '../workspace-scope'
+import WorkspaceFilter from './WorkspaceFilter.vue'
+import WorkspaceFilterNote from './WorkspaceFilterNote.vue'
+
+/** The view's own filter of workspaces (workspace-scope.ts). */
+const chosen = chosenIn.audit
 
 const { t, te } = useI18n()
 const scroller = ref<HTMLElement | null>(null)
@@ -333,7 +337,7 @@ const more = computed(() => {
 /** How many filters are in effect. */
 const appliedCount = computed(() => {
   const s = audit.sel
-  return [s.conversation, s.server, s.period === 'range' ? s.from || s.to : s.period].filter(Boolean).length + more.value.length
+  return [chosen.value, s.conversation, s.server, s.period === 'range' ? s.from || s.to : s.period].filter(Boolean).length + more.value.length
 })
 
 const agentSelect = ref<HTMLSelectElement | null>(null)
@@ -342,6 +346,7 @@ const moreButton = ref<HTMLButtonElement | null>(null)
 /** Both buttons leave the page with the press: the keyboard goes on from a control next to them. */
 function resetFilters(): void {
   audit.sel = emptySelection()
+  choose('audit', null)
   agentSelect.value?.focus()
 }
 function clearOne(clear: () => void): void {
@@ -452,7 +457,7 @@ watch(
 
 // A filter changed, here or by an Audit action of another view: the first page is read again, and the fields that keep
 // what is typed show what is in effect.
-// The switch of workspaces narrows the lists of agents, servers and sessions as well.
+// The workspace filter narrows the lists of agents, servers and sessions as well.
 watch(
   () => chosen.value?.id,
   () => {
@@ -524,10 +529,9 @@ onBeforeUnmount(() => {
       <Icon name="alert" /><span>{{ integrity.text }}</span>
     </p>
 
-    <WorkspaceScopeLine :outside="t('workspaces.line.audit')" />
-
     <form class="audit-filters" role="search" :aria-label="t('audit.filter.title')" data-testid="audit-filters" novalidate @submit.prevent="applyText()">
       <div class="audit-first">
+        <WorkspaceFilter view="audit" :outside="t('workspaces.filter.audit')" apart />
         <FormField id="audit-filter-conversation" :label="t('audit.filter.agent')">
           <span class="select-wrap">
             <select id="audit-filter-conversation" ref="agentSelect" v-model="audit.sel.conversation" name="audit-agent" class="input" :data-set="Boolean(audit.sel.conversation)" data-testid="audit-filter-conversation">
@@ -569,6 +573,7 @@ onBeforeUnmount(() => {
           <Icon name="filter" />{{ t('audit.filter.more') }}<Icon :name="moreOpen ? 'chevronDown' : 'chevronRight'" />
         </button>
       </div>
+      <WorkspaceFilterNote view="audit" :outside="t('workspaces.filter.audit')" />
       <div v-if="audit.sel.period === 'range'" class="audit-range" data-testid="audit-range">
         <FormField v-for="edge in ['from', 'to'] as const" :id="`audit-filter-${edge}`" :key="edge" v-slot="{ invalid }" :label="t(`audit.filter.${edge}`)" :error="rangeError[edge]" :error-testid="`audit-filter-${edge}-error`">
           <input

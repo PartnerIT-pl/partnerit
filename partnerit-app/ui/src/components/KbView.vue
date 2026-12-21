@@ -62,7 +62,6 @@ import TargetPlace from './TargetPlace.vue'
 import TargetPlacements from './TargetPlacements.vue'
 import TargetWays from './TargetWays.vue'
 import WorkspaceMove from './WorkspaceMove.vue'
-import WorkspaceScopeLine from './WorkspaceScopeLine.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -185,9 +184,9 @@ function backToList(): void {
 
 // ---- workspaces (workspace-scope.ts)
 
-// The switch moved, or the scope itself changed: the list keeps its place, the page follows only when it has to.
+// The workspace filter moved, or the scope itself changed: the list keeps its place, the page follows only when it has to.
 watch(
-  () => chosen.value?.id,
+  () => chosen.kb.value?.id,
   () => followScope(),
 )
 /** Where the shown item is: a system in one workspace or none; a host in those of its systems, or in its own. */
@@ -196,7 +195,7 @@ const selWorkspaces = computed<string[]>(() => {
   return (selSystem.value ? [selSystem.value.workspace] : (selRow.value?.workspaces ?? [])).filter((id): id is string => Boolean(rowById(id)))
 })
 /** The person came to an item that the list leaves out (from the audit, an issue, a notification). */
-const selOutside = computed(() => Boolean(chosen.value && sel.value && (selSystem.value || selRow.value) && !targetInScope(sel.value)))
+const selOutside = computed(() => Boolean(chosen.kb.value && sel.value && (selSystem.value || selRow.value) && !targetInScope(sel.value)))
 
 function workspaceMoved(to: string | null): void {
   const name = selName.value
@@ -433,7 +432,6 @@ watch(() => kb.unassigned, pruneWaiting)
     <p v-if="coreTag(t, app.state?.active_core)" class="panel-core" data-testid="kb-core" :data-core="app.state?.active_core">
       <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, app.state?.active_core) }) }}</span>
     </p>
-    <WorkspaceScopeLine v-if="kb.loaded && !nothing" />
     <div v-if="kb.problem" class="message kb-failed" data-tone="danger">
       <Icon name="alert" /><span role="alert" data-testid="kb-problem">{{ kbErrorText(t, te, kb.problem) }}</span>
       <button type="button" class="btn btn-sm" data-testid="kb-retry" :aria-disabled="kb.loading" @click="readAgain()"><Icon name="refresh" />{{ kb.loading ? t('cores.failed.retrying') : t('cores.failed.retry') }}</button>

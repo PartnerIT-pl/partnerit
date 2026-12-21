@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The dialog that manages the workspaces (ui.workspacesOpen): opened from the switch in the top bar and from the head of
-// the Systems view, which is also the one way to the first workspace. One dialog with three contents, one at a time: the
+// The dialog that manages the workspaces (ui.workspacesOpen): opened from the head of the Systems view, which is also the
+// way to the first workspace. One dialog with three contents, one at a time: the
 // tree with what is in each workspace, the form of one workspace, and the question before one is deleted. Escape and
 // Cancel go from the form and the question back to the tree, and from the tree out.
 //
@@ -14,7 +14,7 @@ import { useI18n } from 'vue-i18n'
 import { asApiError } from '../api'
 import { announce } from '../notify'
 import { ui } from '../panels'
-import { choose, chosen, pathText, reloadWorkspaces, rowById, scope, tree, within, WORKSPACE_DEPTH_MAX, WORKSPACE_NAME_MAX, workspacesApi, type WorkspaceDeleteInfo, type WorkspaceRow } from '../workspace-scope'
+import { choose, chosen, pathText, SCOPED_VIEWS, reloadWorkspaces, rowById, scope, tree, within, WORKSPACE_DEPTH_MAX, WORKSPACE_NAME_MAX, workspacesApi, type WorkspaceDeleteInfo, type WorkspaceRow } from '../workspace-scope'
 import { agentInWorkspace, workspaceErrorText } from '../workspace-text'
 import EmptyState from './ui/EmptyState.vue'
 import { showRefusal } from '../scroll-ends'
@@ -124,11 +124,11 @@ async function remove(): Promise<void> {
   const { workspace, systems, hosts, children } = info.value
   busy.value = true
   problem.value = null
-  // The person's own switch goes where the content goes, without the notification meant for a deletion by someone else.
-  const stood = chosen.value?.id === workspace.id
+  // The person's own filters go where the content goes, without the notification meant for a deletion by someone else.
+  const stood = SCOPED_VIEWS.filter((v) => chosen[v].value?.id === workspace.id)
   try {
     const { target } = await workspacesApi.delete(workspace.id, { systems: ids(systems), hosts: ids(hosts), children: ids(children) })
-    if (stood) choose(target?.id ?? null)
+    for (const v of stood) choose(v, target?.id ?? null)
     await reloadWorkspaces()
     done.value = t('workspaces.manage.deleted', { name: workspace.name })
     if (scope.rows.length) toTree()

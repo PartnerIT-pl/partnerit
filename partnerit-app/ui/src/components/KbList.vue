@@ -22,6 +22,7 @@ import { openKbDialog } from '../kb-dialogs'
 import { freeCount, targetRow, targets } from '../targets'
 import { useRoving } from '../roving'
 import { chosen, hasWorkspaces, hostInScope, pathText, rowById, systemInScope, tree } from '../workspace-scope'
+import WorkspaceFilter from './WorkspaceFilter.vue'
 import Icon from './ui/Icon.vue'
 import KbListItem from './KbListItem.vue'
 
@@ -37,8 +38,8 @@ const systemText = (s: SystemRow) => `${s.name} ${s.prefix} ${s.area ?? ''}`
 const hostText = (h: HostRow) => [hostName(h), targetRow(h.host_id)?.label ?? '', h.machine_name ?? '', h.address ?? '', ...h.addresses, h.short_id].join(' ')
 const has = (text: string) => words.value.every((w) => text.toLowerCase().includes(w))
 
-const shownSystems = computed(() => kb.systems.filter(systemInScope))
-const shownHosts = computed(() => kb.unassigned.filter(hostInScope))
+const shownSystems = computed(() => kb.systems.filter(systemInScope('kb')))
+const shownHosts = computed(() => kb.unassigned.filter(hostInScope('kb')))
 /** The systems that match, or that have a host that does; a system that matches keeps all its hosts. */
 const systems = computed(() =>
   words.value.length
@@ -78,7 +79,7 @@ const groups = computed<Group[]>(() => {
   return [...tree.value.map((w) => ({ key: w.id, title: pathText(w), ...of(w.id) })), { key: 'none', title: t('workspaces.none'), ...of(null), testid: 'kb-no-workspace' }].filter((g) => g.systems.length || g.hosts.length)
 })
 /** The chosen workspace has nothing yet. */
-const emptyScope = computed(() => Boolean(chosen.value) && !words.value.length && !groups.value.length)
+const emptyScope = computed(() => Boolean(chosen.kb.value) && !words.value.length && !groups.value.length)
 
 /** What Enter in the field shows: the first item that matches by itself, else the first that is listed. */
 const first = computed<{ target: Target; via: string | null } | null>(() => {
@@ -171,6 +172,7 @@ defineExpose({
         data-testid="kb-filter"
         @keydown="onFieldKey"
       />
+      <WorkspaceFilter view="kb" inline />
     </search>
     <p id="kb-filter-count" class="visually-hidden" role="status" data-testid="kb-filter-count">{{ words.length ? t('kb.find.count', { systems: systems.length, hosts: found }) : '' }}</p>
     <nav ref="list" class="kb-list" :aria-label="t('kb.list.label')" data-testid="kb-list" @keydown="onListKey">

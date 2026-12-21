@@ -7,7 +7,7 @@
 //   3. A comment, closing with a reason (an empty one is refused), opening it again.
 //   4. An issue that an agent makes with its tool `bd` appears in the open view without a refresh and is marked with the agent.
 //   5. The filters by system and by host.
-//   6. "Give to an agent": the start proposes the workspace of the issue's system although the switch stands at All; the
+//   6. "Give to an agent": the start proposes the workspace of the issue's system although no start was made there; the
 //      agent's first prompt names the issue and holds nothing of its text; the agent reads and claims it, and the open view
 //      shows that.
 // Each step compares the page with what the core answers; the script reads the audit log afterwards.
@@ -17,6 +17,7 @@ import { issuesApi, type IssueRow } from './issues-api'
 import { byId, choose, fill, item, scopeSteps, shown, textOf, visible, type CallResult, type ScopeKit } from './selftest-scope-kit'
 import { pressTool } from './selftest-menu'
 import { closeTab } from './workspace'
+import { lastStarted } from './workspace-scope'
 
 const SYSTEM = { one: 'Selftest orders', two: 'Selftest archive' }
 const PREFIX = { one: 'isorder', two: 'isarch' }
@@ -232,7 +233,9 @@ export async function issuesCase(k: ScopeKit): Promise<void> {
 
   await step('"Give to an agent" starts the agent in the workspace of the issue\'s system, with the issue as its first task', async () => {
     await openIssue(id.issue)
-    if (byId('workspace-switch')?.dataset.workspace !== 'all') throw new Error('the switch does not stand at All')
+    // The proposal must come from the issue, not from the last start or the view's filter.
+    if (lastStarted() === id.workspace) throw new Error('the last start was already in the workspace of the issue')
+    if ((document.querySelector<HTMLElement>('[data-testid=workspace-filter][data-view=issues]')?.dataset.workspace ?? 'all') !== 'all') throw new Error('the filter of Issues does not stand at All')
     byId('issue-give')!.click()
     await waitFor('the form', () => byId('agent-start'), 5000)
     if (byId('agent-issue')?.dataset.id !== id.issue) throw new Error('the form does not name the issue')

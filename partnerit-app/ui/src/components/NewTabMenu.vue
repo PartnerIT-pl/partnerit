@@ -1,7 +1,6 @@
 <script setup lang="ts">
 // The "+" of the top bar (job-9etl): what opens a new tab, in a menu of its own: a new terminal on the core in use, Start
-// agent and Connect, each with its shortcut. It stands in the toolbar before the switch of workspaces (or where the switch
-// would begin when there are no workspaces), so it is one press away beside the Menu, and is always there. An icon that
+// agent and Connect, each with its shortcut. It stands in the toolbar beside the Menu, so it is one press away beside the Menu, and is always there. An icon that
 // everybody knows from browsers and terminals, with its name for assistive technology and a tooltip that lists the
 // three with their keys (ux-guide P12, P7). The menu and its keyboard are MenuButton.vue's.
 import { computed, ref } from 'vue'

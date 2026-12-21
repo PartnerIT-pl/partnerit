@@ -1187,11 +1187,11 @@ const VIEWS = [
   ['iss-kb-none', 'view=kb&kbsel=mail01'],
   // Workspaces (src/preview/workspaces-mock.ts); all named ws-…
   ['ws-bar', 'tab=1&ws=tree'],
-  ['ws-bar-on', 'tab=1&ws=tree&wssel=client'],
-  ['ws-menu', 'tab=1&ws=tree&wssel=prod&wsmenu=1'],
-  ['ws-menu-deep', 'tab=1&ws=deep&wssel=prod&wsmenu=1'],
   ['ws-kb', 'view=kb&ws=tree&kbsel=shop'],
   ['ws-kb-on', 'view=kb&ws=tree&wssel=client&kbsel=shop'],
+  ['ws-kb-deep', 'view=kb&ws=deep&wssel=prod'],
+  ['ws-kb-list', 'view=kb&ws=tree&wssel=client'],
+  ['ws-issues', 'view=issues&ws=tree&wssel=client'],
   ['ws-kb-first', 'view=kb&kbsel=shop'],
   ['ws-manage', 'ws=tree&wsdialog=manage'],
   ['ws-manage-deep', 'ws=deep&wsdialog=manage'],
@@ -1205,7 +1205,8 @@ const VIEWS = [
   ['ws-audit', 'view=audit&ws=tree&wssel=prod'],
   ['ws-incidents', 'view=incidents&ws=tree&wssel=client'],
   ['ws-agent', 'tab=2&ws=tree'],
-  ['ws-start', 'ws=tree&wssel=client&dialog=agent'],
+  ['ws-start', 'ws=tree&wsstart=client&dialog=agent'],
+  ['ws-start-first', 'ws=tree&dialog=agent'],
   ['ws-ask', 'tab=1&ws=tree&wsask=address&wsaskshow=1'],
   ['ws-ask-toast', 'tab=1&ws=tree&wsask=address'],
   ['ws-ask-here', 'tab=2&ws=tree&wsask=address'],
@@ -1215,7 +1216,7 @@ const VIEWS = [
   ['ws-handover', 'tab=1&ws=tree&person=1&persontab=ssh&handover=answer&outside=1'],
   ['ws-web-origin', 'ws=tree&dialog=web-origin-agent&outside=1'],
   ['ws-ask-agent', 'ws=tree&view=kb&kbsel=mail01&ask=mail01'],
-  ['ws-sessions', 'ws=tree&wssel=internal&panel=sessions'],
+  ['ws-sessions', 'ws=tree&panel=sessions'],
   // Versions and updates (job-q59c): the window's version in the status bar in each state, the core's mark and menu,
   // the dialogs of the window's update (confirmation, progress, failure, blocked), a core's command, wizard and tab, the
   // local core's own update, and the screen of a core of another version.
@@ -5013,27 +5014,37 @@ async function keyChecks(mode, extra) {
     await sleep(200)
     ok((await count('issue_close')) === before, 'Escape closes nothing', '')
   })
-  await group(mode, 'workspaces: the switch and their dialog', async (ok) => {
-    await open(`tab=1${extra}`)
-    ok(!(await shown('workspace-switch')), 'without workspaces there is no switch', 'it is there')
+  await group(mode, 'workspaces: the filters of the views and their dialog', async (ok) => {
+    await open(`view=audit${extra}`)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=workspace-filter]'))`)), 'without workspaces no view has a workspace filter', 'one is there')
     await open(`tab=1&ws=tree${extra}`)
-    await waitFor(`document.querySelector('[data-testid=workspace-switch]')`)
-    await evaluate(`document.querySelector('[data-testid=workspace-switch]').focus()`)
-    await key('Enter')
-    await sleep(200)
-    ok((await active()) === 'workspace-all', 'Enter opens the menu at the chosen entry', await active())
-    await key('ArrowDown')
-    await key('Enter')
-    await sleep(200)
-    ok((await active()) === 'workspace-switch' && (await evaluate(`document.querySelector('[data-testid=workspace-switch]').dataset.workspace !== 'all'`)), 'a choice narrows the window and returns to the switch', await active())
-    ok(await evaluate(`/Client Aurora/.test(document.querySelector('[data-testid=workspace-switch]').textContent)`), 'the switch has the name of the workspace', '')
-    await evaluate(`document.querySelector('[data-testid=audit-entry]').click()`)
-    await waitFor(`document.querySelector('[data-testid=workspace-line]')`)
-    ok(await evaluate(`/Client Aurora/.test(document.querySelector('[data-testid=workspace-line]').textContent)`), 'a narrowed view says to what', '')
-    await evaluate(`document.querySelector('[data-testid=workspace-show-all]').click()`)
-    await sleep(300)
-    ok(!(await shown('workspace-line')) && (await evaluate(`document.querySelector('[data-testid=workspace-switch]').dataset.workspace`)) === 'all', 'Show all widens every view', '')
-    ok(await evaluate(`document.activeElement !== document.body`), 'and the keyboard is not lost', await active())
+    ok(!(await evaluate(`Boolean(document.querySelector('.toolbar [data-testid^=workspace]'))`)), 'the top bar has no workspace control', 'it has one')
+    const filterOf = (view) => `document.querySelector('[data-testid=workspace-filter][data-view=${view}]')`
+    // Each view has the filter among its own filters, one Tab after the control before it, and each keeps its own choice.
+    for (const [view, query, before] of [
+      ['kb', 'view=kb&ws=tree', 'kb-filter'],
+      ['issues', 'view=issues&ws=tree', 'issues-filter-text'],
+      ['audit', 'view=audit&ws=tree', 'audit-close'],
+      ['incidents', 'view=incidents&ws=tree', 'incidents-filter-all'],
+    ]) {
+      await open(`${query}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=workspace-filter-${view}]')?.getClientRects().length`)
+      await evaluate(`document.querySelector('[data-testid=${before}]').focus()`)
+      await key('Tab')
+      ok((await active()) === `workspace-filter-${view}`, `${view}: Tab from ${before} reaches the workspace filter`, await active())
+      ok((await evaluate(`${filterOf(view)}.dataset.workspace`)) === 'all', `${view}: the filter starts at All workspaces`, '')
+      await evaluate(`(() => { const s = document.querySelector('[data-testid=workspace-filter-${view}]'); s.value = [...s.options].find((o) => /Client Aurora$/.test(o.textContent.trim())).value; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+      await sleep(300)
+      ok((await evaluate(`${filterOf(view)}.dataset.workspace`)) !== 'all' && (await evaluate(`document.querySelector('[data-testid=workspace-filter-${view}]').dataset.set`)) === 'true', `${view}: a choice narrows the view and the field looks set`, '')
+      ok(await evaluate(`[...document.querySelectorAll('[data-testid=workspace-filter]')].every((f) => f.dataset.view === '${view}' || f.dataset.workspace === 'all')`), `${view}: the other views keep their own filter`, '')
+      ok(await evaluate(`/inside it|w nim/.test(document.querySelector('[data-testid=workspace-filter-note]')?.textContent ?? '')`), `${view}: the line under it says that the workspaces inside are included`, '')
+      ok((await active()) === `workspace-filter-${view}`, `${view}: the keyboard stays on the filter`, await active())
+      await evaluate(`(() => { const s = document.querySelector('[data-testid=workspace-filter-${view}]'); s.value = ''; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+      await sleep(300)
+      ok((await evaluate(`${filterOf(view)}.dataset.workspace`)) === 'all' && !(await shown('workspace-filter-note')), `${view}: All workspaces widens the view again`, '')
+    }
+    await open(`view=kb&ws=tree${extra}`)
+    ok(await shown('kb-workspaces'), 'the workspaces are managed from the head of Systems', '')
     await open(`ws=tree&wsdialog=manage${extra}`)
     await waitFor(`document.querySelector('[data-testid=workspace-add]')`)
     ok((await active()) === 'workspace-add', 'the dialog starts at Add workspace', await active())

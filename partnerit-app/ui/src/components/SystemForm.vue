@@ -32,8 +32,8 @@ const problem = ref<string | null>(null)
 const similar = ref<SystemHead[]>([])
 const busy = ref(false)
 const ownPrefix = ref(false)
-/** Where a new system goes; the switch proposes it. An existing one is moved from its page. */
-const workspace = ref(chosen.value?.id ?? '')
+/** Where a new system goes; the Systems view's workspace filter proposes it. An existing one is moved from its page. */
+const workspace = ref(chosen.kb.value?.id ?? '')
 const info = ref<SystemEditInfo | null>(null)
 const prefixFixed = computed(() => Boolean(props.system && info.value && !info.value.prefix_editable))
 

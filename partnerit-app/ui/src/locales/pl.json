@@ -4189,7 +4189,7 @@
     "loading": "Odczytywanie zadań…",
     "reading": "Ponowny odczyt…",
     "readAgain": "Odczytaj ponownie",
-    "outside": "Otwarte zadania poza nim: {n}. Zadania grup systemów i bez systemu widać tylko po wybraniu „Wszystko”.",
+    "outside": "Otwarte zadania w innych obszarach: {n}. Zadania grup systemów i bez systemu widać tylko po wybraniu „Wszystkie obszary”.",
     "failed": "Części zadań brakuje, bo nie udało się odczytać ich bazy: {n}.",
     "cut": "Lista pokazuje {n} najpilniejszych zadań z {total}. Pozostałe znajdziesz przez wyszukiwanie lub filtry.",
     "count": "Na liście: {n}",
@@ -4388,20 +4388,7 @@
     "giveHint": "Agent najpierw przeczyta zadanie, a potem zacznie nad nim pracować."
   },
   "workspaces": {
-    "all": "Wszystko",
     "title": "Obszary robocze",
-    "switch": {
-      "label": "Co pokazać",
-      "on": "Obszar roboczy: {name}. Systemy, zadania, audyt i incydenty są zawężone do niego.",
-      "off": "Obszar roboczy: Wszystko. Nic nie jest zawężone."
-    },
-    "line": {
-      "only": "Tylko obszar roboczy {name}.",
-      "withInside": "Tylko obszar roboczy {name} i obszary w nim.",
-      "showAll": "Pokaż wszystko",
-      "incidents": "Otwarte incydenty poza nim: {n}.",
-      "audit": "Wpisy bez systemu, hosta i agenta widać tylko po wybraniu „Wszystko”."
-    },
     "gone": {
       "title": "Obszar roboczy {name} został usunięty",
       "text": "Znowu widać wszystko."
@@ -4436,7 +4423,7 @@
     "none": "Bez obszaru roboczego",
     "fromSystems": "(według jego systemów)",
     "empty": "W tym obszarze nic jeszcze nie ma. Przenieś do niego system z menu na stronie tego systemu.",
-    "outsidePage": "Tego nie ma w wybranym obszarze roboczym, dlatego lista tego nie pokazuje.",
+    "outsidePage": "Tego nie ma w obszarze wybranym w filtrze, dlatego lista tego nie pokazuje.",
     "notPlaced": "Dodano {name}, ale nie do obszaru {workspace}",
     "form": {
       "editTitle": "Edytuj obszar {name}",
@@ -4513,6 +4500,13 @@
     "audit": {
       "moved": "{name}: z „{from}” do „{to}”",
       "deleted": "{name}; zawartość przeniesiona do „{to}”"
+    },
+    "filter": {
+      "label": "Obszar roboczy",
+      "all": "Wszystkie obszary",
+      "inside": "Razem z obszarami w nim.",
+      "audit": "Wpisy bez systemu, hosta i agenta widać tylko po wybraniu „Wszystkie obszary”.",
+      "incidents": "Otwarte incydenty w innych obszarach: {n}."
     }
   },
   "hostQuestion": {

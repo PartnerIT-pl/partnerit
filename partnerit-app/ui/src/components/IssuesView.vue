@@ -2,7 +2,7 @@
 // The "Issues" view: the issues of every database of the core in use in one place (issues.ts; the contract is
 // crates/services/src/issues.rs). Like the Systems view it covers the terminals; Escape or Close goes back.
 //
-//   - the head: "New issue" and Close; under it the line of the workspace, when the switch narrows the view;
+//   - the head: "New issue" and Close;
 //   - five looks at the same issues: Overview (the numbers and what can be started), Tree (parents and what waits for
 //     what), Ready, Open, All; and the filters, which stay while the look changes;
 //   - the list, at full width; an issue that is shown stands beside it (IssueDetail.vue). A compact window shows one of
@@ -13,7 +13,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreTag } from '../cores'
-import { blockedOnes, closeIssue, closeIssues, failedShown, filtersOn, ISSUE_VIEWS, issueKey, issues, issueTree, listed, newIssue, NO_FILTER, outside, reloadIssues, sameIssue, selectIssue, targetKey, type IssueRefOf, type IssuesView } from '../issues'
+import { blockedOnes, clearIssueFilters, closeIssue, closeIssues, failedShown, filtersOn, ISSUE_VIEWS, issueKey, issues, issueTree, listed, newIssue, NO_FILTER, outside, reloadIssues, sameIssue, selectIssue, targetKey, type IssueRefOf, type IssuesView } from '../issues'
 import { ISSUE_TYPES } from '../issues-api'
 import { issueErrorText, placeWord, priorityWord, typeWord } from '../issue-text'
 import { everyHost, kb } from '../kb'
@@ -24,10 +24,11 @@ import { useRoving } from '../roving'
 import { app } from '../state'
 import { focusActiveTerminal } from '../workspace'
 import { hostInScope, systemInScope } from '../workspace-scope'
+import WorkspaceFilter from './WorkspaceFilter.vue'
+import WorkspaceFilterNote from './WorkspaceFilterNote.vue'
 import IssueDetail from './IssueDetail.vue'
 import IssueLine from './IssueLine.vue'
 import IssueOverview from './IssueOverview.vue'
-import WorkspaceScopeLine from './WorkspaceScopeLine.vue'
 import EmptyState from './ui/EmptyState.vue'
 import { systemWords } from '../system-place'
 import Icon from './ui/Icon.vue'
@@ -110,18 +111,18 @@ function follow(view: IssuesView, filter: Partial<typeof NO_FILTER>): void {
   void nextTick(() => focusList() || heading.value?.focus())
 }
 function clearFilters(): void {
-  issues.filter = { ...NO_FILTER }
+  clearIssueFilters()
   void nextTick(() => document.getElementById('issues-text')?.focus())
 }
 
-/** The databases that can be chosen: the systems the switch shows, the groups of systems, and the one for no system. */
+/** The databases that can be chosen: the systems the workspace filter shows, the groups of systems, and the one for no system. */
 const targets = computed(() => {
-  const out: { key: string; label: string }[] = kb.systems.filter(systemInScope).map((s) => ({ key: `system:${s.id}`, label: systemWords(t, s) }))
+  const out: { key: string; label: string }[] = kb.systems.filter(systemInScope('issues')).map((s) => ({ key: `system:${s.id}`, label: systemWords(t, s) }))
   for (const d of issues.databases) if (d.db.target.kind !== 'system') out.push({ key: targetKey(d.db.target), label: placeWord(t, d.db) })
   return out
 })
 const hosts = computed(() => {
-  const of = issues.filter.target.startsWith('system:') ? (kb.systems.find((s) => `system:${s.id}` === issues.filter.target)?.hosts ?? []) : everyHost().filter(hostInScope)
+  const of = issues.filter.target.startsWith('system:') ? (kb.systems.find((s) => `system:${s.id}` === issues.filter.target)?.hosts ?? []) : everyHost().filter(hostInScope('issues'))
   return of.map((h) => ({ id: h.host_id, label: hostName(h) })).sort((a, b) => a.label.localeCompare(b.label))
 })
 // A host that the chosen system does not have would leave an empty list without a reason in sight.
@@ -208,7 +209,6 @@ const nothing = computed(() => !filtersOn.value && !issues.failed.length && issu
     <p v-if="coreTag(t, app.state?.active_core)" class="panel-core" data-testid="issues-core" :data-core="app.state?.active_core">
       <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, app.state?.active_core) }) }}</span>
     </p>
-    <WorkspaceScopeLine :outside="issues.loaded && outside ? t('issues.outside', { n: outside }) : undefined" />
     <div v-if="issues.problem" class="message" data-tone="danger">
       <Icon name="alert" /><span role="alert" data-testid="issues-problem">{{ issueErrorText(t, te, issues.problem) }}</span>
       <button type="button" class="btn btn-sm" data-testid="issues-retry" :aria-disabled="issues.loading" @click="readAgain()"><Icon name="refresh" />{{ issues.loading ? t('cores.failed.retrying') : t('cores.failed.retry') }}</button>
@@ -246,6 +246,7 @@ const nothing = computed(() => !filtersOn.value && !issues.failed.length && issu
           <label for="issues-text">{{ t('issues.filter.text') }}</label>
           <input id="issues-text" v-model="issues.filter.text" class="input" type="search" name="issues-text" autocomplete="off" spellcheck="false" data-testid="issues-filter-text" @keydown.escape="issues.filter.text && ($event.preventDefault(), (issues.filter.text = ''))" />
         </div>
+        <WorkspaceFilter view="issues" :outside="outside ? t('issues.outside', { n: outside }) : undefined" apart />
         <div class="field issues-filter-place">
           <label for="issues-target">{{ t('issues.filter.target') }}</label>
           <span class="select-wrap">
@@ -301,6 +302,7 @@ const nothing = computed(() => !filtersOn.value && !issues.failed.length && issu
         <button v-if="filtersOn" type="button" class="btn btn-sm" data-testid="issues-filter-clear" @click="clearFilters()">{{ t('issues.filter.clear') }}</button>
         <button type="button" class="btn issues-more" :aria-expanded="more" data-testid="issues-filters-toggle" @click="more = !more"><Icon name="filter" />{{ t('issues.filter.more') }}<span v-if="foldedFilters" class="count" data-testid="issues-filters-folded">{{ foldedFilters }}</span><Icon :name="more ? 'chevronDown' : 'chevronRight'" /></button>
       </search>
+      <WorkspaceFilterNote view="issues" :outside="outside ? t('issues.outside', { n: outside }) : undefined" />
       <p v-if="issues.cut" class="message" data-tone="info" data-testid="issues-cut"><Icon name="info" /><span>{{ t('issues.cut', { n: issues.list.length, total: issues.total }) }}</span></p>
 
       <div class="issues-layout" :data-split="issues.selected ? true : undefined">

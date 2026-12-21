@@ -875,7 +875,7 @@ starts a new one with the system and the host filled in. Dependencies between is
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-issues-dark.png">
-  <img alt="The Issues view with the workspace Production chosen in the switch of the top bar; a line says that only Client Aurora / Production is shown and that 4 open issues are outside it, with Show all. At the left the 8 open issues of Shop with their priorities and, where they are about one, their host. At the right the first one, shop-12, an expiring certificate on web01.example.test that Claude Code reported: Ready, critical, with the buttons Give to an agent, Edit and Close issue, its description, when it is done, the issue that waits for it and the start of its comments" src="branding/screenshot-issues-light.png" width="720">
+  <img alt="The Issues view narrowed to the workspace Client Aurora / Production, with 4 open issues outside it. At the left the 8 open issues of Shop with their priorities and, where they are about one, their host. At the right the first one, shop-12, an expiring certificate on web01.example.test that Claude Code reported: Ready, critical, with the buttons Give to an agent, Edit and Close issue, its description, when it is done, the issue that waits for it and the start of its comments" src="branding/screenshot-issues-light.png" width="720">
 </picture>
 
 An issue can be about one host of its system: the agent names the host when it creates or updates the issue (`bd` with
@@ -956,9 +956,11 @@ A workspace groups systems and hosts, for example of one client, a project or an
 workspaces (up to 8 levels). Until you make the first one (**Add workspace** in the Systems view, offered once it holds a
 system or a host) the window shows nothing else of them.
 
-- **The switch** in the top bar chooses a workspace or "All". It narrows Systems, Issues, Audit and Incidents, and each of
-  these views says so in a line with **Show all**. Issues of a system group or of no system, and audit records without a system,
-  a host or an agent, show only under "All". Sessions, agents and questions are always all shown, with the name of their
+- **The Workspace filter** in Systems, Issues, Audit and Incidents, among each view's other filters, narrows that view to
+  one workspace and those inside it; **All workspaces** shows everything again. Each view keeps its own choice, per core,
+  while the window is open; Clear filters in Issues and Audit clears it too, and an audit or an issue opened from another
+  place shows all workspaces. Issues of a system group or of no system, and audit records without a system, a host or an
+  agent, show only under "All workspaces". Sessions, agents and questions are always all shown, with the name of their
   workspace. The number on Incidents counts every open one.
 - **A host** is in each workspace of its systems; a host without a system has a workspace of its own. Moving a system, or a
   host that is in no system (the menu of its page), says first which running agents gain or lose it.
@@ -966,7 +968,8 @@ system or a host) the window shows nothing else of them.
   identifiers. Lists, choices and issues then name the system with its workspace.
 - **Deleting** a workspace deletes nothing in it: its content moves one level up, and you see first what that is.
 - **An agent** is started in a workspace or in none; the choice, offered in Start agent, stays for its whole life. Start agent
-  proposes the workspace of the switch, or of the issue's system when you give the agent an issue. Its tools give it
+  is the only place where it is chosen. It proposes the workspace of the last agent you started there on the same core
+  while the window is open (none before that), or the workspace of the issue's system when you give the agent an issue. Its tools give it
   only the systems, hosts, knowledge and issues of that workspace and of those inside it; issues of a system group only when the whole
   group is in it, and never the general ones. Display sessions are not narrowed. Before it connects to a known host
   elsewhere, you are asked on its tab and in the Sessions panel. **Allow the host** covers that host for every protocol and account until the agent
@@ -983,8 +986,8 @@ system or a host) the window shows nothing else of them.
 The terminal is the content; the rest is a thin frame: the tabs, **+** and one **Menu** at the top, the terminal of the selected tab,
 and a status bar with the core in use, the synchronisation state, the work mode and the shortcuts. The window opens with a start screen (a
 terminal, an agent, a connection), not with a terminal. When the tabs do not all fit, a button with their number lists
-every one. In a window narrower than 1440 px the open incidents and the workspace switch at "All" are icons beside the Menu, and
-below 1120 px so are the other buttons there; the switch keeps the name of a chosen workspace at every width. Incidents is coloured only while an open one is very probably a real secret or has already reached the
+every one. In a window narrower than 1440 px the open incidents are an icon beside the Menu, and
+below 1120 px so are the other buttons there. Incidents is coloured only while an open one is very probably a real secret or has already reached the
 model, a host or a disk. The core in the status bar also says when another core has lost its link. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
 server; a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. Checked on Linux (WebKitGTK). On Windows (WebView2) it was used
@@ -1003,8 +1006,7 @@ Start agent or Connect, each with its shortcut. **Menu** has the panels and view
 Issues, Systems), each with its shortcut and its count, then Settings. In the server work mode it also shows at its top
 who is signed in (the account, its roles and the core it signed in on or through) and ends with Log out; in the
 standalone mode it has neither. Beside the menu stands, besides **+**, only what you should see without opening it: held
-commands, sessions that wait for you, open incidents and, when there are workspaces, their switch, which stands right
-after **+**. From a terminal, Ctrl+Shift+F6 goes back through the window to the menu: once, or twice with a side panel
+commands, sessions that wait for you and open incidents. From a terminal, Ctrl+Shift+F6 goes back through the window to the menu: once, or twice with a side panel
 open. Enter opens it.
 
 The status bar says the work mode beside Shortcuts: "Standalone", or "Server" with the signed-in account's name (in a

@@ -9,7 +9,11 @@ import { asApiError, listenShown, type ApiError } from './api'
 import { ISSUES_EVENT, ISSUES_LIMIT, issuesApi, type Counts, type DatabaseCounts, type DbInfo, type FailedDatabase, type IssueDetail, type IssueQuery, type IssueRow, type TargetRef } from './issues-api'
 import { kb, readRegistryLists } from './kb'
 import { app } from './state'
-import { chosen, systemInScope } from './workspace-scope'
+import { choose, chosen as chosenIn, systemInScope } from './workspace-scope'
+
+/** The view's own filter of workspaces (workspace-scope.ts). */
+const chosen = chosenIn.issues
+const systemShown = systemInScope('issues')
 
 export const ISSUE_VIEWS = ['overview', 'tree', 'ready', 'open', 'all'] as const
 export type IssuesView = (typeof ISSUE_VIEWS)[number]
@@ -84,6 +88,8 @@ export const issueKey = (r: IssueRefOf) => `${targetKey(r.target)}|${r.id}`
 export function openIssues(filter?: Partial<IssueFilter>, view?: IssuesView): void {
   if (filter) {
     issues.filter = { ...NO_FILTER, ...filter }
+    // What another view asks to see replaces every filter, the workspace too.
+    choose('issues', null)
     closeIssue()
   }
   if (view) issues.view = view
@@ -172,9 +178,9 @@ function soon(ms: number): void {
 const words = computed(() => issues.filter.text.trim().toLowerCase().split(/\s+/).filter(Boolean))
 export const dbName = (db: DbInfo, general: string): string => db.system?.name || db.group || (db.target.kind === 'general' ? general : db.prefix)
 
-/** The switch of workspaces shows the issues of its systems. Those of a group of systems and of none belong to no
+/** The workspace filter shows the issues of its systems. Those of a group of systems and of none belong to no
  *  workspace: they are listed under "All" (as on the server). */
-export const dbInScope = (db: DbInfo): boolean => !chosen.value || (db.target.kind === 'system' && systemInScope({ workspace: kb.systems.find((s) => s.id === db.target.id)?.workspace }))
+export const dbInScope = (db: DbInfo): boolean => !chosen.value || (db.target.kind === 'system' && systemShown({ workspace: kb.systems.find((s) => s.id === db.target.id)?.workspace }))
 
 export type IssueState = 'ready' | 'in_progress' | 'blocked' | 'deferred' | 'closed' | 'open'
 /** The one state a row shows: its status, and for an open issue whether it can be started or waits for another. */
@@ -197,7 +203,7 @@ function matches(r: IssueRow): boolean {
 }
 
 const inWorkspace = computed(() => issues.list.filter((r) => dbInScope(r.db)))
-/** Every issue read that passes the switch and the filters, in the order of the core (priority, then the last change). */
+/** Every issue read that passes the workspace filter and the other filters, in the order of the core (priority, then the last change). */
 export const matching = computed(() => inWorkspace.value.filter(matches))
 export const openOnes = computed(() => matching.value.filter((r) => r.status !== 'closed'))
 export const readyOnes = computed(() => openOnes.value.filter((r) => r.ready))
@@ -206,10 +212,15 @@ export const startedOnes = computed(() => openOnes.value.filter((r) => r.status 
 export const listed = computed(() => (issues.view === 'all' ? matching.value : issues.view === 'ready' ? readyOnes.value : openOnes.value))
 
 /** A filter that looks into the issues; the database alone is counted by the core. */
-export const filtersOn = computed(() => Object.entries(issues.filter).some(([, v]) => v.trim()))
+export const filtersOn = computed(() => Boolean(chosen.value) || Object.entries(issues.filter).some(([, v]) => v.trim()))
+/** Clears every filter of the view, its workspace filter too. */
+export function clearIssueFilters(): void {
+  issues.filter = { ...NO_FILTER }
+  choose('issues', null)
+}
 const looksInside = computed(() => Object.entries(issues.filter).some(([k, v]) => k !== 'target' && v.trim()))
 
-/** The databases inside the switch and the filter of a system. */
+/** The databases inside the workspace filter and the filter of a system. */
 export const databases = computed(() => issues.databases.filter((d) => dbInScope(d.db) && (!issues.filter.target || targetKey(d.db.target) === issues.filter.target)))
 /** The numbers of the overview. They come from the core, which counts every issue; with a filter that looks into the
  *  issues they are of what was read, and the closed ones are not known (null). */
@@ -218,7 +229,7 @@ export const numbers = computed(() => {
   const sum = (of: (c: Counts) => number) => databases.value.reduce((n, d) => n + of(d.counts), 0)
   return { ready: sum((c) => c.ready), in_progress: sum((c) => c.by_status.in_progress ?? 0), blocked: sum((c) => c.blocked), open: sum((c) => c.open), closed: sum((c) => c.closed) as number | null }
 })
-/** The open issues the switch leaves out. */
+/** The open issues the workspace filter leaves out. */
 export const outside = computed(() => (chosen.value ? issues.databases.filter((d) => !dbInScope(d.db)).reduce((n, d) => n + d.counts.open, 0) : 0))
 export const failedShown = computed(() => issues.failed.filter((f) => dbInScope(f.db)))
 
@@ -314,7 +325,7 @@ export function tookChange(detail: IssueDetail): void {
 
 /** Shows an issue in the Issues view, from wherever it was named. The view itself is opened by the caller (panels.ts). */
 export function showIssueIn(issue: IssueRefOf): void {
-  issues.filter = { ...NO_FILTER }
+  clearIssueFilters()
   selectIssue(issue)
 }
 

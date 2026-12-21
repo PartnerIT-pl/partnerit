@@ -16,7 +16,7 @@ export const inbox = reactive({
   loading: false,
   problem: null as { code: string; data?: Record<string, unknown> | null } | null,
   last: null as LastDecision | null,
-  /** Open incidents outside the workspace the switch stands at; the button in the top bar counts them too. */
+  /** Open incidents outside the workspace of the view's filter; the button in the top bar counts them too. */
   outside: 0,
 })
 
@@ -44,7 +44,7 @@ export async function reloadInbox(): Promise<void> {
   inflight += 1
   inbox.loading = true
   try {
-    const list = await api.incidentsList(inbox.filter, chosen.value?.id)
+    const list = await api.incidentsList(inbox.filter, chosen.incidents.value?.id)
     if (mine !== generation) return
     inbox.list = list.incidents
     const all = list.all ?? { open: list.open, total: list.total }

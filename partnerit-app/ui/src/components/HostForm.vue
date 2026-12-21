@@ -19,7 +19,7 @@ import FormField from './ui/FormField.vue'
 import { systemOption } from '../system-place'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
-import { chosen, hasWorkspaces, systemInScope } from '../workspace-scope'
+import { chosen, hasWorkspaces } from '../workspace-scope'
 import { placeInWorkspace } from '../workspace-text'
 import WorkspaceSelect from './WorkspaceSelect.vue'
 
@@ -36,7 +36,7 @@ function split(at: string | null | undefined): [string, string] {
 const [address, port] = split(props.host?.address)
 const f = reactive({ address, port: port || (props.host ? '' : '22'), name: props.host?.given_name ?? '', machine: props.host?.machine_name ?? '', system: props.systemId ?? '' })
 /** Where a new host without a system goes; one in a system follows it. */
-const workspace = ref(chosen.value?.id ?? '')
+const workspace = ref(chosen.kb.value?.id ?? '')
 type Field = 'address' | 'port' | 'name' | 'machine'
 const errors = reactive<Record<Field, string | null>>({ address: null, port: null, name: null, machine: null })
 const problem = ref<string | null>(null)

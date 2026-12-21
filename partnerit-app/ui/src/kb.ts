@@ -8,6 +8,10 @@ import { reactive, watch } from 'vue'
 import { asApiError, listenShown, type ApiError } from './api'
 import { app } from './state'
 import { hostInScope, systemInScope } from './workspace-scope'
+
+/** The view's own filter of workspaces (workspace-scope.ts). */
+const systemShown = systemInScope('kb')
+const hostShown = hostInScope('kb')
 import {
   KB_CHANGED_EVENT,
   kbApi,
@@ -233,20 +237,20 @@ export async function reloadKb(): Promise<void> {
   if (kb.selected) await loadDetail()
 }
 
-/** The first item that the window's switch of workspaces shows. */
+/** The first item that the view's workspace filter shows. */
 function firstInScope(): Target | null {
-  const system = kb.systems.find(systemInScope)
-  const host = kb.unassigned.find(hostInScope)
+  const system = kb.systems.find(systemShown)
+  const host = kb.unassigned.find(hostShown)
   return system ? { kind: 'system', id: system.id } : host ? { kind: 'host', id: host.host_id } : null
 }
 
-/** Whether the list shows the item now: the switch of workspaces may leave it out. */
+/** Whether the list shows the item now: the workspace filter may leave it out. */
 export const targetInScope = (target: Target): boolean => {
-  if (target.kind === 'system') return systemInScope(systemRow(target.id) ?? {})
-  return hostInScope(hostRow(target.id) ?? {})
+  if (target.kind === 'system') return systemShown(systemRow(target.id) ?? {})
+  return hostShown(hostRow(target.id) ?? {})
 }
 
-/** The switch moved while the view is shown: the page of an item the list no longer has gives way to the first one. */
+/** The workspace filter moved while the view is shown: the page of an item the list no longer has gives way to the first one. */
 export function followScope(): void {
   if (!kb.loaded || (kb.selected && targetInScope(kb.selected))) return
   const first = firstInScope()

@@ -17,7 +17,7 @@ import { showView } from './panels'
 import { agentTabWords } from './agent-name'
 import { agentsFor } from './services'
 import { activate, openAgentTab, workspace, type Tab } from './workspace'
-import { chosen, hasWorkspaces, reaches, rowById } from './workspace-scope'
+import { hasWorkspaces, lastStarted, reaches, rowById } from './workspace-scope'
 
 /** The interface's translation function (the global one: the dialog that passes it may be gone by the time it is used). */
 type T = (key: string, named?: Record<string, unknown>) => string
@@ -77,12 +77,14 @@ export function newAgentChoice(): { cli: AgentCli; directory: string } {
 }
 
 /**
- * The workspace of a new agent that is asked about an item in the workspaces `ids`: the one the window's switch stands
- * at when the item is inside it, else the item's own, so that the agent can see what it is asked about. '': everywhere.
+ * The workspace of a new agent that is asked about an item in the workspaces `ids`: the one of the last start in the
+ * Start agent dialog when the item is inside it, else the item's own, so that the agent can see what it is asked about.
+ * '': everywhere.
  */
 export function newAgentWorkspace(ids: string[]): string {
   if (!hasWorkspaces()) return ''
-  if (chosen.value && reaches(chosen.value.id, ids)) return chosen.value.id
+  const last = lastStarted()
+  if (last && reaches(last, ids)) return last
   return ids.find((id) => rowById(id)) ?? ''
 }
 

@@ -3137,6 +3137,7 @@
 }
 
 .filters .field > label,
+.filters .workspace-filter-pair > label,
 .filters .field-label {
   font-size: var(--text-sm);
 }

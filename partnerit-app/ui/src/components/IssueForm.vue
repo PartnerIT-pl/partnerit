@@ -27,7 +27,7 @@ const form = ref<HTMLFormElement | null>(null)
 
 const kept = props.issue ? null : issues.draft
 const keptShown = ref(Boolean(kept))
-const inScope = kb.systems.filter(systemInScope)
+const inScope = kb.systems.filter(systemInScope('issues'))
 /** Where a new issue most likely belongs: the page it is opened from, the kept text, the filter, the only system. */
 const likely = props.prefill.target ?? kept?.target ?? (issues.open && issues.filter.target ? issues.filter.target : inScope.length === 1 ? `system:${inScope[0]!.id}` : '')
 const f = reactive<IssueDraft>(

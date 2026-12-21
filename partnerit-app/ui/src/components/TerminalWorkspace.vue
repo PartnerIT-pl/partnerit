@@ -4,8 +4,8 @@
 //   they do not all fit; and a tray of tools at the window's end. The tray has one menu with everything that opens a
 //   panel or a view, each with its shortcut and count, then the settings and, under who is signed in, "Log out"
 //   (job-9etl). Beside the menu stands what must be seen without opening it: held commands, sessions that wait for the
-//   person, open incidents and the switch of workspaces; and the "+" that opens a new tab (a terminal, an agent, a
-//   connection), before the switch. The tray stays at the end when tabs open or close: the tab strip gives way, not the
+//   person and open incidents; and the "+" that opens a new tab (a terminal, an agent, a connection). The workspace
+//   filters are in the views they narrow, not here (job-lmk7). The tray stays at the end when tabs open or close: the tab strip gives way, not the
 //   tools. Only when the strip is down to its floor (the selected tab, readable) does the bar take two rows: the strip
 //   across the whole window, the tools under it (views.css); no tool is cut.
 //   Work area: the start screen while no tab is open (StartScreen.vue); the terminals, or a main view (audit, incidents, issues, systems) over them, with one side panel at its end.
@@ -59,9 +59,8 @@ import KbView from './KbView.vue'
 import { issues } from '../issues'
 import IssueDialogs from './IssueDialogs.vue'
 import IssuesView from './IssuesView.vue'
-import WorkspaceSwitch from './WorkspaceSwitch.vue'
 import WorkspacesDialog from './WorkspacesDialog.vue'
-import { chosen, hasWorkspaces } from '../workspace-scope'
+import { scope } from '../workspace-scope'
 import { connectAskOf } from '../workspace-questions'
 import { workspaceOf } from '../workspace-text'
 import { askingOf } from '../ssh-questions'
@@ -221,7 +220,7 @@ useRoving(tablist, {
     if (tab) activate(tab.key)
   },
 })
-// Not the items of the menu that the switch of workspaces opens: they have arrow keys of their own.
+// Not the items of the menus of the bar: they have arrow keys of their own.
 // Tab comes to the menu first: the buttons beside it come and go.
 useRoving(toolbar, { items: 'button:not([data-menu-item])', focusgroup: 'toolbar wrap', current: () => document.getElementById(MENU_ID) })
 
@@ -408,11 +407,15 @@ watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.leng
 watch(() => strip.value.map((tab) => controlled(tab)).join(), settleSoon)
 // An agent's tab gets its folder's name when the launch is known.
 watch(() => strip.value.map(title).join('\n'), settleSoon)
-// A workspace chosen in the toolbar shows its name there; the switch itself comes and goes with the workspaces.
-watch(() => [hasWorkspaces(), chosen.value?.name], settleSoon)
 // And the mark of a tab whose ssh asks a question.
 watch(() => strip.value.map((tab) => askingOf(tab)).join(), settleSoon)
 watch(() => strip.value.map((tab) => `${Boolean(personAsks(tab))}${Boolean(connectAsks(tab))}${personWith(tab)}`).join(), settleSoon)
+
+// A workspace that a view's filter stood at was deleted by someone else: the lists grew again, and the person is told why.
+watch(
+  () => scope.gone,
+  (gone) => gone && notify({ key: 'workspace-gone', tone: 'info', icon: 'workspace', title: t('workspaces.gone.title', { name: gone.name }), text: t('workspaces.gone.text'), timeout: 15000, testid: 'toast-workspace-gone' }),
+)
 
 const holds = computed(() => services.holds.length)
 // The Sessions button counts the sessions that wait for the person (session-wait.ts: the group at the top of the panel),
@@ -793,10 +796,8 @@ watch(
           <Icon name="message" /><span class="tool-label">{{ t('sessions.entry') }}</span>
           <span class="count" data-testid="bar-sessions-count">{{ waiting }}</span>
         </button>
-        <!-- A new tab: always here, before the switch (or where the switch would begin). -->
+        <!-- A new tab: always here. -->
         <NewTabMenu />
-        <!-- The switch narrows the views, never the approvals, the sessions or a count. -->
-        <WorkspaceSwitch />
         <button
           v-if="services.incidents.open"
           v-tip="withKeys(incidentsTip, 'incidents')"

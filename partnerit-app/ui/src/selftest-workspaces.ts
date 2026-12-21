@@ -9,7 +9,8 @@
 //   3. The agent connects to the container, which belongs to "Client B": the window asks before anything reaches the container
 //      (the script counts the connections in the container's log at the signals ws-asked, ws-refused, ws-allowed and
 //      ws-again). Refuse refuses; Allow connects; the next connect asks nothing. An agent without a workspace is never asked.
-//   4. The switch narrows Systems, Issues, Audit and Incidents, and "Show all" brings everything back.
+//   4. The workspace filter of each view narrows Systems, Issues, Audit and Incidents, and "All workspaces" brings
+//      everything back. The top bar has no workspace control.
 //   5. "Client A" is deleted while its agent runs: the preview names what moves, the content is one level up, and the agent
 //      sees what it saw before.
 //   Then a host with a note goes to a new system of the same name and prefix in another workspace.
@@ -75,12 +76,12 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     return questions.join(', ') || 'none'
   }
 
-  await step('the workspace opens from the stored login; without workspaces the window has no switch', async () => {
+  await step('the workspace opens from the stored login; without workspaces no view has a workspace filter', async () => {
     await k.workspaceOpens()
     workdir = await k.workdir()
     const list = await workspaces()
     if (list.workspaces.length) throw new Error(`the core has ${list.workspaces.length} workspaces`)
-    if (byId('workspace-switch')) throw new Error('the switch is there without workspaces')
+    if (document.querySelector('[data-testid=workspace-filter]')) throw new Error('a workspace filter is there without workspaces')
     return 'none yet'
   })
 
@@ -113,7 +114,8 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     if (rows.join() !== [id.wa, id.wp, id.wb].join()) throw new Error(`the tree shows ${rows.length} workspaces in another order`)
     byId('workspaces-close')!.click()
     await waitFor('the dialog to close', () => !byId('workspaces-dialog'), 5000)
-    await waitFor('the switch in the top bar', () => visible('workspace-switch'), 5000)
+    await waitFor('the workspace filter of Systems', () => visible('workspace-filter-kb'), 5000)
+    if (byId('workspace-switch') || document.querySelector('.toolbar [data-testid=workspace-filter]')) throw new Error('the top bar has a workspace control')
     if ((await workspaces()).workspaces.length !== 3) throw new Error('the core does not have three workspaces')
     return `Client A, Client A / Production, Client B; a taken name: "${refused}"`
   })
@@ -164,17 +166,20 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     return 'four notes, four issues, one incident'
   })
 
-  await step('Start agent proposes the workspace of the switch, and the launch is registered in it', async () => {
+  await step('Start agent is where the workspace is chosen; the next start proposes it again, and the launch is registered in it', async () => {
     await s.closeView('kb')
-    byId('workspace-switch')!.click()
-    ;(await waitFor('Client A in the switch', () => document.querySelector<HTMLElement>(`[data-testid=workspace-item][data-workspace="${id.wa}"]`), 5000)).click()
-    await waitFor('the switch at Client A', () => byId('workspace-switch')?.dataset.workspace === id.wa, 5000)
     pressTool('start-agent')
     await waitFor('the form', () => byId('agent-start'), 5000)
-    const field = byId('agent-workspace') as HTMLSelectElement
-    if (field.value !== id.wa) throw new Error(`the form proposes "${field.value}"`)
-    const note = textOf(byId('agent-workspace-note'))
+    const field = () => byId('agent-workspace') as HTMLSelectElement
+    if (field().value !== '') throw new Error(`the first form proposes "${field().value}"`)
+    choose('agent-workspace', id.wa)
+    const note = await waitFor('the note of Client A', () => (textOf(byId('agent-workspace-note')).includes('Client A') ? textOf(byId('agent-workspace-note')) : null), 5000)
     agent = await s.submitAgent(`${workdir}/a`)
+    pressTool('start-agent')
+    await waitFor('the form again', () => byId('agent-start'), 5000)
+    if (field().value !== id.wa) throw new Error(`the next form proposes "${field().value}"`)
+    byId('agent-start-cancel')!.click()
+    await waitFor('the form to close', () => !byId('agent-start'), 5000)
     const view = agentOf(agent.session.id)
     if (view?.workspace?.id !== id.wa) throw new Error(`the launch is in ${JSON.stringify(view?.workspace)}`)
     result.conversation = view.conversation
@@ -292,43 +297,55 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     const r = await s.agentCall(agent, 'kb_note', { system: PREFIX.a, kind: 'observation', text: fakeToken('workspaceA'), basis: 'Self-test.' })
     if (!r.is_error || !r.text.includes('looks like a secret')) throw new Error(`the note with the fake secret answered: ${r.text.slice(0, 300)}`)
     await waitFor('the count on Incidents, of every workspace', () => textOf(byId('bar-incidents-count')) === '2', 15000)
-    return 'the count says 2 while the switch stands at Client A'
+    return 'the count says 2'
   })
 
-  // ---- the switch
+  // ---- the filters of the views
 
-  const pick = async (workspace: string) => {
-    byId('workspace-switch')!.click()
-    ;(await waitFor('the choice in the switch', () => [...document.querySelectorAll<HTMLElement>('[data-testid=workspace-item]')].find((e) => e.dataset.workspace === workspace && shown(e)), 5000)).click()
-    await waitFor('the switch to stand there', () => byId('workspace-switch')?.dataset.workspace === workspace, 5000)
+  type View = 'kb' | 'issues' | 'audit' | 'incidents'
+  const filterOf = (view: View) => document.querySelector<HTMLElement>(`[data-testid=workspace-filter][data-view=${view}]`)
+  /** Chooses in the view's own filter; the other views keep theirs. */
+  const pick = async (view: View, workspace: string) => {
+    // A narrow window shows the list of Systems or a page: the filter is over the list.
+    if (view === 'kb') visible('kb-back')?.click()
+    await waitFor(`the workspace filter of ${view}`, () => visible(`workspace-filter-${view}`), 5000)
+    choose(`workspace-filter-${view}`, workspace)
+    await waitFor('the filter to stand there', () => filterOf(view)?.dataset.workspace === workspace, 5000)
+    for (const other of ['kb', 'issues', 'audit', 'incidents'] as const) {
+      if (other !== view && (filterOf(other)?.dataset.workspace ?? 'all') !== 'all') throw new Error(`the filter of ${view} moved the one of ${other}`)
+    }
   }
-  const showAll = async () => {
-    ;(await waitFor('"Show all" in the view', () => visible('workspace-show-all'), 5000)).click()
-    await waitFor('the switch at All', () => byId('workspace-switch')?.dataset.workspace === 'all' && !visible('workspace-line'), 5000)
+  const showAll = async (view: View) => {
+    choose(`workspace-filter-${view}`, '')
+    await waitFor('the filter at All workspaces', () => filterOf(view)?.dataset.workspace === 'all' && !visible('workspace-filter-note'), 5000)
   }
   const idsOf = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].filter(shown).map((e) => e.dataset.id!)
   const same = (a: string[], b: string[]) => [...new Set(a)].sort().join() === [...new Set(b)].sort().join()
 
-  await step('the switch narrows Systems to the workspace and what is inside it; "Show all" restores the list', async () => {
+  await step('the filter of Systems narrows it to the workspace and what is inside it; "All workspaces" restores the list', async () => {
     await s.openView('kb')
     // The window is too narrow for the list beside a page: back to the list, where a page is open.
     const back = visible('kb-back')
     if (back) back.click()
     const listed = () => idsOf('[data-testid=kb-system]')
     const hosts = () => idsOf('[data-testid=kb-unassigned-host], [data-testid=kb-host]')
+    await waitFor('all systems first', () => same(listed(), [id.a, id.b, id.p, id.free]), 10000).catch(() => {
+      throw new Error(`a view that was not narrowed lists the systems ${listed()}`)
+    })
+    await pick('kb', id.wa)
     await waitFor('the systems of Client A', () => same(listed(), [id.a, id.p]) && same(hosts(), [id.hostA]), 10000).catch(() => {
       throw new Error(`Client A lists the systems ${listed()} and the hosts ${hosts()}`)
     })
-    await pick(id.wp)
+    await pick('kb', id.wp)
     await waitFor('the system of Production', () => same(listed(), [id.p]), 5000)
-    await pick(id.wb)
+    await pick('kb', id.wb)
     await waitFor('the system of Client B', () => same(listed(), [id.b]) && same(hosts(), [id.host]), 5000)
-    await showAll()
+    await showAll('kb')
     await waitFor('all systems', () => same(listed(), [id.a, id.b, id.p, id.free]) && same(hosts(), [id.host, id.hostA]), 5000)
     return '2, 1, 1 and 4 systems'
   })
 
-  await step('the switch narrows Issues, and the core narrows the same way', async () => {
+  await step('the filter of Issues narrows it, and the core narrows the same way', async () => {
     await s.openView('issues')
     await waitFor('the issues', () => byId('issues-view')?.dataset.loaded === 'true', 30000)
     byId('issues-look-all')!.click()
@@ -342,18 +359,18 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
       if (core.issues.map((i) => i.title).sort().join() !== words(...w)) throw new Error(`the core lists ${core.issues.map((i) => i.title)}`)
     }
     await expect(null, A_WORD, P_WORD, B_WORD, FREE_WORD)
-    await pick(id.wa)
+    await pick('issues', id.wa)
     await expect(id.wa, A_WORD, P_WORD)
     const outside = textOf(visible('workspace-outside'))
-    await pick(id.wb)
+    await pick('issues', id.wb)
     await expect(id.wb, B_WORD)
-    await showAll()
+    await showAll('issues')
     await expect(null, A_WORD, P_WORD, B_WORD, FREE_WORD)
     return `"${outside}"`
   })
 
   const emptyFilter = { conversation: null, sessions: [], session_keys: [], servers: [], kinds: [], outcomes: [], text: null, from: null, to: null }
-  await step('the switch narrows Audit to the records of its systems, hosts and agents', async () => {
+  await step('the filter of Audit narrows it to the records of its systems, hosts and agents', async () => {
     await s.openView('audit')
     const rows = () => [...document.querySelectorAll<HTMLElement>('[data-testid=audit-row]')].filter(shown)
     const kinds = (kind: string) => rows().filter((r) => r.dataset.kind === kind).length
@@ -380,35 +397,35 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     }
     const all = await expect()
     if (!kinds('login') || kinds('secret_detected') !== 2) throw new Error(`"All" shows ${kinds('login')} logins and ${kinds('secret_detected')} secrets`)
-    await pick(id.wa)
+    await pick('audit', id.wa)
     const a = await expect(id.wa)
     if (kinds('login') || kinds('secret_detected') !== 1 || kinds('agent_launch_workspace') !== 1) throw new Error(`Client A shows ${kinds('login')} logins, ${kinds('secret_detected')} secrets and ${kinds('agent_launch_workspace')} launches`)
     // The work of the agent of A on the allowed host of B is found in both.
     if (!kinds('ssh_connected')) throw new Error('Client A does not show the connection of its agent')
-    await pick(id.wb)
+    await pick('audit', id.wb)
     const b = await expect(id.wb)
     if (kinds('agent_launch_workspace') || kinds('secret_detected') !== 1 || kinds('ssh_connected') < 4) throw new Error(`Client B shows ${kinds('agent_launch_workspace')} launches, ${kinds('secret_detected')} secrets and ${kinds('ssh_connected')} connections`)
-    await showAll()
+    await showAll('audit')
     await expect()
     if (!(a < all && b < all)) throw new Error(`records: all ${all}, A ${a}, B ${b}`)
     result.audit = { all, a, b }
     return `all ${all}, Client A ${a}, Client B ${b}`
   })
 
-  await step('the switch narrows Incidents; the number in the top bar counts all', async () => {
+  await step('the filter of Incidents narrows it; the number in the top bar counts all', async () => {
     await s.openView('incidents')
     const rows = () => idsOf('[data-testid=incident-row]')
     await waitFor('both incidents', () => rows().length === 2, 10000)
     const all = rows()
-    await pick(id.wa)
+    await pick('incidents', id.wa)
     const a = await waitFor('the incident of Client A', () => (rows().length === 1 ? rows()[0]! : null), 10000)
     const said = textOf(visible('workspace-outside'))
     if (textOf(byId('bar-incidents-count')) !== '2') throw new Error(`the count reads "${textOf(byId('bar-incidents-count'))}"`)
     const core = (await api.incidentsList('open', id.wa)).incidents.map((i) => i.id)
     if (core.join() !== a) throw new Error(`the core answers ${core.length} incidents of Client A`)
-    await pick(id.wb)
+    await pick('incidents', id.wb)
     const b = await waitFor('the incident of Client B', () => (rows().length === 1 && rows()[0] !== a ? rows()[0]! : null), 10000)
-    await showAll()
+    await showAll('incidents')
     await waitFor('both again', () => same(rows(), all), 10000)
     if (!same([a, b], all)) throw new Error('the two workspaces do not hold the two incidents')
     return `"${said}"`
@@ -418,9 +435,9 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
 
   await step('deleting Client A shows first what moves and who is concerned; Cancel changes nothing', async () => {
     await s.closeView('incidents')
-    await pick(id.wa)
-    byId('workspace-switch')!.click()
-    ;(await waitFor('the way to the dialog', () => visible('workspace-manage'), 5000)).click()
+    await s.openView('kb')
+    await pick('kb', id.wa)
+    ;(await waitFor('the way to the dialog', () => visible('kb-workspaces'), 5000)).click()
     await waitFor('the tree', () => byId('workspaces-dialog')?.dataset.step === 'tree', 5000)
     pressInRowMenu(item('workspace-row', id.wa), 'workspace-delete')
     const what = textOf(await waitFor('the preview', () => byId('workspace-delete-what'), 10000))
@@ -433,7 +450,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     return `"${what}"`
   })
 
-  await step('Delete moves the content one level up, and the switch goes to All', async () => {
+  await step('Delete moves the content one level up, and the filter of Systems goes to All workspaces', async () => {
     pressInRowMenu(item('workspace-row', id.wa), 'workspace-delete')
     ;(await waitFor('the question', () => byId('workspace-delete-ok'), 10000)).click()
     await waitFor('the tree without it', () => byId('workspaces-dialog')?.dataset.step === 'tree' && !item('workspace-row', id.wa), 10000)
@@ -447,7 +464,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     if (at(id.a) !== null || at(id.p) !== id.wp || at(id.b) !== id.wb) throw new Error(`the systems are in ${[at(id.a), at(id.p), at(id.b)]}`)
     const host = (await unassigned()).find((h) => h.host_id === id.hostA)
     if (host?.own_workspace) throw new Error(`the host without a system is in ${host.own_workspace}`)
-    if (byId('workspace-switch')?.dataset.workspace !== 'all') throw new Error('the switch does not stand at All')
+    if (filterOf('kb')?.dataset.workspace !== 'all') throw new Error('the filter of Systems does not stand at All workspaces')
     if (scope.gone || byId('toast-workspace-gone')) throw new Error('the person\'s own deletion is told as someone else\'s')
     return 'Production at the top level; the system and the host in no workspace'
   })

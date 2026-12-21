@@ -12,7 +12,10 @@ import {
 } from './api'
 import { dayBounds } from './audit-period'
 import { kbApi, type HostRow } from './kb-api'
-import { chosen } from './workspace-scope'
+import { choose, chosen as chosenIn } from './workspace-scope'
+
+/** The view's own filter of workspaces (workspace-scope.ts). */
+const chosen = chosenIn.audit
 
 /** Records asked for in one page. */
 export const PAGE = 100
@@ -87,7 +90,11 @@ export type AuditPreset = Partial<Pick<Selection, 'session' | 'conversation' | '
 
 /** Opens the view; with a preset, filtered to it and to nothing else (the Audit actions of the sessions and the incidents). */
 export function openAudit(preset: AuditPreset = {}): void {
-  if (Object.keys(preset).length) audit.sel = { ...emptySelection(), ...preset, session: preset.session ?? '', conversation: preset.conversation ?? '', period: preset.from || preset.to ? 'range' : '' }
+  if (Object.keys(preset).length) {
+    audit.sel = { ...emptySelection(), ...preset, session: preset.session ?? '', conversation: preset.conversation ?? '', period: preset.from || preset.to ? 'range' : '' }
+    // What another view asks to see replaces every filter, the workspace too, so that it is not hidden by an old one.
+    choose('audit', null)
+  }
   audit.open = true
 }
 
@@ -135,7 +142,7 @@ export function buildFilter(sel: Selection, facets: AuditFacets | null): AuditFi
     outcomes: sel.outcome ? [sel.outcome] : [],
     text: sel.text.trim() || null,
     ...bounds(sel),
-    // The window's switch, not a filter of the form: "Clear filters" leaves it.
+    // The view's workspace filter (WorkspaceFilter.vue): kept per core apart from the rest, cleared with it.
     ...(chosen.value ? { workspace: chosen.value.id } : {}),
   }
 }

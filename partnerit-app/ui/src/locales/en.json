@@ -4189,7 +4189,7 @@
     "loading": "Reading the issues…",
     "reading": "Reading again…",
     "readAgain": "Read again",
-    "outside": "Open issues outside it: {n}. Issues of system groups and of no system are shown only under All.",
+    "outside": "Open issues in other workspaces: {n}. Issues of system groups and of no system are shown only under All workspaces.",
     "failed": "Some issues are missing, because their database could not be read: {n}.",
     "cut": "The {n} most urgent issues of {total} are listed. Search or filter to see the others.",
     "count": "{n} listed",
@@ -4388,20 +4388,7 @@
     "giveHint": "The agent reads the issue first and starts working on it."
   },
   "workspaces": {
-    "all": "All",
     "title": "Workspaces",
-    "switch": {
-      "label": "What to show",
-      "on": "Workspace: {name}. Systems, issues, audit and incidents are narrowed to it.",
-      "off": "Workspace: All. Nothing is narrowed."
-    },
-    "line": {
-      "only": "Only workspace {name}.",
-      "withInside": "Only workspace {name} and the workspaces inside it.",
-      "showAll": "Show all",
-      "incidents": "Open incidents outside it: {n}.",
-      "audit": "Records without a system, a host or an agent are shown only under All."
-    },
     "gone": {
       "title": "Workspace {name} was deleted",
       "text": "Everything is shown again."
@@ -4436,7 +4423,7 @@
     "none": "No workspace",
     "fromSystems": "(from its systems)",
     "empty": "Nothing is in this workspace yet. Move a system here from the menu on its page.",
-    "outsidePage": "This is outside the chosen workspace, so the list does not show it.",
+    "outsidePage": "This is outside the workspace chosen in the filter, so the list does not show it.",
     "notPlaced": "{name} was added, but not to workspace {workspace}",
     "form": {
       "editTitle": "Edit workspace {name}",
@@ -4513,6 +4500,13 @@
     "audit": {
       "moved": "{name}: from “{from}” to “{to}”",
       "deleted": "{name}; its content moved to “{to}”"
+    },
+    "filter": {
+      "label": "Workspace",
+      "all": "All workspaces",
+      "inside": "Includes the workspaces inside it.",
+      "audit": "Records without a system, a host or an agent are shown only under All workspaces.",
+      "incidents": "Open incidents in other workspaces: {n}."
     }
   },
   "hostQuestion": {
