@@ -225,6 +225,7 @@
 //   link=core_link_stopped  with screen=core-failed: the core stopped
 //   takenby=window|transport|none  with link=core_link_taken_over: the core named only the other window, only how it
 //                         is linked, or neither (`?`); by default both
+//   update=…, upddialog=…, coreupd=…  the update check and the update dialogs: updates-mock.ts lists them
 import { pressInRowMenu } from '../selftest-menu'
 import { emit } from './emit'
 import { mockIPC } from '@tauri-apps/api/mocks'
@@ -252,6 +253,7 @@ import { kbPreview } from './kb-mock'
 import { accessPreview } from './access-mock'
 import { targetsPreview } from './targets-mock'
 import { issuesPreview } from './issues-mock'
+import { updatesPreview } from './updates-mock'
 import { outsideView, workspacesPreview } from './workspaces-mock'
 import OMARCHY_THEMES from './omarchy-themes.json'
 import type { DesktopPalette } from '../desktop-theme'
@@ -559,6 +561,7 @@ const kbMock = kbPreview(q, standalone, targetsMock)
 /** Workspaces and issues; their parameters are in workspaces-mock.ts and issues-mock.ts. */
 const workspacesMock = workspacesPreview(q, standalone)
 const issuesMock = issuesPreview(q)
+const updatesMock = updatesPreview(q, () => shownCore())
 agents = workspacesMock.markAgents(agents)
 /** hostq=name_differs|ambiguous|key_changed  whether the machine of ssh-1 is a known host; hostqerr=<code> refuses the answer */
 let hostQuestions = F.hostQuestions.filter((x) => x.kind === q.get('hostq'))
@@ -757,6 +760,8 @@ mockIPC(
     if (workspacesAnswer) return workspacesAnswer.value
     const issuesAnswer = issuesMock.handle(cmd, args)
     if (issuesAnswer) return issuesAnswer.value
+    const updatesAnswer = updatesMock.handle(cmd, args)
+    if (updatesAnswer) return updatesAnswer.value
     const targetsAnswer = targetsMock.handle(cmd, args)
     if (targetsAnswer) return targetsAnswer.value
     const accessAnswer = accessMock.handle(cmd, args)
@@ -2136,6 +2141,8 @@ async function scenario(): Promise<void> {
   if (screen === 'workspace') await workspacesMock.scenario()
   if (screen === 'workspace') await accessMock.scenario()
   if (screen === 'workspace') await targetsMock.scenario()
+  // The update dialogs, from the status bar or from the screen of a failed link (updates-mock.ts).
+  if (screen === 'workspace' || screen === 'core-failed') await updatesMock.scenario()
   if (q.get('linknotice') === '1') {
     // The page subscribes while it starts (App.vue); the notice is sent once it listens, as the window would.
     await until(() => calls.some((c) => c.cmd === 'ssh_link_prompts_open'))

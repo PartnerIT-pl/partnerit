@@ -185,6 +185,14 @@ function sentence(r: AuditRecord): string | null {
     const mode = (v: unknown) => (typeof v === 'string' && te(`mode.name.${v}`) ? t(`mode.name.${v}`) : String(v ?? ''))
     return t('audit.summary.workMode', { from: mode(d.from), to: mode(d.to) })
   }
+  // An update of the window (job-q59c): the versions and how; a failure adds its code in words (`detail` is "code: …").
+  if ((r.kind === 'app_update_started' || r.kind === 'app_update_failed') && typeof d.to === 'string') {
+    const method = typeof d.method === 'string' && te(`updates.methodShort.${d.method}`) ? t(`updates.methodShort.${d.method}`) : String(d.method ?? '')
+    const n = { from: String(d.from ?? ''), to: d.to, method }
+    if (r.kind === 'app_update_started') return t('audit.summary.appUpdate', n)
+    const code = typeof d.detail === 'string' ? d.detail.split(':')[0].trim() : ''
+    return t('audit.summary.appUpdateFailed', { ...n, reason: te(`updates.failureShort.${code}`) ? t(`updates.failureShort.${code}`) : code })
+  }
   const scoped = scopeAuditText(t, r.kind, d)
   if (scoped) return scoped
   if (r.kind === 'system_deleted' && typeof d.name === 'string') return t('audit.summary.systemDeleted', { name: d.name, n: typeof d.hosts === 'number' ? d.hosts : 0 })

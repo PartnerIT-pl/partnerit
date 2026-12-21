@@ -218,7 +218,20 @@ export const ASSEMBLED = [
   { file: 'crates/services/src/issues.rs', function: 'append', reason: 'the `kind` of a `Note`', kinds: () => issueKinds() },
   // `crates/services/src/workspaces.rs`: one function writes the record of every change of workspaces.
   { file: 'crates/services/src/workspaces.rs', function: 'append', reason: 'the `kind` of a `Record`', kinds: () => workspaceKinds() },
+  // `partnerit-core/src/install_info.rs`: the record of a window's update (job-q59c); `check()` chooses the kind from the
+  // record's `event`.
+  { file: 'partnerit-core/src/install_info.rs', function: 'record', callee: 'record_app_update', reason: 'the kind `check()` chooses from the `event`', kinds: () => appUpdateKinds() },
 ]
+
+/** The kinds `check()` of partnerit-core/src/install_info.rs maps an update's `event` to: its `=> APP_UPDATE_*` arms,
+ *  resolved in crates/services/src/services.rs. */
+function appUpdateKinds() {
+  const names = [...readFileSync(join(coreRoot, 'src/install_info.rs'), 'utf8').matchAll(/=> (APP_UPDATE_[A-Z_]+),/g)].map((m) => m[1])
+  const services = readFileSync(join(appRoot, 'crates/services/src/services.rs'), 'utf8')
+  const found = names.map((n) => services.match(new RegExp(`pub const ${n}: &str = "([a-z_]+)"`))?.[1]).filter(Boolean)
+  if (found.length < 2 || found.length !== names.length) throw new Error(`install_info.rs: ${found.length} of ${names.length} update kind(s) resolved, at least 2 expected`)
+  return found
+}
 
 /** The events of the journal of window keys: the `window_key_*` constants of partnerit-core/src/key_changes.rs. */
 function keyChangeKinds() {

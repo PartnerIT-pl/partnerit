@@ -39,6 +39,30 @@ The Linux packages need glibc 2.35 or newer (Ubuntu 22.04 and later); after inst
 them current. An upgrade of `partnerit-core` restarts the running cores of the machine (through systemd, or by
 stopping a core that a window started), which ends their terminals and agents; the next link starts the new version.
 
+**Updates from the window.** A released window asks GitHub once per start for the newest release of this repository
+(`api.github.com/repos/PartnerIT-pl/partnerit/releases/latest`). The request carries a generic program name and nothing
+else about you or the computer beyond what every HTTPS request shows, the computer's address; there is no setting and no
+repeat until the next start, and a development build does not ask. The status bar shows the window's version: quiet text
+when it is the newest, **Update to <version>** when a newer release exists. The tooltip of the core button gives the
+core's version, and an arrow marks a core that needs its own update, which its menu offers. The update follows how the
+window is installed, and asks before it starts: it lists the linked cores that would no longer be compatible with the
+window, because the window links only a compatible core.
+
+| Installed as | How the window updates |
+|---|---|
+| Windows installer | downloads the release's installer, checks its SHA-256 against the release's signed checksum file and runs it; Windows shows the UAC prompt only when PartnerIT is installed outside the account's folder (for example in Program Files) |
+| deb or rpm package | the package manager under polkit, which asks for an administrator's password in its own window; from the project's repository, or from the release's checked package files when the repository is not set up |
+| Arch Linux package | opens a terminal tab on this computer with `sudo pacman -Syu` typed but not run (pacman supports no partial upgrades); you check it and press Enter |
+| AppImage | downloads and checks the new AppImage and puts it in place of the old file, under the same name; a folder your account cannot write is left alone |
+| a deb or rpm system without polkit | the same terminal tab, with the `sudo` form of the package manager's command |
+| built from source, macOS, the AUR packages | the release page |
+
+The core on the same computer is updated together with a package or installer window, which ends its terminals and
+agents; the window then closes and starts its new version. For a core on another computer the window never runs a
+privileged command: its update command, for the way that core is installed, is typed into a new terminal tab on that core
+for you to check and run (sudo asks there), or, when the core no longer links because its version is not compatible,
+shown for you to copy. A core installed by the window's core installer is updated by running the installer for that computer again.
+
 **Checking a download by hand.** From v0.2.10 on, every checksum file of a release (`SHA256SUMS-linux`,
 `SHA256SUMS-linux-arm64`, `SHA256SUMS-windows`, `SHA256SUMS-server`) has a detached signature `<file>.asc` made with the
 project key, the same key that signs the package repositories (fingerprint under dnf below). When the window updates
@@ -351,6 +375,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Workspaces | groups of systems and hosts, for example of one client, one inside another; the window shows one at a time, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux: tested in the real window with a stand-in for Claude Code as the agent in a workspace, and with the question before an SSH connection (`e2e-window.sh` case `workspaces`); the question before RDP, VNC, web and cluster connections is not tested in the window yet. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
+| Update check and update in place | the window checks GitHub once per start for a newer release, shows its version and the core's in the status bar, and updates itself (and the core on the same computer) the way it is installed; a core on another computer gets its update command typed into a terminal tab on it, or shown to copy ([Install](#install)) | in progress: the check, the downloads and their checksums, the choice of method and the commands are tested in the window's Rust code against a local fake server; the status bar and the dialogs are checked in the preview only; no update has been run against a real release in a window test yet |
 | Interface language | English, or Polish when the system language is Polish; the server's pages follow the browser or a per-user choice | works |
 
 ## How to use it

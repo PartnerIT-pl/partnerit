@@ -1124,7 +1124,9 @@
       "workspace_connect_answered": "Połączenie poza obszarem roboczym: odpowiedź",
       "host_question_answered": "Odpowiedziano, czy maszyna to znany host",
       "hosts_moved": "Przeniesiono hosty do innego systemu",
-      "host_address_split": "Adres wydzielono jako osobnego hosta"
+      "host_address_split": "Adres wydzielono jako osobnego hosta",
+      "app_update_started": "Rozpoczęto aktualizację PartnerIT",
+      "app_update_failed": "Aktualizacja PartnerIT nie powiodła się"
     },
     "route": {
       "tool_result": "wynik narzędzia",
@@ -1173,7 +1175,9 @@
       "clusterPlacedWhole": "System {system}, cały klaster",
       "scopeExtended": "System {system}, dodane przestrzenie nazw: {namespaces}",
       "accountLinked": "Profil {profile}, region {region}",
-      "collected": "Uruchomione kolektory: {run}, nieudane: {failed}. Nowe fakty: {added}"
+      "collected": "Uruchomione kolektory: {run}, nieudane: {failed}. Nowe fakty: {added}",
+      "appUpdate": "Z {from} na {to} · {method}",
+      "appUpdateFailed": "Z {from} na {to} · {method} · {reason}"
     },
     "copy": "Kopiuj JSON",
     "copied": "Skopiowano",
@@ -4600,6 +4604,176 @@
       "id_taken": "Identyfikator, który dostałoby jedno z tych zadań, jest tam już zajęty. Wybierz inny cel.",
       "same_system": "Hosty już są w tym systemie. Wybierz inny.",
       "host_not_in_system": "Jednego z hostów nie ma już w tym systemie. Zamknij to okno i wybierz hosty ponownie."
+    }
+  },
+  "updates": {
+    "bar": {
+      "name": "PartnerIT",
+      "checking": "sprawdzanie aktualizacji",
+      "checkingTip": "PartnerIT pyta GitHub o najnowsze wydanie raz przy każdym uruchomieniu.",
+      "current": "najnowsza wersja",
+      "newer": "nowsza niż wydanie {latest}",
+      "unknown": "aktualizacji nie sprawdzono",
+      "unknownTip": "GitHub nie odpowiedział przy uruchomieniu. Okno sprawdzi ponownie przy następnym uruchomieniu.",
+      "off": "wersja deweloperska",
+      "offTip": "Wersja deweloperska nie sprawdza aktualizacji.",
+      "update": "Zaktualizuj do {latest}",
+      "outdatedTip": "Zainstalowana wersja PartnerIT to {version}; najnowsze wydanie to {latest}.",
+      "running": "Aktualizacja do {to}",
+      "runningTip": "Aktualizacja trwa. Otwórz ją, aby zobaczyć postęp."
+    },
+    "core": {
+      "current": "Wersja {version}, najnowsza",
+      "checking": "Sprawdzanie wersji rdzenia",
+      "noVersion": "Wersja nieznana",
+      "outdated": "Wersja {version}; najnowsza to {target}. Zaktualizuj go z tego menu",
+      "withWindow": "Wersja {version}; zaktualizuje się do {latest} razem z oknem",
+      "mismatch": "Wersja {version}, niezgodna z tym oknem ({window})",
+      "newer": "Wersja {version}, nowsza niż wydanie {latest}",
+      "unknown": "Wersja {version}",
+      "update": "Zaktualizuj rdzeń do {target}…",
+      "releasePage": "Otwórz stronę wydania"
+    },
+    "run": {
+      "confirmTitle": "Zaktualizować PartnerIT do {to}?",
+      "confirmCoreTitle": "Zaktualizować rdzeń na tym komputerze do {to}?",
+      "runningTitle": "Aktualizacja PartnerIT do {to}",
+      "runningCoreTitle": "Aktualizacja rdzenia na tym komputerze do {to}",
+      "doneTitle": "Rdzeń na tym komputerze działa w wersji {to}",
+      "failedTitle": "Nie zaktualizowano PartnerIT",
+      "failedCoreTitle": "Nie zaktualizowano rdzenia",
+      "blockedTitle": "Dostępny jest PartnerIT {to}",
+      "scroll": "Co robi aktualizacja",
+      "version": "Wersja",
+      "toWord": "do",
+      "how": "Sposób",
+      "rights": "Uprawnienia",
+      "localCore": "Rdzeń PartnerIT na tym komputerze też zostanie zaktualizowany: jego terminale i agenci zostaną zakończeni.",
+      "localCoreAlone": "Jego terminale i agenci zostaną zakończeni, a rdzeń uruchomi się ponownie w nowej wersji.",
+      "restarts": "Potem okno zamknie się i uruchomi ponownie w wersji {to}.",
+      "mismatchTitle": "Te rdzenie przestaną być zgodne z oknem",
+      "mismatchText": "Okno łączy się tylko ze zgodnym rdzeniem. Po aktualizacji wybierz każdy z nich na pasku stanu i zaktualizuj go do {to}.",
+      "mismatchVersion": "wersja {version}",
+      "ok": "Zaktualizuj do {to}",
+      "okTerminal": "Otwórz polecenie w karcie",
+      "cancel": "Anuluj",
+      "hide": "Ukryj",
+      "close": "Zamknij",
+      "retry": "Spróbuj ponownie",
+      "loading": "Sprawdzanie, co zrobi aktualizacja…",
+      "starting": "Uruchamianie aktualizacji…",
+      "keepWorking": "Możesz dalej pracować. Na końcu okno uruchomi się ponownie.",
+      "keepWorkingCore": "Możesz dalej pracować w kartach innych rdzeni."
+    },
+    "method": {
+      "installer": "Okno pobiera z wydania instalator Windows, sprawdza jego sumę kontrolną i go uruchamia.",
+      "package": "Menedżer pakietów systemu instaluje nowe pakiety z repozytorium PartnerIT.",
+      "package_file": "Okno pobiera pakiety z wydania i sprawdza ich sumy kontrolne, a instaluje je menedżer pakietów systemu.",
+      "app_image": "Okno pobiera nowy plik AppImage, sprawdza go i zastępuje nim obecny.",
+      "terminal": "Na tym komputerze otworzy się karta terminala z wpisanym poleceniem aktualizacji. Sprawdzasz je i naciskasz Enter.",
+      "manual": "Okno nie może zaktualizować tej instalacji."
+    },
+    "methodShort": {
+      "installer": "instalator Windows",
+      "package": "menedżer pakietów",
+      "package_file": "pliki pakietów",
+      "app_image": "AppImage",
+      "terminal": "polecenie w terminalu",
+      "with_window": "razem z oknem",
+      "wizard": "instalator rdzenia",
+      "manual": "ręcznie"
+    },
+    "elevation": {
+      "uac": "Windows poprosi o zgodę (UAC): PartnerIT jest zainstalowany poza folderem Twojego konta.",
+      "polkit": "System poprosi o hasło administratora we własnym oknie.",
+      "sudo": "sudo zapyta o hasło w karcie.",
+      "none": "Hasło nie jest potrzebne.",
+      "noneInstaller": "Hasło nie jest potrzebne: PartnerIT jest zainstalowany w folderze Twojego konta."
+    },
+    "phase": {
+      "downloading": "Pobieranie",
+      "installing": "Instalacja",
+      "restarting": "Ponowne uruchomienie",
+      "downloadingFile": "Pobieranie pliku",
+      "downloadingText": "Pobieranie aktualizacji z GitHub…",
+      "bytes": "{done} z {total} MB",
+      "bytesSoFar": "{done} MB",
+      "installingText": "Instalowanie aktualizacji…",
+      "replacingText": "Zastępowanie pliku AppImage…",
+      "asks": {
+        "polkit": "Nad tym oknem może się otworzyć systemowe okno hasła.",
+        "uac": "Windows może poprosić o zgodę (UAC)."
+      },
+      "restartingText": "Okno zamyka się teraz i uruchomi ponownie w wersji {to}.",
+      "doneText": "Można znów uruchamiać jego terminale i agentów."
+    },
+    "failure": {
+      "update_check_unknown": "Najnowsza wersja nie jest znana: GitHub nie odpowiedział przy uruchomieniu okna. Uruchom okno ponownie, aby sprawdzić jeszcze raz.",
+      "update_not_needed": "To jest już najnowsza wersja.",
+      "update_unavailable": "Okno nie może zaktualizować tej instalacji. Zainstaluj nową wersję ze strony wydania.",
+      "update_busy": "Trwa inna aktualizacja. Poczekaj, aż się skończy.",
+      "update_no_asset": "Wydanie nie zawiera pliku dla tego systemu i architektury.",
+      "update_download_failed": "Pobieranie z GitHub nie powiodło się. Sprawdź połączenie i spróbuj ponownie.",
+      "update_checksum_mismatch": "Pobrany plik nie zgadza się z sumą kontrolną wydania, więc nie został zainstalowany. Spróbuj ponownie później.",
+      "update_cancelled": "Okno hasła zostało zamknięte. Nic nie zmieniono.",
+      "update_not_authorized": "System nie przyznał uprawnień administratora. Nic nie zmieniono.",
+      "update_install_failed": "Instalacja nie powiodła się. Przyczynę podają szczegóły techniczne.",
+      "appimage_not_writable": "Twoje konto nie może zapisywać w folderze pliku AppImage, więc nie da się go zastąpić. Nic nie zmieniono.",
+      "failed": "Okno nie odpowiedziało na aktualizację. Spróbuj ponownie.",
+      "other": "Aktualizacja nie powiodła się ({code}).",
+      "instead": "Zamiast tego uruchom w terminalu to polecenie:",
+      "details": "Szczegóły techniczne",
+      "update_signature_missing": "To wydanie nie ma podpisu listy plików, więc nie da się sprawdzić pobranego pliku. Spróbuj później albo zaktualizuj ręcznie.",
+      "update_signature_invalid": "Lista plików wydania nie jest podpisana kluczem PartnerIT. Aktualizację zatrzymano."
+    },
+    "failureShort": {
+      "update_download_failed": "pobieranie nie powiodło się",
+      "update_checksum_mismatch": "suma kontrolna się nie zgadza",
+      "update_cancelled": "zamknięto okno hasła",
+      "update_not_authorized": "nie przyznano uprawnień",
+      "update_install_failed": "instalacja nie powiodła się",
+      "update_no_asset": "brak pliku dla tego systemu",
+      "appimage_not_writable": "brak zapisu w folderze AppImage",
+      "update_signature_missing": "lista plików bez podpisu",
+      "update_signature_invalid": "nieprawidłowy podpis listy plików"
+    },
+    "blocked": {
+      "appimage_not_writable": "Twoje konto nie może zapisywać w folderze tego pliku AppImage, więc okno nie zastąpi go wersją {to}. Pobierz nowy plik AppImage ze strony wydania.",
+      "no_release_file": "Wydanie {to} nie ma jeszcze pliku dla tej instalacji. Zainstaluj je ze strony wydania albo spróbuj przy następnym uruchomieniu.",
+      "manual": "Okno nie może zaktualizować tej instalacji: zbudowano ją ze źródeł, zainstalowano z innego źródła pakietów albo działa na macOS. Zainstaluj wersję {to} ze strony wydania."
+    },
+    "releasePage": "Otwórz stronę wydania",
+    "command": {
+      "title": "Zaktualizuj rdzeń na {host}",
+      "titleLocal": "Zaktualizuj PartnerIT na tym komputerze",
+      "where": "Uruchom to polecenie na {host} z konta, które może używać sudo; tam sudo zapyta o hasło. Okno go nie uruchamia.",
+      "whereLocal": "Uruchom to polecenie w terminalu na tym komputerze; tam sudo zapyta o hasło.",
+      "relink": "Okno połączy się z rdzeniem ponownie, gdy jego wersja będzie zgodna z wersją okna."
+    },
+    "tab": {
+      "title": "Polecenie aktualizacji wpisano w nowej karcie na {host}",
+      "titleLocal": "Polecenie aktualizacji wpisano w nowej karcie",
+      "text": "Sprawdź je i naciśnij Enter. sudo zapyta o hasło w karcie."
+    },
+    "toast": {
+      "failedWindow": "Nie zaktualizowano PartnerIT",
+      "failedCore": "Nie zaktualizowano rdzenia na tym komputerze",
+      "doneCore": "Rdzeń na tym komputerze został zaktualizowany",
+      "show": "Pokaż"
+    },
+    "wizard": {
+      "title": "Zaktualizuj rdzeń na {host}",
+      "text": "Ten rdzeń zainstalował instalator rdzenia PartnerIT i to on zaktualizuje go do wersji {to}.",
+      "how": "Na liście rdzeni wybierz Dodaj rdzeń i podaj ten sam komputer i konto. Instalator wykryje starszy rdzeń i zainstaluje na nim nową wersję.",
+      "open": "Otwórz listę rdzeni"
+    },
+    "failed": {
+      "window": "To okno",
+      "core": "Rdzeń",
+      "newest": "dostępna jest {latest}",
+      "unknownVersion": "nieznana",
+      "updateWindow": "Zaktualizuj to okno do {latest}…",
+      "updateCore": "Zaktualizuj rdzeń…"
     }
   }
 }

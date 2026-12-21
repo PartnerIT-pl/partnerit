@@ -1216,6 +1216,40 @@ const VIEWS = [
   ['ws-web-origin', 'ws=tree&dialog=web-origin-agent&outside=1'],
   ['ws-ask-agent', 'ws=tree&view=kb&kbsel=mail01&ask=mail01'],
   ['ws-sessions', 'ws=tree&wssel=internal&panel=sessions'],
+  // Versions and updates (job-q59c): the window's version in the status bar in each state, the core's mark and menu,
+  // the dialogs of the window's update (confirmation, progress, failure, blocked), a core's command, wizard and tab, the
+  // local core's own update, and the screen of a core of another version.
+  ['upd-current', 'tab=1&update=current'],
+  ['upd-checking', 'tab=1&update=checking'],
+  ['upd-unknown', 'tab=1&update=unknown'],
+  ['upd-newer', 'tab=1&update=newer'],
+  ['upd-outdated', 'tab=1&update=outdated'],
+  ['upd-outdated-core', 'tab=1&update=outdated&cores=remote&coreupd=outdated'],
+  ['upd-core-menu', 'tab=1&update=outdated&cores=remote&coreupd=mismatch'],
+  ['upd-busy', 'tab=1&update=busy'],
+  ['upd-confirm', 'tab=1&update=outdated&upddialog=confirm'],
+  ['upd-confirm-win', 'tab=1&update=outdated&updmethod=installer&updmismatch=3&upddialog=confirm'],
+  ['upd-confirm-terminal', 'tab=1&update=outdated&updmethod=terminal&updmismatch=0&upddialog=confirm'],
+  ['upd-confirm-appimage', 'tab=1&update=outdated&updmethod=app_image&updmismatch=1&upddialog=confirm'],
+  ['upd-loading', 'tab=1&update=outdated&upddialog=loading'],
+  ['upd-downloading', 'tab=1&update=outdated&updmethod=package_file&upddialog=downloading'],
+  ['upd-installing', 'tab=1&update=outdated&upddialog=installing'],
+  ['upd-restarting', 'tab=1&update=outdated&upddialog=restarting'],
+  ['upd-failed', 'tab=1&update=outdated&updmethod=package_file&upddialog=failed&updcmd=1&upddetail=1'],
+  ['upd-failed-signature', 'tab=1&update=outdated&upddialog=failed&updfail=update_signature_invalid'],
+  ['upd-failed-cancelled', 'tab=1&update=outdated&upddialog=failed&updfail=update_cancelled'],
+  ['upd-failed-start', 'tab=1&update=outdated&upddialog=confirm&updstart=fail&updfail=update_busy'],
+  ['upd-toast-failed', 'tab=1&update=outdated&upddialog=toast-failed'],
+  ['upd-blocked', 'tab=1&update=outdated&updmethod=app_image&updblocked=appimage_not_writable&upddialog=blocked'],
+  ['upd-blocked-manual', 'tab=1&update=outdated&updblocked=manual&upddialog=blocked'],
+  ['upd-command', 'tab=1&update=outdated&cores=remote&coreupd=unlinked&upddialog=command'],
+  ['upd-wizard', 'tab=1&update=outdated&cores=remote&coreupd=wizard&upddialog=wizard'],
+  ['upd-tab', 'tab=1&update=outdated&cores=remote&coreupd=outdated&upddialog=tab'],
+  ['upd-core-confirm', 'tab=1&update=outdated&updmethod=app_image&coreupd=package&upddialog=core-confirm'],
+  ['upd-core-done', 'tab=1&update=outdated&updmethod=app_image&coreupd=package&upddialog=done'],
+  ['upd-link-failed', 'screen=core-failed&link=version_mismatch&cores=remote&update=outdated&coreupd=unlinked'],
+  ['upd-link-failed-command', 'screen=core-failed&link=version_mismatch&cores=remote&update=outdated&coreupd=unlinked&upddialog=command'],
+  ['upd-audit', 'view=audit&update=current'],
 ]
 // The pictures of the window in the README: branding/screenshot-<name>-{light,dark}.png is this view at 1280x800,
 // or, for the steps of the wizard, the part of it around the wizard (clip; height is the window's when 800 is too low),
@@ -1267,14 +1301,14 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-link-failed', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500, 'agent-title-sessions': 2600 }
 // Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT), and so are the
 // notifications over an open side panel.
-const DIALOG = /(^|&)(dialog|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|accessdialog|issuedialog|wsdialog|wsmove)=|(^|&)panel=.*&handover=|(^|&)targetdo=(link|place|scope|delete)/
+const DIALOG = /(^|&)(dialog|upddialog|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|accessdialog|issuedialog|wsdialog|wsmove)=|(^|&)panel=.*&handover=|(^|&)targetdo=(link|place|scope|delete)/
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -1372,7 +1406,7 @@ if (!args.includes('--no-shots')) {
         await sleep(400)
       }
       // The menu of cores opened from the status bar, with the keyboard, as Enter on its button opens it.
-      if (view === 'mc-menu' || view === 'mc-menu-sso') {
+      if (view === 'mc-menu' || view === 'mc-menu-sso' || view === 'upd-core-menu') {
         // A click without a pointer (detail 0) is how Enter on the button arrives: the keyboard goes into the menu.
         await evaluate(`(() => { const b = document.querySelector('[data-testid=core-indicator]'); b?.focus(); b?.click() })()`)
         await sleep(300)
@@ -5024,6 +5058,58 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`Boolean(document.activeElement.closest('.xterm'))`), 'and the keyboard is in the terminal of the agent', await active())
     await open(`tab=1&ws=tree&wsask=many&panel=sessions${extra}`)
     ok((await shown('session-connect-ask')) && (await evaluate(`document.querySelectorAll('[data-testid=connect-ask][data-place=panel] [data-testid=outside-host]').length`)) === 2, 'the sessions panel has the question with every host', '')
+  })
+  await group(mode, 'versions and updates', async (ok) => {
+    // The newest version is quiet text; nothing to press.
+    await open(`tab=1&update=current${extra}`)
+    await waitFor(`document.querySelector('[data-testid=update-window]')`)
+    ok((await evaluate(`document.querySelector('[data-testid=update-window]').tagName`)) === 'P', 'the newest version is text, not a button', '')
+    // An update: a button that opens the confirmation with the keyboard on Cancel; Escape cancels and gives it back.
+    await open(`tab=1&update=outdated${extra}`)
+    await waitFor(`document.querySelector('button[data-testid=update-window]')`)
+    ok(await evaluate(`/0\\.3\\.0/.test(document.querySelector('[data-testid=update-window]').textContent)`), 'the button names the new version', '')
+    await evaluate(`document.querySelector('[data-testid=update-window]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-dialog][data-step=confirm]')`)
+    await sleep(100)
+    ok((await active()) === 'update-cancel', 'the confirmation starts at Cancel', await active())
+    ok((await shown('update-local-core')) && (await shown('update-mismatch-list')) && (await shown('update-method')) && (await shown('update-elevation')), 'it says how, the rights, the local core and the cores that stop matching', '')
+    await key('Escape')
+    await sleep(200)
+    ok(!(await shown('update-dialog')) && (await active()) === 'update-window' && (await count('update_window_start')) === 0, 'Escape cancels, starts nothing and returns to the version', await active())
+    // Update: the progress, with the keyboard on its heading; Hide leaves it running and the bar says so.
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-ok]')`)
+    await key('Tab')
+    ok((await active()) === 'update-ok', 'Tab reaches Update', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-dialog][data-step=running]')`)
+    await sleep(100)
+    ok((await active()) === 'update-dialog-title' && (await count('update_window_start')) === 1, 'Update starts it once and the keyboard is on the progress heading', await active())
+    await key('Escape')
+    await sleep(200)
+    ok(!(await shown('update-dialog')) && (await evaluate(`document.querySelector('[data-testid=update-window]')?.dataset.state`)) === 'running', 'Escape hides it; the bar shows the update running', '')
+    ok((await active()) === 'update-window', 'and the keyboard is back on it', await active())
+    // A core of another version: its update in the menu of cores, the command to copy with Copy at hand.
+    await open(`tab=1&update=outdated&cores=remote&coreupd=unlinked${extra}`)
+    await waitFor(`document.querySelector('[data-testid=update-core]')`)
+    await evaluate(`document.querySelector('[data-testid=core-indicator]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    await key('End')
+    await key('ArrowUp')
+    ok((await active()) === 'core-menu-update', 'the menu of cores has the core\'s update above Manage cores', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-command-dialog]')`)
+    await sleep(150)
+    ok((await active()) === 'copy-command', 'the command dialog starts at Copy', await active())
+    await key('Escape')
+    await sleep(200)
+    ok(!(await shown('update-command-dialog')) && (await active()) === 'core-indicator', 'Escape closes it and returns to the core', await active())
+    // A linked core: the command typed into a new tab on it, and a note says what to do.
+    await open(`tab=1&update=outdated&cores=remote&coreupd=outdated&upddialog=tab${extra}`)
+    await waitFor(`document.querySelector('[data-testid=toast-update-tab]')`)
+    ok(await evaluate(`window.__preview.calls.some((c) => c.cmd === 'terminal_open')`), 'a terminal tab opens on the core, with a note', '')
   })
   await group(mode, 'the compact window', async (ok) => {
     await setup({ width: 800, height: 600 })

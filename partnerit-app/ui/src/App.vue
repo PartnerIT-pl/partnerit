@@ -29,6 +29,8 @@ import SshLinkNotice from './components/SshLinkNotice.vue'
 import SshLinkPromptDialog from './components/SshLinkPromptDialog.vue'
 import { initSshLink } from './ssh-link'
 import TerminalWorkspace from './components/TerminalWorkspace.vue'
+import UpdateDialogs from './components/UpdateDialogs.vue'
+import { initUpdates } from './update-state'
 import LoadingState from './components/ui/LoadingState.vue'
 import Icon from './components/ui/Icon.vue'
 import BrandLockup from './components/ui/BrandLockup.vue'
@@ -69,6 +71,8 @@ onMounted(async () => {
     // ssh's questions for a link over SSH come while the window starts: they are listened to first.
     await initSshLink()
     await initAppState()
+    // The window's version against the newest release (one check per start, update-state.ts); never stops the window.
+    void initUpdates().catch(() => {})
     // The list of cores is shown in the settings and the status bar; a window that cannot read it still works.
     await initCores().catch(() => {})
     await initServices()
@@ -202,6 +206,8 @@ watch(
   <WebPromptDialog v-if="app.state?.screen === 'workspace'" />
   <!-- The settings open from the workspace (the Menu of the top bar and the work mode in the status bar) and from the login screen. -->
   <SettingsDialog v-if="ui.settingsOpen && app.state" @close="ui.settingsOpen = false" />
+  <!-- The dialogs of an update: opened from the status bar and from the screen of a failed link (UpdateDialogs.vue). -->
+  <UpdateDialogs v-if="app.state" />
   <!-- The two live regions exist from the start, so what is put in them later is announced (notify.ts). -->
   <div class="visually-hidden" aria-live="polite" data-testid="live-polite">{{ live.polite }}</div>
   <div class="visually-hidden" aria-live="assertive" data-testid="live-assertive">{{ live.assertive }}</div>

@@ -1124,7 +1124,9 @@
       "workspace_connect_answered": "Connection outside the workspace: answer",
       "host_question_answered": "Answered whether a machine is a known host",
       "hosts_moved": "Hosts moved to another system",
-      "host_address_split": "Address made a separate host"
+      "host_address_split": "Address made a separate host",
+      "app_update_started": "PartnerIT update started",
+      "app_update_failed": "PartnerIT update failed"
     },
     "route": {
       "tool_result": "result of a tool",
@@ -1173,7 +1175,9 @@
       "clusterPlacedWhole": "System {system}, the whole cluster",
       "scopeExtended": "System {system}, added namespaces: {namespaces}",
       "accountLinked": "Profile {profile}, region {region}",
-      "collected": "Collectors run: {run}, failed: {failed}. New facts: {added}"
+      "collected": "Collectors run: {run}, failed: {failed}. New facts: {added}",
+      "appUpdate": "From {from} to {to} · {method}",
+      "appUpdateFailed": "From {from} to {to} · {method} · {reason}"
     },
     "copy": "Copy JSON",
     "copied": "Copied",
@@ -4600,6 +4604,176 @@
       "id_taken": "An identifier that one of these issues would get is already used there. Choose another target.",
       "same_system": "The hosts are already in this system. Choose another one.",
       "host_not_in_system": "One of the hosts is no longer in this system. Close this window and choose again."
+    }
+  },
+  "updates": {
+    "bar": {
+      "name": "PartnerIT",
+      "checking": "checking for updates",
+      "checkingTip": "PartnerIT asks GitHub for the newest release once per start.",
+      "current": "the newest version",
+      "newer": "newer than the release {latest}",
+      "unknown": "update not checked",
+      "unknownTip": "GitHub did not answer at start. The window checks again at its next start.",
+      "off": "development build",
+      "offTip": "A development build does not check for updates.",
+      "update": "Update to {latest}",
+      "outdatedTip": "PartnerIT {version} is installed; {latest} is the newest release.",
+      "running": "Updating to {to}",
+      "runningTip": "The update runs. Open it to see its progress."
+    },
+    "core": {
+      "current": "Version {version}, the newest",
+      "checking": "Checking the core’s version",
+      "noVersion": "Version not known",
+      "outdated": "Version {version}; {target} is the newest. Update it from this menu",
+      "withWindow": "Version {version}; updated to {latest} together with the window",
+      "mismatch": "Version {version}, not compatible with this window ({window})",
+      "newer": "Version {version}, newer than the release {latest}",
+      "unknown": "Version {version}",
+      "update": "Update the core to {target}…",
+      "releasePage": "Open the release page"
+    },
+    "run": {
+      "confirmTitle": "Update PartnerIT to {to}?",
+      "confirmCoreTitle": "Update the core on this computer to {to}?",
+      "runningTitle": "Updating PartnerIT to {to}",
+      "runningCoreTitle": "Updating the core on this computer to {to}",
+      "doneTitle": "The core on this computer runs {to}",
+      "failedTitle": "PartnerIT was not updated",
+      "failedCoreTitle": "The core was not updated",
+      "blockedTitle": "PartnerIT {to} is available",
+      "scroll": "What the update does",
+      "version": "Version",
+      "toWord": "to",
+      "how": "How",
+      "rights": "Rights",
+      "localCore": "The PartnerIT core on this computer is updated too: its terminals and agents end.",
+      "localCoreAlone": "Its terminals and agents end, and it starts again in the new version.",
+      "restarts": "The window then closes and starts again in version {to}.",
+      "mismatchTitle": "These cores will no longer be compatible with the window",
+      "mismatchText": "The window links only a compatible core. After the update, select each core in the status bar to update it to {to}.",
+      "mismatchVersion": "version {version}",
+      "ok": "Update to {to}",
+      "okTerminal": "Open the command in a tab",
+      "cancel": "Cancel",
+      "hide": "Hide",
+      "close": "Close",
+      "retry": "Try again",
+      "loading": "Reading what the update does…",
+      "starting": "Starting the update…",
+      "keepWorking": "You can keep working. The window restarts at the end.",
+      "keepWorkingCore": "You can keep working in the tabs of other cores."
+    },
+    "method": {
+      "installer": "The window downloads the release’s Windows installer, checks its checksum and runs it.",
+      "package": "The system’s package manager installs the new packages from the PartnerIT repository.",
+      "package_file": "The window downloads the release’s packages and checks their checksums; the system’s package manager installs them.",
+      "app_image": "The window downloads the new AppImage, checks it and puts it in place of this one.",
+      "terminal": "A terminal tab opens on this computer with the update command typed. You check it and press Enter.",
+      "manual": "The window cannot update this installation."
+    },
+    "methodShort": {
+      "installer": "Windows installer",
+      "package": "package manager",
+      "package_file": "package files",
+      "app_image": "AppImage",
+      "terminal": "command in a terminal",
+      "with_window": "with the window",
+      "wizard": "core installer",
+      "manual": "by hand"
+    },
+    "elevation": {
+      "uac": "Windows asks for permission (UAC): PartnerIT is installed outside your account’s folder.",
+      "polkit": "The system asks for an administrator’s password in its own window.",
+      "sudo": "sudo asks for your password in the tab.",
+      "none": "No password is needed.",
+      "noneInstaller": "No password is needed: PartnerIT is installed in your account’s folder."
+    },
+    "phase": {
+      "downloading": "Download",
+      "installing": "Install",
+      "restarting": "Restart",
+      "downloadingFile": "Downloading",
+      "downloadingText": "Downloading the update from GitHub…",
+      "bytes": "{done} of {total} MB",
+      "bytesSoFar": "{done} MB",
+      "installingText": "Installing the update…",
+      "replacingText": "Putting the new AppImage in place…",
+      "asks": {
+        "polkit": "The system’s password window may open over this one.",
+        "uac": "Windows may ask for permission (UAC)."
+      },
+      "restartingText": "The window closes now and starts again in version {to}.",
+      "doneText": "Its terminals and agents can be started again."
+    },
+    "failure": {
+      "update_check_unknown": "The newest version is not known: GitHub did not answer when the window started. Start the window again to check again.",
+      "update_not_needed": "This is already the newest version.",
+      "update_unavailable": "The window cannot update this installation. Install the new version from the release page.",
+      "update_busy": "Another update is running. Wait until it ends.",
+      "update_no_asset": "The release has no file for this system and architecture.",
+      "update_download_failed": "The download from GitHub failed. Check the connection and try again.",
+      "update_checksum_mismatch": "The downloaded file does not match the release’s checksum, so it was not installed. Try again later.",
+      "update_cancelled": "The password window was closed. Nothing was changed.",
+      "update_not_authorized": "The system did not grant administrator rights. Nothing was changed.",
+      "update_install_failed": "The installation failed. The technical details say why.",
+      "appimage_not_writable": "Your account cannot write to the AppImage’s folder, so the file cannot be replaced. Nothing was changed.",
+      "failed": "The window did not answer the update. Try again.",
+      "other": "The update failed ({code}).",
+      "instead": "Run this command in a terminal instead:",
+      "details": "Technical details",
+      "update_signature_missing": "This release has no signature for its file list, so the download cannot be checked. Try again later or update by hand.",
+      "update_signature_invalid": "The release’s file list is not signed with the PartnerIT key. The update was stopped."
+    },
+    "failureShort": {
+      "update_download_failed": "download failed",
+      "update_checksum_mismatch": "checksum does not match",
+      "update_cancelled": "password window closed",
+      "update_not_authorized": "rights not granted",
+      "update_install_failed": "installation failed",
+      "update_no_asset": "no file for this system",
+      "appimage_not_writable": "AppImage folder not writable",
+      "update_signature_missing": "file list not signed",
+      "update_signature_invalid": "file list signature not valid"
+    },
+    "blocked": {
+      "appimage_not_writable": "Your account cannot write to the folder of this AppImage, so the window cannot replace it with {to}. Download the new AppImage from the release page.",
+      "no_release_file": "The release {to} has no file for this installation yet. Install it from the release page, or try again at the next start.",
+      "manual": "The window cannot update this installation: it was built from source, installed from another package source, or runs on macOS. Install {to} from the release page."
+    },
+    "releasePage": "Open the release page",
+    "command": {
+      "title": "Update the core on {host}",
+      "titleLocal": "Update PartnerIT on this computer",
+      "where": "Run this command on {host}, as an account that may use sudo; sudo asks for the password there. The window does not run it.",
+      "whereLocal": "Run this command in a terminal on this computer; sudo asks for your password there.",
+      "relink": "The window links the core again once its version is compatible with the window’s."
+    },
+    "tab": {
+      "title": "The update command is typed in a new tab on {host}",
+      "titleLocal": "The update command is typed in a new tab",
+      "text": "Check it and press Enter. sudo asks for the password in the tab."
+    },
+    "toast": {
+      "failedWindow": "PartnerIT was not updated",
+      "failedCore": "The core on this computer was not updated",
+      "doneCore": "The core on this computer is updated",
+      "show": "Show"
+    },
+    "wizard": {
+      "title": "Update the core on {host}",
+      "text": "This core was installed by PartnerIT’s core installer, which also updates it to {to}.",
+      "how": "In the list of cores choose Add a core, with the same computer and account. The installer finds the older core and installs the new version over it.",
+      "open": "Open the list of cores"
+    },
+    "failed": {
+      "window": "This window",
+      "core": "The core",
+      "newest": "{latest} is available",
+      "unknownVersion": "not known",
+      "updateWindow": "Update this window to {latest}…",
+      "updateCore": "Update the core…"
     }
   }
 }

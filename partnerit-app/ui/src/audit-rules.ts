@@ -46,6 +46,7 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
     case 'ssh_forward_failed':
     case 'tools_start_failed':
     case 'web_crashed':
+    case 'app_update_failed':
       return 'failed'
     case 'rdp_worker': {
       const w = str(d.what)

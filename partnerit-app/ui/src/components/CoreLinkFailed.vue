@@ -12,10 +12,13 @@
 //   - "Pair again…" for a WSS core whose certificate is not the pinned one or whose key it no longer accepts: the
 //     registration starts on the WSS step with the core's address typed (CoreAddDialog.vue);
 //   - "Cores and settings…": the settings, opened at the list of cores (use another core, add or remove one, or change
-//     the work mode, which is what `core_other_mode` asks for).
+//     the work mode, which is what `core_other_mode` asks for);
+//   - for a core whose version is not compatible (`version_mismatch`, job-q59c): the versions of both, "Update this window to
+//     <version>…" when a newer release exists, and "Update the core…" when the core can be updated (its command to copy,
+//     the core wizard, or the local core's package update): the update dialogs of UpdateDialogs.vue.
 // The screen opens with the keyboard on its heading, as a view that has just opened does; the reason is in the same
 // region, so it is read next.
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreLinkState } from '../api'
 import { activeCore, coreAddress, coreErrorText, coreLabel, LINK_ENDED, linkReasonOf, transportText } from '../cores'
@@ -24,6 +27,7 @@ import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
 import BrandLockup from './ui/BrandLockup.vue'
 import Icon from './ui/Icon.vue'
+import { coreActionable, openCoreUpdate, openWindowUpdate, refreshCore, updates, windowState } from '../update-state'
 
 const { t, te } = useI18n()
 /** The link failures a new pairing of a WSS core repairs. */
@@ -51,6 +55,19 @@ const problem = ref<string | null>(null)
 const pairing = ref(false)
 
 onMounted(() => heading.value?.focus())
+
+// A core whose version is not compatible: what each side runs, and the updates that make them compatible.
+const mismatch = computed(() => failed.value.code === 'version_mismatch')
+watch(
+  () => [mismatch.value, core.value?.id, updates.status?.check] as const,
+  ([on, id]) => {
+    if (on && id && updates.status) void refreshCore(id)
+  },
+  { immediate: true },
+)
+const corePart = computed(() => (core.value ? updates.cores[core.value.id] : undefined))
+const windowOutdated = computed(() => mismatch.value && windowState() === 'outdated')
+const coreUpdatable = computed(() => mismatch.value && coreActionable(core.value?.id) && corePart.value?.method !== 'manual')
 
 async function retry(): Promise<void> {
   if (retrying.value) return
@@ -93,6 +110,12 @@ function openCores(): void {
           <p v-if="advice">{{ advice }}</p>
         </div>
       </div>
+      <dl v-if="mismatch && updates.status" class="facts core-failed-facts" data-testid="core-failed-versions">
+        <dt>{{ t('updates.failed.window') }}</dt>
+        <dd data-testid="core-failed-window-version">{{ updates.status.window.version }}<template v-if="windowOutdated"> · {{ t('updates.failed.newest', { latest: updates.status.latest }) }}</template></dd>
+        <dt>{{ t('updates.failed.core') }}</dt>
+        <dd data-testid="core-failed-core-version">{{ corePart?.version ?? t('updates.failed.unknownVersion') }}</dd>
+      </dl>
       <details v-if="failed.detail && !failed.taken_over" class="tools-failed-details" data-testid="core-failed-details">
         <summary>{{ t('cores.failed.details') }}</summary>
         <code class="tools-failed-detail">{{ failed.code }}: {{ failed.detail }}</code>
@@ -104,6 +127,12 @@ function openCores(): void {
         </button>
         <button type="button" :class="['btn', repairable ? '' : 'btn-primary']" :aria-disabled="retrying" data-testid="core-failed-retry" @click="retry">
           <Icon name="refresh" />{{ retrying ? t('cores.failed.retrying') : takenOver ? t('cores.failed.takeBack') : t('cores.failed.retry') }}
+        </button>
+        <button v-if="windowOutdated" type="button" class="btn" aria-haspopup="dialog" data-testid="core-failed-update-window" @click="openWindowUpdate">
+          <Icon name="arrowUp" />{{ t('updates.failed.updateWindow', { latest: updates.status?.latest }) }}
+        </button>
+        <button v-if="coreUpdatable" type="button" class="btn" aria-haspopup="dialog" data-testid="core-failed-update-core" @click="openCoreUpdate(corePart!)">
+          <Icon name="arrowUp" />{{ t('updates.failed.updateCore') }}
         </button>
         <button type="button" class="btn" aria-haspopup="dialog" data-testid="core-failed-cores" @click="openCores">
           <Icon name="sliders" />{{ t('cores.failed.cores') }}

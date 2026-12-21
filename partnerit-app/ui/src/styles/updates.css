@@ -1,0 +1,164 @@
+/* ---- versions and updates (job-q59c): the window's version at the start of the status bar, the core's update mark,
+   and the update dialogs (UpdateDialogs.vue) */
+
+/* The window's version: quiet text, cut before anything else of the bar gives way (the start of the bar has only the
+   room the end leaves). */
+.statusbar-start > .update-indicator {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+
+/* One line of inline content, so that a bar short of room ends it in an ellipsis (a small window at 200 % text leaves the
+   start of the bar no room at all; the version is then gone, not covered). */
+.status-text.update-indicator {
+  display: block;
+  /* Margins, not padding: with no room the box is empty, and nothing of the icon shows in a padding. */
+  margin-inline: var(--space-2);
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-text.update-indicator > .icon {
+  margin-inline-end: var(--space-1);
+  vertical-align: -0.125em;
+}
+
+/* An update to press keeps its room: the end of the bar gives way instead (the core's name is cut first there). */
+.statusbar-start:has(> .status-item.update-indicator) {
+  flex: none;
+}
+
+/* An update exists: the accent colour, calm (no fill, no badge); the button keeps its full words where there is room. */
+.status-item[data-tone='accent'] {
+  color: var(--accent);
+}
+
+.statusbar-start > .status-item.update-indicator {
+  flex: none;
+}
+
+.update-indicator > .update-short {
+  display: none;
+}
+
+/* A compact window (as the labels of the status items, components.css): the product's name and the state's words give
+   way; the button keeps its arrow and the new version, and says all of it to assistive technology. */
+@media (max-width: 70em) {
+  .update-indicator .update-name,
+  .update-indicator .update-words,
+  .update-indicator > .update-long {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .update-indicator > .update-short {
+    display: inline;
+  }
+}
+
+/* The smallest window at a large text: the button keeps its arrow alone (its name is read out), so the rest of the bar
+   keeps its words. */
+@media (max-width: 30em) {
+  .update-indicator > .update-short {
+    display: none;
+  }
+}
+
+/* The core needs an update of its own: an arrow in its button, before the chevron. */
+.core-indicator > .core-indicator-update {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+}
+
+.core-indicator[data-tone] > .core-indicator-update {
+  color: inherit;
+}
+
+/* ---- the dialogs */
+
+.update-dialog .facts dd {
+  overflow-wrap: anywhere;
+}
+
+.update-mismatch {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.update-mismatch h3 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+}
+
+.update-mismatch p {
+  margin: 0;
+}
+
+.update-mismatch-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: var(--space-4);
+}
+
+.update-mismatch-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+}
+
+.update-mismatch-name {
+  font-weight: var(--weight-strong);
+}
+
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.update-progress p {
+  margin: 0;
+}
+
+.update-download {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.update-progress > .transfer-bar {
+  flex: none;
+  inline-size: 100%;
+  max-inline-size: none;
+}
+
+.update-instead {
+  gap: var(--space-1);
+}
+
+.update-instead p {
+  margin: 0;
+}
+
+/* A compact window: the work mode has no account name left to cut (views.css hides it), so it keeps the room its words
+   need and the core's name, which is cut with an ellipsis, gives way instead. Without this the mode's words ran under
+   the next item at a large text (measured at 800 x 600 and 200 %: 163 px of words in a 146 px box), and the version's
+   arrow beside the core made it worse. */
+@media (max-width: 70em) {
+  .statusbar-end > .mode-indicator {
+    min-inline-size: auto;
+  }
+}

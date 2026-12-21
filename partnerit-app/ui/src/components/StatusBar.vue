@@ -16,7 +16,18 @@
 // opens the settings at the list of cores. When the link to another core was lost, the button says it too, with the
 // warning icon: its tabs show old pictures and its questions do not arrive, whichever core is in use.
 // The menu opens over the bar; the menu itself and its keyboard are MenuButton.vue's.
-import { computed, ref } from 'vue'
+//
+// Versions (job-q59c; the state is update-state.ts', the dialogs UpdateDialogs.vue's). The window's version stands at the
+// start of the bar, which is otherwise empty: quiet text while it is the newest release, the state in words while the
+// one check of this start runs, when it could not be made, or when this build is newer than the release; a button in
+// the accent colour, "Update to <version>", when a newer release exists; and, while an update runs, a button with its
+// progress that opens it again. In a compact window the words give way first and the button keeps its arrow and the new
+// version. The selected core's version is in its button's tooltip: a linked core is compatible with the window, and
+// its version is mostly the window's, so repeating it on the bar would say little. When the core needs an update of its
+// own (an older release, or a version not compatible with the window, so it does not link), its button shows an arrow, and its menu has
+// "Update the core to <version>…" above "Manage cores". A local core that the window's update covers says so in the
+// tooltip and has no item of its own.
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow } from '../api'
 import { activeCore, coreErrorText, coreLabel, coreShortName, cores, delegationOf, delegationTone, linkShort, linkTone, namedText } from '../cores'
@@ -28,6 +39,8 @@ import { accountCore, accountName, accountRoles } from '../account-text'
 import { app } from '../state'
 import Icon, { type IconName } from './ui/Icon.vue'
 import MenuButton from './ui/MenuButton.vue'
+import { coreActionable, coreState, openCoreUpdate, openWindowUpdate, refreshCore, running, updates, windowState } from '../update-state'
+import type { Badge } from '../updates'
 
 const { t, te } = useI18n()
 const state = computed(() => app.state!)
@@ -61,7 +74,7 @@ const rows = computed(() => cores.view?.cores ?? [])
 const DELIBERATE = ['core_link_taken_over', 'core_link_stopped']
 const othersDown = computed(() => rows.value.filter((row) => !row.active && row.link?.state === 'failed' && !DELIBERATE.includes(row.link.code)))
 const indicatorTip = computed(() =>
-  [t('cores.indicator.tip'), ...othersDown.value.map((row) => `${coreShortName(t, row)}: ${linkShort(t, row.link)}`)].join('\n'),
+  [t('cores.indicator.tip'), coreVersionTip.value, ...othersDown.value.map((row) => `${coreShortName(t, row)}: ${linkShort(t, row.link)}`)].filter(Boolean).join('\n'),
 )
 /** A row's link in words; the active core's from the application's state, which says it first. */
 const rowLink = (row: CoreRow) => (row.active ? state.value.core : row.link)
@@ -100,6 +113,67 @@ const modeTip = computed(() => {
   return lines.filter(Boolean).join('\n')
 })
 
+// ---- versions
+
+const win = computed(() => windowState())
+const winVersion = computed(() => updates.status?.window.version ?? '')
+const latest = computed(() => updates.status?.latest ?? '')
+const busy = computed(() => running())
+const WIN_ICON: Record<Badge, IconName> = { checking: 'refresh', current: 'check', outdated: 'arrowUp', newer: 'info', unknown: 'circle', mismatch: 'alert' }
+/** The state in words; for the newest version it is read out but not shown (the quiet case). */
+const winWords = computed(() => {
+  const s = updates.status
+  if (!s || !win.value) return ''
+  if (win.value === 'unknown') return t(s.check === 'off' ? 'updates.bar.off' : 'updates.bar.unknown')
+  return t(`updates.bar.${win.value}`, { latest: latest.value })
+})
+const winTip = computed(() => {
+  const s = updates.status
+  if (!s || !win.value) return ''
+  if (busy.value) return t('updates.bar.runningTip', { to: latest.value })
+  if (win.value === 'outdated') return t('updates.bar.outdatedTip', { version: winVersion.value, latest: latest.value })
+  if (win.value === 'unknown') return t(s.check === 'off' ? 'updates.bar.offTip' : 'updates.bar.unknownTip')
+  if (win.value === 'checking') return t('updates.bar.checkingTip')
+  return ''
+})
+/** The share downloaded, while the window downloads and knows the size. */
+const percent = computed(() => {
+  const p = updates.progress
+  return p?.phase === 'downloading' && p.total && typeof p.bytes === 'number' ? Math.min(100, Math.round((p.bytes / p.total) * 100)) : null
+})
+
+// The selected core: its status is asked when it changes, when its link changes and when the check answers.
+watch(
+  () => [core.value?.id, state.value.core?.state, updates.status?.check, updates.status?.latest] as const,
+  ([id]) => {
+    if (id && updates.status) void refreshCore(id)
+  },
+  { immediate: true },
+)
+const corePart = computed(() => (core.value ? updates.cores[core.value.id] : undefined))
+const coreVersionState = computed(() => coreState(core.value?.id))
+const coreNeeds = computed(() => coreActionable(core.value?.id))
+const coreVersionTip = computed(() => {
+  const part = corePart.value
+  const st = coreVersionState.value
+  if (!st) return ''
+  const version = part?.version
+  if (!version) return st === 'checking' ? t('updates.core.checking') : t('updates.core.noVersion')
+  const n = { version, latest: latest.value, window: winVersion.value, target: part?.target ?? latest.value }
+  if (st === 'outdated' && part?.method === 'with_window') return t('updates.core.withWindow', n)
+  return t(`updates.core.${st}`, n)
+})
+const coreUpdateLabel = computed(() => {
+  const part = corePart.value
+  if (part?.method === 'manual') return t('updates.core.releasePage')
+  return t('updates.core.update', { target: part?.target ?? latest.value })
+})
+
+function updateCore(): void {
+  menu.value?.close()
+  if (corePart.value) openCoreUpdate(corePart.value)
+}
+
 function openSettings(): void {
   ui.settingsSection = null
   ui.settingsOpen = true
@@ -119,6 +193,31 @@ function openCores(): void {
       <p v-if="status" class="status-text" data-tone="warning" role="status">
         <Icon name="alert" /><span class="truncate" data-testid="status">{{ status }}</span>
       </p>
+      <!-- The window's version: a button while there is something to do (an update, or one that runs), text otherwise. -->
+      <button
+        v-if="win === 'outdated' || busy"
+        v-tip="winTip"
+        type="button"
+        class="btn status-item update-indicator"
+        data-tone="accent"
+        data-testid="update-window"
+        :data-state="busy ? 'running' : win"
+        :data-version="winVersion"
+        :data-latest="latest"
+        aria-haspopup="dialog"
+        @click="openWindowUpdate"
+      >
+        <Icon :name="busy ? 'refresh' : 'arrowUp'" />
+        <span class="update-long">{{ busy ? t('updates.bar.running', { to: latest }) : t('updates.bar.update', { latest }) }}<template v-if="busy && percent !== null"> · {{ percent }} %</template></span>
+        <span class="update-short" aria-hidden="true">{{ busy && percent !== null ? `${percent} %` : latest }}</span>
+      </button>
+      <p v-else-if="win" v-tip="winTip" class="status-text update-indicator" data-testid="update-window" :data-state="win" :data-version="winVersion" :data-latest="latest || undefined">
+        <Icon :name="WIN_ICON[win]" />
+        <span class="update-text">
+          <span class="update-name">{{ `${t('updates.bar.name')} ` }}</span><span data-testid="update-window-version">{{ winVersion }}</span>
+          <span :class="win === 'current' ? 'visually-hidden' : 'update-words'" data-testid="update-window-words"> · {{ winWords }}</span>
+        </span>
+      </p>
     </div>
     <div class="statusbar-end">
       <MenuButton
@@ -130,7 +229,7 @@ function openCores(): void {
         button-id="core-indicator"
         button-class="btn status-item core-indicator"
         button-testid="core-indicator"
-        :button-attrs="{ 'data-tone': coreTone ?? (othersDown.length ? 'warning' : undefined), 'data-core': core.id, 'data-state': state.core?.state }"
+        :button-attrs="{ 'data-tone': coreTone ?? (othersDown.length ? 'warning' : undefined), 'data-core': core.id, 'data-state': state.core?.state, 'data-version-state': coreVersionState ?? undefined }"
         menu-id="core-menu"
         menu-class="core-menu"
         menu-testid="core-menu"
@@ -140,6 +239,9 @@ function openCores(): void {
           <span class="status-label">{{ t('cores.indicator.label') }}:</span>
           <span class="truncate core-indicator-name" data-testid="core-indicator-name">{{ coreLabel(t, core) }}</span>
           <span v-if="state.core?.state !== 'linked'" data-testid="core-indicator-state"> · {{ linkShort(t, state.core) }}</span>
+          <span v-if="coreNeeds" class="core-indicator-update" data-testid="update-core" :data-state="coreVersionState">
+            <Icon name="arrowUp" /><span class="visually-hidden">{{ coreVersionTip }}</span>
+          </span>
           <span v-if="othersDown.length" class="core-others-down" data-testid="core-others-down" :data-count="othersDown.length">
             · <Icon name="alert" />{{ othersDown.length === 1 ? t('cores.indicator.otherDown', { core: coreShortName(t, othersDown[0]) }) : t('cores.indicator.othersDown', { n: othersDown.length }) }}
           </span>
@@ -172,6 +274,20 @@ function openCores(): void {
           </button>
         </div>
         <hr aria-hidden="true" class="menu-rule" />
+        <button
+          v-if="coreNeeds"
+          type="button"
+          class="menu-item"
+          data-menu-item
+          role="menuitem"
+          :aria-haspopup="corePart?.method === 'manual' ? undefined : 'dialog'"
+          data-testid="core-menu-update"
+          :data-method="corePart?.method"
+          @click="updateCore"
+        >
+          <Icon :name="corePart?.method === 'manual' ? 'globe' : 'arrowUp'" />
+          <span>{{ coreUpdateLabel }}</span>
+        </button>
         <button
           type="button"
           class="menu-item"

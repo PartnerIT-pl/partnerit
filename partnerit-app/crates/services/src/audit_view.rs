@@ -180,7 +180,7 @@ pub fn outcome_of(kind: &str, data: &Value) -> Option<&'static str> {
             }
         }
         "ssh_command_result" | "rdp_exec_result" => data.get("exit_code").and_then(Value::as_i64).map(|c| if c == 0 { "ok" } else { "failed" }),
-        "ssh_connect_failed" | "ticket_renewal_failed" | "rdp_connect_failed" | "vnc_connect_failed" | "rdp_exec_timeout" | "ssh_forward_failed" | "tools_start_failed" | "web_crashed" => Some("failed"),
+        "ssh_connect_failed" | "ticket_renewal_failed" | "rdp_connect_failed" | "vnc_connect_failed" | "rdp_exec_timeout" | "ssh_forward_failed" | "tools_start_failed" | "web_crashed" | "app_update_failed" => Some("failed"),
         // The PowerShell worker: a start that failed or showed no heartbeat, and one that runs; `start` and `stop` are
         // steps without an outcome of their own (job-10b).
         "rdp_worker" => match str_field(data, "what") {

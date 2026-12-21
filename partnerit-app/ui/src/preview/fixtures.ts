@@ -387,6 +387,9 @@ const AGENT_RECORDS: Record<number, { kind: string; data: Record<string, unknown
   153: { kind: 'agent_launch_warnings', data: { cli: 'claude', warnings: LAUNCH_WARNINGS } },
   143: { kind: 'system_workspace_changed', data: { name: 'Shop', before: null, before_name: null, after: 'ws-demo', after_name: 'Production' } },
   155: { kind: 'agent_stopped', data: { cli: 'claude', guarded: true, ended_by: 'tab_closed', reason: 'killed', exit_code: null, signal: 9 } },
+  // An update of the window that failed, and the one that then started (job-q59c, `core_update_record`).
+  135: { kind: 'app_update_failed', data: { from: '0.2.9', to: '0.3.0', method: 'package_file', detail: 'update_download_failed: connection reset by peer' } },
+  134: { kind: 'app_update_started', data: { from: '0.2.9', to: '0.3.0', method: 'package_file' } },
 }
 
 /** Records of kinds that the first ten do not show, with the data the application writes for them (the sources of the kinds

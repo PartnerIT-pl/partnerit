@@ -1,0 +1,339 @@
+<script setup lang="ts">
+// The dialogs of an update (job-q59c; the state and the flows are in update-state.ts). App.vue mounts this once, so the
+// status bar of the workspace and the screen of a failed link open the same dialogs. One dialog at a time
+// (ui-components/dialog):
+//
+//   - The run of an update. Its confirmation says, before anything happens: the step from one version to the other;
+//     how it is done, in words (the Windows installer, the package manager, the release's package files, the AppImage
+//     replaced, or a command in a terminal tab); what will ask for rights (UAC, polkit's password window, sudo in the
+//     tab); that the local core is updated too and its terminals and agents end (a warning: it cannot be undone); that
+//     the window closes and starts again; and the linked cores that will no longer be compatible with the window, by name
+//     and host with their version (the window links only a compatible core). Cancel has the keyboard (the safe answer, ux-guide section 2) and Escape is Cancel; Update is
+//     the primary button. Then the progress, as the window reports it: the steps (download, install, restart) with the
+//     current one marked, the file with the bytes so far and the size, and a "Hide" that leaves the update running (the
+//     status bar shows it, and opens this again). A failure says what happened and what to do in words by its code,
+//     offers the terminal command the window names instead, keeps the window's English detail folded, and offers Try
+//     again where trying again can help. An update the window cannot carry out says why and leads to the release page.
+//   - A command to copy: an update of a core whose link is down (not compatible), or a terminal update with no core to open a tab on.
+//     It names the computer it is for and says that sudo asks there; the window runs nothing.
+//   - The core wizard's offer, for a core the wizard installed: where to start it.
+//
+// Every step change puts the keyboard on the dialog's heading, so the new content is read from its start and the
+// button that was pressed (gone with its step) does not drop the focus to the page; the confirmation puts it on Cancel.
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { coreAddress, coreLabel, cores } from '../cores'
+import { ui } from '../panels'
+import { answerConfirm, closeDialog, openReleasePage, retry, updates, updateTexts, type RunDialog } from '../update-state'
+import type { Mismatch } from '../updates'
+import CopyCommand from './ui/CopyCommand.vue'
+import Icon, { type IconName } from './ui/Icon.vue'
+import LoadingState from './ui/LoadingState.vue'
+import ModalDialog from './ui/ModalDialog.vue'
+import ScrollArea from './ui/ScrollArea.vue'
+import StepTrail from './ui/StepTrail.vue'
+
+const { t, te, n } = useI18n()
+
+// The notifications are raised in update-state.ts, which has no translations of its own.
+onMounted(() => {
+  updateTexts.tabTitle = (core) => (core && core !== 'local' ? t('updates.tab.title', { host: hostOf(core) }) : t('updates.tab.titleLocal'))
+  updateTexts.tabText = t('updates.tab.text')
+  updateTexts.failedTitle = (target) => t(target === 'window' ? 'updates.toast.failedWindow' : 'updates.toast.failedCore')
+  updateTexts.doneTitle = t('updates.toast.doneCore')
+  updateTexts.show = t('updates.toast.show')
+})
+
+const run = computed(() => (updates.dialog?.kind === 'run' ? updates.dialog : null))
+const command = computed(() => (updates.dialog?.kind === 'command' ? updates.dialog : null))
+const wizard = computed(() => (updates.dialog?.kind === 'wizard' ? updates.dialog : null))
+
+const heading = ref<HTMLElement | null>(null)
+const runBody = ref<HTMLElement | null>(null)
+watch(
+  () => run.value?.step,
+  async (step, before) => {
+    if (!step || !before || step === before) return
+    await nextTick()
+    // The confirmation, after its plan was read: the safe answer has the keyboard, as when it opens at once.
+    if (step === 'confirm') runBody.value?.querySelector<HTMLButtonElement>('[data-testid=update-cancel]')?.focus()
+    else heading.value?.focus()
+  },
+)
+
+/** A core's name for a sentence: its own name and, for one on another computer, the host. */
+function hostOf(core: string | null): string {
+  if (!core || core === 'local') return t('cores.local.name')
+  const row = cores.view?.cores.find((c) => c.id === core)
+  if (!row) return core
+  return row.host ?? row.destination ?? coreLabel(t, row)
+}
+
+/** A core of the list of those that will stop matching: its name, and where it is when that says more. */
+function mismatchName(m: Mismatch): string {
+  if (m.transport === 'local') return t('cores.local.name')
+  return m.name || m.host || m.core
+}
+function mismatchWhere(m: Mismatch): string | null {
+  if (m.transport === 'local' || !m.host || m.host === m.name) return null
+  const row = cores.view?.cores.find((c) => c.id === m.core)
+  return (row && coreAddress(row)) || m.host
+}
+
+// ---- the run
+
+const isCore = computed(() => run.value?.target === 'local_core')
+const failure = computed(() => run.value?.failure ?? null)
+
+const title = computed(() => {
+  const d = run.value
+  if (!d) return ''
+  const to = d.to ?? '?'
+  switch (d.step) {
+    case 'blocked':
+      return t('updates.run.blockedTitle', { to })
+    case 'failed':
+      return t(isCore.value ? 'updates.run.failedCoreTitle' : 'updates.run.failedTitle')
+    case 'done':
+      return t('updates.run.doneTitle', { to })
+    case 'running':
+    case 'starting':
+      return t(isCore.value ? 'updates.run.runningCoreTitle' : 'updates.run.runningTitle', { to })
+    default:
+      return t(isCore.value ? 'updates.run.confirmCoreTitle' : 'updates.run.confirmTitle', { to })
+  }
+})
+
+const HEAD_ICON: Record<string, IconName> = { failed: 'alert', blocked: 'info', done: 'check' }
+const headTone = computed(() => (run.value?.step === 'failed' ? 'danger' : undefined))
+
+const methodText = (d: RunDialog) => (d.method && te(`updates.method.${d.method}`) ? t(`updates.method.${d.method}`) : t('updates.method.manual'))
+const elevationText = (d: RunDialog) => {
+  if (d.elevation === 'uac') return t('updates.elevation.uac')
+  if (d.elevation === 'polkit') return t('updates.elevation.polkit')
+  if (d.elevation === 'sudo') return t('updates.elevation.sudo')
+  return t(d.method === 'installer' ? 'updates.elevation.noneInstaller' : 'updates.elevation.none')
+}
+const okText = computed(() => (run.value?.method === 'terminal' ? t('updates.run.okTerminal') : t('updates.run.ok', { to: run.value?.to ?? '' })))
+
+// The progress: the steps of this kind of update, and where the window is.
+type Phase = 'downloading' | 'installing' | 'restarting'
+const phases = computed<Phase[]>(() => {
+  const d = run.value
+  // The package manager downloads by itself: the window reports no download of its own.
+  const own = d?.method === 'package' ? [] : (['downloading'] as Phase[])
+  return [...own, 'installing', ...(d?.target === 'window' ? (['restarting'] as Phase[]) : [])]
+})
+const phase = computed<Phase>(() => {
+  const p = updates.progress?.phase
+  return p === 'downloading' || p === 'installing' || p === 'restarting' ? p : phases.value[0]
+})
+const phaseIndex = computed(() => Math.max(0, phases.value.indexOf(phase.value)))
+const stepNames = computed(() => phases.value.map((p) => t(`updates.phase.${p}`)))
+
+/** Megabytes, with one decimal, in the interface's language. */
+const mb = (bytes: number) => n(bytes / 1_000_000, { maximumFractionDigits: 1, minimumFractionDigits: 1 })
+const download = computed(() => {
+  const p = updates.progress
+  if (p?.phase !== 'downloading' || typeof p.bytes !== 'number') return null
+  return { file: p.file ?? '', bytes: p.bytes, total: typeof p.total === 'number' && p.total > 0 ? p.total : null }
+})
+
+// The failure: the words of its code, and whether trying again can help.
+const RETRY = ['update_download_failed', 'update_checksum_mismatch', 'update_signature_missing', 'update_cancelled', 'update_not_authorized', 'update_install_failed', 'update_busy', 'failed']
+const failureText = computed(() => {
+  const f = failure.value
+  if (!f) return ''
+  return te(`updates.failure.${f.code}`) ? t(`updates.failure.${f.code}`) : t('updates.failure.other', { code: f.code })
+})
+const canRetry = computed(() => Boolean(failure.value && RETRY.includes(failure.value.code)))
+/** A failure the release page answers (no file for this computer, an installation the window cannot update). */
+const releaseHelps = computed(() => ['update_no_asset', 'update_unavailable', 'appimage_not_writable', 'update_check_unknown', 'update_signature_missing'].includes(failure.value?.code ?? ''))
+
+function cancel(): void {
+  closeDialog()
+}
+
+// ---- the command and the wizard
+
+const commandTitle = computed(() => (command.value?.core && command.value.core !== 'local' ? t('updates.command.title', { host: hostOf(command.value.core) }) : t('updates.command.titleLocal')))
+const commandWhere = computed(() => (command.value?.core && command.value.core !== 'local' ? t('updates.command.where', { host: hostOf(command.value.core) }) : t('updates.command.whereLocal')))
+/** The core cannot be reached (not compatible): it links again once its version is compatible. */
+const commandUnlinked = computed(() => {
+  const c = command.value?.core
+  return Boolean(c && updates.cores[c] && !updates.cores[c].linked)
+})
+const commandBody = ref<HTMLElement | null>(null)
+watch(command, async (c) => {
+  if (!c) return
+  await nextTick()
+  // The command is what the dialog is for: its Copy has the keyboard.
+  commandBody.value?.querySelector<HTMLButtonElement>('[data-testid=copy-command]')?.focus()
+})
+
+function openCores(): void {
+  updates.dialog = null
+  ui.settingsSection = 'cores'
+  ui.settingsOpen = true
+}
+</script>
+
+<template>
+  <ModalDialog v-if="run" labelledby="update-title" describedby="update-text" @cancel="cancel" @dismissed="cancel">
+    <div ref="runBody" class="modal-body update-dialog" data-testid="update-dialog" :data-step="run.step" :data-target="run.target">
+      <div class="modal-head" :data-tone="headTone">
+        <Icon :name="HEAD_ICON[run.step] ?? 'arrowUp'" />
+        <h2 id="update-title" ref="heading" tabindex="-1" data-testid="update-dialog-title">{{ title }}</h2>
+      </div>
+      <ScrollArea :label="t('updates.run.scroll')">
+        <div id="update-text" class="stack">
+          <!-- The confirmation: what the update does, before it does anything. -->
+          <template v-if="run.step === 'confirm'">
+            <dl class="facts update-facts">
+              <dt>{{ t('updates.run.version') }}</dt>
+              <dd>
+                <span data-testid="update-from">{{ run.from ?? '?' }}</span>
+                <span aria-hidden="true"> → </span><span class="visually-hidden"> {{ t('updates.run.toWord') }} </span>
+                <span data-testid="update-to">{{ run.to }}</span>
+              </dd>
+              <dt>{{ t('updates.run.how') }}</dt>
+              <dd data-testid="update-method" :data-method="run.method">{{ methodText(run) }}</dd>
+              <dt>{{ t('updates.run.rights') }}</dt>
+              <dd data-testid="update-elevation" :data-elevation="run.elevation ?? 'none'">{{ elevationText(run) }}</dd>
+            </dl>
+            <p v-if="run.localCore" class="message" data-tone="warning" data-testid="update-local-core">
+              <Icon name="alert" /><span>{{ t(isCore ? 'updates.run.localCoreAlone' : 'updates.run.localCore') }}</span>
+            </p>
+            <p v-if="run.restarts" data-testid="update-restarts">{{ t('updates.run.restarts', { to: run.to }) }}</p>
+            <section v-if="run.mismatching?.length" class="update-mismatch" data-testid="update-mismatch-list" aria-labelledby="update-mismatch-title">
+              <h3 id="update-mismatch-title">{{ t('updates.run.mismatchTitle', { n: run.mismatching.length }) }}</h3>
+              <p class="muted">{{ t('updates.run.mismatchText', { to: run.to }) }}</p>
+              <ul class="update-mismatch-list">
+                <li v-for="m in run.mismatching" :key="m.core" data-testid="update-mismatch" :data-core="m.core">
+                  <span class="update-mismatch-name">{{ mismatchName(m) }}</span>
+                  <span v-if="mismatchWhere(m)" class="core-literal">{{ mismatchWhere(m) }}</span>
+                  <span class="muted">{{ t('updates.run.mismatchVersion', { version: m.version }) }}</span>
+                </li>
+              </ul>
+            </section>
+          </template>
+
+          <!-- Waiting for the window: the plan being read, or its answer to Update. -->
+          <div v-else-if="run.step === 'loading' || run.step === 'starting'" role="status" data-testid="update-waiting">
+            <LoadingState :label="t(run.step === 'loading' ? 'updates.run.loading' : 'updates.run.starting')" :text="t(run.step === 'loading' ? 'updates.run.loading' : 'updates.run.starting')" />
+          </div>
+
+          <!-- The progress. -->
+          <template v-else-if="run.step === 'running' || run.step === 'done'">
+            <StepTrail :steps="stepNames" :current="run.step === 'done' ? phases.length - 1 : phaseIndex" :finished="run.step === 'done'" />
+            <div class="update-progress" role="status" data-testid="update-progress" :data-phase="run.step === 'done' ? 'done' : phase">
+              <template v-if="run.step === 'done'">
+                <p>{{ t('updates.phase.doneText', { to: run.to }) }}</p>
+              </template>
+              <template v-else-if="phase === 'downloading'">
+                <p v-if="download" class="update-download">
+                  <span>{{ t('updates.phase.downloadingFile') }} <span class="core-literal" data-testid="update-file">{{ download.file }}</span></span>
+                  <span class="muted" data-testid="update-bytes">{{ download.total ? t('updates.phase.bytes', { done: mb(download.bytes), total: mb(download.total) }) : t('updates.phase.bytesSoFar', { done: mb(download.bytes) }) }}</span>
+                </p>
+                <p v-else>{{ t('updates.phase.downloadingText') }}</p>
+                <progress
+                  class="transfer-bar"
+                  :max="download?.total ?? undefined"
+                  :value="download?.total ? download.bytes : undefined"
+                  :aria-label="t('updates.phase.downloading')"
+                  data-testid="update-progress-bar"
+                ></progress>
+              </template>
+              <template v-else-if="phase === 'installing'">
+                <p>{{ t(run.method === 'app_image' ? 'updates.phase.replacingText' : 'updates.phase.installingText') }}</p>
+                <p v-if="run.elevation === 'polkit' || run.elevation === 'uac'" class="muted" data-testid="update-asks">{{ t(`updates.phase.asks.${run.elevation}`) }}</p>
+              </template>
+              <p v-else>{{ t('updates.phase.restartingText', { to: run.to }) }}</p>
+            </div>
+            <p v-if="run.step === 'running' && phase !== 'restarting'" class="muted">{{ t(run.target === 'window' ? 'updates.run.keepWorking' : 'updates.run.keepWorkingCore') }}</p>
+          </template>
+
+          <!-- A failure, by its code. -->
+          <template v-else-if="run.step === 'failed' && failure">
+            <p class="message" data-tone="danger" role="alert" data-testid="update-failure" :data-code="failure.code">
+              <Icon name="alert" /><span>{{ failureText }}</span>
+            </p>
+            <div v-if="failure.command" class="stack update-instead">
+              <p>{{ t('updates.failure.instead') }}</p>
+              <CopyCommand :command="failure.command" testid="update-failure-command" />
+            </div>
+            <details v-if="failure.detail" class="tools-failed-details" data-testid="update-details">
+              <summary>{{ t('updates.failure.details') }}</summary>
+              <code class="tools-failed-detail">{{ failure.code }}: {{ failure.detail }}</code>
+            </details>
+          </template>
+
+          <!-- An update the window cannot carry out. -->
+          <template v-else-if="run.step === 'blocked'">
+            <p class="message" data-tone="info" data-testid="update-blocked" :data-reason="run.blocked">
+              <Icon name="info" /><span>{{ t(`updates.blocked.${run.blocked ?? 'manual'}`, { from: run.from ?? '?', to: run.to ?? '?' }) }}</span>
+            </p>
+          </template>
+        </div>
+      </ScrollArea>
+      <div class="actions">
+        <template v-if="run.step === 'confirm'">
+          <button type="button" class="btn" autofocus data-testid="update-cancel" @click="answerConfirm(false)">{{ t('updates.run.cancel') }}</button>
+          <button type="button" class="btn btn-primary" data-testid="update-ok" @click="answerConfirm(true)"><Icon :name="run.method === 'terminal' ? 'terminal' : 'arrowUp'" />{{ okText }}</button>
+        </template>
+        <template v-else-if="run.step === 'loading' || run.step === 'starting'">
+          <button type="button" class="btn" disabled data-testid="update-cancel">{{ t('updates.run.cancel') }}</button>
+        </template>
+        <template v-else-if="run.step === 'running'">
+          <button type="button" class="btn" data-testid="update-hide" @click="cancel">{{ t('updates.run.hide') }}</button>
+        </template>
+        <template v-else-if="run.step === 'failed'">
+          <button type="button" class="btn" data-testid="update-close" @click="cancel">{{ t('updates.run.close') }}</button>
+          <button v-if="releaseHelps" type="button" class="btn" data-testid="update-release-page" @click="openReleasePage"><Icon name="globe" />{{ t('updates.releasePage') }}</button>
+          <button v-if="canRetry" type="button" class="btn btn-primary" data-testid="update-retry" @click="retry"><Icon name="refresh" />{{ t('updates.run.retry') }}</button>
+        </template>
+        <template v-else-if="run.step === 'blocked'">
+          <button type="button" class="btn" autofocus data-testid="update-close" @click="cancel">{{ t('updates.run.close') }}</button>
+          <button type="button" class="btn btn-primary" data-testid="update-release-page" @click="openReleasePage"><Icon name="globe" />{{ t('updates.releasePage') }}</button>
+        </template>
+        <template v-else>
+          <button type="button" class="btn" autofocus data-testid="update-close" @click="cancel">{{ t('updates.run.close') }}</button>
+        </template>
+      </div>
+    </div>
+  </ModalDialog>
+
+  <ModalDialog v-else-if="command" labelledby="update-command-title" describedby="update-command-text" closedby="any" @cancel="cancel" @dismissed="cancel">
+    <div ref="commandBody" class="modal-body update-dialog" data-testid="update-command-dialog" :data-core="command.core ?? 'local'">
+      <div class="modal-head">
+        <Icon name="terminal" />
+        <h2 id="update-command-title" data-testid="update-command-title">{{ commandTitle }}</h2>
+      </div>
+      <div id="update-command-text" class="stack">
+        <p>{{ commandWhere }}</p>
+        <CopyCommand :command="command.command" testid="update-command" />
+        <p v-if="commandUnlinked" class="muted" data-testid="update-command-relink">{{ t('updates.command.relink') }}</p>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" data-testid="update-command-close" @click="cancel">{{ t('updates.run.close') }}</button>
+      </div>
+    </div>
+  </ModalDialog>
+
+  <ModalDialog v-else-if="wizard" labelledby="update-wizard-title" describedby="update-wizard-text" closedby="any" @cancel="cancel" @dismissed="cancel">
+    <div class="modal-body update-dialog" data-testid="update-wizard-dialog" :data-core="wizard.core">
+      <div class="modal-head">
+        <Icon name="server" />
+        <h2 id="update-wizard-title" data-testid="update-wizard-title">{{ t('updates.wizard.title', { host: hostOf(wizard.core) }) }}</h2>
+      </div>
+      <div id="update-wizard-text" class="stack">
+        <p>{{ t('updates.wizard.text', { host: hostOf(wizard.core), to: wizard.target ?? updates.status?.latest ?? '' }) }}</p>
+        <p class="muted">{{ t('updates.wizard.how') }}</p>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" autofocus data-testid="update-wizard-close" @click="cancel">{{ t('updates.run.close') }}</button>
+        <button type="button" class="btn btn-primary" aria-haspopup="dialog" data-testid="update-wizard-open" @click="openCores"><Icon name="sliders" />{{ t('updates.wizard.open') }}</button>
+      </div>
+    </div>
+  </ModalDialog>
+</template>
