@@ -7,6 +7,7 @@ import '@xterm/xterm/css/xterm.css'
 import { markRaw, reactive } from 'vue'
 import { TOKENS_CHANGED_EVENT } from './desktop-theme'
 import { CopyGate, parseOsc52, writeClipboard } from './terminal-clipboard'
+import { closeByPerson } from './undelivered-closes'
 import { api, asApiError, Channel, shownCore, type ApiError, type OpenRequest, type StreamMessage } from './api'
 
 export interface CloseInfo {
@@ -30,6 +31,9 @@ export interface StreamStats {
   repaints: number
   lagged: number
 }
+
+/** `terminal_close` to a named core, as `undelivered-closes.ts` sends it. */
+const closeTerminal = (id: string, core: string | null): Promise<void> => api.close(id, core)
 
 /** The events that are the person's own hand in a terminal; `notePersonInput` takes only trusted ones. */
 const PERSON_INPUT = ['keydown', 'mousedown', 'mouseup'] as const
@@ -230,6 +234,8 @@ export class TerminalSession {
   private lastSize = ''
   private observer: ResizeObserver | null = null
   private disposed = false
+  /** The tab was closed by the person (see `dispose`). */
+  private closedByPerson = true
   private visible = false
   private gl: WebglAddon | null = null
   private glLosses = 0
@@ -305,7 +311,9 @@ export class TerminalSession {
       this.lastSize = `${this.term.cols}x${this.term.rows}`
       this.scheduleFit()
       if (this.disposed) {
-        void api.close(id, this.core).catch(() => {})
+        // Closed while it opened: the close is the person's unless the page dropped the tab (`dispose`).
+        if (this.closedByPerson) void closeByPerson(closeTerminal, id, this.core)
+        else void api.close(id, this.core).catch(() => {})
         return
       }
       this.term.onData((d) => this.sendInput(d))
@@ -472,10 +480,16 @@ export class TerminalSession {
     this.scheduleFit()
   }
 
-  /** Ends the program (when it still runs), forgets the terminal and releases the view. */
-  async dispose(): Promise<void> {
+  /**
+   * Ends the program (when it still runs), forgets the terminal and releases the view. `byPerson` is false when the page
+   * drops the tab for another reason (the login ended, the workspace screen left): only the person's close is sent again
+   * after a gap in the core's link (`undelivered-closes.ts`), since an agent's launch must not outlive the tab the person
+   * closed (job-byxo).
+   */
+  async dispose(byPerson = true): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    this.closedByPerson = byPerson
     for (const type of PERSON_INPUT) this.host?.removeEventListener(type, this.notePersonInput, true)
     window.clearTimeout(this.resizeTimer)
     this.observer?.disconnect()
@@ -485,7 +499,9 @@ export class TerminalSession {
     const id = this.id
     this.dropWebgl()
     this.term.dispose()
-    if (id) await api.close(id, this.core).catch(() => {})
+    if (!id) return
+    if (byPerson) await closeByPerson(closeTerminal, id, this.core)
+    else await api.close(id, this.core).catch(() => {})
   }
 
   // ---- bytes from Rust

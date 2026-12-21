@@ -20,6 +20,7 @@ import { readTools } from './tools'
 import { app, isStandalone } from './state'
 import { needsAttention } from './incident-alert'
 import { isDesktopKind } from './session-control'
+import { resendCloses } from './undelivered-closes'
 import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type EndedHoldView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
 export interface Held {
@@ -411,6 +412,9 @@ export async function initServices(): Promise<void> {
     (view) => {
       for (const row of view?.cores ?? []) {
         const linked = row.link?.state === 'linked'
+        // A tab the person closed while this core's link was down: its close is sent now, so an agent's launch does not
+        // go on without its tab (job-byxo). The core's `agents` event then drops it from the lists.
+        if (linked && !up.has(row.id)) void resendCloses((id, core) => api.close(id, core), row.id)
         if (linked && !up.has(row.id) && row.id !== shownCore()) void reloadQueues(row.id)
         // A core being linked keeps what it asks: the window's own RDP link asks the certificate and the password
         // under the core's id while it links (rdp_link.rs), before the link is up.

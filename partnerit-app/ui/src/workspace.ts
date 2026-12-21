@@ -410,5 +410,6 @@ export async function resetWorkspace(): Promise<void> {
   const desktops = workspace.desktops.splice(0)
   workspace.activeKey = null
   services.ended.splice(0)
-  await Promise.all([...tabs.map((t) => t.session.dispose().catch(() => {})), ...desktops.map((d) => d.desktop.dispose().catch(() => {}))])
+  // Not the person's close: nothing of it is sent again after a gap in a core's link (undelivered-closes.ts).
+  await Promise.all([...tabs.map((t) => t.session.dispose(false).catch(() => {})), ...desktops.map((d) => d.desktop.dispose().catch(() => {}))])
 }
