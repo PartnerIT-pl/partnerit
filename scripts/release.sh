@@ -730,15 +730,16 @@ sign_local_rpms() {
 # the run the same way (scripts/sign-sums.sh). Without the key the file goes out unsigned and the release reports it as a
 # known blocker: the window refuses to update from a checksum file without a signature.
 sign_checksums() {
-  if [ "$dry" = 1 ]; then echo "  + scripts/sign-sums.sh ${OUT#"$ROOT"/}/SHA256SUMS"; return 0; fi
-  [ -f "$OUT/SHA256SUMS" ] || return 0
-  rm -f "$OUT/SHA256SUMS.asc"
+  if [ "$dry" = 0 ]; then
+    [ -f "$OUT/SHA256SUMS" ] || return 0
+    rm -f "$OUT/SHA256SUMS.asc"
+  fi
   if ! have_signing_key; then
     record "checksum signature" BLOCKED "PARTNERIT_GPG_PRIVATE_KEY is not set, so SHA256SUMS was published without SHA256SUMS.asc; sign it with scripts/sign-sums.sh and upload the .asc to the release $version"
     echo "  PARTNERIT_GPG_PRIVATE_KEY is not set: SHA256SUMS is published unsigned" >&2
     return 0
   fi
-  if "$ROOT/scripts/sign-sums.sh" "$OUT/SHA256SUMS"; then record "checksum signature" OK "SHA256SUMS.asc"; else record "checksum signature" FAILED "scripts/sign-sums.sh failed; see the output above"; fi
+  if step "$ROOT/scripts/sign-sums.sh" "$OUT/SHA256SUMS"; then record "checksum signature" OK "SHA256SUMS.asc"; else record "checksum signature" FAILED "scripts/sign-sums.sh failed; see the output above"; fi
 }
 
 # Adds the version to the DNF and APT repositories: the workflow repos.yml downloads the release's rpm and deb files, signs
