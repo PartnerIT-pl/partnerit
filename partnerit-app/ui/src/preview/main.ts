@@ -985,6 +985,13 @@ mockIPC(
         return null
       case 'terminal_resize':
       case 'terminal_close':
+        // An agent without a tab ended from the Sessions panel (job-48yx): it leaves the list; endcall=gone, it had ended.
+        if (cmd === 'terminal_close' && args.tab === false) {
+          calls.push({ cmd, args: { id: args.id, tab: false } })
+          if (q.get('endcall') === 'gone') throw { code: 'terminal_not_found' }
+          agents = agents.filter((a) => a.terminal !== args.id)
+          setTimeout(() => void emit('agents', agents), 30)
+        }
         // Only the answer about the agent's programs, as with the questions above.
         if (args.programs) calls.push({ cmd, args: { programs: args.programs } })
         if (args.programs === 'end') await new Promise((r) => setTimeout(r, 400))

@@ -272,7 +272,9 @@
     "ssh_client_missing": "The OpenSSH client (ssh) was not found on the computer of the PartnerIT core, so the SSH connection could not be opened. Install the OpenSSH client, version 8.4 or later: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package.",
     "ssh_client_unsupported": "The ssh on the computer of the PartnerIT core is not an OpenSSH client 8.4 or later, which PartnerIT needs to pass ssh's password questions to you. Update the OpenSSH client: on Windows the optional feature “OpenSSH Client”, on Linux your distribution's openssh-client package.",
     "incident_decision_changed": "This decision was already undone or changed. The list now shows what stands.",
-    "display_not_left": "The agent of these programs still runs."
+    "display_not_left": "The agent of these programs still runs.",
+    "agent_gone": "This agent has already ended: there is nothing to show or end.",
+    "question_open": "A question about another agent's programs is open. Answer it, then try again."
   },
   "account": {
     "signedIn": "Signed in as {id}",
@@ -837,7 +839,12 @@
       "web": "Address, purpose, tabs",
       "tunnel": "Address and ends of the tunnel"
     },
-    "takeBack": "Take back from the agent"
+    "takeBack": "Take back from the agent",
+    "agentNoTab": "Runs in its core without a tab",
+    "agentEnd": "End",
+    "agentEndTitle": "End the agent {agent}?",
+    "agentEndText": "Its program stops in the core, and the conversation cannot be continued. The audit keeps what it did.",
+    "agentEndOk": "End the agent"
   },
   "audit": {
     "entry": "Audit",
@@ -1158,7 +1165,8 @@
         "program": "The program ended by itself ({reason})",
         "tab_closed": "Ended by the application: its tab was closed",
         "session_ended": "Ended by the application: the login ended or the window was closed",
-        "start_failed": "The start failed"
+        "start_failed": "The start failed",
+        "person_ended": "Ended by the person in the Sessions and agents panel"
       },
       "clusterLinked": "Context {context} from {config}",
       "clusterPlaced": "System {system}, namespaces: {namespaces}",
@@ -4551,7 +4559,8 @@
     "among": "with the programs on them: {programs}",
     "endTitle": "Close {programs}?",
     "endText": "Work that has not been saved in the programs is lost.",
-    "announce": "{agent} has ended and its programs still run: {programs}. The Sessions and agents panel asks what to do with them."
+    "announce": "{agent} has ended and its programs still run: {programs}. The Sessions and agents panel asks what to do with them.",
+    "textNoTab": "Ending {agent} leaves programs that it started. They still run:"
   },
   "hostMove": {
     "open": "Move to a system…",

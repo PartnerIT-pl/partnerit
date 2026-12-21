@@ -272,7 +272,9 @@
     "ssh_client_missing": "Na komputerze rdzenia PartnerIT nie ma klienta OpenSSH (ssh), więc nie udało się otworzyć połączenia SSH. Zainstaluj klienta OpenSSH w wersji 8.4 lub nowszej: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji.",
     "ssh_client_unsupported": "ssh na komputerze rdzenia PartnerIT nie jest klientem OpenSSH w wersji 8.4 lub nowszej, a tylko taki pozwala PartnerIT przekazywać Ci pytania ssh o hasło. Zaktualizuj klienta OpenSSH: w Windows funkcję opcjonalną „Klient OpenSSH” (OpenSSH Client), w Linuksie pakiet openssh-client z repozytorium dystrybucji.",
     "incident_decision_changed": "Tę decyzję już cofnięto albo zmieniono. Lista pokazuje aktualny stan.",
-    "display_not_left": "Agent, który uruchomił te programy, nadal działa."
+    "display_not_left": "Agent, który uruchomił te programy, nadal działa.",
+    "agent_gone": "Ten agent już się zakończył: nie ma czego pokazać ani zakończyć.",
+    "question_open": "Otwarte jest pytanie o programy innego agenta. Odpowiedz na nie i spróbuj ponownie."
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
@@ -837,7 +839,12 @@
       "web": "Adres, cel, karty",
       "tunnel": "Adres i końce tunelu"
     },
-    "takeBack": "Odbierz agentowi"
+    "takeBack": "Odbierz agentowi",
+    "agentNoTab": "Działa w rdzeniu, bez karty",
+    "agentEnd": "Zakończ",
+    "agentEndTitle": "Zakończyć agenta {agent}?",
+    "agentEndText": "Jego program zatrzyma się w rdzeniu i rozmowy nie da się kontynuować. Audyt zachowa to, co zrobił.",
+    "agentEndOk": "Zakończ agenta"
   },
   "audit": {
     "entry": "Audyt",
@@ -1158,7 +1165,8 @@
         "program": "Program sam zakończył pracę ({reason})",
         "tab_closed": "Zakończony przez aplikację: zamknięto jego kartę",
         "session_ended": "Zakończony przez aplikację: wylogowano albo zamknięto okno",
-        "start_failed": "Uruchomienie się nie powiodło"
+        "start_failed": "Uruchomienie się nie powiodło",
+        "person_ended": "Zakończony przez osobę w panelu Sesje i agenci"
       },
       "clusterLinked": "Kontekst {context} z pliku {config}",
       "clusterPlaced": "System {system}, przestrzenie nazw: {namespaces}",
@@ -4551,7 +4559,8 @@
     "among": "razem z działającymi na nich programami: {programs}",
     "endTitle": "Zamknąć programy: {programs}?",
     "endText": "Niezapisana praca w tych programach przepadnie.",
-    "announce": "Agent {agent} zakończył pracę, a jego programy nadal działają: {programs}. Panel Sesje i agenci pyta, co z nimi zrobić."
+    "announce": "Agent {agent} zakończył pracę, a jego programy nadal działają: {programs}. Panel Sesje i agenci pyta, co z nimi zrobić.",
+    "textNoTab": "Po zakończeniu agenta {agent} zostaną programy, które uruchomił. Nadal działają:"
   },
   "hostMove": {
     "open": "Przenieś do systemu…",

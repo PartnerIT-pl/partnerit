@@ -73,7 +73,8 @@ import { holderWords } from '../person-text'
 import { controlOf, shellOf, type SessionControl } from '../session-control'
 import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../session-wait'
 import { addressBeside, agentTitle, namedWithAddress } from '../session-title'
-import { agentTabName } from '../agent-name'
+import { agentTabName, agentTabWords } from '../agent-name'
+import { agentHasTab, endAgent, reopenAgentTab } from '../agent-actions'
 import ConnectQuestion from './ConnectQuestion.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
 import HostQuestion from './HostQuestion.vue'
@@ -193,7 +194,7 @@ function place(): void {
   const next = waitingSessions().map(sessionKey)
   if (next.length !== placed.value.size || next.some((k) => !placed.value.has(k))) placed.value = new Set(next)
 }
-const inHand = () => services.sessionsOpen && ((pointerIn && list.value !== null) || confirming.value !== null || handing.value !== null || endingOf.value !== null || Boolean(list.value?.contains(document.activeElement)))
+const inHand = () => services.sessionsOpen && ((pointerIn && list.value !== null) || confirming.value !== null || handing.value !== null || endingOf.value !== null || ending.value !== null || Boolean(list.value?.contains(document.activeElement)))
 /** Asked again after the focus has arrived where it goes: between two buttons of the list nothing has it. */
 const placeWhenLeft = () => requestAnimationFrame(() => !inHand() && place())
 function onPointer(inside: boolean): void {
@@ -385,6 +386,36 @@ function endKept(): void {
 }
 
 const agentTabOf = (a: AgentView) => startedTabOf(a.terminal, a.core ?? null)
+
+// An agent that runs in its core without a tab (the window was closed and opened again, job-48yx): Show opens a tab on
+// it again, End ends it there. End cannot be undone and stands in a list, so it asks first, with Cancel focused (P17);
+// when programs the agent started still run, the programs question follows (AgentProgramsDialog.vue).
+const ending = ref<AgentView | null>(null)
+/** Why Show or End of an agent failed, said in its own row (the panel's message stands far above the agents). */
+const agentFailure = ref<{ key: string; text: string } | null>(null)
+const failureOf = (a: AgentView) => (agentFailure.value?.key === itemKey(a.core, a.terminal) ? agentFailure.value.text : null)
+function agentProblem(a: AgentView, code: string, error: { code: string; data?: unknown } | null): void {
+  agentFailure.value = { key: itemKey(a.core, a.terminal), text: errorText(t, te, asApiError(error ? { ...error, code } : { code })) }
+}
+async function showOrReopen(a: AgentView): Promise<void> {
+  agentFailure.value = null
+  if (agentTabOf(a)) return showAgent(a)
+  const r = await reopenAgentTab(a)
+  if (!r.ok) agentProblem(a, r.code, r.error)
+}
+async function endConfirmed(): Promise<void> {
+  const a = ending.value
+  ending.value = null
+  if (!a) return
+  agentFailure.value = null
+  const r = await endAgent(a)
+  if (r.outcome === 'failed') agentProblem(a, r.code, r.error)
+}
+/** The agent in a sentence: its name with its CLI (agent-name.ts), "demo-site · Claude Code" without a tab. */
+const agentRowWords = (a: AgentView) => {
+  const tab = agentTabOf(a)
+  return tab ? agentTabWords(t, tab) : agentTitle(t, a.cli, a.directory)
+}
 /** The agent's name, as its tab shows it (agent-name.ts); without a tab, after the folder it was started in. */
 function agentRowName(a: AgentView): string {
   const tab = agentTabOf(a)
@@ -732,10 +763,13 @@ async function handOver(): Promise<void> {
           <li v-for="(w, i) in a.launch_warnings" :key="i" data-testid="sessions-agent-warning"><CodeText :parts="warningParts(t, w)" /></li>
         </ul>
       </section>
+      <p v-if="!a.ended && !agentHasTab(a)" class="meta" data-testid="sessions-agent-no-tab">{{ t('sessions.agentNoTab') }}</p>
       <p v-if="a.used.length" class="meta">{{ t('sessions.agentUsed', { tools: a.used.join(', ') }) }}</p>
+      <p v-if="failureOf(a)" class="message" data-tone="danger" role="alert" data-testid="sessions-agent-problem"><Icon name="alert" /><span>{{ failureOf(a) }}</span></p>
       <div class="actions">
-        <button v-if="agentTabOf(a)" type="button" class="btn btn-sm" data-testid="agent-show" @click="showAgent(a)"><Icon name="terminal" />{{ t('sessions.show') }}</button>
+        <button v-if="!a.ended || agentTabOf(a)" type="button" class="btn btn-sm" data-testid="agent-show" @click="showOrReopen(a)"><Icon name="terminal" />{{ t('sessions.show') }}</button>
         <button type="button" class="btn btn-sm" data-testid="agent-audit" @click="showAudit({ conversation: a.conversation })"><Icon name="list" />{{ t('sessions.audit') }}</button>
+        <button v-if="!a.ended && !agentHasTab(a)" type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="agent-end" @click="ending = a"><Icon name="power" />{{ t('sessions.agentEnd') }}</button>
       </div>
     </article>
 
@@ -757,6 +791,21 @@ async function handOver(): Promise<void> {
         <div class="actions">
           <button type="button" class="btn" autofocus data-testid="confirm-cancel" @click="confirming = null">{{ t('sessions.confirm.cancel') }}</button>
           <button type="button" class="btn btn-danger" data-testid="confirm-ok" @click="disconnect()">{{ t('sessions.confirm.ok') }}</button>
+        </div>
+      </div>
+    </ModalDialog>
+
+    <!-- Ending an agent without a tab: it cannot be undone, so it asks first; Cancel has the keyboard. -->
+    <ModalDialog v-if="ending" :key="`end:${itemKey(ending.core, ending.terminal)}`" labelledby="agent-end-title" describedby="agent-end-text" @cancel="ending = null" @dismissed="ending = null">
+      <div class="modal-body" data-testid="confirm-agent-end">
+        <div class="modal-head">
+          <Icon name="power" />
+          <h2 id="agent-end-title">{{ t('sessions.agentEndTitle', { agent: agentRowWords(ending) }) }}</h2>
+        </div>
+        <p id="agent-end-text">{{ t('sessions.agentEndText') }}</p>
+        <div class="actions">
+          <button type="button" class="btn" autofocus data-testid="agent-end-cancel" @click="ending = null">{{ t('sessions.confirm.cancel') }}</button>
+          <button type="button" class="btn btn-danger" data-testid="agent-end-ok" @click="endConfirmed()">{{ t('sessions.agentEndOk') }}</button>
         </div>
       </div>
     </ModalDialog>

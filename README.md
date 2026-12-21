@@ -499,7 +499,9 @@ delegation (`/audit/delegations`).
 **While you work.** The core renews the ticket in the background, also with no window attached. When the server
 cannot be reached, an expired ticket is retried for ten minutes; after them the window asks you to log in and new work
 is refused, while what runs goes on and the next successful renewal needs no password; an administrator's revocation and "Log out" end everything
-the core runs. Closing the window ends nothing: the core keeps its terminals, sessions and agents.
+the core runs. Closing the window ends nothing: the core keeps its terminals, sessions and agents. When the window is
+opened again, an agent left running has no tab; the Sessions and agents panel lists it with **Show**, which opens a tab
+on it again, and **End**, which ends it in the core after a question.
 </details>
 
 <details>
@@ -513,7 +515,8 @@ started in and the CLI); the Sessions panel, the approvals, the audit and the in
 tab shows whether the launch is guarded and says plainly when it is not. The window remembers for
 each core the CLI and the directory started last, offers them on the start screen and in the dialog, and says there why
 the choice would not start now, for example because the directory is gone. Closing the tab or logging out ends the agent;
-closing the window does not, because the agent runs in the core. The working directory is the folder `PartnerIT` in
+closing the window does not, because the agent runs in the core (after the window is opened again, Show in the Sessions
+and agents panel opens its tab again and End ends it). The working directory is the folder `PartnerIT` in
 the home of the account that runs the core (`~/PartnerIT`, or `%USERPROFILE%\PartnerIT` on Windows), created when it
 is missing, shared by all agents without a workspace (each workspace has a folder of its own in it); leave the directory field empty for it, or type another existing directory (`~` is
 the home directory itself). Under the empty field the dialog shows that folder's path on the core in use, and says when it

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// The question before an agent's tab is closed while programs it started still run (agent-programs.ts): it names them.
+// The question before an agent's tab is closed, or an agent without a tab is ended from the Sessions panel, while
+// programs it started still run (agent-programs.ts): it names them.
 // Leaving them running loses nothing, so it has the keyboard; Escape and "Back" leave the agent running too. It is the only
 // question of that close. While the programs are being closed nothing can be pressed and Escape waits.
 import { useI18n } from 'vue-i18n'
@@ -19,7 +20,7 @@ const { t, te } = useI18n()
         <Icon name="appWindow" />
         <h2 id="agent-programs-title">{{ t('programs.title') }}</h2>
       </div>
-      <p id="agent-programs-text">{{ t('programs.text', { agent: t(`agent.cli.${closing.ask.cli}`) }) }}</p>
+      <p id="agent-programs-text">{{ t(closing.ask.tab === null ? 'programs.textNoTab' : 'programs.text', { agent: t(`agent.cli.${closing.ask.cli}`) }) }}</p>
       <p id="agent-programs-list" class="programs-names" data-testid="agent-programs-list">{{ runningNames(t, closing.ask.running) }}</p>
       <p class="muted">{{ t('programs.after') }}</p>
       <p v-if="closing.problem" class="message" data-tone="danger" role="alert" data-testid="agent-programs-problem"><Icon name="alert" /><span>{{ errorText(t, te, closing.problem) }}</span></p>

@@ -566,6 +566,11 @@ const VIEWS = [
   ['agent-title-long', 'tab=1&tabs=mixed&agenttitle=long'],
   ['agent-title-sessions', 'panel=sessions&agenttitle=1'],
   ['agent-title-approvals', 'panel=approvals&agenttitle=1'],
+  // Agents that run in their core without a tab (job-48yx): Show and End in their rows, the question before End, and
+  // an End that came after the agent had ended.
+  ['agent-notab', 'panel=sessions&tabset=shell'],
+  ['agent-notab-end', 'panel=sessions&tabset=shell'],
+  ['agent-notab-gone', 'panel=sessions&tabset=shell&endcall=gone'],
   ['terminal-mixed-tabs-last', 'tab=last&tabs=mixed'],
   ['agent-unguarded-mixed-tabs', 'tab=3&tabs=mixed'],
   ['terminal-empty', 'tab=1&empty=1'],
@@ -1262,7 +1267,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
@@ -1312,6 +1317,18 @@ if (!args.includes('--no-shots')) {
       if (view === 'audit-end') {
         await evaluate(`[...document.querySelectorAll('[data-testid=audit-toggle]')].pop()?.click()`)
         await sleep(200)
+      }
+      if (view.startsWith('agent-notab')) {
+        await evaluate(`for (const e of document.querySelectorAll('.side-panel')) e.scrollTop = e.scrollHeight`)
+        await sleep(200)
+        if (view !== 'agent-notab') await evaluate(`document.querySelector('[data-testid=agent-end]')?.click()`)
+        await sleep(300)
+        if (view === 'agent-notab-gone') {
+          await evaluate(`document.querySelector('[data-testid=agent-end-ok]')?.click()`)
+          await sleep(400)
+          await evaluate(`document.querySelector('[data-testid=sessions-agent-problem]')?.scrollIntoView({ block: 'center' })`)
+          await sleep(200)
+        }
       }
       if (view === 'sessions-end' || view === 'audit-end') {
         await evaluate(`for (const e of document.querySelectorAll('.side-panel, .main-view, .table-region')) e.scrollTop = e.scrollHeight`)
@@ -1944,6 +1961,44 @@ async function keyChecks(mode, extra) {
     const title = await evaluate(`${long}?.title ?? ${long}?.dataset.tip ?? ''`)
     ok((await evaluate(`${long}?.querySelector('.visually-hidden')?.textContent.trim().length`)) <= 80, 'a long title is cut to 80 characters', await evaluate(`${long}?.querySelector('.visually-hidden')?.textContent.trim()`))
     ok(title.startsWith('Rework the login form'), 'and the tooltip starts with the title', title)
+  })
+
+  // An agent without a tab (job-48yx): Show opens a tab on it, End asks first with Cancel focused, then ends it in its
+  // core; an agent that had ended meanwhile is said in its row.
+  await group(mode, 'an agent without a tab', async (ok) => {
+    await open(`panel=sessions&tabset=shell${extra}`)
+    const rows = `[...document.querySelectorAll('[data-testid=sessions-agent]')]`
+    await waitFor(`${rows}.length > 0`, 3000).catch(() => {})
+    const offered = await evaluate(`${rows}.map((r) => [...r.querySelectorAll('.actions [data-testid]')].map((b) => b.dataset.testid).join(' ') + (r.querySelector('[data-testid=sessions-agent-no-tab]') ? ' +note' : '')).join(' | ')`)
+    ok(offered.split(' | ').every((x) => x === 'agent-show agent-audit agent-end +note'), 'each agent without a tab offers Show, Audit and End, and says it has no tab', offered)
+    const before = await evaluate(`document.querySelectorAll('[role=tab]').length`)
+    await evaluate(`${rows}[0].querySelector('[data-testid=agent-show]').click()`)
+    await waitFor(`document.querySelectorAll('[role=tab]').length > ${before}`, 3000).catch(() => {})
+    ok((await evaluate(`document.querySelectorAll('[role=tab]').length`)) === before + 1 && (await evaluate(`document.querySelector('[role=tab][aria-selected=true] .cli-mark') !== null`)), 'Show opens a selected agent tab for it', `${await evaluate(`document.querySelectorAll('[role=tab]').length`)} tabs`)
+    ok(!(await evaluate(`Boolean(${rows}[0].querySelector('[data-testid=agent-end]'))`)), 'with its tab open, the row no longer offers End', 'End is still there')
+    await open(`panel=sessions&tabset=shell${extra}`)
+    await waitFor(`${rows}.length > 1`, 3000).catch(() => {})
+    const n = await evaluate(`${rows}.length`)
+    await evaluate(`${rows}[1].querySelector('[data-testid=agent-end]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=confirm-agent-end]')`, 2000).catch(() => {})
+    ok((await active()) === 'agent-end-cancel', 'End asks first, with Cancel focused', await active())
+    await key('Escape')
+    await sleep(300)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=confirm-agent-end]'))`)) && (await active()) === 'agent-end' && (await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'terminal_close' && c.args.tab === false).length`)) === 0, 'Escape ends nothing and the keyboard is back on End', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=agent-end-ok]')`, 2000).catch(() => {})
+    await evaluate(`document.querySelector('[data-testid=agent-end-ok]').click()`)
+    await waitFor(`${rows}.length < ${n}`, 3000).catch(() => {})
+    ok((await evaluate(`${rows}.length`)) === n - 1 && (await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'terminal_close' && c.args.tab === false).map((c) => c.args.id))`)) === '["term-agent-2"]', 'End the agent ends it in its core and its row goes', `${await evaluate(`${rows}.length`)} of ${n} rows; ${await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'terminal_close'))`)}`)
+    await open(`panel=sessions&tabset=shell&endcall=gone${extra}`)
+    await waitFor(`${rows}.length > 0`, 3000).catch(() => {})
+    await evaluate(`${rows}[0].querySelector('[data-testid=agent-end]').click()`)
+    await waitFor(`document.querySelector('[data-testid=agent-end-ok]')`, 2000).catch(() => {})
+    await evaluate(`document.querySelector('[data-testid=agent-end-ok]').click()`)
+    await waitFor(`document.querySelector('[data-testid=sessions-agent-problem]')`, 3000).catch(() => {})
+    const said = await evaluate(`document.querySelector('[data-testid=sessions-agent] [data-testid=sessions-agent-problem]')?.textContent.trim() ?? ''`)
+    ok(said.length > 0 && !said.includes('terminal_not_found'), 'an agent that had ended meanwhile is said in its own row, in words', said)
   })
 
   await group(mode, 'the terminal keeps its keys', async (ok) => {
