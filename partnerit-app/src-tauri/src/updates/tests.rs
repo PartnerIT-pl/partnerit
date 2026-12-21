@@ -2,6 +2,7 @@
 
 use super::*;
 use std::sync::atomic::AtomicUsize;
+use std::sync::OnceLock;
 use tokio::io::AsyncReadExt as _;
 
 fn install(kind: Kind, arch: &str) -> Install {
@@ -148,37 +149,228 @@ fn sha(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[tokio::test]
-async fn a_download_is_checked_against_the_release_s_checksum_file() {
+// ---------------------------------------------------------------- signed checksum files
+
+/// A throwaway OpenPGP key made by this run of the tests (never a committed private key): its secret half signs the
+/// fake release's checksum files, its public half stands in for the project's key.
+struct TestKey {
+    secret: pgp::composed::SignedSecretKey,
+    public: Arc<pgp::composed::SignedPublicKey>,
+}
+
+fn new_test_key(name: &str) -> TestKey {
+    use pgp::composed::{KeyType, SecretKeyParamsBuilder};
+    let mut b = SecretKeyParamsBuilder::default();
+    b.key_type(KeyType::Ed25519Legacy).can_certify(true).can_sign(true).primary_user_id(format!("{name} <test@example.invalid>"));
+    let secret = b.build().unwrap().generate(rand::thread_rng()).unwrap();
+    let public = Arc::new(secret.to_public_key());
+    TestKey { secret, public }
+}
+
+/// The test key of the run (made once) and a second one, which the window does not trust.
+fn test_key() -> &'static TestKey {
+    static K: OnceLock<TestKey> = OnceLock::new();
+    K.get_or_init(|| new_test_key("Update Test Key"))
+}
+
+fn other_key() -> &'static TestKey {
+    static K: OnceLock<TestKey> = OnceLock::new();
+    K.get_or_init(|| new_test_key("Not The Project"))
+}
+
+/// A detached armoured signature over `data` with `key`, as `gpg --armor --detach-sign` makes it.
+fn sign_with(key: &TestKey, data: &[u8]) -> Vec<u8> {
+    use pgp::composed::DetachedSignature;
+    let sig = DetachedSignature::sign_binary_data(rand::thread_rng(), &*key.secret, &"".into(), pgp::crypto::hash::HashAlgorithm::Sha256, data).unwrap();
+    sig.to_armored_bytes(Default::default()).unwrap()
+}
+
+#[test]
+fn the_compiled_in_key_is_the_project_s() {
+    let key = signature::project_key();
+    assert_eq!(signature::fingerprint(&key), signature::PROJECT_FINGERPRINT);
+    assert_eq!(signature::PROJECT_FINGERPRINT, "BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3", "the fingerprint the README names");
+    assert_eq!(signature::fingerprint(&Source::github().key), signature::PROJECT_FINGERPRINT, "a release build checks with it");
+}
+
+#[test]
+fn a_signature_verifies_only_over_the_same_bytes_with_the_trusted_key() {
+    let (k, data) = (test_key(), b"0000  partnerit_0.3.0_amd64.deb\n".to_vec());
+    let sig = sign_with(k, &data);
+    signature::verify(&k.public, &data, &sig).unwrap();
+    assert!(signature::verify(&k.public, b"0000  partnerit_0.3.0_amd64.deb\n\n", &sig).is_err(), "one byte more");
+    assert!(signature::verify(&other_key().public, &data, &sig).is_err(), "another key");
+    assert!(signature::verify(&signature::project_key(), &data, &sig).is_err(), "the project's key did not make it");
+    assert!(signature::verify(&k.public, &data, b"not a signature").is_err());
+    assert!(signature::verify(&k.public, &data, b"").is_err());
+    // A text signature hashes normalised lines, not the bytes the window reads: refused.
+    let text = pgp::composed::DetachedSignature::sign_text_data(rand::thread_rng(), &*k.secret, &"".into(), pgp::crypto::hash::HashAlgorithm::Sha256, &data[..]).unwrap();
+    let e = signature::verify(&k.public, &data, &text.to_armored_bytes(Default::default()).unwrap()).unwrap_err();
+    assert!(e.contains("binary"), "{e}");
+    // Only SHA-256, SHA-384 and SHA-512 (an Ed25519 key cannot even make a SHA-1 signature; the RSA case is in the
+    // gpg test below): SHA3-256 stands for any other.
+    let other = pgp::composed::DetachedSignature::sign_binary_data(rand::thread_rng(), &*k.secret, &"".into(), pgp::crypto::hash::HashAlgorithm::Sha3_256, &data[..]).unwrap();
+    assert!(signature::verify(&k.public, &data, &other.to_armored_bytes(Default::default()).unwrap()).unwrap_err().contains("hash algorithm"));
+}
+
+/// The fake release of v0.3.0: a package, a tampered package, the checksum file and, by `sig`, its signature.
+struct FakeRelease {
+    source: Source,
+    release: Release,
+    file: Vec<u8>,
+    heads: Arc<Mutex<Vec<String>>>,
+}
+
+async fn fake_release(sig: Option<Vec<u8>>, list_sig: bool, sums_override: Option<String>) -> FakeRelease {
     let file = b"the new package".to_vec();
-    let sums = format!("{}  partnerit_0.3.0_amd64.deb\n{}  other\n", sha(&file), "0".repeat(64));
+    let sums = sums_override.unwrap_or_else(|| format!("{}  partnerit_0.3.0_amd64.deb\n{}  other\n", sha(&file), "0".repeat(64)));
     let f2 = file.clone();
-    let (base, _) = fake_server(move |path| match path.rsplit('/').next().unwrap() {
+    let (base, heads) = fake_server(move |path| match path.rsplit('/').next().unwrap() {
         "SHA256SUMS-linux" => ("200 OK".into(), sums.clone().into_bytes()),
+        "SHA256SUMS-linux.asc" => match &sig {
+            Some(s) => ("200 OK".into(), s.clone()),
+            None => ("404 Not Found".into(), Vec::new()),
+        },
         "partnerit_0.3.0_amd64.deb" => ("200 OK".into(), f2.clone()),
         "bad.deb" => ("200 OK".into(), b"tampered".to_vec()),
         _ => ("404 Not Found".into(), Vec::new()),
     })
     .await;
-    let s = Source::test(&base);
-    let asset = |n: &str| Asset { name: n.into(), url: format!("{}/v0.3.0/{n}", s.download), size: 0 };
-    let release = Release { version: "0.3.0".into(), page: RELEASE_PAGE.into(), assets: vec![asset("SHA256SUMS-linux"), asset("partnerit_0.3.0_amd64.deb"), asset("bad.deb")] };
+    let mut source = Source::test(&base);
+    source.key = test_key().public.clone();
+    let asset = |n: &str| Asset { name: n.into(), url: format!("{}/v0.3.0/{n}", source.download), size: 0 };
+    let mut assets = vec![asset("SHA256SUMS-linux"), asset("partnerit_0.3.0_amd64.deb"), asset("bad.deb")];
+    if list_sig {
+        assets.push(asset("SHA256SUMS-linux.asc"));
+    }
+    FakeRelease { release: Release { version: "0.3.0".into(), page: RELEASE_PAGE.into(), assets }, source, file, heads }
+}
+
+fn the_sums(file: &[u8]) -> String {
+    format!("{}  partnerit_0.3.0_amd64.deb\n{}  other\n", sha(file), "0".repeat(64))
+}
+
+#[tokio::test]
+async fn a_download_is_checked_against_the_release_s_signed_checksum_file() {
+    let file = b"the new package".to_vec();
+    let r = fake_release(Some(sign_with(test_key(), the_sums(&file).as_bytes())), true, None).await;
+    let (s, release) = (&r.source, &r.release);
     let dir = RunDir::new().unwrap();
-    let hash = listed_hash(&s, &release, "SHA256SUMS-linux", "partnerit_0.3.0_amd64.deb").await.unwrap();
+    let hash = listed_hash(s, release, "SHA256SUMS-linux", "partnerit_0.3.0_amd64.deb").await.unwrap();
+    assert_eq!(hash, sha(&r.file));
+    assert!(lock(&r.heads).iter().any(|h| h.starts_with("GET /PartnerIT-pl/partnerit/releases/download/v0.3.0/SHA256SUMS-linux.asc ")), "the signature is fetched from the release");
     let seen = Arc::new(AtomicUsize::new(0));
     let seen2 = seen.clone();
-    download(&s, &release.assets[1], &dir.0.join("a.deb"), &hash, &move |n, _| {
+    download(s, &release.assets[1], &dir.0.join("a.deb"), &hash, &move |n, _| {
         seen2.store(n as usize, Ordering::SeqCst);
     })
     .await
     .unwrap();
     assert_eq!(std::fs::read(dir.0.join("a.deb")).unwrap(), file);
     assert_eq!(seen.load(Ordering::SeqCst), file.len());
-    let e = download(&s, &release.assets[2], &dir.0.join("b.deb"), &hash, &|_, _| {}).await.unwrap_err();
+    let e = download(s, &release.assets[2], &dir.0.join("b.deb"), &hash, &|_, _| {}).await.unwrap_err();
     assert_eq!(e.code, "update_checksum_mismatch");
     assert!(!dir.0.join("b.deb").exists(), "a file that does not check is removed");
-    let e = listed_hash(&s, &release, "SHA256SUMS-linux", "missing.deb").await.unwrap_err();
+    let e = listed_hash(s, release, "SHA256SUMS-linux", "missing.deb").await.unwrap_err();
     assert_eq!(e.code, "update_no_asset");
+}
+
+#[tokio::test]
+async fn a_checksum_file_without_a_signature_is_not_trusted() {
+    let sig = sign_with(test_key(), the_sums(b"the new package").as_bytes());
+    // The release lists no .asc.
+    let r = fake_release(Some(sig), false, None).await;
+    let e = listed_hash(&r.source, &r.release, "SHA256SUMS-linux", "partnerit_0.3.0_amd64.deb").await.unwrap_err();
+    assert_eq!(e.code, "update_signature_missing", "{e:?}");
+    // It lists one, but the server has none.
+    let r = fake_release(None, true, None).await;
+    let e = listed_hash(&r.source, &r.release, "SHA256SUMS-linux", "partnerit_0.3.0_amd64.deb").await.unwrap_err();
+    assert_eq!(e.code, "update_signature_missing", "{e:?}");
+}
+
+#[tokio::test]
+async fn a_checksum_file_whose_signature_does_not_verify_is_not_read() {
+    let good = the_sums(b"the new package");
+    // Swapped lines (the hash of a file an attacker put in the release) under the signature of the real file.
+    let evil = the_sums(b"tampered");
+    let r = fake_release(Some(sign_with(test_key(), good.as_bytes())), true, Some(evil.clone())).await;
+    let e = listed_hash(&r.source, &r.release, "SHA256SUMS-linux", "partnerit_0.3.0_amd64.deb").await.unwrap_err();
+    assert_eq!(e.code, "update_signature_invalid", "{e:?}");
+    // Signed, but by a key the window does not trust.
+    let r = fake_release(Some(sign_with(other_key(), evil.as_bytes())), true, Some(evil.clone())).await;
+    let e = listed_hash(&r.source, &r.release, "SHA256SUMS-linux", "partnerit_0.3.0_amd64.deb").await.unwrap_err();
+    assert_eq!(e.code, "update_signature_invalid", "{e:?}");
+    // Not a signature at all.
+    let r = fake_release(Some(b"<html>not found</html>".to_vec()), true, None).await;
+    let e = listed_hash(&r.source, &r.release, "SHA256SUMS-linux", "partnerit_0.3.0_amd64.deb").await.unwrap_err();
+    assert_eq!(e.code, "update_signature_invalid", "{e:?}");
+    // The window's own key does not accept the test key's signature either (a release build).
+    let mut r = fake_release(Some(sign_with(test_key(), good.as_bytes())), true, None).await;
+    r.source.key = signature::project_key();
+    let e = listed_hash(&r.source, &r.release, "SHA256SUMS-linux", "partnerit_0.3.0_amd64.deb").await.unwrap_err();
+    assert_eq!(e.code, "update_signature_invalid", "{e:?}");
+}
+
+/// A signature made by GnuPG (RSA, as the release workflow makes them) verifies here, and the shell check of a core's
+/// command accepts it and refuses a changed file. Skipped where gpg or gpgv is missing.
+#[cfg(unix)]
+#[test]
+fn gpg_made_signatures_verify_here_and_in_a_core_s_command() {
+    use std::process::Command;
+    let have = |t: &str| Command::new("sh").args(["-c", &format!("command -v {t}")]).output().is_ok_and(|o| o.status.success());
+    if !have("gpg") || !have("gpgv") || !have("base64") {
+        eprintln!("skipped: gpg, gpgv or base64 is missing");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("gnupg");
+    std::fs::create_dir(&home).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let gpg = |args: &[&str]| {
+        let o = Command::new("gpg").arg("--homedir").arg(&home).args(["--batch", "--quiet", "--yes"]).args(args).current_dir(dir.path()).output().unwrap();
+        assert!(o.status.success(), "gpg {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        o.stdout
+    };
+    gpg(&["--passphrase", "", "--quick-gen-key", "Update Test Key <test@example.invalid>", "rsa2048", "sign", "1d"]);
+    let sums = format!("{}  partnerit-core_0.3.0_amd64.deb\n", "a".repeat(64));
+    std::fs::write(dir.path().join("SHA256SUMS-linux"), &sums).unwrap();
+    gpg(&["--armor", "--detach-sign", "-o", "SHA256SUMS-linux.asc", "SHA256SUMS-linux"]);
+    let public = gpg(&["--armor", "--export"]);
+    std::fs::write(dir.path().join("key.asc"), &public).unwrap();
+    let colons = String::from_utf8(gpg(&["--with-colons", "--list-keys"])).unwrap();
+    let fpr = colons.lines().find_map(|l| l.strip_prefix("fpr:").map(|r| r.trim_matches(':').to_string())).unwrap();
+
+    // Here.
+    let key = signature::parse_key(&String::from_utf8(public).unwrap()).unwrap();
+    assert_eq!(signature::fingerprint(&key), fpr);
+    let sig = std::fs::read(dir.path().join("SHA256SUMS-linux.asc")).unwrap();
+    signature::verify(&key, sums.as_bytes(), &sig).unwrap();
+    assert!(signature::verify(&key, format!("{sums}x").as_bytes(), &sig).is_err());
+    // An RSA signature over SHA-1 is refused (when this gpg still makes one).
+    let o = Command::new("gpg").arg("--homedir").arg(&home).args(["--batch", "--quiet", "--yes", "--digest-algo", "SHA1", "--armor", "--detach-sign", "-o", "sha1.asc", "SHA256SUMS-linux"]).current_dir(dir.path()).output().unwrap();
+    if o.status.success() {
+        let e = signature::verify(&key, sums.as_bytes(), &std::fs::read(dir.path().join("sha1.asc")).unwrap()).unwrap_err();
+        assert!(e.contains("hash algorithm"), "{e}");
+    }
+
+    let _ = Command::new("gpgconf").arg("--homedir").arg(&home).args(["--kill", "all"]).status();
+
+    // The core's command, with the key taken from the folder and this key's fingerprint instead of the project's.
+    let check = signed_sums_check("SHA256SUMS-linux")
+        .replace(&format!("curl -fsSL -o partnerit.gpg.asc {}", crate::core_install::plan::sq(KEY_URL)), "cp key.asc partnerit.gpg.asc")
+        .replace(signature::PROJECT_FINGERPRINT, &fpr);
+    assert!(check.contains("cp key.asc"), "{check}");
+    let run = |cmd: &str| Command::new("sh").arg("-c").arg(cmd).current_dir(dir.path()).env("HOME", dir.path()).output().unwrap();
+    let o = run(&check);
+    assert!(o.status.success(), "the check refused a good signature: {}", String::from_utf8_lossy(&o.stderr));
+    std::fs::write(dir.path().join("SHA256SUMS-linux"), format!("{sums}x")).unwrap();
+    let o = run(&format!("rm -f partnerit.gpg; {check}"));
+    assert!(!o.status.success(), "the check accepted a changed file");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("does not verify with the PartnerIT key"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[tokio::test]
@@ -278,6 +470,9 @@ fn a_core_s_command_fits_its_installation() {
     let c = cmd(&deb).1.unwrap();
     assert!(c.contains("curl -fsSLO 'https://github.com/PartnerIT-pl/partnerit/releases/download/v0.3.0/partnerit-core_0.3.0_arm64.deb'"), "{c}");
     assert!(c.contains("'SHA256SUMS-linux-arm64' | sha256sum -c -"), "{c}");
+    assert!(c.contains("curl -fsSLO 'https://github.com/PartnerIT-pl/partnerit/releases/download/v0.3.0/SHA256SUMS-linux-arm64.asc'"), "{c}");
+    assert!(c.find("gpgv --status-fd 1 --keyring ./partnerit.gpg 'SHA256SUMS-linux-arm64.asc' 'SHA256SUMS-linux-arm64'").unwrap() < c.find("sha256sum -c").unwrap(), "the signature is checked before the sums: {c}");
+    assert!(c.contains(&format!("VALIDSIG .* {}$'", signature::PROJECT_FINGERPRINT)), "{c}");
     assert!(c.ends_with("sudo apt-get install -y ./'partnerit-core_0.3.0_arm64.deb'"), "{c}");
     assert_eq!(cmd(&install(Kind::UserLocal, "x86_64")).0, Method::Wizard);
     assert_eq!(cmd(&install(Kind::WindowsFolder, "x86_64")).0, Method::Wizard);

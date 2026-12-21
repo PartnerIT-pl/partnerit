@@ -52,6 +52,9 @@ tokio = { version = "1", features = ["sync", "time", "macros", "net", "process",
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 sha2 = "0.11"
+# The OpenPGP signature over a release's checksum file, checked with the project's key before an update trusts it
+# (src/updates/signature.rs, job-s3lf). rPGP: pure Rust, MIT or Apache-2.0; no bzip2 (a detached signature is not compressed).
+pgp = { version = "0.20", default-features = false }
 # How the window and its local core are installed, and how versions compare (src/updates.rs, job-q59c).
 partnerit-install = { path = "../crates/install" }
 # Validation of the server address (the same version that partnerit-auth uses).
@@ -88,6 +91,8 @@ arboard = { version = "=3.7.0", default-features = false, features = ["wayland-d
 # The mock runtime: the windows of display sessions are tested without a screen (src/display_windows.rs).
 tauri = { version = "2", features = ["test"] }
 tempfile = "=3.27.0"
+# A throwaway OpenPGP key made by each run of the update tests (src/updates/tests.rs): the random source rPGP takes.
+rand = "0.8"
 # The list of cores is tested against a core in the test's process that accepts WSS (src/cores.rs).
 partnerit-core = { path = "../../partnerit-core" }
 partnerit-services = { path = "../crates/services" }

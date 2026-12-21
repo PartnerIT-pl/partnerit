@@ -18,14 +18,14 @@
 //!   folder has no core), waits for it, removes the file and starts the new window; the window exits at once. The
 //!   installer installs for the account without elevation (`installMode: currentUser`); a folder the account cannot
 //!   write (an installation into Program Files) runs it with `-Verb RunAs`, so Windows shows the UAC prompt. The
-//!   installer is not signed (owner's decision, 2026-12-16): the trust is the HTTPS download from this repository's
-//!   release and the checksum file published with it.
+//!   installer is not signed (owner's decision, 2026-12-16): the trust is the checksum file published with the
+//!   release and its OpenPGP signature by the project's key (below).
 //! - *Linux package with the project's repository* (`deb`, `rpm`): the system's package manager under `pkexec`, so
 //!   polkit asks for the password of a privileged user in its own window; only `partnerit` and, when installed as a
 //!   package, `partnerit-core` are upgraded, pinned to the new version: `dnf upgrade -y --refresh partnerit-<v>
 //!   partnerit-core-<v>`; `apt-get update`, then `apt-get install -y --only-upgrade partnerit=<v> partnerit-core=<v>`.
 //! - *Linux package without the repository*: the package files of the release are downloaded and checked against
-//!   `SHA256SUMS-linux[-arm64]`, then installed by `pkexec dnf install -y <files>` or `pkexec apt-get install -y
+//!   `SHA256SUMS-linux[-arm64]` (signed, below), then installed by `pkexec dnf install -y <files>` or `pkexec apt-get install -y
 //!   <files>`.
 //! - *Arch Linux package*: pacman supports no partial upgrades (`pacman -Sy partnerit` alone can leave the system
 //!   with libraries of two generations), and a whole-system `pacman -Syu` is not something a click in another program
@@ -60,6 +60,14 @@
 //! same lines in the window's log. No credential passes through any of it: polkit, UAC and sudo ask the person in their
 //! own windows. Downloads come only from `github.com/PartnerIT-pl/partnerit` and GitHub's asset hosts (redirects to
 //! any other host are refused), into a private temporary folder that is removed afterwards.
+//!
+//! **Signed checksums** (job-s3lf; owner's decision, 2026-12-21). Every download the window makes itself is checked
+//! against `SHA256SUMS-<system>`, and that file only after its detached signature `SHA256SUMS-<system>.asc` (same
+//! release, same hosts) verifies with the project's public key compiled into the window ([`signature`]). No
+//! signature on the release: `update_signature_missing`; a signature that does not verify with that key (another
+//! key, changed bytes, not a signature): `update_signature_invalid`. Nothing of an unverified checksum file is read.
+//! The command proposed for a core installed from a release file (deb, rpm) checks the same signature with `gpgv`
+//! before `sha256sum -c` ([`core_command`]).
 
 use crate::core_install::fetch::{listed, RunDir};
 use crate::core_install::plan::{sq, Format, ReleaseFile};
@@ -75,6 +83,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt as _;
+
+pub mod signature;
 
 /// The repository whose releases are PartnerIT's.
 const REPO: &str = "PartnerIT-pl/partnerit";
@@ -92,6 +102,9 @@ const CHECK_LIMIT: Duration = Duration::from_secs(10);
 const RELEASE_MAX: usize = 2 << 20;
 /// The largest checksum file.
 const SUMS_MAX: usize = 64 * 1024;
+/// Where the command for a core's computer fetches the project's public key; only the fingerprint compiled into the
+/// window is trusted, so the place does not matter (the package repositories' GitHub Pages publish it).
+const KEY_URL: &str = "https://partnerit-pl.github.io/partnerit/partnerit.gpg.asc";
 /// How long a download may take in all.
 const DOWNLOAD_LIMIT: Duration = Duration::from_secs(20 * 60);
 /// The file in the window's settings directory with the last installation each core reported.
@@ -118,18 +131,20 @@ pub struct Source {
     pub download: String,
     /// A test server: plain HTTP to it is allowed (only in tests and the self-test build).
     pub test_base: Option<String>,
+    /// The key the checksum files' signatures must verify with: the project's, compiled in (tests put their own).
+    pub key: Arc<pgp::composed::SignedPublicKey>,
 }
 
 impl Source {
     pub fn github() -> Source {
-        Source { api: API.into(), download: format!("https://github.com/{REPO}/releases/download"), test_base: None }
+        Source { api: API.into(), download: format!("https://github.com/{REPO}/releases/download"), test_base: None, key: signature::project_key() }
     }
 
     /// A local fake server at `base` (tests): the API and the downloads are both under it.
     #[cfg(any(test, feature = "ui-selftest"))]
     pub fn test(base: &str) -> Source {
         let base = base.trim_end_matches('/').to_string();
-        Source { api: base.clone(), download: format!("{base}/{REPO}/releases/download"), test_base: Some(base) }
+        Source { api: base.clone(), download: format!("{base}/{REPO}/releases/download"), test_base: Some(base), key: signature::project_key() }
     }
 
     /// Whether a download (or a redirect of one) may go to `url`.
@@ -156,7 +171,15 @@ impl Source {
 fn build_source() -> Option<Source> {
     #[cfg(feature = "ui-selftest")]
     {
-        return std::env::var("PARTNERIT_UPDATE_TEST_BASE").ok().filter(|b| b.starts_with("http://127.0.0.1:")).map(|b| Source::test(&b));
+        // The fake server's checksum files are signed with a test key, named by `PARTNERIT_UPDATE_TEST_KEY` (a file with
+        // the armoured public key); without it the project's key is kept and the fake server's files do not verify.
+        return std::env::var("PARTNERIT_UPDATE_TEST_BASE").ok().filter(|b| b.starts_with("http://127.0.0.1:")).map(|b| {
+            let mut s = Source::test(&b);
+            if let Some(k) = std::env::var_os("PARTNERIT_UPDATE_TEST_KEY").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|k| signature::parse_key(&k).ok()) {
+                s.key = Arc::new(k);
+            }
+            s
+        });
     }
     #[cfg(not(feature = "ui-selftest"))]
     {
@@ -289,18 +312,34 @@ async fn read_limited(mut r: reqwest::Response, max: usize) -> Result<Vec<u8>, S
     Ok(body)
 }
 
-/// Downloads the checksum file `sums` of the release and returns the SHA-256 it lists for `name`.
+/// Downloads a small asset of the release (a checksum file or its signature), at most `max` bytes. `Ok(None)`: the
+/// server has no such file (HTTP 404).
+async fn fetch_small(source: &Source, asset: &Asset, max: usize) -> Result<Option<Vec<u8>>, Failure> {
+    let fail = |e: String| Failure::new("update_download_failed", e);
+    let url = reqwest::Url::parse(&asset.url).map_err(|e| fail(e.to_string()))?;
+    if !source.allowed(&url) {
+        return Err(fail(format!("{} is not a download of this repository", asset.url)));
+    }
+    let r = client(source, CHECK_LIMIT).map_err(fail)?.get(url).send().await.map_err(|e| fail(e.to_string()))?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !r.status().is_success() {
+        return Err(fail(format!("{}: HTTP {}", asset.name, r.status().as_u16())));
+    }
+    read_limited(r, max).await.map(Some).map_err(fail)
+}
+
+/// Downloads the checksum file `sums` of the release and its signature `<sums>.asc`, checks the signature over the
+/// exact bytes with the source's key, and only then returns the SHA-256 the file lists for `name`.
 async fn listed_hash(source: &Source, release: &Release, sums: &str, name: &str) -> Result<String, Failure> {
     let asset = release.asset(sums).ok_or_else(|| Failure::new("update_no_asset", format!("the release has no {sums}")))?;
-    let url = reqwest::Url::parse(&asset.url).map_err(|e| Failure::new("update_download_failed", e.to_string()))?;
-    if !source.allowed(&url) {
-        return Err(Failure::new("update_download_failed", format!("{} is not a download of this repository", asset.url)));
-    }
-    let r = client(source, CHECK_LIMIT).map_err(|e| Failure::new("update_download_failed", e))?.get(url).send().await.map_err(|e| Failure::new("update_download_failed", e.to_string()))?;
-    if !r.status().is_success() {
-        return Err(Failure::new("update_download_failed", format!("{sums}: HTTP {}", r.status().as_u16())));
-    }
-    let body = read_limited(r, SUMS_MAX).await.map_err(|e| Failure::new("update_download_failed", e))?;
+    let sig_name = format!("{sums}.asc");
+    let missing = || Failure::new("update_signature_missing", format!("the release has no {sig_name}"));
+    let sig_asset = release.asset(&sig_name).ok_or_else(missing)?;
+    let body = fetch_small(source, asset, SUMS_MAX).await?.ok_or_else(|| Failure::new("update_download_failed", format!("{sums}: HTTP 404")))?;
+    let sig = fetch_small(source, sig_asset, signature::SIG_MAX).await?.ok_or_else(missing)?;
+    signature::verify(&source.key, &body, &sig).map_err(|e| Failure::new("update_signature_invalid", format!("{sig_name}: {e}")))?;
     listed(&String::from_utf8_lossy(&body), name).ok_or_else(|| Failure::new("update_no_asset", format!("{sums} does not list {name}")))
 }
 
@@ -616,8 +655,8 @@ fn packages(kind: Kind, version: &str, with_core: bool) -> Vec<String> {
 }
 
 /// The command a person types on a core's computer to bring that core to `target`: the package manager of its
-/// installation, through the repository when it is set up, else the release file checked against its checksum file.
-/// `None` when no command fits (the method says what does).
+/// installation, through the repository when it is set up, else the release file checked against its checksum file,
+/// whose signature `gpgv` checks first ([`signed_sums_check`]). `None` when no command fits (the method says what does).
 pub fn core_command(install: &Install, target: &str) -> (Method, Option<String>) {
     let pin = |p: &str| match install.kind {
         Kind::Rpm => sq(&format!("{p}-{target}")),
@@ -638,13 +677,35 @@ pub fn core_command(install: &Install, target: &str) -> (Method, Option<String>)
             Some(f) => {
                 let manager = if install.kind == Kind::Rpm { "dnf" } else { "apt-get" };
                 let check = format!("awk -v f={} '$2 == f || $2 == \"*\" f' {} | sha256sum -c -", sq(&f.name), sq(&f.sums_name));
-                (Method::Terminal, Some(format!("cd \"$(mktemp -d)\" && curl -fsSLO {} && curl -fsSLO {} && {check} && sudo {manager} install -y ./{}", sq(&f.url), sq(&f.sums_url), sq(&f.name))))
+                let signed = signed_sums_check(&f.sums_name);
+                (Method::Terminal, Some(format!("cd \"$(mktemp -d)\" && curl -fsSLO {} && curl -fsSLO {} && curl -fsSLO {} && {signed} && {check} && sudo {manager} install -y ./{}", sq(&f.url), sq(&f.sums_url), sq(&format!("{}.asc", f.sums_url)), sq(&f.name))))
             }
             None => (Method::Manual, None),
         },
         Kind::UserLocal | Kind::WindowsFolder | Kind::WindowsInstallerUser | Kind::WindowsInstallerMachine => (Method::Wizard, None),
         Kind::AppImage | Kind::Manual => (Method::Manual, None),
     }
+}
+
+/// The part of a core's command that checks the signature of the checksum file `sums` (downloaded with its `.asc`
+/// into the current folder) before `sha256sum -c` trusts it.
+///
+/// Decision (job-s3lf): `gpgv` checks it against the fingerprint compiled into the window, with the key as a keyring
+/// file in the temporary folder (the person's keyrings are not touched, no agent starts); where the key is fetched from
+/// does not matter. `gpgv` rather than `gpg`: apt depends on it, so every Debian and Ubuntu has it, and Fedora's
+/// gnupg2 carries it. It reads only binary keyrings, so the armour is stripped with `grep` and `base64 -d`. Without
+/// `gpgv` the command stops and says so. Relying on the package's own signature was rejected: the .deb files are not
+/// signed, and `dnf install ./file.rpm` does not check the signature of a local file by default.
+fn signed_sums_check(sums: &str) -> String {
+    let fpr = signature::PROJECT_FINGERPRINT;
+    let sig = format!("{sums}.asc");
+    format!(
+        "{{ command -v gpgv >/dev/null || {{ echo 'gpgv (gnupg) is needed to check the signature of the download' >&2; false; }}; }} && curl -fsSL -o partnerit.gpg.asc {} && grep -v -e '^-----' -e '^=' -e ': ' -e '^$' partnerit.gpg.asc | base64 -d >partnerit.gpg && {{ gpgv --status-fd 1 --keyring ./partnerit.gpg {} {} 2>/dev/null | grep -Eq '^\\[GNUPG:\\] VALIDSIG .* {fpr}$' || {{ echo {} >&2; false; }}; }}",
+        sq(KEY_URL),
+        sq(&sig),
+        sq(sums),
+        sq(&format!("{sig} does not verify with the PartnerIT key {fpr}")),
+    )
 }
 
 /// The version a core is brought to: the window's, or the newest release's when the window is older (the person

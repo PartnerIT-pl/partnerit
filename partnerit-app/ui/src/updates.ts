@@ -140,6 +140,10 @@ export type UpdateFailure =
   | 'update_no_asset'
   | 'update_download_failed'
   | 'update_checksum_mismatch'
+  /** The release has no signature `SHA256SUMS-<system>.asc` for its checksum file. */
+  | 'update_signature_missing'
+  /** The checksum file's signature does not verify with the project's key built into the window. */
+  | 'update_signature_invalid'
   | 'update_cancelled'
   | 'update_not_authorized'
   | 'update_install_failed'

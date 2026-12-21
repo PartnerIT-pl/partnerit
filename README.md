@@ -39,6 +39,17 @@ The Linux packages need glibc 2.35 or newer (Ubuntu 22.04 and later); after inst
 them current. An upgrade of `partnerit-core` restarts the running cores of the machine (through systemd, or by
 stopping a core that a window started), which ends their terminals and agents; the next link starts the new version.
 
+**Checking a download by hand.** From v0.2.10 on, every checksum file of a release (`SHA256SUMS-linux`,
+`SHA256SUMS-linux-arm64`, `SHA256SUMS-windows`, `SHA256SUMS-server`) has a detached signature `<file>.asc` made with the
+project key, the same key that signs the package repositories (fingerprint under dnf below). When the window updates
+itself, it checks that signature with the key built into it before it trusts a downloaded file. By hand:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PartnerIT-pl/partnerit/main/packaging/partnerit.gpg.asc | gpg --import
+gpg --verify SHA256SUMS-linux.asc SHA256SUMS-linux   # "Good signature", key BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3
+sha256sum -c --ignore-missing SHA256SUMS-linux
+```
+
 <details>
 <summary><b>Fedora, RHEL, Rocky, Alma</b> (dnf)</summary>
 
