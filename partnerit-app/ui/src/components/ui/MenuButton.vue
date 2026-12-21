@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // A button that opens a menu (ui-components/menu): the shared part of the row menus (RowMenu.vue), the list of tabs, the
-// account menu and the menu of cores. The items are the slot's `[data-menu-item]` elements; they stay in the DOM while
+// Menu and the "+" of the top bar, and the menu of cores. The items are the slot's `[data-menu-item]` elements; they stay in the DOM while
 // the menu is closed. What stands over the items and is none of them (who is signed in) goes into the slot `head`.
 // Keyboard: Enter, Space and Arrow Down open it on the checked item or the first one, Arrow Up on the last; in it the
 // arrows go round, Home and End go to the ends, a letter goes to the next item that starts with it, Escape closes it

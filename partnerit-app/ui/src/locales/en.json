@@ -276,10 +276,6 @@
   },
   "account": {
     "signedIn": "Signed in as {id}",
-    "menu": "Account",
-    "standalone": "Standalone",
-    "standaloneTip": "Works standalone: no account, no server",
-    "standaloneTitle": "Standalone mode",
     "standaloneNote": "No account and no server. Everything stays on this computer and nothing is synchronised.",
     "through": "PartnerIT core “{core}”, signed in through “{through}”",
     "onCore": "PartnerIT core “{core}”",
@@ -332,6 +328,13 @@
       },
       "cancel": "Cancel",
       "ok": "Change and restart"
+    },
+    "indicator": {
+      "label": "Mode",
+      "standalone": "Standalone",
+      "server": "Server",
+      "tip": "Work mode: {mode}",
+      "open": "Change it in the settings"
     }
   },
   "settings": {
@@ -1485,7 +1488,7 @@
   },
   "shell": {
     "menu": "Menu",
-    "menuTip": "Menu: new tab, panels and views",
+    "menuTip": "Menu: panels, views and settings",
     "tabs": "Terminals",
     "toolbar": "Tools",
     "notifications": "Notifications",

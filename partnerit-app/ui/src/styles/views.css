@@ -1674,8 +1674,8 @@
    beside it: 16rem, so it grows with the text, never more than half the bar or more than the tabs need), the window marks the bar cramped
    (TerminalWorkspace.vue). Flex shrink factors cannot give the strip priority (the toolbar would always shrink by a
    fraction of a pixel and wrap), so the floor is measured.
-   A cramped bar has two rows (job-4l7): the tab strip on the first, across the whole window, and the tools with the
-   account on the second. Squeezed beside two rows of tools, the strip showed the selected tab and a sliver of the
+   A cramped bar has two rows (job-4l7): the tab strip on the first, across the whole window, and the tools on the
+   second. Squeezed beside two rows of tools, the strip showed the selected tab and a sliver of the
    next one at 200 % text in an 800x600 window; on a row of its own it shows several. The rows follow the order of the
    elements, so the reading and the focus order stay what they are on one row (css-layout: no visual reordering of
    interactive content). The strip then ends at a line of its own, and the selected tab stands on it. */
@@ -1796,22 +1796,36 @@
   background: var(--bg);
 }
 
-.account {
-  flex: none;
-  align-items: center;
-  padding-inline-end: var(--space-1);
-  background: var(--bg);
+/* The "+" that opens a new tab (NewTabMenu.vue): an icon button, square at the target size at every width. */
+.tool.tool-new {
+  justify-content: center;
+  min-inline-size: var(--target-size);
+  padding-inline: 0;
 }
 
-.account-trigger {
-  max-inline-size: 14rem;
-}
-
-.account-name {
+/* The account's name beside the work mode in the status bar: cut when long, and given up first, with the core's name,
+   when the bar is short of room (a small window at a large text); it is whole in the tooltip. The mode itself stays. */
+.statusbar-end > .mode-indicator {
+  flex: 0 1 auto;
   min-inline-size: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+}
+
+.mode-indicator > * {
+  flex: none;
+}
+
+.mode-indicator > .mode-account {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 12em;
+}
+
+/* A compact window (as the labels of the status items, components.css): the account's name is left out rather than cut
+   to a dot and an ellipsis, so the core's name keeps its room; the mode stays, the name is in the tooltip. */
+@media (max-width: 70em) {
+  .mode-indicator > .mode-account {
+    display: none;
+  }
 }
 
 .workarea {

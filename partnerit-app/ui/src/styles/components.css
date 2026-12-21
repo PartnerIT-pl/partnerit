@@ -1049,8 +1049,11 @@
   background: var(--text);
   color: var(--surface);
   font-size: var(--text-sm);
-  /* A long name in a hint (the account's, for one) breaks inside the hint's width instead of running past it. */
+  /* A long name in a hint (the account's, for one) breaks inside the hint's width instead of running past it. A hint
+     of several lines (the "+" of the top bar, the core and the work mode in the status bar) keeps its lines, as the
+     `title` it replaces does. */
   overflow-wrap: anywhere;
+  white-space: pre-line;
   position-area: block-end;
   position-try-fallbacks: flip-block;
   margin-block-start: var(--space-1);

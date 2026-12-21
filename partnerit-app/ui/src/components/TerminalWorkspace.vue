@@ -2,21 +2,23 @@
 // The workspace: one thin top bar, the work area and a status bar.
 //   Top bar, in two parts (job-ybud): the terminal tabs (a tablist) in a recessed strip, with the list of all tabs when
 //   they do not all fit; and a tray of tools at the window's end. The tray has one menu with everything that opens a
-//   tab, a panel or a view, each with its shortcut and count. Beside the menu stands only what must be seen without
-//   opening it: held commands, sessions that wait for the person, open incidents, and the switch of workspaces. The
-//   account menu closes the bar. The tray stays at the end when tabs open or close: the tab strip gives way, not the
+//   panel or a view, each with its shortcut and count, then the settings and, under who is signed in, "Log out"
+//   (job-9etl). Beside the menu stands what must be seen without opening it: held commands, sessions that wait for the
+//   person, open incidents and the switch of workspaces; and the "+" that opens a new tab (a terminal, an agent, a
+//   connection), before the switch. The tray stays at the end when tabs open or close: the tab strip gives way, not the
 //   tools. Only when the strip is down to its floor (the selected tab, readable) does the bar take two rows: the strip
-//   across the whole window, the tools and the account under it (views.css); no tool is cut.
+//   across the whole window, the tools under it (views.css); no tool is cut.
 //   Work area: the start screen while no tab is open (StartScreen.vue); the terminals, or a main view (audit, incidents, issues, systems) over them, with one side panel at its end.
 //   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
-//   Status bar: a failed login renewal, the synchronisation indicator, the shortcut list.
+//   Status bar: a failed login renewal, the core in use, the synchronisation indicator, the work mode, the shortcut list.
 // In the standalone work mode nothing of the synchronisation exists: no indicator, no panel, no notification.
 // The keyboard model is in keyboard.ts.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { activate, closeTab, isDesktop, openTab, stripTabs, tabCore, tabOfTerminal, workspace, type AnyTab, type Tab } from '../workspace'
+import { activate, closeTab, isDesktop, stripTabs, tabCore, tabOfTerminal, workspace, type AnyTab, type Tab } from '../workspace'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
-import { app } from '../state'
+import { app, isStandalone } from '../state'
+import { api } from '../api'
 import { audit } from '../audit'
 import { agentOf, displaySeen, endedCleanly, endedOf, forgetEnded, remoteSessions, services, sessionOf, syncShown, userHasControl } from '../services'
 import { inbox } from '../inbox'
@@ -26,7 +28,8 @@ import { notify, announce, toasts, withdraw } from '../notify'
 import { closeAgentStart, openSide, showView, side, toggleSide, toggleView, ui } from '../panels'
 import { installShortcuts, keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
-import AccountBar from './AccountBar.vue'
+import AccountHead from './AccountHead.vue'
+import NewTabMenu from './NewTabMenu.vue'
 import AgentStart from './AgentStart.vue'
 import ApprovalPanel from './ApprovalPanel.vue'
 import DesktopPanel from './DesktopPanel.vue'
@@ -308,7 +311,7 @@ function settleStrip(): void {
   }
   markEdges()
 }
-// The bar is cramped when the tools on one row, the account and the strip's floor do not fit side by side: then the
+// The bar is cramped when the tools on one row and the strip's floor do not fit side by side: then the
 // strip takes a row of its own and the tools wrap only if their row is still too short (views.css). Measured from the widths of the tools themselves, which do
 // not change when they wrap, so the bar leaves the cramped state when one row fits again.
 const topbar = ref<HTMLElement | null>(null)
@@ -335,11 +338,10 @@ function settleBar(): void {
   const s = getComputedStyle(bar)
   const room = bar.clientWidth - (parseFloat(s.paddingLeft) || 0) - (parseFloat(s.paddingRight) || 0)
   const gap = parseFloat(s.columnGap) || 0
-  const account = bar.querySelector<HTMLElement>('.account')?.offsetWidth ?? 0
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
   // The selected tab at its narrowest and, beside it, another one that can be read and pressed.
   const floor = Math.min(16 * rem, room / 2, strip.scrollWidth)
-  const others = rowWidth(tools) + account + 2 * gap
+  const others = rowWidth(tools) + gap
   // The list of tabs stands beside the strip as soon as the tabs do not all fit. A cramped bar has a whole row for them and
   // may not show the list, so there the question is whether they would fit on the single row: asked of the cramped row,
   // the answer would undo itself and the bar would change its rows for ever.
@@ -369,8 +371,8 @@ onMounted(() => {
   stripObserver = new ResizeObserver(settleSoon)
   stripObserver.observe(tablist.value)
   if (topbar.value) stripObserver.observe(topbar.value)
-  // A count that appears on a tool, or the account's name, widens the row the tools need.
-  for (const el of topbar.value?.querySelectorAll<HTMLElement>('.toolbar button, .account') ?? []) stripObserver.observe(el)
+  // A count that appears on a tool widens the row the tools need.
+  for (const el of topbar.value?.querySelectorAll<HTMLElement>('.toolbar button') ?? []) stripObserver.observe(el)
 })
 onBeforeUnmount(() => stripObserver?.disconnect())
 
@@ -441,15 +443,8 @@ interface Tool {
   open?: boolean
 }
 const toolMenu = ref<InstanceType<typeof MenuButton> | null>(null)
+// What opens a new tab is in the "+" beside the menu (NewTabMenu.vue).
 const toolGroups = computed<{ title: string; tools: Tool[] }[]>(() => [
-  {
-    title: t('shell.create'),
-    tools: [
-      { id: 'new-terminal', keys: 'newTerminal', icon: 'plus', label: t('terminal.new'), run: () => openTab() },
-      { id: 'start-agent', keys: 'startAgent', icon: 'agent', label: t('agent.start.entry'), run: () => (ui.agentStartOpen = true) },
-      { id: 'connect-entry', keys: 'connect', icon: 'plug', label: t('shell.connect'), run: () => (connectUi.picker = true) },
-    ],
-  },
   {
     title: t('shell.panels'),
     tools: [
@@ -471,6 +466,17 @@ const toolGroups = computed<{ title: string; tools: Tool[] }[]>(() => [
 function runTool(tool: Tool): void {
   toolMenu.value?.close()
   tool.run()
+}
+// The menu's last part (job-9etl): the settings, and "Log out" while an account is signed in. The keyboard shortcuts are
+// not here: the status bar has them. Without a login (the developers' mode) and in the standalone mode there is no "Log out".
+const canLogOut = computed(() => !app.state?.dev_no_login && !isStandalone())
+function openSettings(): void {
+  toolMenu.value?.close()
+  ui.settingsOpen = true
+}
+function logOut(): void {
+  toolMenu.value?.close(false)
+  void api.logout().catch(() => {})
 }
 // A button beside the menu leaves when nothing is counted any more. Had it the keyboard, the menu's button takes it.
 const besideMenu = computed(() => [holds.value > 0, waiting.value > 0, services.incidents.open > 0].join())
@@ -786,6 +792,8 @@ watch(
           <Icon name="message" /><span class="tool-label">{{ t('sessions.entry') }}</span>
           <span class="count" data-testid="bar-sessions-count">{{ waiting }}</span>
         </button>
+        <!-- A new tab: always here, before the switch (or where the switch would begin). -->
+        <NewTabMenu />
         <!-- The switch narrows the views, never the approvals, the sessions or a count. -->
         <WorkspaceSwitch />
         <button
@@ -816,6 +824,7 @@ watch(
           :button-attrs="{ 'data-region-entry': '' }"
         >
           <template #button><Icon name="menu" /><span>{{ t('shell.menu') }}</span></template>
+          <template #head><AccountHead /></template>
           <div v-for="(group, i) in toolGroups" :key="i" role="group" :aria-label="group.title">
             <hr v-if="i" aria-hidden="true" class="menu-rule" />
             <div class="menu-title" aria-hidden="true">{{ group.title }}</div>
@@ -837,9 +846,15 @@ watch(
               <span class="menu-keys" aria-hidden="true">{{ keysOf(tool.keys) }}</span>
             </button>
           </div>
+          <hr aria-hidden="true" class="menu-rule" />
+          <button type="button" class="menu-item" data-menu-item role="menuitem" aria-haspopup="dialog" data-testid="settings-entry" @click="openSettings">
+            <Icon name="sliders" /><span class="menu-label">{{ t('settings.entry') }}</span>
+          </button>
+          <button v-if="canLogOut" type="button" class="menu-item" data-menu-item role="menuitem" data-testid="logout-button" @click="logOut">
+            <Icon name="logOut" /><span class="menu-label">{{ t('login.logout') }}</span>
+          </button>
         </MenuButton>
       </div>
-      <AccountBar />
     </header>
 
     <!-- The bands under the top bar: the tools did not start (ToolsFailed.vue); the link to the core is down, or the core

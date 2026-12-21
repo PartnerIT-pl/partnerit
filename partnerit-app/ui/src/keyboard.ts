@@ -3,7 +3,7 @@
 // The terminal keeps its keys: Tab, Escape, the function keys and every Ctrl or Alt combination a program uses go to
 // the program. The window takes only what terminal emulators conventionally leave free: Ctrl+Shift with a letter,
 // Ctrl+Page Up/Down and Ctrl+F6. Outside a terminal, F6 also moves between the regions of the window (tab strip,
-// toolbar, account, side panel, main area, status bar), as in other desktop applications. Escape closes the overlay
+// toolbar, side panel, main area, status bar), as in other desktop applications. Escape closes the overlay
 // that has the keyboard and gives it back to where it came from (or to the terminal). No shortcut decides an approval.
 // While a modal dialog is open, no shortcut runs: the dialog has the keyboard.
 import { closeTabByPerson } from './agent-programs'
@@ -85,7 +85,7 @@ function modalOpen(): boolean {
 
 // ---- regions (F6)
 
-const REGIONS = ['tabs', 'toolbar', 'account', 'side', 'main', 'status'] as const
+const REGIONS = ['tabs', 'toolbar', 'side', 'main', 'status'] as const
 type Region = (typeof REGIONS)[number]
 
 function visible(el: Element | null): el is HTMLElement {

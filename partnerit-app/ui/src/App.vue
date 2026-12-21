@@ -200,7 +200,7 @@ watch(
   <RdpPromptDialog v-if="app.state" />
   <VncPromptDialog v-if="app.state?.screen === 'workspace'" />
   <WebPromptDialog v-if="app.state?.screen === 'workspace'" />
-  <!-- The settings open from the workspace (the account menu) and from the login screen. -->
+  <!-- The settings open from the workspace (the Menu of the top bar and the work mode in the status bar) and from the login screen. -->
   <SettingsDialog v-if="ui.settingsOpen && app.state" @close="ui.settingsOpen = false" />
   <!-- The two live regions exist from the start, so what is put in them later is announced (notify.ts). -->
   <div class="visually-hidden" aria-live="polite" data-testid="live-polite">{{ live.polite }}</div>

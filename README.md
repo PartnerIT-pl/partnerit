@@ -505,7 +505,7 @@ the core runs. Closing the window ends nothing: the core keeps its terminals, se
 <details>
 <summary><b>Agents</b>: launch, your own configuration, what stays out</summary>
 
-"Start agent" (in the menu of the top bar, or Ctrl+Shift+N) starts the CLI in a new tab, with PartnerIT's MCP
+"Start agent" (under **+** in the top bar, or Ctrl+Shift+N) starts the CLI in a new tab, with PartnerIT's MCP
 server on a private socket and a launch directory with hooks, instructions and deny rules. The CLI starts
 `partnerit-core mcp-bridge` as its MCP server and `partnerit-core hook-bridge` as its hook command. Each agent tab
 is named after its folder, shows whether the launch is guarded and says plainly when it is not. The window remembers for
@@ -936,8 +936,8 @@ system or a host) the window shows nothing else of them.
 <details>
 <summary><b>The window and its keyboard</b></summary>
 
-The terminal is the content; the rest is a thin frame: the tabs and one **Menu** at the top, the terminal of the selected tab,
-and a status bar with the core in use, the synchronisation state and the shortcuts. The window opens with a start screen (a
+The terminal is the content; the rest is a thin frame: the tabs, **+** and one **Menu** at the top, the terminal of the selected tab,
+and a status bar with the core in use, the synchronisation state, the work mode and the shortcuts. The window opens with a start screen (a
 terminal, an agent, a connection), not with a terminal. When the tabs do not all fit, a button with their number lists
 every one. In a window narrower than 1440 px the open incidents and the workspace switch at "All" are icons beside the Menu, and
 below 1120 px so are the other buttons there; the switch keeps the name of a chosen workspace at every width. Incidents is coloured only while an open one is very probably a real secret or has already reached the
@@ -954,11 +954,17 @@ Letters that are jagged in the whole window, on a Windows you reach through a re
 connection has font smoothing switched off: switch it on in the remote desktop client (in Remote Desktop Connection:
 Experience, Font smoothing) and connect again.
 
-The top bar has the tabs and, at its end, **Menu** with everything else: a new terminal, Start agent, Connect, and the
-panels and views (Approvals, Sessions, Audit, Incidents, Issues, Systems), each with its shortcut and its count. Beside
-the menu stands only what you should see without opening it: held commands, sessions that wait for you, open incidents
-and, when there are workspaces, their switch. From a terminal, Ctrl+Shift+F6 goes back through the window to the menu:
-twice, or three times with a side panel open. Enter opens it.
+The top bar has the tabs and, at its end, **+** and **Menu**. **+** opens a new tab: a new terminal on the core in use,
+Start agent or Connect, each with its shortcut. **Menu** has the panels and views (Approvals, Sessions, Audit, Incidents,
+Issues, Systems), each with its shortcut and its count, then Settings. In the server work mode it also shows at its top
+who is signed in (the account, its roles and the core it signed in on or through) and ends with Log out; in the
+standalone mode it has neither. Beside the menu stands, besides **+**, only what you should see without opening it: held
+commands, sessions that wait for you, open incidents and, when there are workspaces, their switch, which stands right
+after **+**. From a terminal, Ctrl+Shift+F6 goes back through the window to the menu: once, or twice with a side panel
+open. Enter opens it.
+
+The status bar says the work mode beside Shortcuts: "Standalone", or "Server" with the signed-in account's name (in a
+window narrower than 1120 px the name is only in the tooltip). Its tooltip has the details, and pressing it opens Settings, whose first setting is the work mode.
 
 A terminal keeps its own keys: Tab, Escape, the function keys and every Ctrl or Alt combination go to the program in
 it. The window takes only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down and Ctrl+F6.

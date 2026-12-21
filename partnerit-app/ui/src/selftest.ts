@@ -327,8 +327,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     await step('language follows LANG', async () => {
       const expected = (langEnv ?? '').toLowerCase().startsWith('pl') ? 'pl' : 'en'
       const label = toolInMenu('new-terminal').querySelector('.menu-label')?.textContent?.trim() ?? ''
-      // Closes the menu again, as a second press of its button does.
-      byId('bar-menu')!.click()
+      // Closes the menu of the "+" again, as a second press of its button does.
+      byId('bar-new')!.click()
       const catalogue = i18n.global.getLocaleMessage(expected) as { terminal: { new: string } }
       report.lang = document.documentElement.lang
       report.label = label
@@ -536,6 +536,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     if (!roles.includes(tr('role.manager'))) throw new Error(`roles "${roles}" do not include "${tr('role.manager')}"`)
     if (!byId('account')) throw new Error('the account line is missing')
     if (!byId('logout-button')) throw new Error('there is no log out button')
+    // The status bar says the work mode with the account (job-9etl).
+    const mode = byId('work-mode-indicator')
+    if (mode?.dataset.mode !== 'server' || !byId('work-mode-account')?.textContent?.trim()) throw new Error(`the status bar shows the mode "${mode?.textContent?.trim()}"`)
     return roles
   }
 
@@ -2276,13 +2279,10 @@ Then report the exact output of step 2.`
     })
   }
 
-  /** The button of the menu in the account's place (an id, which the menu's own code uses too). */
-  const accountButton = () => document.getElementById('account-trigger') as HTMLButtonElement
-
+  /** The settings, from their entry in the top bar's Menu. */
   async function openSettings(): Promise<HTMLElement> {
-    accountButton().click()
-    const entry = await waitFor('the settings entry of the menu', () => byId('settings-entry'))
-    entry.click()
+    await waitFor('the menu of the top bar', () => byId('bar-menu'))
+    pressTool('settings-entry')
     return waitFor('the settings dialog', () => byId('settings-dialog'))
   }
 
@@ -2324,15 +2324,14 @@ Then report the exact output of step 2.`
       return 'audit_locked shown with its reason; agent launch refused (tools_failed); a retry while held kept the message; after the release the tools run'
     })
     await step('a terminal runs a command', () => terminalRuns('STANDALONE'))
-    await step('the place of the account says that the application works standalone, without "Log out"', async () => {
-      const label = byId('standalone-label')?.textContent?.trim()
-      if (label !== tr('account.standalone')) throw new Error(`the button reads "${label}"`)
-      accountButton().click()
-      const note = await waitFor('the note of the menu', () => byId('standalone-note'))
-      if (!note.textContent?.includes(tr('account.standaloneTitle'))) throw new Error(`the note reads "${note.textContent?.trim()}"`)
+    await step('the status bar says that the application works standalone; the menu has no account and no "Log out"', async () => {
+      const mode = byId('work-mode-indicator')
+      const label = byId('work-mode-name')?.textContent?.trim()
+      if (mode?.dataset.mode !== 'standalone' || label !== tr('mode.indicator.standalone')) throw new Error(`the status bar reads "${label}" (${mode?.dataset.mode})`)
+      if (byId('work-mode-account')) throw new Error('the status bar names an account')
+      toolInMenu('settings-entry')
       if (byId('logout-button') || byId('account') || byId('account-roles')) throw new Error('the menu shows an account or "Log out"')
-      if (!byId('settings-entry')) throw new Error('the menu has no way into the settings')
-      accountButton().click()
+      byId('bar-menu')!.click()
       return `"${label}"`
     })
     await step('nothing of the synchronisation is in the page or reachable', async () => {

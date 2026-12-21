@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The settings of the application, as a dialog. It opens from the account menu of the workspace (in the standalone
-// mode: from the menu that stands in the account's place) and from the login screen, where a user who chose the server
+// The settings of the application, as a dialog. It opens from the Menu of the workspace's top bar and from the work mode
+// in its status bar, and from the login screen, where a user who chose the server
 // mode without having a server would otherwise be stuck.
 //
 // Its first setting is the work mode: a plain group of two radio buttons (forms/forms) that shows the mode in force.

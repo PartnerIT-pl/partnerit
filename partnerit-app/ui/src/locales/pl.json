@@ -276,10 +276,6 @@
   },
   "account": {
     "signedIn": "Zalogowano jako {id}",
-    "menu": "Konto",
-    "standalone": "Samodzielnie",
-    "standaloneTip": "Praca samodzielna: bez konta i bez serwera",
-    "standaloneTitle": "Tryb samodzielny",
     "standaloneNote": "Bez konta i bez serwera. Wszystko zostaje na tym komputerze i nic nie jest synchronizowane.",
     "through": "Rdzeń PartnerIT „{core}”, zalogowany przez „{through}”",
     "onCore": "Rdzeń PartnerIT „{core}”",
@@ -332,6 +328,13 @@
       },
       "cancel": "Anuluj",
       "ok": "Zmień i uruchom ponownie"
+    },
+    "indicator": {
+      "label": "Tryb",
+      "standalone": "Samodzielny",
+      "server": "Z serwerem",
+      "tip": "Tryb pracy: {mode}",
+      "open": "Zmienisz go w ustawieniach"
     }
   },
   "settings": {
@@ -1485,7 +1488,7 @@
   },
   "shell": {
     "menu": "Menu",
-    "menuTip": "Menu: nowa karta, panele i widoki",
+    "menuTip": "Menu: panele, widoki i ustawienia",
     "tabs": "Terminale",
     "toolbar": "Narzędzia",
     "notifications": "Powiadomienia",

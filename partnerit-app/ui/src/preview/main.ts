@@ -47,7 +47,8 @@
 //   asker=conversation    the question names an agent conversation whose tab is not open: the workspace dialog
 //   dialog=settings|mode-confirm|mode-restarting  the settings, the question before a change of the work mode, and
 //                         what is shown after the confirmation (also with screen=login)
-//   menu=account|tools
+//   menu=tools|new      the Menu of the top bar (with who is signed in), or the "+" with what opens a new tab
+//   tip=mode              the hint of the work mode in the status bar, shown where the hint is a popover
 //   incact=details|confirm|dismiss  with view=incidents: the first incident that is a secret unfolded, or decided so
 //   incevidence=gone|old|strange|noplace|cut  the original lines: not held any more, unknown to an older core, with a long
 //                         line and unseen characters, without the value's place, only the beginning of the value
@@ -1750,14 +1751,15 @@ async function workspaceScenario(): Promise<void> {
     await until(() => document.querySelector('[data-testid=bar-menu]'))
     document.querySelector<HTMLButtonElement>('[data-testid=bar-menu]')?.click()
   }
-  if (q.get('menu') === 'account') {
-    await until(() => document.getElementById('account-trigger'))
-    document.getElementById('account-trigger')?.click()
+  if (q.get('menu') === 'new') {
+    await until(() => document.querySelector('[data-testid=bar-new]'))
+    document.querySelector<HTMLButtonElement>('[data-testid=bar-new]')?.click()
   }
-  // `tip=account`: the account button's hint shown, where the hint is a popover (tooltip.ts); elsewhere it is a title.
-  if (q.get('tip') === 'account') {
-    await until(() => document.getElementById('account-trigger'))
-    const tip = document.getElementById('account-trigger')?.getAttribute('interestfor')
+  // `tip=mode`: the hint of the work mode in the status bar shown, where the hint is a popover (tooltip.ts); elsewhere
+  // it is a title.
+  if (q.get('tip') === 'mode') {
+    await until(() => document.querySelector('[data-testid=work-mode-indicator]'))
+    const tip = document.querySelector('[data-testid=work-mode-indicator]')?.getAttribute('interestfor')
     if (tip) document.getElementById(tip)?.showPopover()
   }
   if (toast === 'incident') {

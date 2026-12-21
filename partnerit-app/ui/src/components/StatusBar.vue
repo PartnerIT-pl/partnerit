@@ -1,8 +1,12 @@
 <script setup lang="ts">
 // The status bar at the bottom of the workspace: a failed login renewal on the start; at the end the PartnerIT core in
-// use, the synchronisation indicator (its state in words and the number of items waiting; it opens its panel) and the
-// list of keyboard shortcuts. Each state is told by an icon and words; colour only repeats it. The standalone work
-// mode has no synchronisation, so the indicator is not there at all.
+// use, the synchronisation indicator (its state in words and the number of items waiting; it opens its panel), the work
+// mode and the list of keyboard shortcuts. Each state is told by an icon and words; colour only repeats it. The standalone
+// work mode has no synchronisation, so the indicator is not there at all.
+//
+// The work mode (job-9etl; before, it was the label of the account's button in the top bar): "Standalone", or "Server"
+// with the signed-in account's name, cut when long; the tooltip has the whole name, the roles and the core. It opens the
+// settings, whose first setting is the work mode.
 //
 // The core in use is a menu button (ui-components/menu): its name (or "local" for this computer's core, so the label
 // "Core" is not repeated) and the state of its link when it is not linked. Its menu lists every core of the window,
@@ -20,6 +24,7 @@ import { withKeys } from '../keyboard'
 import { announce, notify } from '../notify'
 import { toggleSide, ui } from '../panels'
 import { services, syncShown } from '../services'
+import { accountCore, accountName, accountRoles } from '../account-text'
 import { app } from '../state'
 import Icon, { type IconName } from './ui/Icon.vue'
 import MenuButton from './ui/MenuButton.vue'
@@ -81,6 +86,23 @@ async function choose(row: CoreRow): Promise<void> {
   } catch (e) {
     notify({ key: 'core-switch', tone: 'danger', icon: 'alert', title: namedText(t, 'cores.menu.failed', row, 'name'), text: coreErrorText(t, te, asApiError(e)), testid: 'toast-core-switch' })
   }
+}
+
+// ---- the work mode
+
+// The mode itself, also in the developers' mode without a login (where isStandalone() says no).
+const standalone = computed(() => state.value.work_mode.value === 'standalone')
+const modeTip = computed(() => {
+  const lines = [t('mode.indicator.tip', { mode: t(`mode.name.${standalone.value ? 'standalone' : 'server'}`) })]
+  if (standalone.value) lines.push(t('account.standaloneNote'))
+  else if (state.value.account) lines.push(t('account.signedIn', { id: accountName() }), accountRoles(t, te), accountCore(t) ?? '')
+  lines.push(t('mode.indicator.open'))
+  return lines.filter(Boolean).join('\n')
+})
+
+function openSettings(): void {
+  ui.settingsSection = null
+  ui.settingsOpen = true
 }
 
 function openCores(): void {
@@ -181,6 +203,20 @@ function openCores(): void {
         <span class="status-label">{{ t('sync.entry') }}:</span>
         <span data-testid="sync-state">{{ syncWords }}</span>
         <span v-if="services.sync?.pending" class="muted" data-testid="sync-waiting"> · {{ t('sync.waiting', { n: services.sync.pending }) }}</span>
+      </button>
+      <button
+        v-tip="modeTip"
+        type="button"
+        class="btn status-item mode-indicator"
+        data-testid="work-mode-indicator"
+        :data-mode="standalone ? 'standalone' : 'server'"
+        aria-haspopup="dialog"
+        @click="openSettings"
+      >
+        <Icon :name="standalone ? 'monitor' : 'user'" />
+        <span class="status-label">{{ t('mode.indicator.label') }}:</span>
+        <span data-testid="work-mode-name">{{ t(standalone ? 'mode.indicator.standalone' : 'mode.indicator.server') }}</span>
+        <span v-if="!standalone && state.account" class="truncate mode-account" data-testid="work-mode-account"> · {{ accountName() }}</span>
       </button>
       <button
         v-tip="withKeys(t('keys.title'), 'shortcuts')"
